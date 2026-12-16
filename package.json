@@ -80,7 +80,7 @@
   "dependencies": {
     "@googlemaps/polyline-codec": "^1.0.28",
     "fast-xml-parser": "^5.11.2",
-    "fit-file-parser": "^6.2.8",
+    "fit-file-parser": "^7.0.0",
     "geolib": "^4.0.0",
     "gpx-builder": "3.8.0",
     "kalmanjs": "^1.1.0",

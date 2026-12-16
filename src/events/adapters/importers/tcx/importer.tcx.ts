@@ -71,15 +71,15 @@ export class EventImporterTCX {
   /** Import TCX using whole-lap track bounds for elapsed time and the recorded
    * timer for active duration, retaining a valid explicit lap start. Resolve known sport aliases
    * to their canonical type and preserve unrecognized or absent sports as Unknown Sport.
+   * A summary lap needs no track or samples. For documents containing activities, reject
+   * with `EVENT_EMPTY_ERROR` if all lack source laps or `PARSING_LIB_ERROR` if only some do.
+   * Neither case returns a partial event.
    * Recover finite, nonnegative speed from a single directly owned ActivityExtension/v2 TPX when
    * Extensions is absent, retaining wrapped precedence and canonical Speed/Pace metrics.
    * Compatibility scalars reject competing namespace lookalikes and non-namespace attributes.
    * Recognized COROS direct Extensions/Speed is converted from km/h to m/s.
    * Position/AltitudeMeters can supply missing standard altitude in metres.
-   * Recorded lap cadence must be directly owned by the lap, never a trackpoint.
-   * If every activity lacks a source lap, the promise rejects with `EVENT_EMPTY_ERROR`.
-   * If only some lack laps, it rejects with `PARSING_LIB_ERROR` and returns no partial event.
-   * A summary lap needs no track or samples. */
+   * Recorded lap cadence must be directly owned by the lap, never a trackpoint. */
   static getFromXML(
     xml: Document,
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,

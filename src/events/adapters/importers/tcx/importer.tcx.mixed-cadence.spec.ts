@@ -134,19 +134,36 @@ describe('TCX trackpoint cadence', () => {
     expect(mixed.toJSON().streams).toEqual((await parse(direct)).toJSON().streams);
   });
 
-  it('keeps the original stream order per activity using only timed, valid direct readings', async () => {
+  it.each(['', '<Time>bad-time</Time>'])(
+    'keeps direct cadence before heart rate even without a usable timestamp (%s)',
+    async timeField => {
+      const fields = '<TotalTimeSeconds>2</TotalTimeSeconds><DistanceMeters>1</DistanceMeters>';
+      const track = point(null, timeField + direct(85) + hr);
+      const event = await SportsLib.importFromTCX(document(activity(lap(track, 0, fields))));
+      const json = JSON.parse(JSON.stringify(event.toJSON()));
+      const restored = SportsLib.importFromJSON(json);
+      for (const result of [json, restored.toJSON()]) {
+        expect(result.activities[0].streams.slice(0, 2)).toEqual([
+          { type: 'Cadence', data: [null, null, null] },
+          { type: 'Heart Rate', data: [null, null, null] }
+        ]);
+      }
+    }
+  );
+
+  it('keeps the original stream order per activity using valid direct fields', async () => {
     const mixed = activity(lap(point(1, hr + run(85)) + point(2, hr + direct(86))));
-    const wrappedOnly = activity(
-      lap(point(null, direct(97)) + point(4, hr + run(85)) + point(5, hr + direct(' ') + run(86)), 3)
-    );
+    const wrappedOnly = activity(lap(point(4, hr + run(85)) + point(5, hr + direct(' ') + run(86)), 3));
     const directOnly = activity(lap(point(7, hr + direct(85)) + point(8, hr + direct(86)), 6));
-    const event = await SportsLib.importFromTCX(document(mixed + wrappedOnly + directOnly));
+    const untimedDirect = activity(lap(point(null, direct(97)) + point(10, hr + run(85)) + point(11, hr + run(86)), 9));
+    const event = await SportsLib.importFromTCX(document(mixed + wrappedOnly + directOnly + untimedDirect));
     const json = event.toJSON();
     for (const source of [event, SportsLib.importFromJSON(JSON.parse(JSON.stringify(json)))]) {
       const legs = source.getActivities();
       expect(legs.map(leg => leg.getAllStreams().map(s => s.type))).toEqual([
         ['Cadence', 'Heart Rate'],
         ['Heart Rate', 'Cadence'],
+        ['Cadence', 'Heart Rate'],
         ['Cadence', 'Heart Rate']
       ]);
       for (const leg of legs) {

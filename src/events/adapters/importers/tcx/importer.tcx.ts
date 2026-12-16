@@ -46,11 +46,6 @@ import {
   pruneActivityStreamsBySelection
 } from '../../../../streams/stream.selection';
 
-const trackPointTime = (point: Element): number => {
-  const value = point.getElementsByTagName('Time')[0]?.textContent;
-  return value ? new Date(value).getTime() : NaN;
-};
-
 export class EventImporterTCX {
   /**
    * Returns active or rest state of a lap. This is pretty use-full on swim pool activities which are decomposed of many active or rest laps
@@ -162,11 +157,11 @@ export class EventImporterTCX {
           ) !== -1;
         const samplesInfo = { hasPowerMeter, corosDirectSpeed };
 
+        // The original mapper created streams before checking sample times.
+        // Preserve that order even when no direct reading can be placed on the timeline.
         const hasDirectCadence =
           isStreamTypeAllowedForImport(DataCadence.type, streamSelection) &&
-          trackPointElements.some(
-            point => findTCXDirectCadence(point) !== null && Number.isFinite(trackPointTime(point))
-          );
+          trackPointElements.some(point => findTCXDirectCadence(point) !== null);
 
         const mappings = getTCXSampleMapper(hasDirectCadence).filter(mapping =>
           isStreamTypeAllowedForImport(mapping.dataType, streamSelection)
@@ -409,6 +404,10 @@ export class EventImporterTCX {
         ? Number(<string>lapElement.getElementsByTagName('TotalTimeSeconds')[0].textContent)
         : 0;
 
+      const trackPointTime = (point: Element): number => {
+        const value = point.getElementsByTagName('Time')[0]?.textContent;
+        return value ? new Date(value).getTime() : NaN;
+      };
       const trackElements = Array.from(lapElement.getElementsByTagName('Track'));
       let firstTime = Infinity, lastTime = -Infinity;
       for (const track of trackElements) for (const point of Array.from(track.getElementsByTagName('Trackpoint'))) {

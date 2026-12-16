@@ -1,4 +1,6 @@
 import { DataPower } from '../../../../data/data.power';
+import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.error';
+import { ParsingEventLibError } from '../../../../errors/parsing-event-lib.error';
 import { Event } from '../../../event';
 import { Activity } from '../../../../activities/activity';
 import { Creator } from '../../../../creators/creator';
@@ -74,7 +76,10 @@ export class EventImporterTCX {
    * Compatibility scalars reject competing namespace lookalikes and non-namespace attributes.
    * Recognized COROS direct Extensions/Speed is converted from km/h to m/s.
    * Position/AltitudeMeters can supply missing standard altitude in metres.
-   * Recorded lap cadence must be directly owned by the lap, never a trackpoint. */
+   * Recorded lap cadence must be directly owned by the lap, never a trackpoint.
+   * If every activity lacks a source lap, the promise rejects with `EVENT_EMPTY_ERROR`.
+   * If only some lack laps, it rejects with `PARSING_LIB_ERROR` and returns no partial event.
+   * A summary lap needs no track or samples. */
   static getFromXML(
     xml: Document,
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
@@ -82,10 +87,24 @@ export class EventImporterTCX {
   ): Promise<EventInterface> {
     return new Promise(resolve => {
       const streamSelection = getStreamSelectionFromOptions(options);
-      // Activities
-      const activities: ActivityInterface[] = Array.from(
-        xml.getElementsByTagName('TrainingCenterDatabase')[0].getElementsByTagName('Activity')
-      ).map(activityElement => {
+      const sources = Array.from(
+        xml.getElementsByTagName('TrainingCenterDatabase')[0].getElementsByTagName('Activity'),
+        activityElement => ({
+          activityElement,
+          lapElements: Array.from(activityElement.getElementsByTagName('Lap')) as HTMLElement[]
+        })
+      );
+
+      // Check source laps before aggregation can omit zero-duration laps.
+      const laplessCount = sources.filter(source => source.lapElements.length === 0).length;
+      if (laplessCount > 0) {
+        if (laplessCount === sources.length) {
+          throw new EmptyEventLibError('No laps found in TCX activities');
+        }
+        throw new ParsingEventLibError('Incomplete TCX file with missing laps in some activities');
+      }
+
+      const activities: ActivityInterface[] = sources.map(({ activityElement, lapElements }) => {
         // Getting activity type
         const resolvedActivityType = ActivityTypesHelper.resolveActivityType(activityElement.getAttribute('Sport'));
         const activityType = resolvedActivityType && Object.values(ActivityTypes).includes(resolvedActivityType)
@@ -94,7 +113,7 @@ export class EventImporterTCX {
 
         // TCX begins with laps, get them
         const corosDirectSpeed = hasCorosDirectSpeed(activityElement);
-        const laps = this.getLaps(<any>activityElement.getElementsByTagName('Lap'), activityType, corosDirectSpeed);
+        const laps = this.getLaps(lapElements, activityType, corosDirectSpeed);
 
         // Create activity
         const startDate = laps[0].startDate;
@@ -116,7 +135,7 @@ export class EventImporterTCX {
 
         // Creates a array of track points elements
         let hasGpsData = false;
-        const trackPointElements = Array.from(activityElement.getElementsByTagName('Lap')).reduce(
+        const trackPointElements = lapElements.reduce(
           (trackPointElementArray: Element[], lapElement) => {
             Array.from(lapElement.getElementsByTagName('Trackpoint')).forEach(trackPointElement => {
               trackPointElementArray.push(trackPointElement);
@@ -384,7 +403,7 @@ export class EventImporterTCX {
   }
 
   private static getLaps(lapElements: HTMLElement[], activityType: ActivityTypes, corosDirectSpeed = false): LapInterface[] {
-    return Array.from(lapElements).reduce((lapArray: LapInterface[], lapElement: HTMLElement, lapIndex: number) => {
+    return lapElements.reduce((lapArray: LapInterface[], lapElement: HTMLElement, lapIndex: number) => {
       // Calculating lap time data (moving time, timer time, elapsed time...)
       const speedThreshold = ActivityTypesMoving.getSpeedThreshold(activityType);
       let movingTime = 0;

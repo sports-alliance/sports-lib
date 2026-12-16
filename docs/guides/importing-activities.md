@@ -1197,6 +1197,36 @@ const tcxEvent = await SportsLib.importFromTCX(tcxDocument);
 const fitEvent = await SportsLib.importFromFit(fitArrayBuffer);
 ```
 
+Both `SportsLib.importFromTCX` and `EventImporterTCX.getFromXML` check for source `Lap` elements before
+building the event. A timed summary lap can stand alone without a `Track`, GPS or sensor samples.
+A zero-duration lap still counts as a source lap even when aggregation omits it from the result.
+
+For a document containing one or more activities, check `error.code` on rejection. The error classes are internal.
+
+- `EVENT_EMPTY_ERROR` means none of the activities has a lap. The importer cannot infer a workout from an
+  `Id` or notes. A caller with a separately verified workout summary can use it in this case.
+- A mix of activities with and without laps rejects the entire document with `PARSING_LIB_ERROR`, in either order.
+  This general code can also signal other parsing problems. Review the input and options or request a complete
+  export. An automatic whole-workout fallback could hide a recorded leg.
+
+Both missing-lap errors have `event === null`. For example, a caller can reserve `null` for the empty case
+and propagate all other failures for review.
+
+```ts
+async function readTCX(xml: XMLDocument) {
+  try {
+    return await SportsLib.importFromTCX(xml);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'EVENT_EMPTY_ERROR') {
+      return null;
+    }
+    throw error;
+  }
+}
+```
+
+Successful imports need no reparse or migration for this change.
+
 TCX sport values use the canonical activity-type resolver. Unrecognized, missing or blank sports become
 `Unknown Sport`; recognized Running/Biking values retain existing indoor detection when GPS is absent.
 Reparse original TCX to correct previously missing sport classifications, then refresh consuming summaries.

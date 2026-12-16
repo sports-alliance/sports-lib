@@ -53,6 +53,8 @@
  * are allocated. Successful historical imports need no reparse for this compatibility change.
  * GPX retains directly owned v2 speed in m/s, with narrow evidenced v1 exporter compatibility and existing
  * direct-field precedence. Historical recovery requires original-file reparse; metric names and JSON stay stable.
+ * TCX accepts summary laps without tracks. When activities are present, missing laps in every activity
+ * cause `EVENT_EMPTY_ERROR`. Missing laps in only some activities cause `PARSING_LIB_ERROR` for the whole file.
  * TCX sport aliases resolve to canonical types; unrecognized or absent sport labels remain Unknown Sport.
  * TCX retains finite recorded speed from a single ActivityExtension/v2 TPX directly under a trackpoint when
  * Extensions is absent. Wrapped extensions retain precedence; historical missing speed requires original-file reparse.

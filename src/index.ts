@@ -44,9 +44,8 @@ export class SportsLib {
   }
 
   /**
-   * Parses and returns an event using TCX format
-   * @param xmlDocument
-   * @param options
+   * Parses a TCX event. Set `options.tcx.inferIndoorWithoutPosition` to false to
+   * keep the resolved sport when an activity has no recorded positions.
    */
   public static importFromTCX(xmlDocument: XMLDocument, options?: ActivityParsingOptions): Promise<EventInterface> {
     return EventImporterTCX.getFromXML(xmlDocument, options);

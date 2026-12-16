@@ -28,6 +28,17 @@ describe('ActivityParsingOptions', () => {
     expect(options.streams.includeTypes).toEqual(['Distance']);
   });
 
+  it('defaults TCX indoor inference to true and keeps changes local to each import', () => {
+    const tcx = { inferIndoorWithoutPosition: false };
+    const options = new ActivityParsingOptions({ tcx });
+    expect(options.tcx?.inferIndoorWithoutPosition).toBe(false);
+    tcx.inferIndoorWithoutPosition = true;
+    expect(options.tcx?.inferIndoorWithoutPosition).toBe(false);
+    expect(new ActivityParsingOptions({ tcx: {} }).tcx?.inferIndoorWithoutPosition).toBe(true);
+    expect(new ActivityParsingOptions().tcx).not.toBe(ActivityParsingOptions.DEFAULT.tcx);
+    expect(ActivityParsingOptions.DEFAULT.tcx?.inferIndoorWithoutPosition).toBe(true);
+  });
+
   it('should set TSS defaults', () => {
     const options = new ActivityParsingOptions();
     const tss = options.tss!;

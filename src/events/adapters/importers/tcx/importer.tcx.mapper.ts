@@ -8,18 +8,33 @@ import { DataPace } from '../../../../data/data.pace';
 import { DataPower } from '../../../../data/data.power';
 import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { convertSpeedToPace } from '../../../utilities/helpers';
-import { findChildNode, findChildNodeValue, findTrackPointExtensionValue } from './utils.tcx';
+import { findChildNode, findChildNodeValue } from './utils.tcx';
 import { SampleInfo } from '../sample-info.interface';
-import { findTCXAltitude, findTCXSpeed } from './tcx.compatibility';
+import { findTCXAltitude, findTCXDirectCadence, findTCXRunCadence, findTCXSpeed } from './tcx.compatibility';
 
 interface TCXSampleInfo extends SampleInfo {
   corosDirectSpeed?: boolean;
 }
 
-export const TCXSampleMapper: {
+const cadence = {
+  dataType: DataCadence.type,
+  getSampleValue: (point: Element) => findTCXDirectCadence(point) ?? findTCXRunCadence(point)
+};
+
+const heartRate = {
+  dataType: DataHeartRate.type,
+  getSampleValue: (point: Element) => {
+    const bpm = findChildNode(point.childNodes, 'HeartRateBpm');
+    return bpm ? findChildNodeValue(bpm.childNodes, 'Value') : null;
+  }
+};
+
+interface TCXSampleMapping {
   dataType: string;
   getSampleValue(trackPointsElement: Element, sampleInfo?: TCXSampleInfo): number | null;
-}[] = [
+}
+
+export const getTCXSampleMapper = (hasDirectCadence: boolean): TCXSampleMapping[] => [
   {
     dataType: DataLatitudeDegrees.type,
     getSampleValue: (trackPointsElement: Element) => {
@@ -54,28 +69,8 @@ export const TCXSampleMapper: {
       return findTCXAltitude(trackPointsElement);
     }
   },
-  {
-    dataType: DataCadence.type,
-    getSampleValue: (trackPointsElement: Element) => {
-      return findChildNodeValue(trackPointsElement.childNodes, 'Cadence');
-    }
-  },
-  {
-    dataType: DataHeartRate.type,
-    getSampleValue: (trackPointsElement: Element) => {
-      const heartRateChildNode: ChildNode | null = findChildNode(trackPointsElement.childNodes, 'HeartRateBpm');
-      if (!heartRateChildNode) {
-        return null;
-      }
-      return findChildNodeValue(heartRateChildNode.childNodes, 'Value');
-    }
-  },
-  {
-    dataType: DataCadence.type,
-    getSampleValue: (trackPointsElement: Element) => {
-      return findTrackPointExtensionValue(trackPointsElement.childNodes, 'RunCadence');
-    }
-  },
+  // Preserve the serialized position of both direct and extension-only cadence.
+  ...(hasDirectCadence ? [cadence, heartRate] : [heartRate, cadence]),
   {
     dataType: DataSpeed.type,
     getSampleValue: (trackPointsElement: Element, sampleInfo?: TCXSampleInfo) => {

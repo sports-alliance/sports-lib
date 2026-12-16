@@ -44,9 +44,10 @@ export class SportsLib {
   }
 
   /**
-   * Parses and returns an event using TCX format
-   * @param xmlDocument
-   * @param options
+   * Imports a TCX event. Each trackpoint prefers valid direct Cadence, including zero,
+   * and falls back to its own wrapped Extensions/TPX/RunCadence without scaling.
+   * @param xmlDocument Parsed TCX document.
+   * @param options Activity parsing and stream selection options.
    */
   public static importFromTCX(xmlDocument: XMLDocument, options?: ActivityParsingOptions): Promise<EventInterface> {
     return EventImporterTCX.getFromXML(xmlDocument, options);

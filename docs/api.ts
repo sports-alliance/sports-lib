@@ -60,6 +60,8 @@
  * Recognized COROS direct Extensions/Speed uses km/h and is normalized to m/s for streams and lap calculations.
  * Position/AltitudeMeters can supply missing standard altitude in metres. Both paths reject ambiguous candidates,
  * retain existing canonical metrics and require source reparse; unsupported TPX/Cadence units are not inferred.
+ * Each TCX trackpoint prefers its own valid Cadence, including zero, and falls back to wrapped
+ * Extensions/TPX/RunCadence without scaling. Reparse affected originals to recover previously missed readings.
  * Recorded lap cadence must belong directly to its lap. Descendant trackpoint cadence does not supply lap summaries.
  * Native event and route JSON omit non-finite scalar summaries and skip legacy null/non-finite summary values on read.
  * Suunto-created FIT training/flexibility_training (10/19) imports preserve the existing Stretching classification.

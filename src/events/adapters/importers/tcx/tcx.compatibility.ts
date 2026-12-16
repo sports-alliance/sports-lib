@@ -1,6 +1,8 @@
 import { findChildNode, findChildNodeValue, findTrackPointExtensionValue } from './utils.tcx';
 
 const tcxNamespace = 'http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2';
+const tcxNamespaces = [tcxNamespace, 'http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v1', ''];
+const extensionNamespaces = ['http://www.garmin.com/xmlschemas/ActivityExtension/v2', ...tcxNamespaces];
 
 const children = (parent: Element, name: string): Element[] =>
   Array.from(parent.childNodes).filter(
@@ -9,9 +11,9 @@ const children = (parent: Element, name: string): Element[] =>
 
 // Count foreign-namespace lookalikes too: a conflicting candidate must not make
 // a malformed container appear unambiguous.
-const uniqueChild = (parent: Element, name: string): Element | null => {
+const uniqueChild = (parent: Element, name: string, namespaces = [tcxNamespace]): Element | null => {
   const matches = children(parent, name);
-  return matches.length === 1 && matches[0].namespaceURI === tcxNamespace ? matches[0] : null;
+  return matches.length === 1 && namespaces.includes(matches[0].namespaceURI || '') ? matches[0] : null;
 };
 
 const numericText = (element: Element | null): number | null => {
@@ -64,17 +66,25 @@ export const findTCXAltitude = (point: Element): number | null => {
   return position ? numericText(uniqueChild(position, 'AltitudeMeters')) : null;
 };
 
-/** A recorded lap value must be owned by the lap itself. A descendant search
- * can otherwise promote its first trackpoint (including unsupported TPX/Cadence
- * with unknown units) to a lap summary. Keep the existing lap-stat token. */
-export const findTCXLapCadence = (lap: Element): number | null => {
-  // Retain existing direct-field support for TCX v1 and unnamespaced legacy
-  // documents. A candidate must still use its own lap's namespace.
-  const namespace = lap.namespaceURI || '';
-  if (![tcxNamespace, 'http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v1', ''].includes(namespace))
-    return null;
-  const candidates = children(lap, 'Cadence');
-  const field = candidates.length === 1 && (candidates[0].namespaceURI || '') === namespace ? candidates[0] : null;
+const cadenceValue = (field: Element | null): number | null => {
   const value = numericText(field);
   return value !== null && value >= 0 ? value : null;
+};
+
+/** Only the lap or trackpoint's own Cadence counts. Descendants may belong
+ * to another scope or use unsupported TPX/Cadence units. */
+export const findTCXDirectCadence = (owner: Element): number | null => {
+  const namespace = owner.namespaceURI || '';
+  if (!tcxNamespaces.includes(namespace)) return null;
+  return cadenceValue(uniqueChild(owner, 'Cadence', [namespace]));
+};
+
+/** Wrapped TPX and RunCadence can use the extension namespace or inherit
+ * the document's default namespace when only the container is prefixed. */
+export const findTCXRunCadence = (point: Element): number | null => {
+  const namespace = point.namespaceURI || '';
+  if (!tcxNamespaces.includes(namespace)) return null;
+  const extensions = uniqueChild(point, 'Extensions', [namespace]);
+  const tpx = extensions && uniqueChild(extensions, 'TPX', extensionNamespaces);
+  return cadenceValue(tpx && uniqueChild(tpx, 'RunCadence', extensionNamespaces));
 };

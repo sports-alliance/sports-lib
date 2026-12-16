@@ -19,8 +19,8 @@ import { DataSpeedAvg } from '../../../../data/data.speed-avg';
 import { LapTypes } from '../../../../laps/lap.types';
 import { ImporterSuuntoDeviceNames } from '../suunto/importer.suunto.device.names';
 import { ActivityInterface } from '../../../../activities/activity.interface';
-import { TCXSampleMapper } from './importer.tcx.mapper';
-import { findTCXLapCadence, findTCXSpeed, hasCorosDirectSpeed } from './tcx.compatibility';
+import { getTCXSampleMapper } from './importer.tcx.mapper';
+import { findTCXDirectCadence, findTCXSpeed, hasCorosDirectSpeed } from './tcx.compatibility';
 import { EventUtilities } from '../../../utilities/event.utilities';
 import { convertSpeedToPace, convertSpeedToSwimPace, isNumber } from '../../../utilities/helpers';
 import { DataMovingTime } from '../../../../data/data.moving-time';
@@ -74,6 +74,9 @@ export class EventImporterTCX {
    * Compatibility scalars reject competing namespace lookalikes and non-namespace attributes.
    * Recognized COROS direct Extensions/Speed is converted from km/h to m/s.
    * Position/AltitudeMeters can supply missing standard altitude in metres.
+   * Each trackpoint prefers its own finite, nonnegative Cadence (including zero)
+   * and falls back to its wrapped Extensions/TPX/RunCadence without scaling.
+   * Unwrapped TPX and TPX/Cadence do not supply cadence.
    * Recorded lap cadence must be directly owned by the lap, never a trackpoint. */
   static getFromXML(
     xml: Document,
@@ -154,7 +157,14 @@ export class EventImporterTCX {
           ) !== -1;
         const samplesInfo = { hasPowerMeter, corosDirectSpeed };
 
-        TCXSampleMapper
+        const hasDirectCadence =
+          isStreamTypeAllowedForImport(DataCadence.type, streamSelection) &&
+          trackPointElements.some(
+            point =>
+              findTCXDirectCadence(point) !== null &&
+              Number.isFinite(Date.parse(point.getElementsByTagName('Time')[0]?.textContent || ''))
+          );
+        getTCXSampleMapper(hasDirectCadence)
           .filter(sampleMapping => isStreamTypeAllowedForImport(sampleMapping.dataType, streamSelection))
           .forEach(sampleMapping => {
           // Should check the children
@@ -549,7 +559,7 @@ export class EventImporterTCX {
         }
       }
 
-      const lapCadence = findTCXLapCadence(lapElement);
+      const lapCadence = findTCXDirectCadence(lapElement);
       if (lapCadence !== null) {
         lap.addStat(new DataCadence(lapCadence));
       }

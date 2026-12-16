@@ -1235,14 +1235,22 @@ can change terrain-derived metrics. No TSS calibration is invented. Canonical me
 schemas remain unchanged. Reparse original
 TCX files and refresh dependent summaries to recover historical omissions; no token migration is required.
 
-`Trackpoint/Extensions/TPX/Cadence` is **not** treated as an alias for standard Cadence/RunCadence. Its exporter
-convention may count both feet rather than complete cycles; units must be established before adding a conversion.
-Standard trackpoint Cadence and TPX RunCadence retain their existing behavior, including activity-aware Stroke Rate.
+Each trackpoint contributes at most one cadence reading. A valid `Trackpoint/Cadence` takes precedence,
+including zero. If it is absent or invalid, the importer checks `Trackpoint/Extensions/TPX/RunCadence` on
+that same point. Both fields require a finite, nonnegative number. Blank fields count as missing.
+The importer keeps the recorded values without scaling and applies the usual gap filling and sport-specific
+mapping to `Cadence` or `Stroke Rate`. Neither an unwrapped `TPX` nor the vendor field `TPX/Cadence` supplies cadence.
+
+Earlier imports could miss readings when one trackpoint had direct cadence and another relied on wrapped
+`RunCadence`. Check for that pattern within each activity before reparsing. Both tags can occur together
+without any lost readings. To recover missing values, reparse the affected original TCX and refresh dependent
+summaries. Restoring saved JSON alone cannot recover them. Metric names, units and the JSON schema are unchanged.
+
 Recorded lap cadence is read only from a single, finite, nonnegative `Cadence` directly owned by that lap,
 in the lap's TCX namespace (including existing v1 and unnamespaced legacy documents). Trackpoint values cannot
 supply that field, even when they appear before the recorded lap value. This also prevents unsupported TPX/Cadence
-from entering through the lap-summary path. Existing stream-derived averages and explicit LX AvgRunCadence remain
-unchanged. The existing lap-stat token is retained; reparse the original TCX to remove historical false lap values.
+from entering through the lap-summary path. An explicit `LX/AvgRunCadence` still takes precedence over a
+stream-derived average. Reparse the original TCX to remove historical false lap values.
 See [#156](https://github.com/sports-alliance/sports-lib/issues/156).
 
 ### Recorded timing and sensor coverage

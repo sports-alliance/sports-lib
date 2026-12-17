@@ -22,7 +22,7 @@ import { LapTypes } from '../../../../laps/lap.types';
 import { ImporterSuuntoDeviceNames } from '../suunto/importer.suunto.device.names';
 import { ActivityInterface } from '../../../../activities/activity.interface';
 import { getTCXSampleMapper } from './importer.tcx.mapper';
-import { findTCXDirectCadence, findTCXLaps, findTCXSpeed, hasCorosDirectSpeed } from './tcx.compatibility';
+import { findTCXDirectCadence, findTCXSpeed, getTCXActivitySource, hasCorosDirectSpeed } from './tcx.compatibility';
 import { EventUtilities } from '../../../utilities/event.utilities';
 import { convertSpeedToPace, convertSpeedToSwimPace, isNumber } from '../../../utilities/helpers';
 import { DataMovingTime } from '../../../../data/data.moving-time';
@@ -79,10 +79,10 @@ export class EventImporterTCX {
    * Use a trackpoint's finite, nonnegative Cadence (including zero) or its own
    * wrapped Extensions/TPX/RunCadence without scaling. Unwrapped TPX and vendor
    * TPX/Cadence do not supply cadence.
-   * A summary lap needs no track or samples. For documents containing activities, reject
-   * with `EVENT_EMPTY_ERROR` if all lack source laps or `PARSING_LIB_ERROR` if only some do.
-   * Neither case returns a partial event.
-   * Recorded lap cadence must be directly owned by the lap, never a trackpoint. */
+   * Recorded lap cadence must be directly owned by the lap, never a trackpoint.
+   * A source lap belongs directly to its activity in the same TCX namespace and needs no track.
+   * With activities present, reject with `EVENT_EMPTY_ERROR` if all lack source laps or
+   * `PARSING_LIB_ERROR` if only some do. Neither case returns a partial event. */
   static getFromXML(
     xml: Document,
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
@@ -92,10 +92,7 @@ export class EventImporterTCX {
       const streamSelection = getStreamSelectionFromOptions(options);
       const sources = Array.from(
         xml.getElementsByTagName('TrainingCenterDatabase')[0].getElementsByTagName('Activity'),
-        activityElement => ({
-          activityElement,
-          lapElements: findTCXLaps(activityElement) as HTMLElement[]
-        })
+        getTCXActivitySource
       );
 
       // Check source laps before aggregation can omit zero-duration laps.

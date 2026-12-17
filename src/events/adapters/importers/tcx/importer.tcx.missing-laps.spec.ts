@@ -128,6 +128,25 @@ describe.each([
     expect(laps[0].getDistance().getValue()).toBe(125);
   });
 
+  it.each(['before', 'after', 'inside'] as const)('excludes vendor lap fields %s a valid summary', async position => {
+    const extension = vendorExtension.replace(
+      '<Track>',
+      '<Calories>200</Calories><MaximumSpeed>50</MaximumSpeed><Track>'
+    );
+    const valid = lap(start, 60, 0);
+    const source = {
+      before: extension + valid,
+      after: valid + extension,
+      inside: lap(start, 60, 0, extension)
+    }[position];
+    const doc = document(activity(source));
+    const original = doc.toString();
+    const event = await parse(doc);
+    expect(doc.toString()).toBe(original);
+    const control = await parse(document(activity(valid)));
+    expect(event.toJSON()).toEqual(control.toJSON());
+  });
+
   it('keeps an activity even when its only lap is omitted during aggregation', async () => {
     const event = await parse(document(activity(lap(start, 0, 0))));
     for (const result of originalAndRestored(event)) {

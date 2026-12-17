@@ -66,8 +66,10 @@ describe.each([
     }
   });
 
-  it('reads speed and power from trackpoint extensions', async () => {
+  it('keeps mixed cadence, speed and power from the extension example', async () => {
     for (const run of await importAndRestore(fixture('extensionsTCX'))) {
+      expect(run.getStreamData('Cadence')).toEqual([null, 85, 86]);
+      expect(run.getAllStreams().filter(stream => stream.type === 'Cadence')).toHaveLength(1);
       expect(run.getStreamData('Speed')[1]).toBe(3.125);
       expect(run.getStreamData('Power')[1]).toBe(240);
     }

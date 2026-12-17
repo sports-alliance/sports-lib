@@ -1238,7 +1238,9 @@ TCX files and refresh dependent summaries to recover historical omissions; no to
 ### TCX source laps
 
 Both `SportsLib.importFromTCX` and `EventImporterTCX.getFromXML` check for source `Lap` elements before
-building the event. A timed summary lap can stand alone without a `Track`, GPS or sensor samples.
+building the event. A source lap is a direct child of its activity in the same TCX namespace.
+Nested laps and laps in other namespaces contribute no summaries or samples.
+A timed summary lap can stand alone without a `Track`, GPS or sensor samples.
 A zero-duration lap still counts as a source lap even when aggregation omits it from the result.
 
 For a document containing one or more activities, check `error.code` on rejection. The error classes are internal.
@@ -1265,7 +1267,8 @@ async function readTCX(xml: XMLDocument) {
 }
 ```
 
-Successful imports need no reparse or migration for this change.
+Ordinary successful imports need no migration. If a previous import included data from a nested or
+foreign lap, reparse that TCX file and refresh its summaries to remove the unrelated readings.
 
 ### TCX cadence
 

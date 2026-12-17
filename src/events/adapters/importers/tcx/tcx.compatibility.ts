@@ -9,11 +9,22 @@ const children = (parent: Element, name: string): Element[] =>
     (node): node is Element => node.nodeType === 1 && (node as Element).localName === name
   );
 
-/** Only direct laps in the activity's TCX namespace belong to the workout. */
-export const findTCXLaps = (activity: Element): Element[] => {
-  const namespace = activity.namespaceURI || '';
-  if (!tcxNamespaces.includes(namespace)) return [];
-  return children(activity, 'Lap').filter(lap => (lap.namespaceURI || '') === namespace);
+const unownedLaps = (activity: Element): Element[] =>
+  Array.from(activity.getElementsByTagNameNS('*', 'Lap')).filter(
+    lap => lap.parentNode !== activity || (lap.namespaceURI || '') !== (activity.namespaceURI || '')
+  );
+
+/** Keep lap selection, descendant summary lookups and trackpoint reads on the same source. */
+export const getTCXActivitySource = (activityElement: Element) => {
+  if (!tcxNamespaces.includes(activityElement.namespaceURI || '')) return { activityElement, lapElements: [] };
+
+  // Only copy documents with unrelated laps. Removing them from the caller's DOM
+  // would change the result of a later import of that same document.
+  if (unownedLaps(activityElement).length) {
+    activityElement = activityElement.cloneNode(true) as Element;
+    for (const lap of unownedLaps(activityElement)) lap.parentNode?.removeChild(lap);
+  }
+  return { activityElement, lapElements: children(activityElement, 'Lap') as HTMLElement[] };
 };
 
 // Count foreign-namespace lookalikes too: a conflicting candidate must not make

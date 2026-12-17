@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+    <Activities>
+        <Activity Sport="Biking">
+            <Id>2025-09-08T08:44:43.000+01:00</Id>
+            <Lap StartTime="2025-09-08T08:44:43.000+01:00">
+                <TotalTimeSeconds>1178.0</TotalTimeSeconds>
+                <DistanceMeters>3147.752</DistanceMeters>
+                <Calories>59</Calories>
+                <Intensity>Active</Intensity>
+                <TriggerMethod>Manual</TriggerMethod>
+                <Track>
+                    <Trackpoint>
+                        <Time>2025-09-08T08:45:21.000+01:00</Time>
+                        <Position>
+                            <LatitudeDegrees>51.532945</LatitudeDegrees>
+                            <LongitudeDegrees>-0.12476333333333334</LongitudeDegrees>
+                        </Position>
+                        <AltitudeMeters>108.4</AltitudeMeters>
+                        <DistanceMeters>0.0</DistanceMeters>
+                        <HeartRateBpm>
+                            <Value>112</Value>
+                        </HeartRateBpm>
+                    </Trackpoint>
+                    <Trackpoint>
+                        <Time>2025-09-08T08:45:22.000+01:00</Time>
+                        <Position>
+                            <LatitudeDegrees>51.53294666666667</LatitudeDegrees>
+                            <LongitudeDegrees>-0.12476333333333334</LongitudeDegrees>
+                        </Position>
+                        <AltitudeMeters>108.4</AltitudeMeters>
+                        <DistanceMeters>0.18532516889036676</DistanceMeters>
+                        <HeartRateBpm>
+                            <Value>112</Value>
+                        </HeartRateBpm>
+                    </Trackpoint>
+                </Track>
+            </Lap>
+            <Creator xsi:type="Device_t" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+                <Name>Google Pixel Watch 4</Name>
+                <UnitId>0</UnitId>
+                <ProductID>0</ProductID>
+            </Creator>
+        </Activity>
+    </Activities>
+</TrainingCenterDatabase>

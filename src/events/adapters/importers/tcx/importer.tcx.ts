@@ -1,4 +1,6 @@
 import { DataPower } from '../../../../data/data.power';
+import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.error';
+import { ParsingEventLibError } from '../../../../errors/parsing-event-lib.error';
 import { Event } from '../../../event';
 import { Activity } from '../../../../activities/activity';
 import { Creator } from '../../../../creators/creator';
@@ -20,7 +22,7 @@ import { LapTypes } from '../../../../laps/lap.types';
 import { ImporterSuuntoDeviceNames } from '../suunto/importer.suunto.device.names';
 import { ActivityInterface } from '../../../../activities/activity.interface';
 import { getTCXSampleMapper } from './importer.tcx.mapper';
-import { findTCXDirectCadence, findTCXSpeed, hasCorosDirectSpeed } from './tcx.compatibility';
+import { findTCXDirectCadence, findTCXSpeed, getTCXActivitySource, hasCorosDirectSpeed } from './tcx.compatibility';
 import { EventUtilities } from '../../../utilities/event.utilities';
 import { convertSpeedToPace, convertSpeedToSwimPace, isNumber } from '../../../utilities/helpers';
 import { DataMovingTime } from '../../../../data/data.moving-time';
@@ -79,7 +81,10 @@ export class EventImporterTCX {
    * Use a trackpoint's finite, nonnegative Cadence (including zero) or its own
    * wrapped Extensions/TPX/RunCadence without scaling. Unwrapped TPX and vendor
    * TPX/Cadence do not supply cadence.
-   * Recorded lap cadence must be directly owned by the lap, never a trackpoint. */
+   * Recorded lap cadence must be directly owned by the lap, never a trackpoint.
+   * A source lap belongs directly to its activity in the same TCX namespace and needs no track.
+   * With activities present, reject with `EVENT_EMPTY_ERROR` if all lack source laps or
+   * `PARSING_LIB_ERROR` if only some do. Neither case returns a partial event. */
   static getFromXML(
     xml: Document,
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
@@ -87,10 +92,21 @@ export class EventImporterTCX {
   ): Promise<EventInterface> {
     return new Promise(resolve => {
       const streamSelection = getStreamSelectionFromOptions(options);
-      // Activities
-      const activities: ActivityInterface[] = Array.from(
-        xml.getElementsByTagName('TrainingCenterDatabase')[0].getElementsByTagName('Activity')
-      ).map(activityElement => {
+      const sources = Array.from(
+        xml.getElementsByTagName('TrainingCenterDatabase')[0].getElementsByTagName('Activity'),
+        getTCXActivitySource
+      );
+
+      // Check source laps before aggregation can omit zero-duration laps.
+      const laplessCount = sources.filter(source => source.lapElements.length === 0).length;
+      if (laplessCount > 0) {
+        if (laplessCount === sources.length) {
+          throw new EmptyEventLibError('No laps found in TCX activities');
+        }
+        throw new ParsingEventLibError('Incomplete TCX file with missing laps in some activities');
+      }
+
+      const activities: ActivityInterface[] = sources.map(({ activityElement, lapElements }) => {
         // Getting activity type
         const resolvedActivityType = ActivityTypesHelper.resolveActivityType(activityElement.getAttribute('Sport'));
         const activityType = resolvedActivityType && Object.values(ActivityTypes).includes(resolvedActivityType)
@@ -99,7 +115,7 @@ export class EventImporterTCX {
 
         // TCX begins with laps, get them
         const corosDirectSpeed = hasCorosDirectSpeed(activityElement);
-        const laps = this.getLaps(<any>activityElement.getElementsByTagName('Lap'), activityType, corosDirectSpeed);
+        const laps = this.getLaps(lapElements, activityType, corosDirectSpeed);
 
         // Create activity
         const startDate = laps[0].startDate;
@@ -121,7 +137,7 @@ export class EventImporterTCX {
 
         // Creates a array of track points elements
         let hasGpsData = false;
-        const trackPointElements = Array.from(activityElement.getElementsByTagName('Lap')).reduce(
+        const trackPointElements = lapElements.reduce(
           (trackPointElementArray: Element[], lapElement) => {
             Array.from(lapElement.getElementsByTagName('Trackpoint')).forEach(trackPointElement => {
               trackPointElementArray.push(trackPointElement);
@@ -398,7 +414,7 @@ export class EventImporterTCX {
   }
 
   private static getLaps(lapElements: HTMLElement[], activityType: ActivityTypes, corosDirectSpeed = false): LapInterface[] {
-    return Array.from(lapElements).reduce((lapArray: LapInterface[], lapElement: HTMLElement, lapIndex: number) => {
+    return lapElements.reduce((lapArray: LapInterface[], lapElement: HTMLElement, lapIndex: number) => {
       // Calculating lap time data (moving time, timer time, elapsed time...)
       const speedThreshold = ActivityTypesMoving.getSpeedThreshold(activityType);
       let movingTime = 0;

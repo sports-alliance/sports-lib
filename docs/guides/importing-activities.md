@@ -1235,6 +1235,41 @@ can change terrain-derived metrics. No TSS calibration is invented. Canonical me
 schemas remain unchanged. Reparse original
 TCX files and refresh dependent summaries to recover historical omissions; no token migration is required.
 
+### TCX source laps
+
+Both `SportsLib.importFromTCX` and `EventImporterTCX.getFromXML` check for source `Lap` elements before
+building the event. A source lap is a direct child of its activity in the same TCX namespace.
+Nested laps and laps in other namespaces contribute no summaries or samples.
+A timed summary lap can stand alone without a `Track`, GPS or sensor samples.
+A zero-duration lap still counts as a source lap even when aggregation omits it from the result.
+
+For a document containing one or more activities, check `error.code` on rejection. The error classes are internal.
+
+- `EVENT_EMPTY_ERROR` means none of the activities has a lap. The importer cannot infer a workout from an
+  `Id` or notes. A caller with a separately verified workout summary can use it in this case.
+- A mix of activities with and without laps rejects the entire document with `PARSING_LIB_ERROR`, in either order.
+  This general code can also signal other parsing problems. Review the input and options or request a complete
+  export. An automatic whole-workout fallback could hide a recorded leg.
+
+Both missing-lap errors have `event === null`. For example, a caller can reserve `null` for the empty case
+and propagate all other failures for review.
+
+```ts
+async function readTCX(xml: XMLDocument) {
+  try {
+    return await SportsLib.importFromTCX(xml);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'EVENT_EMPTY_ERROR') {
+      return null;
+    }
+    throw error;
+  }
+}
+```
+
+Ordinary successful imports need no migration. If a previous import included data from a nested or
+foreign lap, reparse that TCX file and refresh its summaries to remove the unrelated readings.
+
 ### TCX cadence
 
 The importer chooses one cadence reading per trackpoint before filling gaps. It uses `Trackpoint/Cadence`

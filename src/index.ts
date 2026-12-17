@@ -48,6 +48,9 @@ export class SportsLib {
    * and falls back to its own wrapped Extensions/TPX/RunCadence without scaling.
    * @param xmlDocument Parsed TCX document.
    * @param options
+   * @returns An event that can include summary laps without tracks. For documents containing
+   * activities, the promise rejects with `EVENT_EMPTY_ERROR` if all lack laps or
+   * `PARSING_LIB_ERROR` if only some do. Neither error contains a partial event.
    */
   public static importFromTCX(xmlDocument: XMLDocument, options?: ActivityParsingOptions): Promise<EventInterface> {
     return EventImporterTCX.getFromXML(xmlDocument, options);

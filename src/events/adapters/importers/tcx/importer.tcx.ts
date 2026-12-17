@@ -19,8 +19,8 @@ import { DataSpeedAvg } from '../../../../data/data.speed-avg';
 import { LapTypes } from '../../../../laps/lap.types';
 import { ImporterSuuntoDeviceNames } from '../suunto/importer.suunto.device.names';
 import { ActivityInterface } from '../../../../activities/activity.interface';
-import { TCXSampleMapper } from './importer.tcx.mapper';
-import { findTCXLapCadence, findTCXSpeed, hasCorosDirectSpeed } from './tcx.compatibility';
+import { getTCXSampleMapper } from './importer.tcx.mapper';
+import { findTCXDirectCadence, findTCXSpeed, hasCorosDirectSpeed } from './tcx.compatibility';
 import { EventUtilities } from '../../../utilities/event.utilities';
 import { convertSpeedToPace, convertSpeedToSwimPace, isNumber } from '../../../utilities/helpers';
 import { DataMovingTime } from '../../../../data/data.moving-time';
@@ -76,6 +76,9 @@ export class EventImporterTCX {
    * Compatibility scalars reject competing namespace lookalikes and non-namespace attributes.
    * Recognized COROS direct Extensions/Speed is converted from km/h to m/s.
    * Position/AltitudeMeters can supply missing standard altitude in metres.
+   * Use a trackpoint's finite, nonnegative Cadence (including zero) or its own
+   * wrapped Extensions/TPX/RunCadence without scaling. Unwrapped TPX and vendor
+   * TPX/Cadence do not supply cadence.
    * Recorded lap cadence must be directly owned by the lap, never a trackpoint. */
   static getFromXML(
     xml: Document,
@@ -157,13 +160,21 @@ export class EventImporterTCX {
           ) !== -1;
         const samplesInfo = { hasPowerMeter, corosDirectSpeed };
 
-        TCXSampleMapper
-          .filter(sampleMapping => isStreamTypeAllowedForImport(sampleMapping.dataType, streamSelection))
-          .forEach(sampleMapping => {
-          // Should check the children
-          const subjectTrackPointElements = trackPointElements.filter((element: any) => {
-            return sampleMapping.dataType === DataPower.type && hasPowerMeter ||
-              isNumber(sampleMapping.getSampleValue(element, samplesInfo));
+        // The original mapper created streams before checking sample times.
+        // Preserve that order even when no direct reading can be placed on the timeline.
+        const hasDirectCadence =
+          isStreamTypeAllowedForImport(DataCadence.type, streamSelection) &&
+          trackPointElements.some(point => findTCXDirectCadence(point) !== null);
+
+        const mappings = getTCXSampleMapper(hasDirectCadence).filter(mapping =>
+          isStreamTypeAllowedForImport(mapping.dataType, streamSelection)
+        );
+        mappings.forEach(sampleMapping => {
+          const subjectTrackPointElements = trackPointElements.filter(element => {
+            return (
+              (sampleMapping.dataType === DataPower.type && hasPowerMeter) ||
+              isNumber(sampleMapping.getSampleValue(element, samplesInfo))
+            );
           });
           if (subjectTrackPointElements.length) {
             if (activity.hasStreamData(sampleMapping.dataType)) {
@@ -181,7 +192,7 @@ export class EventImporterTCX {
               );
             });
           }
-          });
+        });
         if (activity.hasStreamData(DataPower.type) && activity.getStreamData(DataPower.type).some(isNumber)) {
           captureImportedSensorFillTimes(activity, trackPointElements.flatMap(point => {
             const time = point.getElementsByTagName('Time')[0];
@@ -552,7 +563,7 @@ export class EventImporterTCX {
         }
       }
 
-      const lapCadence = findTCXLapCadence(lapElement);
+      const lapCadence = findTCXDirectCadence(lapElement);
       if (lapCadence !== null) {
         lap.addStat(new DataCadence(lapCadence));
       }

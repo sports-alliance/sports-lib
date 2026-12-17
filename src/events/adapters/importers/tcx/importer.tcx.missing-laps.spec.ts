@@ -7,9 +7,11 @@ import { SportsLib } from '../../../../index';
 import { EventInterface } from '../../../event.interface';
 import { EventImporterTCX } from './importer.tcx';
 
-const document = (activities: string) =>
+const tcxV1 = 'http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v1';
+const tcxV2 = 'http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2';
+const document = (activities: string, namespace = tcxV2) =>
   new DOMParser().parseFromString(
-    `<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2">
+    `<TrainingCenterDatabase xmlns="${namespace}">
       <Activities>${activities}</Activities>
     </TrainingCenterDatabase>`,
     'application/xml'
@@ -24,6 +26,9 @@ const lap = (time: string, seconds: number, metres: number, track = '') =>
   `<Lap StartTime="${time}"><TotalTimeSeconds>${seconds}</TotalTimeSeconds>
     <DistanceMeters>${metres}</DistanceMeters>${track}</Lap>`;
 const summary = lap(start, 60, 125);
+const prefixedSummary = `<tcx:Lap xmlns:tcx="${tcxV2}" StartTime="${start}">
+  <TotalTimeSeconds>60</TotalTimeSeconds><DistanceMeters>125</DistanceMeters>
+</tcx:Lap>`;
 const tracked = lap(
   next,
   30,
@@ -32,6 +37,11 @@ const tracked = lap(
   <Time>${next}</Time><HeartRateBpm><Value>120</Value></HeartRateBpm>
 </Trackpoint></Track>`
 );
+const vendorLap = `<Lap xmlns="urn:vendor" StartTime="${start}">
+  <TotalTimeSeconds>30</TotalTimeSeconds><DistanceMeters>75</DistanceMeters>
+  <Track><Trackpoint><Time>${start}</Time><HeartRateBpm><Value>120</Value></HeartRateBpm></Trackpoint></Track>
+</Lap>`;
+const vendorExtension = `<Extensions>${vendorLap}</Extensions>`;
 
 function originalAndRestored(event: EventInterface) {
   return [event, SportsLib.importFromJSON(JSON.parse(JSON.stringify(event.toJSON())))];
@@ -44,6 +54,11 @@ describe.each([
   it.each([
     ['one lapless activity', lapless],
     ['two lapless activities', lapless + lapless],
+    ['a vendor lap inside Extensions', activity(vendorExtension)],
+    ['a TCX lap inside Extensions', activity(`<Extensions>${summary}</Extensions>`)],
+    ['a direct vendor lap', activity(vendorLap)],
+    ['a v1 lap in a v2 activity', activity(`<Lap xmlns="${tcxV1}"/>`)],
+    ['an activity and lap in a foreign namespace', `<Activity xmlns="urn:vendor">${summary}</Activity>`],
     ['a track outside a lap', activity('<Track/>')]
   ])('rejects %s as empty', async (_, activities) => {
     const result = parse(document(activities));
@@ -60,6 +75,10 @@ describe.each([
     ['last', activity(tracked) + lapless],
     ['between two valid legs', activity(summary) + lapless + activity(tracked)],
     ['after a summary', activity(summary) + lapless],
+    ['before a prefixed summary', lapless + activity(prefixedSummary)],
+    ['after a prefixed summary', activity(prefixedSummary) + lapless],
+    ['a vendor extension before a valid leg', activity(vendorExtension) + activity(summary)],
+    ['a vendor extension after a valid leg', activity(summary) + activity(vendorExtension)],
     ['after a zero-duration lap', activity(lap(start, 0, 0)) + lapless]
   ])('rejects the whole file when the lapless leg is %s', async (_, activities) => {
     const result = parse(document(activities));
@@ -78,6 +97,8 @@ describe.each([
 
   it.each([
     { name: 'no track', source: summary, distance: 125 },
+    { name: 'a TCX-prefixed lap', source: prefixedSummary, distance: 125 },
+    { name: 'a vendor lap and its samples in Extensions', source: summary + vendorExtension, distance: 125 },
     { name: 'an empty track', source: lap(start, 60, 125, '<Track/>'), distance: 125 },
     { name: 'zero distance', source: lap(start, 60, 0), distance: 0 },
     { name: 'a trailing zero-duration lap', source: summary + lap(next, 0, 0), distance: 125 }
@@ -97,6 +118,14 @@ describe.each([
       }
       expect(leg.getAllStreams()).toHaveLength(0);
     }
+  });
+
+  it.each(['', tcxV1])('keeps a legacy summary with namespace %j', async namespace => {
+    const event = await parse(document(activity(summary), namespace));
+    const laps = event.getFirstActivity().getLaps();
+    expect(laps).toHaveLength(1);
+    expect(laps[0].getDuration()?.getValue()).toBe(60);
+    expect(laps[0].getDistance().getValue()).toBe(125);
   });
 
   it('keeps an activity even when its only lap is omitted during aggregation', async () => {

@@ -22,7 +22,7 @@ import { LapTypes } from '../../../../laps/lap.types';
 import { ImporterSuuntoDeviceNames } from '../suunto/importer.suunto.device.names';
 import { ActivityInterface } from '../../../../activities/activity.interface';
 import { TCXSampleMapper } from './importer.tcx.mapper';
-import { findTCXLapCadence, findTCXSpeed, hasCorosDirectSpeed } from './tcx.compatibility';
+import { findTCXLapCadence, findTCXLaps, findTCXSpeed, hasCorosDirectSpeed } from './tcx.compatibility';
 import { EventUtilities } from '../../../utilities/event.utilities';
 import { convertSpeedToPace, convertSpeedToSwimPace, isNumber } from '../../../utilities/helpers';
 import { DataMovingTime } from '../../../../data/data.moving-time';
@@ -91,7 +91,7 @@ export class EventImporterTCX {
         xml.getElementsByTagName('TrainingCenterDatabase')[0].getElementsByTagName('Activity'),
         activityElement => ({
           activityElement,
-          lapElements: Array.from(activityElement.getElementsByTagName('Lap')) as HTMLElement[]
+          lapElements: findTCXLaps(activityElement) as HTMLElement[]
         })
       );
 

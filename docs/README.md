@@ -311,11 +311,6 @@ GPX activity imports retain recorded m/s speed from standard TrackPointExtension
 exporters, preserving zero, gaps and canonical Speed/Pace identities. Activity exports use v2 and keep zero speeds.
 Historical recovery requires original-file reparse and dependent-summary refresh; see the
 [GPX compatibility guide](guides/importing-activities.md#gpx). Saved-route parsing is unchanged.
-
-[TCX imports](guides/importing-activities.md#tcx-and-fit) accept summary laps without tracks. If a file contains
-activities and none has a lap, the import rejects with `EVENT_EMPTY_ERROR`. If only some activities have laps,
-the entire import rejects with `PARSING_LIB_ERROR` to avoid silently dropping a leg.
-
 TCX imports recover recorded speed from an unambiguous ActivityExtension/v2 TPX directly under a trackpoint when
 the Extensions wrapper is missing. Existing canonical Speed/Pace metrics and JSON schemas are unchanged; original-file
 reparsing and summary refreshes recover historical omissions. Normal wrapped extensions retain precedence.
@@ -324,8 +319,15 @@ remain allowed.
 Recognized COROS direct Extensions/Speed is converted from km/h for both streams and lap calculations; other
 creators do not inherit this unit assumption. Position/AltitudeMeters can supply missing standard altitude in metres.
 Both use existing canonical metrics and require original-file reparsing; ambiguous TPX/Cadence units remain unsupported.
-Recorded TCX lap cadence comes only from the lap's own field; a trackpoint can no longer masquerade as a lap summary.
-Historical false lap values need source reparsing; stream-derived cadence summaries keep their existing behavior.
+
+[TCX imports](guides/importing-activities.md#tcx-source-laps) accept summary laps without tracks. If a file contains
+activities and none has a lap, the import rejects with `EVENT_EMPTY_ERROR`. If only some activities have laps,
+the entire import rejects with `PARSING_LIB_ERROR` to avoid silently dropping a leg.
+
+Each TCX trackpoint uses its own valid `Cadence`, including zero, or falls back to its wrapped
+`Extensions/TPX/RunCadence` without scaling. Only the lap's own field supplies recorded lap cadence.
+To recover missed readings or correct historical lap values, reparse the affected TCX files and refresh
+dependent summaries. See [TCX cadence](guides/importing-activities.md#tcx-cadence).
 TSS diagnostics distinguish missing inputs from calculations that cannot return a valid score, preserving the formulas,
 limits and fallback order. See [activity import compatibility](guides/importing-activities.md) and
 [TSS calculations](guides/metrics-and-calculations.md) for source-reparse requirements.

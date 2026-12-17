@@ -1197,36 +1197,6 @@ const tcxEvent = await SportsLib.importFromTCX(tcxDocument);
 const fitEvent = await SportsLib.importFromFit(fitArrayBuffer);
 ```
 
-Both `SportsLib.importFromTCX` and `EventImporterTCX.getFromXML` check for source `Lap` elements before
-building the event. A timed summary lap can stand alone without a `Track`, GPS or sensor samples.
-A zero-duration lap still counts as a source lap even when aggregation omits it from the result.
-
-For a document containing one or more activities, check `error.code` on rejection. The error classes are internal.
-
-- `EVENT_EMPTY_ERROR` means none of the activities has a lap. The importer cannot infer a workout from an
-  `Id` or notes. A caller with a separately verified workout summary can use it in this case.
-- A mix of activities with and without laps rejects the entire document with `PARSING_LIB_ERROR`, in either order.
-  This general code can also signal other parsing problems. Review the input and options or request a complete
-  export. An automatic whole-workout fallback could hide a recorded leg.
-
-Both missing-lap errors have `event === null`. For example, a caller can reserve `null` for the empty case
-and propagate all other failures for review.
-
-```ts
-async function readTCX(xml: XMLDocument) {
-  try {
-    return await SportsLib.importFromTCX(xml);
-  } catch (error) {
-    if (error instanceof Error && 'code' in error && error.code === 'EVENT_EMPTY_ERROR') {
-      return null;
-    }
-    throw error;
-  }
-}
-```
-
-Successful imports need no reparse or migration for this change.
-
 TCX sport values use the canonical activity-type resolver. Unrecognized, missing or blank sports become
 `Unknown Sport`; recognized Running/Biking values retain existing indoor detection when GPS is absent.
 Reparse original TCX to correct previously missing sport classifications, then refresh consuming summaries.
@@ -1265,14 +1235,59 @@ can change terrain-derived metrics. No TSS calibration is invented. Canonical me
 schemas remain unchanged. Reparse original
 TCX files and refresh dependent summaries to recover historical omissions; no token migration is required.
 
-`Trackpoint/Extensions/TPX/Cadence` is **not** treated as an alias for standard Cadence/RunCadence. Its exporter
-convention may count both feet rather than complete cycles; units must be established before adding a conversion.
-Standard trackpoint Cadence and TPX RunCadence retain their existing behavior, including activity-aware Stroke Rate.
+### TCX source laps
+
+Both `SportsLib.importFromTCX` and `EventImporterTCX.getFromXML` check for source `Lap` elements before
+building the event. A timed summary lap can stand alone without a `Track`, GPS or sensor samples.
+A zero-duration lap still counts as a source lap even when aggregation omits it from the result.
+
+For a document containing one or more activities, check `error.code` on rejection. The error classes are internal.
+
+- `EVENT_EMPTY_ERROR` means none of the activities has a lap. The importer cannot infer a workout from an
+  `Id` or notes. A caller with a separately verified workout summary can use it in this case.
+- A mix of activities with and without laps rejects the entire document with `PARSING_LIB_ERROR`, in either order.
+  This general code can also signal other parsing problems. Review the input and options or request a complete
+  export. An automatic whole-workout fallback could hide a recorded leg.
+
+Both missing-lap errors have `event === null`. For example, a caller can reserve `null` for the empty case
+and propagate all other failures for review.
+
+```ts
+async function readTCX(xml: XMLDocument) {
+  try {
+    return await SportsLib.importFromTCX(xml);
+  } catch (error) {
+    if (error instanceof Error && 'code' in error && error.code === 'EVENT_EMPTY_ERROR') {
+      return null;
+    }
+    throw error;
+  }
+}
+```
+
+Successful imports need no reparse or migration for this change.
+
+### TCX cadence
+
+The importer chooses one cadence reading per trackpoint before filling gaps. It uses `Trackpoint/Cadence`
+when present and valid, including zero. Otherwise it checks `Trackpoint/Extensions/TPX/RunCadence` on
+the same point. Both fields require a finite, nonnegative number. Blank values count as missing.
+For example, a direct reading of 85 followed by a wrapped reading of 86 produces `[85, 86]` in one stream.
+
+Values keep their recorded scale. The usual sport rules map them to `Cadence` or `Stroke Rate`.
+An unwrapped `TPX` cannot supply cadence. The vendor field `Trackpoint/Extensions/TPX/Cadence` remains
+unsupported because its units may count both feet instead of complete cycles.
+
+Earlier imports could miss readings when one point had valid direct cadence and another in the same activity
+relied on wrapped `RunCadence`. Check for that pattern before reparsing. Two fields on the same point alone
+do not indicate a missed reading. Reparse affected original TCX files and refresh dependent summaries.
+Saved JSON cannot restore omitted readings. The metric names, units and native JSON schema are unchanged.
+
 Recorded lap cadence is read only from a single, finite, nonnegative `Cadence` directly owned by that lap,
 in the lap's TCX namespace (including existing v1 and unnamespaced legacy documents). Trackpoint values cannot
 supply that field, even when they appear before the recorded lap value. This also prevents unsupported TPX/Cadence
-from entering through the lap-summary path. Existing stream-derived averages and explicit LX AvgRunCadence remain
-unchanged. The existing lap-stat token is retained; reparse the original TCX to remove historical false lap values.
+from entering through the lap-summary path. Explicit `LX/AvgRunCadence` still takes precedence over a
+stream-derived average. Reparse the original TCX to correct historical false lap values.
 See [#156](https://github.com/sports-alliance/sports-lib/issues/156).
 
 ### Recorded timing and sensor coverage

@@ -46,6 +46,8 @@ export class SportsLib {
   /**
    * Imports a TCX event. Each trackpoint prefers valid direct Cadence, including zero,
    * and falls back to its own wrapped Extensions/TPX/RunCadence without scaling.
+   * Set `options.tcx.inferIndoorWithoutPosition` to false to keep the resolved sport
+   * when an activity has no recorded positions.
    * @param xmlDocument Parsed TCX document.
    * @param options
    * @returns An event that can include summary laps without tracks. For documents containing

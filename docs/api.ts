@@ -148,6 +148,7 @@ export { ActivityParsingOptions } from '../src/activities/activity-parsing-optio
 export type {
   ActivityParsingOptionsInput,
   ActivityParsingStreamOptions,
+  ActivityParsingTCXOptions,
   ActivityParsingTssOptions,
   ActivityParsingTssOverridesOptions
 } from '../src/activities/activity-parsing-options';

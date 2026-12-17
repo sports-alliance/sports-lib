@@ -311,6 +311,11 @@ GPX activity imports retain recorded m/s speed from standard TrackPointExtension
 exporters, preserving zero, gaps and canonical Speed/Pace identities. Activity exports use v2 and keep zero speeds.
 Historical recovery requires original-file reparse and dependent-summary refresh; see the
 [GPX compatibility guide](guides/importing-activities.md#gpx). Saved-route parsing is unchanged.
+
+[TCX imports](guides/importing-activities.md#tcx-and-fit) infer indoor running, cycling and rowing by default
+when an activity has no positions. For files with omitted or redacted coordinates, set
+`tcx.inferIndoorWithoutPosition` to `false` to keep the resolved sport.
+
 TCX imports recover recorded speed from an unambiguous ActivityExtension/v2 TPX directly under a trackpoint when
 the Extensions wrapper is missing. Existing canonical Speed/Pace metrics and JSON schemas are unchanged; original-file
 reparsing and summary refreshes recover historical omissions. Normal wrapped extensions retain precedence.

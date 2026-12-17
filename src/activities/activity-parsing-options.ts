@@ -13,6 +13,16 @@ export interface ActivityParsingStreamOptions {
   includeTypes?: string[];
 }
 
+/** Controls sport detection for TCX imports. */
+export interface ActivityParsingTCXOptions {
+  /**
+   * Infer Indoor Running, Indoor Cycling or Indoor Rowing when an activity has no
+   * trackpoint Position. Defaults to true. Set to false to keep the resolved sport
+   * when coordinates may have been omitted or redacted.
+   */
+  inferIndoorWithoutPosition?: boolean;
+}
+
 export interface ActivityParsingTssOverridesOptions {
   /** Independent FTP in watts. Same-activity FTP estimates never supply power TSS. */
   functionalThresholdPower?: number;
@@ -36,6 +46,7 @@ export interface ActivityParsingTssOptions {
 
 export interface ActivityParsingOptionsInput {
   streams?: ActivityParsingStreamOptions;
+  tcx?: ActivityParsingTCXOptions;
   tss?: ActivityParsingTssOptions;
   maxActivityDurationDays?: number;
   generateUnitStreams?: boolean;
@@ -57,6 +68,7 @@ export class ActivityParsingOptions {
     fixAbnormal: { speed?: boolean };
     includeTypes?: string[];
   };
+  public tcx?: Required<ActivityParsingTCXOptions>;
   public tss?: {
     overrides: ActivityParsingTssOverridesOptions;
     preserveImportedTss: boolean;
@@ -96,6 +108,10 @@ export class ActivityParsingOptions {
     if (options.streams?.includeTypes) {
       this.streams.includeTypes = [...options.streams.includeTypes];
     }
+
+    this.tcx = {
+      inferIndoorWithoutPosition: options.tcx?.inferIndoorWithoutPosition ?? true
+    };
 
     this.tss = {
       overrides: {

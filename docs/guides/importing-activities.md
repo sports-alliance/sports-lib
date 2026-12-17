@@ -1197,9 +1197,26 @@ const tcxEvent = await SportsLib.importFromTCX(tcxDocument);
 const fitEvent = await SportsLib.importFromFit(fitArrayBuffer);
 ```
 
-TCX sport values use the canonical activity-type resolver. Unrecognized, missing or blank sports become
-`Unknown Sport`; recognized Running/Biking values retain existing indoor detection when GPS is absent.
-Reparse original TCX to correct previously missing sport classifications, then refresh consuming summaries.
+TCX imports resolve each activity's `Sport` independently. Unrecognized, missing or blank sports become
+`Unknown Sport`. By default, when no trackpoint in an activity contains a `Position` element, Running, Biking
+and Rowing become Indoor Running, Indoor Cycling and Indoor Rowing respectively. Filtering the output streams
+does not affect this decision.
+
+If the exporter omitted or redacted coordinates, disable this inference for that import. Both
+`SportsLib.importFromTCX` and `EventImporterTCX.getFromXML` accept the same options.
+
+```ts
+import { ActivityParsingOptions, SportsLib } from '@sports-alliance/sports-lib';
+
+const options = new ActivityParsingOptions({ tcx: { inferIndoorWithoutPosition: false } });
+const event = await SportsLib.importFromTCX(tcxDocument, options);
+```
+
+With this option, Running, Biking and Rowing resolve to Running, Cycling and Rowing. Explicitly indoor sports
+stay indoor. The resolved type also determines the `trainer` flag and feeds sport-specific calculations such
+as durability. Native JSON stores the resolved sport in the activity and event summary. Existing imports need
+no migration. To change a previous classification, reparse the original TCX with the desired option and
+refresh dependent summaries.
 
 TCX also recovers recorded speed when a trackpoint directly contains a single `TPX` in the
 `http://www.garmin.com/xmlschemas/ActivityExtension/v2` namespace but omits the `Extensions` wrapper.

@@ -71,6 +71,8 @@ export class EventImporterTCX {
   /** Import TCX using whole-lap track bounds for elapsed time and the recorded
    * timer for active duration, retaining a valid explicit lap start. Resolve known sport aliases
    * to their canonical type and preserve unrecognized or absent sports as Unknown Sport.
+   * By default, infer indoor sports from missing positions per activity before filtering streams.
+   * Set `tcx.inferIndoorWithoutPosition` to false to keep the resolved sport.
    * Recover finite, nonnegative speed from a single directly owned ActivityExtension/v2 TPX when
    * Extensions is absent, retaining wrapped precedence and canonical Speed/Pace metrics.
    * Compatibility scalars reject competing namespace lookalikes and non-namespace attributes.
@@ -148,8 +150,9 @@ export class EventImporterTCX {
           []
         );
 
-        // Update activity type to indoor when no GPS data detected
-        activity = this.updateActivityTypeCaseIndoor(hasGpsData, activity);
+        if (options.tcx?.inferIndoorWithoutPosition !== false) {
+          activity = this.updateActivityTypeCaseIndoor(hasGpsData, activity);
+        }
 
         if (
           !activity.getDistance()?.getValue() &&

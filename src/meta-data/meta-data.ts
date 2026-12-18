@@ -3,12 +3,14 @@ import {
   GarminAPIEventMetaDataInterface,
   ServiceNames,
   SuuntoAppEventMetaDataInterface,
+  GoogleHealthAPIEventMetaDataInterface,
   WahooAPIEventMetaDataInterface
 } from './event-meta-data.interface';
 import {
   COROSAPIEventMetaDataJsonInterface,
   GarminAPIEventMetaDataJsonInterface,
   SuuntoAppEventMetaDataJsonInterface,
+  GoogleHealthAPIEventMetaDataJsonInterface,
   WahooAPIEventMetaDataJsonInterface
 } from './meta-data.json.interface';
 
@@ -101,6 +103,27 @@ export class WahooAPIEventMetaData implements WahooAPIEventMetaDataInterface {
       serviceEdited: this.serviceEdited,
       serviceFitnessAppID: this.serviceFitnessAppID,
       serviceName: this.serviceName,
+      date: this.date.getTime()
+    };
+  }
+}
+
+/** Google Health import provenance. Keep this metadata private to the account owner. */
+export class GoogleHealthAPIEventMetaData implements GoogleHealthAPIEventMetaDataInterface {
+  readonly serviceName = ServiceNames.GoogleHealthAPI;
+
+  constructor(
+    public serviceWorkoutID: string,
+    public serviceUserID: string,
+    public date: Date
+  ) {}
+
+  /** Serialize only the source identity and import time, without device or credential data. */
+  toJSON(): GoogleHealthAPIEventMetaDataJsonInterface {
+    return {
+      serviceName: this.serviceName,
+      serviceWorkoutID: this.serviceWorkoutID,
+      serviceUserID: this.serviceUserID,
       date: this.date.getTime()
     };
   }

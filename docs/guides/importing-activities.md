@@ -1827,3 +1827,16 @@ Activities expose one-second streams and typed stats. Read numeric values with `
 selects feet, while serialized source values remain meters.
 
 For stream filtering, generated streams, training-stress settings, and FIT device compaction, see [Configure parsing](parsing-options.md). Planned courses are separate models; see [Work with routes](routes.md).
+
+## Google Health import metadata
+
+Use `ServiceNames.GoogleHealthAPI` for the provider that delivered an exercise. Update exhaustive mappings over `ServiceNames` when upgrading. Existing values and parser defaults are unchanged. No historical reparse or migration is needed.
+
+```ts
+import { GoogleHealthAPIEventMetaData } from '@sports-alliance/sports-lib';
+
+const source = new GoogleHealthAPIEventMetaData('9273372036854775808', '000123', new Date());
+const privateMetadata = source.toJSON();
+```
+
+Supply the exercise ID and Health user ID as strings to preserve precision. Keep this record private and separate from any shared event. Importing TCX alone cannot establish the source account, recording device or permissions. The calling application owns OAuth and API access.

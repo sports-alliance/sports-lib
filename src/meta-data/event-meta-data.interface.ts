@@ -4,6 +4,7 @@ import {
   EventMetaDataJsonInterface,
   GarminAPIEventMetaDataJsonInterface as GarminAPIEventMetaDataJsonInterface,
   SuuntoAppEventMetaDataJsonInterface,
+  GoogleHealthAPIEventMetaDataJsonInterface,
   WahooAPIEventMetaDataJsonInterface
 } from './meta-data.json.interface';
 
@@ -49,9 +50,18 @@ export interface WahooAPIEventMetaDataInterface extends EventMetaDataInterface {
   toJSON(): WahooAPIEventMetaDataJsonInterface;
 }
 
+/** Private source identity for a Google Health exercise. Preserve both IDs as opaque strings. */
+export interface GoogleHealthAPIEventMetaDataInterface extends EventMetaDataInterface {
+  serviceWorkoutID: string;
+  serviceUserID: string;
+  toJSON(): GoogleHealthAPIEventMetaDataJsonInterface;
+}
+
+/** Provider that delivered the recording, independent of the recording device. */
 export enum ServiceNames {
   SuuntoApp = 'Suunto app',
   GarminAPI = 'Garmin API',
   COROSAPI = 'COROS API',
-  WahooAPI = 'Wahoo API'
+  WahooAPI = 'Wahoo API',
+  GoogleHealthAPI = 'Google Health API'
 }

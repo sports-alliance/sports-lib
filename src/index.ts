@@ -245,6 +245,7 @@ export * from './laps/lap.json.interface';
 export * from './laps/lap.types';
 export * from './meta-data/event-meta-data.interface';
 export * from './meta-data/meta-data';
+export type { GoogleHealthAPIEventMetaDataJsonInterface } from './meta-data/meta-data.json.interface';
 export * from './privacy/privacy.class.interface';
 export * from './routes';
 export * from './serializable/serializable.class.interface';

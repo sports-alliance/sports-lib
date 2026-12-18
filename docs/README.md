@@ -1,5 +1,7 @@
 # Sports Lib documentation
 
+[Google Health import metadata](guides/importing-activities.md#google-health-import-metadata) preserves the source of a recorded exercise separately from its device.
+
 Altitude, ascent and descent support an independent metres/feet display preference without changing canonical stored
 metres. See [elevation display units](guides/metrics-and-calculations.md#elevation-display-units).
 

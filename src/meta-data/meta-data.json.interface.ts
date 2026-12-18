@@ -33,3 +33,9 @@ export interface WahooAPIEventMetaDataJsonInterface extends EventMetaDataJsonInt
   serviceEdited?: boolean;
   serviceFitnessAppID?: number;
 }
+
+/** Private Google Health recording identifiers and import date in epoch milliseconds. */
+export interface GoogleHealthAPIEventMetaDataJsonInterface extends EventMetaDataJsonInterface {
+  serviceWorkoutID: string;
+  serviceUserID: string;
+}

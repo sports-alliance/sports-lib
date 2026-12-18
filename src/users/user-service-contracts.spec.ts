@@ -6,13 +6,15 @@ import {
 } from '..';
 
 describe('user service contracts', () => {
-  it('exposes Wahoo in the complete service-name registry', () => {
+  it('exposes every supported provider in the service-name registry', () => {
     expect(Object.values(ServiceNames)).toEqual([
       ServiceNames.SuuntoApp,
       ServiceNames.GarminAPI,
       ServiceNames.COROSAPI,
-      ServiceNames.WahooAPI
+      ServiceNames.WahooAPI,
+      ServiceNames.GoogleHealthAPI
     ]);
+    expect(ServiceNames.GoogleHealthAPI).toBe('Google Health API');
     expect(ServiceNames.WahooAPI).toBe('Wahoo API');
   });
 

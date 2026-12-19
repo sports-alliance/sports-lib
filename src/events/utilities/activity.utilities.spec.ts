@@ -398,12 +398,7 @@ describe('Activity Utilities', () => {
   });
 
   it('should get the correct loss for a DataType with a set of points of non data', () => {
-    event
-      .getFirstActivity()
-      .getAllStreams()
-      .push(
-        new Stream(DataAltitude.type, [400, 200, 300, 100]) // loos 0, 200, 0, 400
-      );
+    event.getFirstActivity().addStream(new Stream(DataAltitude.type, [400, 200, 300, 100]));
     expect(ActivityUtilities.getActivityDataTypeLoss(event.getFirstActivity(), DataAltitude.type)).toBe(400);
   });
 

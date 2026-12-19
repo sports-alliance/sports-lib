@@ -892,6 +892,29 @@ async function controlMode(output, label) {
     case 'packed':
       views = original.map(view => Object.freeze(Array.from(view)));
       break;
+    case 'packed-push':
+      views = original.map(view => {
+        const copy = [];
+
+        for (let index = 0; index < view.length; index++) {
+          if (Object.hasOwn(view, index)) copy.push(view[index]);
+          else copy.length++;
+        }
+
+        return Object.freeze(copy);
+      });
+      break;
+    case 'uniform-holey':
+      views = original.map(view => {
+        const copy = new Array(view.length);
+
+        for (let index = 0; index < view.length; index++) {
+          if (Object.hasOwn(view, index)) copy[index] = view[index];
+        }
+
+        return Object.freeze(copy);
+      });
+      break;
     case 'proxy':
       views = original.map(
         view =>
@@ -964,7 +987,7 @@ async function controlMode(output, label) {
 
 async function controls(output) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'sports-lib-controls-'));
-  const forward = ['original', 'plain', 'frozen', 'packed', 'proxy', 'descriptors'];
+  const forward = ['original', 'plain', 'frozen', 'packed', 'packed-push', 'uniform-holey', 'proxy', 'descriptors'];
   const order = [...forward, ...forward.slice().reverse()];
   const runs = [];
 

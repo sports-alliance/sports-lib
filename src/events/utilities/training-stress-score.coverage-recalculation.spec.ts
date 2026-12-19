@@ -88,7 +88,7 @@ describe('explicit calculated NP reevaluation', () => {
     expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(200);
     expect(evaluate(activity).automatic.method === 'POWER').toBe(type === ActivityTypes.Walking);
     expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(200);
-    power.getData().fill(100);
+    power.setData(Array(power.getData().length).fill(100));
     expect(evaluate(activity).automatic.method === 'POWER').toBe(type === ActivityTypes.Walking);
     expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(100);
     expect(activity.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(calibrated ? 0.4 : undefined);
@@ -134,12 +134,12 @@ describe('explicit calculated NP reevaluation', () => {
     expect(evaluate(activity).automatic).toMatchObject({ method: 'IMPORTED', score: imported });
     expect(activity.getStat(DataPowerNormalized.type)).toBe(np);
   });
-  it('recomputes caller-owned power streams after direct edits, preserving a new zero result', () => {
+  it('recomputes caller-owned power streams after explicit replacement, preserving a new zero result', () => {
     const activity = new Activity(new Date(0), new Date(3600000), ActivityTypes.Cycling, new Creator('Synthetic'),
       new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPower: 250 } } }));
     const power = activity.createStream(DataPower.type); power.setData(Array(3601).fill(250)); activity.addStream(power);
     expect(evaluate(activity).automatic.score).toBe(100);
-    power.getData().fill(0);
+    power.setData(Array(power.getData().length).fill(0));
     expect(evaluate(activity).automatic).toMatchObject({ method: 'POWER', score: 0 });
   });
 });

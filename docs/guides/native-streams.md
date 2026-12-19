@@ -1,0 +1,95 @@
+# Native timestamped activity streams (24.0 foundation)
+
+The native stream foundation introduces activity-relative milliseconds and preserves supplied observations before
+projection. Existing import adapters and calculations continue using their established one-second representation at
+this milestone. Source extraction and native JSON, editing, transfer and calculations are subsequent milestones.
+
+## Creating and reading a native stream
+
+```ts
+import { Stream } from '@sports-alliance/sports-lib';
+
+const hr = Stream.fromSamples('Heart Rate', [
+  { time: 100, value: 117 },
+  { time: 400, value: 118 },
+  { time: 850, value: 119 },
+  { time: 2100, value: 121 },
+  { time: 2600, value: 122 }
+]);
+
+hr.getSamples();                                    // all five observations
+hr.getData();                                       // [118, 119, 121, 122]
+hr.getData({ resolution: 1000 });                    // [119, null, 122]
+hr.getData({ resolution: 500 });                     // [118, 119, null, null, 121, 122]
+hr.getData({ resolution: 1000, aggregation: 'average' }); // [118, null, 121.5]
+```
+
+`fromSamples` requires finite times in nondecreasing order. Duplicate timestamps retain input order and separate
+identities. IDs are local to a stream recording revision. Supply unique string or integer IDs when you have them,
+or use the automatically assigned numeric positions. A recording replacement advances the revision. `clone()`
+retains the original recording revision and identities and owns its recording independently.
+
+Values retain genuine zero and nonfinite numbers. Supply `validity: 'invalid'` to preserve an explicit invalid
+observation, including a supplied invalid null or finite value. A null with no specified validity is a missing
+position. Consumers can inspect `origin` (`recorded`, `calculated`, `ibi-derived`, `repaired`, `edited`, or `unknown`).
+Original data constructed with the legacy one-second constructor is marked `unknown`, and its empty grid slots are
+omitted from original-observation reads. Historical arrays may already contain display fills or lost information.
+
+`forEachSample((value, time, id, validity, origin, evidence) => ...)` traverses stored observations without creating
+sample objects. Both native read methods accept inclusive `start` and exclusive `end` elapsed bounds. Native evidence
+can include source and sensor identifiers, recording segment, source precision, acquisition position, counters,
+coordinate quality, and explicit starting or ending intervals with millisecond durations. Stream-level timing
+can hold a verified or nominal acquisition declaration and explicit discontinuities. The `getNativeSampling()`
+layout is regular only if the stored timestamps can be exactly reconstructed from the start and period. Otherwise,
+the stream retains a compact timestamp array. Recording frequency alone does not establish acquisition frequency.
+
+## Compatibility and custom views
+
+Existing `getData()` and `activity.getStreamData(type)` keep the legacy nearest-second grid. The boolean filtering
+and time/duration overloads remain supported. Explicit sampling uses fixed buckets aligned to activity elapsed zero.
+Range bounds use `[start, end)` and return intersecting buckets, including partial boundary buckets. Only observations
+inside the requested range contribute. With no end, all buckets through the final stored position are included.
+
+Aggregation is `first`, `last` (default), `average`, `min`, or `max` over valid finite observations. Custom sampling
+ignores the optional historical stream filter and does not change original samples. Filling defaults to `none`.
+`previous` holds the previous bucket value, and `linear` interpolates between two nonempty bucket values. Both respect
+explicit invalid observations and structural discontinuities. Previous fill limits the elapsed distance to the
+previous observation, and linear fill limits the distance between its surrounding observations. `maxFillGap` is in
+milliseconds. Omitting it leaves the additional gap limit unbounded. Requested views are limited to ten million slots.
+
+Raw IBI keeps the existing beat-array compatibility reads, with explicit beat-ending or legacy cumulative timing
+available through native reads. Ordinary sensor occupancy is independent of raw IBI.
+
+## Read ownership and migration
+
+Unfiltered compatibility and custom views are cached frozen arrays. Existing boolean overload signatures remain
+array-typed for consumer compatibility. Treat their contents as read-only. Attempting to write to a frozen view
+throws in strict JavaScript. `setData(values)` is the explicit replacement operation for a legacy one-second stream.
+`setDataAtIndex(index, value)` is the compatibility grid edit used by `Activity.addDataToStream()`; it rejects native
+streams whose duplicate or fractional observations would make an index edit ambiguous. Native identity-based edits
+will be provided by the next milestone.
+
+Filters receive detached arrays and may return an altered read result without affecting stored measurements.
+`releaseCachedViews()` releases derived projections and custom views. A legacy one-second read can directly reuse
+its protected original grid. Custom caching retains at most four views of at most 50,000 entries each. A request
+larger than that is served without retention. Replacement invalidates cached views and legacy interval weights.
+
+The current `toJSON()` retains its historical shape and is a projected, lossy representation of a manually created
+native stream. Full-precision versioned persistence belongs to the data-preservation milestone. Existing imported
+stats, scoring and GPX behavior are subject to the 23.x calculation and export semantics until their planned migration.
+
+## Checkpoint comparisons
+
+Build the selected revision and capture the fixture corpus and performance measurements with an explicit external evidence path.
+Run the same command with the same Node runtime and repetition count for the candidate. Keep recording-level captures private.
+
+```sh
+npm run build
+node --expose-gc scripts/native-stream-checkpoint.mjs capture /tmp/reference-private.json 11
+node --expose-gc scripts/native-stream-checkpoint.mjs compare /tmp/reference-private.json /tmp/candidate-private.json /tmp/comparison.md
+```
+
+The comparison reports aggregate values, method and eligibility differences, performance distributions and measured budgets.
+It accepts an optional final Markdown assessment argument for the milestone's decision compliance and human-review guidance.
+Set `SPORTSLIB_CAPTURE_ROOT` and `SPORTSLIB_CAPTURE_REVISION` together to compare against an archived, built reference.
+The optional third capture argument is an authorized external corpus directory. No recording-level data belongs in source control.

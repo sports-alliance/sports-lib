@@ -4,7 +4,7 @@ import { DataHeartRate } from '../../../data/data.heart-rate';
 
 interface Coverage {
   stream: StreamInterface;
-  data: (number | null)[];
+  revision: number;
   first: number;
   last: number;
   invalid: Set<number>;
@@ -18,7 +18,8 @@ export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface):
   if (!activity.hasStreamData(DataHeartRate.type)) return;
   const stream = activity.getStream(DataHeartRate.type), data = stream.getData();
   const prior = coverage.get(activity);
-  if (prior?.stream === stream && prior.data === data) return;
+
+  if (prior?.stream === stream && prior.revision === stream.getRecordingRevision() && !stream.hasFilter()) return;
   let first = Infinity, last = -1;
   const invalid = new Set<number>();
   data.forEach((value, index) => {
@@ -26,13 +27,13 @@ export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface):
     first = Math.min(first, index); last = index;
     if (!Number.isFinite(value) || value <= 0) invalid.add(index);
   });
-  coverage.set(activity, { stream, data, first, last, invalid });
+  coverage.set(activity, { stream, revision: stream.getRecordingRevision(), first, last, invalid });
 }
 
 export function retainHeartRateCoverageAfterFill(activity: ActivityInterface): void {
   const entry = coverage.get(activity);
   if (entry && activity.hasStreamData(DataHeartRate.type) && activity.getStream(DataHeartRate.type) === entry.stream) {
-    entry.data = entry.stream.getData();
+    entry.revision = entry.stream.getRecordingRevision();
   }
 }
 
@@ -40,7 +41,8 @@ export function getHeartRateSamplesWithCoverage(activity: ActivityInterface): Ar
   if (!activity.hasStreamData(DataHeartRate.type)) return [];
   const stream = activity.getStream(DataHeartRate.type), data = stream.getData();
   const candidate = coverage.get(activity);
-  const bounds = candidate?.stream === stream && candidate.data === data ? candidate : undefined;
+  const bounds = candidate?.stream === stream && candidate.revision === stream.getRecordingRevision() && !stream.hasFilter() ? candidate : undefined;
+
   return data.flatMap((value, duration) => {
     if (typeof value !== 'number' || bounds && (duration < bounds.first || duration > bounds.last)) return [];
     return [{ duration, value: bounds?.invalid.has(duration) ? NaN : value }];

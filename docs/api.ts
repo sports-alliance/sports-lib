@@ -350,14 +350,29 @@ export type {
 export { RouteFileUtilities } from '../src/routes/route-file.utilities';
 export { RouteUtilities } from '../src/routes/route.utilities';
 
-/** Sparse stream values with optional elapsed-interval evidence for calculated rates.
- * Native JSON retains interval weights; replacing data invalidates them.
+/** Timestamped native observations and protected compatibility views.
+ * Existing JSON retains legacy interval weights; replacing data invalidates them.
  * @category Streams, stats, and data
  */
 export { Stream } from '../src/streams/stream';
 export type { StreamDataItem, StreamInterface } from '../src/streams/stream.interface';
 export type { StreamJSONInterface, StreamIntervalSupport } from '../src/streams/stream';
 export type { StreamFilterInterface } from '../src/streams/stream.filter.interface';
+
+export type {
+  SampleValidity,
+  SampleOrigin,
+  SampleId,
+  SampleEvidence,
+  NativeSampleInput,
+  NativeSample,
+  NativeTimingEvidence,
+  NativeSampling,
+  NativeSampleVisitor,
+  NativeSampleRange,
+  StreamSamplingOptions
+} from '../src/streams/native-stream';
+
 export type { StatsClassInterface } from '../src/stats/stats.class.interface';
 /** Shared summary serialization omits non-finite scalar numbers while preserving finite zero and structured stats. */
 export { StatsUtilities } from '../src/stats/stats.utilities';

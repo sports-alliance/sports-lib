@@ -19,9 +19,9 @@ describe('Activity Duration Stream', () => {
     // Add a distance stream with some data
     const distanceStream = activity.createStream(DataDistance.type);
     // Data at 0s, 5s, 10s
-    distanceStream.getData()[0] = 0;
-    distanceStream.getData()[5] = 50;
-    distanceStream.getData()[10] = 100;
+    distanceStream.setDataAtIndex(0, 0);
+    distanceStream.setDataAtIndex(5, 50);
+    distanceStream.setDataAtIndex(10, 100);
     activity.addStream(distanceStream);
 
     const durationStream = activity.generateDurationStream();
@@ -57,7 +57,7 @@ describe('Activity Duration Stream', () => {
 
     // Let's create a custom stream
     const customStream = activity.createStream('Custom');
-    customStream.getData()[2] = 123;
+    customStream.setDataAtIndex(2, 123);
     activity.addStream(customStream);
 
     const durationStream = activity.generateDurationStream(['Custom']);

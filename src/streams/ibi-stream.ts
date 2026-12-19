@@ -1,5 +1,12 @@
 import { Stream, StreamJSONInterface } from './stream';
 import { StreamDataItem } from './stream.interface';
+import {
+  NativeSampleRange,
+  NativeSampleVisitor,
+  NativeSampling,
+  sampleValidity,
+  validateSampleRange
+} from './native-stream';
 
 /** Irregular intervals in milliseconds, optionally retaining explicit elapsed end timestamps. */
 export class IBIStream extends Stream {
@@ -8,6 +15,7 @@ export class IBIStream extends Stream {
   /** Legacy arrays use cumulative timing. Explicit timestamps preserve gaps and activity offsets. */
   constructor(data?: (number | null)[], sampleTimes?: readonly number[]) {
     super('IBI', data);
+
     if (sampleTimes) {
       if (
         sampleTimes.length !== this.data.length ||
@@ -15,6 +23,7 @@ export class IBIStream extends Stream {
       ) {
         throw new RangeError('IBI sample times must be finite, ordered and aligned with intervals');
       }
+
       this.sampleTimes = [...sampleTimes];
     }
   }
@@ -22,7 +31,59 @@ export class IBIStream extends Stream {
   /** Replacing data invalidates previous explicit timing. */
   override setData(data: (number | null)[]): this {
     this.sampleTimes = undefined;
+
     return super.setData(data);
+  }
+
+  override clone(type = this.type): Stream {
+    if (type !== this.type) return Stream.fromSamples(type, this.getSamples());
+    const result = new IBIStream(this.data, this.sampleTimes);
+    result.revision = this.revision;
+
+    return result;
+  }
+
+  override getNativeSampling(): NativeSampling {
+    return { kind: 'irregular' };
+  }
+
+  override setDataAtIndex(index: number, value: number): this {
+    this.sampleTimes = undefined;
+
+    return super.setDataAtIndex(index, value);
+  }
+
+  /** Original beat-ending positions, with inferred cumulative timing only for legacy beat arrays. */
+  override forEachSample(visitor: NativeSampleVisitor, range?: NativeSampleRange): void {
+    validateSampleRange(range);
+    let cumulative = 0;
+    this.data.forEach((value, index) => {
+      const valid = value !== null && Number.isFinite(value) && value > 0;
+
+      if (valid) cumulative += value!;
+      const time = this.sampleTimes?.[index] ?? cumulative;
+
+      if (time < (range?.start ?? -Infinity) || time >= (range?.end ?? Infinity)) return;
+      visitor(
+        value,
+        time,
+        index,
+        valid ? 'valid' : value === null ? sampleValidity(value) : 'invalid',
+        this.sampleTimes ? 'recorded' : 'unknown',
+        valid ? { interval: { direction: 'ending', durationMs: value! } } : undefined
+      );
+    });
+  }
+
+  protected override lastNativeTime(): number | undefined {
+    if (this.sampleTimes) return this.sampleTimes[this.sampleTimes.length - 1];
+
+    if (!this.data.length) return undefined;
+
+    return this.data.reduce<number>(
+      (total, value) => total + (value !== null && Number.isFinite(value) && value > 0 ? value : 0),
+      0
+    );
   }
 
   /** Copy of explicit elapsed end timestamps, or null for cumulative arrays. */
@@ -38,18 +99,26 @@ export class IBIStream extends Stream {
     if (this.sampleTimes && this.sampleTimes.length !== this.data.length)
       throw new RangeError('IBI data and sample times are no longer aligned');
     let cumulative = 0;
+
     return this.data.reduce<StreamDataItem[]>((result, value, index) => {
       if (typeof value === 'number' && Number.isFinite(value) && value > 0) cumulative += value;
       const time = (this.sampleTimes?.[index] ?? cumulative) + offset;
+
       if (onlyNumeric && (value === null || !Number.isFinite(value))) return result;
+
       if (filterInfinity && (value === Infinity || value === -Infinity)) return result;
       result.push({ time, value });
+
       return result;
     }, []);
   }
 
   /** Preserve raw/legacy beat-array JSON and optional elapsed end times, without a regular-sampling label. */
   override toJSON(): StreamJSONInterface {
-    return { type: this.type, data: this.data, ...(this.sampleTimes ? { sampleTimes: [...this.sampleTimes] } : {}) };
+    const json: StreamJSONInterface = { type: this.type, data: this.data.slice() };
+
+    if (this.sampleTimes) json.sampleTimes = [...this.sampleTimes];
+
+    return json;
   }
 }

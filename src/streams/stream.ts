@@ -3,29 +3,131 @@ import { isNumber } from '../events/utilities/helpers';
 import { DynamicDataLoader } from '../data/data.store';
 import { StreamFilterInterface } from './stream.filter.interface';
 
+import {
+  NativeObservations,
+  NativeSample,
+  NativeSampleInput,
+  NativeSampleRange,
+  NativeSampleVisitor,
+  NativeSampling,
+  NativeTimingEvidence,
+  StreamSamplingOptions,
+  sampleValidity,
+  validateSampleRange
+} from './native-stream';
+import { sampleBuckets, samplingRequest } from './stream-sampling';
+
 export class Stream implements StreamInterface {
   public readonly type: string;
   protected data: (number | null)[] = [];
+  private native: NativeObservations | undefined = undefined;
   private intervalSupport?: StreamIntervalSupport;
-
+  protected revision = 0;
+  private compatibility: (number | null)[] | undefined = undefined;
+  private defaultRead: (number | null)[] | undefined = undefined;
+  private dataProtected = false;
+  private customViews?: Map<string, (number | null)[]>;
   protected filter: StreamFilterInterface | null = null;
 
-  /** Optional interval evidence belongs only to calculated rates, never to filled sensor readings. */
+  /** Legacy one-second input: ownership is copied and original measurement provenance is unknown. */
   constructor(type: string, data?: (number | null)[], intervalSupport?: StreamIntervalSupport) {
     this.type = type;
-    if (data) {
-      this.data = data;
-    }
+
+    if (data) this.data = data.slice();
     this.intervalSupport = validateIntervalSupport(this.data, intervalSupport);
+  }
+
+  /** Create a stream from ordered, activity-relative observations before any projection or filling. */
+  static fromSamples(type: string, samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence): Stream {
+    const result = new Stream(type);
+    result.native = new NativeObservations(samples, timing);
+
+    return result;
+  }
+
+  /** Independently owned original recording with the same sample identities and timing. */
+  clone(type = this.type): Stream {
+    const result = this.native
+      ? Stream.fromSamples(type, this.getSamples(), this.getNativeTimingEvidence())
+      : new Stream(type, this.data, this.intervalSupport);
+
+    result.revision = this.revision;
+
+    return result;
+  }
+
+  /** Revision of the current original recording. View creation and filter changes do not change it. */
+  getRecordingRevision(): number {
+    return this.revision;
+  }
+
+  /** Physical timestamp storage layout. Acquisition timing is exposed separately. */
+  getNativeSampling(): NativeSampling {
+    return this.native?.sampling ?? { kind: 'regular', start: 0, interval: 1000 };
+  }
+
+  getNativeTimingEvidence(): NativeTimingEvidence | undefined {
+    return this.native?.timing;
+  }
+
+  /** Original positions, including exact duplicate ordering. Legacy missing slots are omitted. */
+  getSamples(range?: NativeSampleRange): NativeSample[] {
+    const result: NativeSample[] = [];
+    this.forEachSample((value, time, id, validity, origin, evidence) => {
+      result.push({ value, time, id, validity, origin, evidence });
+    }, range);
+
+    return result;
+  }
+
+  /** Visit native observations in source order without allocating per-sample objects. */
+  forEachSample(visitor: NativeSampleVisitor, range?: NativeSampleRange): void {
+    validateSampleRange(range);
+
+    if (this.native) {
+      this.native.forEach(visitor, range);
+
+      return;
+    }
+
+    const start = Math.max(0, Math.ceil((range?.start ?? 0) / 1000));
+    const end = Math.min(this.data.length, Math.ceil((range?.end ?? this.data.length * 1000) / 1000));
+
+    for (let index = start; index < end; index++) {
+      const value = this.data[index];
+
+      if (value == null) continue;
+      const duration = this.intervalSupport?.durations[index];
+      visitor(
+        value,
+        index * 1000,
+        index,
+        sampleValidity(value),
+        this.intervalSupport ? 'calculated' : 'unknown',
+        duration != null
+          ? { interval: { direction: this.intervalSupport!.direction, durationMs: duration * 1000 } }
+          : undefined
+      );
+    }
+  }
+
+  protected lastNativeTime(): number | undefined {
+    if (this.native) return this.native.lastTime();
+
+    return this.data.length ? (this.data.length - 1) * 1000 : undefined;
   }
 
   clearFilters(): this {
     this.filter = null;
+    this.releaseCachedViews();
+
     return this;
   }
 
   useFilter(filter: StreamFilterInterface): this {
     this.filter = filter;
+    this.releaseCachedViews();
+
     return this;
   }
 
@@ -33,18 +135,129 @@ export class Stream implements StreamInterface {
     return !!this.filter;
   }
 
-  getData(onlyNumeric = false, filterInfinity = false): (number | null)[] {
-    const data = this.filter ? this.filter.filterData(this.data) : this.data;
-    if (!onlyNumeric && !filterInfinity) {
-      return data;
+  /** Cached unfiltered legacy projection. Consumers must treat the returned array as immutable. */
+  getUnfilteredData(): (number | null)[] {
+    if (!this.native) {
+      if (!this.dataProtected) {
+        Object.freeze(this.data);
+        this.dataProtected = true;
+      }
+
+      return this.data;
     }
-    return <number[]>data.filter(dataItem => !this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity));
+
+    if (!this.compatibility) {
+      const layout = this.native.sampling;
+
+      if (layout.kind === 'regular' && layout.start === 0 && layout.interval === 1000) {
+        Object.freeze(this.native.values);
+        this.compatibility = this.native.values;
+
+        return this.compatibility;
+      }
+
+      const length = Math.max(0, Math.round((this.native.lastTime() ?? -1000) / 1000) + 1);
+
+      if (length > 10_000_000) throw new RangeError('Compatibility view is too large');
+      const values: (number | null)[] = Array(length).fill(null);
+      this.native.forEach((value, time, _id, validity) => {
+        const index = Math.round(time / 1000);
+
+        if (index >= 0 && validity !== 'missing') values[index] = value;
+      });
+      Object.freeze(values);
+      this.compatibility = values;
+    }
+
+    return this.compatibility;
   }
 
+  /** No-argument reads retain the historical one-second projection. Explicit sampling uses native buckets. */
+  getData(options: StreamSamplingOptions): (number | null)[];
+  getData(onlyNumeric?: boolean, filterInfinity?: boolean): (number | null)[];
+  getData(onlyNumeric: boolean | StreamSamplingOptions = false, filterInfinity = false): (number | null)[] {
+    if (!onlyNumeric && !filterInfinity) return this.defaultRead ?? this.readCompatibility();
+
+    if (onlyNumeric !== true && onlyNumeric !== false) return this.getSampledData(onlyNumeric);
+
+    return this.readCompatibility().filter(
+      dataItem => !this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity)
+    );
+  }
+
+  private readCompatibility(): (number | null)[] {
+    const original = this.getUnfilteredData();
+    // Filters are consumer-defined and may mutate the argument or change over time.
+
+    if (this.filter) return this.filter.filterData(original.slice());
+    this.defaultRead = original;
+
+    return original;
+  }
+
+  private getSampledData(options: StreamSamplingOptions): (number | null)[] {
+    const request = samplingRequest(options, this.lastNativeTime());
+    const key = JSON.stringify(request);
+    const cached = this.customViews?.get(key);
+
+    if (cached) return cached;
+
+    const view = sampleBuckets(
+      request,
+      (visitor, range) => this.forEachSample(visitor, range),
+      this.getNativeTimingEvidence()
+    );
+
+    Object.freeze(view);
+
+    // At most four 50k-slot views are retained. Larger requests are served without caching.
+    if (view.length <= 50_000) {
+      const cache = (this.customViews ??= new Map());
+
+      if (cache.size >= 4) cache.delete(cache.keys().next().value!);
+      cache.set(key, view);
+    }
+
+    return view;
+  }
+
+  /** Release derived compatibility and custom views without altering native observations. */
+  releaseCachedViews(): void {
+    this.compatibility = undefined;
+    this.defaultRead = undefined;
+    this.customViews = undefined;
+  }
+
+  /** Explicitly replace the recording with legacy one-second data. */
   setData(data: (number | null)[]): this {
-    this.data = data;
-    this.intervalSupport = undefined;
+    this.data = data.slice();
+    this.dataProtected = false;
+    this.native = undefined;
+    this.recordingChanged();
+
     return this;
+  }
+
+  /** Update a legacy grid position. Native observations require identity-based edits (milestone 2). */
+  setDataAtIndex(index: number, value: number): this {
+    if (this.native) throw new Error('Cannot edit native observations by compatibility index');
+
+    // A public read may hold the old frozen array. Copy only on the first write after that read.
+    if (this.dataProtected) {
+      this.data = this.data.slice();
+      this.dataProtected = false;
+    }
+
+    this.data[index] = value;
+    this.recordingChanged();
+
+    return this;
+  }
+
+  private recordingChanged(): void {
+    this.revision++;
+    this.intervalSupport = undefined;
+    this.releaseCachedViews();
   }
 
   /** Duration represented by each calculated sample. Filters cannot reuse the original weights. */
@@ -58,10 +271,12 @@ export class Stream implements StreamInterface {
         if (this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity)) {
           return accu;
         }
+
         accu.push({
           time: startDate.getTime() + index * 1000,
           value: dataItem
         });
+
         return accu;
       },
       <StreamDataItem[]>[]
@@ -74,10 +289,12 @@ export class Stream implements StreamInterface {
         if (this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity)) {
           return accu;
         }
+
         accu.push({
           time: index * 1000 + (offset || 0),
           value: dataItem
         });
+
         return accu;
       },
       <StreamDataItem[]>[]
@@ -92,14 +309,20 @@ export class Stream implements StreamInterface {
     );
   }
 
-  /** Export original samples; regular IBI charts retain their one-second clock instead of becoming beat arrays. */
+  /** Export the unfiltered legacy projection until the native JSON lifecycle is introduced. */
   toJSON(): StreamJSONInterface {
-    return {
-      type: this.type,
-      data: this.data, // Exporting does/ should not use a filter
-      ...(this.type === 'IBI' ? { sampling: '1Hz' as const } : {}),
-      ...(this.intervalSupport ? { intervalSupport: this.intervalSupport } : {})
-    };
+    const json: StreamJSONInterface = { type: this.type, data: this.getUnfilteredData().slice() };
+
+    if (this.type === 'IBI') json.sampling = '1Hz';
+
+    if (this.intervalSupport) {
+      json.intervalSupport = {
+        direction: this.intervalSupport.direction,
+        durations: this.intervalSupport.durations.slice()
+      };
+    }
+
+    return json;
   }
 
   private shouldDataBeFiltered(data: any, onlyNumeric: boolean, filterInfinity: boolean): boolean {
@@ -139,9 +362,12 @@ function validateIntervalSupport(
   )
     return undefined;
   let previousEnd = 0;
+
   for (let i = 0; i < data.length; i++) {
     const duration = evidence.durations[i];
+
     if (duration === null) continue;
+
     if (
       typeof duration !== 'number' ||
       !Number.isInteger(duration) ||
@@ -152,8 +378,13 @@ function validateIntervalSupport(
       return undefined;
     const start = evidence.direction === 'starting' ? i : i - duration;
     const end = start + duration;
+
     if (start < previousEnd || end >= data.length) return undefined;
     previousEnd = end;
   }
-  return { direction: evidence.direction, durations: evidence.durations.slice() };
+
+  const durations = evidence.durations.slice();
+  Object.freeze(durations);
+
+  return Object.freeze({ direction: evidence.direction, durations });
 }

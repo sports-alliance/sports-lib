@@ -78,3 +78,13 @@ export function optionalTiming(entity: TimedEntity) {
   ];
   return { absent, seconds };
 }
+
+// Native stream constructors and the sampling overload must compile through the package root.
+import { Stream } from '@sports-alliance/sports-lib';
+import type { NativeSampleInput, NativeSample, StreamSamplingOptions, StreamInterface } from '@sports-alliance/sports-lib';
+
+const observation: NativeSampleInput = { time: 125, value: 200 };
+const sampling: StreamSamplingOptions = { resolution: 250 };
+export const nativeStream: StreamInterface = Stream.fromSamples('Power', [observation]);
+export const nativeSamples: NativeSample[] = nativeStream.getSamples();
+export const nativeView: (number | null)[] = nativeStream.getData(sampling);

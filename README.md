@@ -65,6 +65,8 @@ endian flag in their type definitions. Correct historical imports by reparsing r
 affected derived summaries; installing the release does not rewrite saved data. See the
 [FIT compatibility guide](docs/guides/importing-activities.md#numeric-fit-types-without-endian-flags).
 
+See [native activity streams](docs/guides/native-streams.md) for the 24.0 foundation and the compatibility read contract.
+
 ## Package formats
 
 Browser charts and workers can import canonical data classes, unit settings, activity types and stream utilities from

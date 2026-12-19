@@ -232,7 +232,7 @@ import {
   isStreamTypeAllowedForImport,
   pruneActivityStreamsBySelection
 } from '../../../../streams/stream.selection';
-import { StreamInterface } from '../../../../streams/stream.interface';
+import { Stream } from '../../../../streams/stream';
 import { StatsUtilities } from '../../../../stats/stats.utilities';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import { SampleInfo } from '../sample-info.interface';
@@ -257,7 +257,6 @@ export class EventImporterFIT {
     const sampleIndexes = new Array<number>(samples.length);
 
     for (const sampleMapping of sampleMappings) {
-      let stream: StreamInterface | undefined;
       let streamData: (number | null)[] | undefined;
 
       for (let samplePosition = 0; samplePosition < samples.length; samplePosition++) {
@@ -269,9 +268,8 @@ export class EventImporterFIT {
           continue;
         }
 
-        if (!stream) {
-          stream = activity.createStream(sampleMapping.dataType);
-          streamData = stream.getData();
+        if (!streamData) {
+          streamData = Array(ActivityUtilities.getDataLength(activity.startDate, activity.endDate)).fill(null);
         }
         if (!(samplePosition in sampleIndexes)) {
           const timestamp = samples[samplePosition].timestamp;
@@ -279,11 +277,12 @@ export class EventImporterFIT {
             timestamp instanceof Date ? timestamp : new Date(timestamp)
           );
         }
-        streamData![sampleIndexes[samplePosition]] = value;
+
+        streamData[sampleIndexes[samplePosition]] = value;
       }
 
-      if (stream) {
-        activity.addStream(stream);
+      if (streamData) {
+        activity.addStream(new Stream(sampleMapping.dataType, streamData));
       }
     }
   }

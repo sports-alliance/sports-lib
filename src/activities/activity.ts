@@ -105,9 +105,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   /** Edits the original stream and invalidates calculation intervals, including while a read filter is active. */
   addDataToStream(type: string, date: Date, value: number): this {
     const stream = this.getStream(type);
-    const data = stream.hasFilter() ? stream.toJSON().data : stream.getData();
-    data[this.getDateIndex(date)] = value;
-    stream.setData(data);
+    stream.setDataAtIndex(this.getDateIndex(date), value);
+
     return this;
   }
 
@@ -359,8 +358,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       // Irregular event streams should not define the default 1 Hz occupancy grid.
       streams = streams.filter(stream => stream.type !== DataIBI.type && stream.type !== DataTime.type);
     }
-    const timeStream = new Stream(DataTime.type, Array(this.getTimeGridLength(streams)).fill(null));
-    const timeStreamData = timeStream.getData();
+
+    const timeStreamData: (number | null)[] = Array(this.getTimeGridLength(streams)).fill(null);
     streams.forEach(stream => {
       if (stream.type === DataIBI.type) {
         this.getStreamDataByDuration(stream.type, true, false).forEach((data: StreamDataItem) => {
@@ -380,7 +379,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         }
       }
     });
-    return timeStream;
+
+    return new Stream(DataTime.type, timeStreamData);
   }
 
   generateDurationStream(streamTypes: string[] = []): StreamInterface {

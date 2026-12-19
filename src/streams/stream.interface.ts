@@ -1,16 +1,16 @@
 import { SerializableClassInterface } from '../serializable/serializable.class.interface';
 import { StreamIntervalSupport, StreamJSONInterface } from './stream';
 import { StreamFilterInterface } from './stream.filter.interface';
+import {
+  NativeSample,
+  NativeSampleRange,
+  NativeSampleVisitor,
+  NativeSampling,
+  NativeTimingEvidence,
+  StreamSamplingOptions
+} from './native-stream';
 
-/**
- * A stream consists of an array of data like this for example
- * AltitudeStream: [100, 110, null, 112, 200, null, 300]
- * The sampling rate of streams is fixed to 1s
- * That means that on the above example the duration is seconds would be:
- * [1,2,3,4,5,6,6]
- *
- * null means no value and that means missing data.
- */
+/** Native timestamped observations with historical one-second compatibility reads. */
 export interface StreamInterface extends SerializableClassInterface {
   /** Type of the stream. Use a canonical `Data*.type` string such as `Distance` or `Heart Rate`. */
   type: string;
@@ -37,6 +37,20 @@ export interface StreamInterface extends SerializableClassInterface {
    * @param filterInfinity
    */
   getData(onlyNumeric?: boolean, filterInfinity?: boolean): (number | null)[];
+  getData(options: StreamSamplingOptions): (number | null)[];
+
+  /** Immutable cached unfiltered compatibility view. */
+  getUnfilteredData(): (number | null)[];
+  /** Original observations in source order, preserving timing and identity. */
+  getSamples(range?: NativeSampleRange): NativeSample[];
+  /** Visit native observations without allocating sample objects. */
+  forEachSample(visitor: NativeSampleVisitor, range?: NativeSampleRange): void;
+  getNativeSampling(): NativeSampling;
+  getNativeTimingEvidence(): NativeTimingEvidence | undefined;
+  getRecordingRevision(): number;
+  releaseCachedViews(): void;
+  clone(type?: string): StreamInterface;
+  setDataAtIndex(index: number, value: number): this;
 
   /**
    * Sets the data for this stream

@@ -273,18 +273,18 @@ describe('Activity Utilities', () => {
     expect(ActivityUtilities.getActivityDataTypeGain(event.getFirstActivity(), DataAltitude.type)).toBe(200);
 
     // Add more altitude data but this time descending so it would not affect the gain
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(400);
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(300);
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(200);
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 400]);
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 300]);
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 200]);
 
     expect(ActivityUtilities.getActivityDataTypeGain(event.getFirstActivity(), DataAltitude.type)).toBe(200);
 
     // Add more for gain
 
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(400); // Gain 400 (from prev)
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(300);
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 400]); // Gain 400 (from prev)
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 300]);
     // Gain 400
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(400); // Gain 500
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 400]); // Gain 500
 
     expect(ActivityUtilities.getActivityDataTypeGain(event.getFirstActivity(), DataAltitude.type)).toBe(500);
   });
@@ -305,9 +305,9 @@ describe('Activity Utilities', () => {
     ).toBe(0);
 
     // Add more
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(100);
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(101);
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(102);
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 100]);
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 101]);
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 102]);
 
     // Up to now we have 200m, 300m, 400m, 100m, 101m, 102m
     expect(
@@ -341,15 +341,15 @@ describe('Activity Utilities', () => {
 
     expect(ActivityUtilities.getActivityDataTypeLoss(event.getFirstActivity(), DataAltitude.type)).toBe(200);
     // Add more altitude data but this time ascenting so it would not affect the Loss
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(200); // Loss 0
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(300); // Loss 0
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(400); // Loss 0
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 200]); // Loss 0
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 300]); // Loss 0
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 400]); // Loss 0
 
     expect(ActivityUtilities.getActivityDataTypeLoss(event.getFirstActivity(), DataAltitude.type)).toBe(200);
 
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(200); // loss 200
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(300); // loss 0
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(200); // Gain 100 a total (see above of 500)
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 200]); // loss 200
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 300]); // loss 0
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 200]); // Gain 100 a total (see above of 500)
 
     expect(ActivityUtilities.getActivityDataTypeLoss(event.getFirstActivity(), DataAltitude.type)).toBe(500);
   });
@@ -371,9 +371,9 @@ describe('Activity Utilities', () => {
     ).toBe(0);
 
     // Add more
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(500);
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(499);
-    event.getFirstActivity().getStreamData(DataAltitude.type).push(498);
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 500]);
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 499]);
+    event.getFirstActivity().getStream(DataAltitude.type).setData([...event.getFirstActivity().getStreamData(DataAltitude.type), 498]);
 
     // 200m, 300m, 400m, 100m, 101m, 102m
     // Up to now we have 400m, 300m, 200m, 500m, 499m, 498m
@@ -480,10 +480,10 @@ describe('Activity Utilities', () => {
     expect(activityDeserialized.getStream(DataDistance.type).getData().length).toEqual(
       activity.getStream(DataDistance.type).getData().length
     );
-    expect(activityDeserialized.getStream(DataDistance.type)).toEqual(activity.getStream(DataDistance.type));
-    expect(activityDeserialized.getStream(DataSpeed.type)).toEqual(activity.getStream(DataSpeed.type));
-    expect(activityDeserialized.getStream(DataHeartRate.type)).toEqual(activity.getStream(DataHeartRate.type));
-    expect(activityDeserialized.getStream(DataAltitude.type)).toEqual(activity.getStream(DataAltitude.type));
+    expect(activityDeserialized.getStream(DataDistance.type).toJSON()).toEqual(activity.getStream(DataDistance.type).toJSON());
+    expect(activityDeserialized.getStream(DataSpeed.type).toJSON()).toEqual(activity.getStream(DataSpeed.type).toJSON());
+    expect(activityDeserialized.getStream(DataHeartRate.type).toJSON()).toEqual(activity.getStream(DataHeartRate.type).toJSON());
+    expect(activityDeserialized.getStream(DataAltitude.type).toJSON()).toEqual(activity.getStream(DataAltitude.type).toJSON());
     expect(activityDeserialized.hasStreamData(DataTime.type)).toBeFalsy();
   });
 
@@ -557,7 +557,7 @@ describe('Activity Utilities', () => {
     const activityDeserialized = EventImporterJSON.getActivityFromJSON(activitySerialized);
 
     expect(timeStream?.data).toEqual([null, 1, 2]);
-    expect(activityDeserialized.getStream(DataIBI.type)).toEqual(activity.getStream(DataIBI.type));
+    expect(activityDeserialized.getStream(DataIBI.type).toJSON()).toEqual(activity.getStream(DataIBI.type).toJSON());
     expect(activityDeserialized.hasStreamData(DataTime.type)).toBeFalsy();
   });
 

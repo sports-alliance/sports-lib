@@ -166,7 +166,7 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
       .getAllStreams()
       .filter(stream => stream !== cadenceStream || !strokeRateStream)
       .map(stream => {
-        return stream === cadenceStream ? new Stream(DataStrokeRate.type, cadenceStream.toJSON().data) : stream;
+        return stream === cadenceStream ? new Stream(DataStrokeRate.type, cadenceStream.getUnfilteredData()) : stream;
       });
     activity.clearStreams();
     activity.addStreams(normalizedStreams);

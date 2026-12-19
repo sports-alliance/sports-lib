@@ -258,6 +258,9 @@ export * from './streams/stream.filter.interface';
 export * from './streams/stream';
 export { IBIStream } from './streams/ibi-stream';
 export * from './streams/stream.interface';
+
+export type { SampleValidity, SampleOrigin, SampleId, SampleEvidence, NativeSampleInput, NativeSample, NativeTimingEvidence, NativeSampling, NativeSampleVisitor, NativeSampleRange, StreamSamplingOptions } from './streams/native-stream';
+
 export * from './swim-lengths/swim-length';
 export * from './swim-lengths/swim-length.interface';
 export * from './swim-lengths/swim-length.json.interface';

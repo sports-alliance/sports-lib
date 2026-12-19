@@ -836,6 +836,8 @@ export class ActivityUtilities {
     streamToBaseOn: StreamInterface,
     streams: StreamInterface[]
   ): { [type: string]: number | null }[] {
+    const streamData = streams.map(stream => ({ type: stream.type, values: stream.getData() }));
+
     return streamToBaseOn.getData().reduce((accu: { [type: string]: number | null }[], streamDataItem, index) => {
       if (!isNumberOrString(streamDataItem)) {
         return accu;
@@ -843,8 +845,9 @@ export class ActivityUtilities {
       const dataItem: { [type: string]: number | null } = {
         [streamToBaseOn.type]: streamDataItem
       };
-      streams.forEach(stream => {
-        dataItem[stream.type] = stream.getData()[index];
+
+      streamData.forEach(stream => {
+        dataItem[stream.type] = stream.values[index];
       });
       accu.push(dataItem);
       return accu;
@@ -857,13 +860,15 @@ export class ActivityUtilities {
     streams: StreamInterface[]
   ): { [type: number]: { [type: string]: number | null } } {
     const streamDataBasedOnTime: { [type: number]: { [type: string]: number | null } } = {};
+    const streamData = streams.map(stream => ({ type: stream.type, values: stream.getData() }));
+
     for (let i = 0; i < this.getDataLength(startDate, endDate); i++) {
       // Perhaps this can be optimized with a search function
-      streams.forEach((stream: StreamInterface) => {
-        if (isNumber(stream.getData()[i])) {
+      streamData.forEach(stream => {
+        if (isNumber(stream.values[i])) {
           streamDataBasedOnTime[startDate.getTime() + i * 1000] =
             streamDataBasedOnTime[startDate.getTime() + i * 1000] || {};
-          streamDataBasedOnTime[startDate.getTime() + i * 1000][stream.type] = stream.getData()[i];
+          streamDataBasedOnTime[startDate.getTime() + i * 1000][stream.type] = stream.values[i];
         }
       });
     }
@@ -1136,7 +1141,8 @@ export class ActivityUtilities {
             // carry the preceding reading across missing power or a timer pause.
             const leadingSupport = start < startIndex && powerIntervals(activity, start,
               Math.min(startIndex, (lapEnd - activityStart) / 1000)).coverage.coveredDurationSeconds > 0;
-            return stream.toJSON().data.slice(startIndex - (leadingSupport ? 1 : 0), endIndex);
+
+            return stream.getUnfilteredData().slice(startIndex - (leadingSupport ? 1 : 0), endIndex);
           }
           return intervalValues(stream, (lapStart - activityStart) / 1000, (Math.min(lapEnd, activityEnd) - activityStart) / 1000)
             ?? stream.getData().slice(startIndex, endIndex);
@@ -3585,7 +3591,7 @@ export class ActivityUtilities {
       activity.hasStreamData(DataLongitudeDegrees.type) &&
       (!activity.hasStreamData(DataDistance.type) || !activity.hasStreamData(DataGNSSDistance.type))
     ) {
-      const streamData = activity.createStream(DataDistance.type).getData(); // Creating does not add it to activity just presets the resolution to 1s
+      const streamData: (number | null)[] = Array(ActivityUtilities.getDataLength(activity.startDate, activity.endDate)).fill(null);
       let distance = 0;
       activity
         .getPositionData()
@@ -3648,8 +3654,9 @@ export class ActivityUtilities {
       [DataPowerLeft.type, DataPowerBalanceLeft.type]
     ]) {
       if (activity.hasStreamData(powerType) || !this.canGenerateDerivedStream(activity, powerType)) continue;
-      const power = activity.getStream(DataPower.type).toJSON().data;
-      const balance = activity.getStream(balanceType).toJSON().data;
+      const power = activity.getStream(DataPower.type).getUnfilteredData();
+      const balance = activity.getStream(balanceType).getUnfilteredData();
+
       const data = Array.from({ length: Math.max(power.length, balance.length) }, (_, index) => {
         const watts = power[index], percent = balance[index];
         return typeof watts === 'number' && Number.isFinite(watts) &&
@@ -3695,12 +3702,15 @@ export class ActivityUtilities {
       activity.removeStream(streamType);
       const targetStream = activity.createStream(streamType);
       activity.addStream(targetStream);
-      const targetData = targetStream.getData();
+      const targetData = targetStream.getData().slice();
 
       for (let index = 0; index < sourceItems.length; index++) {
         targetData[activity.getDateIndex(new Date(activity.startDate.getTime() + sourceItems[index].time))] =
           shapedValues[index];
       }
+
+      targetStream.setData(targetData);
+
       return;
     }
 
@@ -3720,7 +3730,7 @@ export class ActivityUtilities {
 
     const shapedValues = shapeStreamData(sourceValues);
     activity.removeStream(streamType);
-    const targetData = activity.createStream(streamType).getData();
+    const targetData: (number | null)[] = Array(this.getDataLength(activity.startDate, activity.endDate)).fill(null);
 
     for (let index = 0; index < sourceIndexes.length; index++) {
       targetData[sourceIndexes[index]] = shapedValues[index];
@@ -3733,7 +3743,11 @@ export class ActivityUtilities {
 
   public static cloneStream(activity: ActivityInterface, sourceStreamType: string, targetStreamType: string): void {
     const sourceStream = activity.getStream(sourceStreamType);
-    const targetStream = new Stream(targetStreamType, Array.from(sourceStream.getData()), sourceStream.getIntervalSupport?.());
+
+    const targetStream = sourceStream.hasFilter()
+      ? new Stream(targetStreamType, sourceStream.getData(), sourceStream.getIntervalSupport?.())
+      : sourceStream.clone(targetStreamType);
+
     activity.addStream(targetStream);
   }
 
@@ -3821,8 +3835,9 @@ export class ActivityUtilities {
     // when missing watts stop supplying artificial zeros. They are consumed here only;
     // the public Time stream remains the union of actual sensor values.
     const importedFillTimes = takeImportedSensorFillTimes(activity);
+    const fillGrid = timeStream.getData().slice();
+
     if (!hasPoolLengths && !recordedPoolHeartRate.has(activity)) {
-      const fillGrid = timeStream.getData();
       for (const index of importedFillTimes) {
         if (index < fillGrid.length) fillGrid[index] = index;
       }
@@ -3844,20 +3859,23 @@ export class ActivityUtilities {
         // Find the first sample value
         let currentValue = <number>stream.getData(true, true)[0];
         // The time stream will always have more length than each stream when not back/forthfilled
-        const timeStreamData = <number[]>timeStream.getData();
+        const source = stream.getData();
         stream.setData(
-          timeStreamData.reduce((data: (number | null)[], time, timeIndex) => {
+          fillGrid.reduce((data: (number | null)[], time, timeIndex) => {
             // If there is no timeslot put whatever was
-            if (!isNumber(time)) {
-              data.push(stream.getData()[timeIndex]);
+            if (time === null || !isNumber(time)) {
+              data.push(source[timeIndex]);
+
               return data;
             }
 
             // We have a time slot here on ...  (for the first run, old is the very first next)
 
             // If it's a number set the current , else leave it to old to forth fill
-            if (isNumber(stream.getData()[time])) {
-              currentValue = <number>stream.getData()[time];
+            const value = source[time];
+
+            if (value !== null && isNumber(value)) {
+              currentValue = value;
             }
             // Fill the current or old...
             data.push(currentValue);
@@ -3989,7 +4007,8 @@ export class ActivityUtilities {
       target: activity,
       readStream: streamType => {
         const stream = activity.getAllStreams().find(item => item.type === streamType);
-        return streamType === DataPower.type ? stream?.toJSON().data : stream?.getData();
+
+        return streamType === DataPower.type ? stream?.getUnfilteredData() : stream?.getData();
       },
       readAverage: streamType => {
         if (streamType === DataPower.type) return power?.coverage.observedAveragePowerWatts ?? null;
@@ -4162,7 +4181,7 @@ export class ActivityUtilities {
     }
 
     this.addLeftRightBalanceStatsFromStreams(activity, DataPowerBalanceLeft, DataPowerBalanceRight, streamType =>
-      this.getAverage(activity.getStream(streamType).toJSON().data.filter(
+      this.getAverage(activity.getStream(streamType).getUnfilteredData().filter(
         (value): value is number => typeof value === 'number' && Number.isFinite(value)
       ))
     );

@@ -2,7 +2,7 @@ name: Test
 
 on:
   push:
-    branches: [ "main" ]
+    branches: [ "main", "codex/native-streams-v24" ]
   pull_request:
     branches: [ "main", "develop" ]
 

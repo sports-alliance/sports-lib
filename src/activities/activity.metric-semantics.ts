@@ -17,7 +17,7 @@ import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
 import { StatsClassInterface } from '../stats/stats.class.interface';
-import { Stream } from '../streams/stream';
+import { cloneRecording } from '../streams/stream-views';
 import { ActivityInterface } from './activity.interface';
 import { ActivityTypes, ActivityTypesHelper } from './activity.types';
 
@@ -166,7 +166,7 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
       .getAllStreams()
       .filter(stream => stream !== cadenceStream || !strokeRateStream)
       .map(stream => {
-        return stream === cadenceStream ? new Stream(DataStrokeRate.type, cadenceStream.getUnfilteredData()) : stream;
+        return stream === cadenceStream ? cloneRecording(cadenceStream, DataStrokeRate.type) : stream;
       });
     activity.clearStreams();
     activity.addStreams(normalizedStreams);

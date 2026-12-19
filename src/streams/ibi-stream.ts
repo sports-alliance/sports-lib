@@ -47,10 +47,12 @@ export class IBIStream extends Stream {
     return { kind: 'irregular' };
   }
 
-  override setDataAtIndex(index: number, value: number): this {
-    this.sampleTimes = undefined;
+  override setDataAtIndex(_index: number, _value: number): this {
+    throw new Error('Cannot edit raw IBI observations by compatibility index');
+  }
 
-    return super.setDataAtIndex(index, value);
+  override hasNativeObservations(): boolean {
+    return true;
   }
 
   /** Original beat-ending positions, with inferred cumulative timing only for legacy beat arrays. */

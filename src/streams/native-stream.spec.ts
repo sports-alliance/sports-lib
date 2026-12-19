@@ -4,6 +4,8 @@ import { NativeSampleInput, NativeTimingEvidence } from './native-stream';
 import { Activity } from '../activities/activity';
 import { ActivityTypes } from '../activities/activity.types';
 import { Creator } from '../creators/creator';
+import { ActivityUtilities } from '../events/utilities/activity.utilities';
+import { normalizeStrokeRateSemanticsForActivity } from '../activities/activity.metric-semantics';
 
 const hr = [100, 400, 850, 2100, 2600].map((time, index) => ({
   time,
@@ -273,5 +275,203 @@ describe('Native stream views (A71)', () => {
     expect(stream.getSamples().map(sample => sample.value)).toEqual(hr.map(sample => sample.value));
     stream.setData([42]);
     expect(stream.getData({ resolution: 500 })).toEqual([42]);
+  });
+});
+
+describe('M1 maintainer review regressions', () => {
+  it('keeps observations and unfiltered fill through repeated activity regeneration', () => {
+    const activity = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+    const stream = Stream.fromSamples('Heart Rate', [
+      { id: 'first', time: 100, value: 100, evidence: { sourceId: 'source' } },
+      { id: 'second', time: 100, value: 120, origin: 'edited' },
+      { id: 'last', time: 2100, value: 140 }
+    ]);
+
+    const original = stream.getSamples();
+    activity.addStream(stream);
+    activity.addStream(new Stream('Power', [100, 100, 100, 100, null, null]));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const display = stream.getData().slice();
+    expect(display.slice(0, 4)).toEqual([120, 120, 140, 140]);
+    expect(stream.getSamples()).toEqual(original);
+    expect(stream.getUnfilteredData()).toEqual([120, null, 140]);
+    expect(stream.getRecordingRevision()).toBe(0);
+
+    stream.useFilter({
+      filterData: values => {
+        values[0] = 999;
+
+        return values;
+      }
+    });
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    expect(stream.getData()[0]).toBe(999);
+    expect(stream.getSamples()).toEqual(original);
+    stream.clearFilters();
+    expect(stream.getData()).toEqual(display);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    expect(stream.getData()).toEqual(display);
+    expect(stream.getSamples()).toEqual(original);
+    expect(stream.getRecordingRevision()).toBe(0);
+  });
+
+  it('preserves original evidence in filtered cloning, native shaping and stroke conversion', () => {
+    const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Swimming, new Creator('Synthetic'));
+
+    const cadence = Stream.fromSamples('Cadence', [
+      { id: 'one', time: 100, value: 40, evidence: { sourceCounter: 1 } },
+      { id: 'two', time: 100, value: 50, origin: 'edited' },
+      { id: 'three', time: 2200, value: 60 }
+    ]);
+
+    const original = cadence.getSamples();
+    activity.addStream(cadence);
+    cadence.useFilter({
+      filterData: values => {
+        values[0] = 999;
+
+        return values;
+      }
+    });
+    ActivityUtilities.cloneStream(activity, 'Cadence', 'Altitude');
+    const clone = activity.getStream('Altitude');
+    expect(clone).toBeInstanceOf(Stream);
+
+    if (!(clone instanceof Stream)) throw new Error('Expected native stream clone');
+    expect(clone.getSamples()).toEqual(original);
+    expect(clone.getData()[0]).toBe(50);
+    ActivityUtilities.shapeStream('Altitude', activity, values => values.map(value => value * 2));
+    expect(clone.getSamples()).toEqual(original);
+    expect(clone.getData()[0]).toBe(100);
+    expect(cadence.getSamples()).toEqual(original);
+    normalizeStrokeRateSemanticsForActivity(activity);
+    const stroke = activity.getStream('Stroke Rate');
+
+    if (!(stroke instanceof Stream)) throw new Error('Expected native stroke stream');
+    expect(stroke.getSamples()).toEqual(original);
+    expect(stroke.getData()[0]).toBe(50);
+  });
+
+  it('separates invalid finite power from zero and ordinary occupancy in both layouts', () => {
+    for (const [invalidTime, missingTime] of [
+      [1000, 2000],
+      [1125, 2000]
+    ]) {
+      const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+      const stream = Stream.fromSamples('Power', [
+        { time: 0, value: 0 },
+        { time: invalidTime, value: 999, validity: 'invalid' },
+        { time: missingTime, value: null }
+      ]);
+
+      activity.addStream(stream);
+      expect(stream.getSamples()[1]).toMatchObject({ value: 999, validity: 'invalid' });
+      expect(stream.getData()).toEqual([0, null, null]);
+      expect(activity.generateTimeStream().getData()).toEqual([0, null, null, null]);
+      expect(ActivityUtilities.getPowerCoverage(activity)).toMatchObject({
+        coveredDurationSeconds: 1,
+        observedAveragePowerWatts: 0
+      });
+      stream.useFilter({
+        filterData: values => {
+          values[1] = 999;
+
+          return values;
+        }
+      });
+      expect(activity.generateTimeStream().getData()).toEqual([0, null, null, null]);
+      expect(ActivityUtilities.getPowerCoverage(activity).coveredDurationSeconds).toBe(1);
+    }
+  });
+
+  it('rejects invalid grid edits and raw IBI edits before changes to data or caches', () => {
+    const stream = new Stream('Power', [1, 2, 3]);
+    const cached = stream.getData();
+    const revision = stream.getRecordingRevision();
+
+    for (const index of [-1, 1.5, Infinity, NaN, 0xffffffff])
+      expect(() => stream.setDataAtIndex(index, 9)).toThrow(RangeError);
+    expect(stream.getData()).toBe(cached);
+    expect(stream.getRecordingRevision()).toBe(revision);
+    const ibi = new IBIStream([800, 900], [900, 2000]);
+    const original = ibi.getSamples();
+    const raw = ibi.getData();
+    const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Running, new Creator('Synthetic'));
+    activity.addStream(ibi);
+    expect(() => ibi.setDataAtIndex(0, 900)).toThrow();
+    expect(() => activity.addDataToStream('IBI', new Date(1000), 1000)).toThrow();
+    expect(ibi.getSamples()).toEqual(original);
+    expect(ibi.getSampleTimes()).toEqual([900, 2000]);
+    expect(ibi.getData()).toBe(raw);
+    expect(ibi.getRecordingRevision()).toBe(0);
+  });
+
+  it('uses the actual aggregate contributors and prevents interpolation across mixed buckets', () => {
+    const stream = Stream.fromSamples('Power', [
+      { time: 0, value: 10 },
+      { time: 300, value: null, validity: 'invalid' },
+      { time: 900, value: 20 },
+      { time: 3000, value: 40 }
+    ]);
+
+    expect(stream.getData({ resolution: 1000, aggregation: 'first', fill: 'previous', maxFillGap: 100 })).toEqual([
+      10,
+      null,
+      null,
+      40
+    ]);
+    expect(stream.getData({ resolution: 1000, aggregation: 'last', fill: 'previous', maxFillGap: 100 })).toEqual([
+      20,
+      20,
+      null,
+      40
+    ]);
+    expect(stream.getData({ resolution: 1000, aggregation: 'min', fill: 'linear' })).toEqual([10, null, null, 40]);
+    expect(stream.getData({ resolution: 1000, aggregation: 'average', fill: 'linear' })).toEqual([15, null, null, 40]);
+    expect(stream.getData({ resolution: 1000, aggregation: 'max', fill: 'linear' })[1]).toBeCloseTo(80 / 3);
+    expect(stream.getData({ resolution: 1000, aggregation: 'max', fill: 'linear' })[2]).toBeCloseTo(100 / 3);
+
+    const rightMixed = Stream.fromSamples('Power', [
+      { time: 0, value: 10 },
+      { time: 2100, value: 30 },
+      { time: 2200, value: null, validity: 'invalid' },
+      { time: 2900, value: 40 }
+    ]);
+
+    expect(rightMixed.getData({ resolution: 1000, aggregation: 'first', fill: 'linear' })).toEqual([10, 20, 30]);
+    expect(rightMixed.getData({ resolution: 1000, aggregation: 'last', fill: 'linear' })).toEqual([10, null, 40]);
+  });
+
+  it('restarts previous and linear filling at the new segment and pause endpoint', () => {
+    const observations: NativeSampleInput[] = [
+      { time: 0, value: 10 },
+      { time: 2000, value: 20, evidence: { discontinuityBefore: true } },
+      { time: 4000, value: 40 }
+    ];
+
+    const segmented = Stream.fromSamples('Power', observations);
+    expect(segmented.getData({ resolution: 1000, fill: 'previous' })).toEqual([10, null, 20, 20, 40]);
+    expect(segmented.getData({ resolution: 1000, fill: 'linear' })).toEqual([10, null, 20, 30, 40]);
+
+    const paused = Stream.fromSamples(
+      'Power',
+      observations.map(({ time, value }) => ({ time, value })),
+      { discontinuities: [{ start: 1000, end: 2000 }] }
+    );
+
+    expect(paused.getData({ resolution: 1000, fill: 'previous' })).toEqual([10, null, 20, 20, 40]);
+    expect(paused.getData({ resolution: 1000, fill: 'linear' })).toEqual([10, null, 20, 30, 40]);
+
+    const tied = Stream.fromSamples('Power', [
+      { time: 0, value: 10 },
+      { time: 0, value: null, validity: 'invalid' },
+      { time: 0, value: 20 },
+      { time: 2000, value: 40 }
+    ]);
+
+    expect(tied.getData({ resolution: 1000, aggregation: 'first', fill: 'previous' })).toEqual([10, null, 40]);
+    expect(tied.getData({ resolution: 1000, aggregation: 'last', fill: 'previous' })).toEqual([20, 20, 40]);
   });
 });

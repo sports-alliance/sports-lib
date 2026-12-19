@@ -201,9 +201,15 @@ export class EventImporterTCX {
               if (!subjectTrackPointElement.getElementsByTagName('Time')[0]) {
                 return;
               }
+
+              const time = new Date(subjectTrackPointElement.getElementsByTagName('Time')[0].textContent);
+              const index = activity.getDateIndex(time);
+              // Unusable timestamps never contributed an indexed reading to the legacy grid.
+
+              if (!Number.isSafeInteger(index) || index < 0 || index >= 0xffffffff) return;
               activity.addDataToStream(
                 sampleMapping.dataType,
-                new Date(subjectTrackPointElement.getElementsByTagName('Time')[0].textContent),
+                time,
                 <number>sampleMapping.getSampleValue(subjectTrackPointElement, samplesInfo)
               );
             });

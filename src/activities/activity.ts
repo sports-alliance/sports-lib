@@ -12,6 +12,7 @@ import { StreamDataItem, StreamInterface } from '../streams/stream.interface';
 import { ActivityJSONInterface } from './activity.json.interface';
 import { DataPositionInterface } from '../data/data.position.interface';
 import { Stream, StreamJSONInterface } from '../streams/stream';
+import { displayGrid, recordedGrid } from '../streams/stream-views';
 import { IntensityZonesJSONInterface } from '../intensity-zones/intensity-zones.json.interface';
 import { isNumber } from '../events/utilities/helpers';
 import { DataPower } from '../data/data.power';
@@ -97,7 +98,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     this.name = name;
   }
 
-  createStream(type: string): StreamInterface {
+  createStream(type: string): Stream {
     const stream = new Stream(type, Array(ActivityUtilities.getDataLength(this.startDate, this.endDate)).fill(null));
     return stream;
   }
@@ -105,7 +106,15 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   /** Edits the original stream and invalidates calculation intervals, including while a read filter is active. */
   addDataToStream(type: string, date: Date, value: number): this {
     const stream = this.getStream(type);
-    stream.setDataAtIndex(this.getDateIndex(date), value);
+    const index = this.getDateIndex(date);
+
+    if (stream instanceof Stream) stream.setDataAtIndex(index, value);
+    else {
+      if (!Number.isSafeInteger(index) || index < 0 || index >= 0xffffffff) throw new RangeError('Invalid compatibility grid index');
+      const values = recordedGrid(stream).slice();
+      values[index] = value;
+      stream.setData(values);
+    }
 
     return this;
   }
@@ -371,7 +380,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         return;
       }
 
-      const streamData = stream.getData();
+      const streamData = stream instanceof Stream && stream.hasNativeObservations() ? recordedGrid(stream) : displayGrid(stream);
       const dataLength = Math.min(streamData.length, timeStreamData.length);
       for (let index = 0; index < dataLength; index++) {
         if (isNumber(streamData[index])) {
@@ -412,7 +421,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         return Math.max(maxLength, ibiLength);
       }
 
-      return Math.max(maxLength, stream.getData().length);
+      return Math.max(maxLength, (stream instanceof Stream && stream.hasNativeObservations() ? recordedGrid(stream) : displayGrid(stream)).length);
     }, activityLength);
   }
 

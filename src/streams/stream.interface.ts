@@ -37,20 +37,6 @@ export interface StreamInterface extends SerializableClassInterface {
    * @param filterInfinity
    */
   getData(onlyNumeric?: boolean, filterInfinity?: boolean): (number | null)[];
-  getData(options: StreamSamplingOptions): (number | null)[];
-
-  /** Immutable cached unfiltered compatibility view. */
-  getUnfilteredData(): (number | null)[];
-  /** Original observations in source order, preserving timing and identity. */
-  getSamples(range?: NativeSampleRange): NativeSample[];
-  /** Visit native observations without allocating sample objects. */
-  forEachSample(visitor: NativeSampleVisitor, range?: NativeSampleRange): void;
-  getNativeSampling(): NativeSampling;
-  getNativeTimingEvidence(): NativeTimingEvidence | undefined;
-  getRecordingRevision(): number;
-  releaseCachedViews(): void;
-  clone(type?: string): StreamInterface;
-  setDataAtIndex(index: number, value: number): this;
 
   /**
    * Sets the data for this stream
@@ -86,6 +72,23 @@ export interface StreamInterface extends SerializableClassInterface {
   isExportable(): boolean;
 
   toJSON(): StreamJSONInterface;
+}
+
+/** Native-capable stream contract. Existing structural StreamInterface implementations remain valid. */
+export interface NativeStreamInterface extends StreamInterface {
+  getData(onlyNumeric?: boolean, filterInfinity?: boolean): (number | null)[];
+  getData(options: StreamSamplingOptions): readonly (number | null)[];
+  /** Original eligible compatibility grid, independent of filters and display transforms. */
+  getUnfilteredData(): readonly (number | null)[];
+  /** Original observations in source order, preserving timing and identity. */
+  getSamples(range?: NativeSampleRange): readonly NativeSample[];
+  forEachSample(visitor: NativeSampleVisitor, range?: NativeSampleRange): void;
+  getNativeSampling(): NativeSampling;
+  getNativeTimingEvidence(): NativeTimingEvidence | undefined;
+  getRecordingRevision(): number;
+  releaseCachedViews(): void;
+  clone(type?: string): NativeStreamInterface;
+  setDataAtIndex(index: number, value: number): this;
 }
 
 // Perhaps convert due to https://www.amcharts.com/docs/v4/concepts/performance/

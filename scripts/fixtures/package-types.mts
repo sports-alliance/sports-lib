@@ -81,10 +81,36 @@ export function optionalTiming(entity: TimedEntity) {
 
 // Native stream constructors and the sampling overload must compile through the package root.
 import { Stream } from '@sports-alliance/sports-lib';
-import type { NativeSampleInput, NativeSample, StreamSamplingOptions, StreamInterface } from '@sports-alliance/sports-lib';
+import type {
+  NativeSampleInput,
+  NativeSample,
+  StreamSamplingOptions,
+  NativeStreamInterface,
+  StreamInterface
+} from '@sports-alliance/sports-lib';
 
 const observation: NativeSampleInput = { time: 125, value: 200 };
 const sampling: StreamSamplingOptions = { resolution: 250 };
-export const nativeStream: StreamInterface = Stream.fromSamples('Power', [observation]);
-export const nativeSamples: NativeSample[] = nativeStream.getSamples();
-export const nativeView: (number | null)[] = nativeStream.getData(sampling);
+export const nativeStream: NativeStreamInterface = Stream.fromSamples('Power', [observation]);
+export const nativeSamples: readonly NativeSample[] = nativeStream.getSamples();
+export const nativeView: readonly (number | null)[] = nativeStream.getData(sampling);
+
+// The legacy structural contract remains assignable without the native extensions.
+export const legacyStream: StreamInterface = {
+  type: 'Power',
+  useFilter() {
+    return this;
+  },
+  clearFilters() {
+    return this;
+  },
+  hasFilter: () => false,
+  getData: () => [0],
+  setData() {
+    return this;
+  },
+  getStreamDataByTime: () => [],
+  getStreamDataByDuration: () => [],
+  isExportable: () => true,
+  toJSON: () => ({ type: 'Power', data: [0] })
+};

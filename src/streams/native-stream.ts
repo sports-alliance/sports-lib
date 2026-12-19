@@ -172,6 +172,7 @@ interface SampleOverride {
 export class NativeObservations {
   readonly values: (number | null)[];
   readonly sampling: NativeSampling;
+  readonly hasInvalid: boolean;
   readonly timing?: NativeTimingEvidence;
   private readonly timestamps?: Float64Array;
   private readonly overrides?: Map<number, SampleOverride>;
@@ -183,6 +184,7 @@ export class NativeObservations {
     const interval = samples.length > 1 ? samples[1].time - start : 1000;
     let regular = interval > 0;
     let previous = -Infinity;
+    let hasInvalid = false;
     let overrides: Map<number, SampleOverride> | undefined;
     const explicitIds = new Set<SampleId>();
 
@@ -236,6 +238,8 @@ export class NativeObservations {
 
       this.values[index] = sample.value;
 
+      if (validity === 'invalid') hasInvalid = true;
+
       if (id !== index || validity !== inferred || origin !== 'recorded' || sample.evidence) {
         (overrides ??= new Map()).set(index, {
           id,
@@ -252,6 +256,7 @@ export class NativeObservations {
 
     if (!regular) this.timestamps = Float64Array.from(samples, sample => sample.time);
     this.overrides = overrides;
+    this.hasInvalid = hasInvalid;
   }
 
   private timeAt(index: number): number {

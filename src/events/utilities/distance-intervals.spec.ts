@@ -475,6 +475,28 @@ describe('distance interval evidence', () => {
     expect(a.getStream('Speed').getIntervalSupport?.()?.durations[0]).toBeNull();
   });
 
+  it('isolates cached interval evidence from filters, clone and recording replacements', () => {
+    const activity = make(sparse(10, [[0, 0], [1, 1], [10, 19]]));
+    const speed = speedFromDistance(activity, activity.getStreamData('Distance'));
+    activity.addStream(speed);
+    expect(intervalAverage(speed)).toBe(1.9);
+
+    speed.useFilter({ filterData: values => {
+      values.fill(999);
+
+      return values;
+    } });
+    expect(intervalAverage(speed)).toBeUndefined();
+    ActivityUtilities.cloneStream(activity, 'Speed', 'Grade Adjusted Speed');
+    const clone = activity.getStream('Grade Adjusted Speed');
+    expect(intervalAverage(clone)).toBe(1.9);
+    speed.clearFilters();
+    expect(intervalAverage(speed)).toBe(1.9);
+    speed.setData([9, 9]);
+    expect(intervalAverage(speed)).toBeUndefined();
+    expect(intervalAverage(clone)).toBe(1.9);
+  });
+
   it('retains interval clocks through cloning and value-only shaping', () => {
     const a = make(
       sparse(10, [

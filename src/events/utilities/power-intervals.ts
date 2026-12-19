@@ -1,6 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPower } from '../../data/data.power';
+import { recordedGrid } from '../../streams/stream-views';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import { activeDistanceSegments } from './distance-intervals';
 
@@ -16,7 +17,7 @@ export interface PowerIntervals {
 export function powerIntervals(activity: ActivityInterface, start = 0, end = Infinity): PowerIntervals {
   const stream = activity.getAllStreams().find(stream => stream.type === DataPower.type);
   // A filtered view can fill gaps or shift indices; only the original samples prove support.
-  const raw = stream?.getUnfilteredData() ?? [];
+  const raw = stream ? recordedGrid(stream) : [];
   const length = Math.min(raw.length, Math.max(0, Math.ceil((+activity.endDate - +activity.startDate) / 1000)));
   const offset = Math.max(0, Math.min(length, Math.floor(start)));
   const limit = Math.max(offset, Math.min(length, Math.ceil(end)));

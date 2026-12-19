@@ -62,10 +62,9 @@ available through native reads. Ordinary sensor occupancy is independent of raw 
 
 ## Read ownership and migration
 
-Unfiltered compatibility and custom views are cached frozen arrays. Existing boolean overload signatures remain
-array-typed for consumer compatibility. Treat their contents as read-only. Attempting to write to a frozen view
+Unfiltered compatibility and custom views are cached frozen arrays. The custom sampling overload and original-recording grid are typed read-only. Existing boolean overload signatures remain array-typed for consumer compatibility. Treat their contents as read-only. Attempting to write to a frozen view
 throws in strict JavaScript. `setData(values)` is the explicit replacement operation for a legacy one-second stream.
-`setDataAtIndex(index, value)` is the compatibility grid edit used by `Activity.addDataToStream()`; it rejects native
+`setDataAtIndex(index, value)` is the compatibility grid edit used by `Activity.addDataToStream()`. It validates nonnegative integer array positions before mutation and rejects raw IBI writes as well as native
 streams whose duplicate or fractional observations would make an index edit ambiguous. Native identity-based edits
 will be provided by the next milestone.
 
@@ -78,6 +77,18 @@ The current `toJSON()` retains its historical shape and is a projected, lossy re
 native stream. Full-precision versioned persistence belongs to the data-preservation milestone. Existing imported
 stats, scoring and GPX behavior are subject to the 23.x calculation and export semantics until their planned migration.
 
+The original structural `StreamInterface` remains compatible with legacy custom implementations. Use
+`NativeStreamInterface` for the additional native API, or narrow a built-in `Stream` with `instanceof Stream`.
+Activity fill and shaping use isolated compatibility views. `getUnfilteredData()` exposes the original eligible
+one-second projection. Activity fill never overwrites the original observation timestamps or provenance.
+Filters apply to detached display arrays. Legacy serialization retains the unfiltered prepared display, including
+historic fill. Explicit recording replacement/grid edits clear prepared display transforms. `releaseCachedViews()`
+releases projection and custom caches while retaining explicitly prepared compatibility displays.
+
+Explicit invalid native observations remain in `getSamples()` but do not supply eligible compatibility values or
+Time occupancy. Valid zero remains eligible. Custom fill uses actual aggregate contributors, treats pauses as
+half-open and resets at invalid or structural breaks.
+
 ## Checkpoint comparisons
 
 Build the selected revision and capture the fixture corpus and performance measurements with an explicit external evidence path.
@@ -87,9 +98,10 @@ Run the same command with the same Node runtime and repetition count for the can
 npm run build
 node --expose-gc scripts/native-stream-checkpoint.mjs capture /tmp/reference-private.json 11
 node --expose-gc scripts/native-stream-checkpoint.mjs compare /tmp/reference-private.json /tmp/candidate-private.json /tmp/comparison.md
+node --expose-gc scripts/native-stream-checkpoint.mjs paired /tmp/paired.json /tmp/reference-checkout REFERENCE_REVISION
 ```
 
 The comparison reports aggregate values, method and eligibility differences, performance distributions and measured budgets.
 It accepts an optional final Markdown assessment argument for the milestone's decision compliance and human-review guidance.
 Set `SPORTSLIB_CAPTURE_ROOT` and `SPORTSLIB_CAPTURE_REVISION` together to compare against an archived, built reference.
-The optional third capture argument is an authorized external corpus directory. No recording-level data belongs in source control.
+The optional third capture argument is an authorized external corpus directory. No recording-level data belongs in source control. The `paired` command runs a fixed alternating sequence in fresh Node processes and reports all measured rounds without corpus warmup.

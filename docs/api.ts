@@ -355,7 +355,9 @@ export { RouteUtilities } from '../src/routes/route.utilities';
  * @category Streams, stats, and data
  */
 export { Stream } from '../src/streams/stream';
-export type { StreamDataItem, StreamInterface } from '../src/streams/stream.interface';
+
+export type { StreamDataItem, StreamInterface, NativeStreamInterface } from '../src/streams/stream.interface';
+
 export type { StreamJSONInterface, StreamIntervalSupport } from '../src/streams/stream';
 export type { StreamFilterInterface } from '../src/streams/stream.filter.interface';
 

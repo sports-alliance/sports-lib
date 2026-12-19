@@ -1,6 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { Stream } from '../../streams/stream';
+import { recordedGrid } from '../../streams/stream-views';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
@@ -18,7 +19,8 @@ interface Segment {
   end: number;
 }
 interface Support {
-  data: Values;
+  data: readonly (number | null)[];
+  revision?: number;
   from: number[];
   to: number[];
 }
@@ -38,24 +40,33 @@ function createSupportedStream(
     direction,
     durations: data.map((value, i) => (finite(value) && finite(from[i]) && finite(to[i]) ? to[i] - from[i] : null))
   });
-  support.set(stream, { data, from, to });
+
+  support.set(stream, { data: recordedGrid(stream), from, to, revision: stream.getRecordingRevision() });
+
   return stream;
 }
 
 function getSupport(stream: StreamInterface): Support | undefined {
-  const evidence = support.get(stream);
-  const data = stream.getData();
-  if (evidence?.data === data && stream.getIntervalSupport?.()) return evidence;
+  if (stream.hasFilter()) return undefined;
   const intervals = stream.getIntervalSupport?.();
   if (!intervals) return undefined;
+  const revision = stream instanceof Stream ? stream.getRecordingRevision() : undefined;
+  const evidence = support.get(stream);
+
+  if (revision !== undefined && evidence?.revision === revision) return evidence;
+  const data = recordedGrid(stream);
+
   const from = intervals.durations.map((seconds, i) =>
     seconds === null ? NaN : intervals.direction === 'starting' ? i : i - seconds
   );
   const to = intervals.durations.map((seconds, i) =>
     seconds === null ? NaN : intervals.direction === 'ending' ? i : i + seconds
   );
-  const restored = { data, from, to };
-  support.set(stream, restored);
+
+  const restored = { data, from, to, revision };
+
+  if (revision !== undefined) support.set(stream, restored);
+
   return restored;
 }
 

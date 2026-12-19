@@ -22,7 +22,8 @@ export function samplingRequest(options: StreamSamplingOptions, lastTime?: numbe
   if (
     !['first', 'last', 'average', 'min', 'max'].includes(aggregation) ||
     !['none', 'previous', 'linear'].includes(fill) ||
-    (!(Number.isFinite(maxFillGap) || maxFillGap === Infinity) || maxFillGap < 0)
+    !(Number.isFinite(maxFillGap) || maxFillGap === Infinity) ||
+    maxFillGap < 0
   )
     throw new RangeError('Invalid sampling options');
 
@@ -51,12 +52,15 @@ export function sampleBuckets(
 
   if (!count) return values;
   const averages = aggregation === 'average' ? new Uint32Array(count) : undefined;
-  // Fill metadata is allocated only when requested. A break is independent of valid samples in the same bucket.
-  const firstTimes = fill !== 'none' ? new Float64Array(count).fill(NaN) : undefined;
-  const lastTimes = firstTimes && new Float64Array(count).fill(NaN);
+  // Contributor clocks describe the selected aggregate, rather than other observations in its bucket.
+  const firstTimes = fill !== 'none' ? new Float64Array(count) : undefined;
+  const lastTimes = firstTimes && new Float64Array(count);
+  const firstRuns = firstTimes && new Uint32Array(count);
+  const lastRuns = firstTimes && new Uint32Array(count);
   const barriers: number[] = [];
-  const structuralBefore: number[] = [];
+  const structuralRuns: number[] = [];
   let segment: string | number | undefined;
+
   visit(
     (value, time, _id, validity, _origin, evidence) => {
       const index = Math.floor(time / resolution) - firstBucket;
@@ -68,62 +72,83 @@ export function sampleBuckets(
           evidence?.discontinuityBefore ||
           (segment !== undefined && evidence?.segmentId !== undefined && evidence.segmentId !== segment);
 
-        if (structural) structuralBefore.push(time);
+        if (structural) structuralRuns.push(barriers.length);
 
-        if (validity === 'invalid' || structural) barriers.push(time);
+        if (structural || validity === 'invalid') barriers.push(time);
       }
 
       if (evidence?.segmentId !== undefined) segment = evidence.segmentId;
 
       if (validity !== 'valid' || value === null || !Number.isFinite(value)) return;
 
-      if (firstTimes && lastTimes) {
-        if (Number.isNaN(firstTimes[index])) firstTimes[index] = time;
-        lastTimes[index] = time;
-      }
-
       const prior = values[index];
+      let selected = false;
 
       switch (aggregation) {
         case 'first':
-          if (prior === null) values[index] = value;
+          selected = prior === null;
           break;
         case 'last':
-          values[index] = value;
+          selected = true;
           break;
         case 'min':
-          values[index] = prior === null ? value : Math.min(prior, value);
+          selected = prior === null || !Object.is(Math.min(prior, value), prior);
           break;
         case 'max':
-          values[index] = prior === null ? value : Math.max(prior, value);
+          selected = prior === null || !Object.is(Math.max(prior, value), prior);
           break;
-        case 'average':
-          // Accumulate incrementally to avoid overflowing the finite value range on a large bucket.
+        case 'average': {
           const n = ++averages![index];
           values[index] = prior === null ? value : prior * ((n - 1) / n) + value / n;
+          selected = true;
           break;
+        }
+      }
+
+      if (!selected) return;
+
+      if (aggregation !== 'average') values[index] = value;
+
+      if (firstTimes && lastTimes && firstRuns && lastRuns) {
+        if (prior === null || aggregation !== 'average') {
+          firstTimes[index] = time;
+          firstRuns[index] = barriers.length;
+        }
+
+        lastTimes[index] = time;
+        lastRuns[index] = barriers.length;
       }
     },
     { start, end }
   );
 
-  if (!firstTimes || !lastTimes) return values;
-  const breaks = timing?.discontinuities ?? [];
+  if (!firstTimes || !lastTimes || !firstRuns || !lastRuns) return values;
+  // Pauses are half-open. Merge overlapping ranges so binary search can skip completed pauses.
+  const pauses: { start: number; end: number }[] = [];
 
-  let barrierIndex = 0,
-    breakIndex = 0;
+  for (const range of timing?.discontinuities ?? []) {
+    const previous = pauses[pauses.length - 1];
 
-  const separated = (left: number, right: number, inclusive = true): boolean => {
-    while (barrierIndex < barriers.length && barriers[barrierIndex] < left) barrierIndex++;
+    if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+    else pauses.push({ start: range.start, end: range.end });
+  }
 
-    while (breakIndex < breaks.length && breaks[breakIndex].end < left) breakIndex++;
+  const separatedByPause = (left: number, right: number, inclusive: boolean): boolean => {
+    let low = 0,
+      high = pauses.length;
 
-    return (
-      (barrierIndex < barriers.length &&
-        (inclusive ? barriers[barrierIndex] <= right : barriers[barrierIndex] < right)) ||
-      (breakIndex < breaks.length && (inclusive ? breaks[breakIndex].start <= right : breaks[breakIndex].start < right))
-    );
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+
+      if (pauses[middle].end <= left) low = middle + 1;
+      else high = middle;
+    }
+
+    return low < pauses.length && (inclusive ? pauses[low].start <= right : pauses[low].start < right);
   };
+
+  const eligibleAnchor = (index: number): boolean =>
+    firstRuns[index] === lastRuns[index] && !separatedByPause(firstTimes[index], lastTimes[index], true);
 
   let left = -1;
   let structuralIndex = 0;
@@ -131,34 +156,49 @@ export function sampleBuckets(
   for (let right = 0; right <= count; right++) {
     if (right < count && values[right] === null) continue;
 
-    if (left >= 0 && right > left + 1) {
+    if (left >= 0 && right > left + 1 && eligibleAnchor(left)) {
       const previousTime = lastTimes[left];
-      const nextTime = right < count ? firstTimes[right] : Infinity;
+      const previousRun = lastRuns[left];
 
       if (fill === 'linear') {
-        if (right < count && nextTime - previousTime <= maxFillGap && !separated(previousTime, nextTime)) {
+        if (
+          right < count &&
+          eligibleAnchor(right) &&
+          previousRun === firstRuns[right] &&
+          firstTimes[right] - previousTime <= maxFillGap &&
+          !separatedByPause(previousTime, firstTimes[right], true)
+        ) {
           for (let index = left + 1; index < right; index++) {
             const fraction = (index - left) / (right - left);
             values[index] = values[left]! * (1 - fraction) + values[right]! * fraction;
           }
         }
       } else {
-        // A structural break before the next observation establishes separate runs,
-        // even when the exact interior break position is unknown.
-        while (structuralIndex < structuralBefore.length && structuralBefore[structuralIndex] <= previousTime)
+        // A structural discontinuity before the next anchor makes the interior run boundary unknown.
+        while (structuralIndex < structuralRuns.length && structuralRuns[structuralIndex] < previousRun)
           structuralIndex++;
 
-        if (structuralIndex < structuralBefore.length && structuralBefore[structuralIndex] <= nextTime) {
+        if (
+          right < count &&
+          structuralIndex < structuralRuns.length &&
+          structuralRuns[structuralIndex] < firstRuns[right]
+        ) {
           left = right;
           continue;
         }
 
+        const nextBarrier = barriers[previousRun] ?? Infinity;
+
         for (let index = left + 1; index < right; index++) {
           const time = (firstBucket + index) * resolution;
-          // An invalid or discontinuous observation anywhere in a candidate bucket prevents filling it.
           const bucketEnd = Math.min(end, time + resolution);
 
-          if (time - previousTime > maxFillGap || separated(previousTime, bucketEnd, false)) break;
+          if (
+            time - previousTime > maxFillGap ||
+            nextBarrier < bucketEnd ||
+            separatedByPause(previousTime, bucketEnd, false)
+          )
+            break;
           values[index] = values[left];
         }
       }

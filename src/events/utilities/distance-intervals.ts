@@ -1,7 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { Stream } from '../../streams/stream';
-import { recordedGrid, filteredGrid, isNativeStream } from '../../streams/stream-views';
+import { filteredGrid, isNativeStream } from '../../streams/stream-views';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
@@ -19,7 +19,6 @@ interface Segment {
   end: number;
 }
 interface Support {
-  data: readonly (number | null)[];
   revision?: number;
   from: number[];
   to: number[];
@@ -41,7 +40,7 @@ function createSupportedStream(
     durations: data.map((value, i) => (finite(value) && finite(from[i]) && finite(to[i]) ? to[i] - from[i] : null))
   });
 
-  support.set(stream, { data: recordedGrid(stream), from, to, revision: stream.getRecordingRevision() });
+  support.set(stream, { from, to, revision: stream.getRecordingRevision() });
 
   return stream;
 }
@@ -54,7 +53,6 @@ function getSupport(stream: StreamInterface): Support | undefined {
   const evidence = support.get(stream);
 
   if (revision !== undefined && evidence?.revision === revision) return evidence;
-  const data = recordedGrid(stream);
 
   const from = intervals.durations.map((seconds, i) =>
     seconds === null ? NaN : intervals.direction === 'starting' ? i : i - seconds
@@ -63,7 +61,7 @@ function getSupport(stream: StreamInterface): Support | undefined {
     seconds === null ? NaN : intervals.direction === 'ending' ? i : i + seconds
   );
 
-  const restored = { data, from, to, revision };
+  const restored = { from, to, revision };
 
   if (revision !== undefined) support.set(stream, restored);
 
@@ -247,12 +245,15 @@ function visitIntervals(
 ): boolean {
   const evidence = getSupport(stream);
   if (!evidence) return false;
+
+  const data = filteredGrid(stream);
+
   for (
     let index = Math.max(0, Math.ceil(start));
-    index <= Math.min(evidence.data.length - 1, Math.floor(end));
+    index <= Math.min(data.length - 1, Math.floor(end));
     index++
   ) {
-    const value = evidence.data[index];
+    const value = data[index];
     // Only whole supported intervals belong to a lap; don't invent boundary positions.
     const left = evidence.from[index],
       right = evidence.to[index];
@@ -296,7 +297,7 @@ export function movingSeconds(activity: ActivityInterface, stream: StreamInterfa
   let observed = 0,
     moving = 0;
   if (evidence) {
-    evidence.data.forEach((value, index) => {
+    filteredGrid(stream).forEach((value, index) => {
       const seconds = evidence.to[index] - evidence.from[index];
       if (!finite(value) || value < 0 || !(seconds > 0)) return;
       observed += seconds;

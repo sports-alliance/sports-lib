@@ -101,32 +101,64 @@ function positiveFinite(value: number): boolean {
   return Number.isFinite(value) && value > 0;
 }
 
+/** Read the declared fields once, including getters, into a sparse owned record. */
+function copyFields<T, K extends keyof T>(source: T, keys: readonly K[]): Pick<T, K> {
+  // SAFETY: Each copied key is declared on T; optional undefined fields may remain absent.
+  const result = {} as Pick<T, K>;
+
+  for (const key of keys) {
+    const value = source[key];
+
+    if (value !== undefined) result[key] = value;
+  }
+
+  return result;
+}
+
 function protectEvidence(evidence: SampleEvidence): SampleEvidence {
+  const { interval, coordinateQuality } = evidence;
+
+  const owned = {
+    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'discontinuityBefore', 'precisionMs', 'acquisitionPosition', 'sourceCounter']),
+    interval: interval && Object.freeze(copyFields(interval, ['direction', 'durationMs'])),
+    coordinateQuality: coordinateQuality && Object.freeze(copyFields(coordinateQuality, ['horizontalAccuracy', 'verticalAccuracy', 'hdop', 'vdop', 'fix']))
+  };
+
   if (
-    evidence.interval &&
-    (!['starting', 'ending'].includes(evidence.interval.direction) || !positiveFinite(evidence.interval.durationMs))
+    owned.interval &&
+    (!['starting', 'ending'].includes(owned.interval.direction) || !positiveFinite(owned.interval.durationMs))
   )
     throw new RangeError('Invalid native interval');
 
-  if (evidence.precisionMs !== undefined && !positiveFinite(evidence.precisionMs))
+  if (owned.precisionMs !== undefined && !positiveFinite(owned.precisionMs))
     throw new RangeError('Invalid sample precision');
 
-  if (evidence.acquisitionPosition !== undefined && !Number.isSafeInteger(evidence.acquisitionPosition))
+  if (owned.acquisitionPosition !== undefined && !Number.isSafeInteger(owned.acquisitionPosition))
     throw new RangeError('Invalid acquisition position');
 
-  if (evidence.sourceCounter !== undefined && !Number.isFinite(evidence.sourceCounter))
+  if (owned.sourceCounter !== undefined && !Number.isFinite(owned.sourceCounter))
     throw new RangeError('Invalid source counter');
 
-  return Object.freeze({
-    ...evidence,
-    interval: evidence.interval && Object.freeze({ ...evidence.interval }),
-    coordinateQuality: evidence.coordinateQuality && Object.freeze({ ...evidence.coordinateQuality })
-  });
+  return Object.freeze(owned);
 }
 
 function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | undefined {
   if (!timing) return undefined;
-  const clock = timing.acquisitionClock;
+
+  const { acquisitionClock, discontinuities } = timing;
+
+  const clock = acquisitionClock && Object.freeze(copyFields(acquisitionClock, ['verified', 'startOffsetMs', 'periodNumeratorMs', 'periodDenominator']));
+
+  const owned = {
+    ...copyFields(timing, ['sourceId', 'sensorId', 'timestampPrecisionMs', 'nominalFrequencyHz']),
+    acquisitionClock: clock,
+    discontinuities: discontinuities && Object.freeze(Array.from(discontinuities, ({ start, end }) => {
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end)
+        throw new RangeError('Invalid discontinuity');
+
+      return Object.freeze({ start, end });
+    }).sort((a, b) => a.start - b.start))
+  };
 
   if (
     clock &&
@@ -137,26 +169,13 @@ function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | un
   )
     throw new RangeError('Invalid acquisition clock');
 
-  if (timing.nominalFrequencyHz !== undefined && !positiveFinite(timing.nominalFrequencyHz))
+  if (owned.nominalFrequencyHz !== undefined && !positiveFinite(owned.nominalFrequencyHz))
     throw new RangeError('Invalid nominal frequency');
 
-  if (timing.timestampPrecisionMs !== undefined && !positiveFinite(timing.timestampPrecisionMs))
+  if (owned.timestampPrecisionMs !== undefined && !positiveFinite(owned.timestampPrecisionMs))
     throw new RangeError('Invalid time precision');
 
-  const discontinuities = timing.discontinuities
-    ?.map(range => {
-      if (!Number.isFinite(range.start) || !Number.isFinite(range.end) || range.start > range.end)
-        throw new RangeError('Invalid discontinuity');
-
-      return Object.freeze({ start: range.start, end: range.end });
-    })
-    .sort((a, b) => a.start - b.start);
-
-  return Object.freeze({
-    ...timing,
-    acquisitionClock: clock && Object.freeze({ ...clock }),
-    discontinuities: discontinuities && Object.freeze(discontinuities)
-  });
+  return Object.freeze(owned);
 }
 
 interface SampleOverride {

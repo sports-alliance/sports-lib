@@ -80,6 +80,11 @@ export interface NativeStreamInterface extends StreamInterface {
   getData(options: StreamSamplingOptions): readonly (number | null)[];
   /** Original eligible compatibility grid, independent of filters and display transforms. */
   getUnfilteredData(): readonly (number | null)[];
+  /** Optional display-only capabilities for activity preparation. Preserve recording and revision. */
+  getUnfilledCompatibilityData?(): readonly (number | null)[];
+  getUnfilteredCompatibilityData?(): readonly (number | null)[];
+  setCompatibilityTransform?(values: readonly (number | null)[]): void;
+  setCompatibilityFill?(values: readonly (number | null)[]): void;
   /** Original observations in source order, preserving timing and identity. */
   getSamples(range?: NativeSampleRange): readonly NativeSample[];
   forEachSample(visitor: NativeSampleVisitor, range?: NativeSampleRange): void;

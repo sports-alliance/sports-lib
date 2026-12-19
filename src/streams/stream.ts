@@ -1,4 +1,4 @@
-import { StreamDataItem, NativeStreamInterface } from './stream.interface';
+import { StreamDataItem, StreamInterface, NativeStreamInterface } from './stream.interface';
 import { isNumber } from '../events/utilities/helpers';
 import { DynamicDataLoader } from '../data/data.store';
 import { StreamFilterInterface } from './stream.filter.interface';
@@ -18,7 +18,7 @@ import {
 import { sampleBuckets, samplingRequest } from './stream-sampling';
 import { streamRead, StreamReadKind } from './stream-internal';
 
-export class Stream implements NativeStreamInterface {
+export class Stream implements StreamInterface {
   public readonly type: string;
   protected data: (number | null)[] = [];
   private native: NativeObservations | undefined = undefined;
@@ -41,15 +41,19 @@ export class Stream implements NativeStreamInterface {
   }
 
   /** Create a stream from ordered, activity-relative observations before any projection or filling. */
-  static fromSamples(type: string, samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence): Stream {
+  static fromSamples(type: string, samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence): NativeStreamInterface & Stream {
     const result = new Stream(type);
     result.native = new NativeObservations(samples, timing);
 
-    return result;
+    // SAFETY: The factory constructs the built-in implementation, which supports the native overload.
+    return result as NativeStreamInterface & Stream;
   }
 
-  /** Independently owned original recording with the same sample identities and timing. */
+  /** Independently owned original recording with the same sample identities and timing.
+   * A subclass with a custom display must implement its own independent clone. */
   clone(type = this.type): Stream {
+    if (this.getData !== Stream.prototype.getData) throw new Error('Custom display requires clone()');
+
     const result = this.hasNativeObservations()
       ? Stream.fromSamples(type, this.getSamples(), this.getNativeTimingEvidence())
       : new Stream(type, this.data, this.intervalSupport);
@@ -57,8 +61,6 @@ export class Stream implements NativeStreamInterface {
     result.revision = this.revision;
 
     if (this.compatibilityTransform) result.setCompatibilityTransform(this.compatibilityTransform);
-
-    if (this.compatibilityFill) result.setCompatibilityFill(this.compatibilityFill);
 
     return result;
   }
@@ -256,17 +258,21 @@ export class Stream implements NativeStreamInterface {
     return copyGrid(values);
   }
 
-  /** No-argument reads retain the historical one-second projection. Explicit sampling uses native buckets. */
-  getData(options: StreamSamplingOptions): readonly (number | null)[];
+  /** Legacy overridable one-second read. Native factory streams also expose the sampling overload. */
   getData(onlyNumeric?: boolean, filterInfinity?: boolean): (number | null)[];
-  getData(onlyNumeric?: boolean | StreamSamplingOptions, filterInfinity?: boolean): (number | null)[] {
+  getData(onlyNumeric?: boolean | StreamSamplingOptions, filterInfinity?: boolean): readonly (number | null)[] {
     if (arguments.length === 0 || !onlyNumeric && !filterInfinity) return this.defaultRead ?? this.readCompatibility();
 
     return this.readData(onlyNumeric ?? false, filterInfinity ?? false);
   }
 
-  private readData(onlyNumeric: boolean | StreamSamplingOptions, filterInfinity: boolean): (number | null)[] {
-    if (onlyNumeric !== true && onlyNumeric !== false) return this.getSampledData(onlyNumeric);
+  private readData(onlyNumeric: boolean | StreamSamplingOptions, filterInfinity: boolean): readonly (number | null)[] {
+    if (onlyNumeric !== true && onlyNumeric !== false) {
+      if (this.getData !== Stream.prototype.getData) throw new TypeError('Use getSampledData()');
+
+      return this.getSampledData(onlyNumeric);
+    }
+
     // A subclass can delegate its boolean overload to super without reentering its override.
     const values = this[streamRead]('filtered', false);
 
@@ -283,7 +289,8 @@ export class Stream implements NativeStreamInterface {
     return this.defaultRead;
   }
 
-  private getSampledData(options: StreamSamplingOptions): (number | null)[] {
+  /** Read frozen native buckets independently of subclass display overrides and historical filters. */
+  getSampledData(options: StreamSamplingOptions): readonly (number | null)[] {
     const request = samplingRequest(options, this.lastNativeTime());
     const key = JSON.stringify(request);
     const cached = this.customViews?.get(key);
@@ -413,10 +420,14 @@ export class Stream implements NativeStreamInterface {
 
     if (this.type === 'IBI') json.sampling = '1Hz';
 
-    if (this.intervalSupport) {
+    const support = this.intervalSupport;
+
+    if (support) {
       json.intervalSupport = {
-        direction: this.intervalSupport.direction,
-        durations: this.intervalSupport.durations.slice()
+        direction: support.direction,
+        durations: this.compatibilityTransform
+          ? json.data.map((value, index) => Number.isFinite(value) ? support.durations[index] ?? null : null)
+          : support.durations.slice()
       };
     }
 

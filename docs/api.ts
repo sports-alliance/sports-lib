@@ -354,6 +354,7 @@ export { RouteUtilities } from '../src/routes/route.utilities';
  * Existing JSON retains legacy interval weights; replacing data invalidates them.
  * @category Streams, stats, and data
  */
+/** Legacy-compatible stream class; native factory streams and explicit sampled reads retain original timing. */
 export { Stream } from '../src/streams/stream';
 
 export type { StreamDataItem, StreamInterface, NativeStreamInterface } from '../src/streams/stream.interface';

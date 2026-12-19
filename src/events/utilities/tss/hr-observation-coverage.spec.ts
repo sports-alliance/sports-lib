@@ -2,6 +2,8 @@ import { Activity } from '../../../activities/activity';
 import { ActivityTypes } from '../../../activities/activity.types';
 import { Creator } from '../../../creators/creator';
 import { DataHeartRate } from '../../../data/data.heart-rate';
+import { Stream } from '../../../streams/stream';
+import { ActivityUtilities } from '../activity.utilities';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, getHeartRateSamplesWithCoverage } from './hr-observation-coverage';
 
 const make = (values: (number | null)[]) => {
@@ -11,6 +13,36 @@ const make = (values: (number | null)[]) => {
 };
 
 describe('private HR observation bounds', () => {
+  it.each([[1800, 1800, null], [900, 2700, 50], [0, 3600, 100]] as const)(
+    'does not carry extrapolated scoring evidence into a recording clone (%s–%s)', (first, last, expected) => {
+      const makeActivity = () => new Activity(new Date(0), new Date(3600000), ActivityTypes.Cycling, new Creator('Synthetic'));
+      const activity = makeActivity();
+      const raw = Array.from({ length: 3601 }, (_, index) => index >= first && index <= last ? 165 : null);
+      const heartRate = new Stream(DataHeartRate.type, raw);
+      const cadence = new Stream('Cadence', Array(3601).fill(90));
+      activity.addStreams([heartRate, cadence]);
+      ActivityUtilities.addMissingDataToStreams(activity);
+
+      const evaluation = (target: Activity) => {
+        ActivityUtilities.getTrainingStressScoreEvaluations(target);
+
+        return ActivityUtilities.evaluateTrainingStressScoreWithCalibration(target, {
+          maxHeartRate: 190, restingHeartRate: 55, lactateThresholdHR: 165
+        }).hr.score;
+      };
+
+      expect(evaluation(activity)).toBe(expected);
+      const other = makeActivity();
+      const clone = heartRate.clone();
+      other.addStreams([clone, cadence.clone()]);
+      expect(clone.getData()).toEqual(raw);
+      expect(evaluation(other)).toBe(expected);
+      ActivityUtilities.addMissingDataToStreams(other);
+      expect(evaluation(other)).toBe(expected);
+      expect(clone.getUnfilteredData()).toEqual(raw);
+    }
+  );
+
   it('clips display extrapolation and retains invalid source boundaries without changing displayed data', () => {
     const { activity, stream } = make([null, 165, null, NaN, 165, null]);
     const before = activity.toJSON();

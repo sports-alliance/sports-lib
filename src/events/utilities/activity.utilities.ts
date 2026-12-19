@@ -140,7 +140,7 @@ import { DataBatteryLifeEstimation } from '../../data/data.battery-life-estimati
 import { DataPositionInterface } from '../../data/data.position.interface';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { Stream } from '../../streams/stream';
-import { recordedGrid, unfilledGrid, displayGrid, filteredGrid, cloneRecording, isInternalStream, isNativeStream, isRawIBI, nativeIBI, hasNativeRecording } from '../../streams/stream-views';
+import { recordedGrid, unfilledGrid, filteredGrid, cloneRecording, isNativeStream, isRawIBI, nativeIBI, hasNativeRecording } from '../../streams/stream-views';
 import {
   convertPaceToPaceInMinutesPerMile,
   convertSpeedToPace,
@@ -3739,8 +3739,12 @@ export class ActivityUtilities {
       return;
     }
 
-    const sourceData = hasNativeRecording(sourceStream) ? unfilledGrid(sourceStream) : displayGrid(sourceStream);
-    const evidence = isInternalStream(sourceStream) ? sourceStream.getUnfilteredIntervalSupport() : sourceStream.toJSON().intervalSupport;
+    // A structural native implementation without a display transform owns its compatibility view.
+    const native = isNativeStream(sourceStream);
+
+    if (native && !sourceStream.setCompatibilityTransform) return;
+
+    const sourceData = unfilledGrid(sourceStream);
     const sourceIndexes: number[] = [];
     const sourceValues: number[] = [];
 
@@ -3759,21 +3763,20 @@ export class ActivityUtilities {
       targetData[sourceIndexes[index]] = shapedValues[index];
     }
 
-    if (isInternalStream(sourceStream) && sourceStream.hasNativeObservations()) {
-      sourceStream.setCompatibilityTransform(targetData);
+    if (native) {
+      sourceStream.setCompatibilityTransform?.(targetData);
+
+      // The historical legacy shaping path moved the stream to the end of the activity.
+      // Retain that ordering while keeping the same recording and attachment reference.
+      if (!hasNativeRecording(sourceStream)) {
+        activity.removeStream(sourceStream);
+        activity.addStream(sourceStream);
+      }
 
       return;
     }
 
-    if (isNativeStream(sourceStream) && !isInternalStream(sourceStream)) {
-      const target = Stream.fromSamples(streamType, sourceStream.getSamples(), sourceStream.getNativeTimingEvidence());
-      target.setCompatibilityTransform(targetData);
-      activity.removeStream(streamType);
-      activity.addStream(target);
-
-      return;
-    }
-
+    const evidence = sourceStream.toJSON().intervalSupport;
     activity.removeStream(streamType);
     activity.addStream(new Stream(streamType, targetData, evidence ? {
       direction: evidence.direction,
@@ -3922,13 +3925,8 @@ export class ActivityUtilities {
           filled.push(value);
         }
 
-        if (isInternalStream(stream)) {
-          stream.setCompatibilityFill(filled);
-        } else if (isNativeStream(stream)) {
-          const target = Stream.fromSamples(stream.type, stream.getSamples(), stream.getNativeTimingEvidence());
-          target.setCompatibilityFill(filled);
-          activity.removeStream(stream.type);
-          activity.addStream(target);
+        if (isNativeStream(stream)) {
+          stream.setCompatibilityFill?.(filled);
         } else {
           stream.setData(filled);
         }

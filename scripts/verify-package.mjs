@@ -371,15 +371,15 @@ async function verifyModuleFormats() {
     [esmExports, cjsExports],
     [cjsExports, esmExports]
   ]) {
-    const createActivity = (exports = activityExports) =>
+    const createActivity = (exports = activityExports, endDate = 6000) =>
       exports.SportsLib.importFromJSON({
         ...createNativeEventJson(),
-        endDate: 6000,
+        endDate,
         activities: [
           {
             name: 'Synthetic mixed module activity',
             startDate: 0,
-            endDate: 6000,
+            endDate,
             type: 'Cycling',
             stats: {},
             streams: [],
@@ -425,6 +425,41 @@ async function verifyModuleFormats() {
     assert.deepEqual(other.getStreamData('Heart Rate').slice(0, 3), [118, null, 122]);
     assert.deepEqual(activity.getStreamData('Heart Rate').slice(0, 3), [118, 118, 122]);
 
+    for (const [first, last, expected] of [
+      [1800, 1800, null],
+      [900, 2700, 50],
+      [0, 3600, 100]
+    ]) {
+      const scored = createActivity(activityExports, 3600000);
+      const raw = Array.from({ length: 3601 }, (_, index) => (index >= first && index <= last ? 165 : null));
+      const rate = new activityExports.Stream('Heart Rate', raw);
+      const cadence = new activityExports.Stream('Cadence', Array(3601).fill(90));
+      scored.addStreams([rate, cadence]);
+      activityExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(scored);
+
+      const score = (exports, target) => {
+        exports.ActivityUtilities.getTrainingStressScoreEvaluations(target);
+
+        return exports.ActivityUtilities.evaluateTrainingStressScoreWithCalibration(target, {
+          maxHeartRate: 190,
+          restingHeartRate: 55,
+          lactateThresholdHR: 165
+        }).hr.score;
+      };
+
+      assert.equal(score(activityExports, scored), expected);
+      assert.equal(score(streamExports, scored), expected);
+      const cloned = createActivity(streamExports, 3600000);
+      const recording = rate.clone();
+      cloned.addStreams([recording, cadence.clone()]);
+      assert.deepEqual(recording.getData(), raw);
+      assert.equal(score(streamExports, cloned), expected);
+      streamExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(cloned);
+      assert.equal(score(activityExports, cloned), expected);
+      assert.deepEqual(rate.getUnfilteredData(), raw);
+      assert.deepEqual(recording.getUnfilteredData(), raw);
+    }
+
     class DisplayOverride extends streamExports.Stream {
       getData(...args) {
         return super.getData(...args).map(value => (value === null ? null : value * 2));
@@ -438,6 +473,9 @@ async function verifyModuleFormats() {
     assert.deepEqual(customActivity.getStreamData('Power', new Date(0), new Date(2000)), [22, null, 26]);
     assert.deepEqual(customActivity.getSquashedStreamData('Power'), [22, 26]);
     assert.deepEqual(customStream.getData(true, true), [22, 26]);
+    assert.deepEqual(customStream.getSampledData({ resolution: 1000 }), [11, null, 13]);
+    assert.throws(() => customStream.getData({ resolution: 1000 }), /getSampledData/);
+    assert.throws(() => createActivity().addStream(customStream), /clone/);
     assert.deepEqual(customActivity.getStreamDataByDuration('Power'), [
       { time: 0, value: 22 },
       { time: 1000, value: null },

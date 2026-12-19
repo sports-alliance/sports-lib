@@ -1,6 +1,6 @@
 # Sports Lib documentation
 
-[Native timestamped activity streams](guides/native-streams.md) describes the 24.0 stream foundation, original observations, custom sampling and protected compatibility reads.
+[Native timestamped activity streams](guides/native-streams.md) describes the 24.0 stream foundation, original observations, custom sampling, protected compatibility reads and subclass compatibility.
 
 [Google Health import metadata](guides/importing-activities.md#google-health-import-metadata) preserves the source of a recorded exercise separately from its device.
 

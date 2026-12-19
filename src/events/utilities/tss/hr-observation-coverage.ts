@@ -53,7 +53,11 @@ export function getHeartRateSamplesWithCoverage(activity: ActivityInterface): Ar
   if (!activity.hasStreamData(DataHeartRate.type)) return [];
   const stream = activity.getStream(DataHeartRate.type), data = displayGrid(stream);
   const candidate = coverage.get(activity);
-  const bounds = candidate?.stream === stream && candidate.revision === (isNativeStream(stream) ? stream.getRecordingRevision() : undefined) ? candidate : undefined;
+  const revision = isNativeStream(stream) ? stream.getRecordingRevision() : undefined;
+
+  if (candidate?.stream !== stream || candidate.revision !== revision) captureHeartRateCoverageBeforeFill(activity);
+
+  const bounds = coverage.get(activity);
 
   return data.flatMap((value, duration) => {
     if (typeof value !== 'number' || bounds && (duration < bounds.first || duration > bounds.last)) return [];

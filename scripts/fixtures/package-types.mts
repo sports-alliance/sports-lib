@@ -95,6 +95,22 @@ export const nativeStream: NativeStreamInterface = Stream.fromSamples('Power', [
 export const nativeSamples: readonly NativeSample[] = nativeStream.getSamples();
 export const nativeView: readonly (number | null)[] = nativeStream.getData(sampling);
 
+export class ExistingStreamSubclass extends Stream {
+  override getData(onlyNumeric = false, filterInfinity = false): (number | null)[] {
+    return super.getData(onlyNumeric, filterInfinity);
+  }
+}
+
+const existingSubclass = new ExistingStreamSubclass('Power', [200]);
+export const subclassSample: readonly (number | null)[] = existingSubclass.getSampledData(sampling);
+export const factorySample: readonly (number | null)[] = Stream.fromSamples('Power', [observation]).getData(sampling);
+
+// @ts-expect-error The legacy override accepts booleans only. Use getSampledData instead.
+existingSubclass.getData(sampling);
+
+// @ts-expect-error The native sampling result is read-only.
+nativeStream.getData(sampling)[0] = 1;
+
 // The legacy structural contract remains assignable without the native extensions.
 export const legacyStream: StreamInterface = {
   type: 'Power',

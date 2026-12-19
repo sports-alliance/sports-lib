@@ -1,7 +1,7 @@
 import { Stream } from './stream';
-import type { StreamInterface } from './stream.interface';
+import type { NativeStreamInterface, StreamInterface } from './stream.interface';
 import { IBIStream } from './ibi-stream';
-import { NativeSampleInput, NativeTimingEvidence, StreamSamplingOptions } from './native-stream';
+import { NativeSampleInput, NativeTimingEvidence } from './native-stream';
 import { Activity } from '../activities/activity';
 import { ActivityTypes } from '../activities/activity.types';
 import { Creator } from '../creators/creator';
@@ -112,6 +112,40 @@ describe('Native stream observations (A70)', () => {
     expect(stream.getSamples()[0].value).toBe(50);
     expect(copy.getRecordingRevision()).toBe(1);
     expect(stream.getRecordingRevision()).toBe(0);
+  });
+
+  it('owns getter-backed evidence and pause arrays independently across release and cloning', () => {
+    let duration = 500;
+    const interval = { get direction() { return 'ending' as const; }, get durationMs() { return duration; } };
+    Object.defineProperties(interval, { direction: { enumerable: false }, durationMs: { enumerable: false } });
+
+    const clock = { get verified() { return true; }, get startOffsetMs() { return 0; },
+      get periodNumeratorMs() { return 1000; }, get periodDenominator() { return 2; } };
+
+    for (const key of Object.keys(clock)) Object.defineProperty(clock, key, { enumerable: false });
+    const extra = { start: 1000, end: 2000 };
+    const pooled = [{ start: 10000, end: 11000 }, extra];
+    const pauses = [{ start: 10000, end: 11000 }];
+    Object.defineProperty(pauses, 'constructor', { value: { [Symbol.species]: function () { return pooled; } } });
+
+    const stream = Stream.fromSamples('Power', [
+      { time: 0, value: 10, evidence: { interval } }, { time: 3000, value: 40 }
+    ], { acquisitionClock: clock, discontinuities: pauses });
+
+    expect(stream.getSamples()[0].evidence?.interval).toEqual({ direction: 'ending', durationMs: 500 });
+    expect(stream.getNativeTimingEvidence()?.acquisitionClock).toEqual({
+      verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 2
+    });
+    expect(Object.isFrozen(pooled)).toBe(false);
+    expect(stream.getData({ resolution: 1000, fill: 'linear' })).toEqual([10, 20, 30, 40]);
+    duration = 2000;
+    extra.start = 10000;
+    extra.end = 11000;
+    stream.releaseCachedViews();
+    expect(stream.getData({ resolution: 1000, fill: 'linear' })).toEqual([10, 20, 30, 40]);
+    expect(stream.getRecordingRevision()).toBe(0);
+    expect(stream.clone().getSamples()).toEqual(stream.getSamples());
+    expect(stream.clone().getNativeTimingEvidence()).toEqual(stream.getNativeTimingEvidence());
   });
 
   it('rejects invalid time order, identities and support', () => {
@@ -297,9 +331,8 @@ describe('Native stream views (A71)', () => {
 describe('M1 maintainer review regressions', () => {
   it('honors subclass display reads in ranges, time helpers and derived consumers', () => {
     class DoubleDisplay extends Stream {
-      override getData(options?: boolean | StreamSamplingOptions, filterInfinity?: boolean): (number | null)[] {
-        const values = options === undefined || options === true || options === false
-          ? super.getData(options, filterInfinity) : super.getData(options);
+      override getData(onlyNumeric = false, filterInfinity = false): (number | null)[] {
+        const values = super.getData(onlyNumeric, filterInfinity);
 
         return values.map(value => value === null ? null : value * 2);
       }
@@ -317,6 +350,132 @@ describe('M1 maintainer review regressions', () => {
     ]);
     expect(activity.getStreamDataByTime('Power')).toEqual(activity.getStreamDataByDuration('Power'));
     expect(stream.getSamples().map(sample => sample.value)).toEqual([11, 13]);
+    expect(stream.getSampledData({ resolution: 1000 })).toEqual([11, null, 13]);
+  });
+
+  it('uses the overridden display for supported statistics and refuses silent override loss on attachment', () => {
+    class DoubleDisplay extends Stream {
+      override getData(onlyNumeric = false, filterInfinity = false): (number | null)[] {
+        const values = super.getData(onlyNumeric, filterInfinity);
+
+        return values.map(value => value === null ? null : value * 2);
+      }
+    }
+
+    const a = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const b = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const speed = new DoubleDisplay('Speed', [null, 10, 20], { direction: 'ending', durations: [null, 1, 1] });
+    a.addStream(speed);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+    expect(a.getStat('Average Speed')?.getValue()).toBe(30);
+    expect(a.getStat('Maximum Speed')?.getValue()).toBe(40);
+    expect(() => b.addStream(speed)).toThrow();
+    expect(a.getStreamData(speed)).toEqual([null, 20, 40]);
+
+    class IndependentDisplay extends DoubleDisplay {
+      override clone(type = this.type): Stream {
+        const result = new IndependentDisplay(type, this.getUnfilteredData().slice(), this.getUnfilteredIntervalSupport());
+        result.revision = this.revision;
+
+        return result;
+      }
+    }
+
+    a.removeStream(speed);
+    const shared = new IndependentDisplay('Speed', [null, 10, null, 20], { direction: 'ending', durations: [null, 1, null, 2] });
+    a.addStream(shared);
+    b.addStream(shared);
+    expect(b.getStream('Speed')).not.toBe(shared);
+    expect(b.getStreamData(shared)).toEqual([null, 20, null, 40]);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(b);
+    expect(b.getStat('Average Speed')?.getValue()).toBeCloseTo(100 / 3, 1);
+    expect(b.getStat('Maximum Speed')?.getValue()).toBe(40);
+    shared.setData([null, 100, 200]);
+    expect(b.getStreamData(shared)).toEqual([null, 20, null, 40]);
+  });
+
+  it('shapes legacy observations without promoting an activity fill into recording occupancy', () => {
+    const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const heartRate = new Stream('Heart Rate', [111, null, 133]);
+    activity.addStreams([heartRate, new Stream('Cadence', [null, 90, null])]);
+    ActivityUtilities.addMissingDataToStreams(activity);
+    expect(heartRate.getData()).toEqual([111, 111, 133]);
+    ActivityUtilities.shapeStream('Heart Rate', activity, values => values);
+    expect(activity.getStream('Heart Rate')).toBe(heartRate);
+    expect(heartRate.getUnfilteredData()).toEqual([111, null, 133]);
+    activity.removeStream('Cadence');
+    ActivityUtilities.addMissingDataToStreams(activity);
+    expect(heartRate.getData()).toEqual([111, null, 133]);
+    expect(activity.generateTimeStream().getData()).toEqual([0, null, 2]);
+  });
+
+  it.each([false, true])('preserves structural native recording identity, revision and filter through regeneration (display capability=%s)', preparesDisplay => {
+    const backing = Stream.fromSamples('Heart Rate', [{ time: 0, value: 111 }, { time: 2000, value: 133 }]);
+
+    const structural: NativeStreamInterface = {
+      type: backing.type,
+      useFilter(filter) {
+        backing.useFilter(filter);
+
+        return this;
+      },
+      clearFilters() {
+        backing.clearFilters();
+
+        return this;
+      },
+      hasFilter: () => backing.hasFilter(),
+      getData: backing.getData.bind(backing),
+      setData(values) {
+        backing.setData(values);
+
+        return this;
+      },
+      getUnfilteredData: () => backing.getUnfilteredData(),
+      getSamples: backing.getSamples.bind(backing),
+      forEachSample: backing.forEachSample.bind(backing),
+      getNativeSampling: () => backing.getNativeSampling(),
+      getNativeTimingEvidence: () => backing.getNativeTimingEvidence(),
+      getRecordingRevision: () => backing.getRecordingRevision() + 1,
+      releaseCachedViews: () => backing.releaseCachedViews(),
+      clone: () => backing.clone(),
+      setDataAtIndex(index, value) {
+        backing.setDataAtIndex(index, value);
+
+        return this;
+      },
+      getStreamDataByTime: backing.getStreamDataByTime.bind(backing),
+      getStreamDataByDuration: backing.getStreamDataByDuration.bind(backing),
+      isExportable: () => backing.isExportable(),
+      toJSON: () => backing.toJSON()
+    };
+
+    const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+    if (preparesDisplay) {
+      structural.setCompatibilityFill = values => backing.setCompatibilityFill(values);
+      structural.getUnfilledCompatibilityData = () => backing.getUnfilledCompatibilityData();
+      structural.getUnfilteredCompatibilityData = () => backing.getUnfilteredCompatibilityData();
+    }
+
+    structural.useFilter({ filterData: values => values.map(value => value === null ? null : value + 1) });
+    activity.addStreams([structural, new Stream('Cadence', [null, 90, null])]);
+    const observations = structural.getSamples();
+
+    for (let repeat = 0; repeat < 2; repeat++) {
+      ActivityUtilities.addMissingDataToStreams(activity);
+      expect(activity.getStream('Heart Rate')).toBe(structural);
+      expect(activity.getStreamData(structural)).toEqual(preparesDisplay ? [112, 112, 134] : [112, null, 134]);
+      expect(structural.getRecordingRevision()).toBe(1);
+      expect(structural.hasFilter()).toBe(true);
+      expect(structural.getSamples()).toEqual(observations);
+    }
+
+    structural.clearFilters();
+    activity.removeStream('Cadence');
+    ActivityUtilities.addMissingDataToStreams(activity);
+    expect(activity.getStreamData(structural)).toEqual([111, null, 133]);
+    expect(structural.getRecordingRevision()).toBe(1);
   });
 
   it.each([false, true])('owns sparse constructor and replacement input independently of caller array species (replace=%s)', replace => {

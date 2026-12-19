@@ -20,16 +20,16 @@ export function isStreamReference(value: string | StreamInterface): value is Str
   return 'getData' in Object(value);
 }
 
-export function isNativeStream(stream: StreamInterface): stream is NativeStreamInterface {
+export function isNativeStream(stream: StreamInterface): stream is NativeStreamInterface | Stream {
   if (isInternalStream(stream)) return true;
 
-  return 'getSamples' in stream && stream.getSamples instanceof Function &&
-    'getUnfilteredData' in stream && stream.getUnfilteredData instanceof Function &&
-    'clone' in stream && stream.clone instanceof Function &&
-    'setDataAtIndex' in stream && stream.setDataAtIndex instanceof Function &&
-    'getRecordingRevision' in stream && stream.getRecordingRevision instanceof Function &&
-    'getNativeTimingEvidence' in stream && stream.getNativeTimingEvidence instanceof Function &&
-    'forEachSample' in stream && stream.forEachSample instanceof Function;
+  const methods: (keyof NativeStreamInterface)[] = ['getSamples', 'getUnfilteredData', 'clone', 'setDataAtIndex',
+    'getRecordingRevision', 'getNativeTimingEvidence', 'forEachSample'];
+
+  // SAFETY: Every native method used by the guard is checked before consumers call it.
+  const candidate = stream as StreamInterface & Partial<NativeStreamInterface>;
+
+  return methods.every(method => candidate[method] instanceof Function);
 }
 
 export function isInternalStream(stream: StreamInterface): stream is Stream {
@@ -45,7 +45,7 @@ export function isRawIBI(stream: StreamInterface): stream is RawIBIStream {
 }
 
 /** Adapt the pre-native raw beat interface without losing its explicit timing. */
-export function nativeIBI(stream: RawIBIStream): NativeStreamInterface {
+export function nativeIBI(stream: RawIBIStream): NativeStreamInterface | Stream {
   return isNativeStream(stream) ? stream : new IBIStream(stream.toJSON().data, stream.getSampleTimes() ?? undefined);
 }
 
@@ -61,11 +61,15 @@ export function recordedGrid(stream: StreamInterface): readonly (number | null)[
 }
 
 export function unfilledGrid(stream: StreamInterface): readonly (number | null)[] {
-  return isInternalStream(stream) ? readInternal(stream, 'unfilled') : recordedGrid(stream);
+  if (isInternalStream(stream)) return readInternal(stream, 'unfilled');
+
+  return (isNativeStream(stream) ? stream.getUnfilledCompatibilityData?.() : undefined) ?? recordedGrid(stream);
 }
 
 export function displayGrid(stream: StreamInterface): readonly (number | null)[] {
-  return isInternalStream(stream) ? readInternal(stream, 'display') : recordedGrid(stream);
+  if (isInternalStream(stream)) return readInternal(stream, 'display');
+
+  return (isNativeStream(stream) ? stream.getUnfilteredCompatibilityData?.() : undefined) ?? recordedGrid(stream);
 }
 
 export function filteredGrid(stream: StreamInterface): readonly (number | null)[] {

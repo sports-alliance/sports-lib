@@ -21,6 +21,8 @@ unused parser chunks. Inspect all emitted chunks, not only the worker's initial 
 checks every metrics-worker output and verifies runtime/format/type compatibility. No source reparse, derived-summary
 regeneration or persisted-data migration is needed. This entry exposes no new metric or MCP consumer contract.
 
+The package build compacts large literal string-enum initializers in both runtime formats. Package verification compares the shipped `ActivityTypes` enum with the unoptimized TypeScript runtime, including member order, keys, values and property descriptors. The public declarations and metric mappings retain their existing semantics.
+
 `Effort Pace` uses pace semantics (`min/km`), not speed semantics (`m/s`). Its average, minimum, maximum, and unit-variant metric types follow `paceUnits`.
 
 ## Summary family metadata

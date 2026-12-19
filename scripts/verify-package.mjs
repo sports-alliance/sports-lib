@@ -206,6 +206,36 @@ async function verifyModuleFormats() {
   );
 
   assert.deepEqual(Object.keys(esmExports).sort(), Object.keys(cjsExports).sort(), 'ESM and CommonJS exports differ');
+  // Compare the actual shipped enum against TypeScript's unoptimized runtime.
+  const enumSource = await readFile(path.join(packageRoot, 'src/activities/activity.types.ts'), 'utf8');
+  const enumFile = ts.createSourceFile('activity.types.ts', enumSource, ts.ScriptTarget.Latest, true);
+
+  const activityEnum = enumFile.statements.find(
+    statement => ts.isEnumDeclaration(statement) && statement.name.text === 'ActivityTypes'
+  );
+
+  assert.ok(activityEnum);
+
+  const emittedEnum = ts.transpileModule(activityEnum.getText(enumFile), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 }
+  }).outputText;
+
+  const enumContext = { exports: {} };
+  runInNewContext(emittedEnum, enumContext);
+  const originalActivityTypes = enumContext.exports.ActivityTypes;
+
+  for (const exports of [esmExports, cjsExports]) {
+    assert.deepEqual(Object.entries(exports.ActivityTypes), Object.entries(originalActivityTypes));
+    assert.deepEqual(
+      Object.getOwnPropertyDescriptors(exports.ActivityTypes),
+      Object.getOwnPropertyDescriptors(originalActivityTypes)
+    );
+  }
+
+  execFileSync(process.execPath, ['--test', path.join(packageRoot, 'scripts/compact-string-enums.test.mjs')], {
+    stdio: 'pipe'
+  });
+
   assert.equal(new esmExports.User('esm-smoke-test').uid, 'esm-smoke-test');
   assert.equal(new cjsExports.User('cjs-smoke-test').uid, 'cjs-smoke-test');
   assert.equal(new esmExports.DataDistance(123).getValue(), 123);

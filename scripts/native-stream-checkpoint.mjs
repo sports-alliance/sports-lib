@@ -862,7 +862,7 @@ async function compare(referenceFile, candidateFile, output, assessmentFile) {
   await fs.writeFile(output, lines.join('\n'));
 }
 
-async function controls(output) {
+async function controlMode(output, label) {
   const { SportsLib, ActivityParsingOptions } = require('./lib/cjs/index.js');
   const events = [];
 
@@ -877,43 +877,92 @@ async function controls(output) {
 
   const streams = events.flatMap(event => event.getActivities().flatMap(activity => activity.getAllStreams()));
   const original = streams.map(stream => stream.getData());
-  const plain = original.map(view => view.slice());
-  const frozen = original.map(view => Object.freeze(view.slice()));
-  const packed = original.map(view => Object.freeze(Array.from(view)));
-  const results = {};
-  const modes = { original, plain, frozen, packed };
-  // These control copies are local to the benchmark and never returned by production APIs.
+  let views;
 
-  for (const [label, views] of Object.entries(modes)) {
-    const expected = views.map(view => digest(view));
-    const wrappers = views.map(view => ({ getData: () => view }));
-    readIndexedChart(wrappers, 10000);
-    scanArrays(views, 1);
-
-    const indexed = [],
-      sequential = [];
-
-    for (let round = 0; round < 7; round++) {
-      let start = performance.now();
-      readIndexedChart(wrappers, 20000);
-      indexed.push(elapsed(start));
-      start = performance.now();
-      scanArrays(views, 3);
-      sequential.push(elapsed(start));
-      assert.deepEqual(
-        views.map(view => digest(view)),
-        expected
-      );
-    }
-
-    results[label] = {
-      indexed: summarize(indexed),
-      sequential: summarize(sequential),
-      sameExactValues: digest(views) === digest(original)
-    };
+  switch (label) {
+    case 'original':
+      views = original;
+      break;
+    case 'plain':
+      views = original.map(view => view.slice());
+      break;
+    case 'frozen':
+      views = original.map(view => Object.freeze(view.slice()));
+      break;
+    case 'packed':
+      views = original.map(view => Object.freeze(Array.from(view)));
+      break;
+    default:
+      throw new Error('Unknown array representation');
   }
 
-  await write(output, { revision, streams: streams.length, repetitions: 7, results });
+  // Benchmark-only control copies. Each process warms a single array representation.
+  const expected = views.map(view => digest(view));
+  const wrappers = views.map(view => ({ getData: () => view }));
+  readIndexedChart(wrappers, 10000);
+  scanArrays(views, 1);
+
+  const indexed = [],
+    sequential = [];
+
+  for (let round = 0; round < 7; round++) {
+    let start = performance.now();
+    readIndexedChart(wrappers, 20000);
+    indexed.push(elapsed(start));
+    start = performance.now();
+    scanArrays(views, 3);
+    sequential.push(elapsed(start));
+    assert.deepEqual(
+      views.map(view => digest(view)),
+      expected
+    );
+  }
+
+  await write(output, {
+    label,
+    revision,
+    streams: streams.length,
+    indexed: summarize(indexed),
+    sequential: summarize(sequential),
+    sameExactValues: digest(views) === digest(original)
+  });
+}
+
+async function controls(output) {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'sports-lib-controls-'));
+  const order = ['original', 'plain', 'frozen', 'packed', 'packed', 'frozen', 'plain', 'original'];
+  const runs = [];
+
+  for (let index = 0; index < order.length; index++) {
+    const file = path.join(directory, `${index}.json`);
+    execFileSync(
+      process.execPath,
+      ['--expose-gc', fileURLToPath(import.meta.url), 'control-mode', file, order[index]],
+      {
+        cwd: repository,
+        stdio: 'pipe'
+      }
+    );
+    runs.push(await read(file));
+  }
+
+  const results = Object.fromEntries(
+    [...new Set(order)].map(label => {
+      const population = runs.filter(run => run.label === label);
+
+      return [
+        label,
+        {
+          indexed: summarize(population.flatMap(run => run.indexed.samples)),
+          sequential: summarize(population.flatMap(run => run.sequential.samples)),
+          sameExactValues: population.every(run => run.sameExactValues)
+        }
+      ];
+    })
+  );
+
+  await write(output, { revision, streams: runs[0].streams, order, repetitions: 7, results, runs });
+  await fs.rm(directory, { recursive: true, force: true });
 }
 
 async function measure(output, rounds) {
@@ -1020,6 +1069,7 @@ const [command, ...args] = process.argv.slice(2);
 if (command === 'capture') await capture(args[0], Number(args[1] ?? 9), args[2]);
 else if (command === 'compare') await compare(...args);
 else if (command === 'controls') await controls(args[0]);
+else if (command === 'control-mode') await controlMode(args[0], args[1]);
 else if (command === 'measure') await measure(args[0], Number(args[1] ?? 5));
 else if (command === 'paired') await paired(...args);
 else

@@ -71,6 +71,42 @@ function heapAndBuffers() {
   return memory.heapUsed + memory.arrayBuffers;
 }
 
+// A separate stack frame per round ensures previous native buffers and cached views
+// have no live local references when the next baseline heap is measured.
+function measureNativeRound(Stream, samples, irregular) {
+  global.gc();
+  global.gc();
+  const before = heapAndBuffers();
+  const start = performance.now();
+  let stream = Stream.fromSamples('Power', samples);
+  globalThis.sportsLibCheckpointStream = stream;
+  const storageMs = elapsed(start);
+  const allocationBytes = heapAndBuffers() - before;
+  global.gc();
+  const retainedBytes = heapAndBuffers() - before;
+  let checksum = 0;
+  const iterationStart = performance.now();
+  stream.forEachSample(value => {
+    checksum += value ?? 0;
+  });
+  const iterationMs = elapsed(iterationStart);
+  const coldStart = performance.now();
+  stream.getData();
+  const coldMs = elapsed(coldStart);
+  const customStart = performance.now();
+
+  for (let resolution = 100; resolution <= 1000; resolution += 50) stream.getData({ resolution });
+  const customMs = elapsed(customStart);
+  const peakObservedBytes = Math.max(allocationBytes, heapAndBuffers() - before);
+  global.gc();
+  const retainedWithViews = heapAndBuffers() - before;
+  assert.equal(stream.getNativeSampling().kind, irregular ? 'irregular' : 'regular');
+  delete globalThis.sportsLibCheckpointStream;
+  stream = null;
+
+  return { storageMs, retainedBytes, iterationMs, coldMs, customMs, retainedWithViews, peakObservedBytes, checksum };
+}
+
 async function capture(output, rounds, externalCorpus) {
   assert.ok(global.gc, 'Use node --expose-gc');
   assert.ok(Number.isInteger(rounds) && rounds >= 5, 'At least five rounds required');
@@ -276,47 +312,9 @@ async function capture(output, rounds, externalCorpus) {
         globalThis.sportsLibCheckpointInputs = samples;
 
         for (let round = 0; round < 4; round++) {
-          delete globalThis.sportsLibCheckpointStream;
-          global.gc();
-          global.gc();
-          const before = heapAndBuffers();
-          const start = performance.now();
-          const stream = Stream.fromSamples('Power', samples);
-          globalThis.sportsLibCheckpointStream = stream;
-          const storageMs = elapsed(start);
-          const allocationBytes = heapAndBuffers() - before;
-          global.gc();
-          const retainedBytes = heapAndBuffers() - before;
-          let checksum = 0;
-          const iterationStart = performance.now();
-          stream.forEachSample(value => {
-            checksum += value ?? 0;
-          });
-          const iterationMs = elapsed(iterationStart);
-          const coldStart = performance.now();
-          stream.getData();
-          const coldMs = elapsed(coldStart);
-          const customStart = performance.now();
+          const measurement = measureNativeRound(Stream, samples, irregular);
 
-          for (let resolution = 100; resolution <= 1000; resolution += 50) stream.getData({ resolution });
-          const customMs = elapsed(customStart);
-          const peakObservedBytes = Math.max(allocationBytes, heapAndBuffers() - before);
-          global.gc();
-          const retainedWithViews = heapAndBuffers() - before;
-          assert.equal(samples.length, count);
-          assert.equal(stream.getNativeSampling().kind, irregular ? 'irregular' : 'regular');
-
-          if (round)
-            measurements.push({
-              storageMs,
-              retainedBytes,
-              iterationMs,
-              coldMs,
-              customMs,
-              retainedWithViews,
-              peakObservedBytes,
-              checksum
-            });
+          if (round) measurements.push(measurement);
         }
 
         delete globalThis.sportsLibCheckpointStream;

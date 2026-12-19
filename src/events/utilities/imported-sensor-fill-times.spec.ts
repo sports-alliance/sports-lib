@@ -7,6 +7,81 @@ import { Stream } from '../../streams/stream';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { captureImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { ActivityUtilities } from './activity.utilities';
+import { DOMParser } from '@xmldom/xmldom';
+import { SportsLib } from '../../index';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import { recordedGrid } from '../../streams/stream-views';
+import { FitBaseType, FitEncoder } from 'fit-file-parser/encoder';
+
+const seconds = [0, 1, 2, 4, 5, 6];
+const timestamp = (second: number) => new Date(Date.UTC(2025, 0, 1, 0, 0, second));
+const rawHeartRate = [100, null, null, null, 110, null, null];
+const filledHeartRate = [100, 100, 100, null, 110, 110, 110];
+const rawPower = [200, null, null, null, null, null, null];
+const filledTime = [0, 1, 2, null, 4, 5, 6];
+
+const options = (selective: boolean) => new ActivityParsingOptions(selective
+  ? { streams: { includeTypes: ['Heart Rate', 'Power', 'Speed'] } }
+  : {});
+
+async function tcxActivity(selective: boolean) {
+  const points = seconds.map(second => `<Trackpoint><Time>${timestamp(second).toISOString()}</Time>${
+    second === 0 || second === 4 ? `<HeartRateBpm><Value>${second === 0 ? 100 : 110}</Value></HeartRateBpm>` : ''
+  }${second === 0 ? '<Extensions><TPX xmlns="http://www.garmin.com/xmlschemas/ActivityExtension/v2"><Speed>5</Speed><Watts>200</Watts></TPX></Extensions>' : ''}</Trackpoint>`).join('');
+
+  const document = new DOMParser().parseFromString(`<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities><Activity Sport="Biking"><Lap StartTime="${timestamp(0).toISOString()}"><TotalTimeSeconds>6</TotalTimeSeconds><Track>${points}</Track></Lap></Activity></Activities></TrainingCenterDatabase>`, 'application/xml');
+
+  return (await SportsLib.importFromTCX(document, options(selective))).getFirstActivity();
+}
+
+async function gpxActivity(selective: boolean) {
+  const points = seconds.map(second => `<trkpt lat="45" lon="7"><time>${timestamp(second).toISOString()}</time><extensions>${
+    second === 0 || second === 4 ? `<heartrate>${second === 0 ? 100 : 110}</heartrate>` : ''
+  }${second === 0 ? '<speed>5</speed><power>200</power>' : ''}</extensions></trkpt>`).join('');
+
+  return (await SportsLib.importFromGPX(`<gpx version="1.1" creator="Synthetic" xmlns="http://www.topografix.com/GPX/1/1"><trk><type>cycling</type><trkseg>${points}</trkseg></trk></gpx>`, DOMParser, options(selective))).getFirstActivity();
+}
+
+async function fitActivity(selective: boolean) {
+  const start = FitEncoder.toFitTimestamp(timestamp(0));
+  const encoder = new FitEncoder();
+
+  const field = (number: number, value: number, baseType = FitBaseType.Uint8) => ({ number, value, baseType,
+    size: baseType === FitBaseType.Uint32 ? 4 : baseType === FitBaseType.Uint16 ? 2 : 1 });
+
+  encoder.writeMessage(0, [field(0, 4, FitBaseType.Enum), field(4, start, FitBaseType.Uint32)]);
+  seconds.forEach(second => encoder.writeMessage(20, [field(253, start + second, FitBaseType.Uint32),
+    ...(second === 0 || second === 4 ? [field(3, second === 0 ? 100 : 110)] : []),
+    ...(second === 0 ? [field(7, 200, FitBaseType.Uint16), field(6, 5000, FitBaseType.Uint16)] : [])]));
+  encoder.writeMessage(18, [field(254, 0, FitBaseType.Uint16), field(253, start + 6, FitBaseType.Uint32),
+    field(2, start, FitBaseType.Uint32), field(5, 2, FitBaseType.Enum), field(7, 6000, FitBaseType.Uint32),
+    field(8, 6000, FitBaseType.Uint32)]);
+
+  return (await SportsLib.importFromFit(new Uint8Array(encoder.close()).buffer, options(selective))).getFirstActivity();
+}
+
+describe.each([['TCX', tcxActivity], ['GPX', gpxActivity], ['FIT', fitActivity]] as const)('%s imported clock', (_format, read) => {
+  it.each([false, true])('preserves unchanged regeneration with selective=%s', async selective => {
+    const activity = await read(selective);
+
+    if (selective) expect(activity.getAllStreams().map(stream => stream.type).sort()).toEqual(['Heart Rate', 'Power', 'Speed']);
+
+    for (let repeat = 0; repeat < 3; repeat++) {
+      expect(activity.getStreamData(DataHeartRate.type)).toEqual(filledHeartRate);
+      expect(activity.generateTimeStream().getData()).toEqual(filledTime);
+      expect(recordedGrid(activity.getStream(DataHeartRate.type))).toEqual(rawHeartRate);
+      expect(activity.getStreamData(DataPower.type)).toEqual(rawPower);
+      ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    }
+
+    if (selective) {
+      activity.getStream(DataPower.type).setData(rawPower);
+      ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+      expect(activity.getStreamData(DataHeartRate.type)).toEqual(rawHeartRate);
+      expect(activity.generateTimeStream().getData()).toEqual([0, null, null, null, 4, null, null]);
+    }
+  });
+});
 
 it('keeps source timestamps for other sensor filling without storing clock metadata or padding watts', () => {
   const make = (padded: boolean) => {

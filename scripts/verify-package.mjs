@@ -8,6 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import ts from 'typescript';
+import { DOMParser } from '@xmldom/xmldom';
 
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const packageJson = JSON.parse(await readFile(path.join(packageRoot, 'package.json'), 'utf8'));
@@ -350,6 +351,64 @@ async function verifyModuleFormats() {
     assert.deepEqual(other.getStream('Heart Rate').getSamples(), samples);
     assert.deepEqual(other.getStreamData('Heart Rate').slice(0, 3), [118, null, 122]);
     assert.deepEqual(activity.getStreamData('Heart Rate').slice(0, 3), [118, 118, 122]);
+
+    // Both formats must retain import occupancy, including after final selection pruning.
+    for (const selective of [false, true]) {
+      const time = second => new Date(Date.UTC(2025, 0, 1, 0, 0, second)).toISOString();
+
+      const points = [0, 1, 2, 4, 5, 6]
+        .map(
+          second =>
+            `<Trackpoint><Time>${time(second)}</Time>${
+              second === 0 || second === 4
+                ? `<HeartRateBpm><Value>${second === 0 ? 100 : 110}</Value></HeartRateBpm>`
+                : ''
+            }${second === 0 ? '<Extensions><TPX xmlns="http://www.garmin.com/xmlschemas/ActivityExtension/v2"><Speed>5</Speed><Watts>200</Watts></TPX></Extensions>' : ''}</Trackpoint>`
+        )
+        .join('');
+
+      const document = new DOMParser().parseFromString(
+        `<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities><Activity Sport="Biking"><Lap StartTime="${time(0)}"><TotalTimeSeconds>6</TotalTimeSeconds><Track>${points}</Track></Lap></Activity></Activities></TrainingCenterDatabase>`,
+        'application/xml'
+      );
+
+      const options = new activityExports.ActivityParsingOptions(
+        selective ? { streams: { includeTypes: ['Heart Rate', 'Power', 'Speed'] } } : {}
+      );
+
+      const imported = (await activityExports.SportsLib.importFromTCX(document, options)).getFirstActivity();
+      const rawPower = [200, null, null, null, null, null, null];
+      const rawHR = [100, null, null, null, 110, null, null];
+      const filledHR = [100, 100, 100, null, 110, 110, 110];
+      const filledTime = [0, 1, 2, null, 4, 5, 6];
+
+      if (selective)
+        assert.deepEqual(
+          imported
+            .getAllStreams()
+            .map(stream => stream.type)
+            .sort(),
+          ['Heart Rate', 'Power', 'Speed']
+        );
+
+      for (const exports of [streamExports, activityExports, streamExports]) {
+        assert.deepEqual(imported.getStreamData('Heart Rate'), filledHR);
+        assert.deepEqual(imported.generateTimeStream().getData(), filledTime);
+        assert.deepEqual(imported.getStreamData('Power'), rawPower);
+        exports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(imported);
+      }
+
+      assert.deepEqual(imported.getStreamData('Heart Rate'), filledHR);
+      assert.deepEqual(imported.generateTimeStream().getData(), filledTime);
+
+      if (selective) imported.removeStream('Power');
+      else imported.getStream('Power').setData(rawPower);
+      streamExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(imported);
+      assert.deepEqual(imported.getStreamData('Heart Rate'), rawHR);
+      assert.deepEqual(imported.generateTimeStream().getData(), [0, null, null, null, 4, null, null]);
+      activityExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(imported);
+      assert.deepEqual(imported.getStreamData('Heart Rate'), rawHR);
+    }
   }
 
   return Object.keys(esmExports).length;

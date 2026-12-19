@@ -23,7 +23,13 @@ interface ImportedFillEvidence {
 
 // Original record timestamps inform the legacy display fill, independently of
 // the current prepared display. They never supply native or power observations.
-const importedSensorFillTimes = new WeakMap<ActivityInterface, ImportedFillEvidence>();
+// Both public module formats must share the same weak activity association so
+// regeneration can run through either entry point without losing the evidence.
+const fillEvidenceKey = Symbol.for('@sports-alliance/sports-lib/imported-sensor-fill-times');
+// SAFETY: this package owns the registered key and initializes it only with a WeakMap.
+
+const scope = globalThis as typeof globalThis & { [fillEvidenceKey]?: WeakMap<ActivityInterface, ImportedFillEvidence> };
+const importedSensorFillTimes = (scope[fillEvidenceKey] ??= new WeakMap());
 
 function sensorStreams(activity: ActivityInterface): StreamInterface[] {
   return activity.getAllStreams().filter(stream => stream.type !== DataTime.type && stream.type !== DataIBI.type);
@@ -127,5 +133,5 @@ export function withImportedSensorFillTimes<Result>(activity: ActivityInterface,
 
 /** Read only inside an active generation scope. Never persisted in legacy JSON. */
 export function getImportedSensorFillTimes(activity: ActivityInterface): Iterable<number> {
-  return importedSensorFillTimes.get(activity)?.indices ?? [];
+  return importedSensorFillTimes.get(activity)?.indices.values() ?? [];
 }

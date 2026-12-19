@@ -3,6 +3,7 @@ import { ActivityInterface } from '../activities/activity.interface';
 import { DynamicDataLoader } from '../data/data.store';
 import { ParsingEventLibError } from '../errors/parsing-event-lib.error';
 import { getDependencyTypesForResolution } from './stream.derivation.registry';
+import { withImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 
 export interface StreamSelection {
   importAllowSet: Set<string>;
@@ -94,12 +95,11 @@ export function pruneActivityStreamsBySelection(
     return;
   }
 
-  activity
-    .getAllStreams()
-    .slice()
-    .forEach(stream => {
-      if (!streamSelection.outputAllowSet.has(stream.type)) {
-        activity.removeStream(stream);
-      }
+  // Selection is the final importer-owned preparation step. Preserve the clock
+  // evidence and witness only the streams returned by the importer.
+  withImportedSensorFillTimes(activity, () => {
+    activity.getAllStreams().slice().forEach(stream => {
+      if (!streamSelection.outputAllowSet.has(stream.type)) activity.removeStream(stream);
     });
+  });
 }

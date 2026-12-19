@@ -510,22 +510,16 @@ async function verifySportsLibFacadeStartup(temporaryDirectory) {
   );
   const fitParserBytes = fitParserInputs.reduce((total, input) => total + input.bytes, 0);
 
-  // The native stream foundation is synchronous, so the stream code remains in the facade.
-  // The 8252b3c0 reference measured 2,617 bytes for stream.js + ibi-stream.js and 499,591
-  // total initial bytes. Allow at most 10,500 extra bytes from stream modules only.
-  // Unrelated code remains subject to the existing 500,000-byte facade ceiling.
+  // Keep the original absolute facade budget. Record stream contribution for diagnosis,
+  // but do not grant an automatic allowance for native stream code.
   const streamBytes = retainedInputs
-    .filter(({ inputPath }) => /\/streams\/(stream|ibi-stream|native-stream|stream-sampling)\.js$/.test(inputPath))
+    .filter(({ inputPath }) =>
+      /\/streams\/(stream|ibi-stream|native-stream|stream-sampling|stream-views)\.js$/.test(inputPath)
+    )
     .reduce((total, input) => total + input.bytes, 0);
 
   const streamGrowth = Math.max(0, streamBytes - 2_617);
-
   assertActivityMetadataBudget(initialOutputs);
-  assert.ok(streamGrowth <= 10_500, `Native stream startup grew by ${streamGrowth} bytes; expected at most 10500`);
-  assert.ok(
-    initialBytes - streamGrowth <= 500_000,
-    `SportsLib facade startup excluding native stream growth is ${initialBytes - streamGrowth} bytes; expected at most 500000`
-  );
   assert.ok(
     fitParserBytes <= 30_000,
     `SportsLib facade includes ${fitParserBytes} initial fit-file-parser bytes; expected at most 30000`
@@ -638,6 +632,10 @@ try {
       `${facadeStartup.initialBytes} SportsLib facade bytes ` +
       `(${facadeStartup.fitParserBytes} from fit-file-parser, ${facadeStartup.streamGrowth} extra stream bytes), ${metricsWorkerBytes} metrics worker bytes, ` +
       `and ${pack.entryCount} packed files.`
+  );
+  assert.ok(
+    facadeStartup.initialBytes <= 500_000,
+    `SportsLib facade startup is ${facadeStartup.initialBytes} bytes; expected at most 500000`
   );
 } finally {
   await rm(temporaryDirectory, { recursive: true, force: true });

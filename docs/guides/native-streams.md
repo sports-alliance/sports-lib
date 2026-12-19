@@ -79,6 +79,7 @@ stats, scoring and GPX behavior are subject to the 23.x calculation and export s
 
 The original structural `StreamInterface` remains compatible with legacy custom implementations. Use
 `NativeStreamInterface` for the additional native API. Stream operations work across the package’s separate ESM and CommonJS entry points.
+Filtered compatibility reads, including activity ranges and time/duration reads, honor a subclass's `getData()` override. Constructor and replacement inputs are copied into an independent array while retaining sparse slots. Explicit IBI end times must be finite at every supplied position; holes are rejected.
 An activity takes ownership of a stream on its first attachment. Attaching that stream to another activity creates an independent recording with the same samples and revision, without inheriting the first activity’s filter or prepared fill. The originally supplied reference resolves to the activity’s local recording for reads and removal. Removed references cease to resolve until reattached. A detached temporary stream that has never been attached remains an explicit read target. `getAllStreams()` returns a detached membership array; use the activity’s attachment and removal methods to change membership.
 Activity fill and shaping use isolated compatibility views. `getUnfilteredData()` exposes the original eligible
 one-second projection. Activity fill never overwrites the original observation timestamps or provenance.
@@ -87,8 +88,10 @@ historic fill. Explicit recording replacement/grid edits clear prepared display 
 releases projection and custom caches while retaining explicitly prepared compatibility displays.
 
 Explicit invalid native observations remain in `getSamples()` but do not supply eligible compatibility values or
-Time occupancy. Valid zero remains eligible. Regeneration computes sensor filling from recorded occupancy. Original imported record timestamps used for historical sensor fill are retained through importer-owned stream selection and unchanged regenerations, including when switching between the CommonJS and ESM package entry points. Recording-revision and membership witnesses track this evidence. Relevant stream or timing edits invalidate it. Legacy public `Time` retains the historical prepared display values until regeneration; native `Time` uses original eligible observations. Absent native display slots are `null`, including outside a short recording. Legacy undefined compatibility slots retain their historical behavior. Custom fill uses actual aggregate contributors, treats pauses as
+Time occupancy. Valid zero remains eligible. Regeneration computes sensor filling from recorded occupancy. Original imported record timestamps used for historical sensor fill are retained through importer-owned stream selection and unchanged regenerations, including when switching between the CommonJS and ESM package entry points. Recording-revision and membership witnesses track this evidence. Relevant stream or timing edits invalidate it. Legacy public `Time` uses the historical prepared display values and active read filters; native `Time` uses original eligible observations. Absent native display slots are `null`, including outside a short recording. Legacy undefined compatibility slots retain their historical behavior. Custom fill uses actual aggregate contributors, treats pauses as
 half-open and resets at invalid or structural breaks.
+
+Recorded HR from length-based pool imports remains independently sparse during full or selective activity regeneration, including when the activity is imported and regenerated through opposite module formats.
 
 ## Checkpoint comparisons
 

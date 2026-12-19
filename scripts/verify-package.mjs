@@ -294,6 +294,79 @@ async function verifyModuleFormats() {
 
   // The root ESM and CommonJS entry points construct different classes, but their
   // activities and native streams must interoperate without projecting raw evidence.
+  const { FitBaseType, FitEncoder } = require('fit-file-parser/encoder');
+
+  const field = (number, value, baseType = FitBaseType.Uint8) => ({
+    number,
+    value,
+    baseType,
+    size: baseType === FitBaseType.Uint32 ? 4 : baseType === FitBaseType.Uint16 ? 2 : 1
+  });
+
+  const poolStart = FitEncoder.toFitTimestamp(new Date('2026-01-01T10:00:00Z'));
+  const poolEncoder = new FitEncoder();
+  poolEncoder.writeMessage(0, [
+    field(0, 4, FitBaseType.Enum),
+    field(1, 1, FitBaseType.Uint16),
+    field(4, poolStart, FitBaseType.Uint32)
+  ]);
+
+  for (const second of [600, 1800, 3000]) {
+    poolEncoder.writeMessage(
+      20,
+      [field(253, poolStart + second, FitBaseType.Uint32), field(3, 165), field(5, 100, FitBaseType.Uint32)],
+      1
+    );
+  }
+
+  for (let lap = 0; lap < 2; lap++) {
+    const time = poolStart + lap * 1800;
+    poolEncoder.writeMessage(
+      101,
+      [
+        field(254, lap, FitBaseType.Uint16),
+        field(253, time + 1799, FitBaseType.Uint32),
+        field(2, time, FitBaseType.Uint32),
+        field(3, 1800000, FitBaseType.Uint32),
+        field(4, 1800000, FitBaseType.Uint32),
+        field(6, 1000, FitBaseType.Uint16),
+        field(12, 1, FitBaseType.Enum)
+      ],
+      2
+    );
+    poolEncoder.writeMessage(
+      19,
+      [
+        field(254, lap, FitBaseType.Uint16),
+        field(253, time + 1800, FitBaseType.Uint32),
+        field(2, time, FitBaseType.Uint32),
+        field(7, 1800000, FitBaseType.Uint32),
+        field(8, 1800000, FitBaseType.Uint32),
+        field(9, 180000, FitBaseType.Uint32),
+        field(32, 1, FitBaseType.Uint16),
+        field(35, lap, FitBaseType.Uint16),
+        field(15, 100)
+      ],
+      3
+    );
+  }
+
+  poolEncoder.writeMessage(
+    18,
+    [
+      field(254, 0, FitBaseType.Uint16),
+      field(253, poolStart + 3600, FitBaseType.Uint32),
+      field(2, poolStart, FitBaseType.Uint32),
+      field(5, 5, FitBaseType.Enum),
+      field(6, 17, FitBaseType.Enum),
+      field(7, 3600000, FitBaseType.Uint32),
+      field(8, 3600000, FitBaseType.Uint32),
+      field(26, 2, FitBaseType.Uint16)
+    ],
+    4
+  );
+  const poolBytes = poolEncoder.close();
+
   for (const [activityExports, streamExports] of [
     [esmExports, cjsExports],
     [cjsExports, esmExports]
@@ -352,6 +425,29 @@ async function verifyModuleFormats() {
     assert.deepEqual(other.getStreamData('Heart Rate').slice(0, 3), [118, null, 122]);
     assert.deepEqual(activity.getStreamData('Heart Rate').slice(0, 3), [118, 118, 122]);
 
+    class DisplayOverride extends streamExports.Stream {
+      getData(...args) {
+        return super.getData(...args).map(value => (value === null ? null : value * 2));
+      }
+    }
+
+    const customActivity = createActivity();
+    const customStream = new DisplayOverride('Power', [11, null, 13]);
+    customActivity.addStream(customStream);
+    assert.deepEqual(customActivity.getStreamData('Power'), [22, null, 26]);
+    assert.deepEqual(customActivity.getStreamData('Power', new Date(0), new Date(2000)), [22, null, 26]);
+    assert.deepEqual(customActivity.getSquashedStreamData('Power'), [22, 26]);
+    assert.deepEqual(customStream.getData(true, true), [22, 26]);
+    assert.deepEqual(customActivity.getStreamDataByDuration('Power'), [
+      { time: 0, value: 22 },
+      { time: 1000, value: null },
+      { time: 2000, value: 26 }
+    ]);
+    assert.deepEqual(
+      customStream.getSamples().map(sample => sample.value),
+      [11, 13]
+    );
+
     // Both formats must retain import occupancy, including after final selection pruning.
     for (const selective of [false, true]) {
       const time = second => new Date(Date.UTC(2025, 0, 1, 0, 0, second)).toISOString();
@@ -408,6 +504,42 @@ async function verifyModuleFormats() {
       assert.deepEqual(imported.generateTimeStream().getData(), [0, null, null, null, 4, null, null]);
       activityExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(imported);
       assert.deepEqual(imported.getStreamData('Heart Rate'), rawHR);
+    }
+
+    // Recorded pool HR must remain sparse across both formats and final selective pruning.
+    for (const selective of [false, true]) {
+      const poolOptions = { generateUnitStreams: false };
+
+      if (selective) poolOptions.streams = { includeTypes: ['Heart Rate', 'Distance', 'Speed'] };
+
+      const options = new activityExports.ActivityParsingOptions(poolOptions);
+
+      const pool = (
+        await activityExports.SportsLib.importFromFit(
+          poolBytes.buffer.slice(poolBytes.byteOffset, poolBytes.byteOffset + poolBytes.byteLength),
+          options
+        )
+      ).getFirstActivity();
+
+      const recordedHR = pool.getStreamData('Heart Rate').slice();
+      const initialTime = pool.generateTimeStream().getData().slice();
+      assert.equal(recordedHR.filter(Number.isFinite).length, 3);
+      assert.equal(recordedHR[1200], null);
+
+      if (selective)
+        assert.deepEqual(
+          pool
+            .getAllStreams()
+            .map(stream => stream.type)
+            .sort(),
+          ['Distance', 'Heart Rate', 'Speed']
+        );
+
+      for (const exports of [streamExports, activityExports, streamExports]) {
+        exports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(pool);
+        assert.deepEqual(pool.getStreamData('Heart Rate'), recordedHR);
+        assert.deepEqual(pool.generateTimeStream().getData(), initialTime);
+      }
     }
   }
 

@@ -1,7 +1,7 @@
 import { Stream } from './stream';
 import type { StreamInterface } from './stream.interface';
 import { IBIStream } from './ibi-stream';
-import { NativeSampleInput, NativeTimingEvidence } from './native-stream';
+import { NativeSampleInput, NativeTimingEvidence, StreamSamplingOptions } from './native-stream';
 import { Activity } from '../activities/activity';
 import { ActivityTypes } from '../activities/activity.types';
 import { Creator } from '../creators/creator';
@@ -153,6 +153,21 @@ describe('Native stream observations (A70)', () => {
     expect(ibi.clone().getSamples()).toEqual(ibi.getSamples());
     expect(new IBIStream([800, 900]).getSamples().map(sample => sample.time)).toEqual([800, 1700]);
   });
+
+  it('rejects holes in explicitly supplied beat-ending times instead of inferring recorded timing', () => {
+    const times = new Array<number>(2);
+    times[0] = 900;
+    expect(() => new IBIStream([800, 900], times)).toThrow(RangeError);
+  });
+
+  it('retains the recording revision and evidence when cloning an edited beat array to another type', () => {
+    const ibi = new IBIStream([800, 900], [900, 5000]);
+    ibi.setData([700, 800]);
+    const renamed = ibi.clone('Heart Rate');
+
+    expect(renamed.getSamples()).toEqual(ibi.getSamples());
+    expect(renamed.getRecordingRevision()).toBe(ibi.getRecordingRevision());
+  });
 });
 
 describe('Native stream views (A71)', () => {
@@ -280,6 +295,62 @@ describe('Native stream views (A71)', () => {
 });
 
 describe('M1 maintainer review regressions', () => {
+  it('honors subclass display reads in ranges, time helpers and derived consumers', () => {
+    class DoubleDisplay extends Stream {
+      override getData(options?: boolean | StreamSamplingOptions, filterInfinity?: boolean): (number | null)[] {
+        const values = options === undefined || options === true || options === false
+          ? super.getData(options, filterInfinity) : super.getData(options);
+
+        return values.map(value => value === null ? null : value * 2);
+      }
+    }
+
+    const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const stream = new DoubleDisplay('Power', [11, null, 13]);
+    activity.addStream(stream);
+    expect(activity.getStreamData('Power')).toEqual([22, null, 26]);
+    expect(activity.getStreamData('Power', new Date(0), new Date(2000))).toEqual([22, null, 26]);
+    expect(activity.getSquashedStreamData('Power')).toEqual([22, 26]);
+    expect(stream.getData(true, true)).toEqual([22, 26]);
+    expect(activity.getStreamDataByDuration('Power')).toEqual([
+      { time: 0, value: 22 }, { time: 1000, value: null }, { time: 2000, value: 26 }
+    ]);
+    expect(activity.getStreamDataByTime('Power')).toEqual(activity.getStreamDataByDuration('Power'));
+    expect(stream.getSamples().map(sample => sample.value)).toEqual([11, 13]);
+  });
+
+  it.each([false, true])('owns sparse constructor and replacement input independently of caller array species (replace=%s)', replace => {
+    const pooled = [44, 45, 46];
+    const values: (number | null)[] = new Array(3);
+    values[0] = 12;
+    values[2] = 14;
+    Object.defineProperty(values, 'constructor', { value: {
+      [Symbol.species]: function () { return pooled; }
+    } });
+    const stream = replace ? new Stream('Power', [1]).setData(values) : new Stream('Power', values);
+    const revision = stream.getRecordingRevision();
+    pooled[0] = 99;
+    const view = stream.getData();
+    expect(view).toStrictEqual(values);
+    expect(1 in view).toBe(false);
+    expect(Object.isFrozen(pooled)).toBe(false);
+    expect(stream.getRecordingRevision()).toBe(revision);
+    expect(stream.getSamples().map(sample => sample.value)).toEqual([12, 14]);
+  });
+
+  it('preserves filtered legacy public Time without admitting filter-derived fill occupancy', () => {
+    const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const power = new Stream('Power', [100, null, 200]);
+    const hr = new Stream('Heart Rate', [110, null, 120]);
+    activity.addStreams([power, hr]);
+    power.useFilter({ filterData: () => [null, 999, null] });
+    expect(activity.generateTimeStream(['Power']).getData()).toEqual([null, 1, null]);
+    ActivityUtilities.addMissingDataToStreams(activity);
+    expect(hr.getData()).toEqual([110, null, 120]);
+    power.clearFilters();
+    expect(activity.generateTimeStream(['Power']).getData()).toEqual([0, null, 2]);
+  });
+
   it('keeps observations and unfiltered fill through repeated activity regeneration', () => {
     const activity = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('Synthetic'));
 
@@ -595,6 +666,44 @@ describe('M1 maintainer review regressions', () => {
     expect(a.getStreamData('Altitude')).toEqual([100, 300, null]);
     a.removeStream(structural);
     expect(a.hasStreamData('Power')).toBe(false);
+  });
+
+  it('retains explicit beat timing when attaching or shaping a pre-native structural IBI stream', () => {
+    const backing = new IBIStream([800, 900], [900, 5000]);
+
+    const legacy = {
+      type: backing.type,
+      useFilter() { return this; },
+      clearFilters() { return this; },
+      hasFilter: () => false,
+      getData: () => backing.getData(),
+      setData(values: (number | null)[]) {
+        backing.setData(values);
+
+        return this;
+      },
+      getStreamDataByTime: backing.getStreamDataByTime.bind(backing),
+      getStreamDataByDuration: backing.getStreamDataByDuration.bind(backing),
+      getSampleTimes: () => backing.getSampleTimes(),
+      isExportable: () => backing.isExportable(),
+      toJSON: () => backing.toJSON()
+    };
+
+    const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const b = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    a.addStream(legacy);
+    b.addStreams([legacy]);
+    expect(b.getStream('IBI').toJSON()).toEqual(legacy.toJSON());
+    expect(b.getStreamDataByDuration('IBI')).toEqual(a.getStreamDataByDuration('IBI'));
+    expect(() => a.addDataToStream('IBI', new Date(1000), 999)).toThrow();
+    expect(backing.getSampleTimes()).toEqual([900, 5000]);
+    ActivityUtilities.shapeStream('IBI', a, values => values.map(value => value * 2));
+    const projected = a.getStream('IBI');
+
+    if (!(projected instanceof Stream)) throw new Error('Expected native IBI recording');
+    expect(projected.getSamples()).toEqual(backing.getSamples());
+    expect(projected.getData()).toEqual([null, 1600, null, null, null, 1800]);
+    expect(b.getStreamDataByDuration('IBI')).toEqual(backing.getStreamDataByDuration());
   });
 
   it('protects every public compatibility view after internal calculations and regeneration', () => {

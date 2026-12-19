@@ -2,7 +2,7 @@ import type { ActivityInterface } from './activity.interface';
 import { DataIBI } from '../data/data.ibi';
 import { DataTime } from '../data/data.time';
 import { isNumber } from '../events/utilities/helpers';
-import { displayGrid, hasNativeRecording, recordedGrid } from '../streams/stream-views';
+import { filteredGrid, hasNativeRecording, recordedGrid } from '../streams/stream-views';
 
 /** Build occupancy from recorded values for fill, or the historical legacy display for public Time. */
 export function activityTimeGrid(
@@ -29,7 +29,7 @@ export function activityTimeGrid(
         length = Math.max(length, index + 1);
       }
     } else {
-      const grid = recordedOnly || hasNativeRecording(stream) ? recordedGrid(stream) : displayGrid(stream);
+      const grid = recordedOnly || hasNativeRecording(stream) ? recordedGrid(stream) : filteredGrid(stream);
       regular.push(grid);
       length = Math.max(length, grid.length);
     }

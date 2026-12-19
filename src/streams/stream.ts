@@ -36,7 +36,7 @@ export class Stream implements NativeStreamInterface {
   constructor(type: string, data?: (number | null)[], intervalSupport?: StreamIntervalSupport) {
     this.type = type;
 
-    if (data) this.data = data.slice();
+    if (data) this.data = copyGrid(data);
     this.intervalSupport = validateIntervalSupport(this.data, intervalSupport);
   }
 
@@ -50,7 +50,7 @@ export class Stream implements NativeStreamInterface {
 
   /** Independently owned original recording with the same sample identities and timing. */
   clone(type = this.type): Stream {
-    const result = this.native
+    const result = this.hasNativeObservations()
       ? Stream.fromSamples(type, this.getSamples(), this.getNativeTimingEvidence())
       : new Stream(type, this.data, this.intervalSupport);
 
@@ -183,12 +183,14 @@ export class Stream implements NativeStreamInterface {
   }
 
   /** @internal Read-only access for library calculations without a public snapshot. */
-  private [streamRead](kind: StreamReadKind): readonly (number | null)[] {
+  private [streamRead](kind: StreamReadKind, honorOverride = true): readonly (number | null)[] {
     if (kind === 'recorded') return this.getOriginalGrid();
     const unfilled = this.compatibilityTransform ?? this.getOriginalGrid();
 
     if (kind === 'unfilled') return unfilled;
     const display = this.compatibilityFill ?? unfilled;
+
+    if (kind === 'filtered' && honorOverride && this.getData !== Stream.prototype.getData) return this.getData();
 
     return kind === 'filtered' && this.filter ? this.filter.filterData(display.slice()) : display;
   }
@@ -251,7 +253,7 @@ export class Stream implements NativeStreamInterface {
       if (equal) return undefined;
     }
 
-    return values.slice();
+    return copyGrid(values);
   }
 
   /** No-argument reads retain the historical one-second projection. Explicit sampling uses native buckets. */
@@ -265,7 +267,8 @@ export class Stream implements NativeStreamInterface {
 
   private readData(onlyNumeric: boolean | StreamSamplingOptions, filterInfinity: boolean): (number | null)[] {
     if (onlyNumeric !== true && onlyNumeric !== false) return this.getSampledData(onlyNumeric);
-    const values = this[streamRead]('filtered');
+    // A subclass can delegate its boolean overload to super without reentering its override.
+    const values = this[streamRead]('filtered', false);
 
     return values.filter(dataItem => !this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity));
   }
@@ -315,7 +318,7 @@ export class Stream implements NativeStreamInterface {
 
   /** Explicitly replace the recording with legacy one-second data. */
   setData(data: (number | null)[]): this {
-    this.data = data.slice();
+    this.data = copyGrid(data);
     this.dataProtected = false;
     this.native = undefined;
     this.recordingChanged();
@@ -445,6 +448,17 @@ export interface StreamIntervalSupport {
   durations: (number | null)[];
 }
 
+/** Copy externally supplied grids without invoking caller-controlled array species or filling holes. */
+function copyGrid(values: readonly (number | null)[]): (number | null)[] {
+  const copy: (number | null)[] = new Array(values.length);
+
+  for (let index = 0; index < values.length; index++) {
+    if (index in values) copy[index] = values[index];
+  }
+
+  return copy;
+}
+
 function validateIntervalSupport(
   data: (number | null)[],
   evidence?: StreamIntervalSupport
@@ -478,7 +492,7 @@ function validateIntervalSupport(
     previousEnd = end;
   }
 
-  const durations = evidence.durations.slice();
+  const durations = copyGrid(evidence.durations);
   Object.freeze(durations);
 
   return Object.freeze({ direction: evidence.direction, durations });

@@ -17,26 +17,29 @@ export class IBIStream extends Stream {
     super('IBI', data);
 
     if (sampleTimes) {
+      const times = Array.from(sampleTimes);
+
       if (
-        sampleTimes.length !== this.data.length ||
-        sampleTimes.some((time, i) => !Number.isFinite(time) || (i > 0 && time < sampleTimes[i - 1]))
+        times.length !== this.data.length ||
+        times.some((time, i) => !Number.isFinite(time) || (i > 0 && time < times[i - 1]))
       ) {
         throw new RangeError('IBI sample times must be finite, ordered and aligned with intervals');
       }
 
-      this.sampleTimes = [...sampleTimes];
+      this.sampleTimes = times;
     }
   }
 
   /** Replacing data invalidates previous explicit timing. */
   override setData(data: (number | null)[]): this {
+    super.setData(data);
     this.sampleTimes = undefined;
 
-    return super.setData(data);
+    return this;
   }
 
   override clone(type = this.type): Stream {
-    if (type !== this.type) return Stream.fromSamples(type, this.getSamples());
+    if (type !== this.type) return super.clone(type);
     const result = new IBIStream(this.data, this.sampleTimes);
     result.revision = this.revision;
 

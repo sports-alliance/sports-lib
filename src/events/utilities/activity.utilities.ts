@@ -140,7 +140,7 @@ import { DataBatteryLifeEstimation } from '../../data/data.battery-life-estimati
 import { DataPositionInterface } from '../../data/data.position.interface';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { Stream } from '../../streams/stream';
-import { recordedGrid, unfilledGrid, displayGrid, filteredGrid, cloneRecording, isInternalStream, isNativeStream, isRawIBI, hasNativeRecording } from '../../streams/stream-views';
+import { recordedGrid, unfilledGrid, displayGrid, filteredGrid, cloneRecording, isInternalStream, isNativeStream, isRawIBI, nativeIBI, hasNativeRecording } from '../../streams/stream-views';
 import {
   convertPaceToPaceInMinutesPerMile,
   convertSpeedToPace,
@@ -3730,9 +3730,10 @@ export class ActivityUtilities {
           shapedValues[index];
       }
 
-      activity.removeStream(streamType);
-      const targetStream = Stream.fromSamples(streamType, sourceStream.getSamples(), sourceStream.getNativeTimingEvidence());
+      const recording = nativeIBI(sourceStream);
+      const targetStream = Stream.fromSamples(streamType, recording.getSamples(), recording.getNativeTimingEvidence());
       targetStream.setCompatibilityTransform(targetData);
+      activity.removeStream(streamType);
       activity.addStream(targetStream);
 
       return;

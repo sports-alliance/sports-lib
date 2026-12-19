@@ -12,7 +12,7 @@ import { StreamDataItem, StreamInterface } from '../streams/stream.interface';
 import { ActivityJSONInterface } from './activity.json.interface';
 import { DataPositionInterface } from '../data/data.position.interface';
 import { Stream, StreamJSONInterface } from '../streams/stream';
-import { isNativeStream, ownStream, recordedGrid, filteredGrid, isStreamReference } from '../streams/stream-views';
+import { isNativeStream, isRawIBI, ownStream, recordedGrid, filteredGrid, isStreamReference } from '../streams/stream-views';
 import { activityTimeGrid } from './activity-time-grid';
 import { IntensityZonesJSONInterface } from '../intensity-zones/intensity-zones.json.interface';
 import { isNumber } from '../events/utilities/helpers';
@@ -117,6 +117,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
     if (isNativeStream(stream)) stream.setDataAtIndex(index, value);
     else {
+      if (isRawIBI(stream)) throw new Error('Cannot edit raw IBI observations by compatibility index');
+
       if (!Number.isSafeInteger(index) || index < 0 || index >= 0xffffffff) throw new RangeError('Invalid compatibility grid index');
       const values = recordedGrid(stream).slice();
       values[index] = value;

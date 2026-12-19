@@ -1,5 +1,5 @@
 import { Stream } from './stream';
-import type { IBIStream } from './ibi-stream';
+import { IBIStream } from './ibi-stream';
 import type { NativeStreamInterface, StreamInterface } from './stream.interface';
 import { streamRead, StreamReadKind } from './stream-internal';
 
@@ -36,8 +36,17 @@ export function isInternalStream(stream: StreamInterface): stream is Stream {
   return streamRead in stream && stream[streamRead] instanceof Function;
 }
 
-export function isRawIBI(stream: StreamInterface): stream is IBIStream {
+interface RawIBIStream extends StreamInterface {
+  getSampleTimes(): number[] | null;
+}
+
+export function isRawIBI(stream: StreamInterface): stream is RawIBIStream {
   return stream.type === 'IBI' && 'getSampleTimes' in stream && stream.getSampleTimes instanceof Function;
+}
+
+/** Adapt the pre-native raw beat interface without losing its explicit timing. */
+export function nativeIBI(stream: RawIBIStream): NativeStreamInterface {
+  return isNativeStream(stream) ? stream : new IBIStream(stream.toJSON().data, stream.getSampleTimes() ?? undefined);
 }
 
 export function hasNativeRecording(stream: StreamInterface): boolean {
@@ -65,6 +74,9 @@ export function filteredGrid(stream: StreamInterface): readonly (number | null)[
 
 export function cloneRecording(stream: StreamInterface, type = stream.type): StreamInterface {
   if (isNativeStream(stream)) return stream.clone(type);
+
+  if (isRawIBI(stream)) return nativeIBI(stream).clone(type);
+
   const json = stream.toJSON();
 
   return new Stream(type, json.data, json.intervalSupport);

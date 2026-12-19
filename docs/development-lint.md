@@ -29,6 +29,13 @@ Tracked source cannot be hidden by local Git excludes. Non-ignored untracked sou
 hidden owned source are included. Generated outputs,
 sample files, installed agent assets and the vendored rule implementation are excluded.
 
+The pre-commit hook runs `npm run lint:anti-slop -- --staged`. This compares the
+staged Git snapshot with the fixed adoption revision, using staged paths, source
+bytes and line ranges. Earlier commits since adoption are included. Unstaged
+edits and untracked files are outside this check. An unreadable or unresolved
+index fails the check. The command leaves the working tree and index intact and
+can also be run manually after staging changes.
+
 To see all findings, including the legacy backlog:
 
 ```sh

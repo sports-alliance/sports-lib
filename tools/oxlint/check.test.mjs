@@ -117,6 +117,92 @@ test('committed, staged, unstaged, untracked and hidden owned source are covered
   }
 });
 
+test('staged mode selects regular source paths from the index', t => {
+  const { cwd, git, write, adopt, lint } = checkout(t);
+  write('src/removed.ts', clean);
+  adopt();
+  git('rm', 'src/removed.ts');
+  write('src/staged name.ts', clean);
+  write('lib/generated.ts', clean);
+  symlinkSync('staged name.ts', join(cwd, 'src/linked.ts'));
+  git('add', 'src/staged name.ts', 'lib/generated.ts', 'src/linked.ts');
+  rmSync(join(cwd, 'src/staged name.ts'));
+  write('src/removed.ts', clean);
+  write('src/untracked.ts', clean);
+
+  const result = lint('--staged');
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /checked 1 files/);
+});
+
+test('staged bytes and line ranges agree after a rename and unrelated working-tree edits', t => {
+  const { cwd, git, write, adopt, lint } = checkout(t);
+  const old = 'src/old name.mjs';
+  const file = 'src/new name.mjs';
+
+  const source =
+    'export function run(enabled) {\n  record();\n  reportCompletion();\n}\n\n' +
+    'export const limit = 5;\nexport function calculate() {\n  return 5;\n}\n';
+
+  write(old, source);
+  const revision = adopt();
+  git('mv', old, file);
+  const staged = source.replace('  record();', '  if (enabled) {\n    prepare();\n  }\n  record();');
+  write(file, staged);
+  git('add', file);
+  assert.match(git('diff', '--cached', '--name-status', '--find-renames', revision), /^R\d+\t/);
+
+  const before = lint('--staged');
+  assert.equal(before.status, 1);
+  assert.match(before.stderr, /src\/new name.mjs:5:.*require-readable-spacing/);
+  assert.equal(before.stderr.trim().split('\n').length, 1, before.stderr);
+  assert.ok(before.stdout.includes(revision.slice(0, 10)), before.stdout);
+
+  const working = '// Local note\n\n' + staged;
+  write(file, working);
+  write('src/another.mjs', clean);
+  const index = readFileSync(join(cwd, '.git/index'));
+  const after = lint('--staged');
+
+  assert.equal(after.status, before.status);
+  assert.equal(after.stdout, before.stdout);
+  assert.equal(after.stderr, before.stderr);
+  assert.deepEqual(readFileSync(join(cwd, '.git/index')), index);
+  assert.equal(git('show', `:${file}`), staged.trimEnd());
+  assert.equal(readFileSync(join(cwd, file), 'utf8'), working);
+});
+
+test('staged mode fails closed when the index cannot be read', t => {
+  const { cwd, adopt, lint } = checkout(t);
+  adopt();
+  rmSync(join(cwd, '.git/index'));
+  const missing = lint('--staged');
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /ENOENT/);
+});
+
+test('staged mode fails closed on an unresolved index', t => {
+  const { cwd, git, write, commit, adopt, lint } = checkout(t);
+  const file = 'src/existing.ts';
+  write(file, clean);
+  adopt();
+  git('checkout', '-qb', 'side');
+  write(file, clean.replace('5', '6'));
+  commit();
+  git('checkout', '-q', 'main');
+  write(file, clean.replace('5', '7'));
+  commit();
+  const merge = spawnSync('git', ['merge', 'side'], { cwd, encoding: 'utf8' });
+  assert.equal(merge.status, 1, merge.stderr);
+  assert.match(git('ls-files', '--unmerged'), /src\/existing.ts/);
+  const index = readFileSync(join(cwd, '.git/index'));
+
+  const result = lint('--staged');
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /write-tree/);
+  assert.deepEqual(readFileSync(join(cwd, '.git/index')), index);
+});
+
 test('tracked source cannot be hidden by local Git excludes', t => {
   const { cwd, write, adopt, lint } = checkout(t);
   write('src/tracked.ts', clean);

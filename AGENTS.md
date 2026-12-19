@@ -10,6 +10,7 @@ Always-on rules:
   When needed for investigation, run it only as a standalone tool outside those repositories and their dependency trees.
 - Use prefixed commit subjects: `feat:`, `fix:`, `chore:`, `refactor:`, `test:`, `docs:`.
 - Pick the dominant intent; do not create unprefixed commit subjects.
+- Every new agent-created Git commit must be signed. Use the existing configured signer (`git commit -S`), or an already authorized GitHub-native signed publication after running the applicable checks. Verify the signature, parent and reviewed tree, and verify GitHub reports the commit as Verified after an authorized push. If signing is unavailable, preserve the work and resolve the blocker privately. Never fall back to unsigned commits, use `--no-gpg-sign`, disable signing, alter signing credentials or rewrite history without separate owner authorization.
 - Respect repo-specific guidance in `.agent/README.md` and any referenced workflows or skills under `.agent/`.
 - Before committing JavaScript, TypeScript or lint-tooling changes, run `npm run lint:anti-slop`.
   Fix new findings without weakening rules, assertions or public contracts. Keep formatting-only changes separate.

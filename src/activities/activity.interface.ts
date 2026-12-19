@@ -119,7 +119,8 @@ export interface ActivityInterface
 
   /**
    * Adds a stream. Attaching an already-owned stream makes an independent recording
-   * for this activity, with its own filters and activity-specific display fill.
+   * for this activity, with its own filters and activity-specific display fill. The original
+   * supplied reference resolves to this local recording until removal or clearing.
    * @param stream
    */
   addStream(stream: StreamInterface): this;
@@ -144,7 +145,7 @@ export interface ActivityInterface
   replaceStreamData(streamType: string, data: (number | null)[]): this;
 
   /**
-   * Gets all available streams
+   * Gets a detached array of the available streams. Mutations of this array do not change activity membership.
    */
   getAllStreams(): StreamInterface[];
 

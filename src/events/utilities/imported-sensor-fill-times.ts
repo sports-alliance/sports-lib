@@ -1,22 +1,131 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
+import type { StreamInterface } from '../../streams/stream.interface';
+import { DataIBI } from '../../data/data.ibi';
+import { DataTime } from '../../data/data.time';
+import { isNativeStream, recordedGrid } from '../../streams/stream-views';
 
-// Import-only timestamps for the existing HR/altitude/cadence fill step.
-// Never used as power evidence, exposed in Time, or persisted in JSON.
-const importedSensorFillTimes = new WeakMap<ActivityInterface, number[]>();
+type RecordingWitness = { revision: number } | { data: readonly (number | null)[] };
+
+interface FillBasis {
+  start: number;
+  end: number;
+  activityType: ActivityInterface['type'];
+  poolLengths: number;
+  count: number;
+  streams: WeakMap<StreamInterface, RecordingWitness>;
+}
+
+interface ImportedFillEvidence {
+  indices: Uint32Array | Float64Array;
+  basis: FillBasis;
+  depth: number;
+}
+
+// Original record timestamps inform the legacy display fill, independently of
+// the current prepared display. They never supply native or power observations.
+const importedSensorFillTimes = new WeakMap<ActivityInterface, ImportedFillEvidence>();
+
+function sensorStreams(activity: ActivityInterface): StreamInterface[] {
+  return activity.getAllStreams().filter(stream => stream.type !== DataTime.type && stream.type !== DataIBI.type);
+}
+
+function fillBasis(activity: ActivityInterface): FillBasis {
+  const streams = sensorStreams(activity);
+  const witnesses = new WeakMap<StreamInterface, RecordingWitness>();
+
+  for (const stream of streams) {
+    witnesses.set(stream, isNativeStream(stream)
+      ? { revision: stream.getRecordingRevision() }
+      : { data: recordedGrid(stream).slice() });
+  }
+
+  return {
+    start: +activity.startDate,
+    end: +activity.endDate,
+    activityType: activity.type,
+    poolLengths: activity.getSwimLengths().length,
+    count: streams.length,
+    streams: witnesses
+  };
+}
+
+function unchangedRecording(activity: ActivityInterface, basis: FillBasis): boolean {
+  const streams = sensorStreams(activity);
+
+  if (basis.start !== +activity.startDate || basis.end !== +activity.endDate || basis.activityType !== activity.type ||
+    basis.poolLengths !== activity.getSwimLengths().length || basis.count !== streams.length) return false;
+
+  return streams.every(stream => {
+    const witness = basis.streams.get(stream);
+
+    if (!witness) return false;
+
+    if ('revision' in witness) return isNativeStream(stream) && witness.revision === stream.getRecordingRevision();
+    const data = recordedGrid(stream);
+
+    if (data.length !== witness.data.length) return false;
+
+    for (let index = 0; index < data.length; index++) {
+      const value = data[index];
+
+      if (!Object.is(value, witness.data[index]) || (value === undefined &&
+        Object.prototype.hasOwnProperty.call(data, index) !== Object.prototype.hasOwnProperty.call(witness.data, index))) return false;
+    }
+
+    return true;
+  });
+}
 
 export function captureImportedSensorFillTimes(activity: ActivityInterface, timestamps: Date[]): void {
   const length = Math.max(0, Math.round((+activity.endDate - +activity.startDate) / 1000) + 1);
   const indices = new Set<number>();
+
   for (const timestamp of timestamps) {
     const index = activity.getDateIndex(timestamp);
+
     if (Number.isSafeInteger(index) && index >= 0 && index < length) indices.add(index);
   }
-  importedSensorFillTimes.set(activity, [...indices]);
+
+  if (!indices.size) {
+    importedSensorFillTimes.delete(activity);
+
+    return;
+  }
+
+  const clock = length <= 0xffffffff ? Uint32Array.from(indices) : Float64Array.from(indices);
+  importedSensorFillTimes.set(activity, { indices: clock, basis: fillBasis(activity), depth: 0 });
 }
 
-/** Consume once during import: later edits and regeneration use the current streams. */
-export function takeImportedSensorFillTimes(activity: ActivityInterface): readonly number[] {
-  const indices = importedSensorFillTimes.get(activity) ?? [];
-  importedSensorFillTimes.delete(activity);
-  return indices;
+/** Retain the same import occupancy through nested regeneration, and refresh its
+ * basis only after the library finishes creating or replacing preparation streams. */
+export function withImportedSensorFillTimes<Result>(activity: ActivityInterface, generate: () => Result): Result {
+  const evidence = importedSensorFillTimes.get(activity);
+
+  if (!evidence) return generate();
+
+  if (evidence.depth === 0 && !unchangedRecording(activity, evidence.basis)) {
+    importedSensorFillTimes.delete(activity);
+
+    return generate();
+  }
+
+  evidence.depth++;
+
+  try {
+    const result = generate();
+
+    if (evidence.depth === 1) evidence.basis = fillBasis(activity);
+
+    return result;
+  } catch (error) {
+    importedSensorFillTimes.delete(activity);
+    throw error;
+  } finally {
+    evidence.depth--;
+  }
+}
+
+/** Read only inside an active generation scope. Never persisted in legacy JSON. */
+export function getImportedSensorFillTimes(activity: ActivityInterface): Iterable<number> {
+  return importedSensorFillTimes.get(activity)?.indices ?? [];
 }

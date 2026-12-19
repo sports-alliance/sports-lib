@@ -257,10 +257,10 @@ export class Stream implements NativeStreamInterface {
   /** No-argument reads retain the historical one-second projection. Explicit sampling uses native buckets. */
   getData(options: StreamSamplingOptions): readonly (number | null)[];
   getData(onlyNumeric?: boolean, filterInfinity?: boolean): (number | null)[];
-  getData(onlyNumeric: boolean | StreamSamplingOptions = false, filterInfinity = false): (number | null)[] {
-    if (onlyNumeric === false && !filterInfinity) return this.defaultRead ?? this.readCompatibility();
+  getData(onlyNumeric?: boolean | StreamSamplingOptions, filterInfinity?: boolean): (number | null)[] {
+    if (arguments.length === 0 || !onlyNumeric && !filterInfinity) return this.defaultRead ?? this.readCompatibility();
 
-    return this.readData(onlyNumeric, filterInfinity);
+    return this.readData(onlyNumeric ?? false, filterInfinity ?? false);
   }
 
   private readData(onlyNumeric: boolean | StreamSamplingOptions, filterInfinity: boolean): (number | null)[] {

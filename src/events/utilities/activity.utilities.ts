@@ -1,4 +1,4 @@
-import { takeImportedSensorFillTimes } from './imported-sensor-fill-times';
+import { getImportedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { activityTimeGrid } from '../../activities/activity-time-grid';
 import { powerIntervals, meanMaxPower } from './power-intervals';
 import type { PowerCoverage } from '../../activities/power-coverage';
@@ -1096,6 +1096,10 @@ export class ActivityUtilities {
    * Those activities retain valid nonnegative source-imported TSS, including legacy scores without a method.
    */
   public static generateMissingStreamsAndStatsForActivity(activity: ActivityInterface): void {
+    return withImportedSensorFillTimes(activity, () => this.generateMissingStreamsAndStatsForActivityInternal(activity));
+  }
+
+  private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
     this.invalidateCalculatedPower(activity);
     normalizeActivityMetricSemanticsForActivity(activity);
     this.generateMissingStreams(activity);
@@ -1214,6 +1218,10 @@ export class ActivityUtilities {
   }
 
   public static generateMissingStreams(activity: ActivityInterface): void {
+    return withImportedSensorFillTimes(activity, () => this.generateMissingStreamsInternal(activity));
+  }
+
+  private static generateMissingStreamsInternal(activity: ActivityInterface): void {
     // Compute missing streams
     this.generateMissingStreamsForActivity(activity);
 
@@ -3585,6 +3593,10 @@ export class ActivityUtilities {
    * @param activity
    */
   public static generateMissingStreamsForActivity(activity: ActivityInterface): ActivityInterface {
+    return withImportedSensorFillTimes(activity, () => this.generateMissingStreamsForActivityInternal(activity));
+  }
+
+  private static generateMissingStreamsForActivityInternal(activity: ActivityInterface): ActivityInterface {
     // Create derived primitive streams which will be needed for others streams & stats computations
     this.createDerivedStreams(activity);
 
@@ -3823,7 +3835,11 @@ export class ActivityUtilities {
    *
    * @param activity
    */
-  public static addMissingDataToStreams(activity: ActivityInterface) {
+  public static addMissingDataToStreams(activity: ActivityInterface): void {
+    return withImportedSensorFillTimes(activity, () => this.addMissingDataToStreamsInternal(activity));
+  }
+
+  private static addMissingDataToStreamsInternal(activity: ActivityInterface): void {
     captureHeartRateCoverageBeforeFill(activity);
     /**
      * This tries to align data with Strava.
@@ -3856,9 +3872,10 @@ export class ActivityUtilities {
             .map(stream => stream.type)
         : [];
     // Original record timestamps preserve the existing fill behavior of other sensors
-    // when missing watts stop supplying artificial zeros. They are consumed here only;
-    // the public Time stream remains the union of actual sensor values.
-    const importedFillTimes = takeImportedSensorFillTimes(activity);
+    // when missing watts stop supplying artificial zeros. They are retained for
+    // unchanged recordings and used only to prepare compatibility fills.
+
+    const importedFillTimes = getImportedSensorFillTimes(activity);
     const fillGrid = activityTimeGrid(activity, this.getDataLength(activity.startDate, activity.endDate), fillStreamTypes, true);
 
     if (!hasPoolLengths && !recordedPoolHeartRate.has(activity)) {

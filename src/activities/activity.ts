@@ -41,6 +41,10 @@ import {
   serializeDiveSourceRecords
 } from './dive-source-records';
 
+interface StreamAttachment {
+  stream: StreamInterface | undefined;
+}
+
 export class Activity extends DurationClassAbstract implements ActivityInterface {
   private static readonly TRAINER_TYPES: ActivityTypes[] = [
     ActivityTypes.VirtualRun,
@@ -70,6 +74,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   private swimLengths: SwimLengthInterface[] = [];
   private streams: StreamInterface[] = [];
   private readonly streamOwner = Symbol();
+  private readonly streamReferences = new WeakMap<StreamInterface, StreamAttachment>();
   private diveSourceRecords: DiveSourceRecords = cloneDiveSourceRecords();
 
   private events: DataEvent[] = [];
@@ -126,19 +131,52 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       throw new Error(`Duplicate type of stream when adding ${stream.type} to activity ${this.getID()}`);
     }
 
-    this.streams.push(ownStream(stream, this.streamOwner));
+    this.attachStream(stream);
 
     return this;
   }
 
+  private attachStream(source: StreamInterface): void {
+    const stream = ownStream(source, this.streamOwner);
+    const attachment = this.streamReferences.get(stream) ?? { stream };
+    attachment.stream = stream;
+    this.streamReferences.set(source, attachment);
+    this.streamReferences.set(stream, attachment);
+    this.streams.push(stream);
+  }
+
+  private detachStream(stream: StreamInterface): void {
+    const attachment = this.streamReferences.get(stream);
+
+    if (attachment) attachment.stream = undefined;
+  }
+
+  private resolveStream(streamType: string | StreamInterface): StreamInterface {
+    if (!isStreamReference(streamType)) return this.getStream(streamType);
+    const attachment = this.streamReferences.get(streamType);
+
+    if (!attachment) return streamType;
+
+    if (!attachment.stream) throw new Error(`No stream found with type ${streamType.type}`);
+
+    return attachment.stream;
+  }
+
   clearStreams(): this {
+    this.streams.forEach(stream => this.detachStream(stream));
     this.streams = [];
     return this;
   }
 
   removeStream(streamType: string | StreamInterface): this {
-    const stream = isStreamReference(streamType) ? streamType : this.getStream(streamType);
-    this.streams = this.streams.filter(activityStream => stream !== activityStream);
+    const stream = isStreamReference(streamType) ? this.streamReferences.get(streamType)?.stream ?? streamType : this.getStream(streamType);
+    const index = this.streams.indexOf(stream);
+
+    if (index >= 0) {
+      this.detachStream(stream);
+      this.streams.splice(index, 1);
+    }
+
     return this;
   }
 
@@ -155,14 +193,15 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         return;
       }
 
-      this.streams.push(ownStream(stream, this.streamOwner));
+      this.attachStream(stream);
       existingTypes.add(stream.type);
     });
     return this;
   }
 
+  /** A detached membership snapshot; attach and remove streams through the activity methods. */
   getAllStreams(): StreamInterface[] {
-    return this.streams;
+    return this.streams.slice();
   }
 
   // @todo needs more logic improvement and transparency
@@ -172,7 +211,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
   hasStreamData(streamType: string | StreamInterface, startDate?: Date, endDate?: Date): boolean {
     try {
-      const stream = isStreamReference(streamType) ? streamType : this.getStream(streamType);
+      const stream = this.resolveStream(streamType);
 
       if (startDate || endDate) this.getStreamData(stream, startDate, endDate);
       else filteredGrid(stream);
@@ -207,7 +246,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   }
 
   getStreamData(streamType: string | StreamInterface, startDate?: Date, endDate?: Date): (number | null)[] {
-    const stream = isStreamReference(streamType) ? streamType : this.getStream(streamType);
+    const stream = this.resolveStream(streamType);
 
     if (!startDate && !endDate) {
       return stream.getData();

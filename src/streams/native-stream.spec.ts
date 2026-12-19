@@ -455,6 +455,72 @@ describe('M1 maintainer review regressions', () => {
     expect(shared.getSamples()).toEqual(originals);
   });
 
+  it.each(['native', 'legacy'] as const)('resolves attached %s references locally and protects activity membership', kind => {
+    const a = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const b = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+    const shared = kind === 'native' ? Stream.fromSamples('Heart Rate', [
+      { id: 'one', time: 100, value: 119 },
+      { id: 'two', time: 2100, value: 122 }
+    ]) : new Stream('Heart Rate', [119, null, 122, null]);
+
+    const original = shared.getSamples();
+    a.addStream(shared);
+    a.addStream(new Stream('Power', [null, 200, null, null]));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+    expect(a.getStreamData(shared)).toEqual([119, 119, 122, null]);
+    b.getAllStreams().push(shared);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(b);
+    expect(b.hasStreamData('Heart Rate')).toBe(false);
+    expect(a.getStreamData(shared)).toEqual([119, 119, 122, null]);
+
+    if (kind === 'native') b.addStream(shared);
+    else b.addStreams([shared]);
+    const local = b.getStream('Heart Rate');
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(b);
+    shared.useFilter({ filterData: values => {
+      values[0] = 999;
+
+      return values;
+    } });
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+    b.getAllStreams().push(shared);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(b);
+    expect(a.getStreamData(shared)).toEqual([999, 119, 122, null]);
+    expect(b.getStreamData(shared)).toEqual([119, null, 122, null]);
+    expect(b.getStreamData(shared)).toEqual(b.getStreamData('Heart Rate'));
+    expect(b.getStreamData(shared, new Date(1000), new Date(2000))).toEqual([null, 122]);
+    expect(b.hasStreamData(shared)).toBe(true);
+    expect(b.hasStreamData(shared, new Date(1000), new Date(2000))).toBe(true);
+    expect(b.getAllStreams().filter(stream => stream.type === 'Heart Rate')).toEqual([local]);
+    expect(shared.getSamples()).toEqual(original);
+    expect(shared.getRecordingRevision()).toBe(0);
+
+    // A detached temporary stream with the same type is still an explicit read target.
+    const temporary = new Stream('Heart Rate', [42, 43]);
+    expect(b.getStreamData(temporary)).toEqual([42, 43]);
+    expect(b.getStreamData(temporary, new Date(0), new Date(1000))).toEqual([42, 43]);
+    b.removeStream(shared);
+    expect(b.hasStreamData('Heart Rate')).toBe(false);
+    expect(b.hasStreamData(shared)).toBe(false);
+    expect(b.hasStreamData(local)).toBe(false);
+    expect(() => b.getStreamData(shared)).toThrow();
+    expect(a.getStreamData(shared)).toEqual([999, 119, 122, null]);
+    b.addStream(shared);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(b);
+    expect(b.getStreamData(shared)).toEqual([119, null, 122, null]);
+    const reattached = b.getStream('Heart Rate');
+    b.clearStreams();
+    expect(b.hasStreamData(shared)).toBe(false);
+    expect(b.hasStreamData(reattached)).toBe(false);
+    expect(b.getStreamData(temporary)).toEqual([42, 43]);
+    // Internal clear/re-add normalization can reattach the very same local stream.
+    b.addStreams([reattached]);
+    expect(b.getStreamData(shared)).toEqual([119, null, 122, null]);
+    b.removeStream('Heart Rate');
+    expect(b.hasStreamData(shared)).toBe(false);
+  });
+
   it('removes legacy phantom occupancy and filling when a contributing sensor is removed', () => {
     const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
     const hr = new Stream('Heart Rate', [119, null, 122, null]);

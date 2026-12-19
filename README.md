@@ -86,3 +86,7 @@ protocol mappings in Sports Lib.
 
 The 21.0.3 packaging change does not alter parsed values, native JSON, or persisted metric representations. Consumers do
 not need to reparse source files, regenerate summaries, or migrate stored data.
+
+## Development
+
+For contributing and local/CI lint commands, see [development lint checks](docs/development-lint.md).

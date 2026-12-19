@@ -65,7 +65,10 @@
     "prepack": "npm run build",
     "report:tss": "npx --yes tsx scripts/generate-tss-validation-report.ts",
     "prettier:fix": "prettier --write .",
-    "prepare": "husky install && npm run build 1>&2"
+    "prepare": "husky install && npm run build 1>&2",
+    "lint:anti-slop": "node tools/oxlint/check.mjs",
+    "lint:anti-slop:all": "node tools/oxlint/check.mjs --all",
+    "test:anti-slop": "node --test tools/oxlint/check.test.mjs"
   },
   "repository": {
     "type": "git",
@@ -91,6 +94,7 @@
     "@babel/core": "^7.29.7",
     "@babel/preset-env": "^7.29.7",
     "@eslint/js": "^10.0.1",
+    "@oxlint/plugins": "1.98.0",
     "@types/jest": "^30.0.0",
     "@types/node": "^26.6.5",
     "@types/xmldom": "^0.1.34",
@@ -106,6 +110,7 @@
     "globals": "^17.13.0",
     "husky": "^9.1.7",
     "jest": "^30.5.2",
+    "oxlint": "1.98.0",
     "prettier": "^3.9.10",
     "pretty-quick": "^4.2.2",
     "rimraf": "^6.1.3",

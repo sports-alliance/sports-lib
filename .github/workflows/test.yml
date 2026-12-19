@@ -19,6 +19,8 @@ jobs:
 
     steps:
     - uses: actions/checkout@v7.0.1
+      with:
+        fetch-depth: 0
     - name: Use Node.js 24.x
       uses: actions/setup-node@v7.1.0
       with:
@@ -26,6 +28,8 @@ jobs:
         cache: 'npm'
     - run: npm ci
     - run: npm run lint:package
+    - run: npm run lint:anti-slop
+    - run: npm run test:anti-slop
     - run: npm run test
     - run: npm run build
     - run: npm run test:package

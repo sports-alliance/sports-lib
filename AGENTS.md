@@ -11,6 +11,10 @@ Always-on rules:
 - Use prefixed commit subjects: `feat:`, `fix:`, `chore:`, `refactor:`, `test:`, `docs:`.
 - Pick the dominant intent; do not create unprefixed commit subjects.
 - Respect repo-specific guidance in `.agent/README.md` and any referenced workflows or skills under `.agent/`.
+- Before committing JavaScript, TypeScript or lint-tooling changes, run `npm run lint:anti-slop`.
+  Fix new findings without weakening rules, assertions or public contracts. Keep formatting-only changes separate.
+  Do not advance `tools/oxlint/adoption-revision` to hide findings. See [lint maintenance](docs/development-lint.md).
+  For runner, plugin or CI changes, also run `npm run test:anti-slop`, the full tests, build and package checks.
 - When adding, renaming, removing, or changing an exported metric or its persisted representation, use
   `.agent/skills/metric-extension/SKILL.md` and assess the Quantified Self MCP consumer contract in the same change.
 - When creating or editing a GitHub release, derive the notes from the commits since the previous release tag and match

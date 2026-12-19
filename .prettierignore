@@ -4,6 +4,7 @@ lib
 coverage
 node_modules
 site
+tools/oxlint/anti-slop
 
 # OS/IDE
 .vscode

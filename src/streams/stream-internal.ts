@@ -3,3 +3,28 @@
 export const streamRead = Symbol.for('@sports-alliance/sports-lib/internal-stream-read');
 
 export type StreamReadKind = 'recorded' | 'unfilled' | 'display' | 'filtered';
+
+/** Copy externally supplied grids without invoking caller-controlled array species or filling holes. */
+export function copyGrid(values: readonly (number | null)[]): (number | null)[] {
+  const copy: (number | null)[] = new Array(values.length);
+
+  for (let index = 0; index < values.length; index++) {
+    if (index in values) copy[index] = values[index];
+  }
+
+  return copy;
+}
+
+/** Recording witnesses distinguish missing positions from explicit undefined and preserve numeric states. */
+export function sameGrid(a: readonly (number | null)[], b: readonly (number | null)[]): boolean {
+  if (a.length !== b.length) return false;
+
+  for (let index = 0; index < a.length; index++) {
+    const value = a[index];
+
+    if (!Object.is(value, b[index]) || (value === undefined &&
+      (index in a) !== (index in b))) return false;
+  }
+
+  return true;
+}

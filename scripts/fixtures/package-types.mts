@@ -104,6 +104,13 @@ export class ExistingStreamSubclass extends Stream {
 const existingSubclass = new ExistingStreamSubclass('Power', [200]);
 export const subclassSample: readonly (number | null)[] = existingSubclass.getSampledData(sampling);
 export const factorySample: readonly (number | null)[] = Stream.fromSamples('Power', [observation]).getData(sampling);
+const factoryClone = Stream.fromSamples('Power', [observation]).clone();
+export const concreteClone: Stream = factoryClone;
+export const cloneNamedSample: readonly (number | null)[] = factoryClone.getSampledData(sampling);
+export const cloneOptionsSample: readonly (number | null)[] = factoryClone.getData(sampling);
+
+// @ts-expect-error Cloned native sampling results are also read-only.
+factoryClone.getData(sampling)[0] = 100;
 
 // @ts-expect-error The legacy override accepts booleans only. Use getSampledData instead.
 existingSubclass.getData(sampling);

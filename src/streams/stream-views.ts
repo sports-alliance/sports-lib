@@ -1,7 +1,7 @@
 import { Stream } from './stream';
 import { IBIStream } from './ibi-stream';
 import type { NativeStreamInterface, StreamInterface } from './stream.interface';
-import { streamRead, StreamReadKind } from './stream-internal';
+import { copyGrid, sameGrid, streamRead, StreamReadKind } from './stream-internal';
 
 interface InternalReader {
   [streamRead](kind: StreamReadKind): readonly (number | null)[];
@@ -53,11 +53,44 @@ export function hasNativeRecording(stream: StreamInterface): boolean {
   return isInternalStream(stream) ? stream.hasNativeObservations() : isNativeStream(stream);
 }
 
-/** Internal accessors also accept pre-native structural stream implementations. */
-export function recordedGrid(stream: StreamInterface): readonly (number | null)[] {
-  if (isInternalStream(stream)) return readInternal(stream, 'recorded');
+// Legacy structural providers have no revision or display-only setter. Retain the
+// original and witness the values written by library-owned fill, shared across formats.
+const legacyFillKey = Symbol.for('@sports-alliance/sports-lib/legacy-fill');
 
-  return isNativeStream(stream) ? stream.getUnfilteredData() : stream.toJSON().data;
+interface LegacyFill {
+  original: readonly (number | null)[];
+  prepared: readonly (number | null)[];
+}
+// SAFETY: Both module formats own this key and use the same weak recording association.
+
+const legacyScope = globalThis as typeof globalThis & { [legacyFillKey]?: WeakMap<StreamInterface, LegacyFill> };
+const legacyFill = (legacyScope[legacyFillKey] ??= new WeakMap());
+
+/** Read original positions; legacy calculations can opt into deliberate unfiltered shaping.
+ * Structural stream implementations without a recording revision use the fill witness. */
+export function recordedGrid(stream: StreamInterface, includeLegacyTransform = false): readonly (number | null)[] {
+  if (isInternalStream(stream)) return readInternal(stream, includeLegacyTransform && !stream.hasNativeObservations() ? 'unfilled' : 'recorded');
+
+  if (isNativeStream(stream)) return stream.getUnfilteredData();
+
+  const current = stream.toJSON().data;
+  const evidence = legacyFill.get(stream);
+
+  if (evidence && sameGrid(current, evidence.prepared)) return evidence.original;
+
+  legacyFill.delete(stream);
+
+  return current;
+}
+
+/** Legacy edits invalidate fill evidence. A supplied original grid records a display-only fill. */
+export function writeLegacyGrid(stream: StreamInterface, values: (number | null)[], source?: readonly (number | null)[]): void {
+  const original = source && copyGrid(source);
+
+  stream.setData(values);
+
+  if (original) legacyFill.set(stream, { original, prepared: copyGrid(stream.toJSON().data) });
+  else legacyFill.delete(stream);
 }
 
 export function unfilledGrid(stream: StreamInterface): readonly (number | null)[] {
@@ -69,7 +102,7 @@ export function unfilledGrid(stream: StreamInterface): readonly (number | null)[
 export function displayGrid(stream: StreamInterface): readonly (number | null)[] {
   if (isInternalStream(stream)) return readInternal(stream, 'display');
 
-  return (isNativeStream(stream) ? stream.getUnfilteredCompatibilityData?.() : undefined) ?? recordedGrid(stream);
+  return isNativeStream(stream) ? stream.getUnfilteredCompatibilityData?.() ?? stream.getUnfilteredData() : stream.toJSON().data;
 }
 
 export function filteredGrid(stream: StreamInterface): readonly (number | null)[] {
@@ -77,13 +110,16 @@ export function filteredGrid(stream: StreamInterface): readonly (number | null)[
 }
 
 export function cloneRecording(stream: StreamInterface, type = stream.type): StreamInterface {
+  // Renaming is a recording operation, not a call to a subclass's same-type clone.
+  if (isInternalStream(stream) && type !== stream.type) return Stream.prototype.clone.call(stream, type);
+
   if (isNativeStream(stream)) return stream.clone(type);
 
   if (isRawIBI(stream)) return nativeIBI(stream).clone(type);
 
   const json = stream.toJSON();
 
-  return new Stream(type, json.data, json.intervalSupport);
+  return new Stream(type, recordedGrid(stream), json.intervalSupport);
 }
 
 // Both public module formats must agree which activity has claimed a stream. The

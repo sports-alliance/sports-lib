@@ -140,7 +140,7 @@ import { DataBatteryLifeEstimation } from '../../data/data.battery-life-estimati
 import { DataPositionInterface } from '../../data/data.position.interface';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { Stream } from '../../streams/stream';
-import { recordedGrid, unfilledGrid, filteredGrid, cloneRecording, isNativeStream, isRawIBI, nativeIBI, hasNativeRecording } from '../../streams/stream-views';
+import { recordedGrid, unfilledGrid, filteredGrid, cloneRecording, isNativeStream, isRawIBI, nativeIBI, hasNativeRecording, writeLegacyGrid } from '../../streams/stream-views';
 import {
   convertPaceToPaceInMinutesPerMile,
   convertSpeedToPace,
@@ -1150,7 +1150,7 @@ export class ActivityUtilities {
             const leadingSupport = start < startIndex && powerIntervals(activity, start,
               Math.min(startIndex, (lapEnd - activityStart) / 1000)).coverage.coveredDurationSeconds > 0;
 
-            return recordedGrid(stream).slice(startIndex - (leadingSupport ? 1 : 0), endIndex);
+            return recordedGrid(stream, true).slice(startIndex - (leadingSupport ? 1 : 0), endIndex);
           }
           return intervalValues(stream, (lapStart - activityStart) / 1000, (Math.min(lapEnd, activityEnd) - activityStart) / 1000)
             ?? filteredGrid(stream).slice(startIndex, endIndex);
@@ -3676,8 +3676,8 @@ export class ActivityUtilities {
       [DataPowerLeft.type, DataPowerBalanceLeft.type]
     ]) {
       if (activity.hasStreamData(powerType) || !this.canGenerateDerivedStream(activity, powerType)) continue;
-      const power = recordedGrid(activity.getStream(DataPower.type));
-      const balance = recordedGrid(activity.getStream(balanceType));
+      const power = recordedGrid(activity.getStream(DataPower.type), true);
+      const balance = recordedGrid(activity.getStream(balanceType), true);
 
       const data = Array.from({ length: Math.max(power.length, balance.length) }, (_, index) => {
         const watts = power[index], percent = balance[index];
@@ -3928,7 +3928,7 @@ export class ActivityUtilities {
         if (isNativeStream(stream)) {
           stream.setCompatibilityFill?.(filled);
         } else {
-          stream.setData(filled);
+          writeLegacyGrid(stream, filled, source);
         }
       });
     retainHeartRateCoverageAfterFill(activity);
@@ -4056,7 +4056,7 @@ export class ActivityUtilities {
       readStream: streamType => {
         const stream = activity.getAllStreams().find(item => item.type === streamType);
 
-        return stream && (streamType === DataPower.type ? recordedGrid(stream) : filteredGrid(stream));
+        return stream && (streamType === DataPower.type ? recordedGrid(stream, true) : filteredGrid(stream));
       },
       readAverage: streamType => {
         if (streamType === DataPower.type) return power?.coverage.observedAveragePowerWatts ?? null;
@@ -4229,7 +4229,7 @@ export class ActivityUtilities {
     }
 
     this.addLeftRightBalanceStatsFromStreams(activity, DataPowerBalanceLeft, DataPowerBalanceRight, streamType =>
-      this.getAverage(recordedGrid(activity.getStream(streamType)).filter(
+      this.getAverage(recordedGrid(activity.getStream(streamType), true).filter(
         (value): value is number => typeof value === 'number' && Number.isFinite(value)
       ))
     );

@@ -412,6 +412,70 @@ describe('M1 maintainer review regressions', () => {
     expect(activity.getStream('Altitude Smooth').getData(true, true)).toHaveLength(2);
   });
 
+  it('derives named streams without calling a subclass same-type clone', () => {
+    class SameTypeDisplay extends Stream {
+      override getData(onlyNumeric = false, filterInfinity = false): (number | null)[] {
+        return super.getData(onlyNumeric, filterInfinity).map(value => value === null ? null : value * 2);
+      }
+
+      override clone(): Stream {
+        return new SameTypeDisplay(this.type, this.getUnfilteredData().slice());
+      }
+    }
+
+    const make = (type: ActivityTypes) => new Activity(new Date(0), new Date(2000), type, new Creator('Synthetic'));
+    const cycling = make(ActivityTypes.Cycling);
+    const altitude = new SameTypeDisplay('Altitude', [10, null, 20]);
+    cycling.addStream(altitude);
+    expect(() => ActivityUtilities.generateMissingStreamsAndStatsForActivity(cycling)).not.toThrow();
+    expect(cycling.getStream('Altitude')).toBe(altitude);
+    expect(cycling.hasStreamData('Altitude Smooth')).toBe(true);
+    const swimming = make(ActivityTypes.Swimming);
+    const cadence = new SameTypeDisplay('Cadence', [30, null, 35]);
+    swimming.addStream(cadence);
+    normalizeStrokeRateSemanticsForActivity(swimming);
+    expect(swimming.hasStreamData('Cadence')).toBe(false);
+    expect(swimming.getStreamData('Stroke Rate')).toEqual([30, null, 35]);
+    const second = make(ActivityTypes.Cycling);
+    second.addStream(altitude);
+    expect(second.getStream('Altitude')).not.toBe(altitude);
+    expect(second.getStreamData(altitude)).toEqual([20, null, 40]);
+  });
+
+  it('protects raw IBI subclass display on second attachment while preserving independent explicit timing', () => {
+    class BeatDisplay extends IBIStream {
+      override getData(onlyNumeric = false, filterInfinity = false): (number | null)[] {
+        return super.getData(onlyNumeric, filterInfinity).map(value => value === null ? null : value * 2);
+      }
+    }
+
+    const make = () => new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const a = make(), b = make();
+    const unsafe = new BeatDisplay([800, 900], [900, 2000]);
+    a.addStream(unsafe);
+    expect(a.getStreamData('IBI')).toEqual([1600, 1800]);
+    expect(() => b.addStream(unsafe)).toThrow(/clone/);
+    expect(b.hasStreamData('IBI')).toBe(false);
+
+    class IndependentBeats extends BeatDisplay {
+      override clone(): IBIStream {
+        return new IndependentBeats(this.getUnfilteredData().slice(), this.getSampleTimes() ?? undefined);
+      }
+    }
+
+    const shared = new IndependentBeats([800, 900], [900, 2000]);
+    a.removeStream(unsafe);
+    a.addStream(shared);
+    b.addStream(shared);
+    const local = b.getStream('IBI');
+    expect(local).not.toBe(shared);
+    expect(b.getStreamData(shared)).toEqual([1600, 1800]);
+    expect(local.toJSON().sampleTimes).toEqual([900, 2000]);
+    shared.setData([650]);
+    expect(b.getStreamData(shared)).toEqual([1600, 1800]);
+    expect(local.toJSON().sampleTimes).toEqual([900, 2000]);
+  });
+
   it('shapes legacy observations without promoting an activity fill into recording occupancy', () => {
     const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('Synthetic'));
     const heartRate = new Stream('Heart Rate', [111, null, 133]);

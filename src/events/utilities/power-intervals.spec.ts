@@ -248,6 +248,47 @@ it.each([
   expect(coverage(restored)).toEqual(coverage(a));
 });
 
+it('uses deliberately shaped legacy power for scoring and summaries without changing recording evidence', () => {
+  const a = create(Array(3601).fill(125), 3600);
+  const original = a.getStream(DataPower.type);
+  ActivityUtilities.shapeStream(DataPower.type, a, values => values.map(value => value * 2));
+  expect(a.getStreamData(DataPower.type)[0]).toBe(250);
+  expect(coverage(a)).toMatchObject({ observedAveragePowerWatts: 250, coveredDurationSeconds: 3600 });
+  const json = JSON.parse(JSON.stringify(a.toJSON()));
+  generate(a);
+  expect(a.getStat(DataPowerAvg.type)?.getValue()).toBe(250);
+  expect(a.getStat(DataPowerMax.type)?.getValue()).toBe(250);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'POWER', score: 100 });
+  const restored = EventImporterJSON.getActivityFromJSON(json);
+
+  if (!(restored instanceof Activity)) throw new Error('Expected a restored activity');
+  fileFunctionalThresholdPower.set(restored, 250);
+  generate(restored);
+  expect(coverage(restored)).toEqual(coverage(a));
+  expect(ActivityUtilities.evaluateTrainingStressScore(restored).automatic.score).toBe(100);
+  expect(a.getStream(DataPower.type)).toBe(original);
+
+  if (!(original instanceof Stream)) throw new Error('Expected the original recording');
+  expect(original.getUnfilteredData()[0]).toBe(125);
+});
+
+it.each([false, true])('keeps power coverage independent of filter and shape-created occupancy (native=%s)', native => {
+  const a = create([125, null, 125, 125], 3);
+
+  const stream = native ? Stream.fromSamples(DataPower.type, [
+    { time: 0, value: 125 }, { time: 2000, value: 125 }, { time: 3000, value: 125 }
+  ]) : new Stream(DataPower.type, [125, null, 125, 125]);
+
+  a.removeStream(DataPower.type);
+  a.addStream(stream);
+  ActivityUtilities.shapeStream(DataPower.type, a, values => values.map(value => value * 2));
+  stream.useFilter({ filterData: values => values.map(value => value ?? 1000) });
+  expect(stream.getData()).toEqual([250, 1000, 250, 250]);
+  expect(stream.getUnfilteredData()).toEqual([125, null, 125, 125]);
+  expect(stream.toJSON().data).toEqual([250, null, 250, 250]);
+  expect(coverage(a)).toMatchObject({ coveredDurationSeconds: 2, observedAveragePowerWatts: native ? 125 : 250 });
+});
+
 it('does not let filtered gap filling create power work, long efforts or eligible power TSS', () => {
   const values = [...Array(30).fill(200), ...Array(1170).fill(null)];
   const a = create(values);

@@ -3,6 +3,7 @@ import { ActivityTypes } from '../../../activities/activity.types';
 import { Creator } from '../../../creators/creator';
 import { DataHeartRate } from '../../../data/data.heart-rate';
 import { Stream } from '../../../streams/stream';
+import type { StreamInterface } from '../../../streams/stream.interface';
 import { ActivityUtilities } from '../activity.utilities';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, getHeartRateSamplesWithCoverage } from './hr-observation-coverage';
 
@@ -13,6 +14,73 @@ const make = (values: (number | null)[]) => {
 };
 
 describe('private HR observation bounds', () => {
+  it.each([false, true])('uses genuine revisionless HR evidence through regeneration and replacement (prepare=%s)', prepare => {
+    const activity = new Activity(new Date(0), new Date(3600000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const raw = Array.from({ length: 3601 }, (_, index) => index === 1800 ? 165 : null);
+    const backing = new Stream(DataHeartRate.type, raw);
+
+    const provider: StreamInterface = {
+      type: backing.type,
+      useFilter(filter) {
+        backing.useFilter(filter);
+
+        return this;
+      },
+      clearFilters() {
+        backing.clearFilters();
+
+        return this;
+      },
+      hasFilter: () => backing.hasFilter(),
+      getData: backing.getData.bind(backing),
+      setData(values) {
+        backing.setData(values);
+
+        return this;
+      },
+      getStreamDataByTime: backing.getStreamDataByTime.bind(backing),
+      getStreamDataByDuration: backing.getStreamDataByDuration.bind(backing),
+      isExportable: () => backing.isExportable(),
+      toJSON: () => backing.toJSON()
+    };
+
+    activity.addStreams([provider, new Stream('Cadence', Array(3601).fill(90))]);
+
+    const score = () => {
+      ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+
+      return ActivityUtilities.evaluateTrainingStressScoreWithCalibration(activity, {
+        maxHeartRate: 190, restingHeartRate: 55, lactateThresholdHR: 165, hrAlgorithm: 'BANISTER'
+      }).hr.score;
+    };
+
+    for (let repeat = 0; repeat < 2; repeat++) {
+      if (prepare) ActivityUtilities.addMissingDataToStreams(activity);
+      expect(score()).toBeNull();
+    }
+
+    if (prepare) {
+      expect(provider.getData()).toEqual(Array(3601).fill(165));
+      activity.removeStream('Cadence');
+      ActivityUtilities.addMissingDataToStreams(activity);
+      expect(provider.getData()).toEqual(raw);
+      expect(activity.generateTimeStream().getData(true)).toEqual([1800]);
+      expect(score()).toBeNull();
+      activity.addStream(new Stream('Cadence', Array(3601).fill(90)));
+      ActivityUtilities.addMissingDataToStreams(activity);
+      expect(provider.getData()).toEqual(Array(3601).fill(165));
+      expect(score()).toBeNull();
+    }
+
+    provider.setData(Array(3601).fill(prepare ? 160 : 165));
+    expect(score()).toBeGreaterThan(0);
+
+    if (!prepare) expect(score()).toBe(100);
+    expect(activity.getStream(DataHeartRate.type)).toBe(provider);
+
+    if (prepare) ActivityUtilities.addMissingDataToStreams(activity);
+    expect(score()).toBeGreaterThan(0);
+  });
   it.each([[1800, 1800, null], [900, 2700, 50], [0, 3600, 100]] as const)(
     'does not carry extrapolated scoring evidence into a recording clone (%s–%s)', (first, last, expected) => {
       const makeActivity = () => new Activity(new Date(0), new Date(3600000), ActivityTypes.Cycling, new Creator('Synthetic'));

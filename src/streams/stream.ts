@@ -16,7 +16,10 @@ import {
   validateSampleRange
 } from './native-stream';
 import { sampleBuckets, samplingRequest } from './stream-sampling';
-import { streamRead, StreamReadKind } from './stream-internal';
+import { copyGrid, sameGrid, streamRead, StreamReadKind } from './stream-internal';
+
+/** The concrete built-in native factory result, including independently cloned recordings. */
+export type NativeStream = { clone(type?: string): NativeStream } & NativeStreamInterface & Stream;
 
 export class Stream implements StreamInterface {
   public readonly type: string;
@@ -33,7 +36,7 @@ export class Stream implements StreamInterface {
   protected filter: StreamFilterInterface | null = null;
 
   /** Legacy one-second input: ownership is copied and original measurement provenance is unknown. */
-  constructor(type: string, data?: (number | null)[], intervalSupport?: StreamIntervalSupport) {
+  constructor(type: string, data?: readonly (number | null)[], intervalSupport?: StreamIntervalSupport) {
     this.type = type;
 
     if (data) this.data = copyGrid(data);
@@ -41,12 +44,12 @@ export class Stream implements StreamInterface {
   }
 
   /** Create a stream from ordered, activity-relative observations before any projection or filling. */
-  static fromSamples(type: string, samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence): NativeStreamInterface & Stream {
+  static fromSamples(type: string, samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence): NativeStream {
     const result = new Stream(type);
     result.native = new NativeObservations(samples, timing);
 
     // SAFETY: The factory constructs the built-in implementation, which supports the native overload.
-    return result as NativeStreamInterface & Stream;
+    return result as NativeStream;
   }
 
   /** Independently owned original recording with the same sample identities and timing.
@@ -236,27 +239,7 @@ export class Stream implements StreamInterface {
     values: readonly (number | null)[],
     original: readonly (number | null)[]
   ): (number | null)[] | undefined {
-    if (values.length === original.length) {
-      let equal = true;
-
-      for (let index = 0; index < values.length; index++) {
-        const value = values[index];
-
-        if (
-          !Object.is(value, original[index]) ||
-          (value === undefined &&
-            Object.prototype.hasOwnProperty.call(values, index) !==
-              Object.prototype.hasOwnProperty.call(original, index))
-        ) {
-          equal = false;
-          break;
-        }
-      }
-
-      if (equal) return undefined;
-    }
-
-    return copyGrid(values);
+    return sameGrid(values, original) ? undefined : copyGrid(values);
   }
 
   /** Legacy overridable one-second read. Native factory streams also expose the sampling overload. */
@@ -458,17 +441,6 @@ export interface StreamJSONInterface {
 export interface StreamIntervalSupport {
   direction: 'starting' | 'ending';
   durations: (number | null)[];
-}
-
-/** Copy externally supplied grids without invoking caller-controlled array species or filling holes. */
-function copyGrid(values: readonly (number | null)[]): (number | null)[] {
-  const copy: (number | null)[] = new Array(values.length);
-
-  for (let index = 0; index < values.length; index++) {
-    if (index in values) copy[index] = values[index];
-  }
-
-  return copy;
 }
 
 function validateIntervalSupport(

@@ -40,6 +40,9 @@ export class IBIStream extends Stream {
 
   override clone(type = this.type): Stream {
     if (type !== this.type) return super.clone(type);
+
+    if (this.getData !== Stream.prototype.getData) throw new Error('Custom display requires clone()');
+
     const result = new IBIStream(this.data, this.sampleTimes);
     result.revision = this.revision;
 

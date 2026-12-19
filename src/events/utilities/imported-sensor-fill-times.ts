@@ -3,6 +3,7 @@ import type { StreamInterface } from '../../streams/stream.interface';
 import { DataIBI } from '../../data/data.ibi';
 import { DataTime } from '../../data/data.time';
 import { isNativeStream, recordedGrid } from '../../streams/stream-views';
+import { copyGrid, sameGrid } from '../../streams/stream-internal';
 
 type RecordingWitness = { revision: number } | { data: readonly (number | null)[] };
 
@@ -42,7 +43,7 @@ function fillBasis(activity: ActivityInterface): FillBasis {
   for (const stream of streams) {
     witnesses.set(stream, isNativeStream(stream)
       ? { revision: stream.getRecordingRevision() }
-      : { data: recordedGrid(stream).slice() });
+      : { data: copyGrid(recordedGrid(stream)) });
   }
 
   return {
@@ -67,18 +68,8 @@ function unchangedRecording(activity: ActivityInterface, basis: FillBasis): bool
     if (!witness) return false;
 
     if ('revision' in witness) return isNativeStream(stream) && witness.revision === stream.getRecordingRevision();
-    const data = recordedGrid(stream);
 
-    if (data.length !== witness.data.length) return false;
-
-    for (let index = 0; index < data.length; index++) {
-      const value = data[index];
-
-      if (!Object.is(value, witness.data[index]) || (value === undefined &&
-        Object.prototype.hasOwnProperty.call(data, index) !== Object.prototype.hasOwnProperty.call(witness.data, index))) return false;
-    }
-
-    return true;
+    return sameGrid(recordedGrid(stream), witness.data);
   });
 }
 

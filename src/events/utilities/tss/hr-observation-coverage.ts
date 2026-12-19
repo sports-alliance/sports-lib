@@ -55,7 +55,7 @@ export function getHeartRateSamplesWithCoverage(activity: ActivityInterface): Ar
   const candidate = coverage.get(activity);
   const revision = isNativeStream(stream) ? stream.getRecordingRevision() : undefined;
 
-  if (candidate?.stream !== stream || candidate.revision !== revision) captureHeartRateCoverageBeforeFill(activity);
+  if (revision === undefined || candidate?.stream !== stream || candidate.revision !== revision) captureHeartRateCoverageBeforeFill(activity);
 
   const bounds = coverage.get(activity);
 

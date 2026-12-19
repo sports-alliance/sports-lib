@@ -1,4 +1,4 @@
-import { DataDistance, SportsLib, User } from '@sports-alliance/sports-lib';
+import { DataDistance, SportsLib, Stream, User } from '@sports-alliance/sports-lib';
 import type { EventInterface, EventJSONInterface } from '@sports-alliance/sports-lib';
 import { DataDistance as MetricsDistance, DynamicDataLoader } from '@sports-alliance/sports-lib/metrics';
 import type { ActivityInterface as MetricsActivity } from '@sports-alliance/sports-lib/metrics';
@@ -19,6 +19,21 @@ export const metricsLoader: typeof import('@sports-alliance/sports-lib').Dynamic
 export type MetricsActivityCompatibility =
   MetricsActivity extends import('@sports-alliance/sports-lib').ActivityInterface ? true : never;
 export const metricsActivityCompatibility: MetricsActivityCompatibility = true;
+
+const factoryClone = Stream.fromSamples('Power', [{ time: 125, value: 200 }]).clone();
+export const concreteClone: Stream = factoryClone;
+export const cloneNamedSample: readonly (number | null)[] = factoryClone.getSampledData({ resolution: 500 });
+export const cloneOptionsSample: readonly (number | null)[] = factoryClone.getData({ resolution: 500 });
+
+// @ts-expect-error Cloned native views remain read-only.
+factoryClone.getData({ resolution: 500 })[0] = 100;
+
+export class ExistingStreamSubclass extends Stream {
+  override getData(onlyNumeric = false, filterInfinity = false): (number | null)[] {
+    return super.getData(onlyNumeric, filterInfinity);
+  }
+}
+
 import {
   readFITWorkoutReferences,
   DataFITTrainingFileReferences,

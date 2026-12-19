@@ -60,6 +60,34 @@ const make = (distance: (number | null)[], grade = false) => {
 };
 const value = (a: Activity, type: string) => a.getStat(type)?.getValue();
 
+const structuralProvider = (backing: Stream, jsonEvidence: boolean): StreamInterface => {
+  return {
+    type: backing.type,
+    useFilter(filter) {
+      backing.useFilter(filter);
+
+      return this;
+    },
+    clearFilters() {
+      backing.clearFilters();
+
+      return this;
+    },
+    hasFilter: () => backing.hasFilter(),
+    getData: backing.getData.bind(backing),
+    setData(values) {
+      backing.setData(values);
+
+      return this;
+    },
+    getIntervalSupport: () => jsonEvidence ? backing.getIntervalSupport() : backing.getUnfilteredIntervalSupport(),
+    getStreamDataByTime: backing.getStreamDataByTime.bind(backing),
+    getStreamDataByDuration: backing.getStreamDataByDuration.bind(backing),
+    isExportable: () => backing.isExportable(),
+    toJSON: () => jsonEvidence ? backing.toJSON() : { type: backing.type, data: backing.toJSON().data }
+  };
+};
+
 describe('distance interval evidence', () => {
   it('retains supported adjusted-speed weights beside an unsupported stationary crop boundary', () => {
     const speed = new Stream('Speed', [0, 2, 2], {
@@ -85,31 +113,7 @@ describe('distance interval evidence', () => {
     delete raw[2];
     const backing = new Stream('Speed', raw, weights);
 
-    const provider: StreamInterface = {
-      type: backing.type,
-      useFilter(filter) {
-        backing.useFilter(filter);
-
-        return this;
-      },
-      clearFilters() {
-        backing.clearFilters();
-
-        return this;
-      },
-      hasFilter: () => backing.hasFilter(),
-      getData: backing.getData.bind(backing),
-      setData(values) {
-        backing.setData(values);
-
-        return this;
-      },
-      getIntervalSupport: () => jsonEvidence ? backing.getIntervalSupport() : backing.getUnfilteredIntervalSupport(),
-      getStreamDataByTime: backing.getStreamDataByTime.bind(backing),
-      getStreamDataByDuration: backing.getStreamDataByDuration.bind(backing),
-      isExportable: () => backing.isExportable(),
-      toJSON: () => jsonEvidence ? backing.toJSON() : { type: backing.type, data: backing.toJSON().data }
-    };
+    const provider = structuralProvider(backing, jsonEvidence);
 
     const makeActivity = () => new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
     const first = makeActivity(), second = makeActivity();
@@ -146,6 +150,97 @@ describe('distance interval evidence', () => {
     expect(owned.getData()).toStrictEqual(raw);
     expect(renamed.getData()).toStrictEqual(raw);
     expect(intervalAverage(transformedSpeed)).toBeCloseTo(100 / 3);
+  });
+
+  it.each([
+    [false, false, false], [true, false, false],
+    [false, true, false], [true, true, false],
+    [false, true, true], [true, true, true]
+  ])('retains structural cadence intervals across preparation (JSON=%s, fill=%s, sparse=%s)', (jsonEvidence, fill, sparseSlot) => {
+    const raw = [null, 10, null, 20];
+
+    if (sparseSlot) delete raw[2];
+    const weights = { direction: 'ending' as const, durations: [null, 1, null, 2] };
+    const backing = new Stream('Cadence', raw, weights);
+    const provider = structuralProvider(backing, jsonEvidence);
+    const writes = jest.spyOn(provider, 'setData');
+    const makeActivity = () => new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const first = makeActivity(), early = makeActivity(), late = makeActivity();
+    first.addStream(provider);
+    early.addStreams([provider]);
+
+    if (fill) first.addStream(new Stream('Power', [200, 200, 200, 200]));
+    ActivityUtilities.addMissingDataToStreams(first);
+    late.addStream(provider);
+    const earlyCopy = early.getStream('Cadence'), lateCopy = late.getStream('Cadence');
+    expect([intervalAverage(provider), intervalAverage(earlyCopy), intervalAverage(lateCopy)]).toEqual(Array(3).fill(50 / 3));
+    expect(lateCopy.getData()).toStrictEqual(raw);
+    expect(lateCopy.getIntervalSupport?.()).toEqual(weights);
+    expect(earlyCopy.getIntervalSupport?.()?.durations).not.toBe(lateCopy.getIntervalSupport?.()?.durations);
+
+    if (!fill && !sparseSlot) expect(writes).not.toHaveBeenCalled();
+
+    if (fill) expect(provider.getData()).toEqual([10, 10, 10, 20]);
+
+    ActivityUtilities.cloneStream(first, 'Cadence', 'Altitude');
+    const renamed = first.getStream('Altitude');
+    expect(renamed.getData()).toStrictEqual(raw);
+    expect(renamed.getIntervalSupport?.()).toEqual(weights);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(first);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(early);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(late);
+
+    for (const activity of [first, early, late]) expect(value(activity, 'Average Cadence')).toBe(17);
+    expect(intervalAverage(provider)).toBeCloseTo(50 / 3);
+    provider.useFilter({ filterData: values => values.map(value => value === null ? null : value * 10) });
+    expect(intervalAverage(provider)).toBeUndefined();
+    provider.clearFilters();
+    expect(intervalAverage(provider)).toBeCloseTo(50 / 3);
+
+    if (fill) first.removeStream('Power');
+    ActivityUtilities.addMissingDataToStreams(first);
+    const afterRemoval = makeActivity();
+    afterRemoval.addStream(provider);
+    expect(afterRemoval.getStream('Cadence').getData()).toStrictEqual(raw);
+    expect(intervalAverage(afterRemoval.getStream('Cadence'))).toBeCloseTo(50 / 3);
+    expect(intervalAverage(provider)).toBeCloseTo(50 / 3);
+
+    if (fill) expect(provider.getData()[0]).toBeNull();
+
+    if (jsonEvidence) first.addDataToStream('Cadence', new Date(1000), 50);
+    else provider.setData([null, 50, null, 60]);
+    expect(intervalAverage(provider)).toBeUndefined();
+    ActivityUtilities.addMissingDataToStreams(first);
+    expect(intervalAverage(provider)).toBeUndefined();
+    const edited = makeActivity();
+    edited.addStream(provider);
+    expect(edited.getStream('Cadence').getIntervalSupport?.()).toBeUndefined();
+    expect(intervalAverage(earlyCopy)).toBeCloseTo(50 / 3);
+    expect(intervalAverage(lateCopy)).toBeCloseTo(50 / 3);
+  });
+
+  it('owns structural interval evidence before a provider changes it during preparation', () => {
+    const raw = [null, 10, null, 20];
+    const weights = { direction: 'ending' as const, durations: [null, 1, null, 2] };
+    const backing = new Stream('Cadence', raw);
+    const provider = structuralProvider(backing, false);
+    provider.getIntervalSupport = () => weights;
+    const setData = provider.setData.bind(provider);
+    provider.setData = data => {
+      weights.durations[1] = null;
+      weights.durations[3] = null;
+
+      return setData(data);
+    };
+
+    const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStreams([provider, new Stream('Power', [200, 200, 200, 200])]);
+    ActivityUtilities.addMissingDataToStreams(activity);
+    expect(weights.durations).toEqual([null, null, null, null]);
+    expect(intervalAverage(provider)).toBeCloseTo(50 / 3);
+    ActivityUtilities.cloneStream(activity, 'Cadence', 'Altitude');
+    expect(activity.getStream('Altitude').getIntervalSupport?.()?.durations).toEqual([null, 1, null, 2]);
+    expect(activity.getStream('Altitude').getData()).toEqual(raw);
   });
 
   it('uses supported terrain between slower altitude observations without crossing a real gap', () => {

@@ -1,4 +1,4 @@
-import { Stream, StreamIntervalSupport } from './stream';
+import { Stream, StreamIntervalSupport, StreamJSONInterface } from './stream';
 import { IBIStream } from './ibi-stream';
 import type { NativeStreamInterface, StreamInterface } from './stream.interface';
 import { copyGrid, sameGrid, streamRead, StreamReadKind } from './stream-internal';
@@ -58,7 +58,7 @@ export function hasNativeRecording(stream: StreamInterface): boolean {
 const legacyFillKey = Symbol.for('@sports-alliance/sports-lib/legacy-fill');
 
 interface LegacyFill {
-  original: readonly (number | null)[];
+  original: StreamJSONInterface;
   prepared: readonly (number | null)[];
 }
 // SAFETY: Both module formats own this key and use the same weak recording association.
@@ -76,16 +76,17 @@ export function recordedGrid(stream: StreamInterface, includeLegacyTransform = f
   const current = stream.toJSON().data;
   const evidence = legacyFill.get(stream);
 
-  if (evidence && sameGrid(current, evidence.prepared)) return evidence.original;
+  if (evidence && sameGrid(current, evidence.prepared)) return evidence.original.data;
 
   legacyFill.delete(stream);
 
   return current;
 }
 
-/** Legacy edits invalidate fill evidence. A supplied original grid records a display-only fill. */
-export function writeLegacyGrid(stream: StreamInterface, values: (number | null)[], source?: readonly (number | null)[]): void {
-  const original = source && copyGrid(source);
+/** Legacy edits invalidate fill evidence. A preparation write preserves the original recording. */
+export function writeLegacyGrid(stream: StreamInterface, values: (number | null)[], prepare?: boolean): void {
+  if (prepare && sameGrid(stream.toJSON().data, values)) return;
+  const original = prepare && cloneRecording(stream).toJSON();
 
   stream.setData(values);
 
@@ -111,7 +112,11 @@ export function filteredGrid(stream: StreamInterface): readonly (number | null)[
 
 /** Interval evidence supplied by a legacy provider for its unfiltered recording. */
 export function legacyIntervalSupport(stream: StreamInterface): StreamIntervalSupport | undefined {
-  return stream.toJSON().intervalSupport ?? stream.getIntervalSupport?.();
+  // Reading the original grid also invalidates a stale fill witness after a recording edit.
+  recordedGrid(stream);
+  const fill = legacyFill.get(stream);
+
+  return fill ? fill.original.intervalSupport : stream.toJSON().intervalSupport ?? stream.getIntervalSupport?.();
 }
 
 export function cloneRecording(stream: StreamInterface, type = stream.type): StreamInterface {

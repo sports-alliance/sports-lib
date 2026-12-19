@@ -1,7 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { Stream } from '../../streams/stream';
-import { filteredGrid, isNativeStream } from '../../streams/stream-views';
+import { filteredGrid, isNativeStream, legacyIntervalSupport } from '../../streams/stream-views';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
@@ -47,18 +47,23 @@ function createSupportedStream(
 
 function getSupport(stream: StreamInterface): Support | undefined {
   if (stream.hasFilter()) return undefined;
-  const intervals = stream.getIntervalSupport?.();
+  const native = isNativeStream(stream);
+  const intervals = native ? stream.getIntervalSupport?.() : legacyIntervalSupport(stream);
+
   if (!intervals) return undefined;
-  const revision = isNativeStream(stream) ? stream.getRecordingRevision() : undefined;
+  const revision = native ? stream.getRecordingRevision() : undefined;
   const evidence = support.get(stream);
 
   if (revision !== undefined && evidence?.revision === revision) return evidence;
 
-  const from = intervals.durations.map((seconds, i) =>
-    seconds === null ? NaN : intervals.direction === 'starting' ? i : i - seconds
+  const { direction, durations } = intervals;
+
+  const from = durations.map((seconds, i) =>
+    seconds === null ? NaN : direction === 'starting' ? i : i - seconds
   );
-  const to = intervals.durations.map((seconds, i) =>
-    seconds === null ? NaN : intervals.direction === 'ending' ? i : i + seconds
+
+  const to = durations.map((seconds, i) =>
+    seconds === null ? NaN : direction === 'ending' ? i : i + seconds
   );
 
   const restored = { from, to, revision };

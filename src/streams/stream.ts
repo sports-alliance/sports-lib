@@ -447,37 +447,30 @@ function validateIntervalSupport(
   data: (number | null)[],
   evidence?: StreamIntervalSupport
 ): StreamIntervalSupport | undefined {
-  if (
-    !evidence ||
-    !['starting', 'ending'].includes(evidence.direction) ||
-    !Array.isArray(evidence.durations) ||
-    evidence.durations.length !== data.length
-  )
+  if (!evidence) return undefined;
+  const { direction, durations } = evidence;
+  const starting = direction === 'starting';
+  const length = data.length;
+
+  if ((!starting && direction !== 'ending') || !Array.isArray(durations) || durations.length !== length)
     return undefined;
   let previousEnd = 0;
 
-  for (let i = 0; i < data.length; i++) {
-    const duration = evidence.durations[i];
+  for (let i = 0; i < length; i++) {
+    const duration = durations[i];
 
     if (duration === null) continue;
 
-    if (
-      typeof duration !== 'number' ||
-      !Number.isInteger(duration) ||
-      duration <= 0 ||
-      typeof data[i] !== 'number' ||
-      !Number.isFinite(data[i])
-    )
-      return undefined;
-    const start = evidence.direction === 'starting' ? i : i - duration;
+    if (!Number.isInteger(duration) || duration <= 0 || !Number.isFinite(data[i])) return undefined;
+    const start = starting ? i : i - duration;
     const end = start + duration;
 
-    if (start < previousEnd || end >= data.length) return undefined;
+    if (start < previousEnd || end >= length) return undefined;
     previousEnd = end;
   }
 
-  const durations = copyGrid(evidence.durations);
-  Object.freeze(durations);
+  const owned = copyGrid(durations);
+  Object.freeze(owned);
 
-  return Object.freeze({ direction: evidence.direction, durations });
+  return Object.freeze({ direction, durations: owned });
 }

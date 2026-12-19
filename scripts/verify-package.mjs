@@ -425,15 +425,8 @@ async function verifyModuleFormats() {
     assert.deepEqual(other.getStreamData('Heart Rate').slice(0, 3), [118, null, 122]);
     assert.deepEqual(activity.getStreamData('Heart Rate').slice(0, 3), [118, 118, 122]);
 
-    for (const jsonEvidence of [false, true]) {
-      const first = createActivity(activityExports, 3000);
-      const second = createActivity(streamExports, 3000);
-      const values = [null, 10, null, 20];
-      delete values[2];
-      const weights = { direction: 'ending', durations: [null, 1, null, 2] };
-      const backing = new streamExports.Stream('Speed', values, weights);
-
-      const provider = {
+    const structuralProvider = (backing, jsonEvidence) => {
+      return {
         type: backing.type,
         useFilter(filter) {
           backing.useFilter(filter);
@@ -452,12 +445,24 @@ async function verifyModuleFormats() {
 
           return this;
         },
-        getIntervalSupport: () => jsonEvidence ? backing.getIntervalSupport() : backing.getUnfilteredIntervalSupport(),
+        getIntervalSupport: () =>
+          jsonEvidence ? backing.getIntervalSupport() : backing.getUnfilteredIntervalSupport(),
         getStreamDataByTime: backing.getStreamDataByTime.bind(backing),
         getStreamDataByDuration: backing.getStreamDataByDuration.bind(backing),
         isExportable: () => backing.isExportable(),
         toJSON: () => (jsonEvidence ? backing.toJSON() : { type: backing.type, data: backing.toJSON().data })
       };
+    };
+
+    for (const jsonEvidence of [false, true]) {
+      const first = createActivity(activityExports, 3000);
+      const second = createActivity(streamExports, 3000);
+      const values = [null, 10, null, 20];
+      delete values[2];
+      const weights = { direction: 'ending', durations: [null, 1, null, 2] };
+      const backing = new streamExports.Stream('Speed', values, weights);
+
+      const provider = structuralProvider(backing, jsonEvidence);
 
       first.addStream(provider);
       provider.useFilter({ filterData: data => data.map(value => (value === null ? null : value * 10)) });
@@ -483,6 +488,72 @@ async function verifyModuleFormats() {
       assert.deepEqual(renamed.getData(), values);
       activityExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(first);
       assert.ok(Math.abs(first.getStat('Average Speed').getValue() - 100 / 3) < 0.01);
+    }
+
+    for (const jsonEvidence of [false, true]) {
+      for (const [fill, sparseSlot] of [
+        [false, false],
+        [true, false],
+        [true, true]
+      ]) {
+        const first = createActivity(activityExports, 3000);
+        const early = createActivity(streamExports, 3000);
+        const late = createActivity(streamExports, 3000);
+        const values = [null, 10, null, 20];
+
+        if (sparseSlot) delete values[2];
+        const weights = { direction: 'ending', durations: [null, 1, null, 2] };
+        const backing = new streamExports.Stream('Cadence', values, weights);
+        const provider = structuralProvider(backing, jsonEvidence);
+        first.addStream(provider);
+        early.addStreams([provider]);
+
+        if (fill) first.addStream(new activityExports.Stream('Power', [200, 200, 200, 200]));
+        streamExports.ActivityUtilities.addMissingDataToStreams(first);
+        late.addStreams([provider]);
+
+        const earlyCopy = early.getStream('Cadence'),
+          lateCopy = late.getStream('Cadence');
+
+        assert.deepEqual(lateCopy.getData(), values);
+        assert.deepEqual(lateCopy.getIntervalSupport(), weights);
+        assert.notEqual(earlyCopy.getIntervalSupport().durations, lateCopy.getIntervalSupport().durations);
+
+        if (fill) assert.deepEqual(provider.getData(), [10, 10, 10, 20]);
+        else assert.deepEqual(provider.getIntervalSupport(), weights);
+        activityExports.ActivityUtilities.cloneStream(first, 'Cadence', 'Altitude');
+        const renamed = first.getStream('Altitude');
+        assert.deepEqual(renamed.getData(), values);
+        assert.deepEqual(renamed.getIntervalSupport(), weights);
+        activityExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(first);
+        streamExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(early);
+        streamExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(late);
+
+        for (const target of [first, early, late]) assert.equal(target.getStat('Average Cadence').getValue(), 17);
+
+        provider.useFilter({ filterData: data => data.map(value => (value === null ? null : value * 10)) });
+        streamExports.ActivityUtilities.addMissingDataToStreams(first);
+        assert.equal(provider.hasFilter(), true);
+        provider.clearFilters();
+
+        if (fill) first.removeStream('Power');
+        activityExports.ActivityUtilities.addMissingDataToStreams(first);
+        const afterRemoval = createActivity(streamExports, 3000);
+        afterRemoval.addStream(provider);
+        assert.deepEqual(afterRemoval.getStream('Cadence').getData(), values);
+        assert.deepEqual(afterRemoval.getStream('Cadence').getIntervalSupport(), weights);
+
+        if (fill) assert.equal(provider.getData()[0], null);
+
+        if (jsonEvidence) first.addDataToStream('Cadence', new Date(1000), 50);
+        else provider.setData([null, 50, null, 60]);
+        streamExports.ActivityUtilities.addMissingDataToStreams(first);
+        const edited = createActivity(streamExports, 3000);
+        edited.addStream(provider);
+        assert.equal(edited.getStream('Cadence').getIntervalSupport(), undefined);
+        assert.deepEqual(earlyCopy.getIntervalSupport(), weights);
+        assert.deepEqual(lateCopy.getIntervalSupport(), weights);
+      }
     }
 
     for (const validity of ['missing', 'invalid']) {

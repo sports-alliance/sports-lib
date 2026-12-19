@@ -3928,7 +3928,7 @@ export class ActivityUtilities {
         if (isNativeStream(stream)) {
           stream.setCompatibilityFill?.(filled);
         } else {
-          writeLegacyGrid(stream, filled, source);
+          writeLegacyGrid(stream, filled, true);
         }
       });
     retainHeartRateCoverageAfterFill(activity);

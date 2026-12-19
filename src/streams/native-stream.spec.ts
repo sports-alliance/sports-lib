@@ -1,4 +1,5 @@
 import { Stream } from './stream';
+import type { StreamInterface } from './stream.interface';
 import { IBIStream } from './ibi-stream';
 import { NativeSampleInput, NativeTimingEvidence } from './native-stream';
 import { Activity } from '../activities/activity';
@@ -406,6 +407,151 @@ describe('M1 maintainer review regressions', () => {
     expect(ibi.getSampleTimes()).toEqual([900, 2000]);
     expect(ibi.getData()).toBe(raw);
     expect(ibi.getRecordingRevision()).toBe(0);
+  });
+
+  it('isolates activity ownership and fill dependencies when the same native stream is attached twice', () => {
+    const a = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const b = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+    const shared = Stream.fromSamples('Heart Rate', [
+      { time: 100, value: 118 },
+      { time: 2100, value: 122 },
+      { time: 3000, value: 124 }
+    ]);
+
+    const originals = shared.getSamples();
+    a.addStream(shared);
+    a.addStream(new Stream('Power', [null, 200, null, null]));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+    expect(a.getStreamData('Heart Rate')).toEqual([118, 118, 122, 124]);
+    b.addStreams([shared]);
+    const independent = b.getStream('Heart Rate');
+    expect(independent).toBeInstanceOf(Stream);
+    expect(independent).not.toBe(shared);
+
+    if (!(independent instanceof Stream)) throw new Error('Expected independent native stream');
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(b);
+    expect(b.getStreamData('Heart Rate')).toEqual([118, null, 122, 124]);
+    expect(a.getStreamData('Heart Rate')).toEqual([118, 118, 122, 124]);
+    independent.useFilter({ filterData: values => {
+      values[0] = 999;
+
+      return values;
+    } });
+    expect(b.getStreamData('Heart Rate')[0]).toBe(999);
+    expect(a.getStreamData('Heart Rate')[0]).toBe(118);
+    independent.clearFilters();
+    a.removeStream('Power');
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+    expect(a.getStreamData('Heart Rate')).toEqual([118, null, 122, 124]);
+    expect(b.getStreamData('Heart Rate')).toEqual([118, null, 122, 124]);
+    expect(shared.getSamples()).toEqual(originals);
+    expect(independent.getSamples()).toEqual(originals);
+    expect(shared.getRecordingRevision()).toBe(0);
+    expect(independent.getRecordingRevision()).toBe(0);
+    independent.setData([130]);
+    expect(independent.getRecordingRevision()).toBe(1);
+    expect(shared.getRecordingRevision()).toBe(0);
+    expect(shared.getSamples()).toEqual(originals);
+  });
+
+  it('removes legacy phantom occupancy and filling when a contributing sensor is removed', () => {
+    const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const hr = new Stream('Heart Rate', [119, null, 122, null]);
+    activity.addStreams([hr, new Stream('Power', [null, 200, null, null])]);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    expect(hr.getData()).toEqual([119, 119, 122, null]);
+    expect(activity.generateTimeStream().getData()).toEqual([0, 1, 2, null]);
+    activity.removeStream('Power');
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    expect(hr.getData()).toEqual([119, null, 122, null]);
+    expect(hr.getUnfilteredData()).toEqual([119, null, 122, null]);
+    expect(activity.generateTimeStream().getData()).toEqual([0, null, 2, null]);
+  });
+
+  it('uses null for all absent native display values in direct and time-based activity reads', () => {
+    for (const [samples, expected] of [
+      [[{ time: 100, value: 118 }, { time: 2100, value: 122 }], [118, 118, 122, null]],
+      [[{ time: 100, value: null, validity: 'invalid' }, { time: 2100, value: 999, validity: 'invalid' }], [null, null, null, null]]
+    ] as const) {
+      const activity = new Activity(new Date(10000), new Date(13000), ActivityTypes.Cycling, new Creator('Synthetic'));
+      const stream = Stream.fromSamples('Heart Rate', samples);
+      activity.addStreams([stream, new Stream('Power', [100, 200, null, null])]);
+      ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+      const duration = expected.map((value, index) => ({ time: index * 1000, value }));
+      const time = expected.map((value, index) => ({ time: 10000 + index * 1000, value }));
+      expect(stream.getData()).toEqual(expected);
+      expect(activity.getStreamData('Heart Rate')).toEqual(expected);
+      expect(stream.getStreamDataByDuration()).toEqual(duration);
+      expect(activity.getStreamDataByDuration('Heart Rate')).toEqual(duration);
+      expect(stream.getStreamDataByTime(activity.startDate)).toEqual(time);
+      expect(activity.getStreamDataByTime('Heart Rate')).toEqual(time);
+    }
+  });
+
+  it('accepts a legacy structural stream without requiring constructor identity', () => {
+    const backing = new Stream('Power', [100, 200, null]);
+
+    const structural: StreamInterface = {
+      type: backing.type,
+      useFilter(filter) {
+        backing.useFilter(filter);
+
+        return this;
+      },
+      clearFilters() {
+        backing.clearFilters();
+
+        return this;
+      },
+      hasFilter: () => backing.hasFilter(),
+      getData: (onlyNumeric, filterInfinity) => backing.getData(onlyNumeric, filterInfinity),
+      setData(values) {
+        backing.setData(values);
+
+        return this;
+      },
+      getStreamDataByTime: (date, onlyNumeric, filterInfinity) => backing.getStreamDataByTime(date, onlyNumeric, filterInfinity),
+      getStreamDataByDuration: (offset, onlyNumeric, filterInfinity) => backing.getStreamDataByDuration(offset, onlyNumeric, filterInfinity),
+      isExportable: () => backing.isExportable(),
+      toJSON: () => backing.toJSON()
+    };
+
+    const a = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const b = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    a.addStream(structural);
+    b.addStreams([structural]);
+    expect(a.getStreamData(structural)).toEqual([100, 200, null]);
+    a.addDataToStream('Power', new Date(1000), 300);
+    expect(a.getStreamData('Power')).toEqual([100, 300, null]);
+    expect(b.getStreamData('Power')).toEqual([100, 200, null]);
+    ActivityUtilities.cloneStream(a, 'Power', 'Altitude');
+    expect(a.getStreamData('Altitude')).toEqual([100, 300, null]);
+    a.removeStream(structural);
+    expect(a.hasStreamData('Power')).toBe(false);
+  });
+
+  it('protects every public compatibility view after internal calculations and regeneration', () => {
+    const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const stream = new Stream('Heart Rate', [118, null, 122, null]);
+    activity.addStreams([stream, new Stream('Power', [null, 200, null, null])]);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const original = stream.getUnfilteredData();
+    const unfilled = stream.getUnfilledCompatibilityData();
+    const display = stream.getUnfilteredCompatibilityData();
+    const data = activity.getStreamData('Heart Rate');
+
+    for (const view of [original, unfilled, display, data]) {
+      expect(Object.isFrozen(view)).toBe(true);
+      expect(Reflect.set(view, 0, 999)).toBe(false);
+      expect(Reflect.deleteProperty(view, '1')).toBe(false);
+    }
+
+    stream.setDataAtIndex(0, 117);
+    expect(original).toEqual([118, null, 122, null]);
+    expect(display).toEqual([118, 118, 122, null]);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    expect(stream.getData()).toEqual([117, 117, 122, null]);
   });
 
   it('uses the actual aggregate contributors and prevents interpolation across mixed buckets', () => {

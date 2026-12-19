@@ -1,22 +1,81 @@
 import { Stream } from './stream';
-import type { StreamInterface } from './stream.interface';
+import type { IBIStream } from './ibi-stream';
+import type { NativeStreamInterface, StreamInterface } from './stream.interface';
+import { streamRead } from './stream-internal';
+
+// ESM and CommonJS builds have distinct constructors. Use the recording capabilities
+// themselves so an activity never mistakes a native stream for a legacy grid.
+export function isStreamReference(value: string | StreamInterface): value is StreamInterface {
+  return 'getData' in Object(value);
+}
+
+export function isNativeStream(stream: StreamInterface): stream is NativeStreamInterface {
+  if (isInternalStream(stream)) return true;
+
+  return 'getSamples' in stream && stream.getSamples instanceof Function &&
+    'getUnfilteredData' in stream && stream.getUnfilteredData instanceof Function &&
+    'clone' in stream && stream.clone instanceof Function &&
+    'setDataAtIndex' in stream && stream.setDataAtIndex instanceof Function &&
+    'getRecordingRevision' in stream && stream.getRecordingRevision instanceof Function &&
+    'getNativeTimingEvidence' in stream && stream.getNativeTimingEvidence instanceof Function &&
+    'forEachSample' in stream && stream.forEachSample instanceof Function;
+}
+
+export function isInternalStream(stream: StreamInterface): stream is Stream {
+  return streamRead in stream && stream[streamRead] instanceof Function;
+}
+
+export function isRawIBI(stream: StreamInterface): stream is IBIStream {
+  return stream.type === 'IBI' && 'getSampleTimes' in stream && stream.getSampleTimes instanceof Function;
+}
+
+export function hasNativeRecording(stream: StreamInterface): boolean {
+  return isInternalStream(stream) ? stream.hasNativeObservations() : isNativeStream(stream);
+}
 
 /** Internal accessors also accept pre-native structural stream implementations. */
 export function recordedGrid(stream: StreamInterface): readonly (number | null)[] {
-  return stream instanceof Stream ? stream.getUnfilteredData() : stream.toJSON().data;
+  if (isInternalStream(stream)) return stream[streamRead]('recorded');
+
+  return isNativeStream(stream) ? stream.getUnfilteredData() : stream.toJSON().data;
 }
 
 export function unfilledGrid(stream: StreamInterface): readonly (number | null)[] {
-  return stream instanceof Stream ? stream.getUnfilledCompatibilityData() : stream.toJSON().data;
+  return isInternalStream(stream) ? stream[streamRead]('unfilled') : recordedGrid(stream);
 }
 
 export function displayGrid(stream: StreamInterface): readonly (number | null)[] {
-  return stream instanceof Stream ? stream.getUnfilteredCompatibilityData() : stream.toJSON().data;
+  return isInternalStream(stream) ? stream[streamRead]('display') : recordedGrid(stream);
 }
 
-export function cloneRecording(stream: StreamInterface, type = stream.type): Stream {
-  if (stream instanceof Stream) return stream.clone(type);
+export function filteredGrid(stream: StreamInterface): readonly (number | null)[] {
+  return isInternalStream(stream) ? stream[streamRead]('filtered') : stream.getData();
+}
+
+export function cloneRecording(stream: StreamInterface, type = stream.type): StreamInterface {
+  if (isNativeStream(stream)) return stream.clone(type);
   const json = stream.toJSON();
 
   return new Stream(type, json.data, json.intervalSupport);
+}
+
+// Both public module formats must agree which activity has claimed a stream. The
+// token does not retain the owning activity and the weak key does not retain streams.
+const ownershipKey = Symbol.for('@sports-alliance/sports-lib/stream-activity-ownership');
+
+export function ownStream(stream: StreamInterface, owner: symbol): StreamInterface {
+  // SAFETY: the module owns this registered symbol and initializes its value only with a WeakMap.
+  const scope = globalThis as typeof globalThis & { [ownershipKey]?: WeakMap<StreamInterface, symbol> };
+  const owners = (scope[ownershipKey] ??= new WeakMap());
+  const previous = owners.get(stream);
+
+  if (previous && previous !== owner) {
+    stream = cloneRecording(stream);
+
+    if (isInternalStream(stream)) stream.clearCompatibilityFill();
+  }
+
+  owners.set(stream, owner);
+
+  return stream;
 }

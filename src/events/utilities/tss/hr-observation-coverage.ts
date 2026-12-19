@@ -1,8 +1,7 @@
 import type { ActivityInterface } from '../../../activities/activity.interface';
 import type { StreamInterface } from '../../../streams/stream.interface';
 import { DataHeartRate } from '../../../data/data.heart-rate';
-import { Stream } from '../../../streams/stream';
-import { recordedGrid, displayGrid } from '../../../streams/stream-views';
+import { recordedGrid, displayGrid, isNativeStream, hasNativeRecording } from '../../../streams/stream-views';
 
 interface Coverage {
   stream: StreamInterface;
@@ -21,7 +20,7 @@ export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface):
   const stream = activity.getStream(DataHeartRate.type), data = recordedGrid(stream);
   const prior = coverage.get(activity);
 
-  const revision = stream instanceof Stream ? stream.getRecordingRevision() : undefined;
+  const revision = isNativeStream(stream) ? stream.getRecordingRevision() : undefined;
 
   if (revision !== undefined && prior?.stream === stream && prior.revision === revision) return;
   let first = Infinity, last = -1;
@@ -32,7 +31,7 @@ export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface):
     if (!Number.isFinite(value) || value <= 0) invalid.add(index);
   });
 
-  if (stream instanceof Stream && stream.hasNativeObservations()) {
+  if (isNativeStream(stream) && hasNativeRecording(stream)) {
     stream.forEachSample((_value, time, _id, validity) => {
       const index = Math.round(time / 1000);
 
@@ -46,7 +45,7 @@ export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface):
 export function retainHeartRateCoverageAfterFill(activity: ActivityInterface): void {
   const entry = coverage.get(activity);
   if (entry && activity.hasStreamData(DataHeartRate.type) && activity.getStream(DataHeartRate.type) === entry.stream) {
-    entry.revision = entry.stream instanceof Stream ? entry.stream.getRecordingRevision() : undefined;
+    entry.revision = isNativeStream(entry.stream) ? entry.stream.getRecordingRevision() : undefined;
   }
 }
 
@@ -54,7 +53,7 @@ export function getHeartRateSamplesWithCoverage(activity: ActivityInterface): Ar
   if (!activity.hasStreamData(DataHeartRate.type)) return [];
   const stream = activity.getStream(DataHeartRate.type), data = displayGrid(stream);
   const candidate = coverage.get(activity);
-  const bounds = candidate?.stream === stream && candidate.revision === (stream instanceof Stream ? stream.getRecordingRevision() : undefined) ? candidate : undefined;
+  const bounds = candidate?.stream === stream && candidate.revision === (isNativeStream(stream) ? stream.getRecordingRevision() : undefined) ? candidate : undefined;
 
   return data.flatMap((value, duration) => {
     if (typeof value !== 'number' || bounds && (duration < bounds.first || duration > bounds.last)) return [];

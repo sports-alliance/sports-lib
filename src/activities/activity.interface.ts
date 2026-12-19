@@ -118,13 +118,14 @@ export interface ActivityInterface
   getStream(type: string): StreamInterface;
 
   /**
-   * Adds a stream
+   * Adds a stream. Attaching an already-owned stream makes an independent recording
+   * for this activity, with its own filters and activity-specific display fill.
    * @param stream
    */
   addStream(stream: StreamInterface): this;
 
   /**
-   * Adds multiple streams
+   * Adds multiple streams with the same independent-ownership rule as addStream.
    * @param streams
    */
   addStreams(streams: StreamInterface[]): this;

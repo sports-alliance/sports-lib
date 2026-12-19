@@ -1,4 +1,5 @@
 import { takeImportedSensorFillTimes } from './imported-sensor-fill-times';
+import { activityTimeGrid } from '../../activities/activity-time-grid';
 import { powerIntervals, meanMaxPower } from './power-intervals';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import { DataEvent } from '../../data/data.event';
@@ -139,7 +140,7 @@ import { DataBatteryLifeEstimation } from '../../data/data.battery-life-estimati
 import { DataPositionInterface } from '../../data/data.position.interface';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { Stream } from '../../streams/stream';
-import { recordedGrid, unfilledGrid, displayGrid, cloneRecording } from '../../streams/stream-views';
+import { recordedGrid, unfilledGrid, displayGrid, filteredGrid, cloneRecording, isInternalStream, isNativeStream, isRawIBI, hasNativeRecording } from '../../streams/stream-views';
 import {
   convertPaceToPaceInMinutesPerMile,
   convertSpeedToPace,
@@ -547,7 +548,7 @@ export class ActivityUtilities {
     filterOver?: number
   ): number {
     if (startDate === undefined && endDate === undefined) {
-      const data = activity.getStreamData(streamType);
+      const data = filteredGrid(activity.getStream(streamType));
       const shouldFilterOver = Number.isFinite(filterOver);
       let sum = 0;
       let count = 0;
@@ -667,7 +668,8 @@ export class ActivityUtilities {
     endDate?: Date
   ): number {
     if (startDate === undefined && endDate === undefined) {
-      const data = activity.getStreamData(streamType);
+      const data = filteredGrid(activity.getStream(streamType));
+
       for (const value of data) {
         if (isNumber(value)) {
           return value as number;
@@ -687,7 +689,8 @@ export class ActivityUtilities {
     endDate?: Date
   ): number {
     if (startDate === undefined && endDate === undefined) {
-      const data = activity.getStreamData(streamType);
+      const data = filteredGrid(activity.getStream(streamType));
+
       for (let index = data.length - 1; index >= 0; index--) {
         const value = data[index];
         if (isNumber(value)) {
@@ -711,7 +714,7 @@ export class ActivityUtilities {
     let endDistanceDate: Date | undefined;
 
     // debugger;
-    activity.getStreamData(DataDistance.type).forEach((distanceFromData, index) => {
+    filteredGrid(activity.getStream(DataDistance.type)).forEach((distanceFromData, index) => {
       // Find the index with greater dinstnce and convert it to time
       if (startDistance && !startDistanceDate && distanceFromData && distanceFromData >= startDistance) {
         startDistanceDate = new Date(activity.startDate.getTime() + index * 1000);
@@ -790,7 +793,7 @@ export class ActivityUtilities {
     }
 
     activity.getAllStreams().forEach(stream => {
-      if (stream instanceof IBIStream) {
+      if (isRawIBI(stream)) {
         const samples = stream.getStreamDataByDuration().filter(sample =>
           isRRIntervalInBounds(
             { time: sample.time, interval: sample.value ?? NaN },
@@ -837,9 +840,9 @@ export class ActivityUtilities {
     streamToBaseOn: StreamInterface,
     streams: StreamInterface[]
   ): { [type: string]: number | null }[] {
-    const streamData = streams.map(stream => ({ type: stream.type, values: stream.getData() }));
+    const streamData = streams.map(stream => ({ type: stream.type, values: filteredGrid(stream) }));
 
-    return streamToBaseOn.getData().reduce((accu: { [type: string]: number | null }[], streamDataItem, index) => {
+    return filteredGrid(streamToBaseOn).reduce((accu: { [type: string]: number | null }[], streamDataItem, index) => {
       if (!isNumberOrString(streamDataItem)) {
         return accu;
       }
@@ -861,7 +864,7 @@ export class ActivityUtilities {
     streams: StreamInterface[]
   ): { [type: number]: { [type: string]: number | null } } {
     const streamDataBasedOnTime: { [type: number]: { [type: string]: number | null } } = {};
-    const streamData = streams.map(stream => ({ type: stream.type, values: stream.getData() }));
+    const streamData = streams.map(stream => ({ type: stream.type, values: filteredGrid(stream) }));
 
     for (let i = 0; i < this.getDataLength(startDate, endDate); i++) {
       // Perhaps this can be optimized with a search function
@@ -1146,7 +1149,7 @@ export class ActivityUtilities {
             return recordedGrid(stream).slice(startIndex - (leadingSupport ? 1 : 0), endIndex);
           }
           return intervalValues(stream, (lapStart - activityStart) / 1000, (Math.min(lapEnd, activityEnd) - activityStart) / 1000)
-            ?? stream.getData().slice(startIndex, endIndex);
+            ?? filteredGrid(stream).slice(startIndex, endIndex);
         }
       });
       hydrateMissingSpeedDerivedStats(lap);
@@ -3393,29 +3396,33 @@ export class ActivityUtilities {
       (array: StreamInterface[], dataType) => {
         switch (dataType) {
           case DataPace.type:
-            return array.concat([
+            array.push(
               new Stream(
                 DataPace.type,
-                speedStream.getData().map(dataValue => {
+                filteredGrid(speedStream).map(dataValue => {
                   if (!isNumber(dataValue)) {
                     return null;
                   }
                   return convertSpeedToPace(<number>dataValue);
                 })
               )
-            ]);
+            );
+
+            return array;
           case DataSwimPace.type:
-            return array.concat([
+            array.push(
               new Stream(
                 DataSwimPace.type,
-                speedStream.getData().map(dataValue => {
+                filteredGrid(speedStream).map(dataValue => {
                   if (!isNumber(dataValue)) {
                     return null;
                   }
                   return convertSpeedToSwimPace(<number>dataValue);
                 })
               )
-            ]);
+            );
+
+            return array;
           case DataSpeed.type:
             return array.concat(speedStream);
           default:
@@ -3439,17 +3446,19 @@ export class ActivityUtilities {
       (array: StreamInterface[], dataType) => {
         switch (dataType) {
           case DataGradeAdjustedPace.type:
-            return array.concat([
+            array.push(
               new Stream(
                 DataGradeAdjustedPace.type,
-                gradeAdjustedSpeedStream.getData().map(dataValue => {
+                filteredGrid(gradeAdjustedSpeedStream).map(dataValue => {
                   if (!isNumber(dataValue)) {
                     return null;
                   }
                   return convertSpeedToPace(<number>dataValue);
                 })
               )
-            ]);
+            );
+
+            return array;
           case DataGradeAdjustedSpeed.type:
             return array.concat(gradeAdjustedSpeedStream);
           default:
@@ -3556,7 +3565,7 @@ export class ActivityUtilities {
             unitBasedDataType,
             new Stream(
               unitBasedDataType,
-              baseStream.getData().map(dataValue => {
+              filteredGrid(baseStream).map(dataValue => {
                 if (!isNumber(dataValue)) {
                   return null;
                 }
@@ -3616,7 +3625,7 @@ export class ActivityUtilities {
       }
 
       if (!activity.hasStreamData(DataSpeed.type)) {
-        activity.addStream(speedFromDistance(activity, activity.getStreamData(DataDistance.type)));
+        activity.addStream(speedFromDistance(activity, filteredGrid(activity.getStream(DataDistance.type))));
       }
     }
 
@@ -3627,7 +3636,7 @@ export class ActivityUtilities {
       !activity.hasStreamData(DataGrade.type) &&
       this.canGenerateDerivedStream(activity, DataGrade.type)
     ) {
-      gradeFromDistance(activity, activity.getStreamData(DataDistance.type), gradeAltitude,
+      gradeFromDistance(activity, filteredGrid(activity.getStream(DataDistance.type)), gradeAltitude,
         !!activity.parseOptions?.streams?.smooth?.gradeSmooth && !activity.hasStreamData(DataGradeSmooth.type))
         .forEach(stream => activity.addStream(stream));
     }
@@ -3672,7 +3681,7 @@ export class ActivityUtilities {
       this.canGenerateDerivedStream(activity, DataStanceTimeBalanceRight.type)
     ) {
       const rightStanceBalanceTimeStream = activity.createStream(DataStanceTimeBalanceRight.type);
-      const leftStanceBalanceTimeStream = activity.getStreamData(DataStanceTimeBalanceLeft.type);
+      const leftStanceBalanceTimeStream = filteredGrid(activity.getStream(DataStanceTimeBalanceLeft.type));
 
       const rightStanceBalanceTimeData = leftStanceBalanceTimeStream.map(leftBalance => {
         return Number.isFinite(leftBalance) ? 100 - (leftBalance as number) : null;
@@ -3699,7 +3708,7 @@ export class ActivityUtilities {
   ): void {
     const sourceStream = activity.getStream(streamType);
 
-    if (sourceStream instanceof IBIStream) {
+    if (isRawIBI(sourceStream)) {
       const sourceItems = sourceStream.getStreamDataByDuration(0, true, true);
       const shapedValues = shapeStreamData(sourceItems.map(item => item.value) as number[]);
       const targetData: (number | null)[] = Array(this.getDataLength(activity.startDate, activity.endDate)).fill(null);
@@ -3717,8 +3726,8 @@ export class ActivityUtilities {
       return;
     }
 
-    const sourceData = sourceStream instanceof Stream && sourceStream.hasNativeObservations() ? unfilledGrid(sourceStream) : displayGrid(sourceStream);
-    const evidence = sourceStream instanceof Stream ? sourceStream.getUnfilteredIntervalSupport() : sourceStream.toJSON().intervalSupport;
+    const sourceData = hasNativeRecording(sourceStream) ? unfilledGrid(sourceStream) : displayGrid(sourceStream);
+    const evidence = isInternalStream(sourceStream) ? sourceStream.getUnfilteredIntervalSupport() : sourceStream.toJSON().intervalSupport;
     const sourceIndexes: number[] = [];
     const sourceValues: number[] = [];
 
@@ -3737,8 +3746,17 @@ export class ActivityUtilities {
       targetData[sourceIndexes[index]] = shapedValues[index];
     }
 
-    if (sourceStream instanceof Stream && sourceStream.hasNativeObservations()) {
+    if (isInternalStream(sourceStream) && sourceStream.hasNativeObservations()) {
       sourceStream.setCompatibilityTransform(targetData);
+
+      return;
+    }
+
+    if (isNativeStream(sourceStream) && !isInternalStream(sourceStream)) {
+      const target = Stream.fromSamples(streamType, sourceStream.getSamples(), sourceStream.getNativeTimingEvidence());
+      target.setCompatibilityTransform(targetData);
+      activity.removeStream(streamType);
+      activity.addStream(target);
 
       return;
     }
@@ -3825,8 +3843,8 @@ export class ActivityUtilities {
     // not extend length-derived streams. Lengths survive JSON restoration, so
     // power-only timestamps remain excluded after hydration as well.
     const hasPoolLengths = activity.getSwimLengths().length > 0;
-    const timeStream = activity.generateTimeStream(
-      recordedPoolHeartRate.has(activity) || hasPoolLengths
+
+    const fillStreamTypes = recordedPoolHeartRate.has(activity) || hasPoolLengths
         ? activity
             .getAllStreams()
             .filter(
@@ -3836,13 +3854,12 @@ export class ActivityUtilities {
                 !(stream.type === DataPower.type && hasPoolLengths)
             )
             .map(stream => stream.type)
-        : []
-    );
+        : [];
     // Original record timestamps preserve the existing fill behavior of other sensors
     // when missing watts stop supplying artificial zeros. They are consumed here only;
     // the public Time stream remains the union of actual sensor values.
     const importedFillTimes = takeImportedSensorFillTimes(activity);
-    const fillGrid = timeStream.getData().slice();
+    const fillGrid = activityTimeGrid(activity, this.getDataLength(activity.startDate, activity.endDate), fillStreamTypes, true);
 
     if (!hasPoolLengths && !recordedPoolHeartRate.has(activity)) {
       for (const index of importedFillTimes) {
@@ -3863,37 +3880,40 @@ export class ActivityUtilities {
       .filter(stream => streamTypesToBackAndForthFill.indexOf(stream.type) !== -1 &&
         !(stream.type === DataHeartRate.type && recordedPoolHeartRate.has(activity)))
       .forEach(stream => {
-        // Compute compatibility filling from the unfilled, unfiltered grid on every regeneration.
+        // Recompute from original evidence; neither a previous fill nor a filter supplies occupancy.
         const source = unfilledGrid(stream);
-        let currentValue = source.find(value => Number.isFinite(value));
+        const native = hasNativeRecording(stream);
+        const missing = native ? null : undefined;
+        let currentValue = source.find(value => Number.isFinite(value)) ?? missing;
+        const filled: (number | null)[] = [];
 
-        const filled = fillGrid.reduce((data: (number | null)[], time, timeIndex) => {
-            // If there is no timeslot put whatever was
-            if (time === null || !isNumber(time)) {
-              data.push(source[timeIndex]);
+        for (let index = 0; index < fillGrid.length; index++) {
+          const time = fillGrid[index];
+          let value = source[index];
 
-              return data;
-            }
+          if (time !== null && isNumber(time)) {
+            value = source[time];
 
-            // We have a time slot here on ...  (for the first run, old is the very first next)
+            if (value !== null && isNumber(value)) currentValue = value;
+            // SAFETY: legacy compatibility retains undefined empty slots.
+            value = currentValue as number | null;
+          } else if (native && value === undefined) {
+            value = null;
+          }
 
-            // If it's a number set the current , else leave it to old to forth fill
-            const value = source[time];
+          filled.push(value);
+        }
 
-            if (value !== null && isNumber(value)) {
-              currentValue = value;
-            }
-            // Fill the current or old...
-            // Preserve historical undefined fallback when no first observation exists.
-            // SAFETY: compatibility arrays have historically permitted undefined empty slots.
-
-            data.push(currentValue as number | null);
-
-            return data;
-          }, []);
-
-        if (stream instanceof Stream) stream.setCompatibilityFill(filled);
-        else stream.setData(filled);
+        if (isInternalStream(stream)) {
+          stream.setCompatibilityFill(filled);
+        } else if (isNativeStream(stream)) {
+          const target = Stream.fromSamples(stream.type, stream.getSamples(), stream.getNativeTimingEvidence());
+          target.setCompatibilityFill(filled);
+          activity.removeStream(stream.type);
+          activity.addStream(target);
+        } else {
+          stream.setData(filled);
+        }
       });
     retainHeartRateCoverageAfterFill(activity);
     /**
@@ -3970,7 +3990,7 @@ export class ActivityUtilities {
     filterOver?: number
   ): number {
     if (startDate === undefined && endDate === undefined) {
-      const data = activity.getStreamData(streamType);
+      const data = filteredGrid(activity.getStream(streamType));
       const shouldFilterOver = Number.isFinite(filterOver);
       let result = max ? -Infinity : Infinity;
 
@@ -4020,7 +4040,7 @@ export class ActivityUtilities {
       readStream: streamType => {
         const stream = activity.getAllStreams().find(item => item.type === streamType);
 
-        return streamType === DataPower.type ? stream && recordedGrid(stream) : stream?.getData();
+        return stream && (streamType === DataPower.type ? recordedGrid(stream) : filteredGrid(stream));
       },
       readAverage: streamType => {
         if (streamType === DataPower.type) return power?.coverage.observedAveragePowerWatts ?? null;
@@ -4045,7 +4065,7 @@ export class ActivityUtilities {
     }
 
     if (!activity.getStat(DataGNSSDistance.type) && activity.hasStreamData(DataGNSSDistance.type)) {
-      const observations = activity.getStreamData(DataGNSSDistance.type).filter(
+      const observations = filteredGrid(activity.getStream(DataGNSSDistance.type)).filter(
         (value): value is number => typeof value === 'number' && Number.isFinite(value)
       );
       if (observations.length) activity.addStat(new DataGNSSDistance(observations[observations.length - 1]));

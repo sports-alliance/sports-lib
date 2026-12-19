@@ -2,14 +2,16 @@ import { ActivityInterface } from '../../activities/activity.interface';
 import { DataIBI } from '../../data/data.ibi';
 import * as RRData from '../../data/data.rr';
 import { DataNumber } from '../../data/data.number';
-import { IBIStream } from '../../streams/ibi-stream';
+import { isRawIBI } from '../../streams/stream-views';
 import { analyzeRRIntervals, RRAnalysis, RRSummary } from './rr-analysis';
 
 /** Analyze the activity's raw IBI stream using elapsed wall time, including recording gaps and pauses. */
 export function analyzeActivityRR(activity: ActivityInterface, includeDetails = true): RRAnalysis | null {
   const duration = activity.endDate.getTime() - activity.startDate.getTime();
   if (!activity.hasStreamData(DataIBI.type) || !Number.isFinite(duration) || duration <= 0) return null;
-  if (!(activity.getStream(DataIBI.type) instanceof IBIStream)) return null;
+
+  if (!isRawIBI(activity.getStream(DataIBI.type))) return null;
+
   const samples = activity
     .getStreamDataByDuration(DataIBI.type)
     .map(sample => ({ time: sample.time, interval: sample.value ?? NaN }));

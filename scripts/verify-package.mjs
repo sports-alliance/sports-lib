@@ -261,6 +261,67 @@ async function verifyModuleFormats() {
     assert.equal(summary.toJSON, undefined);
   }
 
+  // The root ESM and CommonJS entry points construct different classes, but their
+  // activities and native streams must interoperate without projecting raw evidence.
+  for (const [activityExports, streamExports] of [
+    [esmExports, cjsExports],
+    [cjsExports, esmExports]
+  ]) {
+    const createActivity = (exports = activityExports) =>
+      exports.SportsLib.importFromJSON({
+        ...createNativeEventJson(),
+        endDate: 6000,
+        activities: [
+          {
+            name: 'Synthetic mixed module activity',
+            startDate: 0,
+            endDate: 6000,
+            type: 'Cycling',
+            stats: {},
+            streams: [],
+            laps: [],
+            creator: { name: 'Synthetic', devices: [] },
+            intensityZones: [],
+            events: []
+          }
+        ]
+      }).getActivities()[0];
+
+    const activity = createActivity();
+
+    const hr = streamExports.Stream.fromSamples('Heart Rate', [
+      { id: 'one', time: 100, value: 100, evidence: { sourceId: 'synthetic' } },
+      { id: 'two', time: 100, value: 118 },
+      { id: 'three', time: 2100, value: 122 }
+    ]);
+
+    const samples = hr.getSamples();
+    const ibi = new streamExports.IBIStream([800, 910], [900, 5000]);
+    const beats = ibi.getSamples();
+    activity.addStreams([hr, ibi, new streamExports.Stream('Power', [null, 200, null])]);
+    activityExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    assert.deepEqual(hr.getSamples(), samples);
+    assert.deepEqual(activity.getStreamData(hr).slice(0, 3), [118, 118, 122]);
+    activityExports.ActivityUtilities.cloneStream(activity, 'Heart Rate', 'Altitude');
+    const clone = activity.getStream('Altitude');
+    assert.deepEqual(clone.getSamples(), samples);
+    activityExports.ActivityUtilities.shapeStream('Altitude', activity, values => values.map(value => value * 2));
+    assert.deepEqual(clone.getSamples(), samples);
+    assert.throws(() => activity.addDataToStream('Heart Rate', new Date(1000), 999));
+    assert.throws(() => activity.addDataToStream('IBI', new Date(1000), 999));
+    assert.deepEqual(ibi.getSamples(), beats);
+    assert.deepEqual(ibi.getSampleTimes(), [900, 5000]);
+    assert.equal(hr.getRecordingRevision(), 0);
+    assert.equal(ibi.getRecordingRevision(), 0);
+    const other = createActivity(streamExports);
+    other.addStreams([hr]);
+    streamExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(other);
+    assert.notEqual(other.getStream('Heart Rate'), hr);
+    assert.deepEqual(other.getStream('Heart Rate').getSamples(), samples);
+    assert.deepEqual(other.getStreamData('Heart Rate').slice(0, 3), [118, null, 122]);
+    assert.deepEqual(activity.getStreamData('Heart Rate').slice(0, 3), [118, 118, 122]);
+  }
+
   return Object.keys(esmExports).length;
 }
 

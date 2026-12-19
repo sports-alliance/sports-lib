@@ -12,7 +12,8 @@ import { StreamDataItem, StreamInterface } from '../streams/stream.interface';
 import { ActivityJSONInterface } from './activity.json.interface';
 import { DataPositionInterface } from '../data/data.position.interface';
 import { Stream, StreamJSONInterface } from '../streams/stream';
-import { displayGrid, recordedGrid } from '../streams/stream-views';
+import { isNativeStream, ownStream, recordedGrid, filteredGrid, isStreamReference } from '../streams/stream-views';
+import { activityTimeGrid } from './activity-time-grid';
 import { IntensityZonesJSONInterface } from '../intensity-zones/intensity-zones.json.interface';
 import { isNumber } from '../events/utilities/helpers';
 import { DataPower } from '../data/data.power';
@@ -68,6 +69,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   private laps: LapInterface[] = [];
   private swimLengths: SwimLengthInterface[] = [];
   private streams: StreamInterface[] = [];
+  private readonly streamOwner = Symbol();
   private diveSourceRecords: DiveSourceRecords = cloneDiveSourceRecords();
 
   private events: DataEvent[] = [];
@@ -108,7 +110,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     const stream = this.getStream(type);
     const index = this.getDateIndex(date);
 
-    if (stream instanceof Stream) stream.setDataAtIndex(index, value);
+    if (isNativeStream(stream)) stream.setDataAtIndex(index, value);
     else {
       if (!Number.isSafeInteger(index) || index < 0 || index >= 0xffffffff) throw new RangeError('Invalid compatibility grid index');
       const values = recordedGrid(stream).slice();
@@ -123,7 +125,9 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     if (this.streams.find(activityStream => activityStream.type === stream.type)) {
       throw new Error(`Duplicate type of stream when adding ${stream.type} to activity ${this.getID()}`);
     }
-    this.streams.push(stream);
+
+    this.streams.push(ownStream(stream, this.streamOwner));
+
     return this;
   }
 
@@ -133,7 +137,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   }
 
   removeStream(streamType: string | StreamInterface): this {
-    const stream = streamType instanceof Stream ? streamType : this.getStream(<string>streamType);
+    const stream = isStreamReference(streamType) ? streamType : this.getStream(streamType);
     this.streams = this.streams.filter(activityStream => stream !== activityStream);
     return this;
   }
@@ -150,7 +154,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       if (existingTypes.has(stream.type)) {
         return;
       }
-      this.streams.push(stream);
+
+      this.streams.push(ownStream(stream, this.streamOwner));
       existingTypes.add(stream.type);
     });
     return this;
@@ -167,7 +172,10 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
   hasStreamData(streamType: string | StreamInterface, startDate?: Date, endDate?: Date): boolean {
     try {
-      this.getStreamData(streamType, startDate, endDate);
+      const stream = isStreamReference(streamType) ? streamType : this.getStream(streamType);
+
+      if (startDate || endDate) this.getStreamData(stream, startDate, endDate);
+      else filteredGrid(stream);
     } catch (_e) {
       return false;
     }
@@ -199,24 +207,26 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   }
 
   getStreamData(streamType: string | StreamInterface, startDate?: Date, endDate?: Date): (number | null)[] {
-    const stream = streamType instanceof Stream ? streamType : this.getStream(<string>streamType);
+    const stream = isStreamReference(streamType) ? streamType : this.getStream(streamType);
+
     if (!startDate && !endDate) {
       return stream.getData();
     }
 
+    const data = filteredGrid(stream);
+
     if (startDate && endDate) {
-      return stream
-        .getData()
+      return data
         .filter((_value, index) => new Date(this.startDate.getTime() + index * 1000) <= endDate)
         .filter((_value, index) => new Date(this.startDate.getTime() + index * 1000) >= startDate);
     }
 
     if (startDate) {
-      return stream.getData().filter((_value, index) => new Date(this.startDate.getTime() + index * 1000) > startDate);
+      return data.filter((_value, index) => new Date(this.startDate.getTime() + index * 1000) > startDate);
     }
 
     if (endDate) {
-      return stream.getData().filter((_value, index) => new Date(this.startDate.getTime() + index * 1000) < endDate);
+      return data.filter((_value, index) => new Date(this.startDate.getTime() + index * 1000) < endDate);
     }
 
     return [];
@@ -231,12 +241,15 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
    * @param endDate
    */
   getSquashedStreamData(streamType: string, startDate?: Date, endDate?: Date): number[] {
-    return <number[]>this.getStreamData(streamType, startDate, endDate).filter(data => isNumber(data));
+    const data = startDate || endDate ? this.getStreamData(streamType, startDate, endDate) : filteredGrid(this.getStream(streamType));
+
+    return data.filter((value): value is number => isNumber(value));
   }
 
   getPositionData(startDate?: Date, endDate?: Date): (DataPositionInterface | null)[] {
-    const latitudeStreamData = this.getStreamData(DataLatitudeDegrees.type, startDate, endDate);
-    const longitudeStreamData = this.getStreamData(DataLongitudeDegrees.type, startDate, endDate);
+    const latitudeStreamData = startDate || endDate ? this.getStreamData(DataLatitudeDegrees.type, startDate, endDate) : filteredGrid(this.getStream(DataLatitudeDegrees.type));
+    const longitudeStreamData = startDate || endDate ? this.getStreamData(DataLongitudeDegrees.type, startDate, endDate) : filteredGrid(this.getStream(DataLongitudeDegrees.type));
+
     return latitudeStreamData.reduce((positionArray: (DataPositionInterface | null)[], _value, index, _array) => {
       const currentLatitude = latitudeStreamData[index];
       const currentLongitude = longitudeStreamData[index];
@@ -356,40 +369,11 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     return this;
   }
 
-  /** Generates elapsed timestamps from the selected streams, or the union of regular sensor streams.
-   * Existing Time and irregular IBI streams do not define the default occupancy grid.
-   */
+  /** Native observations supply recorded occupancy. Legacy Time retains historical display values. */
   generateTimeStream(streamTypes: string[] = []): StreamInterface {
-    let streams = this.getAllStreams();
-    if (streamTypes.length) {
-      streams = streams.filter(stream => streamTypes.indexOf(stream.type) !== -1);
-    } else {
-      // Irregular event streams should not define the default 1 Hz occupancy grid.
-      streams = streams.filter(stream => stream.type !== DataIBI.type && stream.type !== DataTime.type);
-    }
+    const length = ActivityUtilities.getDataLength(this.startDate, this.endDate);
 
-    const timeStreamData: (number | null)[] = Array(this.getTimeGridLength(streams)).fill(null);
-    streams.forEach(stream => {
-      if (stream.type === DataIBI.type) {
-        this.getStreamDataByDuration(stream.type, true, false).forEach((data: StreamDataItem) => {
-          const timeIndex = Activity.projectMillisecondsToSecondGrid(data.time);
-          if (Number.isInteger(timeIndex) && timeIndex >= 0 && timeIndex < timeStreamData.length) {
-            timeStreamData[timeIndex] = timeIndex;
-          }
-        });
-        return;
-      }
-
-      const streamData = stream instanceof Stream && stream.hasNativeObservations() ? recordedGrid(stream) : displayGrid(stream);
-      const dataLength = Math.min(streamData.length, timeStreamData.length);
-      for (let index = 0; index < dataLength; index++) {
-        if (isNumber(streamData[index])) {
-          timeStreamData[index] = index;
-        }
-      }
-    });
-
-    return new Stream(DataTime.type, timeStreamData);
+    return new Stream(DataTime.type, activityTimeGrid(this, length, streamTypes, false));
   }
 
   generateDurationStream(streamTypes: string[] = []): StreamInterface {
@@ -406,23 +390,6 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   private static projectMillisecondsToSecondGrid(milliseconds: number): number {
     // The library's generic stream model is 1 Hz, so irregular timestamps must be projected onto whole-second slots.
     return Math.round(milliseconds / 1000);
-  }
-
-  private getTimeGridLength(streams: StreamInterface[]): number {
-    const activityLength = ActivityUtilities.getDataLength(this.startDate, this.endDate);
-    return streams.reduce((maxLength, stream) => {
-      if (stream.type === DataIBI.type) {
-        const ibiLength = stream
-          .getStreamDataByDuration(0, true, false)
-          .reduce(
-            (maxTimeIndex, data) => Math.max(maxTimeIndex, Activity.projectMillisecondsToSecondGrid(data.time) + 1),
-            0
-          );
-        return Math.max(maxLength, ibiLength);
-      }
-
-      return Math.max(maxLength, (stream instanceof Stream && stream.hasNativeObservations() ? recordedGrid(stream) : displayGrid(stream)).length);
-    }, activityLength);
   }
 
   /** Exports native activity JSON, retaining gaps and interval evidence, with one union-of-sensors Time stream. */

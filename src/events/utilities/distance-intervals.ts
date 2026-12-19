@@ -1,7 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { Stream } from '../../streams/stream';
-import { recordedGrid } from '../../streams/stream-views';
+import { recordedGrid, filteredGrid, isNativeStream } from '../../streams/stream-views';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
@@ -50,7 +50,7 @@ function getSupport(stream: StreamInterface): Support | undefined {
   if (stream.hasFilter()) return undefined;
   const intervals = stream.getIntervalSupport?.();
   if (!intervals) return undefined;
-  const revision = stream instanceof Stream ? stream.getRecordingRevision() : undefined;
+  const revision = isNativeStream(stream) ? stream.getRecordingRevision() : undefined;
   const evidence = support.get(stream);
 
   if (revision !== undefined && evidence?.revision === revision) return evidence;
@@ -100,7 +100,7 @@ export function activeDistanceSegments(activity: ActivityInterface): Segment[] {
 }
 
 /** Endpoint-supported interval speeds. Missing readings never become stationary seconds. */
-export function speedFromDistance(activity: ActivityInterface, distance: Values): Stream {
+export function speedFromDistance(activity: ActivityInterface, distance: readonly (number | null)[]): Stream {
   const values: Values = Array(distance.length).fill(null);
   const from = Array(distance.length).fill(NaN),
     to = Array(distance.length).fill(NaN);
@@ -129,8 +129,8 @@ export function speedFromDistance(activity: ActivityInterface, distance: Values)
  */
 export function gradeFromDistance(
   activity: ActivityInterface,
-  distance: Values,
-  altitude: Values,
+  distance: readonly (number | null)[],
+  altitude: readonly (number | null)[],
   smooth: boolean
 ): Stream[] {
   const size = Math.max(distance.length, altitude.length);
@@ -193,11 +193,13 @@ export function gradeFromDistance(
  * This is a calculation view: neither input stream is filled or modified.
  */
 export function gradeSamplesForSpeed(speed: StreamInterface, grade: StreamInterface): Values {
-  const grades = grade.getData();
+  const grades = filteredGrid(grade);
+
   const speedSupport = getSupport(speed),
     gradeSupport = getSupport(grade);
-  if (!gradeSupport) return grades;
-  const speeds = speed.getData();
+
+  if (!gradeSupport) return grades.slice();
+  const speeds = filteredGrid(speed);
   const aligned: Values = Array(speeds.length).fill(null);
   grades.forEach((value, index) => {
     const left = gradeSupport.from[index],
@@ -215,7 +217,7 @@ export function gradeSamplesForSpeed(speed: StreamInterface, grade: StreamInterf
 
 /** Missing grade is unknown; a measured zero speed still gives zero adjusted speed. */
 export function adjustedSpeedFromGrade(speed: StreamInterface, grade: StreamInterface): Stream {
-  const speeds = speed.getData(),
+  const speeds = filteredGrid(speed),
     grades = gradeSamplesForSpeed(speed, grade);
   const speedSupport = getSupport(speed);
   const values: Values = Array(speeds.length).fill(null);
@@ -301,7 +303,8 @@ export function movingSeconds(activity: ActivityInterface, stream: StreamInterfa
       if (value > threshold) moving += seconds;
     });
   } else {
-    const values = stream.getData();
+    const values = filteredGrid(stream);
+
     for (const segment of activeDistanceSegments(activity)) {
       let previous: number | undefined;
       for (let i = Math.ceil(segment.start); i <= Math.min(segment.end, values.length - 1); i++) {

@@ -16,6 +16,7 @@ import {
   validateSampleRange
 } from './native-stream';
 import { sampleBuckets, samplingRequest } from './stream-sampling';
+import { streamRead, StreamReadKind } from './stream-internal';
 
 export class Stream implements NativeStreamInterface {
   public readonly type: string;
@@ -24,11 +25,11 @@ export class Stream implements NativeStreamInterface {
   private intervalSupport?: StreamIntervalSupport;
   protected revision = 0;
   private compatibility: (number | null)[] | undefined = undefined;
-  private compatibilityTransform?: (number | null)[];
-  private compatibilityFill?: (number | null)[];
+  private compatibilityTransform: (number | null)[] | undefined = undefined;
+  private compatibilityFill: (number | null)[] | undefined = undefined;
   private defaultRead: (number | null)[] | undefined = undefined;
   private dataProtected = false;
-  private customViews?: Map<string, (number | null)[]>;
+  private customViews: Map<string, (number | null)[]> | undefined = undefined;
   protected filter: StreamFilterInterface | null = null;
 
   /** Legacy one-second input: ownership is copied and original measurement provenance is unknown. */
@@ -143,20 +144,16 @@ export class Stream implements NativeStreamInterface {
 
   /** Cached unfiltered legacy projection. Consumers must treat the returned array as immutable. */
   getUnfilteredData(): readonly (number | null)[] {
-    if (!this.native) {
-      if (!this.dataProtected) {
-        Object.freeze(this.data);
-        this.dataProtected = true;
-      }
+    return this.protect(this.getOriginalGrid());
+  }
 
-      return this.data;
-    }
+  private getOriginalGrid(): (number | null)[] {
+    if (!this.native) return this.data;
 
     if (!this.compatibility) {
       const layout = this.native.sampling;
 
       if (layout.kind === 'regular' && layout.start === 0 && layout.interval === 1000 && !this.native.hasInvalid) {
-        Object.freeze(this.native.values);
         this.compatibility = this.native.values;
 
         return this.compatibility;
@@ -171,11 +168,29 @@ export class Stream implements NativeStreamInterface {
 
         if (index >= 0 && validity === 'valid') values[index] = value;
       });
-      Object.freeze(values);
       this.compatibility = values;
     }
 
     return this.compatibility;
+  }
+
+  private protect(values: (number | null)[]): (number | null)[] {
+    if (values === this.data) this.dataProtected = true;
+
+    if (!Object.isFrozen(values)) Object.freeze(values);
+
+    return values;
+  }
+
+  /** @internal Read-only access for library calculations without a public snapshot. */
+  [streamRead](kind: StreamReadKind): readonly (number | null)[] {
+    if (kind === 'recorded') return this.getOriginalGrid();
+    const unfilled = this.compatibilityTransform ?? this.getOriginalGrid();
+
+    if (kind === 'unfilled') return unfilled;
+    const display = this.compatibilityFill ?? unfilled;
+
+    return kind === 'filtered' && this.filter ? this.filter.filterData(display.slice()) : display;
   }
 
   /** Whether this stream holds explicitly timestamped observations. */
@@ -185,28 +200,34 @@ export class Stream implements NativeStreamInterface {
 
   /** Unfilled compatibility grid after a deliberate display-only shape. */
   getUnfilledCompatibilityData(): readonly (number | null)[] {
-    return this.compatibilityTransform ?? this.getUnfilteredData();
+    return this.protect(this.compatibilityTransform ?? this.getOriginalGrid());
   }
 
   /** Unfiltered display compatibility grid, including a prepared activity fill. */
   getUnfilteredCompatibilityData(): readonly (number | null)[] {
-    return this.compatibilityFill ?? this.getUnfilledCompatibilityData();
+    return this.protect(this.compatibilityFill ?? this.compatibilityTransform ?? this.getOriginalGrid());
   }
 
   /** @internal Apply display shaping without replacing recording observations or timing. */
   setCompatibilityTransform(values: readonly (number | null)[]): void {
-    this.compatibilityTransform = this.protectDisplay(values, this.getUnfilteredData());
+    this.compatibilityTransform = this.ownDisplay(values, this.getOriginalGrid());
+    this.compatibilityFill = undefined;
+    this.defaultRead = undefined;
+  }
+
+  /** @internal Discard activity-specific filling before attaching an independent recording. */
+  clearCompatibilityFill(): void {
     this.compatibilityFill = undefined;
     this.defaultRead = undefined;
   }
 
   /** @internal Apply activity-derived display filling independently of the recording. */
   setCompatibilityFill(values: readonly (number | null)[]): void {
-    this.compatibilityFill = this.protectDisplay(values, this.getUnfilledCompatibilityData());
+    this.compatibilityFill = this.ownDisplay(values, this.compatibilityTransform ?? this.getOriginalGrid());
     this.defaultRead = undefined;
   }
 
-  private protectDisplay(
+  private ownDisplay(
     values: readonly (number | null)[],
     original: readonly (number | null)[]
   ): (number | null)[] | undefined {
@@ -230,38 +251,31 @@ export class Stream implements NativeStreamInterface {
       if (equal) return undefined;
     }
 
-    const copy = values.slice();
-    Object.freeze(copy);
-
-    return copy;
+    return values.slice();
   }
 
   /** No-argument reads retain the historical one-second projection. Explicit sampling uses native buckets. */
   getData(options: StreamSamplingOptions): readonly (number | null)[];
   getData(onlyNumeric?: boolean, filterInfinity?: boolean): (number | null)[];
   getData(onlyNumeric: boolean | StreamSamplingOptions = false, filterInfinity = false): (number | null)[] {
-    if (!onlyNumeric && !filterInfinity && this.defaultRead) return this.defaultRead;
+    if (onlyNumeric === false && !filterInfinity) return this.defaultRead ?? this.readCompatibility();
 
     return this.readData(onlyNumeric, filterInfinity);
   }
 
   private readData(onlyNumeric: boolean | StreamSamplingOptions, filterInfinity: boolean): (number | null)[] {
     if (onlyNumeric !== true && onlyNumeric !== false) return this.getSampledData(onlyNumeric);
-    const values = this.readCompatibility();
-
-    if (!onlyNumeric && !filterInfinity) return values;
+    const values = this[streamRead]('filtered');
 
     return values.filter(dataItem => !this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity));
   }
 
   private readCompatibility(): (number | null)[] {
-    // The compatibility arrays are owned by this Stream and frozen before exposure.
-    const original = this.compatibilityFill ?? this.compatibilityTransform ?? this.getUnfilteredData();
-    // Filters are consumer-defined and may mutate the argument or change over time.
+    const original = this.compatibilityFill ?? this.compatibilityTransform ?? this.getOriginalGrid();
 
+    // Consumer filters receive detached data and may change between calls.
     if (this.filter) return this.filter.filterData(original.slice());
-    // SAFETY: the public legacy overload retains its historical array type; this frozen array is not writable.
-    this.defaultRead = original as (number | null)[];
+    this.defaultRead = this.protect(original);
 
     return this.defaultRead;
   }
@@ -347,7 +361,7 @@ export class Stream implements NativeStreamInterface {
   }
 
   getStreamDataByTime(startDate: Date, onlyNumeric = false, filterInfinity = false): StreamDataItem[] {
-    return this.getData().reduce(
+    return this[streamRead]('filtered').reduce(
       (accu, dataItem, index) => {
         if (this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity)) {
           return accu;
@@ -365,7 +379,7 @@ export class Stream implements NativeStreamInterface {
   }
 
   getStreamDataByDuration(offset = 0, onlyNumeric = false, filterInfinity = false): StreamDataItem[] {
-    return this.getData().reduce(
+    return this[streamRead]('filtered').reduce(
       (accu, dataItem, index) => {
         if (this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity)) {
           return accu;
@@ -392,7 +406,7 @@ export class Stream implements NativeStreamInterface {
 
   /** Export the unfiltered legacy projection until the native JSON lifecycle is introduced. */
   toJSON(): StreamJSONInterface {
-    const json: StreamJSONInterface = { type: this.type, data: this.getUnfilteredCompatibilityData().slice() };
+    const json: StreamJSONInterface = { type: this.type, data: this[streamRead]('display').slice() };
 
     if (this.type === 'IBI') json.sampling = '1Hz';
 

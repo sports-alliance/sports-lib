@@ -44,7 +44,7 @@ export interface StreamInterface extends SerializableClassInterface {
    */
   setData(data: (number | null)[]): this;
 
-  /** Optional interval weights for calculated rates; absent on legacy or recorded streams. */
+  /** Optional unfiltered interval evidence for calculated rates. Filtered reads cannot use these weights. */
   getIntervalSupport?(): StreamIntervalSupport | undefined;
 
   /**

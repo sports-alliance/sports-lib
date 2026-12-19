@@ -83,6 +83,7 @@ export interface StreamSamplingOptions extends NativeSampleRange {
   /** Positive integer bucket width in milliseconds. Buckets are aligned to elapsed time zero. */
   readonly resolution: number;
   readonly aggregation?: 'first' | 'last' | 'average' | 'min' | 'max';
+  /** Gap filling respects invalidity, pauses and structural breaks within the range, including terminal breaks. */
   readonly fill?: 'none' | 'previous' | 'linear';
   /** Maximum fill distance in elapsed milliseconds. Omit for no additional distance limit. */
   readonly maxFillGap?: number;

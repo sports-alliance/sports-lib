@@ -3,6 +3,7 @@ import { ActivityTypes } from '../../activities/activity.types';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { Creator } from '../../creators/creator';
 import { Stream } from '../../streams/stream';
+import type { StreamInterface } from '../../streams/stream.interface';
 import { DataDuration } from '../../data/data.duration';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataMovingTime } from '../../data/data.moving-time';
@@ -76,6 +77,75 @@ describe('distance interval evidence', () => {
     const json = JSON.parse(JSON.stringify(adjusted.toJSON()));
     expect(intervalAverage(new Stream(json.type, json.data, json.intervalSupport))).toBe(intervalAverage(adjusted));
     expect(speed.getData()).toEqual([0, 2, 2]);
+  });
+
+  it.each([false, true])('preserves structural interval support through attachment, named clone and shaping (JSON evidence=%s)', jsonEvidence => {
+    const raw = [null, 10, null, 20];
+    const weights = { direction: 'ending' as const, durations: [null, 1, null, 2] };
+    delete raw[2];
+    const backing = new Stream('Speed', raw, weights);
+
+    const provider: StreamInterface = {
+      type: backing.type,
+      useFilter(filter) {
+        backing.useFilter(filter);
+
+        return this;
+      },
+      clearFilters() {
+        backing.clearFilters();
+
+        return this;
+      },
+      hasFilter: () => backing.hasFilter(),
+      getData: backing.getData.bind(backing),
+      setData(values) {
+        backing.setData(values);
+
+        return this;
+      },
+      getIntervalSupport: () => jsonEvidence ? backing.getIntervalSupport() : backing.getUnfilteredIntervalSupport(),
+      getStreamDataByTime: backing.getStreamDataByTime.bind(backing),
+      getStreamDataByDuration: backing.getStreamDataByDuration.bind(backing),
+      isExportable: () => backing.isExportable(),
+      toJSON: () => jsonEvidence ? backing.toJSON() : { type: backing.type, data: backing.toJSON().data }
+    };
+
+    const makeActivity = () => new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const first = makeActivity(), second = makeActivity();
+    first.addStream(provider);
+    expect(intervalAverage(provider)).toBeCloseTo(50 / 3);
+    const unfilteredAttachment = makeActivity();
+    unfilteredAttachment.addStream(provider);
+    expect(intervalAverage(unfilteredAttachment.getStream('Speed'))).toBeCloseTo(50 / 3);
+    provider.useFilter({ filterData: values => values.map(value => value === null ? null : value * 10) });
+    expect(intervalAverage(provider)).toBeUndefined();
+    second.addStream(provider);
+    const owned = second.getStream('Speed');
+    expect(owned).not.toBe(provider);
+    expect(owned.getData()).toStrictEqual(raw);
+    expect(owned.getIntervalSupport?.()).toEqual(weights);
+    expect(owned.getIntervalSupport?.()?.durations).not.toBe(provider.getIntervalSupport?.()?.durations);
+    expect(intervalAverage(owned)).toBeCloseTo(50 / 3);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(second);
+    expect(value(second, DataSpeedAvg.type)).toBeCloseTo(50 / 3);
+
+    ActivityUtilities.cloneStream(first, 'Speed', 'Altitude');
+    const renamed = first.getStream('Altitude');
+    expect(renamed.getData()).toStrictEqual(raw);
+    expect(renamed.getIntervalSupport?.()).toEqual(weights);
+    expect(intervalAverage(renamed)).toBeCloseTo(50 / 3);
+    ActivityUtilities.shapeStream('Speed', first, values => values.map(value => value * 2));
+    const transformedSpeed = first.getStream('Speed');
+    expect(transformedSpeed.getData()).toEqual([null, 20, null, 40]);
+    expect(transformedSpeed.getIntervalSupport?.()).toEqual(weights);
+    expect(intervalAverage(transformedSpeed)).toBeCloseTo(100 / 3);
+    expect(provider.hasFilter()).toBe(true);
+    expect(intervalAverage(provider)).toBeUndefined();
+    backing.setData([null, 100, null, 200]);
+    expect(owned.getData()).toStrictEqual(raw);
+    expect(renamed.getData()).toStrictEqual(raw);
+    expect(intervalAverage(transformedSpeed)).toBeCloseTo(100 / 3);
   });
 
   it('uses supported terrain between slower altitude observations without crossing a real gap', () => {

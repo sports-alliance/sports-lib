@@ -140,7 +140,7 @@ import { DataBatteryLifeEstimation } from '../../data/data.battery-life-estimati
 import { DataPositionInterface } from '../../data/data.position.interface';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { Stream } from '../../streams/stream';
-import { recordedGrid, unfilledGrid, filteredGrid, cloneRecording, isNativeStream, isRawIBI, nativeIBI, hasNativeRecording, writeLegacyGrid } from '../../streams/stream-views';
+import { recordedGrid, unfilledGrid, filteredGrid, cloneRecording, isNativeStream, isRawIBI, nativeIBI, hasNativeRecording, writeLegacyGrid, legacyIntervalSupport } from '../../streams/stream-views';
 import {
   convertPaceToPaceInMinutesPerMile,
   convertSpeedToPace,
@@ -3776,7 +3776,7 @@ export class ActivityUtilities {
       return;
     }
 
-    const evidence = sourceStream.toJSON().intervalSupport;
+    const evidence = legacyIntervalSupport(sourceStream);
     activity.removeStream(streamType);
     activity.addStream(new Stream(streamType, targetData, evidence ? {
       direction: evidence.direction,

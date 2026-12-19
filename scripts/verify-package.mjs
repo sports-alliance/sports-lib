@@ -425,6 +425,84 @@ async function verifyModuleFormats() {
     assert.deepEqual(other.getStreamData('Heart Rate').slice(0, 3), [118, null, 122]);
     assert.deepEqual(activity.getStreamData('Heart Rate').slice(0, 3), [118, 118, 122]);
 
+    for (const jsonEvidence of [false, true]) {
+      const first = createActivity(activityExports, 3000);
+      const second = createActivity(streamExports, 3000);
+      const values = [null, 10, null, 20];
+      delete values[2];
+      const weights = { direction: 'ending', durations: [null, 1, null, 2] };
+      const backing = new streamExports.Stream('Speed', values, weights);
+
+      const provider = {
+        type: backing.type,
+        useFilter(filter) {
+          backing.useFilter(filter);
+
+          return this;
+        },
+        clearFilters() {
+          backing.clearFilters();
+
+          return this;
+        },
+        hasFilter: () => backing.hasFilter(),
+        getData: backing.getData.bind(backing),
+        setData(data) {
+          backing.setData(data);
+
+          return this;
+        },
+        getIntervalSupport: () => jsonEvidence ? backing.getIntervalSupport() : backing.getUnfilteredIntervalSupport(),
+        getStreamDataByTime: backing.getStreamDataByTime.bind(backing),
+        getStreamDataByDuration: backing.getStreamDataByDuration.bind(backing),
+        isExportable: () => backing.isExportable(),
+        toJSON: () => (jsonEvidence ? backing.toJSON() : { type: backing.type, data: backing.toJSON().data })
+      };
+
+      first.addStream(provider);
+      provider.useFilter({ filterData: data => data.map(value => (value === null ? null : value * 10)) });
+      second.addStreams([provider]);
+      const owned = second.getStream('Speed');
+      assert.notEqual(owned, provider);
+      assert.deepEqual(owned.getData(), values);
+      assert.deepEqual(owned.getIntervalSupport(), weights);
+      assert.notEqual(owned.getIntervalSupport().durations, backing.getUnfilteredIntervalSupport().durations);
+      streamExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(second);
+      assert.ok(Math.abs(second.getStat('Average Speed').getValue() - 50 / 3) < 0.01);
+      activityExports.ActivityUtilities.cloneStream(first, 'Speed', 'Altitude');
+      const renamed = first.getStream('Altitude');
+      assert.deepEqual(renamed.getData(), values);
+      assert.deepEqual(renamed.getIntervalSupport(), weights);
+      activityExports.ActivityUtilities.shapeStream('Speed', first, data => data.map(value => value * 2));
+      const transformedSpeed = first.getStream('Speed');
+      assert.deepEqual(transformedSpeed.getData(), [null, 20, null, 40]);
+      assert.deepEqual(transformedSpeed.getIntervalSupport(), weights);
+      assert.equal(provider.hasFilter(), true);
+      backing.setData([null, 100, null, 200]);
+      assert.deepEqual(owned.getData(), values);
+      assert.deepEqual(renamed.getData(), values);
+      activityExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(first);
+      assert.ok(Math.abs(first.getStat('Average Speed').getValue() - 100 / 3) < 0.01);
+    }
+
+    for (const validity of ['missing', 'invalid']) {
+      for (const evidence of [{ discontinuityBefore: true }, { segmentId: 'new' }]) {
+        const start = { time: 0, value: 10, evidence: { segmentId: 'old' } };
+        const marker = { time: 3000, value: null, validity, evidence };
+        const recorded = streamExports.Stream.fromSamples('Power', [start, marker, { time: 4000, value: 50 }]);
+        const terminal = streamExports.Stream.fromSamples('Power', [start, marker]);
+        const options = { resolution: 1000, fill: 'previous' };
+        assert.deepEqual(recorded.getData(options), [10, null, null, null, 50]);
+        assert.deepEqual(recorded.getData({ ...options, end: 4000 }), [10, null, null, null]);
+        assert.deepEqual(recorded.getData({ ...options, end: 3000 }), [10, 10, 10]);
+        assert.deepEqual(terminal.getData(options), [10, null, null, null]);
+        recorded.releaseCachedViews();
+        terminal.releaseCachedViews();
+        assert.deepEqual(recorded.getData({ ...options, end: 4000 }), [10, null, null, null]);
+        assert.deepEqual(terminal.getData(options), [10, null, null, null]);
+      }
+    }
+
     const score = (exports, target) => {
       exports.ActivityUtilities.getTrainingStressScoreEvaluations(target);
 

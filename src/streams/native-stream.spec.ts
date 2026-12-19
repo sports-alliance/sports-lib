@@ -1006,6 +1006,45 @@ describe('M1 maintainer review regressions', () => {
     expect(rightMixed.getData({ resolution: 1000, aggregation: 'last', fill: 'linear' })).toEqual([10, null, 40]);
   });
 
+  it.each([
+    ['discontinuity', 'missing'], ['discontinuity', 'invalid'],
+    ['segment', 'missing'], ['segment', 'invalid']
+  ] as const)('suppresses previous fill before structural markers even without a later anchor (%s, %s)', (kind, validity) => {
+    const start: NativeSampleInput = { time: 0, value: 10, evidence: { segmentId: 'old' } };
+
+    const marker: NativeSampleInput = {
+      time: 3000, value: null, validity,
+      evidence: kind === 'segment' ? { segmentId: 'new' } : { discontinuityBefore: true }
+    };
+
+    const anchor: NativeSampleInput = { time: 4000, value: 50 };
+    const stream = Stream.fromSamples('Power', [start, marker, anchor]);
+    const terminal = Stream.fromSamples('Power', [start, marker]);
+    const options = { resolution: 1000, fill: 'previous' as const };
+
+    expect(stream.getData(options)).toEqual([10, null, null, null, 50]);
+    expect(stream.getData({ ...options, end: 4000 })).toEqual([10, null, null, null]);
+    expect(stream.getData({ ...options, end: 3000 })).toEqual([10, 10, 10]);
+    expect(terminal.getData(options)).toEqual([10, null, null, null]);
+    expect(terminal.getData({ ...options, end: 5000 })).toEqual([10, null, null, null, null]);
+    expect(stream.getData({ ...options, end: 4000, fill: 'linear' })).toEqual([10, null, null, null]);
+    stream.releaseCachedViews();
+    terminal.releaseCachedViews();
+    expect(stream.getData({ ...options, end: 4000 })).toEqual([10, null, null, null]);
+    expect(terminal.getData(options)).toEqual([10, null, null, null]);
+  });
+
+  it.each(['missing', 'invalid'] as const)('retains previous fill within a bounded range without a structural break (%s)', validity => {
+    const stream = Stream.fromSamples('Power', [
+      { time: 0, value: 10 }, { time: 3000, value: null, validity }, { time: 4000, value: 50 }
+    ]);
+
+    const options = { resolution: 1000, fill: 'previous' as const };
+    const markerValue = validity === 'invalid' ? null : 10;
+    expect(stream.getData(options)).toEqual([10, 10, 10, markerValue, 50]);
+    expect(stream.getData({ ...options, end: 4000 })).toEqual([10, 10, 10, markerValue]);
+  });
+
   it('restarts previous and linear filling at the new segment and pause endpoint', () => {
     const observations: NativeSampleInput[] = [
       { time: 0, value: 10 },

@@ -1,4 +1,4 @@
-import { Stream } from './stream';
+import { Stream, StreamIntervalSupport } from './stream';
 import { IBIStream } from './ibi-stream';
 import type { NativeStreamInterface, StreamInterface } from './stream.interface';
 import { copyGrid, sameGrid, streamRead, StreamReadKind } from './stream-internal';
@@ -109,6 +109,11 @@ export function filteredGrid(stream: StreamInterface): readonly (number | null)[
   return isInternalStream(stream) ? readInternal(stream, 'filtered') : stream.getData();
 }
 
+/** Interval evidence supplied by a legacy provider for its unfiltered recording. */
+export function legacyIntervalSupport(stream: StreamInterface): StreamIntervalSupport | undefined {
+  return stream.toJSON().intervalSupport ?? stream.getIntervalSupport?.();
+}
+
 export function cloneRecording(stream: StreamInterface, type = stream.type): StreamInterface {
   // Renaming is a recording operation, not a call to a subclass's same-type clone.
   if (isInternalStream(stream) && type !== stream.type) return Stream.prototype.clone.call(stream, type);
@@ -117,9 +122,7 @@ export function cloneRecording(stream: StreamInterface, type = stream.type): Str
 
   if (isRawIBI(stream)) return nativeIBI(stream).clone(type);
 
-  const json = stream.toJSON();
-
-  return new Stream(type, recordedGrid(stream), json.intervalSupport);
+  return new Stream(type, recordedGrid(stream), legacyIntervalSupport(stream));
 }
 
 // Both public module formats must agree which activity has claimed a stream. The

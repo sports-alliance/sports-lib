@@ -174,14 +174,14 @@ export function sampleBuckets(
           }
         }
       } else {
-        // A structural discontinuity before the next anchor makes the interior run boundary unknown.
+        // A structural discontinuity before the next anchor (or range end) makes the run boundary unknown.
+        // The terminal sentinel uses the final barrier count because it has no contributor.
         while (structuralIndex < structuralRuns.length && structuralRuns[structuralIndex] < previousRun)
           structuralIndex++;
 
         if (
-          right < count &&
           structuralIndex < structuralRuns.length &&
-          structuralRuns[structuralIndex] < firstRuns[right]
+          structuralRuns[structuralIndex] < (firstRuns[right] ?? barriers.length)
         ) {
           left = right;
           continue;

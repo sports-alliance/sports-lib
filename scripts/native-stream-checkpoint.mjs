@@ -271,13 +271,18 @@ async function capture(output, rounds, externalCorpus) {
         }));
 
         const measurements = [];
+        // Make reachability explicit across full GCs. Optimized local variables can be
+        // treated as dead before the last lexical use, distorting retained-heap deltas.
+        globalThis.sportsLibCheckpointInputs = samples;
 
         for (let round = 0; round < 4; round++) {
+          delete globalThis.sportsLibCheckpointStream;
           global.gc();
           global.gc();
           const before = heapAndBuffers();
           const start = performance.now();
           const stream = Stream.fromSamples('Power', samples);
+          globalThis.sportsLibCheckpointStream = stream;
           const storageMs = elapsed(start);
           const allocationBytes = heapAndBuffers() - before;
           global.gc();
@@ -314,6 +319,9 @@ async function capture(output, rounds, externalCorpus) {
             });
         }
 
+        delete globalThis.sportsLibCheckpointStream;
+        delete globalThis.sportsLibCheckpointInputs;
+
         const metrics = Object.fromEntries(
           Object.keys(measurements[0]).map(key => [key, summarize(measurements.map(run => run[key]))])
         );
@@ -335,6 +343,7 @@ async function capture(output, rounds, externalCorpus) {
       lock: digest(JSON.parse(await fs.readFile(path.join(root, 'package-lock.json'), 'utf8')))
     },
     records,
+    processHighWaterRssKiB: process.resourceUsage().maxRSS,
     performance: performanceResults
   });
 }
@@ -508,7 +517,7 @@ async function compare(referenceFile, candidateFile, output, assessmentFile) {
       '',
       '## Native storage workloads (candidate only)',
       '',
-      '| Rate | Layout | Samples | Retained bytes | Bytes/sample | Iteration ms | Cold view ms | Cached views bytes | Peak observed bytes |',
+      '| Rate | Layout | Samples | Retained bytes | Bytes/sample | Iteration ms | Cold view ms | Retained with views bytes | Peak observed bytes |',
       '|---:|---|---:|---:|---:|---:|---:|---:|---:|'
     );
 
@@ -519,22 +528,23 @@ async function compare(referenceFile, candidateFile, output, assessmentFile) {
     }
   }
 
+  const detailsFile = path.join(path.dirname(output), `${path.basename(output, path.extname(output))}.details.json`);
+
+  const details = {
+    reference: reference.revision,
+    candidate: candidate.revision,
+    corpus: totals,
+    referencePerformance: reference.performance,
+    candidatePerformance: candidate.performance,
+    environment: candidate.environment,
+    referenceProcessHighWaterRssKiB: reference.processHighWaterRssKiB,
+    candidateProcessHighWaterRssKiB: candidate.processHighWaterRssKiB
+  };
+
+  await fs.writeFile(detailsFile, JSON.stringify(details, null, 2) + '\n');
   lines.push(
     '',
-    '## Aggregate details',
-    '',
-    '```json',
-    JSON.stringify(
-      {
-        corpus: totals,
-        referencePerformance: reference.performance,
-        candidatePerformance: candidate.performance,
-        environment: candidate.environment
-      },
-      null,
-      2
-    ),
-    '```',
+    `Detailed aggregate measurements and repetitions: [${path.basename(detailsFile)}](${path.basename(detailsFile)}).`,
     ''
   );
   await fs.writeFile(output, lines.join('\n'));

@@ -1,7 +1,18 @@
 import { Stream } from './stream';
 import type { IBIStream } from './ibi-stream';
 import type { NativeStreamInterface, StreamInterface } from './stream.interface';
-import { streamRead } from './stream-internal';
+import { streamRead, StreamReadKind } from './stream-internal';
+
+interface InternalReader {
+  [streamRead](kind: StreamReadKind): readonly (number | null)[];
+}
+
+function readInternal(stream: StreamInterface, kind: StreamReadKind): readonly (number | null)[] {
+  // SAFETY: the built-in capability guard verifies the private read method before calling this bridge.
+  const reader = stream as StreamInterface & InternalReader;
+
+  return reader[streamRead](kind);
+}
 
 // ESM and CommonJS builds have distinct constructors. Use the recording capabilities
 // themselves so an activity never mistakes a native stream for a legacy grid.
@@ -35,21 +46,21 @@ export function hasNativeRecording(stream: StreamInterface): boolean {
 
 /** Internal accessors also accept pre-native structural stream implementations. */
 export function recordedGrid(stream: StreamInterface): readonly (number | null)[] {
-  if (isInternalStream(stream)) return stream[streamRead]('recorded');
+  if (isInternalStream(stream)) return readInternal(stream, 'recorded');
 
   return isNativeStream(stream) ? stream.getUnfilteredData() : stream.toJSON().data;
 }
 
 export function unfilledGrid(stream: StreamInterface): readonly (number | null)[] {
-  return isInternalStream(stream) ? stream[streamRead]('unfilled') : recordedGrid(stream);
+  return isInternalStream(stream) ? readInternal(stream, 'unfilled') : recordedGrid(stream);
 }
 
 export function displayGrid(stream: StreamInterface): readonly (number | null)[] {
-  return isInternalStream(stream) ? stream[streamRead]('display') : recordedGrid(stream);
+  return isInternalStream(stream) ? readInternal(stream, 'display') : recordedGrid(stream);
 }
 
 export function filteredGrid(stream: StreamInterface): readonly (number | null)[] {
-  return isInternalStream(stream) ? stream[streamRead]('filtered') : stream.getData();
+  return isInternalStream(stream) ? readInternal(stream, 'filtered') : stream.getData();
 }
 
 export function cloneRecording(stream: StreamInterface, type = stream.type): StreamInterface {

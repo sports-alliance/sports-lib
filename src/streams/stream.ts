@@ -183,7 +183,7 @@ export class Stream implements NativeStreamInterface {
   }
 
   /** @internal Read-only access for library calculations without a public snapshot. */
-  [streamRead](kind: StreamReadKind): readonly (number | null)[] {
+  private [streamRead](kind: StreamReadKind): readonly (number | null)[] {
     if (kind === 'recorded') return this.getOriginalGrid();
     const unfilled = this.compatibilityTransform ?? this.getOriginalGrid();
 

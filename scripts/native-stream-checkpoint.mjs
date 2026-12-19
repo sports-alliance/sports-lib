@@ -892,12 +892,46 @@ async function controlMode(output, label) {
     case 'packed':
       views = original.map(view => Object.freeze(Array.from(view)));
       break;
+    case 'proxy':
+      views = original.map(
+        view =>
+          new Proxy(view.slice(), {
+            set: () => false,
+            deleteProperty: () => false,
+            defineProperty: () => false,
+            setPrototypeOf: () => false,
+            preventExtensions: () => false
+          })
+      );
+      break;
+    case 'descriptors':
+      views = original.map(view => {
+        const copy = view.slice();
+
+        for (const key of Object.getOwnPropertyNames(copy))
+          Object.defineProperty(copy, key, { writable: false, configurable: false });
+
+        return Object.preventExtensions(copy);
+      });
+      break;
     default:
       throw new Error('Unknown array representation');
   }
 
   // Benchmark-only control copies. Each process warms a single array representation.
   const expected = views.map(view => digest(view));
+
+  if (label !== 'plain') {
+    for (const view of views) {
+      const replacement = view[0] === 999 ? 998 : 999;
+      assert.equal(Reflect.set(view, '0', replacement), false);
+
+      if (Object.hasOwn(view, '0')) assert.equal(Reflect.deleteProperty(view, '0'), false);
+      assert.equal(Reflect.defineProperty(view, '0', { value: replacement }), false);
+      assert.equal(Reflect.set(view, 'length', view.length + 1), false);
+    }
+  }
+
   const wrappers = views.map(view => ({ getData: () => view }));
   readIndexedChart(wrappers, 10000);
   scanArrays(views, 1);
@@ -930,7 +964,8 @@ async function controlMode(output, label) {
 
 async function controls(output) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'sports-lib-controls-'));
-  const order = ['original', 'plain', 'frozen', 'packed', 'packed', 'frozen', 'plain', 'original'];
+  const forward = ['original', 'plain', 'frozen', 'packed', 'proxy', 'descriptors'];
+  const order = [...forward, ...forward.slice().reverse()];
   const runs = [];
 
   for (let index = 0; index < order.length; index++) {

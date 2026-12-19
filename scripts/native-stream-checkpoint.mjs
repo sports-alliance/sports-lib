@@ -9,9 +9,13 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { performance } from 'node:perf_hooks';
 
-const require = createRequire(import.meta.url);
-const root = path.resolve(import.meta.dirname, '..');
-const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+const repository = path.resolve(import.meta.dirname, '..');
+const root = path.resolve(process.env.SPORTSLIB_CAPTURE_ROOT ?? repository);
+const require = createRequire(path.join(root, 'package.json'));
+const git = (...args) => execFileSync('git', args, { cwd: repository, encoding: 'utf8' }).trim();
+const revision = process.env.SPORTSLIB_CAPTURE_REVISION ?? git('rev-parse', 'HEAD');
+
+if (root !== repository) assert.ok(process.env.SPORTSLIB_CAPTURE_REVISION, 'Specify the archived reference revision');
 
 const digest = value =>
   createHash('sha256')
@@ -19,7 +23,16 @@ const digest = value =>
     .digest('hex');
 
 const read = async file => JSON.parse(await fs.readFile(file, 'utf8'));
-const write = async (file, value) => fs.writeFile(file, JSON.stringify(value, null, 2) + '\n');
+
+const write = async (file, value) => {
+  const output = path.resolve(file);
+  assert.ok(
+    !output.startsWith(repository + path.sep) && output !== repository,
+    'Keep recording-level captures outside the checkout'
+  );
+  await fs.writeFile(output, JSON.stringify(value, null, 2) + '\n', { mode: 0o600 });
+  await fs.chmod(output, 0o600);
+};
 
 const summarize = samples => {
   const sorted = samples.slice().sort((a, b) => a - b);
@@ -29,17 +42,46 @@ const summarize = samples => {
 
 const elapsed = start => performance.now() - start;
 
+function readIndexedChart(streams, repetitions) {
+  let checksum = 0;
+
+  for (let repeat = 0; repeat < repetitions; repeat++) {
+    for (const stream of streams) {
+      const data = stream.getData();
+      checksum += data.length + (data[repeat % data.length] ?? 0);
+    }
+  }
+
+  return checksum;
+}
+
+function retrieveChart(streams, repetitions) {
+  let checksum = 0;
+
+  for (let repeat = 0; repeat < repetitions; repeat++) {
+    for (const stream of streams) checksum += stream.getData().length;
+  }
+
+  return checksum;
+}
+
+function heapAndBuffers() {
+  const memory = process.memoryUsage();
+
+  return memory.heapUsed + memory.arrayBuffers;
+}
+
 async function capture(output, rounds, externalCorpus) {
   assert.ok(global.gc, 'Use node --expose-gc');
   assert.ok(Number.isInteger(rounds) && rounds >= 5, 'At least five rounds required');
-  const lib = require('../lib/cjs/index.js');
+  const lib = require('./lib/cjs/index.js');
   const { DOMParser } = require('@xmldom/xmldom');
   const { SportsLib, ActivityParsingOptions, ActivityUtilities, Stream, EventImporterSuuntoSML } = lib;
   const full = new ActivityParsingOptions();
   const selected = new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate', 'Power'] } });
   const selectedTypes = new Set(selected.streams.includeTypes);
 
-  const tracked = git('ls-files', 'samples')
+  const tracked = git('ls-tree', '-r', '--name-only', revision, 'samples')
     .split('\n')
     .filter(file => /samples\/(fit|gpx|tcx|suunto)\//.test(file) && /\.(fit|gpx|tcx|sml|json)$/i.test(file));
 
@@ -165,34 +207,34 @@ async function capture(output, rounds, externalCorpus) {
     const time = [],
       retained = [],
       peak = [],
-      chart = [];
+      chart = [],
+      retrieval = [],
+      allocation = [];
 
     for (let round = 0; round < rounds + 2; round++) {
       global.gc();
       global.gc();
-      const before = process.memoryUsage().heapUsed;
+      const before = heapAndBuffers();
       const start = performance.now();
       const events = [];
 
       for (const input of standard) events.push(await importFile('fit', input, options));
       const importMs = elapsed(start);
+      const importPeak = heapAndBuffers() - before;
       global.gc();
-      const importBytes = process.memoryUsage().heapUsed - before;
+      const importBytes = heapAndBuffers() - before;
       const streams = events.flatMap(event => event.getActivities().flatMap(activity => activity.getAllStreams()));
       const views = streams.map(stream => stream.getData());
-      let checksum = 0;
+      readIndexedChart(streams, 10000);
+      retrieveChart(streams, 10000);
       const chartStart = performance.now();
-
-      for (let repeat = 0; repeat < 10000; repeat++) {
-        for (const stream of streams) {
-          const data = stream.getData();
-          checksum += data.length + (data[repeat % data.length] ?? 0);
-        }
-      }
-
+      const checksum = readIndexedChart(streams, 20000);
       const chartMs = elapsed(chartStart);
-      const peakBytes = process.memoryUsage().heapUsed - before;
-      assert.ok(views.length);
+      const retrievalStart = performance.now();
+      const lengths = retrieveChart(streams, 20000);
+      const retrievalMs = elapsed(retrievalStart);
+      const peakBytes = Math.max(importPeak, heapAndBuffers() - before);
+      assert.ok(views.length && lengths > 0);
       assert.notEqual(checksum, undefined);
       events.length = streams.length = views.length = 0;
 
@@ -201,6 +243,8 @@ async function capture(output, rounds, externalCorpus) {
         retained.push(importBytes);
         peak.push(peakBytes);
         chart.push(chartMs);
+        retrieval.push(retrievalMs);
+        allocation.push(Math.max(0, importPeak - importBytes));
       }
     }
 
@@ -208,7 +252,9 @@ async function capture(output, rounds, externalCorpus) {
       importMs: summarize(time),
       retainedBytes: summarize(retained),
       observedHeapBytesWithViews: summarize(peak),
-      cachedChartMs: summarize(chart)
+      cachedChartMs: summarize(chart),
+      cachedRetrievalMs: summarize(retrieval),
+      transientImportBytes: summarize(allocation)
     };
   }
 
@@ -216,48 +262,70 @@ async function capture(output, rounds, externalCorpus) {
     performanceResults.native = [];
 
     for (const hz of [1, 4, 10, 20, 50, 100]) {
-      const count = 600 * hz;
-      const samples = Array.from({ length: count }, (_, index) => ({ time: (index * 1000) / hz, value: index % 251 }));
-      global.gc();
-      global.gc();
-      const before = process.memoryUsage().heapUsed;
-      const start = performance.now();
-      const stream = Stream.fromSamples('Power', samples);
-      const storageMs = elapsed(start);
-      global.gc();
-      const retainedBytes = process.memoryUsage().heapUsed - before;
-      let checksum = 0;
-      const iterationStart = performance.now();
-      stream.forEachSample(value => {
-        checksum += value ?? 0;
-      });
-      const iterationMs = elapsed(iterationStart);
-      const coldStart = performance.now();
-      stream.getData();
-      const coldMs = elapsed(coldStart);
-      const customStart = performance.now();
+      const count = 3600 * hz;
 
-      for (let resolution = 100; resolution <= 1000; resolution += 50) stream.getData({ resolution });
-      const customMs = elapsed(customStart);
-      global.gc();
-      const retainedWithViews = process.memoryUsage().heapUsed - before;
-      performanceResults.native.push({
-        hz,
-        count,
-        storageMs,
-        retainedBytes,
-        iterationMs,
-        coldMs,
-        customMs,
-        retainedWithViews,
-        checksum
-      });
+      for (const irregular of [false, true]) {
+        const samples = Array.from({ length: count }, (_, index) => ({
+          time: (index * 1000) / hz + (irregular && index % 3 === 1 ? 0.125 : 0),
+          value: index % 251
+        }));
+
+        const measurements = [];
+
+        for (let round = 0; round < 4; round++) {
+          global.gc();
+          global.gc();
+          const before = heapAndBuffers();
+          const start = performance.now();
+          const stream = Stream.fromSamples('Power', samples);
+          const storageMs = elapsed(start);
+          const allocationBytes = heapAndBuffers() - before;
+          global.gc();
+          const retainedBytes = heapAndBuffers() - before;
+          let checksum = 0;
+          const iterationStart = performance.now();
+          stream.forEachSample(value => {
+            checksum += value ?? 0;
+          });
+          const iterationMs = elapsed(iterationStart);
+          const coldStart = performance.now();
+          stream.getData();
+          const coldMs = elapsed(coldStart);
+          const customStart = performance.now();
+
+          for (let resolution = 100; resolution <= 1000; resolution += 50) stream.getData({ resolution });
+          const customMs = elapsed(customStart);
+          const peakObservedBytes = Math.max(allocationBytes, heapAndBuffers() - before);
+          global.gc();
+          const retainedWithViews = heapAndBuffers() - before;
+          assert.equal(samples.length, count);
+          assert.equal(stream.getNativeSampling().kind, irregular ? 'irregular' : 'regular');
+
+          if (round)
+            measurements.push({
+              storageMs,
+              retainedBytes,
+              iterationMs,
+              coldMs,
+              customMs,
+              retainedWithViews,
+              peakObservedBytes,
+              checksum
+            });
+        }
+
+        const metrics = Object.fromEntries(
+          Object.keys(measurements[0]).map(key => [key, summarize(measurements.map(run => run[key]))])
+        );
+
+        performanceResults.native.push({ hz, count, layout: irregular ? 'irregular' : 'regular', ...metrics });
+      }
     }
   }
 
   await write(output, {
-    revision: git('rev-parse', 'HEAD'),
-    version: require('../package.json').version,
+    revision,
+    version: require('./package.json').version,
     environment: {
       node: process.version,
       os: os.platform(),
@@ -291,10 +359,15 @@ function compareRecords(reference, candidate) {
       changedSelective: 0,
       changedRoundTrip: 0,
       changedScoring: 0,
+      comparableScores: 0,
+      changedComparableScores: 0,
+      maxAbsoluteScoreChange: 0,
       gainedScores: 0,
       lostScores: 0,
       changedMethods: 0,
+      comparableNumericStats: 0,
       changedNumericStats: 0,
+      changedMetrics: {},
       gainedNumericStats: 0,
       lostNumericStats: 0,
       maxAbsoluteStatChange: 0,
@@ -336,6 +409,15 @@ function compareRecords(reference, candidate) {
         const a = old.scoring?.[mode],
           b = next.scoring?.[mode];
 
+        if (Number.isFinite(a?.score) && Number.isFinite(b?.score)) {
+          result.comparableScores++;
+
+          if (a.score !== b.score) {
+            result.changedComparableScores++;
+            result.maxAbsoluteScoreChange = Math.max(result.maxAbsoluteScoreChange, Math.abs(a.score - b.score));
+          }
+        }
+
         result.gainedScores += Number(a?.score == null && b?.score != null);
         result.lostScores += Number(a?.score != null && b?.score == null);
         result.changedMethods += Number(a?.method !== b?.method);
@@ -347,8 +429,14 @@ function compareRecords(reference, candidate) {
         const a = old[type],
           b = next[type];
 
-        if (Number.isFinite(a) && Number.isFinite(b) && a !== b) {
+        if (Number.isFinite(a) && Number.isFinite(b)) {
+          result.comparableNumericStats++;
+
+          if (a === b) continue;
           result.changedNumericStats++;
+          const metric = (result.changedMetrics[type] ??= { changed: 0, maxAbsoluteDifference: 0 });
+          metric.changed++;
+          metric.maxAbsoluteDifference = Math.max(metric.maxAbsoluteDifference, Math.abs(a - b));
           result.maxAbsoluteStatChange = Math.max(result.maxAbsoluteStatChange, Math.abs(a - b));
         } else if (Number.isFinite(a) && !Number.isFinite(b)) result.lostNumericStats++;
         else if (!Number.isFinite(a) && Number.isFinite(b)) result.gainedNumericStats++;
@@ -359,14 +447,19 @@ function compareRecords(reference, candidate) {
   return totals;
 }
 
-async function compare(referenceFile, candidateFile, output) {
+async function compare(referenceFile, candidateFile, output, assessmentFile) {
   const reference = await read(referenceFile),
     candidate = await read(candidateFile);
 
+  assert.equal(reference.environment.node, candidate.environment.node, 'Different Node runtime');
+  assert.equal(reference.environment.lock, candidate.environment.lock, 'Different lockfile');
+  assert.equal(reference.environment.rounds, candidate.environment.rounds, 'Different repetition count');
   const totals = compareRecords(reference.records, candidate.records);
 
   const lines = [
-    '# Milestone comparison',
+    assessmentFile ? (await fs.readFile(assessmentFile, 'utf8')).trimEnd() : '# Milestone comparison',
+    '',
+    '## Automated reference and candidate comparison',
     '',
     `Reference: \`${reference.revision}\` · Candidate: \`${candidate.revision}\``,
     '',
@@ -380,15 +473,19 @@ async function compare(referenceFile, candidateFile, output) {
     ['importMs', 10],
     ['retainedBytes', 15],
     ['cachedChartMs', 5],
-    ['observedHeapBytesWithViews', Infinity]
+    ['observedHeapBytesWithViews', Infinity],
+    ['cachedRetrievalMs', Infinity],
+    ['transientImportBytes', Infinity]
   ]) {
     for (const mode of ['full', 'selective']) {
+      if (!reference.performance[mode][field] || !candidate.performance[mode][field]) continue;
+
       const a = reference.performance[mode][field].median,
         b = candidate.performance[mode][field].median;
 
       const change = (100 * (b - a)) / a;
       lines.push(
-        `| ${mode} ${field} | ${a.toFixed(2)} | ${b.toFixed(2)} | ${change.toFixed(2)}% | ${mode === 'full' && Number.isFinite(budget) ? `${budget}%` : 'Report'} | ${mode === 'full' && change > budget ? 'Failed' : 'Measured'} |`
+        `| ${mode} ${field} | ${a.toFixed(2)} | ${b.toFixed(2)} | ${change.toFixed(2)}% | ${mode === 'full' && Number.isFinite(budget) ? `${budget}%` : 'Report'} | ${mode === 'full' && Number.isFinite(budget) ? (change > budget ? 'Failed' : 'Passed') : 'Measured'} |`
       );
     }
   }
@@ -405,6 +502,23 @@ async function compare(referenceFile, candidateFile, output) {
     lines.push(
       `| ${key} | ${r.inputs} | ${r.acceptedBefore}/${r.acceptedAfter} | ${r.changedOutcomes} | ${r.changedFull} | ${r.changedSelective} | ${r.changedRoundTrip} | ${r.changedScoring} | ${r.gainedScores}/${r.lostScores} | ${r.changedMethods} |`
     );
+
+  if (candidate.performance.native) {
+    lines.push(
+      '',
+      '## Native storage workloads (candidate only)',
+      '',
+      '| Rate | Layout | Samples | Retained bytes | Bytes/sample | Iteration ms | Cold view ms | Cached views bytes | Peak observed bytes |',
+      '|---:|---|---:|---:|---:|---:|---:|---:|---:|'
+    );
+
+    for (const result of candidate.performance.native) {
+      lines.push(
+        `| ${result.hz} Hz | ${result.layout} | ${result.count} | ${result.retainedBytes.median} | ${(result.retainedBytes.median / result.count).toFixed(2)} | ${result.iterationMs.median.toFixed(2)} | ${result.coldMs.median.toFixed(2)} | ${result.retainedWithViews.median} | ${result.peakObservedBytes.median} |`
+      );
+    }
+  }
+
   lines.push(
     '',
     '## Aggregate details',
@@ -430,4 +544,7 @@ const [command, ...args] = process.argv.slice(2);
 
 if (command === 'capture') await capture(args[0], Number(args[1] ?? 9), args[2]);
 else if (command === 'compare') await compare(...args);
-else throw new Error('Usage: capture OUTPUT [ROUNDS [EXTERNAL_CORPUS]] | compare BASELINE CANDIDATE OUTPUT');
+else
+  throw new Error(
+    'Usage: capture OUTPUT [ROUNDS [EXTERNAL_CORPUS]] | compare BASELINE CANDIDATE OUTPUT [ASSESSMENT_MARKDOWN]'
+  );

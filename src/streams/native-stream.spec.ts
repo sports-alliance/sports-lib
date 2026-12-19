@@ -394,6 +394,24 @@ describe('M1 maintainer review regressions', () => {
     expect(b.getStreamData(shared)).toEqual([null, 20, null, 40]);
   });
 
+  it('generates smoothed altitude for a legacy display subclass without cloning its custom state', () => {
+    class DoubleAltitude extends Stream {
+      override getData(onlyNumeric = false, filterInfinity = false): (number | null)[] {
+        return super.getData(onlyNumeric, filterInfinity).map(value => value === null ? null : value * 2);
+      }
+    }
+
+    const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const altitude = new DoubleAltitude('Altitude', [10, null, 20]);
+    activity.addStream(altitude);
+    expect(() => ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity)).not.toThrow();
+    expect(activity.getStream('Altitude')).toBe(altitude);
+    expect(altitude.getUnfilteredData()).toEqual([10, null, 20]);
+    expect(altitude.getData()).toEqual([20, null, 40]);
+    expect(activity.hasStreamData('Altitude Smooth')).toBe(true);
+    expect(activity.getStream('Altitude Smooth').getData(true, true)).toHaveLength(2);
+  });
+
   it('shapes legacy observations without promoting an activity fill into recording occupancy', () => {
     const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('Synthetic'));
     const heartRate = new Stream('Heart Rate', [111, null, 133]);

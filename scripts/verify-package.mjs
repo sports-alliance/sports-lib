@@ -486,6 +486,14 @@ async function verifyModuleFormats() {
       [11, 13]
     );
 
+    const altitudeActivity = createActivity();
+    const customAltitude = new DisplayOverride('Altitude', [10, null, 20]);
+    altitudeActivity.addStream(customAltitude);
+    activityExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(altitudeActivity);
+    assert.equal(altitudeActivity.getStream('Altitude'), customAltitude);
+    assert.deepEqual(customAltitude.getUnfilteredData(), [10, null, 20]);
+    assert.equal(altitudeActivity.getStream('Altitude Smooth').getData(true, true).length, 2);
+
     // Both formats must retain import occupancy, including after final selection pruning.
     for (const selective of [false, true]) {
       const time = second => new Date(Date.UTC(2025, 0, 1, 0, 0, second)).toISOString();

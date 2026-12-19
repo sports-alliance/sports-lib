@@ -50,9 +50,10 @@ export class Stream implements StreamInterface {
   }
 
   /** Independently owned original recording with the same sample identities and timing.
-   * A subclass with a custom display must implement its own independent clone. */
+   * A custom display subclass must implement its own same-type clone. A renamed
+   * recording is a plain stream suitable for deriving another metric. */
   clone(type = this.type): Stream {
-    if (this.getData !== Stream.prototype.getData) throw new Error('Custom display requires clone()');
+    if (type === this.type && this.getData !== Stream.prototype.getData) throw new Error('Custom display requires clone()');
 
     const result = this.hasNativeObservations()
       ? Stream.fromSamples(type, this.getSamples(), this.getNativeTimingEvidence())

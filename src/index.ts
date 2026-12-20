@@ -13,6 +13,8 @@ export * from './activities/activity.interface';
 
 export type { PreciseCropOptions, StreamTransferOptions } from './activities/activity-lifecycle';
 
+export type { RebuildableStreamJSON } from './activities/activity-json-derived';
+
 export type { ActivityRecordingTimeline } from './activities/activity-recording-timeline';
 
 export type { ActivityCalculationStateJSON, SuuntoHeartRateSelectionJSON, ImportedHeartRateBoundary } from './activities/activity-editing';

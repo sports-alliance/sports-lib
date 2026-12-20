@@ -131,3 +131,29 @@ it('keeps the explicit legacy payload and reports applicable losses without expo
   expect(JSON.stringify(serialized)).not.toContain('hidden');
   expect(EventImporterJSON.getEventFromJSON(serialized).getFirstActivity().getAllStreams()).toEqual([]);
 });
+
+
+it('reconstructs exact owned unit conversions in their original positions and preserves selected or manually edited generated data', () => {
+  const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  activity.addStreams([new Stream('Distance', [0, 3, 6, 9, 12]), new Stream('Speed', [0, 3, null, 3, 3])]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  const json = activity.toJSON();
+  const speedUnit = 'Speed in kilometers per hour';
+  expect(json.recording?.rebuildStreams?.map(value => value.type)).toContain(speedUnit);
+  expect(json.recording?.rebuildStreams?.map(value => value.type)).toContain('Pace');
+  expect(Array.isArray(json.streams) && json.streams.some(stream => stream.type === speedUnit)).toBe(false);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(json)));
+  expect(restored.getAllStreams().map(stream => [stream.type, stream.getData()])).toEqual(activity.getAllStreams().map(stream => [stream.type, stream.getData()]));
+  expect(JSON.parse(JSON.stringify(restored.toJSON()))).toEqual(JSON.parse(JSON.stringify(json)));
+
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(json)), new ActivityParsingOptions({ streams: { includeTypes: [speedUnit] } }));
+  expect(selected.getAllStreams().map(stream => stream.type)).toEqual([speedUnit]);
+  const selectedJSON = selected.toJSON();
+  expect(selectedJSON.recording?.rebuildStreams).toBeUndefined();
+  expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selectedJSON))).getStreamData(speedUnit)).toEqual(activity.getStreamData(speedUnit));
+
+  activity.getStream(speedUnit).setData([1, 2, 3]);
+  const edited = activity.toJSON();
+  expect(edited.recording?.rebuildStreams?.map(value => value.type) ?? []).not.toContain(speedUnit);
+  expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(edited))).getStreamData(speedUnit)).toEqual([1, 2, 3]);
+});

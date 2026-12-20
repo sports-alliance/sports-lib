@@ -185,6 +185,8 @@ export type { ImportedFillTimesJSON } from '../src/events/utilities/imported-sen
 /** @category Activities and events */
 export type { PreciseCropOptions, StreamTransferOptions } from '../src/activities/activity-lifecycle';
 
+export type { RebuildableStreamJSON } from '../src/activities/activity-json-derived';
+
 export type { ActivityJSONInterface, ActivityRecordingJSON } from '../src/activities/activity.json.interface';
 /**
  * Structured FIT gas and tank records are native activity JSON data, not

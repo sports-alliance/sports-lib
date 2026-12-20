@@ -7,6 +7,7 @@ import { ActivityTypes } from './activity.types';
 import { SwimLengthJSONInterface } from '../swim-lengths/swim-length.json.interface';
 import type { DiveSourceRecordsJSONInterface } from './dive-source-records';
 import type { ActivityRecordingTimeline } from './activity-recording-timeline';
+import type { RebuildableStreamJSON } from './activity-json-derived';
 import type { ActivityCalculationStateJSON } from './activity-editing';
 import type { ActivityParsingOptionsInput } from './activity-parsing-options';
 
@@ -17,6 +18,7 @@ export interface ActivityRecordingJSON {
   calculationVersion: 1;
   calculationState?: ActivityCalculationStateJSON;
   generatedStatTypes?: string[];
+  rebuildStreams?: RebuildableStreamJSON[];
   powerCurveShared?: true;
   fileActiveDuration?: number | null;
   recordedPoolHeartRate?: true;

@@ -93,6 +93,8 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
   if (recording.generatedStatTypes !== undefined) validateNativeTypeList(recording.generatedStatTypes);
 
+  if (recording.rebuildStreams !== undefined) requireJSONArray(recording.rebuildStreams, 1024);
+
   if (recording.calculationState !== undefined) {
     requireJSONRecord(recording.calculationState);
     const { initialized, stale, changed, generatedStreams } = recording.calculationState;

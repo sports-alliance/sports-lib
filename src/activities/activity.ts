@@ -1,4 +1,5 @@
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
+import { rebuildableActivityStreams } from './activity-json-derived';
 import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
 import { localRecordingTimeline, recordingRowBounds, type ActivityRecordingTimeline } from './activity-recording-timeline';
@@ -323,6 +324,17 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     return this.streams.slice();
   }
 
+  /** @internal Reopen omitted derived members in the recorded order without detaching existing recordings. */
+  restoreStreamOrder(order: readonly StreamInterface[]): void {
+    const original = new Map(this.streams.map(stream => [stream.type, stream]));
+    const requested = new Map(order.map(stream => [stream.type, stream]));
+
+    if (requested.size !== order.length || this.streams.some(stream => requested.get(stream.type) !== stream)) throw new RangeError('Invalid native stream order');
+    this.addStreams(order.filter(stream => !original.has(stream.type)));
+    const attached = new Map(this.streams.map(stream => [stream.type, stream]));
+    this.streams = order.map(stream => attached.get(stream.type)!);
+  }
+
   // @todo needs more logic improvement and transparency
   getAllExportableStreams(): StreamInterface[] {
     return this.getAllStreams().filter(stream => stream.isExportable());
@@ -535,8 +547,12 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     const stats = legacy ? serializedStats : copySerializableMetadata(serializedStats);
 
     // Fetch streams from activity
-    const streams = this.getAllStreams().reduce((streams: StreamJSONInterface[], stream) => {
-      if (stream.type !== DataTime.type) streams.push(legacy ? stream.toJSON() : nativeActivityStreamJSON(stream));
+    const allStreams = this.getAllStreams().filter(stream => stream.type !== DataTime.type);
+    const rebuild = legacy ? [] : rebuildableActivityStreams(this, allStreams);
+    const omitted = new Set(rebuild.map(entry => entry.type));
+
+    const streams = allStreams.reduce((streams: StreamJSONInterface[], stream) => {
+      if (!omitted.has(stream.type)) streams.push(legacy ? stream.toJSON() : nativeActivityStreamJSON(stream));
 
       return streams;
     }, []);
@@ -619,6 +635,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         streams: { smooth: { ...options.streams.smooth }, fixAbnormal: { ...options.streams.fixAbnormal }, includeTypes: options.streams.includeTypes && Array.from(new Set(options.streams.includeTypes)) },
         generateUnitStreams: options.generateUnitStreams, maxActivityDurationDays: options.maxActivityDurationDays, deviceInfoMode: options.deviceInfoMode
       }, calculationState: activityCalculationStateToJSON(this) };
+
+      if (rebuild.length) activityJSON.recording.rebuildStreams = rebuild;
       const generated = generatedStatTypes(this).filter(type => type in stats);
 
       if (generated.length) activityJSON.recording.generatedStatTypes = generated;

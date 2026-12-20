@@ -4,7 +4,8 @@ import { setRecordingTimeline, restoreRowRecordingBounds } from '../../../../act
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { restoreGeneratedStatTypes } from '../../../../stats/generated-stat-ownership';
 import { restoreImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
-import { restoreImportedFillTimes } from '../../../utilities/imported-sensor-fill-times';
+import { restoreRebuildableStreams } from '../../../../activities/activity-json-derived';
+import { restoreImportedFillTimes, withImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-rate';
 import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
@@ -393,6 +394,8 @@ export class EventImporterJSON {
       normalizeActivityMetricSemanticsForActivity(activity);
 
       if (recording?.preparedDisplay && activity.getAllStreams().length) ActivityUtilities.addMissingDataToStreams(activity);
+
+      if (recording?.rebuildStreams?.length && Array.isArray(json.streams) && json.streams.length) withImportedSensorFillTimes(activity, () => activity.restoreStreamOrder(restoreRebuildableStreams(activity, recording.rebuildStreams!)));
     });
 
     if (recording) {

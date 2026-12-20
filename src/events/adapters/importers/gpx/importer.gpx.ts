@@ -1,5 +1,22 @@
-import type { EventInterface } from '../../../event.interface';
+import { Activity } from '../../../../activities/activity';
+import { ActivityInterface } from '../../../../activities/activity.interface';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
+import { ActivityTypes, ActivityTypesHelper, StravaGPXTypes } from '../../../../activities/activity.types';
+import { Creator } from '../../../../creators/creator';
+import { DataDuration } from '../../../../data/data.duration';
+import { DataElapsedTime } from '../../../../data/data.elapsed-time';
+import { DataTimerTime } from '../../../../data/data.timer-time';
+import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.error';
+import { ParsingEventLibError } from '../../../../errors/parsing-event-lib.error';
+import { getStreamSelectionFromOptions, pruneActivityStreamsBySelection } from '../../../../streams/stream.selection';
+import { Event } from '../../../event';
+import type { EventInterface } from '../../../event.interface';
+import { EventUtilities } from '../../../utilities/event.utilities';
+import { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
+import { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
+import { FileType } from '../../file-type.enum';
+import { addImportedRecordedColumns } from '../import-observations';
+import { GXParser } from './gx-parser';
 
 export class EventImporterGPX {
   /** Imports timed GPX tracks with original fractional observations, sensor evidence and segment breaks.
@@ -11,8 +28,41 @@ export class EventImporterGPX {
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
     name = 'New Event'
   ): Promise<EventInterface> {
-    const { importGPX } = await import('./gpx-native-records');
+    const { addGPXRecordedStreams, readGPXTrack, createGPXPointEvidenceReader } = await import('./gpx-native-records');
+    const selection = getStreamSelectionFromOptions(options);
+    const parsed: any = new GXParser(gpx, domParser, undefined, createGPXPointEvidenceReader);
+    const tracks = parsed.trk || [];
 
-    return importGPX(gpx, domParser, options, name);
+    if (!tracks.length) {
+      if (parsed.rte?.length) throw new ParsingEventLibError('No activities found in GPX; use importRoutesFromGPX for routes');
+      throw new EmptyEventLibError();
+    }
+
+    const activities: ActivityInterface[] = [];
+
+    for (const track of tracks) {
+      const source = readGPXTrack(track);
+
+      if (!source) continue;
+      const rawType = Array.isArray(track.type) ? track.type[0] : track.type;
+      let type = ActivityTypesHelper.resolveActivityType(rawType) || ActivityTypes.unknown;
+
+      if (rawType && parsed.creator && parsed.creator.match(/StravaGPX/gi) !== null) type = StravaGPXTypes.map.get(parseInt(rawType, 10)) ?? type;
+      const activity = new Activity(new Date(source.first), new Date(source.last), type, new Creator(parsed.creator), options, track.name?.[0] || '');
+      addGPXRecordedStreams(activity, source, selection?.importAllowSet, addImportedRecordedColumns, retainImportedSourceEvidence, captureImportedSensorFillTimes);
+      const elapsedTime = (source.last - source.first) / 1000;
+      activity.addStat(new DataElapsedTime(elapsedTime));
+      activity.addStat(new DataDuration(elapsedTime));
+      activity.addStat(new DataTimerTime(elapsedTime));
+      activities.push(activity);
+    }
+
+    if (!activities.length) throw new ParsingEventLibError('No activities found in GPX; use importRoutesFromGPX for routes');
+    const event = new Event(name, activities[0].startDate, activities[activities.length - 1].endDate, FileType.GPX);
+    activities.forEach(activity => event.addActivity(activity));
+    EventUtilities.generateStatsForAll(event);
+    event.getActivities().forEach(activity => pruneActivityStreamsBySelection(activity, selection));
+
+    return event;
   }
 }

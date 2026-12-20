@@ -1,30 +1,19 @@
-import { Activity } from '../../../../activities/activity';
-import { ActivityInterface } from '../../../../activities/activity.interface';
-import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
-import { ActivityTypes, ActivityTypesHelper, StravaGPXTypes } from '../../../../activities/activity.types';
-import { Creator } from '../../../../creators/creator';
-import { DataDuration } from '../../../../data/data.duration';
-import { DataElapsedTime } from '../../../../data/data.elapsed-time';
+import type { ActivityInterface } from '../../../../activities/activity.interface';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { DataPower } from '../../../../data/data.power';
-import { DataTimerTime } from '../../../../data/data.timer-time';
-import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.error';
 import { ParsingEventLibError } from '../../../../errors/parsing-event-lib.error';
 import type { NativeTimingEvidence, SampleEvidence } from '../../../../streams/native-stream';
-import { getStreamSelectionFromOptions, isStreamTypeAllowedForImport, pruneActivityStreamsBySelection } from '../../../../streams/stream.selection';
-import { Event } from '../../../event';
-import type { EventInterface } from '../../../event.interface';
-import { EventUtilities } from '../../../utilities/event.utilities';
 import { isNumberOrString } from '../../../utilities/helpers';
-import { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
-import { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
-import { FileType } from '../../file-type.enum';
-import { addImportedRecordedColumns } from '../import-observations';
+import type { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
+import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
+import type { addImportedRecordedColumns } from '../import-observations';
 import { coordinates, GPXObservation, GPXSampleMapper } from './importer.gpx.mapper';
-import { GXParser, GPX_POINT_EVIDENCE } from './gx-parser';
-import { createGPXPointEvidenceReader, GPXPointEvidence } from './gpx-point-evidence';
+import { GPX_POINT_EVIDENCE } from './gx-parser';
+import type { GPXPointEvidence } from './gpx-point-evidence';
+
+export { createGPXPointEvidenceReader } from './gpx-point-evidence';
 
 interface GPXPoint {
   sample: any;
@@ -120,9 +109,15 @@ function mergeDetached(primary: GPXRecording, suppressed: GPXRecording) {
   return ordered;
 }
 
-function readTrack(track: any, creator: string, options: ActivityParsingOptions, selection: ReturnType<typeof getStreamSelectionFromOptions>): ActivityInterface | undefined {
+interface GPXTrack {
+  points: GPXPoint[];
+  first: number;
+  last: number;
+  multipleSegments: boolean;
+}
+
+export function readGPXTrack(track: any): GPXTrack | undefined {
   const points: GPXPoint[] = [];
-  const segments = new Map<number, { start: number; end: number }>();
   let first = Infinity, last = -Infinity;
 
   for (let segment = 0; segment < (track.trkseg?.length ?? 0); segment++) {
@@ -135,18 +130,18 @@ function readTrack(track: any, creator: string, options: ActivityParsingOptions,
     }
   }
 
-  if (!points.length) return undefined;
-  const rawActivityType = Array.isArray(track.type) ? track.type[0] : track.type;
-  let type = ActivityTypesHelper.resolveActivityType(rawActivityType) || ActivityTypes.unknown;
+  return points.length ? { points, first, last, multipleSegments: track.trkseg.length > 1 } : undefined;
+}
 
-  if (rawActivityType && creator && creator.match(/StravaGPX/gi) !== null) type = StravaGPXTypes.map.get(parseInt(rawActivityType, 10)) ?? type;
-  const activity = new Activity(new Date(first), new Date(last), type, new Creator(creator), options, track.name?.[0] || '');
+/** Attach selected native recordings without pulling the activity/calculation runtime into other lazy consumers. */
+export function addGPXRecordedStreams(activity: ActivityInterface, source: GPXTrack, allowedTypes: ReadonlySet<string> | undefined,
+  attach: typeof addImportedRecordedColumns, retain: typeof retainImportedSourceEvidence, captureFillTimes: typeof captureImportedSensorFillTimes): void {
+  const { points, first, multipleSegments } = source;
+  const segments = new Map<number, { start: number; end: number }>();
   const recordings = new Map<string, GPXRecording>();
   const suppressed = new Map<string, GPXRecording>();
-  const allowedTypes = new Set(GPXSampleMapper.filter(mapping => isStreamTypeAllowedForImport(mapping.dataType, selection)).map(mapping => mapping.dataType));
   const firstPrecision = points[0].precisionMs;
   const commonPrecision = points.every(point => point.precisionMs === firstPrecision) ? firstPrecision : undefined;
-  const multipleSegments = track.trkseg.length > 1;
   const eligibleTimes: Date[] = [];
   let hasPower = false;
 
@@ -183,7 +178,7 @@ function readTrack(track: any, creator: string, options: ActivityParsingOptions,
       eligible ||= observation.validity === 'valid' || type === DataHeartRate.type && observation.value === 0;
       hasPower ||= type === DataPower.type && observation.validity === 'valid';
 
-      if (!allowedTypes.has(type)) continue;
+      if (allowedTypes && !allowedTypes.has(type)) continue;
       append(recordings, type, observation, time, latitude || longitude ? positionEvidence : sampleEvidence, mapping.hasAliases ? pointIndex : undefined);
 
       if (Array.isArray(supplied)) {
@@ -215,12 +210,12 @@ function readTrack(track: any, creator: string, options: ActivityParsingOptions,
     const alternative = suppressed.get(dataType);
 
     if (!recording.hasValid && !recording.hasHeartRateZero) {
-      retainImportedSourceEvidence(activity, dataType, alternative ? mergeDetached(recording, alternative) : recording, timing);
+      retain(activity, dataType, alternative ? mergeDetached(recording, alternative) : recording, timing);
       continue;
     }
 
-    if (alternative) retainImportedSourceEvidence(activity, dataType, alternative, { ...timing, sourceId: alternative.sourceId });
-    const stream = addImportedRecordedColumns(activity, dataType, recording, timing);
+    if (alternative) retain(activity, dataType, alternative, { ...timing, sourceId: alternative.sourceId });
+    const stream = attach(activity, dataType, recording, timing);
     // HR zero remains a visible compatibility dropout marker and an invalid native observation.
 
     if (stream && recording.hasHeartRateZero) {
@@ -232,38 +227,5 @@ function readTrack(track: any, creator: string, options: ActivityParsingOptions,
     }
   }
 
-  captureImportedSensorFillTimes(activity, hasPower ? points.map(point => new Date(point.timestamp)) : eligibleTimes);
-  const elapsedTime = (last - first) / 1000;
-  activity.addStat(new DataElapsedTime(elapsedTime));
-  activity.addStat(new DataDuration(elapsedTime));
-  activity.addStat(new DataTimerTime(elapsedTime));
-
-  return activity;
-}
-
-export function importGPX(gpx: string, domParser: any, options: ActivityParsingOptions, name: string): EventInterface {
-  const selection = getStreamSelectionFromOptions(options);
-  const parsed: any = new GXParser(gpx, domParser, undefined, createGPXPointEvidenceReader);
-  const tracks = parsed.trk || [];
-
-  if (!tracks.length) {
-    if (parsed.rte?.length) throw new ParsingEventLibError('No activities found in GPX; use importRoutesFromGPX for routes');
-    throw new EmptyEventLibError();
-  }
-
-  const activities: ActivityInterface[] = [];
-
-  for (const track of tracks) {
-    const activity = readTrack(track, parsed.creator, options, selection);
-
-    if (activity) activities.push(activity);
-  }
-
-  if (!activities.length) throw new ParsingEventLibError('No activities found in GPX; use importRoutesFromGPX for routes');
-  const event = new Event(name, activities[0].startDate, activities[activities.length - 1].endDate, FileType.GPX);
-  activities.forEach(activity => event.addActivity(activity));
-  EventUtilities.generateStatsForAll(event);
-  event.getActivities().forEach(activity => pruneActivityStreamsBySelection(activity, selection));
-
-  return event;
+  captureFillTimes(activity, hasPower ? points.map(point => new Date(point.timestamp)) : eligibleTimes);
 }

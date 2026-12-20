@@ -1,3 +1,4 @@
+import { rrIntervalStart } from '../events/utilities/rr-order';
 import { Stream, StreamJSONInterface } from './stream';
 import { decodeObservations, decodeRecordingValues, requireJSONArray, StreamJSONOptions, validateRecordingJSON } from './recording-json';
 import { StreamDataItem } from './stream.interface';
@@ -119,16 +120,18 @@ export class IBIStream extends Stream {
 
   /** @internal @hidden */
   protected override createEditedRecording(samples: readonly NativeSample[], timing?: NativeTimingEvidence): NativeObservations {
-    let lastEnd = -Infinity;
+    let lastEnd: number | null = null;
 
     const beats = samples.map(sample => {
       const valid = sample.validity === 'valid';
       const { value, time } = sample;
 
-      if (valid && (value === null || !Number.isFinite(value) || value <= 0 || time - value < lastEnd - 0.001))
-        throw new RangeError('Invalid or overlapping edited R-R interval');
+      if (valid) {
+        if (value === null || !Number.isFinite(value) || value <= 0) throw new RangeError('Invalid edited R-R interval');
+        rrIntervalStart(time, value, lastEnd);
+        lastEnd = time;
+      }
 
-      if (valid) lastEnd = time;
       const original = sample.evidence?.interval;
       const interval = valid && value !== null ? original?.direction === 'ending' && original.durationMs === value ? original : { direction: 'ending' as const, durationMs: value } : undefined;
       const evidence = { ...sample.evidence, interval };
@@ -224,9 +227,9 @@ export class IBIStream extends Stream {
     const recording = json.recording!;
     validateRecordingJSON(recording);
 
-    if (json.type !== 'IBI' || recording.kind !== 'raw-ibi' || json.sampling !== undefined || json.intervalSupport !== undefined || recording.projection !== undefined || recording.observations && json.sampleTimes !== undefined)
+    if (json.type !== 'IBI' || recording.kind !== 'raw-ibi' || json.sampling !== undefined || json.intervalSupport !== undefined || (recording.projection && (recording.projection.source !== undefined || recording.projection.length !== undefined || recording.projection.end !== undefined || recording.projection.decimals !== undefined || recording.projection.boundary !== undefined || recording.projection.boundaryOnly !== undefined || recording.projection.heartRateZero !== undefined)) || recording.observations && json.sampleTimes !== undefined)
       throw new RangeError('Invalid native raw IBI format');
-    const values = decodeRecordingValues(json.data, recording.nonFinite);
+    const values = decodeRecordingValues(json.data, recording.nonFinite, recording.holes);
 
     if (json.sampleTimes !== undefined) requireJSONArray(json.sampleTimes, values.length);
     const stream = new IBIStream(recording.observations ? undefined : values, json.sampleTimes, recording.nullBeatIsInvalid === true, recording.timing);
@@ -240,6 +243,15 @@ export class IBIStream extends Stream {
       stream.installEditedRecording(native);
     }
 
+    let lastEnd: number | null = null;
+    stream.forEachSample((value, time, _id, validity) => {
+      if (!Number.isFinite(time)) throw new RangeError('Invalid native beat clock');
+
+      if (validity === 'valid' && value !== null) {
+        rrIntervalStart(time, value, lastEnd);
+        lastEnd = time;
+      }
+    });
     stream.restoreNativeJSONState(recording);
 
     return stream;

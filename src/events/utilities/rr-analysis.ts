@@ -1,3 +1,5 @@
+import { RR_TIME_EPSILON_MS as EPSILON_MS, rrIntervalStart } from './rr-order';
+
 /** Version of the activity R–R analysis definitions. */
 export const RR_ANALYSIS_VERSION = 1;
 
@@ -64,7 +66,7 @@ export interface RRAnalysisOptions {
 }
 
 // Absolute source timestamps can lose sub-microsecond precision when converted to elapsed time.
-const EPSILON_MS = 1e-3;
+
 const median = (values: readonly number[]): number | null => {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
@@ -253,10 +255,10 @@ export function analyzeRRIntervals(
       segment++;
       continue;
     }
-    const start = sample.time - sample.interval;
-    if (!Number.isFinite(start)) throw new RangeError('R-R interval time is outside the finite range');
+
+    const start = rrIntervalStart(sample.time, sample.interval, previousEnd);
+
     if (previousEnd !== null) {
-      if (start < previousEnd - EPSILON_MS) throw new RangeError('R-R intervals must be ordered and non-overlapping');
       if (start > previousEnd + EPSILON_MS) {
         segment++;
         const gap = Math.min(durationMs, start) - Math.max(0, previousEnd);

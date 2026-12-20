@@ -25,14 +25,20 @@ export interface NonFiniteSampleJSON {
   value: 'NaN' | 'Infinity' | '-Infinity';
 }
 
+export interface RecordingValuesJSON {
+  data: (number | null)[];
+  nonFinite?: NonFiniteSampleJSON[];
+  holes?: number[];
+}
+
 export interface StreamProjectionJSON {
   length?: number;
   decimals?: number;
   end?: number;
   /** Explicit imported or lifecycle projection, never used as native observations. */
-  source?: (number | null)[];
+  source?: RecordingValuesJSON;
   /** Deliberate compatibility transformation, distinct from a prepared fill or filter. */
-  transform?: (number | null)[];
+  transform?: RecordingValuesJSON;
   heartRateZero?: true;
   boundary?: { index: number; value: number | null };
   boundaryOnly?: true;
@@ -46,6 +52,7 @@ export interface StreamRecordingJSON {
   observations?: NativeObservationsJSON;
   timing?: NativeTimingEvidence;
   nonFinite?: NonFiniteSampleJSON[];
+  holes?: number[];
   nextEditId?: number;
   reservedIds?: SampleId[];
   projection?: StreamProjectionJSON;
@@ -145,10 +152,12 @@ export function validateTimingJSON(timing?: NativeTimingEvidence): void {
 }
 
 /** Non-finite invalid original numbers need a JSON-safe representation. Legacy undefined grid gaps remain missing. */
-export function encodeRecordingValues(values: readonly (number | null)[]) {
-  let nonFinite: NonFiniteSampleJSON[] | undefined;
+export function encodeRecordingValues(values: readonly (number | null)[]): RecordingValuesJSON {
+  let nonFinite: NonFiniteSampleJSON[] | undefined, holes: number[] | undefined;
 
   const data = Array.from(values, (value, index) => {
+    if (!(index in values)) (holes ??= []).push(index);
+
     if (Number.isFinite(value)) return value;
 
     if (Number.isNaN(value) || value === Infinity || value === -Infinity) (nonFinite ??= []).push({ index, value: Number.isNaN(value) ? 'NaN' : value === Infinity ? 'Infinity' : '-Infinity' });
@@ -156,10 +165,10 @@ export function encodeRecordingValues(values: readonly (number | null)[]) {
     return null;
   });
 
-  return { data, nonFinite };
+  return { data, nonFinite, holes };
 }
 
-export function decodeRecordingValues(data: readonly (number | null)[], nonFinite?: readonly NonFiniteSampleJSON[]): (number | null)[] {
+export function decodeRecordingValues(data: readonly (number | null)[], nonFinite?: readonly NonFiniteSampleJSON[], holes?: readonly number[]): (number | null)[] {
   requireJSONArray(data);
 
   const values = Array.from(data, value => {
@@ -184,7 +193,26 @@ export function decodeRecordingValues(data: readonly (number | null)[], nonFinit
     }
   }
 
+  if (holes !== undefined) {
+    requireJSONArray(holes, data.length);
+    let previous = -1;
+
+    for (const index of holes) {
+      requireJSONIndex(index, values.length);
+
+      if (index <= previous || values[index] !== null) throw new RangeError('Invalid native JSON hole');
+      delete values[index];
+      previous = index;
+    }
+  }
+
   return values;
+}
+
+export function decodeProjectionValues(json: RecordingValuesJSON): (number | null)[] {
+  requireJSONRecord(json);
+
+  return decodeRecordingValues(json.data, json.nonFinite, json.holes);
 }
 
 export function encodeObservations(recording: NativeObservations): NativeObservationsJSON {
@@ -262,7 +290,15 @@ export function decodeObservations(values: readonly (number | null)[], json: Nat
           validateSampleEvidence(metadata.evidence);
           const segmentId = metadata.evidence.segmentId;
 
-          if (segments && segmentId !== undefined && !segments.has(segmentId)) throw new RangeError('Invalid native recording segment ownership');
+          if (segments && segmentId !== undefined) {
+            const segment = segments.get(segmentId), interval = metadata.evidence.interval;
+            const intervalOffset = interval?.direction === 'ending' ? -interval.durationMs : 0;
+            const from = time + (interval?.support?.startOffsetMs ?? intervalOffset);
+            const to = time + (interval?.support?.endOffsetMs ?? intervalOffset + (interval?.durationMs ?? 0));
+
+            if (!segment || (time < segment.start || time > segment.end) && (!interval || from >= segment.end || to <= segment.start))
+              throw new RangeError('Invalid native recording segment ownership');
+          }
         }
 
         sample = { ...sample, id: metadata.id, validity: metadata.validity, origin: metadata.origin ?? origin, evidence: metadata.evidence };
@@ -287,7 +323,11 @@ export function validateRecordingJSON(recording: StreamRecordingJSON): void {
 
   if (recording.schemaVersion !== NATIVE_JSON_VERSION || !['grid', 'observations', 'raw-ibi'].includes(recording.kind)) throw new RangeError('Unsupported native stream JSON schema');
 
-  if (recording.observations !== undefined) requireJSONRecord(recording.observations);
+  if (recording.observations !== undefined) {
+    requireJSONRecord(recording.observations);
+
+    if (recording.holes !== undefined) throw new RangeError('Native observations cannot have missing array positions');
+  }
 
   if (recording.kind === 'observations' && !recording.observations || recording.kind === 'grid' && recording.observations !== undefined)
     throw new RangeError('Invalid native stream recording kind');

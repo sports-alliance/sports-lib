@@ -93,3 +93,90 @@ it('rejects malformed or oversized native recording metadata before promoting va
 
   expect(reopen(stream).getSamples()).toEqual(stream.getSamples());
 });
+
+it('rejects source projections and interval weights which contradict native measurement ownership', () => {
+  const power = Stream.fromSamples('Power', [{ time: 0, value: 200 }, { time: 1000, value: 200 }]);
+  const powerJSON = power.toJSON({ format: 'native' });
+  powerJSON.recording!.projection = { length: 2, source: { data: [123] } };
+  expect(() => EventImporterJSON.getStreamFromJSON(powerJSON)).toThrow('projection');
+  powerJSON.recording!.projection.source = { data: [123, 123] };
+  expect(() => EventImporterJSON.getStreamFromJSON(powerJSON)).toThrow('projection');
+
+  const speed = new Stream('Speed', [null, 10, null, 20], { direction: 'ending', durations: [null, 1, null, 2] });
+  speed.updateSample(1, 10);
+  const speedJSON = speed.toJSON({ format: 'native' });
+  expect(reopen(speed).getIntervalSupport!()).toEqual(speed.getIntervalSupport());
+  speedJSON.intervalSupport!.durations[3] = 1;
+  expect(() => EventImporterJSON.getStreamFromJSON(speedJSON)).toThrow('interval support');
+});
+
+it('validates beat overlap and edited HR using the same recording constraints', () => {
+  const raw = new IBIStream([800, 750], [800, 1550]);
+  const legacy = raw.toJSON({ format: 'native' });
+  legacy.sampleTimes![1] = 1510;
+  expect(() => EventImporterJSON.getStreamFromJSON(legacy)).toThrow('non-overlapping');
+
+  const beats = IBIStream.fromRetainedBeats(raw, raw.getSamples(), {});
+  const native = beats.toJSON({ format: 'native' });
+  Object.assign(native.recording!.observations!, { sampling: { kind: 'regular', start: 800, interval: 710 } });
+  expect(() => EventImporterJSON.getStreamFromJSON(native)).toThrow('non-overlapping');
+
+  const heart = Stream.fromSamples('Heart Rate', [{ time: 0, value: 120 }]);
+  heart.updateSample(0, 0);
+  const hr = heart.toJSON({ format: 'native' });
+  hr.recording!.observations!.overrides![0].validity = 'valid';
+  expect(() => EventImporterJSON.getStreamFromJSON(hr)).toThrow('heart rate');
+});
+
+it('validates declared segment extent while allowing original interval endpoints outside clipped support', () => {
+  const source = Stream.fromSamples('Power', [{ time: 100, value: 200, evidence: { segmentId: 1 } }], { recordingSegments: [{ id: 1, start: 0, end: 1000 }] });
+  const malformed = source.toJSON({ format: 'native' });
+  malformed.recording!.timing = { recordingSegments: [{ id: 1, start: 3000, end: 4000 }] };
+  expect(() => EventImporterJSON.getStreamFromJSON(malformed)).toThrow('segment ownership');
+
+  const clipped = Stream.fromSamples('Speed', [{ time: 4000, value: 2, evidence: { segmentId: 1,
+    interval: { direction: 'ending', durationMs: 4000, support: { startOffsetMs: -3000, endOffsetMs: -1000 } } } }], { recordingSegments: [{ id: 1, start: 1000, end: 3000 }] });
+
+  expect(reopen(clipped).getSamples()).toEqual(clipped.getSamples());
+});
+
+it('retains nonfinite compatibility values, sparse beat arrays and explicit view transformations without altering native observations', () => {
+  const sensor = Stream.fromImportedSamples('Power', [{ time: 0, value: 100 }, { time: 1000, value: 120 }], {}, 2, [NaN, Infinity]);
+  expect(reopen(sensor).getData()).toEqual([NaN, Infinity]);
+  expect(reopen(sensor).getSamples()).toEqual(sensor.getSamples());
+
+  const values = [800, 900, 750];
+  delete values[1];
+  const raw = new IBIStream(values);
+  raw.setCompatibilityTransform([800, Infinity, 740]);
+  const reopened = reopen(raw);
+  expect(reopened.getSamples()).toEqual(raw.getSamples());
+  expect(reopened.getData()).toEqual(raw.getData());
+  expect(reopened.getSamples()).toHaveLength(2);
+});
+
+it('guards an exhausted edit identity cursor before changing recording state', () => {
+  const stream = Stream.fromSamples('Power', [{ time: 0, value: 200 }]);
+  const wire = stream.toJSON({ format: 'native' });
+  wire.recording!.nextEditId = Number.MAX_SAFE_INTEGER - 1;
+  const restored = EventImporterJSON.getStreamFromJSON(wire);
+
+  if (!isNativeStream(restored)) throw new Error('Expected native capability');
+  const data = restored.getData(), revision = restored.getRecordingRevision(), samples = restored.getSamples();
+  expect(() => restored.insertSample!({ time: 1000, value: 210 })).toThrow('cursor exhausted');
+  expect(() => restored.replaceSamples!([{ time: 1000, value: 210 }])).toThrow('cursor exhausted');
+  expect(restored.getData()).toBe(data);
+  expect(restored.getSamples()).toEqual(samples);
+  expect(restored.getRecordingRevision()).toBe(revision);
+});
+
+
+it('retains supported calculated length projection and rejects unsupported secondary values', () => {
+  const speed = Stream.fromImportedSamples('Speed', [{ time: 0, value: 2, origin: 'calculated', evidence: { interval: { direction: 'starting', durationMs: 2000 } } }],
+    { sourceId: 'fit:length' }, 3, [2, 2, 2]);
+
+  expect(reopen(speed).getUnfilteredData()).toEqual([2, 2, 2]);
+  const malformed = speed.toJSON({ format: 'native' });
+  malformed.recording!.projection!.source!.data[1] = 3;
+  expect(() => EventImporterJSON.getStreamFromJSON(malformed)).toThrow('projection');
+});

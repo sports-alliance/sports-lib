@@ -374,7 +374,7 @@ export type { StreamDataItem, StreamInterface, NativeStreamInterface } from '../
 
 export type { NativeStream, StreamJSONInterface, StreamIntervalSupport } from '../src/streams/stream';
 
-export type { NativeObservationsJSON, NativeSampleJSONOverride, NonFiniteSampleJSON, StreamProjectionJSON, StreamRecordingJSON, StreamJSONOptions } from '../src/streams/recording-json';
+export type { NativeObservationsJSON, NativeSampleJSONOverride, NonFiniteSampleJSON, RecordingValuesJSON, StreamProjectionJSON, StreamRecordingJSON, StreamJSONOptions } from '../src/streams/recording-json';
 
 export type { StreamFilterInterface } from '../src/streams/stream.filter.interface';
 

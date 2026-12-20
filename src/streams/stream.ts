@@ -22,7 +22,7 @@ import {
 import { sampleBuckets, samplingRequest } from './stream-sampling';
 import { compatibilityCell, copyGrid, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 import { afterRecordingEdit, beforeRecordingEdit, streamSnapshot } from './recording-edits';
-import { decodeObservations, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
+import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
 
 /** The concrete built-in native factory result, including independently cloned recordings. */
 export type NativeStream = { clone(type?: string): NativeStream } & NativeStreamInterface & Stream;
@@ -87,11 +87,62 @@ export class Stream implements StreamInterface {
     result.importedProjectionEnd = projectionEnd;
 
     if (projection && !sameGrid(projection, result.getOriginalGrid())) {
-      result.importedProjection = copyGrid(projection);
-      result.compatibility = undefined;
+      if (projection.length === result.getOriginalGrid().length && result.supportsSourceProjection(projection)) {
+        result.importedProjection = copyGrid(projection);
+        result.compatibility = undefined;
+      } else result.setCompatibilityTransform(projection);
     }
 
     return result;
+  }
+
+  /** The historical dense pool grid is supported by original calculated length endpoints or intervals. */
+  private supportsSourceProjection(projection: readonly (number | null)[]): boolean {
+    const samples = this.getSamples();
+
+    const lengths = samples.filter(sample => sample.origin === 'calculated' && sample.validity === 'valid' &&
+      (this.native?.timing?.sourceId === 'fit:length' || sample.evidence?.sourceId === 'fit:length'));
+
+    if (!lengths.length) return false;
+    const matching = new Uint8Array(projection.length);
+
+    const match = (index: number, value: number | null): void => {
+      if (index >= 0 && index < projection.length && projection[index] === value) matching[index] = 1;
+    };
+
+    for (const sample of samples) {
+      const index = compatibilityCell(sample.time, sample.validity, this.importedProjectionEnd, false);
+
+      if (index !== undefined) match(index, sample.value);
+    }
+
+    for (const sample of lengths) {
+      const index = Math.round(sample.time / 1000), interval = sample.evidence?.interval;
+
+      if (index >= 0 && index < projection.length && !Number.isFinite(projection[index])) return false;
+
+      if (!interval) continue;
+      const offset = interval.direction === 'ending' ? -interval.durationMs : 0;
+      const start = sample.time + (interval.support?.startOffsetMs ?? offset), end = sample.time + (interval.support?.endOffsetMs ?? offset + interval.durationMs);
+
+      for (let cell = Math.max(0, Math.round(start / 1000)); cell <= Math.min(projection.length - 1, Math.round(end / 1000)); cell++) match(cell, sample.value);
+    }
+
+    if (this.type === 'Distance') {
+      for (let index = 1; index < lengths.length; index++) {
+        const previous = lengths[index - 1], current = lengths[index];
+        const elapsed = current.time - previous.time, first = Math.round(previous.time / 1000);
+
+        if (elapsed <= 0 || previous.value === null || current.value === null) continue;
+
+        for (let cell = Math.max(0, first); cell <= Math.min(projection.length - 1, Math.round(current.time / 1000)); cell++) {
+          const fraction = Math.min(elapsed, (cell - first) * 1000) / elapsed;
+          match(cell, previous.value + (current.value - previous.value) * fraction);
+        }
+      }
+    }
+
+    return projection.every((value, index) => !Number.isFinite(value) || matching[index] === 1);
   }
 
   /** @internal @hidden Construct an independently rebased or clipped recording. */
@@ -505,7 +556,10 @@ export class Stream implements StreamInterface {
     let id = input.id;
 
     if (id === undefined) {
-      do { id = `edit:${next++}`; } while (ids.has(id));
+      do {
+        if (next >= Number.MAX_SAFE_INTEGER - 1) throw new RangeError('Sample identity cursor exhausted');
+        id = `edit:${next++}`;
+      } while (ids.has(id));
     } else if ((String(id) !== id && !Number.isSafeInteger(id)) || ids.has(id)) throw new RangeError('Invalid or already issued sample identity');
     ids.add(id);
 
@@ -543,7 +597,10 @@ export class Stream implements StreamInterface {
       let id = input.id;
 
       if (id === undefined) {
-        do { id = `edit:${next++}`; } while (ids.has(id));
+        do {
+          if (next >= Number.MAX_SAFE_INTEGER - 1) throw new RangeError('Sample identity cursor exhausted');
+          id = `edit:${next++}`;
+        } while (ids.has(id));
 
         ids.add(id);
       }
@@ -581,10 +638,13 @@ export class Stream implements StreamInterface {
     return this.type === 'Heart Rate' && value !== null && value <= 0 ? 'invalid' : sampleValidity(value);
   }
 
+  private validateEditedSample(value: number | null, validity: SampleValidity, origin: NativeSample['origin']): void {
+    if (this.type === 'Heart Rate' && origin === 'edited' && validity === 'valid' && this.editedValidity(value) !== 'valid') throw new RangeError('Invalid heart rate measurement');
+  }
+
   /** @internal @hidden */
   protected createEditedRecording(samples: readonly NativeSample[], timing: NativeTimingEvidence | undefined): NativeObservations {
-    if (this.type === 'Heart Rate' && samples.some(sample => sample.origin === 'edited' && sample.validity === 'valid' && this.editedValidity(sample.value) !== 'valid'))
-      throw new RangeError('Invalid heart rate measurement');
+    for (const sample of samples) this.validateEditedSample(sample.value, sample.validity, sample.origin);
 
     return new NativeObservations(samples, timing);
   }
@@ -789,7 +849,7 @@ export class Stream implements StreamInterface {
 
   /** @internal Encode original data and source-specific projection instructions, never filters or fill caches. */
   protected toNativeJSON(): StreamJSONInterface {
-    const { data, nonFinite } = encodeRecordingValues(this.native?.values ?? this.data);
+    const { data, nonFinite, holes } = encodeRecordingValues(this.native?.values ?? this.data);
 
     const recording: StreamRecordingJSON = {
       schemaVersion: NATIVE_JSON_VERSION,
@@ -805,6 +865,8 @@ export class Stream implements StreamInterface {
 
     if (nonFinite) recording.nonFinite = nonFinite;
 
+    if (holes) recording.holes = holes;
+
     if (this.nextEditId !== undefined) recording.nextEditId = this.nextEditId;
 
     if (this.issuedIds?.size) recording.reservedIds = Array.from(this.issuedIds);
@@ -816,9 +878,9 @@ export class Stream implements StreamInterface {
 
     if (this.importedProjectionEnd !== undefined) projection.end = this.importedProjectionEnd;
 
-    if (this.importedProjection) projection.source = encodeRecordingValues(this.importedProjection).data;
+    if (this.importedProjection) projection.source = encodeRecordingValues(this.importedProjection);
 
-    if (this.compatibilityTransform) projection.transform = encodeRecordingValues(this.compatibilityTransform).data;
+    if (this.compatibilityTransform) projection.transform = encodeRecordingValues(this.compatibilityTransform);
 
     if (this.heartRateZeroProjection) projection.heartRateZero = true;
 
@@ -843,10 +905,13 @@ export class Stream implements StreamInterface {
 
     if (recording.kind === 'raw-ibi' || String(json.type) !== json.type || (json.type === 'IBI' ? json.sampling !== '1Hz' : json.sampling !== undefined) || json.sampleTimes !== undefined)
       throw new RangeError('Invalid native stream format');
-    const values = decodeRecordingValues(json.data, recording.nonFinite);
+    const values = decodeRecordingValues(json.data, recording.nonFinite, recording.holes);
     const stream = new Stream(json.type, recording.observations ? undefined : values);
 
-    if (recording.observations) stream.native = decodeObservations(values, recording.observations, recording.timing);
+    if (recording.observations) {
+      stream.native = decodeObservations(values, recording.observations, recording.timing);
+      stream.native.forEach((value, _time, _id, validity, origin) => stream.validateEditedSample(value, validity, origin));
+    }
     else if (recording.timing !== undefined) throw new RangeError('Unexpected native timing on regular grid');
     stream.restoreNativeJSONState(recording, json.intervalSupport);
 
@@ -874,11 +939,19 @@ export class Stream implements StreamInterface {
       this.importedGridLength = projection.length;
       this.importedProjectionDecimals = projection.decimals;
       this.importedProjectionEnd = projection.end;
-      this.importedProjection = projection.source === undefined ? undefined : decodeRecordingValues(projection.source);
+
+      if (projection.source !== undefined) {
+        const source = decodeProjectionValues(projection.source), expected = this.getOriginalGrid();
+
+        if (source.length !== expected.length || !this.supportsSourceProjection(source)) throw new RangeError('Invalid native source projection');
+        this.importedProjection = source;
+        this.compatibility = undefined;
+      }
+
       this.boundaryOnly = projection.boundaryOnly === true;
       this.heartRateZeroProjection = projection.heartRateZero === true;
 
-      if (projection.transform !== undefined) this.setCompatibilityTransform(decodeRecordingValues(projection.transform));
+      if (projection.transform !== undefined) this.setCompatibilityTransform(decodeProjectionValues(projection.transform));
       else this.reprojectHeartRateZero();
 
       if (projection.boundary !== undefined) {
@@ -895,6 +968,12 @@ export class Stream implements StreamInterface {
     if (intervalSupport !== undefined) {
       requireJSONRecord(intervalSupport);
       const support = validateIntervalSupport(this.getOriginalGrid(), intervalSupport);
+
+      if (support && this.native) {
+        const expected = projectIntervalSupport(this.getSamples(), this.getOriginalGrid().length, this.importedProjectionEnd, intervalSupport.direction);
+
+        if (!expected || !sameGrid(expected.durations, support.durations)) throw new RangeError('Native interval support conflicts with original observations');
+      }
 
       if (!support) throw new RangeError('Invalid native interval support');
       this.intervalSupport = support;

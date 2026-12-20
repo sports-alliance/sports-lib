@@ -20,7 +20,7 @@ import { DataPower } from '../data/data.power';
 import { DataDuration } from '../data/data.duration';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
-import { DataDurabilityEvidence } from '../data/data.durability-evidence';
+import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataDistance } from '../data/data.distance';
 import { DataSpeedAvg } from '../data/data.speed-avg';
 import { DataSpeed } from '../data/data.speed';
@@ -346,4 +346,39 @@ it('rolls back explicit library-owned calculation instructions and held curve va
   expect(event.powerCurve).toBe(curve);
   expect(event.powerCurve?.getValue()).toBe(values);
   expect(point?.power.getValue()).toBe(originalWatts);
+});
+
+
+it('restores held mutable TSS and durability evidence after a late event recalculation failure', () => {
+  const { activity, event, power } = workout(1201);
+  const evaluation = ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  const automatic = evaluation.automatic, reasons = automatic.reasons;
+  const priorScore = automatic.score, priorReasons = reasons.slice();
+  const durability = activity.getStat<DurabilityEvidenceValue>(DataDurabilityEvidence.type);
+  const evidence = durability?.getValue();
+
+  if (!evidence) throw new Error('Expected generated durability evidence');
+  const eligibility = evidence.eligibility, priorCount = eligibility.validSampleCount;
+  const eventAverage = event.getStat(DataPowerAvg.type);
+  const regenerate = jest.spyOn(EventUtilities, 'reGenerateStatsForEvent').mockImplementation(() => { throw new Error('event calculation failed'); });
+
+  try {
+    expect(() => activity.editAndRecalculate(() => {
+      power.updateSample(0, 300);
+      automatic.score = 7;
+      reasons.push('calculation-unavailable');
+      eligibility.validSampleCount = 44;
+    })).toThrow('event calculation failed');
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toBe(evaluation);
+    expect(evaluation.automatic).toBe(automatic);
+    expect(automatic.score).toBe(priorScore);
+    expect(automatic.reasons).toBe(reasons);
+    expect(reasons).toEqual(priorReasons);
+    expect(activity.getStat(DataDurabilityEvidence.type)).toBe(durability);
+    expect(durability?.getValue()).toBe(evidence);
+    expect(evidence.eligibility).toBe(eligibility);
+    expect(eligibility.validSampleCount).toBe(priorCount);
+    expect(event.getStat(DataPowerAvg.type)).toBe(eventAverage);
+    expect(activity.hasStaleCalculations()).toBe(false);
+  } finally { regenerate.mockRestore(); }
 });

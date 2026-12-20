@@ -17,8 +17,8 @@ import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataPower } from '../data/data.power';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
-import { DataDurabilityEvidence } from '../data/data.durability-evidence';
-import { DataThreeDimensionalStrainEvidence } from '../data/data.three-dimensional-strain-evidence';
+import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
+import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
 import { sameGrid } from '../streams/stream-internal';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
@@ -356,6 +356,11 @@ function rememberEntry<K extends object, V>(journal: EditJournal, map: WeakMap<K
   if (value instanceof Object) journal.capture(value);
 }
 
+/** Capture only the explicitly named mutable children of library calculation evidence. */
+function captureEvidence(journal: EditJournal, ...values: (object | null | undefined)[]): void {
+  for (const value of values) if (value) journal.capture(value);
+}
+
 function snapshotPowerCurve(journal: EditJournal, curve?: DataInterface<DataPowerCurvePoint[]> | void): void {
   if (!curve) return;
   journal.capture(curve);
@@ -389,6 +394,11 @@ function snapshotStats(journal: EditJournal, target: StatsClassInterface & Durat
 
   snapshotPowerCurve(journal, target.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type));
   snapshotPowerCurve(journal, target.powerCurve);
+  const durability = target.getStat<DurabilityEvidenceValue>(DataDurabilityEvidence.type)?.getValue();
+  const strain = target.getStat<ThreeDimensionalStrainEvidenceValue>(DataThreeDimensionalStrainEvidence.type)?.getValue();
+
+  captureEvidence(journal, durability?.context, durability?.eligibility, durability?.evidence,
+    strain?.eligibility, strain?.input, strain?.fit, strain?.evidence);
 }
 
 function snapshotMembership(journal: EditJournal, target: ActivityInterface | EventInterface): void {
@@ -436,6 +446,10 @@ function snapshotActivity(journal: EditJournal, activity: ActivityInterface): vo
   }
 
   rememberEntry(journal, trainingStressScoreEvaluations, activity);
+  const score = trainingStressScoreEvaluations.get(activity);
+
+  for (const evaluation of [score?.automatic, score?.hr, score?.met, score?.swimPace, score?.runningPace])
+    captureEvidence(journal, evaluation, evaluation?.reasons);
   rememberEntry(journal, fileActiveDuration, activity);
   rememberEntry(journal, fileFunctionalThresholdPower, activity);
   rememberEntry(journal, fileHeartRateCalibration, activity);

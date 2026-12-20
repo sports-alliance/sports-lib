@@ -1,5 +1,3 @@
-import { getFitBaseTypeId } from 'fit-file-parser';
-
 interface FieldLayout {
   name: string;
   type: number;
@@ -57,7 +55,8 @@ function isInvalid(view: DataView, offset: number, type: number, width: number, 
  * and an unreconciled layout contributes no additional evidence. */
 export function fitFieldPresence(
   input: ArrayBuffer | Uint8Array, file: any,
-  nativeFields: ReadonlyMap<number, { name: string; type: number }>, mappedFields: ReadonlySet<string>
+  nativeFields: ReadonlyMap<number, { name: string; type: number }>, mappedFields: ReadonlySet<string>,
+  getFitBaseTypeId: (value: number) => number | null
 ): WeakMap<object, FitFieldPresence> {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   const empty = new WeakMap<object, FitFieldPresence>();

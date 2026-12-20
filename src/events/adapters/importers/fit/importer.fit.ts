@@ -3,6 +3,7 @@ import { DataPowerBalanceLeft } from '../../../../data/data.power-balance-left';
 import { DataPowerBalanceRight } from '../../../../data/data.power-balance-right';
 import { rejectImpossiblePoolTiming, rejectedPoolTiming } from './fit-pool-timing';
 import { coalesceFitRecords } from './fit-records';
+import { addFitRecordedStreams, fitInvalidFields, fitPauseEvidence } from './fit-native-records';
 import { addImportedObservations } from '../import-observations';
 import { isInternalStream } from '../../../../streams/stream-views';
 import { NativeSampleInput } from '../../../../streams/native-stream';
@@ -331,10 +332,10 @@ export class EventImporterFIT {
     const streamSelection = getStreamSelectionFromOptions(options);
 
     // @ts-ignore
-    const { default: FitFileParser } = await import('fit-file-parser');
+    const { default: FitFileParser, getFitBaseTypeId } = await import('fit-file-parser');
     const { getMissingFinalSession } = await import('./fit-missing-session');
     const { getPoolLengthEvidence } = await import('./fit-pool-evidence');
-    const { addFitRecordedStreams, fitInvalidFields, fitPauseEvidence } = await import('./fit-native-records');
+    const { fitFieldPresence } = await import('./fit-field-presence');
 
     return new Promise((resolve, reject) => {
       const fitFileParser = new FitFileParser({
@@ -435,7 +436,7 @@ export class EventImporterFIT {
           this.getActivityFromSessionObject(session, fitDataObject, options, index,
             index === 0 ? corroboratedSessionElapsed : null));
         const sessionRecords = this.getSessionRecords(fitDataObject.records, sessionActivities);
-        const invalidFields = fitInvalidFields(arrayBuffer, fitDataObject);
+        const invalidFields = fitInvalidFields(arrayBuffer, fitDataObject, fitFieldPresence, getFitBaseTypeId);
 
         // Iterate over the sessions and create their activities
         const recordedFile = fitDataObject;

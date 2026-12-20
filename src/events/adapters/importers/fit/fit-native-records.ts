@@ -12,7 +12,7 @@ import { FITSampleMapper } from './importer.fit.mapper';
 import { addImportedRecordedColumns } from '../import-observations';
 import { isNumber } from '../../../utilities/helpers';
 import { GNSS_DEGREES_PRECISION_NUMBER_OF_DECIMAL_PLACES } from '../../../../constants/constants';
-import { FitFieldPresence, fitFieldPresence } from './fit-field-presence';
+import type { FitFieldPresence, fitFieldPresence } from './fit-field-presence';
 
 // FIT Record field definitions corresponding to the supported normalized mappers.
 // A field omitted by the semantic decoder but present in the raw record is an
@@ -30,8 +30,9 @@ const nativeFields = new Map<number, { name: string; type: number }>([
 ]);
 
 /** Capture wire-level field presence without retaining raw decoder payloads. */
-export function fitInvalidFields(input: ArrayBuffer | Uint8Array, file: any): WeakMap<object, FitFieldPresence> {
-  return fitFieldPresence(input, file, nativeFields, new Set(FITSampleMapper.flatMap(mapping => mapping.sourceFields)));
+export function fitInvalidFields(input: ArrayBuffer | Uint8Array, file: any, readPresence: typeof fitFieldPresence,
+  getFitBaseTypeId: (value: number) => number | null): WeakMap<object, FitFieldPresence> {
+  return readPresence(input, file, nativeFields, new Set(FITSampleMapper.flatMap(mapping => mapping.sourceFields)), getFitBaseTypeId);
 }
 
 export function fitPauseEvidence(activity: ActivityInterface, sourceEvents: readonly { event: string; event_type: string; timestamp: Date }[]): NativeTimingEvidence['discontinuities'] {

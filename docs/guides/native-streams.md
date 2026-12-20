@@ -128,7 +128,9 @@ target.transferStreamsFrom?.(source, { alignment: { offsetMs: 2000 } });
 
 `cropPrecise` accepts finite millisecond offsets relative to the exact activity start, within its recording bounds. The operation
 rebases the native recording and regenerates affected compatibility summaries inside one transaction. `getRecordingTimeline()`
-retains the fractional Date-origin offset and exact start/end bounds. Source observations retain identity and provenance,
+retains the fractional Date-origin offset and exact start/end bounds. Those bounds use the native recording clock relative to
+`activity.startDate` plus `originFractionMs`; an XML source can have a nonzero exact start even when its JavaScript Date is integral.
+Absolute alignment compares the full exact clock. Source observations retain identity and provenance,
 including ordered ties. Cumulative Distance and GNSS Distance start at zero on the first retained valid original measurement;
 its original source value remains in `SampleEvidence.sourceValue`. No new recorded point is inserted at a crop boundary.
 
@@ -136,7 +138,8 @@ An explicitly supported rate or beat can have a measurement timestamp outside th
 overlaps it. `SampleEvidence.interval.durationMs` remains the original duration; `interval.support` contains the retained
 start and end offsets relative to its original timestamp when support is clipped. Repeated crops intersect that support.
 Raw IBI stays a beat array with original beat-ending identities. Existing one-second interval weights represent only durations
-that fit that projection; the native calculation engine will use the fractional evidence directly. Timer state at the start,
+that fit unambiguous exact grid cells. Fractional or tied cells cannot donate a weight to a different projected value; the native
+calculation engine will use the fractional evidence directly. Timer state at the start,
 recording breaks, acquisition clocks, sensor counters and detached importer evidence retain their transformed positions.
 Partial laps and incomplete swim lengths retain their original rows as `sourceLap` and `sourceLength`; the partial rows do not
 inherit whole-window summary totals. Pool length identity and stroke classification remain available. Historical JSON support

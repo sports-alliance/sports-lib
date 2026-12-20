@@ -19,6 +19,8 @@ import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-cur
 import { DataStartEvent } from '../data/data.start-event';
 import { DataStopEvent } from '../data/data.stop-event';
 import { DataStopAllEvent } from '../data/data.stop-all-event';
+import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
+import { RiderPosition } from '../data/data.cycling-position';
 import type { DataEvent } from '../data/data.event';
 import { DataDuration } from '../data/data.duration';
 import { DataElapsedTime } from '../data/data.elapsed-time';
@@ -99,6 +101,13 @@ function cloneSwimLength(source: SwimLengthInterface, start = +source.startDate,
 }
 
 function copyEvent(event: DataEvent, time = event.timestamp): DataEvent {
+  if (event.getType() === DataRiderPositionChangeEvent.type && 'positionChange' in event) {
+    const position = event.positionChange;
+
+    if (position === RiderPosition.SEATED || position === RiderPosition.STANDING || position === RiderPosition.TRANSITION_TO_SEATED || position === RiderPosition.TRANSITION_TO_STANDING)
+      return new DataRiderPositionChangeEvent(time, position);
+  }
+
   return activityEventFromJSON(copyValue(event.toJSON())).setValue(time);
 }
 
@@ -159,9 +168,28 @@ function preserveClosingDisplay(source: readonly StreamInterface[], target: Acti
   }
 }
 
+function validateTimeline(activity: ActivityInterface, clock: ActivityRecordingTimeline): void {
+  if (!Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate ||
+    !Number.isFinite(clock.start) || !Number.isFinite(clock.end) || clock.start < 0 || clock.end < clock.start ||
+    !Number.isFinite(clock.originFractionMs) || clock.originFractionMs < 0 || clock.originFractionMs >= 1)
+    throw new RangeError('Invalid recording timeline');
+}
+
+function validateReplacements(originals: readonly StreamInterface[], replacements: readonly StreamInterface[], target?: ActivityInterface): void {
+  const owned = new Set([...originals, ...target?.getAllStreams() ?? []]);
+
+  if (new Set(originals.map(stream => stream.type)).size !== originals.length || replacements.length !== originals.length ||
+    new Set(replacements).size !== replacements.length || replacements.some((stream, index) => target !== undefined && !isInternalStream(stream) || owned.has(stream) || stream.type !== originals[index].type))
+    throw new Error('Invalid independent replacement recordings');
+}
+
 /** Independently own the complete original recording and its applicable authority. */
 export function cloneActivity(source: ActivityInterface): Activity {
   const clock = recordingTimeline(source);
+  validateTimeline(source, clock);
+  const originals = source.getAllStreams();
+  const streams = originals.map(stream => transformRecording(stream, { shift: 0 }, 0, 0));
+  validateReplacements(originals, streams);
 
   const target = new Activity(new Date(+source.startDate), new Date(+source.endDate), source.type,
     creatorFromJSON(copyValue(source.creator.toJSON())), new ActivityParsingOptions(source.parseOptions), source.name);
@@ -183,16 +211,15 @@ export function cloneActivity(source: ActivityInterface): Activity {
   target.setAllEvents(source.getAllEvents().map(event => copyEvent(event)));
   target.setDiveSourceRecords(source.getDiveSourceRecords());
   setRecordingTimeline(target, clock);
-  const streams = source.getAllStreams();
-  withCalculationPreparation(target, () => target.addStreams(streams.map(stream => transformRecording(stream, { shift: 0 }, 0, 0))));
+  withCalculationPreparation(target, () => target.addStreams(streams));
 
-  for (const stream of streams) {
+  for (const stream of originals) {
     const attached = target.getStream(stream.type);
 
     if (isInternalStream(stream) && isInternalStream(attached)) stream.copyPreparedDisplayTo(attached);
   }
 
-  preserveClosingDisplay(streams, target);
+  preserveClosingDisplay(originals, target);
   prepareEvidence(source)(target, clock.end, true, true);
 
   return target;
@@ -253,6 +280,7 @@ function setCroppedTiming(activity: ActivityInterface, duration: number, sourceA
 /** Legacy grid crop and precise crop use the same validated before-replacement path. */
 export function cropActivity(activity: ActivityInterface, window: RecordingWindow, precise: boolean, recalculate?: () => void): void {
   const clock = recordingTimeline(activity);
+  validateTimeline(activity, clock);
   const { start, end } = window;
   const base = +activity.startDate, duration = end - start;
   const absoluteStart = clock.originFractionMs + start, absoluteEnd = clock.originFractionMs + end;
@@ -263,6 +291,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const transform = { window, shift: -start, rebaseDistance: precise };
   const streams = cropStreams(activity, transform, startDate, endDate, precise);
   const sourceStreams = activity.getAllStreams();
+  validateReplacements(sourceStreams, streams);
   const events = cropEvents(activity, window);
   const evidence = prepareEvidence(activity, transform);
   const active = fileActiveDuration.has(activity) ? fileActiveDuration.get(activity) : activity.getTimer()?.getValue() ?? activity.getDuration()?.getValue();
@@ -271,7 +300,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const whole = start === clock.start && end === clock.end;
 
   const sourceLaps = activity.getLaps().slice();
-  const retainedLaps = precise ? sourceLaps.filter(lap => +lap.startDate - base <= absoluteEnd && +lap.endDate - base >= absoluteStart) : undefined;
+  const retainedLaps = precise ? sourceLaps.filter(lap => Math.min(+lap.endDate - base, absoluteEnd) > Math.max(+lap.startDate - base, absoluteStart)) : undefined;
 
   const laps = retainedLaps?.map(lap => cloneLap(lap, Math.max(+lap.startDate, +startDate), Math.min(+lap.endDate, +endDate),
     +lap.startDate - base < absoluteStart || +lap.endDate - base > absoluteEnd));
@@ -387,6 +416,8 @@ function explicitSourcePauses(source: ActivityInterface, from: ActivityRecording
 export function transferActivityStreams(target: ActivityInterface, source: ActivityInterface, options: StreamTransferOptions, recalculate: () => void): void {
   if (source === target) return;
   const from = recordingTimeline(source), to = recordingTimeline(target);
+  validateTimeline(source, from);
+  validateTimeline(target, to);
   const shift = alignedShift(source, target, from, to, options.alignment);
   const whole = from.start + shift === to.start && from.end + shift === to.end;
 
@@ -399,8 +430,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   const length = Math.ceil(to.end / 1000) + 1;
   const streams = originals.map(stream => transformRecording(stream, whole && shift === 0 ? { shift } : transform, length, timeProjectionEnd(to.end)));
 
-  if (streams.some((stream, index) => !isInternalStream(stream) || stream === originals[index]))
-    throw new Error('Transfer requires independently owned replacement recordings');
+  validateReplacements(originals, streams, target);
   const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform);
   const events = whole ? source.getAllEvents().map(event => copyEvent(event, (event.timestamp * 1000 + shift) / 1000)) : undefined;
 

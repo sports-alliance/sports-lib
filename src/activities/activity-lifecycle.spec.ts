@@ -1,3 +1,5 @@
+import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
+import { RiderPosition } from '../data/data.cycling-position';
 import { Activity } from './activity';
 import { ActivityTypes } from './activity.types';
 import { ActivityParsingOptions } from './activity-parsing-options';
@@ -233,4 +235,54 @@ it('clips pool rows without donating a partial length total', () => {
   expect(lengths[0].sourceLength?.startDate).toBe(0);
   expect(source.getLaps()[0].lapId).toBe(1);
   expect(+source.getLaps()[0].startDate).toBe(500);
+});
+
+
+it('rejects incompatible cloned types and reversed chronology before target replacement', () => {
+  class WrongType extends Stream {
+    override clone(): Stream { return new Stream('Heart Rate', [120]); }
+  }
+
+  const bad = activity(), target = activity();
+  bad.addStreams([new WrongType('Power', [200]), new Stream('Heart Rate', [130])]);
+  const retained = new Stream('Power', [150]);
+  target.addStream(retained);
+  expect(() => target.transferStreamsFrom(bad)).toThrow('replacement');
+  expect(target.getStream('Power')).toBe(retained);
+  expect(() => bad.clone()).toThrow('replacement');
+  bad.endDate = new Date(-1);
+  expect(() => target.transferStreamsFrom(bad, { alignment: 'relative' })).toThrow('timeline');
+  expect(target.getStream('Power')).toBe(retained);
+});
+
+it('retains rider position payload through clone, either crop, merge and transfer', () => {
+  const source = activity();
+  source.addEvent(new DataRiderPositionChangeEvent(2, RiderPosition.STANDING));
+  const cloned = source.clone(), legacy = source.clone(), precise = source.clone();
+  ActivityUtilities.cropTime(legacy, new Date(1000), new Date(4000));
+  precise.cropPrecise({ start: 1500, end: 4000 });
+  const event = new Event('Synthetic', source.startDate, source.endDate, FileType.FIT);
+  event.addActivity(source);
+  const merged = EventUtilities.mergeEvents([event]).getFirstActivity();
+  const transferred = activity();
+  transferred.transferStreamsFrom(source);
+
+  for (const [result, timestamp] of [[cloned, 2], [legacy, 1], [precise, 0.5], [merged, 2], [transferred, 2]] as const) {
+    const row = result.getAllRiderPositionChangeEvents()[0];
+    expect(row.timestamp).toBe(timestamp);
+    expect(row.positionChange).toBe(RiderPosition.STANDING);
+    expect(row).not.toBe(source.getAllRiderPositionChangeEvents()[0]);
+  }
+});
+
+it('retains only positively intersecting laps and remaps pool ownership at shared endpoints', () => {
+  const source = activity(0, 6000, ActivityTypes.Swimming);
+
+  for (let id = 1; id <= 3; id++) source.addLap(new Lap(new Date((id - 1) * 2000), new Date(id * 2000), id, LapTypes.Manual));
+  source.addSwimLength(SwimLength.fromJSON({ index: 1, lapIndex: 2, startDate: 2000, endDate: 4000, type: 'active', stroke: 'freestyle', strokes: 10,
+    elapsedTime: 2, timerTime: 2, distance: 25, poolLength: 25, avgSpeed: 12.5, avgCadence: 30, avgHeartRate: 120, maxHeartRate: 125, swolf: 12, calories: 2 }));
+  source.cropPrecise({ start: 2000, end: 4000 });
+  expect(source.getLaps().map(lap => lap.lapId)).toEqual([2]);
+  expect(source.getSwimLengths()[0].lapIndex).toBe(1);
+  expect(source.getSwimLengths()[0].sourceLength?.lapIndex).toBe(2);
 });

@@ -1,3 +1,5 @@
+import type { RecordingTransform } from '../streams/recording-transform';
+import type { SampleValidity } from '../streams/native-stream';
 import type { ActivityInterface } from './activity.interface';
 import type { EventInterface } from '../events/event.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
@@ -23,6 +25,13 @@ import { sameGrid } from '../streams/stream-internal';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
 import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, markGeneratedStat, removeGeneratedStat } from '../stats/generated-stat-ownership';
 
+export interface ImportedHeartRateBoundary {
+  time?: number;
+  index: number;
+  independentEligible: boolean;
+  closing?: { value: number | null; validity: SampleValidity };
+}
+
 interface ActivityState {
   depth: number;
   tracking: boolean;
@@ -31,7 +40,8 @@ interface ActivityState {
   changed: Set<string>;
   generatedStreams: Set<string>;
   rrHeartRateSelected?: boolean;
-  refreshSuuntoHeartRate?: (activity: ActivityInterface) => void;
+  refreshSuuntoHeartRate?: (activity: ActivityInterface, boundary: ImportedHeartRateBoundary) => void;
+  heartRateBoundary?: ImportedHeartRateBoundary;
 }
 
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
@@ -204,16 +214,57 @@ function invalidateSuuntoHeartRate(activity: ActivityInterface, owner: ActivityS
 }
 
 /** Install the source-specific HR refresh only when the Suunto decoder has been loaded. */
-export function registerSuuntoHeartRateRefresh(activity: ActivityInterface, refresh: (activity: ActivityInterface) => void, selected: boolean): void {
+export function registerSuuntoHeartRateRefresh(activity: ActivityInterface, refresh: NonNullable<ActivityState['refreshSuuntoHeartRate']>,
+  selected: boolean, boundary: ImportedHeartRateBoundary): void {
   const owner = state(activity);
   owner.refreshSuuntoHeartRate = refresh;
   owner.rrHeartRateSelected = selected;
+  owner.heartRateBoundary = boundary;
 }
 
 export function refreshEditedSuuntoHeartRate(activity: ActivityInterface): void {
   const owner = states.get(activity);
 
-  if (owner?.rrHeartRateSelected && owner.changed.has(DataIBI.type)) owner.refreshSuuntoHeartRate?.(activity);
+  if (!owner?.rrHeartRateSelected || !owner.changed.has(DataIBI.type) || !owner.heartRateBoundary || !owner.refreshSuuntoHeartRate) return;
+  const heart = activity.getAllStreams().find(stream => stream.type === DataHeartRate.type);
+
+  if (heart && isInternalStream(heart) && heart.getNativeTimingEvidence()?.sourceId === 'suunto:RR:heart-rate')
+    withCalculationPreparation(activity, () => activity.removeStream(heart));
+  owner.refreshSuuntoHeartRate(activity, owner.heartRateBoundary);
+}
+
+/** Copy calculation ownership without sharing mutable state or retaining source activity objects. */
+export function prepareLifecycleCalculationState(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface, terminal: number, clone: boolean) => void {
+  const prior = states.get(source);
+  const generated = new Set(prior?.generatedStreams);
+  const changed = new Set(prior?.changed);
+  const initialized = prior?.initialized ?? false, stale = prior?.stale ?? false;
+  const selected = prior?.rrHeartRateSelected, refresh = prior?.refreshSuuntoHeartRate;
+  const boundary = prior?.heartRateBoundary;
+
+  return (target, terminal, clone) => {
+    const owner = state(target);
+    owner.generatedStreams = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
+    owner.rrHeartRateSelected = selected;
+    owner.refreshSuuntoHeartRate = refresh;
+    const time = boundary?.time === undefined ? undefined : boundary.time + (transform?.shift ?? 0);
+    owner.heartRateBoundary = boundary && (time === terminal || !transform ? { ...boundary, time, index: time === undefined ? boundary.index : Math.round(time / 1000) } : {
+      index: -1, independentEligible: false
+    });
+
+    if (clone) {
+      owner.initialized = initialized;
+      owner.stale = stale;
+      owner.changed = new Set(changed);
+    }
+  };
+}
+
+/** A changed cropped interval must requalify the importer-selected HR source. */
+export function requalifyCroppedHeartRate(activity: ActivityInterface): void {
+  const owner = states.get(activity);
+
+  if (owner?.rrHeartRateSelected && owner.refreshSuuntoHeartRate) owner.changed.add(DataIBI.type);
 }
 
 function hasCalculatedState(activity: ActivityInterface, owner = states.get(activity)): boolean {
@@ -501,6 +552,15 @@ export function finishActivityCalculation(activity: ActivityInterface): void {
   const owner = state(activity);
   owner.stale = false;
   owner.changed.clear();
+}
+
+/** Whole-event summary authority has the former activity window as its scope. */
+export function invalidateCroppedParentSummaries(activity: ActivityInterface, retainedTypes: ReadonlySet<string>): void {
+  for (const event of parents(activity)) {
+    for (const type of event.getStats().keys()) if (!retainedTypes.has(type)) event.removeStat(type);
+    event.powerCurve = undefined;
+    eventStale.set(event, true);
+  }
 }
 
 /** Event aggregation is explicit, preserving independently supplied summary objects. */

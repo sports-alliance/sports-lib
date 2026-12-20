@@ -8,6 +8,7 @@ import { ActivityInterface } from '../activities/activity.interface';
 
 export class Lap extends DurationClassAbstract implements LapInterface {
   public timingValidity?: TimingValidity;
+  public sourceLap?: Readonly<LapJSONInterface>;
   public lapId: number;
   public type: LapTypes;
 

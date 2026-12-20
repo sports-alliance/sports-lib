@@ -11,6 +11,8 @@ import { SwimLengthJSONInterface } from './swim-length.json.interface';
 export interface SwimLengthInterface extends SerializableClassInterface {
   /** Rejected source timing, retained independently of usable values. */
   timingValidity?: TimingValidity;
+  /** Original source row for a clipped, incomplete length. Its totals remain source evidence only. */
+  sourceLength?: Readonly<SwimLengthJSONInterface>;
   index: number;
   lapIndex: number | null;
   startDate: Date;

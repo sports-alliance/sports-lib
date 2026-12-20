@@ -1,0 +1,433 @@
+import { Activity } from './activity';
+import type { ActivityInterface } from './activity.interface';
+import { ActivityParsingOptions } from './activity-parsing-options';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries } from './activity-editing';
+import { recordingTimeline, setRecordingTimeline, type ActivityRecordingTimeline } from './activity-recording-timeline';
+import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
+import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
+import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
+import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
+import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
+import { activeDistanceSegments } from '../events/utilities/distance-intervals';
+import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
+import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
+import { transformRecording, type RecordingTransform, type RecordingWindow } from '../streams/recording-transform';
+import { isInternalStream, isRawIBI } from '../streams/stream-views';
+import type { StreamInterface } from '../streams/stream.interface';
+import { DynamicDataLoader } from '../data/data.store';
+import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-curve';
+import { DataStartEvent } from '../data/data.start-event';
+import { DataStopEvent } from '../data/data.stop-event';
+import { DataStopAllEvent } from '../data/data.stop-all-event';
+import type { DataEvent } from '../data/data.event';
+import { DataDuration } from '../data/data.duration';
+import { DataElapsedTime } from '../data/data.elapsed-time';
+import { DataTimerTime } from '../data/data.timer-time';
+import { DataPause } from '../data/data.pause';
+import { DataFTP } from '../data/data.ftp';
+import { DataMaxHRSetting } from '../data/data.max-hr-setting';
+import { DataPoolLength } from '../data/data.pool-length';
+import { DataSportProfileName } from '../data/data.sport-profile-name';
+import { DataDescription } from '../data/data.description';
+import { DataWeight } from '../data/data.weight';
+import { DataAge } from '../data/data.age';
+import { DataGender } from '../data/data.gender';
+import { Lap } from '../laps/lap';
+import type { LapInterface } from '../laps/lap.interface';
+import { SwimLength } from '../swim-lengths/swim-length';
+import type { SwimLengthInterface } from '../swim-lengths/swim-length.interface';
+import type { StatsClassInterface } from '../stats/stats.class.interface';
+import { isGeneratedStat, markGeneratedStat } from '../stats/generated-stat-ownership';
+
+/** A precise crop is relative to the exact activity start, in milliseconds. */
+export interface PreciseCropOptions { start: number; end: number }
+
+/** Offset alignment locates the source activity's start on the destination elapsed clock. */
+export interface StreamTransferOptions { alignment?: 'absolute' | 'relative' | { offsetMs: number } }
+
+// Only serializable metadata and compact stat values pass through this copy.
+// Recording storage and activity ownership have their own explicit operations.
+function copyValue<T>(value: T): T {
+  if (Array.isArray(value)) {
+    // SAFETY: Array elements in this serializable DTO retain their original types.
+    return value.map(item => copyValue(item)) as T;
+  }
+
+  if (value instanceof Object) {
+    // SAFETY: The DTO's keys and recursively copied values preserve its input shape.
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyValue(item)])) as T;
+  }
+
+  return value;
+}
+
+const retainedStatTypes = new Set([DataFTP.type, DataMaxHRSetting.type, DataPoolLength.type, DataSportProfileName.type, DataWeight.type, DataAge.type, DataGender.type, DataDescription.type]);
+
+function copyStats(source: StatsClassInterface, target: StatsClassInterface, partial = false): void {
+  for (const [type, stat] of source.getStats()) {
+    const generated = isGeneratedStat(source, type);
+
+    if (partial && (!retainedStatTypes.has(type) || generated)) continue;
+    const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copyValue(stat.toJSON()[type]));
+    target.addStat(copy);
+
+    if (generated) markGeneratedStat(target, type, copy);
+  }
+}
+
+function cloneLap(source: LapInterface, start = +source.startDate, end = +source.endDate, partial = start !== +source.startDate || end !== +source.endDate): Lap {
+  const lap = new Lap(new Date(start), new Date(end), source.lapId, source.type);
+  lap.timingValidity = copyValue(source.timingValidity);
+  copyStats(source, lap, partial);
+
+  if (partial || source.sourceLap) lap.sourceLap = Object.freeze(copyValue(source.sourceLap ?? source.toJSON()));
+
+  return lap;
+}
+
+function cloneSwimLength(source: SwimLengthInterface, start = +source.startDate, end = +source.endDate, partial = false): SwimLength {
+  const original = copyValue(source.toJSON());
+
+  const length = SwimLength.fromJSON(partial ? {
+    ...original, startDate: start, endDate: end, strokes: null, elapsedTime: null, timerTime: null,
+    distance: null, avgSpeed: null, avgCadence: null, avgHeartRate: null, maxHeartRate: null, swolf: null, calories: null
+  } : original);
+
+  if (partial || source.sourceLength) length.sourceLength = Object.freeze(copyValue(source.sourceLength ?? original));
+
+  return length;
+}
+
+function copyEvent(event: DataEvent, time = event.timestamp): DataEvent {
+  return EventImporterJSON.getActivityEventFromJSON(copyValue(event.toJSON())).setValue(time);
+}
+
+const timerTypes = [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type];
+
+function cropEvents(activity: ActivityInterface, window: RecordingWindow): DataEvent[] {
+  const { start, end } = window;
+  const events = activity.getAllEvents().filter(event => Number.isFinite(event.timestamp)).slice().sort((a, b) => a.timestamp - b.timestamp);
+  const retained = events.filter(event => event.timestamp * 1000 >= start && event.timestamp * 1000 <= end).map(event => copyEvent(event, (event.timestamp * 1000 - start) / 1000));
+  const previous = events.filter(event => event.timestamp * 1000 < start && timerTypes.includes(event.getType())).pop();
+
+  if (previous && previous.getType() !== DataStartEvent.type && !retained.some(event => event.timestamp === 0 && timerTypes.includes(event.getType())))
+    retained.unshift(copyEvent(previous, 0));
+
+  return retained;
+}
+
+function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform) {
+  const retainSource = prepareSourceEvidence(source, transform), retainFill = prepareImportedFillTimes(source, transform);
+  const retainOwnership = prepareLifecycleCalculationState(source, transform);
+  const ftp = fileFunctionalThresholdPower.get(source), hr = fileHeartRateCalibration.get(source), active = fileActiveDuration.get(source);
+  const evaluations = trainingStressScoreEvaluations.get(source), pool = recordedPoolHeartRate.has(source);
+
+  return (target: ActivityInterface, terminal: number, clone: boolean, whole: boolean): void => {
+    retainSource(target);
+    retainFill(target);
+    retainOwnership(target, terminal, clone);
+    journalWeakMap(fileFunctionalThresholdPower, target);
+    journalWeakMap(fileHeartRateCalibration, target);
+    journalWeakMap(fileActiveDuration, target);
+
+    if (ftp !== undefined) fileFunctionalThresholdPower.set(target, ftp);
+    else fileFunctionalThresholdPower.delete(target);
+
+    if (hr) fileHeartRateCalibration.set(target, { ...hr });
+    else fileHeartRateCalibration.delete(target);
+
+    if (whole || source === target) {
+      if (whole && active !== undefined) fileActiveDuration.set(target, active);
+      else fileActiveDuration.delete(target);
+    }
+
+    const previousPool = recordedPoolHeartRate.has(target);
+    currentEdit()?.undo.push(() => previousPool ? recordedPoolHeartRate.add(target) : recordedPoolHeartRate.delete(target));
+
+    if (pool) recordedPoolHeartRate.add(target);
+    else recordedPoolHeartRate.delete(target);
+
+    if (clone && evaluations) trainingStressScoreEvaluations.set(target, copyValue(evaluations));
+  };
+}
+
+function preserveClosingDisplay(source: readonly StreamInterface[], target: ActivityInterface, index?: number): void {
+  for (const stream of source) {
+    const attached = target.getAllStreams().find(item => item.type === stream.type);
+
+    if (isInternalStream(stream) && attached && isInternalStream(attached)) stream.transferBoundaryDisplay(attached, index);
+  }
+}
+
+/** Independently own the complete original recording and its applicable authority. */
+export function cloneActivity(source: ActivityInterface): Activity {
+  const clock = recordingTimeline(source);
+
+  const target = new Activity(new Date(+source.startDate), new Date(+source.endDate), source.type,
+    EventImporterJSON.getCreatorFromJSON(copyValue(source.creator.toJSON())), new ActivityParsingOptions(source.parseOptions), source.name);
+
+  const id = source.getID();
+
+  if (id !== null) target.setID(id);
+  copyStats(source, target);
+
+  if (source.powerCurve) {
+    const curve = target.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
+    target.powerCurve = curve instanceof DataPowerCurve && source.powerCurve === source.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)
+      ? curve : new DataPowerCurve(copyValue(source.powerCurve.toJSON()[DataPowerCurve.type]));
+  }
+
+  target.intensityZones = source.intensityZones.map(zone => EventImporterJSON.getIntensityZonesFromJSON(copyValue(zone.toJSON())));
+  source.getLaps().forEach(lap => target.addLap(cloneLap(lap)));
+  target.setSwimLengths(source.getSwimLengths().map(length => cloneSwimLength(length)));
+  target.setAllEvents(source.getAllEvents().map(event => copyEvent(event)));
+  target.setDiveSourceRecords(source.getDiveSourceRecords());
+  setRecordingTimeline(target, clock);
+  const streams = source.getAllStreams();
+  withCalculationPreparation(target, () => target.addStreams(streams.map(stream => transformRecording(stream, { shift: 0 }, 0, 0))));
+
+  for (const stream of streams) {
+    const attached = target.getStream(stream.type);
+
+    if (isInternalStream(stream) && isInternalStream(attached)) stream.copyPreparedDisplayTo(attached);
+  }
+
+  preserveClosingDisplay(streams, target);
+  prepareEvidence(source)(target, clock.end, true, true);
+
+  return target;
+}
+
+function timeProjectionEnd(duration: number): number {
+  return duration + Math.max(Number.EPSILON, Math.abs(duration) * Number.EPSILON);
+}
+
+function cropStreams(activity: ActivityInterface, transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean): StreamInterface[] {
+  const duration = transform.window!.end - transform.window!.start;
+  const size = Math.ceil(duration / 1000) + 1;
+
+  return activity.getAllStreams().map(stream => {
+    if (precise || isRawIBI(stream)) return transformRecording(stream, transform, size, timeProjectionEnd(duration));
+    const values = measurementGrid(activity, stream, startDate, endDate);
+    const evidence = stream.getIntervalSupport?.();
+
+    const durations = evidence && rangeActivityGrid(evidence.durations, activity.startDate, startDate, endDate).map((value, index) => {
+      if (value === null) return null;
+      const left = evidence.direction === 'ending' ? index - value : index;
+
+      return left >= 0 && left + value < values.length ? value : null;
+    });
+
+    return transformRecording(stream, transform, size, timeProjectionEnd(duration), { values, support: evidence && { direction: evidence.direction, durations: durations! } });
+  });
+}
+
+function clearWindowStats(activity: ActivityInterface): void {
+  for (const type of activity.getStats().keys()) if (!retainedStatTypes.has(type) || isGeneratedStat(activity, type)) activity.removeStat(type);
+  activity.powerCurve = undefined;
+  // Zone durations describe the former whole recording; their limits remain calibration.
+
+  for (const zone of activity.intensityZones) {
+    for (const key of ['zone1Duration', 'zone2Duration', 'zone3Duration', 'zone4Duration', 'zone5Duration', 'zone6Duration', 'zone7Duration'] as const) Reflect.deleteProperty(zone, key);
+  }
+}
+
+function setCroppedTiming(activity: ActivityInterface, duration: number, sourceActive: number | null | undefined, sourceSpan: number, hadTimers: boolean): void {
+  const elapsed = duration / 1000;
+  activity.addStat(new DataElapsedTime(elapsed));
+  const independent = sourceActive !== null && (hadTimers || sourceActive === undefined || sourceActive === sourceSpan / 1000);
+
+  if (!independent) {
+    fileActiveDuration.set(activity, null);
+
+    return;
+  }
+
+  const timer = hadTimers ? activeDistanceSegments(activity, elapsed).reduce((sum, segment) => sum + segment.end - segment.start, 0) : elapsed;
+  fileActiveDuration.set(activity, timer);
+  activity.addStat(new DataDuration(timer));
+  activity.addStat(new DataTimerTime(timer));
+  activity.addStat(new DataPause(elapsed - timer));
+}
+
+/** Legacy grid crop and precise crop use the same validated before-replacement path. */
+export function cropActivity(activity: ActivityInterface, window: RecordingWindow, precise: boolean, recalculate?: () => void): void {
+  const clock = recordingTimeline(activity);
+  const { start, end } = window;
+  const base = +activity.startDate, duration = end - start;
+  const absoluteStart = clock.originFractionMs + start, absoluteEnd = clock.originFractionMs + end;
+  const startDate = new Date(base + Math.floor(absoluteStart)), endDate = new Date(base + Math.floor(absoluteEnd));
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || !Number.isFinite(+startDate) || !Number.isFinite(+endDate))
+    throw new RangeError('Crop must retain a finite activity interval');
+  const transform = { window, shift: -start, rebaseDistance: precise };
+  const streams = cropStreams(activity, transform, startDate, endDate, precise);
+  const sourceStreams = activity.getAllStreams();
+  const events = cropEvents(activity, window);
+  const evidence = prepareEvidence(activity, transform);
+  const active = fileActiveDuration.has(activity) ? fileActiveDuration.get(activity) : activity.getTimer()?.getValue() ?? activity.getDuration()?.getValue();
+  const dive = precise ? activity.getDiveSourceRecords() : undefined;
+  const hadTimers = activity.getAllEvents().some(event => timerTypes.includes(event.getType()));
+  const whole = start === clock.start && end === clock.end;
+
+  const sourceLaps = activity.getLaps().slice();
+  const retainedLaps = precise ? sourceLaps.filter(lap => +lap.startDate - base <= absoluteEnd && +lap.endDate - base >= absoluteStart) : undefined;
+
+  const laps = retainedLaps?.map(lap => cloneLap(lap, Math.max(+lap.startDate, +startDate), Math.min(+lap.endDate, +endDate),
+    +lap.startDate - base < absoluteStart || +lap.endDate - base > absoluteEnd));
+
+  const lengths = precise ? activity.getSwimLengths().filter(length => +length.startDate - base < absoluteEnd && +length.endDate - base > absoluteStart)
+    .map(length => {
+      const clone = cloneSwimLength(length, Math.max(+length.startDate, +startDate), Math.min(+length.endDate, +endDate),
+        +length.startDate - base < absoluteStart || +length.endDate - base > absoluteEnd);
+
+      const sourceLap = length.lapIndex === null ? undefined : sourceLaps[length.lapIndex - 1];
+      const lapIndex = sourceLap ? retainedLaps!.indexOf(sourceLap) + 1 : 0;
+      const index = lapIndex || null;
+
+      if (index !== clone.lapIndex) {
+        clone.sourceLength ??= Object.freeze(copyValue(length.toJSON()));
+        clone.lapIndex = index;
+      }
+
+      return clone;
+    }) : undefined;
+
+  const replace = (): void => {
+    activity.clearStreams();
+    activity.addStreams(streams);
+    activity.startDate = startDate;
+    activity.endDate = endDate;
+    activity.setAllEvents(events);
+    const retainedStart = Math.max(start, clock.start) - start;
+    const retainedEnd = Math.min(end, clock.end) - start;
+    setRecordingTimeline(activity, { originFractionMs: absoluteStart - Math.floor(absoluteStart), start: retainedStart, end: Math.max(retainedStart, retainedEnd) });
+
+    if (laps) activity.getLaps().splice(0, activity.getLaps().length, ...laps);
+
+    if (lengths) activity.setSwimLengths(lengths);
+
+    if (dive) activity.setDiveSourceRecords({ ...dive, tankUpdates: dive.tankUpdates.filter(record => !record.timestamp || +record.timestamp - base >= absoluteStart && +record.timestamp - base <= absoluteEnd) });
+
+    if (precise && !whole) {
+      clearWindowStats(activity);
+      invalidateCroppedParentSummaries(activity, retainedStatTypes);
+    }
+  };
+
+  const finish = (): void => {
+    evidence(activity, duration, false, whole);
+
+    if (end === clock.end) preserveClosingDisplay(sourceStreams, activity, Math.round(duration / 1000));
+
+    if (precise && !whole) {
+      setCroppedTiming(activity, duration, active, clock.end - clock.start, hadTimers);
+      requalifyCroppedHeartRate(activity);
+    }
+
+    recalculate?.();
+  };
+
+  if (membershipSnapshot in activity) atomicActivityEdit(activity, replace, finish, false);
+  else {
+    replace();
+    finish();
+  }
+}
+
+export function cropPreciseActivity(activity: ActivityInterface, { start, end }: PreciseCropOptions, recalculate: () => void): void {
+  const clock = recordingTimeline(activity);
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || end > clock.end - clock.start)
+    throw new RangeError('Precise crop lies outside the recording timeline');
+  cropActivity(activity, { start: clock.start + start, end: clock.start + end }, true, recalculate);
+}
+
+function alignedShift(source: ActivityInterface, target: ActivityInterface, from: ActivityRecordingTimeline, to: ActivityRecordingTimeline, alignment?: StreamTransferOptions['alignment']): number {
+  const absolute = +source.startDate - +target.startDate + from.originFractionMs - to.originFractionMs;
+  const relative = to.start - from.start;
+
+  if (alignment === undefined) {
+    if (from.start + absolute !== to.start || from.end + absolute !== to.end) throw new RangeError('Different recording timelines require explicit alignment');
+
+    return absolute;
+  }
+
+  const offset = alignment !== 'absolute' && alignment !== 'relative' && alignment !== null ? alignment.offsetMs : undefined;
+
+  const shift = alignment === 'absolute' ? absolute : alignment === 'relative' ? relative :
+    Number.isFinite(offset) ? relative + offset! : NaN;
+
+  if (!Number.isFinite(shift) || from.start + shift < to.start || from.end + shift > to.end) throw new RangeError('Invalid recording alignment');
+
+  return shift;
+}
+
+function explicitSourcePauses(source: ActivityInterface, from: ActivityRecordingTimeline): RecordingWindow[] | undefined {
+  if (fileActiveDuration.get(source) === null || !source.getAllEvents().some(event => timerTypes.includes(event.getType()))) return undefined;
+  const segments = activeDistanceSegments(source, from.end / 1000);
+  const pauses: RecordingWindow[] = [];
+  let cursor = from.start;
+
+  for (const segment of segments) {
+    const start = Math.max(from.start, segment.start * 1000), end = Math.min(from.end, segment.end * 1000);
+
+    if (end <= cursor) continue;
+
+    if (start > cursor) pauses.push({ start: cursor, end: start });
+    cursor = end;
+  }
+
+  if (cursor < from.end) pauses.push({ start: cursor, end: from.end });
+
+  return pauses;
+}
+
+/** Validate every independent replacement before clearing the destination recording. */
+export function transferActivityStreams(target: ActivityInterface, source: ActivityInterface, options: StreamTransferOptions, recalculate: () => void): void {
+  if (source === target) return;
+  const from = recordingTimeline(source), to = recordingTimeline(target);
+  const shift = alignedShift(source, target, from, to, options.alignment);
+  const whole = from.start + shift === to.start && from.end + shift === to.end;
+
+  const transform: RecordingTransform = { shift, sourceBounds: { start: from.start, end: from.end },
+    targetBounds: whole ? undefined : { start: to.start, end: to.end }, sourceDiscontinuities: whole ? undefined : explicitSourcePauses(source, from) };
+
+  const originals = source.getAllStreams();
+
+  if (new Set(originals.map(stream => stream.type)).size !== originals.length) throw new Error('Duplicate transferred stream type');
+  const length = Math.ceil(to.end / 1000) + 1;
+  const streams = originals.map(stream => transformRecording(stream, whole && shift === 0 ? { shift } : transform, length, timeProjectionEnd(to.end)));
+
+  if (streams.some((stream, index) => !isInternalStream(stream) || stream === originals[index]))
+    throw new Error('Transfer requires independently owned replacement recordings');
+  const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform);
+  const events = whole ? source.getAllEvents().map(event => copyEvent(event, (event.timestamp * 1000 + shift) / 1000)) : undefined;
+
+  atomicActivityEdit(target, () => {
+    target.clearStreams();
+    target.addStreams(streams);
+
+    if (events) {
+      target.setAllEvents(events);
+      target.setDiveSourceRecords(source.getDiveSourceRecords());
+
+      for (const type of [DataDuration.type, DataElapsedTime.type, DataTimerTime.type, DataPause.type]) {
+        const stat = source.getStat(type);
+        target.removeStat(type);
+
+        if (stat) {
+          const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copyValue(stat.toJSON()[type]));
+          target.addStat(copy);
+
+          if (isGeneratedStat(source, type)) markGeneratedStat(target, type, copy);
+        }
+      }
+    }
+  }, () => {
+    evidence(target, to.end, false, whole);
+
+    if (whole) preserveClosingDisplay(originals, target, Math.round(to.end / 1000));
+    recalculate();
+  });
+}

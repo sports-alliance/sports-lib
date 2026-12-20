@@ -1,3 +1,4 @@
+import { setRecordingTimeline } from '../../../../activities/activity-recording-timeline';
 import { registerSuuntoHeartRateRefresh } from '../../../../activities/activity-editing';
 import { Event } from '../../../event';
 import { Activity } from '../../../../activities/activity';
@@ -25,9 +26,10 @@ import { DataTimerTime } from '../../../../data/data.timer-time';
 import { DataFusedAltitude } from '../../../../data/data.fused-altitude';
 import { EventUtilities } from '../../../utilities/event.utilities';
 import { DynamicDataLoader } from '../../../../data/data.store';
+import { DataIBI } from '../../../../data/data.ibi';
 import { IBIStream } from '../../../../streams/ibi-stream';
 import { addImportedObservations, addImportedRecordedColumns } from '../import-observations';
-import { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
+import { retainImportedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
 import { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { DataSteps } from '../../../../data/data.steps';
 import { DataPoolLength } from '../../../../data/data.pool-length';
@@ -160,6 +162,10 @@ class SuuntoJSONReader {
               activity.addStat(stat);
             });
           }
+
+          const bounds = suuntoActivityBounds(+activity.startDate, +activity.endDate, activityStartEventSample.TimeISO8601,
+            activityStartEventSamples[index + 1]?.TimeISO8601 ?? fallbackEndTime);
+
           const timing = resolveSuuntoTiming(
             +activity.startDate,
             +activity.endDate,
@@ -171,8 +177,7 @@ class SuuntoJSONReader {
                 ActivityTypes[
                   <keyof typeof ActivityTypes>ImporterSuuntoActivityIds[activityWindows[index].ActivityId]
                 ] !== activity.type),
-            suuntoActivityBounds(+activity.startDate, +activity.endDate, activityStartEventSample.TimeISO8601,
-              activityStartEventSamples[index + 1]?.TimeISO8601 ?? fallbackEndTime)
+            bounds
           );
           this.applyTiming(activity, timing);
           fileActiveDuration.set(activity, timing.active);
@@ -354,6 +359,10 @@ class SuuntoJSONReader {
         const { ibiData, sampleTimes, derived, activityBounds } = selectSuuntoRR(recorded, activity, clockOrigin, rawStart, rawNext ?? rawStop, final, wantsHeartRateClock, fallbackDuration);
         const { events, ranges: pauses } = readSuuntoTimerWindow(timingSource, +activity.startDate, activityBounds, final);
 
+        if (Number.isFinite(activityBounds.start) && Number.isFinite(activityBounds.end) && activityBounds.end >= activityBounds.start &&
+          (activityBounds.start !== 0 || activityBounds.end !== +activity.endDate - +activity.startDate))
+          setRecordingTimeline(activity, { originFractionMs: 0, ...activityBounds });
+
         for (const timer of events) {
           const seconds = timer.time / 1000;
           activity.addEvent(timer.paused ? new DataStopEvent(seconds) : new DataStartEvent(seconds));
@@ -362,10 +371,15 @@ class SuuntoJSONReader {
         const heartRateBoundary = addSuuntoNativeStreams(activity, owned, terminal, pauses, derived, streamSelection?.importAllowSet, SuuntoSampleMapper, addImportedRecordedColumns,
           addImportedObservations, retainImportedSourceEvidence, captureImportedSensorFillTimes);
 
-        registerSuuntoHeartRateRefresh(activity, target => refreshSuuntoHeartRate(target, heartRateBoundary), !streamSelection || streamSelection.outputAllowSet.has(DataHeartRate.type));
+        registerSuuntoHeartRateRefresh(activity, refreshSuuntoHeartRate, !streamSelection || streamSelection.outputAllowSet.has(DataHeartRate.type), heartRateBoundary);
 
-        if (wantsIBI && recorded) activity.addStream(new IBIStream(ibiData.map(value => Number.isFinite(value) ? value : null), sampleTimes, true,
-          { sourceId: 'suunto:RR', discontinuities: pauses, activityBounds }));
+        if (recorded && (wantsIBI || wantsHeartRateClock)) {
+          const beats = new IBIStream(ibiData.map(value => Number.isFinite(value) ? value : null), sampleTimes, true,
+            { sourceId: 'suunto:RR', discontinuities: pauses, activityBounds });
+
+          if (wantsIBI) activity.addStream(beats);
+          else retainImportedNativeSamples(activity, DataIBI.type, beats.getSamples(), beats.getNativeTimingEvidence());
+        }
       });
 
       // Create an event

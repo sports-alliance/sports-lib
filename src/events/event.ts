@@ -60,7 +60,9 @@ export class Event extends DurationClassAbstract implements EventInterface {
 
   removeActivity(activityToRemove: ActivityInterface) {
     this.activities = this.activities.filter(activity => {
-      if (activityToRemove.getID() !== activity.getID()) return true;
+      const id = activityToRemove.getID();
+
+      if (activityToRemove !== activity && (id === null || id !== activity.getID())) return true;
       setEventMembership(activity, this, false);
 
       return false;

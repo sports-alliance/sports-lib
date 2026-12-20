@@ -76,8 +76,9 @@ function getSupport(stream: StreamInterface): Support | undefined {
 }
 
 /** Active elapsed-clock segments. A stop may close an interval, but never bridge a pause. */
-export function activeDistanceSegments(activity: ActivityInterface): Segment[] {
-  const end = Math.max(0, (+activity.endDate - +activity.startDate) / 1000);
+export function activeDistanceSegments(activity: ActivityInterface, duration = (+activity.endDate - +activity.startDate) / 1000): Segment[] {
+  const end = Math.max(0, duration);
+
   const events = activity
     .getAllEvents()
     .filter(

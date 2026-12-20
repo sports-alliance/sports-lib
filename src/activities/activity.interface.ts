@@ -1,3 +1,5 @@
+import type { PreciseCropOptions, StreamTransferOptions } from './activity-lifecycle';
+import type { ActivityRecordingTimeline } from './activity-recording-timeline';
 import { CreatorInterface } from '../creators/creator.interface';
 import { SerializableClassInterface } from '../serializable/serializable.class.interface';
 import { LapInterface } from '../laps/lap.interface';
@@ -37,6 +39,10 @@ export interface ActivityInterface
   hasStaleCalculations?(): boolean;
   recalculate?(): this;
   editAndRecalculate?<T>(edit: () => T): T;
+  clone?(): ActivityInterface;
+  getRecordingTimeline?(): ActivityRecordingTimeline;
+  cropPrecise?(options: PreciseCropOptions): this;
+  transferStreamsFrom?(source: ActivityInterface, options?: StreamTransferOptions): this;
 
   /**
    * Checks if there are data for that stream type

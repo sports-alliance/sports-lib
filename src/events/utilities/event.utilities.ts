@@ -1,3 +1,4 @@
+import { cloneActivity } from '../../activities/activity-lifecycle';
 import { EventInterface } from '../event.interface';
 import { ActivityInterface } from '../../activities/activity.interface';
 import { Event } from '../event';
@@ -16,22 +17,19 @@ import { normalizeActivityMetricSemanticsForStats } from '../../activities/activ
 
 export class EventUtilities {
   public static mergeEvents(events: EventInterface[]): EventInterface {
-    events.sort((eventA: EventInterface, eventB: EventInterface) => {
-      return +eventA.getFirstActivity().startDate - +eventB.getFirstActivity().startDate;
-    });
-    const activities = events
-      .reduce((activitiesArray: ActivityInterface[], event) => {
-        activitiesArray.push(...event.getActivities());
-        return activitiesArray;
-      }, [])
-      .map(activity => {
-        return activity.setID(null);
-      });
+    const ordered = events.slice().sort((a, b) => +a.getFirstActivity().startDate - +b.getFirstActivity().startDate);
+
+    const activities: ActivityInterface[] = ordered.flatMap(event => event.getActivities().map(activity => {
+      const clone: ActivityInterface = cloneActivity(activity);
+
+      return clone.setID(null);
+    }));
+
     const event = new Event(
       `Merged at ${new Date().toISOString()}`,
       activities[0].startDate,
-      activities[activities.length - 1].endDate,
-      events[0].srcFileType,
+      new Date(Math.max(...activities.map(activity => +activity.endDate))),
+      ordered[0].srcFileType,
       Privacy.Private,
       `A merge of 2 or more activities `,
       true
@@ -84,7 +82,7 @@ export class EventUtilities {
   private static regenerateEventStats(event: EventInterface) {
     event.clearStats();
     event.startDate = event.getFirstActivity().startDate;
-    event.endDate = event.getLastActivity().endDate;
+    event.endDate = event.isMerge ? new Date(Math.max(...event.getActivities().map(activity => +activity.endDate))) : event.getLastActivity().endDate;
     const activities = event.getActivities();
     const activityTypes = activities.map(activity => activity.type);
 

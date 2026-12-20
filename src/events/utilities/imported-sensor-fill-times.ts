@@ -1,3 +1,4 @@
+import type { RecordingTransform } from '../../streams/recording-transform';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { DataIBI } from '../../data/data.ibi';
@@ -164,4 +165,27 @@ export function snapshotImportedSensorFillTimes(activity: ActivityInterface): vo
   const evidence = importedSensorFillTimes.get(activity);
 
   if (evidence) currentEdit()?.capture(evidence);
+}
+
+/** Reuse the original display clock, independent of selected stream membership. */
+export function prepareImportedFillTimes(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface) => void {
+  const evidence = importedSensorFillTimes.get(source);
+  const usable = evidence && unchangedRecording(source, evidence.basis);
+
+  const rebase = (indices: Iterable<number>): number[] => Array.from(indices, index => index * 1000)
+    .filter(time => !transform?.window || time >= transform.window.start && time <= transform.window.end)
+    .map(time => Math.round((time + (transform?.shift ?? 0)) / 1000));
+
+  const indices = usable ? rebase(evidence.indices) : undefined;
+  const independent = usable && evidence.independentHeartRateIndices ? rebase(evidence.independentHeartRateIndices) : undefined;
+
+  return target => {
+    journalWeakMap(importedSensorFillTimes, target);
+
+    if (!indices) importedSensorFillTimes.delete(target);
+    else {
+      const times = (positions: number[]): Date[] => positions.map(index => new Date(+target.startDate + index * 1000));
+      captureImportedSensorFillTimes(target, times(indices), evidence?.exclusive, independent && times(independent));
+    }
+  };
 }

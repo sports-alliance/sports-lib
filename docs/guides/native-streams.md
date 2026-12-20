@@ -2,7 +2,7 @@
 
 The native stream foundation introduces activity-relative milliseconds and preserves supplied observations before
 projection. FIT, GPX, TCX, Suunto DeviceLog JSON and Suunto SML activity imports now retain native observations and source evidence. Other import adapters,
-transfer and versioned native JSON are continuing data-preservation work. Existing calculations still use
+lifecycle operations are available on built-in activities; versioned native JSON is continuing data-preservation work. Existing calculations still use
 their established compatibility representations pending the native calculation migration. Async FIT import loads
 its parser and source-specific helpers on demand. Facade and direct named adapters preserve their established invocation contracts,
 including synchronous JSON reads and route export capture.
@@ -111,7 +111,61 @@ Suunto edits to raw IBI re-evaluate the existing qualifying-beat HR source rule 
 A held attached stream retains its activity, and an attached activity retains its parent events so subsequent edits can invalidate
 their calculations. Removing a recording or activity ends that ownership association. Unreferenced activity/stream/event cycles
 are collectable, including during repeated imports in a single asynchronous job.
-The native calculation engine, transfer and versioned persistence are subsequent milestones.
+The native calculation engine and versioned persistence remain subsequent milestones.
+
+### Cropping, cloning, merging and transfer
+
+`ActivityUtilities.cropTime(activity, startDate, endDate)` retains the historical inclusive one-second convention. A fractional
+start advances to the first retained grid slot. This operation keeps the legacy display projection and invalidates generated
+results when necessary. Independent historical summaries are still available to the caller for the legacy crop path.
+
+```typescript
+activity.cropPrecise?.({ start: 1250.125, end: 40250.5 });
+const copy = activity.clone?.();
+const compatible = target.transferStreamsFrom?.(source);
+target.transferStreamsFrom?.(source, { alignment: { offsetMs: 2000 } });
+```
+
+`cropPrecise` accepts finite millisecond offsets relative to the exact activity start, within its recording bounds. The operation
+rebases the native recording and regenerates affected compatibility summaries inside one transaction. `getRecordingTimeline()`
+retains the fractional Date-origin offset and exact start/end bounds. Source observations retain identity and provenance,
+including ordered ties. Cumulative Distance and GNSS Distance start at zero on the first retained valid original measurement;
+its original source value remains in `SampleEvidence.sourceValue`. No new recorded point is inserted at a crop boundary.
+
+An explicitly supported rate or beat can have a measurement timestamp outside the cropped window if the actual interval
+overlaps it. `SampleEvidence.interval.durationMs` remains the original duration; `interval.support` contains the retained
+start and end offsets relative to its original timestamp when support is clipped. Repeated crops intersect that support.
+Raw IBI stays a beat array with original beat-ending identities. Existing one-second interval weights represent only durations
+that fit that projection; the native calculation engine will use the fractional evidence directly. Timer state at the start,
+recording breaks, acquisition clocks, sensor counters and detached importer evidence retain their transformed positions.
+Partial laps and incomplete swim lengths retain their original rows as `sourceLap` and `sourceLength`; the partial rows do not
+inherit whole-window summary totals. Pool length identity and stroke classification remain available. Historical JSON support
+for this new in-memory source evidence is part of the upcoming versioned native serialization slice.
+
+Cloning preserves independently applicable source statistics, calibration, original recordings, recorded intervals, laps,
+lengths and timer events. A merged event independently owns its cloned activities. Each keeps its native timeline and original
+measurement IDs; merged activity IDs are newly assignable, and original source activity IDs are unchanged. Display filters
+are transient and independently attachable. A clone does not inherit the source's active filter; the source and its filter are
+unchanged. A shared terminal display value may be retained on the same logical timeline without adding measurement support.
+
+`transferStreamsFrom` validates every replacement before replacing the target's streams and recalculating. Identical exact
+activity timelines need no alignment. The `absolute` option preserves original absolute position; `relative` aligns the source
+activity start to the target activity start; `{ offsetMs }` locates that start relative to the target's elapsed origin. Alignment
+must place the complete source timeline inside the destination. An overlapping-only transfer requires an explicit crop first.
+Whole-timeline transfers preserve source timer events, usable source duration evidence and detached sensor evidence. Partial
+transfers retain the destination's timer timeline and carry original source pauses, recording bounds and discontinuities in the
+transferred recording. The target's own unrelated summary authority remains independent. A failed transfer restores its prior
+streams, summaries, revisions, aliases and cached views. Structural providers without the library-owned transaction capability
+can still use their historical stream APIs.
+
+For confirmed running-pace exclusion instructions, a precise crop intersects each confirmed half-open time range with the
+retained activity window and subtracts the crop start, discarding empty intersections. Explicit associations to retained native
+observation IDs survive; excluded observations themselves are never removed or changed. Clones copy the instructions
+independently, merges retain them on their respective activity timelines, and aligned transfer shifts source recording-dependent
+instructions with the transferred recording. Obsolete destination recording-dependent instructions must be replaced with this
+source set when the versioned schema is implemented. Timeline-independent calibration remains independent. An unconfirmed
+sport-consistency diagnostic never becomes an exclusion. The following native JSON and calculation-engine slices implement
+and verify persistence and numerical effect of these instruction transformations.
 
 
 Filters receive detached arrays and may return an altered read result without affecting stored measurements.
@@ -220,7 +274,7 @@ that override applies. Otherwise the native HR stream uses the direct sensor rea
 stream and compatibility chart. Invalid supplied beats retain their original position in an imported raw IBI stream; a timestamp-only invalid beat at a shared boundary belongs to the later leg, while a positive interval crossing that boundary remains eligible for clipped overlap in both legs. Raw IBI native sampling retains explicit pause discontinuities, including on clones. RR analysis and HR qualification use the same precise `activityBounds` evidence. Distinct fractional pause and resume times remain distinct during timer validation and event creation. Incoming legs inherit an active pause from the same chronologically ordered source events.
 Legacy cumulative IBI arrays continue to work. Full and selective imports retain each requested sensor's original
 observations and compatibility fill clock. Reparse original DeviceLog JSON to recover this evidence from older projected
-activity JSON. Native serialization and transfer remain subsequent data-preservation work. The synchronous `SuuntoSampleMapper`
+activity JSON. Native serialization remains subsequent data-preservation work. The synchronous `SuuntoSampleMapper`
 export retains the established field mapping and conversion contract. Suunto JSON native collection and summary mapping load asynchronously when requested.
 
 ## Suunto SML observations

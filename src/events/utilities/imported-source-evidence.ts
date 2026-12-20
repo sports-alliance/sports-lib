@@ -1,3 +1,4 @@
+import { RecordingTransform, intersectRecordingWindow, transformSamples, transformTiming } from '../../streams/recording-transform';
 import { currentEdit, journalWeakMap } from '../../streams/recording-edits';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { NativeObservations, NativeObservationColumns, NativeSample, NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
@@ -50,4 +51,23 @@ export function snapshotImportedSourceEvidence(activity: ActivityInterface): voi
   const byType = recordings.get(activity);
 
   if (byType) currentEdit()?.capture(byType);
+}
+
+/** Capture the immutable source associations before the activity's membership changes. */
+export function prepareSourceEvidence(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface) => void {
+  const prior = recordings.get(source);
+
+  const prepared = prior && new Map(Array.from(prior, ([type, recording]) => {
+    if (!transform) return [type, recording] as const;
+    const samples = importedSourceEvidence(source, type)!.samples;
+
+    return [type, new NativeObservations(transformSamples(type, samples, intersectRecordingWindow(recording.timing, transform)), transformTiming(recording.timing, transform))] as const;
+  }));
+
+  return target => {
+    journalWeakMap(recordings, target);
+
+    if (prepared) recordings.set(target, new Map(prepared));
+    else recordings.delete(target);
+  };
 }

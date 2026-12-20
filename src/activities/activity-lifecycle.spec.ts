@@ -1,0 +1,236 @@
+import { Activity } from './activity';
+import { ActivityTypes } from './activity.types';
+import { ActivityParsingOptions } from './activity-parsing-options';
+import { recordingTimeline, setRecordingTimeline } from './activity-recording-timeline';
+import { Creator } from '../creators/creator';
+import { Stream } from '../streams/stream';
+import { IBIStream } from '../streams/ibi-stream';
+import { isNativeStream } from '../streams/stream-views';
+import { DataStartEvent } from '../data/data.start-event';
+import { DataStopEvent } from '../data/data.stop-event';
+import { DataPowerAvg } from '../data/data.power-avg';
+import { DataDistance } from '../data/data.distance';
+import { DataTimerTime } from '../data/data.timer-time';
+import { DataDuration } from '../data/data.duration';
+import { Event } from '../events/event';
+import { EventUtilities } from '../events/utilities/event.utilities';
+import { ActivityUtilities } from '../events/utilities/activity.utilities';
+import { FileType } from '../events/adapters/file-type.enum';
+import { importedSourceEvidence, retainImportedNativeSamples } from '../events/utilities/imported-source-evidence';
+import { Lap } from '../laps/lap';
+import { LapTypes } from '../laps/lap.types';
+import { SwimLength } from '../swim-lengths/swim-length';
+import type { ActivityInterface } from './activity.interface';
+
+const activity = (start = 0, end = 5000, type = ActivityTypes.Cycling) => new Activity(new Date(start), new Date(end), type,
+  new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+
+function native(source: ActivityInterface, type: string) {
+  const stream = source.getStream(type);
+
+  if (!isNativeStream(stream)) throw new Error('Expected native stream');
+
+  return stream;
+}
+
+it('crops fractional ordered samples, rebases distance and retains genuine overlapping interval support', () => {
+  const source = activity();
+
+  const power = Stream.fromSamples('Power', [
+    { id: 'outside', time: 1000, value: 100, origin: 'recorded' },
+    { id: 'first', time: 1250.25, value: 200, origin: 'recorded', evidence: { sourceRecordId: 7, sourceClockTimeMs: 1250.5 } },
+    { id: 'zero', time: 1250.25, value: 0, origin: 'recorded' },
+    { id: 'last', time: 2700, value: 210, origin: 'recorded' }
+  ], { discontinuities: [{ start: 1000, end: 2000 }], counterObservations: [{ time: 2500, value: 700 }] });
+
+  const speed = Stream.fromSamples('Speed', [2000, 4000].map((time, id) => ({ id, time, value: 4, origin: 'calculated', evidence: { interval: { direction: 'ending', durationMs: 2000 } } })));
+  source.addStreams([power, speed, Stream.fromSamples('Distance', [
+    { id: 9, time: 1250.25, value: 100, origin: 'recorded' }, { id: 10, time: 2700, value: 115, origin: 'recorded' }
+  ]), new IBIStream([1000, 1000, 1000], [1500, 2500, 3500])]);
+  source.addEvent(new DataStopEvent(1));
+  source.addEvent(new DataStartEvent(2));
+  source.addStat(new DataDistance(999));
+  source.cropPrecise({ start: 1250.125, end: 3300.5 });
+  expect(source.getRecordingTimeline()).toEqual({ originFractionMs: 0.125, start: 0, end: 2050.375 });
+  expect(native(source, 'Power').getSamples().map(({ id, time, value }) => [id, time, value])).toEqual([
+    ['first', 0.125, 200], ['zero', 0.125, 0], ['last', 1449.875, 210]
+  ]);
+  expect(native(source, 'Power').getSamples()[0].evidence).toMatchObject({ sourceRecordId: 7, sourceClockTimeMs: 0.375 });
+  expect(native(source, 'Power').getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 749.875 }]);
+  expect(native(source, 'Power').getNativeTimingEvidence()?.counterObservations).toEqual([{ time: 1249.875, value: 700 }]);
+  expect(native(source, 'Distance').getSamples().map(s => [s.id, s.value, s.evidence?.sourceValue])).toEqual([[9, 0, 100], [10, 15, 115]]);
+  expect(native(source, 'Speed').getSamples().map(s => [s.time, s.evidence?.interval])).toEqual([
+    [749.875, { direction: 'ending', durationMs: 2000, support: { startOffsetMs: -749.875, endOffsetMs: 0 } }],
+    [2749.875, { direction: 'ending', durationMs: 2000, support: { startOffsetMs: -2000, endOffsetMs: -699.5 } }]
+  ]);
+  expect(native(source, 'IBI').getSamples().map(s => [s.id, s.time, s.value])).toEqual([[0, 249.875, 1000], [1, 1249.875, 1000], [2, 2249.875, 1000]]);
+  expect(source.getAllEvents().map(event => [event.getType(), event.timestamp])).toEqual([[DataStopEvent.type, 0], [DataStartEvent.type, 0.749875]]);
+  expect(source.getStat(DataTimerTime.type)?.getValue()).toBeCloseTo(1.3005, 6);
+  expect(source.getStat(DataDistance.type)?.getValue()).toBe(15);
+  expect(power.getSamples()[0].id).toBe('outside');
+  expect(() => native(source, 'Power').insertSample?.({ id: 'outside', time: 100, value: 1 })).toThrow();
+});
+
+it('intersects previously clipped support during successive fractional crops', () => {
+  const source = activity();
+  source.addStream(Stream.fromSamples('Speed', [{ id: 'rate', time: 4000, value: 3, evidence: { interval: { direction: 'ending', durationMs: 4000 } } }]));
+  source.cropPrecise({ start: 1000.125, end: 3500.25 });
+  source.cropPrecise({ start: 500.125, end: 2000.125 });
+  const sample = native(source, 'Speed').getSamples()[0];
+  expect(sample).toMatchObject({ id: 'rate', time: 2499.75, evidence: { interval: { durationMs: 4000, support: { startOffsetMs: -2499.75, endOffsetMs: -999.75 } } } });
+  expect(source.getRecordingTimeline()).toEqual({ originFractionMs: 0.25, start: 0, end: 1500 });
+  expect(native(source, 'Speed').getData().every(value => value === null)).toBe(true);
+});
+
+it('keeps the legacy grid convention and native identities without persisting display fills as observations', () => {
+  const source = activity();
+  const heart = Stream.fromSamples('Heart Rate', [{ id: 'a', time: 2000, value: 120 }, { id: 'b', time: 3000.25, value: 130 }]);
+  source.addStream(heart);
+  ActivityUtilities.cropTime(source, new Date(1250), new Date(4000));
+  expect(+source.startDate).toBe(2000);
+  expect(native(source, 'Heart Rate').getSamples().map(s => [s.id, s.time])).toEqual([['a', 0], ['b', 1000.25]]);
+  expect(source.getStream('Heart Rate').getData()).toEqual([120, 130]);
+});
+
+it('owns independently cloned summaries, raw beats, interval evidence, filters and event membership', () => {
+  const source = activity();
+  source.setID('source');
+  const power = Stream.fromSamples('Power', [{ id: 'x', time: 1000.125, value: 100 }, { id: 'y', time: 1000.125, value: 0 }]);
+  power.useFilter({ filterData: values => values.map(value => value === null ? null : value * 2) });
+  source.addStreams([power, new IBIStream([800, 900], [800, 2800])]);
+  source.addStat(new DataPowerAvg(42));
+  source.addEvent(new DataStopEvent(2));
+  const lap = new Lap(new Date(0), new Date(5000), 7, LapTypes.Manual);
+  source.addLap(lap);
+  retainImportedNativeSamples(source, 'Power', [{ id: 'detached', time: 1200, value: null, validity: 'invalid', origin: 'recorded' }], { compressedPowerCounters: [{ time: 1250, value: 19 }] });
+  const clone = source.clone();
+  expect(clone.getID()).toBe('source');
+  expect(clone.creator).not.toBe(source.creator);
+  expect(clone.getStat(DataPowerAvg.type)).not.toBe(source.getStat(DataPowerAvg.type));
+  expect(clone.getStat(DataPowerAvg.type)?.getValue()).toBe(42);
+  expect(clone.getLaps()[0]).not.toBe(lap);
+  expect(clone.getAllEvents()[0]).not.toBe(source.getAllEvents()[0]);
+  expect(native(clone, 'Power').getSamples()).toEqual(power.getSamples());
+  expect(native(clone, 'IBI').getSamples()).toEqual(native(source, 'IBI').getSamples());
+  expect(clone.getStream('Power').hasFilter()).toBe(false);
+  expect(power.hasFilter()).toBe(true);
+  expect(importedSourceEvidence(clone, 'Power')).toEqual(importedSourceEvidence(source, 'Power'));
+  native(clone, 'Power').updateSample?.('x', 300);
+  expect(power.getSamples()[0].value).toBe(100);
+  const a = new Event('A', source.startDate, source.endDate, FileType.FIT);
+  const b = new Event('B', new Date(10000), new Date(15000), FileType.FIT);
+  const second = activity(10000, 15000);
+  a.addActivity(source);
+  b.addActivity(second);
+  const ordered = [b, a];
+  const merged = EventUtilities.mergeEvents(ordered);
+  expect(ordered).toEqual([b, a]);
+  expect(source.getID()).toBe('source');
+  expect(a.getFirstActivity()).toBe(source);
+  expect(merged.getFirstActivity()).not.toBe(source);
+  expect(merged.getFirstActivity().getID()).toBeNull();
+  const children = merged.getActivities().slice();
+  native(children[0], 'Power').updateSample?.('x', 333);
+  expect(power.getSamples()[0].value).toBe(100);
+  merged.removeActivity(children[0]);
+  expect(merged.getActivities()).toEqual([children[1]]);
+});
+
+it('validates explicit alignment and rolls back a failed transfer before losing old recordings', () => {
+  const input = activity(10000, 14000);
+
+  const source = Stream.fromSamples('Power', [{ id: 'p', time: 100.25, value: 0 }, { id: 'q', time: 100.25, value: 200 }], {
+    discontinuities: [{ start: 1000, end: 2000 }]
+  });
+
+  input.addStream(source);
+  input.addStat(new DataPowerAvg(100));
+  const target = activity(0, 10000);
+  const prior = new Stream('Power', [150, 150]);
+  target.addStream(prior);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(target);
+  const summary = target.getStat(DataPowerAvg.type), views = prior.getData(), membership = target.getAllStreams();
+  expect(() => target.transferStreamsFrom(input)).toThrow('alignment');
+  expect(() => target.transferStreamsFrom(input, { alignment: { offsetMs: 8000 } })).toThrow('alignment');
+
+  for (const offsetMs of [null, false, '2000']) {
+    // JavaScript callers are not constrained by the TypeScript signature.
+    // @ts-expect-error JavaScript can supply an invalid offset regardless of the declaration.
+    expect(() => target.transferStreamsFrom(input, { alignment: { offsetMs } })).toThrow('alignment');
+    expect(target.getStream('Power')).toBe(prior);
+    expect(target.getStat(DataPowerAvg.type)).toBe(summary);
+  }
+
+  const generate = jest.spyOn(ActivityUtilities, 'generateMissingStreamsAndStatsForActivity').mockImplementation(() => { throw new Error('late calculation'); });
+
+  try {
+    expect(() => target.transferStreamsFrom(input, { alignment: { offsetMs: 2000 } })).toThrow('late calculation');
+  } finally { generate.mockRestore(); }
+
+  expect(target.getAllStreams()).toEqual(membership);
+  expect(target.getStream('Power')).toBe(prior);
+  expect(target.getStat(DataPowerAvg.type)).toBe(summary);
+  expect(prior.getData()).toBe(views);
+  target.transferStreamsFrom(input, { alignment: { offsetMs: 2000 } });
+  expect(native(target, 'Power').getSamples().map(s => [s.id, s.time, s.value])).toEqual([['p', 2100.25, 0], ['q', 2100.25, 200]]);
+  expect(native(target, 'Power').getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 2000 }, { start: 3000, end: 4000 }, { start: 6000, end: 10000 }]);
+  expect(source.getSamples()[0].time).toBe(100.25);
+});
+
+it('checks fractional source bounds even when compatibility Dates coincide', () => {
+  const source = activity(), target = activity();
+  source.addStream(Stream.fromSamples('Power', [{ id: 1, time: 1000.25, value: 100 }]));
+  setRecordingTimeline(source, { originFractionMs: 0, start: 0.125, end: 5000 });
+  expect(() => target.transferStreamsFrom(source)).toThrow('alignment');
+  target.transferStreamsFrom(source, { alignment: 'absolute' });
+  expect(native(target, 'Power').getSamples()[0].time).toBe(1000.25);
+  expect(recordingTimeline(target).start).toBe(0);
+});
+
+it('retains independent events and source evidence through aligned transfer, including pause windows', () => {
+  const source = activity(10000, 14000), target = activity(0, 10000);
+  source.addStream(Stream.fromSamples('Heart Rate', [{ id: 'a', time: 125.25, value: 120 }, { id: 'b', time: 3500.125, value: 135 }]));
+  source.addEvent(new DataStopEvent(1));
+  source.addEvent(new DataStartEvent(2));
+  retainImportedNativeSamples(source, 'Power', [{ id: 'hidden', time: 1000.25, value: null, validity: 'invalid', origin: 'recorded' }],
+    { compressedPowerCounters: [{ time: 1250.25, value: 119 }] });
+  const stop = new DataStopEvent(8);
+  target.addEvent(stop);
+  target.transferStreamsFrom(source, { alignment: { offsetMs: 2000 } });
+  expect(target.getAllEvents()).toEqual([stop]);
+  expect(native(target, 'Heart Rate').getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 2000 }, { start: 3000, end: 4000 }, { start: 6000, end: 10000 }]);
+  expect(importedSourceEvidence(target, 'Power')?.samples[0].time).toBe(3000.25);
+  expect(importedSourceEvidence(target, 'Power')?.timing?.compressedPowerCounters).toEqual([{ time: 3250.25, value: 119 }]);
+  expect(importedSourceEvidence(source, 'Power')?.samples[0].time).toBe(1000.25);
+  target.cropPrecise({ start: 2500.125, end: 4500 });
+  expect(importedSourceEvidence(target, 'Power')?.samples[0].time).toBe(500.125);
+  expect(Object.isFrozen(importedSourceEvidence(target, 'Power')?.samples[0])).toBe(true);
+});
+
+it('does not donate an unsituated source timer summary to a shorter crop', () => {
+  const source = activity();
+  source.addStat(new DataTimerTime(3));
+  source.addStat(new DataDuration(3));
+  source.cropPrecise({ start: 1000, end: 4000 });
+  expect(source.getStat(DataTimerTime.type)).toBeUndefined();
+  expect(source.getStat(DataDuration.type)).toBeUndefined();
+});
+
+it('clips pool rows without donating a partial length total', () => {
+  const source = activity(0, 5000, ActivityTypes.Swimming);
+
+  for (const [index, startDate, endDate] of [[0, 0, 2000], [1, 2000, 4000]]) {
+    source.addSwimLength(SwimLength.fromJSON({ index, lapIndex: 1, startDate, endDate, type: 'active', stroke: 'freestyle', strokes: 10,
+      elapsedTime: 2, timerTime: 2, distance: 25, poolLength: 25, avgSpeed: 12.5, avgCadence: 30, avgHeartRate: 120, maxHeartRate: 125, swolf: 12, calories: 2 }));
+  }
+
+  source.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+  source.addStat(new DataDuration(5));
+  source.cropPrecise({ start: 500, end: 4000 });
+  const lengths = source.getSwimLengths();
+  expect(lengths.map(length => [+length.startDate, +length.endDate, length.distance?.getValue() ?? null, length.strokes])).toEqual([[500, 2000, null, null], [2000, 4000, 25, 10]]);
+  expect(lengths[0].sourceLength?.distance).toBe(25);
+  expect(lengths[0].sourceLength?.startDate).toBe(0);
+  expect(source.getLaps()[0].lapId).toBe(1);
+  expect(+source.getLaps()[0].startDate).toBe(500);
+});

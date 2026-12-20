@@ -1,3 +1,5 @@
+import { cloneActivity, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
+import { recordingTimeline, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { StatsUtilities } from '../stats/stats.utilities';
 import { ActivityInterface } from './activity.interface';
 import { LapInterface } from '../laps/lap.interface';
@@ -239,6 +241,30 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       this.attachStream(replacement);
       this.streams.splice(index, 0, this.streams.pop()!);
     }, { libraryOwned: isInternalStream(replacement) });
+  }
+
+  /** Independently own the recording, source evidence and activity metadata. */
+  clone(): Activity {
+    return cloneActivity(this);
+  }
+
+  /** Exact source-relative bounds, including any fractional Date-origin offset. */
+  getRecordingTimeline(): ActivityRecordingTimeline {
+    return Object.freeze({ ...recordingTimeline(this) });
+  }
+
+  /** Crop on the original millisecond clock, preserving measurement identity and clipped support. */
+  cropPrecise(options: PreciseCropOptions): this {
+    cropPreciseActivity(this, options, () => this.recalculateEditedActivity());
+
+    return this;
+  }
+
+  /** Atomically replace streams from an independent recording and refresh dependent results. */
+  transferStreamsFrom(source: ActivityInterface, options: StreamTransferOptions = {}): this {
+    transferActivityStreams(this, source, options, () => this.recalculateEditedActivity());
+
+    return this;
   }
 
   /** Whether a consumer edit invalidated generated results. */

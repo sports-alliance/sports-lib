@@ -10,6 +10,11 @@ export type {
 export { SportsLib } from './sports-lib';
 
 export * from './activities/activity.interface';
+
+export type { PreciseCropOptions, StreamTransferOptions } from './activities/activity-lifecycle';
+
+export type { ActivityRecordingTimeline } from './activities/activity-recording-timeline';
+
 export { normalizeActivityMetricSemanticsForStats } from './activities/activity.metric-semantics';
 export * from './activities/activity-parsing-options';
 export * from './activities/activity.json.interface';

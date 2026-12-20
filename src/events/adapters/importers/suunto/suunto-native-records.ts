@@ -1,3 +1,4 @@
+import type { ImportedHeartRateBoundary } from '../../../../activities/activity-editing';
 import type { ActivityInterface } from '../../../../activities/activity.interface';
 import { ActivityTypesHelper } from '../../../../activities/activity.types';
 import { DataAltitude } from '../../../../data/data.altitude';
@@ -319,12 +320,6 @@ function projectInvalidZero(stream: Stream, projectionEnd: number): void {
   stream.setCompatibilityTransform(projection);
 }
 
-interface HeartRateBoundary {
-  index: number;
-  independentEligible: boolean;
-  closing?: Reading;
-}
-
 /** Capture each independently supplied field before projection. Only requested types receive native columns. */
 export function addSuuntoNativeStreams(
   activity: ActivityInterface,
@@ -338,7 +333,7 @@ export function addSuuntoNativeStreams(
   attachDerived: typeof addImportedObservations,
   retain: typeof retainImportedSourceEvidence,
   captureFillTimes: typeof captureImportedSensorFillTimes
-): HeartRateBoundary {
+): ImportedHeartRateBoundary {
   const mappings = new Map(sampleMappings.map(mapping => [mapping.sampleField, mapping]));
   const recordings = new Map<string, Recording>();
   const rawPositions = new Map<string, Recording>();
@@ -511,7 +506,7 @@ export function addSuuntoNativeStreams(
 
   captureFillTimes(activity, eligibleTimes, false, independentTimes);
 
-  return { index: terminalIndex, independentEligible: terminalIndependentEligible, closing: terminalReadings.get(DataHeartRate.type) };
+  return { time: terminalTime ? terminalTime.timestamp - start + terminalTime.fraction : undefined, index: terminalIndex, independentEligible: terminalIndependentEligible, closing: terminalReadings.get(DataHeartRate.type) };
 }
 
 export { getStats, setIntensityZones, getSettings } from './suunto-summary';
@@ -521,12 +516,13 @@ export { readSuuntoTimingSource, resolveSuuntoTiming, readSuuntoTimerWindow, suu
 export { resolveSuuntoMultisportLaps } from './suunto-laps';
 
 /** Reuse the importer's existing causal filter and source-selection threshold. */
-export function refreshSuuntoHeartRate(activity: ActivityInterface, boundary: HeartRateBoundary): void {
+export function refreshSuuntoHeartRate(activity: ActivityInterface, boundary: ImportedHeartRateBoundary): void {
   const heart = activity.getAllStreams().find(stream => stream.type === DataHeartRate.type);
   const beats = activity.getAllStreams().find(stream => stream.type === DataIBI.type);
-  const source = beats && isInternalStream(beats) ? beats.getNativeTimingEvidence() : undefined;
+  const detached = !beats ? importedSourceEvidence(activity, DataIBI.type) : undefined;
+  const source = beats && isInternalStream(beats) ? beats.getNativeTimingEvidence() : detached?.timing;
   const bounds = source?.activityBounds ?? { start: 0, end: +activity.endDate - +activity.startDate };
-  const samples = beats && isRawIBI(beats) && isInternalStream(beats) ? beats.getSamples() : [];
+  const samples = beats && isRawIBI(beats) && isInternalStream(beats) ? beats.getSamples() : detached?.samples ?? [];
 
   const derived = deriveSuuntoHeartRate(bounds.end - bounds.start, samples.map(sample => sample.validity === 'valid' ? sample.value ?? NaN : NaN),
     samples.map(sample => sample.time - bounds.start), bounds.start);

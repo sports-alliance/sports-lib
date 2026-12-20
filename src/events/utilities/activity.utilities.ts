@@ -1,9 +1,10 @@
+import { cropActivity } from '../../activities/activity-lifecycle';
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import { getImportedSensorFillTimes, hasExclusiveImportedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { activityTimeGrid } from '../../activities/activity-time-grid';
-import { measurementGrid, measurementValues, measurementPositions, measurementSamplesByDuration, withOwnedBoundaryStreams } from '../../activities/activity-stream-data';
+import { measurementValues, measurementPositions, measurementSamplesByDuration, withOwnedBoundaryStreams } from '../../activities/activity-stream-data';
 import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
 import { powerIntervals, meanMaxPower } from './power-intervals';
 import type { PowerCoverage } from '../../activities/power-coverage';
@@ -216,7 +217,6 @@ import { DataGroundContactTimeMin } from '../../data/data.ground-contact-time-mi
 import { DataIBI } from '../../data/data.ibi';
 import { IBIStream } from '../../streams/ibi-stream';
 import { addMissingRRStats } from './activity-rr';
-import { isRRIntervalInBounds } from './rr-timing';
 import { DataGroundContactTimeBalanceLeft } from '../../data/data-ground-contact-time-balance-left';
 import { DataGroundContactTimeBalanceRight } from '../../data/data-ground-contact-time-balance-right';
 import {
@@ -729,7 +729,7 @@ export class ActivityUtilities {
    * Crops inclusively within the original activity, rebasing events and preserving the initial timer state.
    * A fractional start advances to the first retained one-second sample. Invalid/empty ranges throw before mutation.
    * Raw IBI uses beat timestamps; overlapping boundary intervals retain coverage evidence and rebased end times.
-   * Existing summary stats are unchanged; callers remain responsible for refreshing cropped summaries.
+   * Independent historical summaries remain available; callers refresh invalidated generated summaries.
    * @param activity
    * @param startDate
    * @param endDate
@@ -746,74 +746,9 @@ export class ActivityUtilities {
     if (!Number.isFinite(+croppedStart) || !Number.isFinite(+croppedEnd) || +croppedStart > +croppedEnd) {
       throw new RangeError('Crop must retain at least one timestamp within the activity');
     }
-    const startSeconds = (+croppedStart - +activity.startDate) / 1000;
-    const endSeconds = (+croppedEnd - +activity.startDate) / 1000;
-    const timerTypes = [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type];
-    const events = activity
-      .getAllEvents()
-      .filter(event => Number.isFinite(event.timestamp))
-      .slice()
-      .sort((a, b) => a.timestamp - b.timestamp);
-    const cloneAt = (event: DataEvent, seconds: number): DataEvent =>
-      Object.assign(Object.create(Object.getPrototypeOf(event)), event).setValue(seconds);
-    const croppedEvents = events
-      .filter(event => event.timestamp >= startSeconds && event.timestamp <= endSeconds)
-      .map(event => cloneAt(event, event.timestamp - startSeconds));
-    const previousTimer = events
-      .filter(event => event.timestamp < startSeconds && timerTypes.includes(event.getType()))
-      .pop();
-    // A crop beginning inside a pause must not default to an active timer. Retain the
-    // existing stop kind, without changing shared source event objects or other payloads.
-    if (
-      previousTimer &&
-      previousTimer.getType() !== DataStartEvent.type &&
-      !croppedEvents.some(event => event.timestamp === 0 && timerTypes.includes(event.getType()))
-    ) {
-      croppedEvents.unshift(cloneAt(previousTimer, 0));
-    }
 
-    activity.getAllStreams().forEach(stream => {
-      if (isRawIBI(stream)) {
-        const samples = stream.getStreamDataByDuration().filter(sample =>
-          isRRIntervalInBounds(
-            { time: sample.time, interval: sample.value ?? NaN },
-            startSeconds * 1000,
-            endSeconds * 1000
-          )
-        );
-        activity.removeStream(stream);
-        activity.addStream(
-          new IBIStream(
-            samples.map(sample => sample.value),
-            samples.map(sample => sample.time - startSeconds * 1000)
-          )
-        );
-        return;
-      }
-      // Supply both bounds so one-sided crops retain the same inclusive sample clock.
+    cropActivity(activity, { start: +croppedStart - +activity.startDate, end: +croppedEnd - +activity.startDate }, false);
 
-      const trimmedStreamData = measurementGrid(activity, stream, croppedStart, croppedEnd).slice();
-      const evidence = stream.getIntervalSupport?.();
-      let croppedEvidence;
-      if (evidence) {
-        // Apply exactly the existing crop's boundary convention to the parallel weights.
-        const durations = activity
-          .getStreamData(new Stream(stream.type, evidence.durations), croppedStart, croppedEnd)
-          .map((duration, index) => {
-            if (duration === null) return null;
-            const left = evidence.direction === 'ending' ? index - duration : index;
-            const right = left + duration;
-            return left < 0 || right >= trimmedStreamData.length ? null : duration;
-          });
-        croppedEvidence = { direction: evidence.direction, durations };
-      }
-      activity.removeStream(stream);
-      activity.addStream(new Stream(stream.type, trimmedStreamData, croppedEvidence));
-    });
-
-    activity.setAllEvents(croppedEvents);
-    activity.startDate = croppedStart;
-    activity.endDate = croppedEnd;
     return activity;
   }
 

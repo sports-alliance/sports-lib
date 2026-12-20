@@ -747,3 +747,21 @@ it.each([true, false])('restores a shared closing HR display at threshold fallba
     expect(native(incoming, DataHeartRate.type).getSamples()[0].value).toBe(132);
   }
 });
+
+it('requalifies recorded HR after precise cropping in full, HR-only and HR-plus-IBI imports', async () => {
+  const data = source([activityStart(0), record(0, { HR: 2 }), record(1000, { Power: 200 }), record(5000, { HR: 2.1 }), stop(10000)], 10, { Data: Array(11).fill(771) });
+  const results = [];
+
+  for (const include of [undefined, [DataHeartRate.type], [DataHeartRate.type, DataIBI.type]]) {
+    const child = (await parse(data, include)).getFirstActivity();
+    const standalone = child.clone!();
+    expect(native(child, DataHeartRate.type).getSamples()).toHaveLength(11);
+    standalone.cropPrecise!({ start: 0, end: 8000 });
+    expect(native(standalone, DataHeartRate.type).getSamples().map(sample => [sample.time, sample.value, sample.origin])).toEqual([[0, 120, 'recorded'], [5000, 126, 'recorded']]);
+    expect(native(child, DataHeartRate.type).getSamples()).toHaveLength(11);
+    results.push(native(standalone, DataHeartRate.type).getSamples());
+  }
+
+  expect(results[0]).toEqual(results[1]);
+  expect(results[0]).toEqual(results[2]);
+});

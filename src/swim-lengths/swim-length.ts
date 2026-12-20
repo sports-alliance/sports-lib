@@ -12,6 +12,7 @@ export type SwimLengthInit = Omit<SwimLengthInterface, 'toJSON'>;
 
 export class SwimLength implements SwimLengthInterface {
   timingValidity?: TimingValidity;
+  sourceLength?: Readonly<SwimLengthJSONInterface>;
   index!: number;
   lapIndex!: number | null;
   startDate!: Date;

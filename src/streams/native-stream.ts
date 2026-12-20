@@ -213,7 +213,6 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
   const owned = {
     ...copyFields(timing, ['sourceId', 'sensorId', 'timestampPrecisionMs', 'nominalFrequencyHz']),
     acquisitionClock: clock,
-    activityBounds: activityBounds && Object.freeze(copyFields(activityBounds, ['start', 'end'])),
     counterObservations: protectTimedValues(counterObservations),
     coordinateAccuracy: protectTimedValues(coordinateAccuracy),
     fractionalCadence: protectTimedValues(fractionalCadence),
@@ -242,7 +241,7 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
   if (owned.timestampPrecisionMs !== undefined && !positiveFinite(owned.timestampPrecisionMs))
     throw new RangeError('Invalid time precision');
 
-  return Object.freeze(owned);
+  return Object.freeze(activityBounds ? { ...owned, activityBounds: Object.freeze(copyFields(activityBounds, ['start', 'end'])) } : owned);
 }
 
 interface SampleOverride {

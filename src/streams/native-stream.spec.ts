@@ -1134,3 +1134,14 @@ describe('M1 maintainer review regressions', () => {
     expect(tied.getData({ resolution: 1000, aggregation: 'last', fill: 'previous' })).toEqual([20, 20, 40]);
   });
 });
+
+it('retains exact fractional source activity bounds only when supplied', () => {
+  const ordinary = Stream.fromSamples('Power', [{ time: 100, value: 200 }], { sourceId: 'fit:synthetic' });
+  expect(Object.prototype.hasOwnProperty.call(ordinary.getNativeTimingEvidence(), 'activityBounds')).toBe(false);
+  const bounds = { start: 0.75, end: 8481.75 };
+  const ibi = new IBIStream([771], [771.75], false, { sourceId: 'suunto:RR', activityBounds: bounds });
+  bounds.start = 500;
+  expect(ibi.getNativeTimingEvidence()?.activityBounds).toEqual({ start: 0.75, end: 8481.75 });
+  expect(Object.isFrozen(ibi.getNativeTimingEvidence()?.activityBounds)).toBe(true);
+  expect(ibi.clone().getNativeTimingEvidence()).toEqual(ibi.getNativeTimingEvidence());
+});

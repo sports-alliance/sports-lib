@@ -195,7 +195,7 @@ export function fitFieldPresence(
       const type = baseTypes.indexOf(description.fit_base_type_id);
       const base = type >= 0 ? type : getFitBaseTypeId(description.fit_base_type_id);
 
-      if (mappedFields.has(description.field_name) && base !== null && widths[base]) {
+      if (mappedFields.has(description.field_name) && base !== null && widths[base] !== undefined) {
         developers.set(key, { name: description.field_name, type: base,
           source: `fit:developer:${description.developer_data_index}:${description.field_definition_number}:${description.field_name}`,
           scale: description.scale ?? 1, offset: description.offset ?? 0, units: description.units ?? '' });
@@ -260,7 +260,7 @@ export function fitFieldPresence(
       for (const field of definition.developerFields) {
         const developer = developers.get(field.index * 256 + field.number);
 
-        if (!developer || widths[developer.type] !== field.width) continue;
+        if (!developer || !field.width || widths[developer.type] !== field.width) continue;
         const sentinel = isInvalid(view, payload + field.offset, developer.type, field.width, definition.littleEndian);
 
         if (definition.duplicateNames?.has(developer.name)) {

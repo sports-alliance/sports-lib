@@ -320,3 +320,24 @@ it.each([[255], [160, 255], [255, 160], [0], [160, 0]])('keeps classified HR bou
     }
   }
 });
+
+it('retains independently supplied invalid aliases even when no power recording exists', async () => {
+  const result = await importActivity(aliasRecord(['Power', 'RP_Power'], [[65535], [65535]]), [DataPower.type]);
+
+  expect(result.hasStreamData(DataPower.type)).toBe(false);
+  const source = ActivityUtilities.getImportedSourceEvidence(result, DataPower.type)!;
+  expect(source.samples.map(sample => [sample.value, sample.validity, sample.evidence?.sourceId ?? source.timing?.sourceId])).toEqual([
+    [null, 'invalid', 'fit:developer:0:5:Power'], [null, 'invalid', 'fit:developer:1:5:RP_Power']
+  ]);
+});
+
+it('associates a standalone fraction with the unique compatible sensor among same-time cadence values', async () => {
+  const encoder = new FitEncoder();
+  encoder.writeMessage(20, [field(253, start, B.Uint32), field(4, 80), field(62, 1)], 1);
+  encoder.writeMessage(20, [field(253, start, B.Uint32), field(4, 90), field(62, 2)], 1);
+  encoder.writeMessage(20, [field(253, start, B.Uint32), field(53, 64), field(62, 2)], 1);
+  summary(encoder);
+
+  const result = await importActivity(new Uint8Array(encoder.close()).buffer, [DataCadence.type]);
+  expect(native(result, DataCadence.type).getSamples().map(sample => [sample.value, sample.evidence?.sensorId])).toEqual([[80, '1'], [90.5, '2']]);
+});

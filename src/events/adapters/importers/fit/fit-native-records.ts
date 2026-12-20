@@ -87,7 +87,22 @@ function usableField(record: any, field: string, presence: FitFieldPresence | un
 }
 
 export function hasFitRecordedPower(records: any[], presence: WeakMap<object, FitFieldPresence>): boolean {
-  return records.some(record => powerAliases.some(field => usableField(record, field, presence.get(record), true)));
+  for (const record of records) {
+    const fields = presence.get(record);
+
+    if (powerAliases.some(field => usableField(record, field, fields, true))) return true;
+  }
+
+  return false;
+}
+
+export function hasFitRecordedHeartRate(records: any[], presence: WeakMap<object, FitFieldPresence>): boolean {
+  return records.some(record => {
+    const collisions = presence.get(record)?.collisions?.get('heart_rate');
+
+    return collisions ? collisions.some(({ value }) => Number.isFinite(value) && value! > 0) :
+      Number.isFinite(record.heart_rate) && record.heart_rate > 0;
+  });
 }
 
 export function addFitRecordedStreams(
@@ -101,7 +116,7 @@ export function addFitRecordedStreams(
   const available = new Set<string>();
   const compressedPowerCounters: { time: number; value: number }[] = [];
   const fractionalCadence: { time: number; value: number; sensorId?: string }[] = [];
-  const supplementalCadence = new Map<number, { fraction: number; fractions: number; owners: number; sensorId?: string }>();
+  const supplementalCadence = new Map<number, Map<string | undefined, { fraction: number; fractions: number; owners: number }>>();
 
   for (let index = 0; index < records.length; index++) {
     const record = records[index], fields = presence[index];
@@ -119,15 +134,17 @@ export function addFitRecordedStreams(
     if (fields?.fraction !== undefined && record.cadence === undefined) {
       const time = times[index], { fraction, sensorId } = fields;
       fractionalCadence.push(sensorId === undefined ? { time, value: fraction } : { time, value: fraction, sensorId });
-      const supplemental = supplementalCadence.get(time) ?? { fraction, fractions: 0, owners: 0, sensorId };
+      const sensors = supplementalCadence.get(time) ?? new Map();
+      const supplemental = sensors.get(sensorId) ?? { fraction, fractions: 0, owners: 0 };
       supplemental.fractions++;
-      supplementalCadence.set(time, supplemental);
+      sensors.set(sensorId, supplemental);
+      supplementalCadence.set(time, sensors);
     }
   }
 
   if (supplementalCadence.size) {
     for (let index = 0; index < records.length; index++) {
-      const supplemental = supplementalCadence.get(times[index]);
+      const supplemental = supplementalCadence.get(times[index])?.get(presence[index]?.sensorId);
 
       if (supplemental && (Number.isFinite(records[index].cadence) || presence[index]?.invalid?.includes('cadence'))) supplemental.owners++;
     }
@@ -233,10 +250,9 @@ export function addFitRecordedStreams(
         if (rawValue == null) mapped = null;
         else if (identity) mapped = rawValue;
         else if (cadence) {
-          const supplement = supplementalCadence.get(times[index]);
+          const supplement = supplementalCadence.get(times[index])?.get(fieldPresence?.sensorId);
 
-          const compatible = supplement?.owners === 1 && supplement.fractions === 1 &&
-            (supplement.sensorId === fieldPresence?.sensorId);
+          const compatible = supplement?.owners === 1 && supplement.fractions === 1;
 
           mapped = rawValue + (fieldPresence?.fraction ?? (compatible ? supplement!.fraction : 0));
         } else if (observation || field !== mapping.sourceFields[0] && fieldPresence?.collisions) {
@@ -283,6 +299,14 @@ export function addFitRecordedStreams(
     };
 
     if (!hasValid && (!hasHeartRateZero && !preserveGenerated || heartRate && preserveGenerated)) {
+      // With no usable stream both the preferred field and alternatives belong to detached evidence.
+      for (let index = 0; index < otherTimes.length; index++) {
+        const evidence = otherEvidence[index];
+        evidenceRows[values.length] = { ...evidence, sourceId: evidence?.sourceId ?? otherSource };
+        invalidSamples[values.length] = otherInvalid[index];
+        values.push(otherValues[index]); sampleTimes.push(otherTimes[index]);
+      }
+
       if (values.length || timing.counterObservations?.length || timing.coordinateAccuracy?.length || timing.fractionalCadence?.length) retain(activity, mapping.dataType, columns, timing);
       continue;
     }

@@ -366,11 +366,40 @@ async function verifyModuleFormats() {
     4
   );
   const poolBytes = poolEncoder.close();
+  const evidenceEncoder = new FitEncoder();
+  evidenceEncoder.writeMessage(20, [field(253, poolStart, FitBaseType.Uint32), field(3, 121),
+    field(28, 4242, FitBaseType.Uint16), field(7, 65535, FitBaseType.Uint16)], 1);
+  evidenceEncoder.writeMessage(20, [field(253, poolStart + 1, FitBaseType.Uint32), field(3, 139)], 1);
+  evidenceEncoder.writeMessage(18, [field(254, 0, FitBaseType.Uint16), field(253, poolStart + 3, FitBaseType.Uint32),
+    field(2, poolStart, FitBaseType.Uint32), field(5, 2, FitBaseType.Enum), field(7, 3000, FitBaseType.Uint32), field(8, 3000, FitBaseType.Uint32)], 2);
+  const evidenceBytes = evidenceEncoder.close();
 
   for (const [activityExports, streamExports] of [
     [esmExports, cjsExports],
     [cjsExports, esmExports]
   ]) {
+    // Detached FIT evidence must remain readable across public module formats and regeneration.
+    const evidenceActivity = (await activityExports.SportsLib.importFromFit(
+      new Uint8Array(evidenceBytes).buffer, new activityExports.ActivityParsingOptions({ generateUnitStreams: false })
+    )).getFirstActivity();
+
+    const sourceEvidence = activityExports.ActivityUtilities.getImportedSourceEvidence(evidenceActivity, 'Power');
+
+    assert.deepEqual(sourceEvidence.samples.map(sample => [sample.value, sample.validity]), [[null, 'invalid']]);
+    assert.equal(evidenceActivity.hasStreamData('Power'), false);
+    assert.equal(evidenceActivity.hasStreamData('Accumulated Power'), false);
+
+    for (const exports of [streamExports, activityExports, streamExports]) {
+      const invalid = exports.ActivityUtilities.getImportedSourceEvidence(evidenceActivity, 'Power');
+      const counter = exports.ActivityUtilities.getImportedSourceEvidence(evidenceActivity, 'Accumulated Power');
+      assert.deepEqual(invalid, sourceEvidence);
+      assert.notEqual(invalid.samples, sourceEvidence.samples);
+      assert.ok(Object.isFrozen(invalid.samples) && Object.isFrozen(invalid.samples[0]));
+      assert.deepEqual(counter.timing.compressedPowerCounters, [{ time: 0, value: 4242 }]);
+      assert.ok(Object.isFrozen(counter.timing.compressedPowerCounters[0]));
+      exports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(evidenceActivity);
+    }
+
     const createActivity = (exports = activityExports, endDate = 6000, type = 'Cycling') =>
       exports.SportsLib.importFromJSON({
         ...createNativeEventJson(),

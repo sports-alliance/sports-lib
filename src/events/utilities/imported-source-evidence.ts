@@ -1,7 +1,12 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { NativeObservations, NativeObservationColumns, NativeSample, NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 
-const recordings = new WeakMap<ActivityInterface, Map<string, NativeObservations>>();
+// The two public package formats must recognize the same imported activity.
+const sourceEvidenceKey = Symbol.for('@sports-alliance/sports-lib/imported-source-evidence');
+// SAFETY: this package owns the global key and initializes it only with a WeakMap.
+
+const scope = globalThis as typeof globalThis & { [sourceEvidenceKey]?: WeakMap<ActivityInterface, Map<string, NativeObservations>> };
+const recordings = (scope[sourceEvidenceKey] ??= new WeakMap());
 
 /** Retain supplied observations which do not establish an independent stream. */
 export function retainImportedSourceEvidence(activity: ActivityInterface, type: string, columns: NativeObservationColumns, timing: NativeTimingEvidence): void {

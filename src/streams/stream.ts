@@ -38,6 +38,7 @@ export class Stream implements StreamInterface {
   private boundaryDisplay?: Readonly<{ index: number; value: number | null }>;
   private boundaryDisplayGrid?: (number | null)[];
   private boundaryOwner?: symbol;
+  private boundaryOnly = false;
   private defaultRead: (number | null)[] | undefined = undefined;
   private dataProtected = false;
   private customViews: Map<string, (number | null)[]> | undefined = undefined;
@@ -103,6 +104,8 @@ export class Stream implements StreamInterface {
     if (this.importedProjection) result.importedProjection = copyGrid(this.importedProjection);
 
     if (this.compatibilityTransform) result.setCompatibilityTransform(this.compatibilityTransform);
+
+    result.boundaryOnly = this.boundaryOnly;
 
     if (type === this.type) {
       result.boundaryDisplay = this.boundaryDisplay;
@@ -274,7 +277,7 @@ export class Stream implements StreamInterface {
 
   /** @internal A display-only stream supplies no original measurement dependency. */
   isBoundaryDisplayOnly(): boolean {
-    return this.boundaryDisplay !== undefined && this.native?.values.length === 0;
+    return this.boundaryOnly;
   }
 
   /** @internal Retain a closing display cell on a subsequently derived recording. */
@@ -296,6 +299,7 @@ export class Stream implements StreamInterface {
     if (!Number.isSafeInteger(index) || index < 0 || index >= this.getOriginalGrid().length)
       throw new RangeError('Invalid boundary display index');
     this.boundaryDisplay = Object.freeze({ index, value });
+    this.boundaryOnly = this.native?.values.length === 0;
     this.boundaryDisplayGrid = this.defaultRead = undefined;
   }
 
@@ -443,6 +447,7 @@ export class Stream implements StreamInterface {
     this.compatibilityTransform = undefined;
     this.compatibilityFill = undefined;
     this.boundaryDisplay = undefined;
+    this.boundaryOnly = this.boundaryOnly && !this.data.some(Number.isFinite);
     this.releaseCachedViews();
   }
 

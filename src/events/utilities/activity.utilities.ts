@@ -144,7 +144,7 @@ import { DataBatteryLifeEstimation } from '../../data/data.battery-life-estimati
 import { DataPositionInterface } from '../../data/data.position.interface';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { Stream } from '../../streams/stream';
-import { recordedGrid, unfilledGrid, filteredGrid, cloneRecording, isNativeStream, isRawIBI, nativeIBI, hasNativeRecording, writeLegacyGrid, legacyIntervalSupport } from '../../streams/stream-views';
+import { recordedGrid, unfilledGrid, filteredGrid, cloneRecording, isNativeStream, isInternalStream, isRawIBI, nativeIBI, hasNativeRecording, writeLegacyGrid, legacyIntervalSupport } from '../../streams/stream-views';
 import {
   convertPaceToPaceInMinutesPerMile,
   convertSpeedToPace,
@@ -1228,7 +1228,7 @@ export class ActivityUtilities {
   }
 
   public static generateMissingStreams(activity: ActivityInterface): void {
-    return withImportedSensorFillTimes(activity, () => this.generateMissingStreamsInternal(activity));
+    return withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsInternal(activity)));
   }
 
   private static generateMissingStreamsInternal(activity: ActivityInterface): void {
@@ -3507,6 +3507,8 @@ export class ActivityUtilities {
     // TODO(sports-lib): make unit-stream generation canonical when both base and pre-existing unit streams
     // are present (or when multiple base streams map to the same unit variant), so downstream apps never
     // need dedupe heuristics for semantically-equivalent stream families.
+    streams = streams.filter(stream => !isInternalStream(stream) || !stream.isBoundaryDisplayOnly?.());
+
     const unitStreamTypesToCreate = unitStreamTypes || [
       ...DynamicDataLoader.allUnitDerivedDataTypes,
       ...DynamicDataLoader.speedDerivedDataTypes

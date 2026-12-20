@@ -37,7 +37,7 @@ import { DataStamina } from '../../../../data/data.stamina';
 import { FileType } from '../../file-type.enum';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
-import type { SuuntoTiming } from './suunto-timing';
+import type { SuuntoTiming, SuuntoTimingSource } from './suunto-timing';
 import { DurationClassInterface } from '../../../../duration/duration.class.interface';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import {
@@ -328,7 +328,6 @@ export class EventImporterSuuntoJSON {
         Array.isArray(rrSource.Batches) ? rrSource.Batches : undefined, eventJSONObject.DeviceLog.Header?.DateTime, clockOrigin) : undefined;
 
       activities.forEach((activity, index) => {
-        this.addTimerEvents(activity, eventJSONObject.DeviceLog.Samples);
         const rawStart = activityStartEventSamples[index]?.TimeISO8601 ?? eventJSONObject.DeviceLog.Header?.DateTime;
         const fallbackDuration = !activityStartEventSamples.length ? Number(eventJSONObject.DeviceLog.Header?.Duration) * 1000 : undefined;
         const rawNext = activityStartEventSamples[index + 1]?.TimeISO8601;
@@ -338,7 +337,8 @@ export class EventImporterSuuntoJSON {
 
         activity.addStat(new DataFusedLocation(owned.some(({ sample }) => this.hasFusedLocData(sample)) || terminal.some(({ sample }) => this.hasFusedLocData(sample))));
         const { ibiData, sampleTimes, derived, activityBounds } = selectSuuntoRR(recorded, activity, clockOrigin, rawStart, rawNext ?? rawStop, final, wantsHeartRateClock, fallbackDuration);
-        const pauses = suuntoPauseRanges(records, activity, timingSource.conflictingPauses, rawStart, rawNext ?? rawStop, fallbackDuration);
+        this.addTimerEvents(activity, timingSource, activityBounds, final);
+        const pauses = suuntoPauseRanges(timingSource, activity, activityBounds);
         addSuuntoNativeStreams(activity, owned, terminal, pauses, derived, streamSelection?.importAllowSet, SuuntoSampleMapper, addImportedRecordedColumns,
           addImportedObservations, retainImportedSourceEvidence, captureImportedSensorFillTimes);
 
@@ -417,33 +417,30 @@ export class EventImporterSuuntoJSON {
     }
   }
 
-  private static addTimerEvents(activity: ActivityInterface, samples: any[]): void {
-    const start = activity.startDate.getTime();
-    const end = activity.endDate.getTime();
-    const timer = samples
-      .flatMap(sample => {
-        if (typeof sample.TimeISO8601 !== 'string' || !sample.TimeISO8601.trim()) return [];
-        const timestamp = new Date(sample.TimeISO8601).getTime();
-        if (!Number.isFinite(timestamp) || timestamp > end || !Array.isArray(sample.Events)) return [];
-        return sample.Events.filter((event: any) => typeof event?.Pause?.State === 'boolean').map((event: any) => ({
-          timestamp,
-          paused: event.Pause.State as boolean
-        }));
-      })
-      .sort((left, right) => left.timestamp - right.timestamp);
-
-    // A pause can span a sport change. Carry only an explicitly recorded state;
-    // aggregate pause duration cannot locate a pause or create a timer event.
+  private static addTimerEvents(activity: ActivityInterface, source: SuuntoTimingSource, bounds: { start: number; end: number }, final: boolean): void {
+    const origin = +activity.startDate;
     let inheritedPause = false;
-    for (const event of timer) {
-      if (event.timestamp < start) inheritedPause = event.paused;
-    }
-    if (inheritedPause) activity.addEvent(new DataStopEvent(0));
-    for (const event of timer) {
-      if (event.timestamp < start) continue;
-      const seconds = (event.timestamp - start) / 1000;
+    let started = false;
+
+    for (const event of source.pauses) {
+      const time = event.time - origin + event.fraction;
+
+      if (time < bounds.start) {
+        inheritedPause = event.paused;
+        continue;
+      }
+
+      if (!started) {
+        if (inheritedPause && time > bounds.start) activity.addEvent(new DataStopEvent(0));
+        started = true;
+      }
+
+      if (time > bounds.end || !final && time === bounds.end) break;
+      const seconds = time / 1000;
       activity.addEvent(event.paused ? new DataStopEvent(seconds) : new DataStartEvent(seconds));
     }
+
+    if (!started && inheritedPause) activity.addEvent(new DataStopEvent(0));
   }
 
   private static hasFusedLocData(sample: any): boolean {

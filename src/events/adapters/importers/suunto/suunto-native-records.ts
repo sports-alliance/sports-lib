@@ -24,6 +24,7 @@ import type { Stream } from '../../../../streams/stream';
 import type { addImportedObservations, addImportedRecordedColumns } from '../import-observations';
 import { parseXMLPointTime, XMLPointTime } from '../xml-native-records';
 import type { SuuntoSampleMapper } from './importer.suunto.json';
+import type { SuuntoTimingSource } from './suunto-timing';
 
 /** Values supplied in a DeviceLog JSON record, including unmapped sensor payload. */
 export type SuuntoJSONValue = string | number | boolean | null | SuuntoJSONValue[] | SuuntoJSONRecord;
@@ -160,61 +161,39 @@ export function readSuuntoRRIntervals(data: readonly SuuntoJSONValue[], batches:
 /** Timestamp-only invalid beats have one owner. Positive intervals retain overlapping coverage. */
 export function selectSuuntoRR(recorded: readonly RRIntervalSample[] | undefined, activity: ActivityInterface, origin: number,
   rawStart: string | undefined, rawEnd: string | undefined, final: boolean, derive: boolean, fallbackDuration?: number) {
-  const dateOffset = +activity.startDate - origin;
-  const start = relativeTime(rawStart, origin, +activity.startDate);
-  const end = Number.isFinite(fallbackDuration) ? start + fallbackDuration! : relativeTime(rawEnd, origin, +activity.endDate);
+  const activityOrigin = +activity.startDate;
+  const dateOffset = activityOrigin - origin;
+  const localStart = relativeTime(rawStart, activityOrigin, activityOrigin);
+  const localEnd = Number.isFinite(fallbackDuration) ? localStart + fallbackDuration! : relativeTime(rawEnd, activityOrigin, +activity.endDate);
+  const start = dateOffset + localStart, end = dateOffset + localEnd;
   const selected = recorded?.filter(sample => isRRIntervalInBounds(sample, start, end, final)) ?? [];
   const ibiData = selected.map(sample => sample.interval);
   const sampleTimes = selected.map(sample => sample.time - dateOffset);
-  const derived = derive ? deriveSuuntoHeartRate(end - start, ibiData, selected.map(sample => sample.time - start), start - dateOffset) : [];
+  const derived = derive ? deriveSuuntoHeartRate(localEnd - localStart, ibiData, selected.map(sample => sample.time - start), localStart) : [];
 
-  return { ibiData, sampleTimes, derived, activityBounds: { start: start - dateOffset, end: end - dateOffset } };
+  return { ibiData, sampleTimes, derived, activityBounds: { start: localStart, end: localEnd } };
 }
 
-/** Explicit pause evidence only, without inference from totals or recording gaps. */
-export function suuntoPauseRanges(
-  records: readonly SourceRecord[],
-  activity: ActivityInterface,
-  conflicting: boolean,
-  rawStart?: string,
-  rawEnd?: string,
-  fallbackDuration?: number
-): NativeTimingEvidence['discontinuities'] {
-  if (conflicting) return undefined;
-
-  const start = +activity.startDate;
-  const first = relativeTime(rawStart, start, start);
-  const duration = Number.isFinite(fallbackDuration) ? first + fallbackDuration! : relativeTime(rawEnd, start, +activity.endDate);
-
-  const events: { time: number; paused: boolean }[] = [];
-
-  for (const { sample, timing } of records) {
-    if (!Array.isArray(sample.Events)) continue;
-
-    for (const event of sample.Events) {
-      if (!isJSONRecord(event) || !isJSONRecord(event.Pause)) continue;
-      const state = event.Pause.State;
-
-      if (state === true || state === false)
-        events.push({ time: timing.timestamp - start + timing.fraction, paused: state });
-    }
-  }
-
-  events.sort((a, b) => a.time - b.time);
+/** Explicit pause evidence only, from the same ordered source state used for timer events. */
+export function suuntoPauseRanges(source: SuuntoTimingSource, activity: ActivityInterface, bounds: { start: number; end: number }): NativeTimingEvidence['discontinuities'] {
+  if (source.conflictingPauses) return undefined;
+  const origin = +activity.startDate;
   const pauses: { start: number; end: number }[] = [];
   let pausedAt: number | undefined;
 
-  for (const { time, paused } of events) {
-    if (time > duration) break;
+  for (const event of source.pauses) {
+    const time = event.time - origin + event.fraction;
 
-    if (paused) pausedAt ??= Math.max(first, time);
+    if (time > bounds.end) break;
+
+    if (event.paused) pausedAt ??= Math.max(bounds.start, time);
     else if (pausedAt !== undefined) {
       if (time >= pausedAt) pauses.push({ start: pausedAt, end: time });
       pausedAt = undefined;
     }
   }
 
-  if (pausedAt !== undefined) pauses.push({ start: pausedAt, end: duration });
+  if (pausedAt !== undefined) pauses.push({ start: pausedAt, end: bounds.end });
 
   return pauses.length ? pauses : undefined;
 }

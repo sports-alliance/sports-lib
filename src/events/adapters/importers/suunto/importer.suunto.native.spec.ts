@@ -593,3 +593,83 @@ it('clears a closing display overlay on independent attachment but preserves sta
     expect(hr.getData()).toEqual([120,126,180]);
   }
 });
+
+it.each([false,true])('orders precise pause events identically in either file order (multisport=%s)', async multisport=>{
+  const pause=record(1000,{TimeISO8601:'2026-01-01T10:00:01.000100Z',Events:[{Pause:{State:true}}]});
+  const resume=record(1000,{TimeISO8601:'2026-01-01T10:00:01.000600Z',Events:[{Pause:{State:false}}]});
+
+  const fixture=(reverse:boolean)=>source([activityStart(0),record(0,{Power:200}),record(1000,{Power:200}),...(reverse?[resume,pause]:[pause,resume]),
+    ...(multisport?[activityStart(2000,2)]:[]),record(2000,{Power:200}),record(3000,{Power:200}),record(4000,{Power:200}),stop(5000)],6);
+
+  for(const include of [undefined,[DataPower.type]]){
+    const ordered=(await parse(fixture(false),include)).getActivities(), reversed=(await parse(fixture(true),include)).getActivities();
+    expect(ordered[0].getAllEvents().map(event=>event.timestamp)).toEqual([1.0001,1.0006]);
+    expect(reversed[0].getAllEvents().map(event=>event.timestamp)).toEqual([1.0001,1.0006]);
+
+    for(let i=0;i<ordered.length;i++){
+      const a=ActivityUtilities.getPowerCoverage(ordered[i]),b=ActivityUtilities.getPowerCoverage(reversed[i]);
+      expect(b).toEqual(a);
+      expect(b.coverageRatio).toBeCloseTo(1,4);
+      expect(b.observedWorkKilojoules).toBeCloseTo((multisport?i===0?2:3:5)*0.2,3);
+    }
+  }
+});
+
+it('keeps transferred boundary-only positions dependency-ineligible until real replacement', async()=>{
+  const fixture=source([activityStart(0),record(0,{Power:100}),activityStart(2000,2),record(2000,{Latitude:0,Longitude:0.00001}),stop(3000)],3);
+
+  for(const include of [undefined,[DataLatitudeDegrees.type,DataLongitudeDegrees.type]]){
+    const [leg]=(await parse(fixture,include)).getActivities();
+    const targetData=source([activityStart(0),record(0,{Distance:0}),record(1000,{Distance:2}),record(2000,{Distance:4}),stop(2000)],2);
+    const target=(await parse(targetData)).getFirstActivity(), twin=(await parse(targetData)).getFirstActivity();
+
+    for(const type of [DataLatitudeDegrees.type,DataLongitudeDegrees.type]){
+      const original=native(leg,type);
+      expect(original.getSamples()).toEqual([]);
+      target.addStream(original.clone());
+      expect(target.getStreamData(type)).toEqual([null,null,null]);
+    }
+
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(target);
+    expect(target.hasStreamData('Speed')).toBe(twin.hasStreamData('Speed'));
+
+    if(twin.hasStreamData('Speed'))expect(target.getStreamData('Speed')).toEqual(twin.getStreamData('Speed'));
+
+    for (const type of [DataLatitudeDegrees.type,DataLongitudeDegrees.type]) target.getStream(type).setData([null,null,null]);
+    ActivityUtilities.generateMissingStreams(target);
+    expect(target.hasStreamData('Speed')).toBe(twin.hasStreamData('Speed'));
+    target.getStream(DataLatitudeDegrees.type).setData([0,0,0]);
+    target.getStream(DataLongitudeDegrees.type).setData([0,0.00001,0.00002]);
+    ActivityUtilities.generateMissingStreams(target);
+    expect(target.hasStreamData('Speed')).toBe(true);
+  }
+});
+
+it('does not derive standalone pace from a boundary-only speed display', async()=>{
+  const fixture=source([activityStart(0),record(0,{Power:100}),activityStart(2000,2),record(2000,{Speed:3}),stop(3000)],3);
+
+  for(const include of [undefined,['Speed','Pace']]){
+    const [leg]=(await parse(fixture,include)).getActivities();
+    expect(native(leg,'Speed').getSamples()).toEqual([]);
+    expect(leg.getStreamData('Speed')).toEqual([null,null,3]);
+    expect(ActivityUtilities.createUnitStreamsFromStreams(leg.getAllStreams(),leg.type).some(stream=>stream.type==='Pace')).toBe(false);
+    ActivityUtilities.generateMissingStreams(leg);
+    expect(leg.hasStreamData('Pace')).toBe(false);
+  }
+});
+
+
+it('inherits a pause across a fractional shared leg boundary and owns resume in the incoming leg', async()=>{
+  const data=source([activityStart(0),record(0,{Power:200}),record(1000,{Power:200}),
+    record(2000,{TimeISO8601:'2026-01-01T10:00:02.000600Z',Events:[{Pause:{State:false}}]}),
+    record(1000,{TimeISO8601:'2026-01-01T10:00:01.000100Z',Events:[{Pause:{State:true}}]}),
+    record(2000,{TimeISO8601:'2026-01-01T10:00:02.000300Z',Events:[{Activity:{ActivityType:2}}],Power:200}),
+    record(3000,{Power:200}),stop(4000)],5);
+
+  for(const include of [undefined,[DataPower.type]]){
+    const [left,right]=(await parse(data,include)).getActivities();
+    expect(left.getAllEvents().map(event=>event.timestamp)).toEqual([1.0001]);
+    expect(right.getAllEvents().map(event=>event.timestamp)).toEqual([0,0.0006]);
+    expect(native(right,DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual([{start:0.3,end:0.6}]);
+  }
+});

@@ -31,21 +31,30 @@ export function nativeStatMetadata(target: StatsClassInterface, serialized: Data
   return metadata;
 }
 
-export function restoreNativeNonFiniteStats(target: StatsClassInterface, metadata: NativeStatMetadata): void {
-  if (metadata.nonFiniteStats === undefined) return;
-  requireJSONArray(metadata.nonFiniteStats, 10000);
+/** Validate tagged values independently of whether a summary will be hydrated or retained as original source metadata. */
+export function nativeNonFiniteStatEntries(metadata: NativeStatMetadata): NonNullable<NativeStatMetadata['nonFiniteStats']> {
+  const entries = metadata.nonFiniteStats === undefined ? [] : metadata.nonFiniteStats;
+  requireJSONArray(entries, 10000);
   const types = new Set<string>();
 
-  for (const entry of metadata.nonFiniteStats) {
+  for (const entry of entries) {
     requireJSONRecord(entry);
     const { type, value } = entry;
 
-    if (String(type) !== type || types.has(type) || target.getStat(type) || !['NaN', 'Infinity', '-Infinity'].includes(value)) throw new RangeError('Invalid native nonfinite summary evidence');
+    if (String(type) !== type || types.has(type) || !['NaN', 'Infinity', '-Infinity'].includes(value)) throw new RangeError('Invalid native nonfinite summary evidence');
+    types.add(type);
+  }
+
+  return entries;
+}
+
+export function restoreNativeNonFiniteStats(target: StatsClassInterface, metadata: NativeStatMetadata): void {
+  for (const { type, value } of nativeNonFiniteStatEntries(metadata)) {
+    if (target.getStat(type)) throw new RangeError('Invalid native nonfinite summary evidence');
     const numeric = Number(value);
     const stat = DynamicDataLoader.getDataInstanceFromDataType(type, numeric);
 
     if (stat.getType() !== type || !stat.isValueTypeValid(numeric) || !Object.is(stat.getValue(), numeric)) throw new RangeError('Invalid native nonfinite summary type');
-    types.add(type);
     target.addStat(stat);
   }
 }

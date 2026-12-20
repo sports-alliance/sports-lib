@@ -454,6 +454,7 @@ it.each([undefined, [DataHeartRate.type]])('preserves both authoritative elapsed
     expect(child.getRecordingTimeline!()).toEqual({ originFractionMs: 0, start: startMs, end: endMs });
     expect(recordingRowBounds(child, child.getLaps()[0])).toEqual({ start: startMs, end: endMs });
     const original = child.getLaps()[0].toJSON();
+    const originalNative = child.toJSON().laps[0];
     const whole = child.clone!();
     whole.cropPrecise!({ start: 0, end: endMs - startMs });
     expect(whole.getLaps()[0].sourceLap).toBeUndefined();
@@ -469,6 +470,10 @@ it.each([undefined, [DataHeartRate.type]])('preserves both authoritative elapsed
         const source = { ...original };
 
         if (offsets) source.sourceDateOffsets = offsets;
+
+        if (originalNative.generatedStatTypes) source.generatedStatTypes = originalNative.generatedStatTypes;
+
+        if (originalNative.nonFiniteStats) source.nonFiniteStats = originalNative.nonFiniteStats;
         expect(retained.sourceLap).toEqual(source);
         expect(retained.getStat(DataEnergy.type)).toBeUndefined();
         expect(retained.getStat(DataTimerTime.type)?.getValue()).not.toBe(timer);

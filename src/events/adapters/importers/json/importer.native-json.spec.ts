@@ -1,3 +1,4 @@
+import { DataPaceMax } from '../../../../data/data.pace-max';
 import { DataPowerCurve } from '../../../../data/data.power-curve';
 import { DataPower } from '../../../../data/data.power';
 import { DataDuration } from '../../../../data/data.duration';
@@ -307,17 +308,58 @@ it('reconstructs shared display occupancy without hydrating unrelated primary st
   expect(selected.getStreamData('Heart Rate')).toEqual(activity.getStreamData('Heart Rate'));
 });
 
-it('retains the precise clock through fractional crops and JSON reopening', () => {
-  const activity = child();
-  activity.addStream(Stream.fromSamples('Power', [{ time: 1500, value: 100 }, { time: 5000, value: 120 }]));
-  activity.cropPrecise({ start: 0.1, end: 5000 });
-  const reopened = SportsLib.importFromJSON(JSON.parse(JSON.stringify(event(activity)))).getFirstActivity();
-  reopened.cropPrecise!({ start: 1250.1, end: 4999.9 });
-  expect(reopened.getRecordingTimeline!().end).toBeCloseTo(3749.8, 10);
-  expect(+reopened.endDate).toBe(5000);
-  expect(native(reopened, 'Power').getSamples().map(sample => sample.value)).toEqual([100, 120]);
-  const again = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened)));
-  expect(again.getRecordingTimeline!()).toEqual(reopened.getRecordingTimeline!());
+it.each([
+  [5000, 1250.1], [5000, 4000.1], [5000, 4000.2], [5000, 4000.3], [12000000, 11999000.1], [12000000, 11999500.1]
+])('retains the precise terminal clock through repeated fractional crops and JSON reopening (%s, %s)', (duration, nextStart) => {
+  const activity = new Activity(new Date(0), new Date(duration), ActivityTypes.Cycling, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  activity.addStream(Stream.fromSamples('Power', [{ id: 'terminal', time: duration, value: 120 }]));
+  activity.addLap(new Lap(new Date(0), new Date(duration), 1, LapTypes.Manual));
+  activity.cropPrecise({ start: 0.1, end: duration });
+  let reopened = SportsLib.importFromJSON(JSON.parse(JSON.stringify(event(activity)))).getFirstActivity();
+  reopened.cropPrecise!({ start: nextStart, end: duration - 0.1 });
+  const clock = reopened.getRecordingTimeline!();
+  expect(clock.end).toBeCloseTo(duration - 0.1 - nextStart, 7);
+  expect(+reopened.endDate).toBe(duration);
+  expect(+reopened.getLaps()[0].endDate).toBe(duration);
+  expect(native(reopened, 'Power').getSamples()).toEqual([expect.objectContaining({ id: 'terminal', time: clock.end, value: 120 })]);
+
+  for (let i = 0; i < 2; i++) {
+    reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened)));
+    expect(reopened.getRecordingTimeline!()).toEqual(clock);
+    reopened.cropPrecise!({ start: 0, end: clock.end });
+    expect(+reopened.endDate).toBe(duration);
+    expect(+reopened.getLaps()[0].endDate).toBe(duration);
+    expect(native(reopened, 'Power').getSamples()).toEqual([expect.objectContaining({ id: 'terminal', time: clock.end, value: 120 })]);
+  }
+
+  const malformed = JSON.parse(JSON.stringify(reopened));
+  malformed.recording.timeline.end -= 0.01;
+  expect(() => EventImporterJSON.getActivityFromJSON(malformed)).toThrow('Invalid recording timeline');
+});
+
+it('retains original whole-lap generated and explicit nonfinite summaries separately from a cropped lap', () => {
+  const activity = new Activity(new Date(0), new Date(5000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  const lap = new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual);
+  lap.addStat(new DataPaceMax(Infinity));
+  activity.addLap(lap);
+  activity.addStream(new Stream('Speed', [0, 1, 1, 1, 1, 1]));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  const original = activity.toJSON().laps[0];
+  expect(original.generatedStatTypes?.length).toBeGreaterThan(0);
+  expect(original.generatedStatTypes).not.toContain(DataPaceMax.type);
+  expect(original.nonFiniteStats).toContainEqual({ type: DataPaceMax.type, value: 'Infinity' });
+  activity.cropPrecise({ start: 1000, end: 5000 });
+  const cropped = activity.getLaps()[0];
+  expect(cropped.sourceLap?.stats).toEqual(original.stats);
+  expect(cropped.sourceLap?.generatedStatTypes).toEqual(original.generatedStatTypes);
+  expect(cropped.sourceLap?.nonFiniteStats).toEqual(original.nonFiniteStats);
+  expect(cropped.getStat(DataPaceMax.type)?.getValue()).toBe(1000);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity)));
+  expect(opened.getLaps()[0].sourceLap).toEqual(cropped.sourceLap);
+  expect(opened.getLaps()[0].getStat(DataPaceMax.type)?.getValue()).toBe(1000);
+  const bad = JSON.parse(JSON.stringify(activity));
+  bad.laps[0].sourceLap.nonFiniteStats[0].value = 'invalid';
+  expect(() => EventImporterJSON.getActivityFromJSON(bad)).toThrow('nonfinite summary');
 });
 
 it('binds native aggregation evidence to the canonical recording even when its attached source used an alias', () => {

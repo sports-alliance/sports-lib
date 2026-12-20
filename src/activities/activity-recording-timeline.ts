@@ -1,3 +1,4 @@
+import { MAX_JSON_STREAM_VALUES } from '../streams/recording-json';
 import type { ActivityInterface } from './activity.interface';
 import type { RecordingWindow } from '../streams/recording-transform';
 import { journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
@@ -34,13 +35,18 @@ export function recordingDateOffset(originFractionMs: number, elapsed: number): 
   return Math.floor(originFractionMs + elapsed);
 }
 
-/** An integer Date may survive rebasing through a one-ULP arithmetic difference. */
+// A rebase may subtract two long elapsed offsets before validating a short
+// retained window. Bound only the integral Date projection by the arithmetic
+// precision of the maximum supported compatibility grid (under 3 ns).
+const DATE_PROJECTION_ROUNDOFF_MS = Number.EPSILON * MAX_JSON_STREAM_VALUES * 1000;
+
+/** An integer Date may survive cancellation during repeated fractional rebasing. */
 function matchesRecordingDate(originFractionMs: number, elapsed: number, expected: number): boolean {
   const offset = originFractionMs + elapsed;
 
   const date = recordingDateOffset(originFractionMs, elapsed);
 
-  return date === expected || expected === date + 1 && offset !== date && expected - offset <= Number.EPSILON * Math.max(1, Math.abs(offset));
+  return date === expected || expected === date + 1 && offset !== date && expected - offset <= DATE_PROJECTION_ROUNDOFF_MS;
 }
 
 /** Inclusive historical one-second compatibility grid length. */

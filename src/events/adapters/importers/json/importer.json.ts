@@ -1,4 +1,4 @@
-import { restoreNativeNonFiniteStats } from '../../../../stats/native-stat-metadata';
+import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries } from '../../../../stats/native-stat-metadata';
 import { storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
@@ -360,6 +360,18 @@ export class EventImporterJSON {
         if (lapJSON.sourceLap) {
           if (lapJSON.sourceLap.sourceLap) throw new RangeError('Nested native source lap');
           validateNativeSourceRow(lapJSON.sourceLap);
+          const nonFinite = nativeNonFiniteStatEntries(lapJSON.sourceLap);
+          const originalStats = lapJSON.sourceLap.stats;
+          requireJSONRecord(originalStats);
+
+          if (nonFinite.some(entry => entry.type in originalStats)) throw new RangeError('Conflicting native source lap summary');
+
+          if (lapJSON.sourceLap.generatedStatTypes !== undefined) {
+            validateNativeTypeList(lapJSON.sourceLap.generatedStatTypes);
+
+            if (lapJSON.sourceLap.generatedStatTypes.some(type => !(type in originalStats) && !nonFinite.some(entry => entry.type === type))) throw new RangeError('Missing generated native source lap summary');
+          }
+
           lap.sourceLap = Object.freeze(copySerializableMetadata(lapJSON.sourceLap));
         }
       }

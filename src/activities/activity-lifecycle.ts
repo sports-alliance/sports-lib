@@ -1,3 +1,4 @@
+import { nativeStatMetadata } from '../stats/native-stat-metadata';
 import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
@@ -67,7 +68,11 @@ function cloneLap(source: LapInterface, start = +source.startDate, end = +source
   lap.timingValidity = copySerializableMetadata(source.timingValidity);
   copyStats(source, lap, partial);
 
-  if (partial || source.sourceLap) lap.sourceLap = Object.freeze(copySerializableMetadata(source.sourceLap ?? source.toJSON()));
+  if (source.sourceLap) lap.sourceLap = Object.freeze(copySerializableMetadata(source.sourceLap));
+  else if (partial) {
+    const original = source.toJSON();
+    lap.sourceLap = Object.freeze(copySerializableMetadata({ ...original, ...nativeStatMetadata(source, original.stats) }));
+  }
 
   return lap;
 }
@@ -295,7 +300,8 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const { start, end } = window;
   const base = +activity.startDate, duration = end - start;
   const absoluteStart = clock.originFractionMs + start, absoluteEnd = clock.originFractionMs + end;
-  const startDate = new Date(dateOnClock(base, clock, start)), endDate = new Date(dateOnClock(base, clock, end));
+  const startDate = new Date(start === clock.start ? +activity.startDate : dateOnClock(base, clock, start));
+  const endDate = new Date(end === clock.end ? +activity.endDate : dateOnClock(base, clock, end));
 
   if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || !Number.isFinite(+startDate) || !Number.isFinite(+endDate))
     throw new RangeError('Crop must retain a finite activity interval');
@@ -320,7 +326,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   }) : undefined;
 
   const laps = retainedLaps?.map(({ row, bounds, retained }) => {
-    const clone = cloneLap(row, whole ? +row.startDate : dateOnClock(base, clock, retained.start), whole ? +row.endDate : dateOnClock(base, clock, retained.end),
+    const clone = cloneLap(row, retained.start === bounds.start ? +row.startDate : dateOnClock(base, clock, retained.start), retained.end === bounds.end ? +row.endDate : dateOnClock(base, clock, retained.end),
       retained.start !== bounds.start || retained.end !== bounds.end);
 
     copyRowClock(activity, clone, clock, retained);
@@ -340,7 +346,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
 
     if (!retained) return [];
 
-    const clone = cloneSwimLength(length, whole ? +length.startDate : dateOnClock(base, clock, retained.start), whole ? +length.endDate : dateOnClock(base, clock, retained.end),
+    const clone = cloneSwimLength(length, retained.start === bounds.start ? +length.startDate : dateOnClock(base, clock, retained.start), retained.end === bounds.end ? +length.endDate : dateOnClock(base, clock, retained.end),
       retained.start !== bounds.start || retained.end !== bounds.end);
 
     copyRowClock(activity, clone, clock, retained);
@@ -370,7 +376,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     activity.setAllEvents(events);
     const retainedStart = Math.max(start, clock.start) - start;
     const retainedEnd = Math.min(end, clock.end) - start;
-    setRecordingTimeline(activity, { originFractionMs: absoluteStart - recordingDateOffset(clock.originFractionMs, start), start: retainedStart, end: Math.max(retainedStart, retainedEnd) });
+    setRecordingTimeline(activity, { originFractionMs: absoluteStart - (+startDate - base), start: retainedStart, end: Math.max(retainedStart, retainedEnd) });
 
     if (laps) activity.getLaps().splice(0, activity.getLaps().length, ...laps);
 

@@ -19,7 +19,16 @@ interface TimelineEntry {
 }
 
 const timelines = sharedWeakMap<ActivityInterface, TimelineEntry>('activity-recording-timeline');
-const rowTimelines = sharedWeakMap<DateBounds, { startDate: number; endDate: number; startOffsetMs: number; endOffsetMs: number }>('activity-row-timeline');
+
+interface RowTimelineEntry {
+  startDate: number;
+  endDate: number;
+  startOffsetMs: number;
+  endOffsetMs: number;
+  recording?: { base: number; originFractionMs: number; bounds: RecordingWindow };
+}
+
+const rowTimelines = sharedWeakMap<DateBounds, RowTimelineEntry>('activity-row-timeline');
 
 /** Built-in accessor: it must not recurse through the public structural capability. */
 export function localRecordingTimeline(activity: ActivityInterface): ActivityRecordingTimeline {
@@ -39,6 +48,11 @@ export function recordingDateOffset(originFractionMs: number, elapsed: number): 
 // retained window. Bound only the integral Date projection by the arithmetic
 // precision of the maximum supported compatibility grid (under 3 ns).
 const DATE_PROJECTION_ROUNDOFF_MS = Number.EPSILON * MAX_JSON_STREAM_VALUES * 1000;
+
+/** A retained source row can have a tiny negative Date-offset from the same rebasing arithmetic. */
+export function isSourceDateOffset(offset: number): boolean {
+  return Number.isFinite(offset) && offset >= -DATE_PROJECTION_ROUNDOFF_MS && offset < 1;
+}
 
 /** An integer Date may survive cancellation during repeated fractional rebasing. */
 function matchesRecordingDate(originFractionMs: number, elapsed: number, expected: number): boolean {
@@ -85,6 +99,11 @@ export function recordingRowBounds(activity: ActivityInterface, row: DateBounds,
   const known = rowTimelines.get(row);
   const exact = known?.startDate === +row.startDate && known.endDate === +row.endDate ? known : undefined;
   const origin = clock.originFractionMs;
+  const recording = exact?.recording;
+
+  // Exact relative coordinates are already on this clock. Converting them
+  // through fractional Date offsets again can move a shared terminal endpoint.
+  if (recording?.base === base && recording.originFractionMs === origin) return { ...recording.bounds };
   const start = exact ? +row.startDate - base - origin + exact.startOffsetMs : +row.startDate === base ? clock.start : +row.startDate - base - origin;
   const end = exact ? +row.endDate - base - origin + exact.endOffsetMs : +row.endDate === +activity.endDate ? clock.end : +row.endDate - base - origin;
 
@@ -92,16 +111,19 @@ export function recordingRowBounds(activity: ActivityInterface, row: DateBounds,
 }
 
 /** Date rounding remains a legacy representation and never erases exact row bounds. */
-export function setRowRecordingBounds(row: DateBounds, startOffsetMs: number, endOffsetMs: number): void {
+export function setRowRecordingBounds(row: DateBounds, startOffsetMs: number, endOffsetMs: number, recording?: RowTimelineEntry['recording']): void {
   journalWeakMap(rowTimelines, row);
-  rowTimelines.set(row, { startDate: +row.startDate, endDate: +row.endDate, startOffsetMs, endOffsetMs });
+  rowTimelines.set(row, { startDate: +row.startDate, endDate: +row.endDate, startOffsetMs, endOffsetMs, recording });
 }
 
 /** Restore an exact source row using the same clock conversion as lifecycle clipping. */
 export function restoreRowRecordingBounds(activity: ActivityInterface, row: DateBounds, bounds: RecordingWindow): void {
-  const clock = recordingTimeline(activity), base = +activity.startDate;
+  setRowBoundsOnClock(+activity.startDate, recordingTimeline(activity), row, bounds);
+}
 
+/** Retain exact relative row bounds and the independent Date-offset fallback. */
+export function setRowBoundsOnClock(base: number, clock: ActivityRecordingTimeline, row: DateBounds, bounds: RecordingWindow): void {
   if (!bounds || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.end < bounds.start) throw new RangeError('Invalid native row recording bounds');
   setRowRecordingBounds(row, clock.originFractionMs + bounds.start - (+row.startDate - base),
-    clock.originFractionMs + bounds.end - (+row.endDate - base));
+    clock.originFractionMs + bounds.end - (+row.endDate - base), { base, originFractionMs: clock.originFractionMs, bounds: Object.freeze({ ...bounds }) });
 }

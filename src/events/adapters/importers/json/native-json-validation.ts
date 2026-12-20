@@ -1,3 +1,4 @@
+import { isSourceDateOffset } from '../../../../activities/activity-recording-timeline';
 import type { ActivityJSONInterface, ActivityRecordingJSON } from '../../../../activities/activity.json.interface';
 import type { EventJSONInterface } from '../../../event.json.interface';
 import type { StreamJSONInterface } from '../../../../streams/stream';
@@ -28,7 +29,7 @@ export function validateNativeSourceRow(row: { startDate: number; endDate: numbe
   if (offsets !== undefined) {
     requireJSONRecord(offsets);
 
-    if (!Number.isFinite(offsets.start) || !Number.isFinite(offsets.end) || offsets.start < 0 || offsets.start >= 1 || offsets.end < 0 || offsets.end >= 1 ||
+    if (!isSourceDateOffset(offsets.start) || !isSourceDateOffset(offsets.end) ||
       row.endDate - row.startDate + offsets.end < offsets.start) throw new RangeError('Invalid native source row clock');
   }
 }

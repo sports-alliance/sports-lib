@@ -4,7 +4,7 @@ import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
 import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries } from './activity-editing';
-import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowRecordingBounds, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
+import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
@@ -92,13 +92,6 @@ function cloneSwimLength(source: SwimLengthInterface, start = +source.startDate,
 
 function dateOnClock(base: number, clock: ActivityRecordingTimeline, time: number): number {
   return base + recordingDateOffset(clock.originFractionMs, time);
-}
-
-/** Retain the exact source fractions through independent clones and every crop. */
-function copyRowClock(source: ActivityInterface, target: { startDate: Date; endDate: Date }, clock: ActivityRecordingTimeline, bounds: RecordingWindow): void {
-  const base = +source.startDate;
-  setRowRecordingBounds(target, clock.originFractionMs + bounds.start - (+target.startDate - base),
-    clock.originFractionMs + bounds.end - (+target.endDate - base));
 }
 
 function originalRowDateOffsets(activity: ActivityInterface, row: { startDate: Date; endDate: Date }, clock: ActivityRecordingTimeline, bounds: RecordingWindow): RecordingWindow | undefined {
@@ -215,13 +208,13 @@ export function cloneActivity(source: ActivityInterface): Activity {
 
   for (const lap of source.getLaps()) {
     const clone = cloneLap(lap);
-    copyRowClock(source, clone, clock, recordingRowBounds(source, lap, clock));
+    setRowBoundsOnClock(+source.startDate, clock, clone, recordingRowBounds(source, lap, clock));
     target.addLap(clone);
   }
 
   target.setSwimLengths(source.getSwimLengths().map(length => {
     const clone = cloneSwimLength(length);
-    copyRowClock(source, clone, clock, recordingRowBounds(source, length, clock));
+    setRowBoundsOnClock(+source.startDate, clock, clone, recordingRowBounds(source, length, clock));
 
     return clone;
   }));
@@ -315,6 +308,9 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const dive = precise ? activity.getDiveSourceRecords() : undefined;
   const hadTimers = activity.getAllEvents().some(event => timerTypes.includes(event.getType()));
   const whole = start === clock.start && end === clock.end;
+  const retainedStart = Math.max(start, clock.start) - start;
+  const retainedEnd = Math.min(end, clock.end) - start;
+  const retainedClock = { originFractionMs: absoluteStart - (+startDate - base), start: retainedStart, end: Math.max(retainedStart, retainedEnd) };
 
   const sourceLaps = activity.getLaps().slice();
 
@@ -329,7 +325,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     const clone = cloneLap(row, retained.start === bounds.start ? +row.startDate : dateOnClock(base, clock, retained.start), retained.end === bounds.end ? +row.endDate : dateOnClock(base, clock, retained.end),
       retained.start !== bounds.start || retained.end !== bounds.end);
 
-    copyRowClock(activity, clone, clock, retained);
+    setRowBoundsOnClock(+startDate, retainedClock, clone, { start: retained.start - start, end: retained.end - start });
 
     if (clone.sourceLap && !row.sourceLap) {
       const offsets = originalRowDateOffsets(activity, row, clock, bounds);
@@ -349,7 +345,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     const clone = cloneSwimLength(length, retained.start === bounds.start ? +length.startDate : dateOnClock(base, clock, retained.start), retained.end === bounds.end ? +length.endDate : dateOnClock(base, clock, retained.end),
       retained.start !== bounds.start || retained.end !== bounds.end);
 
-    copyRowClock(activity, clone, clock, retained);
+    setRowBoundsOnClock(+startDate, retainedClock, clone, { start: retained.start - start, end: retained.end - start });
     const sourceLap = length.lapIndex === null ? undefined : sourceLaps[length.lapIndex - 1];
     const lapIndex = sourceLap ? retainedLaps!.findIndex(entry => entry.row === sourceLap) + 1 : 0;
     const index = whole ? clone.lapIndex : lapIndex || null;
@@ -374,9 +370,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     activity.startDate = startDate;
     activity.endDate = endDate;
     activity.setAllEvents(events);
-    const retainedStart = Math.max(start, clock.start) - start;
-    const retainedEnd = Math.min(end, clock.end) - start;
-    setRecordingTimeline(activity, { originFractionMs: absoluteStart - (+startDate - base), start: retainedStart, end: Math.max(retainedStart, retainedEnd) });
+    setRecordingTimeline(activity, retainedClock);
 
     if (laps) activity.getLaps().splice(0, activity.getLaps().length, ...laps);
 

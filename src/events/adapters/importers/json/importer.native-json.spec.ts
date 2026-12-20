@@ -1,3 +1,4 @@
+import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { DataPaceMax } from '../../../../data/data.pace-max';
 import { DataPowerCurve } from '../../../../data/data.power-curve';
 import { DataPower } from '../../../../data/data.power';
@@ -408,4 +409,34 @@ it('retains independently attached canonical and alias recordings instead of dro
   expect(restored.getAllStreams().map(stream => [stream.type, stream.getData()])).toEqual(activity.getAllStreams().map(stream => [stream.type, stream.getData()]));
   const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity)), new ActivityParsingOptions({ streams: { includeTypes: ['Left Balance'] } }));
   expect(selected.getAllStreams().map(stream => [stream.type, stream.getData()])).toEqual([['Power Balance Left', [53, 54]]]);
+});
+
+
+it.each([false, true])('preserves wholly retained terminal lap and length ownership after fractional reopening (%s)', partial => {
+  const activity = new Activity(new Date(0), new Date(5000), ActivityTypes.Swimming, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  const lap = new Lap(new Date(4250), new Date(5000), 1, LapTypes.Manual);
+  lap.addStat(new DataEnergy(35));
+  activity.addLap(lap);
+  activity.addSwimLength(SwimLength.fromJSON({ index: 0, lapIndex: 1, startDate: 4250, endDate: 5000, type: 'active', stroke: 'freestyle', strokes: 10,
+    elapsedTime: 0.75, timerTime: 0.75, distance: 25, poolLength: 25, avgSpeed: 33.333, avgCadence: 30, avgHeartRate: 120, maxHeartRate: 125, swolf: 12, calories: 2 }));
+  activity.addStream(Stream.fromSamples('Heart Rate', [{ id: 'terminal', time: 5000, value: 120 }]));
+  const reopen = (value: ActivityInterface) => EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(value)));
+  activity.cropPrecise({ start: 0.1, end: 5000 });
+  let restored = reopen(activity);
+  restored.cropPrecise!({ start: 4000.1, end: 4999.9 });
+  restored = reopen(restored);
+  const end = restored.getRecordingTimeline!().end;
+  restored.cropPrecise!({ start: 1, end: partial ? end - 0.01 : end });
+  restored = reopen(restored);
+  const retainedLap = restored.getLaps()[0], retainedLength = restored.getSwimLengths()[0];
+  expect(+retainedLap.endDate).toBe(partial ? 4999 : 5000);
+  expect(+retainedLength.endDate).toBe(partial ? 4999 : 5000);
+  expect(recordingRowBounds(restored, retainedLap).end).toBe(restored.getRecordingTimeline!().end);
+  expect(recordingRowBounds(restored, retainedLength).end).toBe(restored.getRecordingTimeline!().end);
+  expect(retainedLap.getStat(DataEnergy.type)?.getValue()).toBe(partial ? undefined : 35);
+  expect(retainedLength.distance?.getValue()).toBe(partial ? undefined : 25);
+  expect(retainedLength.lapIndex).toBe(1);
+  expect(retainedLap.sourceLap?.stats[DataEnergy.type]).toBe(partial ? 35 : undefined);
+  expect(retainedLength.sourceLength?.distance).toBe(partial ? 25 : undefined);
+  expect(native(restored, 'Heart Rate').getSamples().map(sample => sample.id)).toEqual(partial ? [] : ['terminal']);
 });

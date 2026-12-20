@@ -337,7 +337,7 @@ export class EventImporterFIT {
     const { getMissingFinalSession } = await import('./fit-missing-session');
     const { getPoolLengthEvidence } = await import('./fit-pool-evidence');
     const { fitFieldPresence } = await import('./fit-field-presence');
-    const { addFitRecordedStreams, fitInvalidFields, fitPauseEvidence, hasFitRecordedPower, hasFitRecordedHeartRate } = await import('./fit-native-records');
+    const { addFitRecordedStreams, fitInvalidFields, fitPauseEvidence, hasFitRecordedPower, hasFitRecordedHeartRate, fitRecordHasMappingValue } = await import('./fit-native-records');
 
     return new Promise((resolve, reject) => {
       const fitFileParser = new FitFileParser({
@@ -664,6 +664,8 @@ export class EventImporterFIT {
             : recordedSamples;
 
           const recordedHasPower = hasFitRecordedPower(originals, invalidFields);
+          const recordedInfo = { hasPowerMeter: recordedHasPower };
+          const recoveredRecords = isLengthsBased || !recordedHasPower ? originals.filter(record => invalidFields.get(record)?.collisions) : [];
 
           const samplesInfo = { hasPowerMeter: isLengthsBased ? samples.some((sample: any) =>
             Number.isFinite(isNumber(sample.power) ? sample.power : isNumber(sample.Power) ? sample.Power : sample.RP_Power)) : recordedHasPower };
@@ -683,14 +685,14 @@ export class EventImporterFIT {
                     (mapping.dataType === DataDistance.type &&
                       (missingGeneratedDistance || cumulativePoolDistance === 'recorded'))) &&
                   originals.some((sample: any) =>
-                    isNumber(mapping.getSampleValue(sample, { hasPowerMeter: recordedHasPower }))
+                    fitRecordHasMappingValue(sample, mapping, recordedInfo, invalidFields.get(sample))
                   )
               )
             : [];
 
           if (!isLengthsBased) {
             addFitRecordedStreams(activity, originals, allowedSampleMappings.filter(mapping =>
-              !(hasRecordedHeartRate && mapping.dataType === DataHeartRate.type)), { hasPowerMeter: recordedHasPower }, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence);
+              !(hasRecordedHeartRate && mapping.dataType === DataHeartRate.type)), recordedInfo, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence);
           } else this.addSampleStreamsToActivity(
             activity,
             samples,
@@ -706,9 +708,7 @@ export class EventImporterFIT {
             // Keep every selected recorded sensor. When a length-derived stream
             // has compatibility precedence, preserve both sources in its native recording.
             addFitRecordedStreams(activity, originals, allowedSampleMappings.filter(mapping =>
-              !(hasRecordedHeartRate && mapping.dataType === DataHeartRate.type)), {
-              hasPowerMeter: recordedHasPower
-            }, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence, true);
+              !(hasRecordedHeartRate && mapping.dataType === DataHeartRate.type)), recordedInfo, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence, true);
           }
 
           if (hasRecordedHeartRate) {
@@ -722,7 +722,11 @@ export class EventImporterFIT {
             // files reproduce the full-import eligible sensor occupancy even when
             // only a subset of sensor streams is constructed.
             const fillRecords = recordedHasPower ? recordedSamples : recordedSamples.filter(sample =>
-              FITSampleMapper.some(mapping => isNumber(mapping.getSampleValue(sample, { hasPowerMeter: false }))));
+              FITSampleMapper.some(mapping => isNumber(mapping.getSampleValue(sample, recordedInfo))));
+
+            for (const sample of recoveredRecords) {
+              if (FITSampleMapper.some(mapping => fitRecordHasMappingValue(sample, mapping, recordedInfo, invalidFields.get(sample)))) fillRecords.push(sample);
+            }
 
             captureImportedSensorFillTimes(activity, fillRecords.map(sample => new Date(sample.timestamp)));
           } else {
@@ -735,7 +739,11 @@ export class EventImporterFIT {
             const eligibleRecorded = recordedMappings.filter(mapping => mapping.dataType !== DataPower.type && mapping.dataType !== DataHeartRate.type);
 
             const fillRecords = recordedSamples.filter(sample => eligibleRecorded.some(mapping =>
-              isNumber(mapping.getSampleValue(sample, { hasPowerMeter: recordedHasPower }))));
+              isNumber(mapping.getSampleValue(sample, recordedInfo))));
+
+            for (const sample of recoveredRecords) {
+              if (eligibleRecorded.some(mapping => fitRecordHasMappingValue(sample, mapping, recordedInfo, invalidFields.get(sample)))) fillRecords.push(sample);
+            }
 
             const fillLengths = samples.filter(sample => lengthMappings.some(mapping => isNumber(mapping.getSampleValue(sample, samplesInfo))));
             captureImportedSensorFillTimes(activity, [...fillRecords, ...fillLengths].map(sample => new Date(sample.timestamp)), true);

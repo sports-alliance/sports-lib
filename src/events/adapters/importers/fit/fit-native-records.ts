@@ -86,6 +86,41 @@ function usableField(record: any, field: string, presence: FitFieldPresence | un
   return Number.isFinite(value) && (!power || value >= 0);
 }
 
+function selectFitField(record: any, fields: readonly string[], presence: FitFieldPresence | undefined, power: boolean): string {
+  let supplied: string | undefined;
+
+  for (const candidate of fields) {
+    if (usableField(record, candidate, presence, power)) return candidate;
+
+    if (!supplied && (presence?.collisions?.has(candidate) || presence?.invalid?.includes(candidate) || isNumber(record[candidate]) || Number.isNaN(record[candidate]))) supplied = candidate;
+  }
+
+  return supplied ?? fields[0];
+}
+
+/** A name collision requires mapping the actual supplied scalar independently of other aliases. */
+function mapFitAlias(mapping: typeof FITSampleMapper[number], record: any, field: string, value: any, info: SampleInfo): number | null {
+  const isolated = { ...record };
+
+  for (const alias of mapping.sourceFields) isolated[alias] = undefined;
+  isolated[field] = field === 'left_right_balance' && isNumber(value) ? { value: value & 127, right: (value & 128) !== 0 } : value;
+
+  return mapping.getSampleValue(isolated, info);
+}
+
+/** The recorded source can own the compatibility metric only when it supplies a usable value. */
+export function fitRecordHasMappingValue(record: any, mapping: typeof FITSampleMapper[number], info: SampleInfo, presence?: FitFieldPresence): boolean {
+  if (!presence?.collisions && mapping.sourceFields.length === 1) {
+    return mapping.dataType === DataCadence.type ? Number.isFinite(record.cadence) : Number.isFinite(mapping.getSampleValue(record, info));
+  }
+
+  const field = selectFitField(record, mapping.sourceFields, presence, mapping.dataType === DataPower.type);
+  const observations = presence?.collisions?.get(field);
+  const usable = (value: any) => mapping.dataType === DataCadence.type ? Number.isFinite(value) : Number.isFinite(mapFitAlias(mapping, record, field, value, info));
+
+  return observations ? observations.some(observation => observation.value !== null && usable(observation.value)) : usable(record[field]);
+}
+
 export function hasFitRecordedPower(records: any[], presence: WeakMap<object, FitFieldPresence>): boolean {
   for (const record of records) {
     const fields = presence.get(record);
@@ -114,6 +149,7 @@ export function addFitRecordedStreams(
   const times = Float64Array.from(records, record => +record.timestamp - start);
   const presence = records.map(record => invalidFields.get(record));
   const available = new Set<string>();
+  let hasCounter = false, hasAccuracy = false;
   const compressedPowerCounters: { time: number; value: number }[] = [];
   const fractionalCadence: { time: number; value: number; sensorId?: string }[] = [];
   const supplementalCadence = new Map<number, Map<string | undefined, { fraction: number; fractions: number; owners: number }>>();
@@ -128,6 +164,9 @@ export function addFitRecordedStreams(
 
       if (fields?.collisions) for (const name of fields.collisions.keys()) available.add(name);
     }
+
+    hasCounter ||= fields?.accumulatedCounter !== undefined;
+    hasAccuracy ||= fields?.gpsAccuracy !== undefined;
 
     if (fields?.compressedCounter !== undefined) compressedPowerCounters.push({ time: times[index], value: fields.compressedCounter });
 
@@ -157,8 +196,11 @@ export function addFitRecordedStreams(
 
   for (const mapping of mappings) {
     const cadence = mapping.dataType === DataCadence.type;
+    const position = mapping.dataType === DataLatitudeDegrees.type || mapping.dataType === DataLongitudeDegrees.type;
+    const power = mapping.dataType === DataPower.type;
+    const hasSupplement = cadence && fractionalCadence.length || position && hasAccuracy || power && hasCounter;
 
-    if (available.size && !mapping.sourceFields.some(name => available.has(name)) && !(cadence && fractionalCadence.length)) continue;
+    if (available.size && !hasSupplement && !mapping.sourceFields.some(name => available.has(name))) continue;
     const sampleTimes: number[] = [];
     const values: (number | null)[] = [];
     const invalidSamples: boolean[] = [];
@@ -168,14 +210,13 @@ export function addFitRecordedStreams(
     const defaultField = activeFields[0] ?? mapping.sourceFields[0], alternativeFields = activeFields.length > 1 ? activeFields : undefined;
     const defaultSource = `fit:record:${defaultField}`;
     let recordingSource: string | undefined;
-    const position = mapping.dataType === DataLatitudeDegrees.type || mapping.dataType === DataLongitudeDegrees.type;
-    const power = mapping.dataType === DataPower.type;
     const heartRate = mapping.dataType === DataHeartRate.type;
     const counterpart: { time: number; value: number }[] = [];
     const identity = position || power || heartRate || mapping.nativeIdentity === true;
     const balance = defaultField === 'left_right_balance';
     const otherTimes: number[] = [], otherValues: (number | null)[] = [], otherInvalid: boolean[] = [], otherEvidence: (SampleEvidence | undefined)[] = [];
     let otherSource: string | undefined;
+    let detachedOrder: { record: number; ordinal: number; index: number; alternative: boolean }[] | undefined = alternativeFields ? [] : undefined;
 
     for (let index = 0; index < records.length; index++) {
       const record = records[index], fieldPresence = presence[index], invalid = fieldPresence?.invalid;
@@ -187,23 +228,12 @@ export function addFitRecordedStreams(
           Number.isFinite(record[defaultField]) && (!heartRate || record[defaultField] > 0) && (!power || record[defaultField] >= 0)) {
         recordingSource ??= defaultSource;
         hasValid = true;
+        detachedOrder = undefined;
         sampleTimes.push(times[index]); values.push(record[defaultField]);
         continue;
       }
 
-      let field = defaultField;
-
-      if (alternativeFields) {
-        let supplied: string | undefined;
-
-        for (const candidate of alternativeFields) {
-          if (usableField(record, candidate, fieldPresence, power)) { field = candidate; supplied = undefined; break; }
-
-          if (!supplied && (fieldPresence?.collisions?.has(candidate) || invalid?.includes(candidate) || (isNumber(record[candidate]) || Number.isNaN(record[candidate])))) supplied = candidate;
-        }
-
-        if (supplied !== undefined) field = supplied;
-      }
+      const field = alternativeFields ? selectFitField(record, alternativeFields, fieldPresence, power) : defaultField;
 
       const collisions = fieldPresence?.collisions?.get(field), raw = record[field];
       // Alternative compatible source fields are retained even when the established alias wins projection.
@@ -217,7 +247,7 @@ export function addFitRecordedStreams(
           if (!recovered && !isNumber(value) && !Number.isNaN(value) && !invalid?.includes(alias)) continue;
 
           const observations = recovered ?? [{ value: (isNumber(value) || Number.isNaN(value)) ? value : null,
-            source: fieldPresence?.sources?.get(alias) ?? `fit:record:${alias}` }];
+            source: fieldPresence?.sources?.get(alias) ?? `fit:record:${alias}`, ordinal: fieldPresence?.ordinals?.get(alias) ?? alternativeFields.indexOf(alias) }];
 
           for (const observation of observations) {
             otherSource ??= observation.source;
@@ -229,6 +259,7 @@ export function addFitRecordedStreams(
                 sensorId: fieldPresence?.sensorId, sourceTime128: fieldPresence?.time128 };
             }
 
+            detachedOrder?.push({ record: index, ordinal: observation.ordinal, index: otherTimes.length, alternative: true });
             otherTimes.push(times[index]); otherValues.push(observation.value);
           }
         }
@@ -257,11 +288,7 @@ export function addFitRecordedStreams(
 
           mapped = rawValue + (fieldPresence?.fraction ?? (compatible ? supplement!.fraction : 0));
         } else if (observation || field !== mapping.sourceFields[0] && fieldPresence?.collisions) {
-          const isolated = { ...record };
-
-          for (const alias of mapping.sourceFields) isolated[alias] = undefined;
-          isolated[field] = balance && (isNumber(rawValue) || Number.isNaN(rawValue)) ? { value: rawValue & 127, right: (rawValue & 128) !== 0 } : rawValue;
-          mapped = mapping.getSampleValue(isolated, info);
+          mapped = mapFitAlias(mapping, record, field, rawValue, info);
         } else mapped = mapping.getSampleValue(record, info);
 
         const valid = Number.isFinite(mapped) && (!heartRate || mapped! > 0) && (!power || mapped! >= 0);
@@ -281,6 +308,9 @@ export function addFitRecordedStreams(
         if (!valid) invalidSamples[values.length] = true;
 
         if (evidence) evidenceRows[values.length] = evidence;
+
+        if (valid) detachedOrder = undefined;
+        else detachedOrder?.push({ record: index, ordinal: observation?.ordinal ?? fieldPresence?.ordinals?.get(field) ?? mapping.sourceFields.indexOf(field), index: values.length, alternative: false });
         hasValid ||= valid;
         hasHeartRateZero ||= heartRate && value === 0;
         sampleTimes.push(times[index]);
@@ -300,15 +330,22 @@ export function addFitRecordedStreams(
     };
 
     if (!hasValid && (!hasHeartRateZero && !preserveGenerated || heartRate && preserveGenerated)) {
-      // With no usable stream both the preferred field and alternatives belong to detached evidence.
-      for (let index = 0; index < otherTimes.length; index++) {
-        const evidence = otherEvidence[index];
-        evidenceRows[values.length] = { ...evidence, sourceId: evidence?.sourceId ?? otherSource };
-        invalidSamples[values.length] = otherInvalid[index];
-        values.push(otherValues[index]); sampleTimes.push(otherTimes[index]);
-      }
+      if (otherTimes.length && detachedOrder) {
+        // Both alias groups belong to detached evidence in their original wire order.
+        detachedOrder.sort((left, right) => left.record - right.record || left.ordinal - right.ordinal);
+        const ordered = { times: new Array<number>(), values: new Array<number | null>(), invalid: new Array<boolean>(), evidence: new Array<SampleEvidence | undefined>() };
 
-      if (values.length || timing.counterObservations?.length || timing.coordinateAccuracy?.length || timing.fractionalCadence?.length) retain(activity, mapping.dataType, columns, timing);
+        for (const entry of detachedOrder) {
+          const { index, alternative } = entry;
+          const evidence = otherEvidence[index];
+          ordered.times.push(alternative ? otherTimes[index] : sampleTimes[index]);
+          ordered.values.push(alternative ? otherValues[index] : values[index]);
+          ordered.invalid.push(alternative ? otherInvalid[index] : invalidSamples[index]);
+          ordered.evidence.push(alternative ? { ...evidence, sourceId: evidence?.sourceId ?? otherSource } : evidenceRows[index]);
+        }
+
+        retain(activity, mapping.dataType, ordered, timing);
+      } else if (values.length || timing.counterObservations?.length || timing.coordinateAccuracy?.length || timing.fractionalCadence?.length) retain(activity, mapping.dataType, columns, timing);
       continue;
     }
 

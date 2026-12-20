@@ -170,11 +170,27 @@ async function verifyModuleFormats() {
   const fitSemanticProfilePath = path.join(path.dirname(fitParserEntryPath), 'profile.js');
   const fitRawEntryPath = require.resolve('fit-file-parser/raw');
   const cjsExports = require(packageJson.name);
-  const suuntoImplementationPath = require.resolve(path.join(packageRoot, 'lib/cjs/events/adapters/importers/suunto/suunto-native-records.js'));
-  assert.equal(require.cache[suuntoImplementationPath], undefined, 'Loading the package root must defer Suunto native collection');
-  const smlNormalizationPath = require.resolve(path.join(packageRoot, 'lib/cjs/events/adapters/importers/suunto/suunto-sml-normalization.js'));
+
+  const suuntoImplementationPath = require.resolve(
+    path.join(packageRoot, 'lib/cjs/events/adapters/importers/suunto/suunto-native-records.js')
+  );
+
+  assert.equal(
+    require.cache[suuntoImplementationPath],
+    undefined,
+    'Loading the package root must defer Suunto native collection'
+  );
+
+  const smlNormalizationPath = require.resolve(
+    path.join(packageRoot, 'lib/cjs/events/adapters/importers/suunto/suunto-sml-normalization.js')
+  );
+
   assert.equal(require.cache[smlNormalizationPath], undefined, 'Loading the package root must defer SML normalization');
-  assert.equal(require.cache[require.resolve('fast-xml-parser')], undefined, 'Loading the package root must defer the SML XML parser');
+  assert.equal(
+    require.cache[require.resolve('fast-xml-parser')],
+    undefined,
+    'Loading the package root must defer the SML XML parser'
+  );
   const esmMetrics = await import(`${packageJson.name}/metrics`);
   const cjsMetrics = require(`${packageJson.name}/metrics`);
   assert.deepEqual(Object.keys(esmMetrics).sort(), Object.keys(cjsMetrics).sort(), 'Metrics module formats differ');
@@ -382,11 +398,29 @@ async function verifyModuleFormats() {
   );
   const poolBytes = poolEncoder.close();
   const evidenceEncoder = new FitEncoder();
-  evidenceEncoder.writeMessage(20, [field(253, poolStart, FitBaseType.Uint32), field(3, 121),
-    field(28, 4242, FitBaseType.Uint16), field(7, 65535, FitBaseType.Uint16)], 1);
+  evidenceEncoder.writeMessage(
+    20,
+    [
+      field(253, poolStart, FitBaseType.Uint32),
+      field(3, 121),
+      field(28, 4242, FitBaseType.Uint16),
+      field(7, 65535, FitBaseType.Uint16)
+    ],
+    1
+  );
   evidenceEncoder.writeMessage(20, [field(253, poolStart + 1, FitBaseType.Uint32), field(3, 139)], 1);
-  evidenceEncoder.writeMessage(18, [field(254, 0, FitBaseType.Uint16), field(253, poolStart + 3, FitBaseType.Uint32),
-    field(2, poolStart, FitBaseType.Uint32), field(5, 2, FitBaseType.Enum), field(7, 3000, FitBaseType.Uint32), field(8, 3000, FitBaseType.Uint32)], 2);
+  evidenceEncoder.writeMessage(
+    18,
+    [
+      field(254, 0, FitBaseType.Uint16),
+      field(253, poolStart + 3, FitBaseType.Uint32),
+      field(2, poolStart, FitBaseType.Uint32),
+      field(5, 2, FitBaseType.Enum),
+      field(7, 3000, FitBaseType.Uint32),
+      field(8, 3000, FitBaseType.Uint32)
+    ],
+    2
+  );
   const evidenceBytes = evidenceEncoder.close();
 
   for (const [activityExports, streamExports] of [
@@ -394,13 +428,19 @@ async function verifyModuleFormats() {
     [cjsExports, esmExports]
   ]) {
     // Detached FIT evidence must remain readable across public module formats and regeneration.
-    const evidenceActivity = (await activityExports.SportsLib.importFromFit(
-      new Uint8Array(evidenceBytes).buffer, new activityExports.ActivityParsingOptions({ generateUnitStreams: false })
-    )).getFirstActivity();
+    const evidenceActivity = (
+      await activityExports.SportsLib.importFromFit(
+        new Uint8Array(evidenceBytes).buffer,
+        new activityExports.ActivityParsingOptions({ generateUnitStreams: false })
+      )
+    ).getFirstActivity();
 
     const sourceEvidence = activityExports.ActivityUtilities.getImportedSourceEvidence(evidenceActivity, 'Power');
 
-    assert.deepEqual(sourceEvidence.samples.map(sample => [sample.value, sample.validity]), [[null, 'invalid']]);
+    assert.deepEqual(
+      sourceEvidence.samples.map(sample => [sample.value, sample.validity]),
+      [[null, 'invalid']]
+    );
     assert.equal(evidenceActivity.hasStreamData('Power'), false);
     assert.equal(evidenceActivity.hasStreamData('Accumulated Power'), false);
 
@@ -471,7 +511,12 @@ async function verifyModuleFormats() {
 
     // The original activity class and the generator may come from different module formats.
     const edited = createActivity();
-    const editable = streamExports.Stream.fromSamples('Power', Array.from({ length: 61 }, (_, id) => ({ id, time: id * 1000, value: 200 })));
+
+    const editable = streamExports.Stream.fromSamples(
+      'Power',
+      Array.from({ length: 61 }, (_, id) => ({ id, time: id * 1000, value: 200 }))
+    );
+
     edited.endDate = new Date(60000);
     edited.addStream(editable);
     streamExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(edited);
@@ -479,10 +524,14 @@ async function verifyModuleFormats() {
     const originalAverage = edited.getStat('Average Power');
     const originalRevision = editable.getRecordingRevision();
     const originalScore = activityExports.ActivityUtilities.getTrainingStressScoreEvaluations(edited);
-    assert.throws(() => edited.editAndRecalculate(() => {
-      editable.updateSample(0, 0);
-      throw new Error('mixed edit failed');
-    }), /mixed edit failed/);
+    assert.throws(
+      () =>
+        edited.editAndRecalculate(() => {
+          editable.updateSample(0, 0);
+          throw new Error('mixed edit failed');
+        }),
+      /mixed edit failed/
+    );
     assert.equal(editable.getData(), originalGrid);
     assert.equal(editable.getRecordingRevision(), originalRevision);
     assert.equal(edited.getStat('Average Power'), originalAverage);
@@ -497,23 +546,35 @@ async function verifyModuleFormats() {
     const rrStart = Date.parse('2026-01-01T10:00:00Z');
     const rrTime = offset => new Date(rrStart + offset).toISOString();
 
-    const rrEvent = await streamExports.SportsLib.importFromSuunto(JSON.stringify({ DeviceLog: {
-      Device: { Name: 'Synthetic RR', Info: { HW: '1', SW: '1' } },
-      Header: { DateTime: rrTime(0), Duration: 8.481 }, Windows: [],
-      Samples: [
-        { TimeISO8601: rrTime(0), Events: [{ Activity: { ActivityType: 3 } }] },
-        { TimeISO8601: rrTime(0), HR: 2 },
-        { TimeISO8601: rrTime(8481), HR: 2.1, Events: [{ Lap: { Type: 'Stop' } }] }
-      ],
-      'R-R': { Data: Array(11).fill(771) }
-    } }), new streamExports.ActivityParsingOptions({ streams: { includeTypes: ['IBI', 'Heart Rate'] } }));
+    const rrEvent = await streamExports.SportsLib.importFromSuunto(
+      JSON.stringify({
+        DeviceLog: {
+          Device: { Name: 'Synthetic RR', Info: { HW: '1', SW: '1' } },
+          Header: { DateTime: rrTime(0), Duration: 8.481 },
+          Windows: [],
+          Samples: [
+            { TimeISO8601: rrTime(0), Events: [{ Activity: { ActivityType: 3 } }] },
+            { TimeISO8601: rrTime(0), HR: 2 },
+            { TimeISO8601: rrTime(8481), HR: 2.1, Events: [{ Lap: { Type: 'Stop' } }] }
+          ],
+          'R-R': { Data: Array(11).fill(771) }
+        }
+      }),
+      new streamExports.ActivityParsingOptions({ streams: { includeTypes: ['IBI', 'Heart Rate'] } })
+    );
 
     const rrActivity = rrEvent.getFirstActivity();
     const rr = rrActivity.getStream('IBI');
     assert.equal(rrActivity.getStream('Heart Rate').getSamples().length, 11);
     rr.removeSample(rr.getSamples()[10].id);
     activityExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(rrActivity);
-    assert.deepEqual(rrActivity.getStream('Heart Rate').getSamples().map(sample => sample.value), [120, 126]);
+    assert.deepEqual(
+      rrActivity
+        .getStream('Heart Rate')
+        .getSamples()
+        .map(sample => sample.value),
+      [120, 126]
+    );
 
     const structuralProvider = (backing, jsonEvidence) => {
       return {

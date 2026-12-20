@@ -1,3 +1,4 @@
+import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
 import { Activity } from '../../../../activities/activity';
 import { ActivityInterface } from '../../../../activities/activity.interface';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
@@ -51,6 +52,11 @@ export class EventImporterGPX {
       const activity = new Activity(new Date(source.first), new Date(source.last), type, new Creator(parsed.creator), options, track.name?.[0] || '');
       addGPXRecordedStreams(activity, source, selection?.importAllowSet, addImportedRecordedColumns, retainImportedSourceEvidence, captureImportedSensorFillTimes);
       const elapsedTime = (source.last - source.first) / 1000;
+
+      // A continuous GPX track uses elapsed timer time. Preserve its exact
+      // bounds for later lifecycle operations while keeping legacy summaries.
+      if (!source.multipleSegments && (source.firstFraction !== 0 || source.lastFraction !== 0))
+        fileActiveDuration.set(activity, (source.last - source.first + source.lastFraction - source.firstFraction) / 1000);
       activity.addStat(new DataElapsedTime(elapsedTime));
       activity.addStat(new DataDuration(elapsedTime));
       activity.addStat(new DataTimerTime(elapsedTime));

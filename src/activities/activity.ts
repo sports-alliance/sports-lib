@@ -1,5 +1,5 @@
 import { cloneActivity, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
-import { recordingTimeline, type ActivityRecordingTimeline } from './activity-recording-timeline';
+import { localRecordingTimeline, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { StatsUtilities } from '../stats/stats.utilities';
 import { ActivityInterface } from './activity.interface';
 import { LapInterface } from '../laps/lap.interface';
@@ -250,7 +250,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
   /** Exact source-relative bounds, including any fractional Date-origin offset. */
   getRecordingTimeline(): ActivityRecordingTimeline {
-    return Object.freeze({ ...recordingTimeline(this) });
+    return Object.freeze({ ...localRecordingTimeline(this) });
   }
 
   /** Crop on the original millisecond clock, preserving measurement identity and clipped support. */

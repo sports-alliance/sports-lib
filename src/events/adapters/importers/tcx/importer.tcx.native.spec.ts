@@ -1,3 +1,5 @@
+import { DataEnergy } from '../../../../data/data.energy';
+import { DataTimerTime } from '../../../../data/data.timer-time';
 import { DOMParser } from '@xmldom/xmldom';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import type { ActivityInterface } from '../../../../activities/activity.interface';
@@ -409,6 +411,27 @@ it.each([undefined, [DataHeartRate.type]])('keeps the explicit fractional TCX st
   const full = await activity(laps('02.000750'), selection), other = await activity(laps('02.000500'), selection);
   expect(full.getRecordingTimeline!()).toEqual({ originFractionMs: 0, start: 0.125, end: 2000.75 });
   expect(() => other.transferStreamsFrom!(full)).toThrow('alignment');
+  const unchanged = full.clone!();
+  ActivityUtilities.cropTime(unchanged, unchanged.startDate, unchanged.endDate);
+  expect(native(unchanged, DataHeartRate.type).getSamples()).toEqual(native(full, DataHeartRate.type).getSamples());
+  const oneSided = full.clone!();
+  ActivityUtilities.cropTime(oneSided, new Date(+oneSided.startDate + 1000));
+  expect(native(oneSided, DataHeartRate.type).getSamples().map(sample => [sample.time, sample.value])).toEqual([[1000.75, 140]]);
+  expect(oneSided.getRecordingTimeline!().end).toBe(1000.75);
+
   full.cropPrecise!({ start: 0, end: 2000.625 });
   expect(native(full, DataHeartRate.type).getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 120], [2000.625, 140]]);
+});
+
+
+it.each([undefined, [DataHeartRate.type]])('keeps authoritative TCX lap statistics on the unchanged exact window (%p)', async selection => {
+  const tracks = track(point('00.000250', hr(120) + distance(0)), point('02.000750', hr(140) + distance(17)));
+  const child = await activity([lap('00.000250', '<TotalTimeSeconds>2</TotalTimeSeconds><DistanceMeters>17</DistanceMeters><Calories>31</Calories>', tracks)], selection);
+  const original = child.getLaps()[0];
+  const values = [DataEnergy.type, DataTimerTime.type, DataDistance.type].map(type => original.getStat(type)?.getValue());
+  expect(values).toEqual([31, 2, 17]);
+  child.cropPrecise!({ start: 0, end: 2000.5 });
+  expect(child.getLaps()).toHaveLength(1);
+  expect([DataEnergy.type, DataTimerTime.type, DataDistance.type].map(type => child.getLaps()[0].getStat(type)?.getValue())).toEqual(values);
+  expect(child.getLaps()[0].sourceLap).toBeUndefined();
 });

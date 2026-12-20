@@ -1,4 +1,5 @@
 import type { ActivityInterface } from './activity.interface';
+import type { RecordingWindow } from '../streams/recording-transform';
 import { journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
 
 /** Exact activity clock. A native sample time is relative to the Date origin plus originFractionMs. */
@@ -8,6 +9,8 @@ export interface ActivityRecordingTimeline {
   readonly end: number;
 }
 
+interface DateBounds { startDate: Date; endDate: Date }
+
 interface TimelineEntry {
   dateStart: number;
   dateEnd: number;
@@ -15,8 +18,10 @@ interface TimelineEntry {
 }
 
 const timelines = sharedWeakMap<ActivityInterface, TimelineEntry>('activity-recording-timeline');
+const rowTimelines = sharedWeakMap<DateBounds, { startDate: number; endDate: number; startOffsetMs: number; endOffsetMs: number }>('activity-row-timeline');
 
-export function recordingTimeline(activity: ActivityInterface): ActivityRecordingTimeline {
+/** Built-in accessor: it must not recurse through the public structural capability. */
+export function localRecordingTimeline(activity: ActivityInterface): ActivityRecordingTimeline {
   const entry = timelines.get(activity);
 
   if (entry?.dateStart === +activity.startDate && entry.dateEnd === +activity.endDate) return entry.clock;
@@ -24,7 +29,44 @@ export function recordingTimeline(activity: ActivityInterface): ActivityRecordin
   return { originFractionMs: 0, start: 0, end: +activity.endDate - +activity.startDate };
 }
 
+function validateTimeline(activity: DateBounds, clock: ActivityRecordingTimeline): void {
+  if (!clock || !Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate ||
+    !Number.isFinite(clock.start) || !Number.isFinite(clock.end) || clock.start < 0 || clock.end < clock.start ||
+    !Number.isFinite(clock.originFractionMs) || clock.originFractionMs < 0 || clock.originFractionMs >= 1)
+    throw new RangeError('Invalid recording timeline');
+}
+
+/** Structural activities may expose their exact source clock, including across module formats. */
+export function recordingTimeline(activity: ActivityInterface): ActivityRecordingTimeline {
+  const supplied = activity.getRecordingTimeline === undefined ? localRecordingTimeline(activity) : activity.getRecordingTimeline();
+  const clock = supplied && { originFractionMs: supplied.originFractionMs, start: supplied.start, end: supplied.end };
+  validateTimeline(activity, clock);
+
+  return clock;
+}
+
 export function setRecordingTimeline(activity: ActivityInterface, clock: ActivityRecordingTimeline): void {
+  validateTimeline(activity, clock);
   journalWeakMap(timelines, activity);
   timelines.set(activity, { dateStart: +activity.startDate, dateEnd: +activity.endDate, clock: Object.freeze({ ...clock }) });
+}
+
+/** Recover exact row endpoints on the activity's native clock. Interior legacy
+ * rows retain their Date bounds; rows at known activity boundaries inherit the
+ * exact boundary unless an independently supplied row clock exists. */
+export function recordingRowBounds(activity: ActivityInterface, row: DateBounds, clock = recordingTimeline(activity)): RecordingWindow {
+  const base = +activity.startDate;
+  const known = rowTimelines.get(row);
+  const exact = known?.startDate === +row.startDate && known.endDate === +row.endDate ? known : undefined;
+  const origin = clock.originFractionMs;
+  const start = exact ? +row.startDate - base - origin + exact.startOffsetMs : +row.startDate === base ? clock.start : +row.startDate - base - origin;
+  const end = exact ? +row.endDate - base - origin + exact.endOffsetMs : +row.endDate === +activity.endDate ? clock.end : +row.endDate - base - origin;
+
+  return { start, end };
+}
+
+/** Date rounding remains a legacy representation and never erases exact row bounds. */
+export function setRowRecordingBounds(row: DateBounds, startOffsetMs: number, endOffsetMs: number): void {
+  journalWeakMap(rowTimelines, row);
+  rowTimelines.set(row, { startDate: +row.startDate, endDate: +row.endDate, startOffsetMs, endOffsetMs });
 }

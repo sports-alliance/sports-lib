@@ -142,7 +142,9 @@ that fit unambiguous exact grid cells. Fractional or tied cells cannot donate a 
 calculation engine will use the fractional evidence directly. Timer state at the start,
 recording breaks, acquisition clocks, sensor counters and detached importer evidence retain their transformed positions.
 Partial laps and incomplete swim lengths retain their original rows as `sourceLap` and `sourceLength`; the partial rows do not
-inherit whole-window summary totals. Pool length identity and stroke classification remain available. Historical JSON support
+inherit whole-window summary totals. Whole-range crops retain the original summary authority. Exact lap and length endpoints
+are retained independently of Date rounding through repeated sub-millisecond crops and clones. Pool length identity and stroke
+classification remain available. Historical JSON support
 for this new in-memory source evidence is part of the upcoming versioned native serialization slice.
 
 Cloning preserves independently applicable source statistics, calibration, original recordings, recorded intervals, laps,

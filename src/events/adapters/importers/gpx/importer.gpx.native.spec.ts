@@ -327,7 +327,28 @@ it.each([undefined, [DataHeartRate.type]])('keeps exact GPX chronology through f
   const full = await activity(xml('02.000750'), selection), other = await activity(xml('02.000500'), selection);
   expect(full.getRecordingTimeline!()).toEqual({ originFractionMs: 0, start: 0.125, end: 2000.75 });
   expect(() => other.transferStreamsFrom!(full)).toThrow('alignment');
+  const unchanged = full.clone!();
+  ActivityUtilities.cropTime(unchanged, unchanged.startDate, unchanged.endDate);
+  expect(native(unchanged, DataHeartRate.type).getSamples()).toEqual(native(full, DataHeartRate.type).getSamples());
+  const oneSided = full.clone!();
+  ActivityUtilities.cropTime(oneSided, new Date(+oneSided.startDate + 1000));
+  expect(native(oneSided, DataHeartRate.type).getSamples().map(sample => [sample.time, sample.value])).toEqual([[1000.75, 140]]);
+  expect(oneSided.getRecordingTimeline!().end).toBe(1000.75);
+
   full.cropPrecise!({ start: 0, end: 2000.625 });
   expect(native(full, DataHeartRate.type).getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 120], [2000.625, 140]]);
   expect(full.getRecordingTimeline!().originFractionMs).toBe(0.125);
+});
+
+
+it.each([undefined, [DataHeartRate.type]])('keeps continuous fractional GPX timing on a one-second precise crop (%p)', async selection => {
+  const xml = gpx([point('00.000125', 'lat="1" lon="2"', '', '<gpxtpx:TrackPointExtension><gpxtpx:hr>120</gpxtpx:hr></gpxtpx:TrackPointExtension>'),
+    point('01.000500', 'lat="1" lon="2"', '', '<gpxtpx:TrackPointExtension><gpxtpx:hr>130</gpxtpx:hr></gpxtpx:TrackPointExtension>'),
+    point('02.000750', 'lat="1" lon="2"', '', '<gpxtpx:TrackPointExtension><gpxtpx:hr>140</gpxtpx:hr></gpxtpx:TrackPointExtension>')]);
+
+  const child = await activity(xml, selection);
+  child.cropPrecise!({ start: 500, end: 1500 });
+  expect(child.getDuration()?.getValue()).toBe(1);
+  expect(child.getTimer()?.getValue()).toBe(1);
+  expect(child.getPause()?.getValue()).toBe(0);
 });

@@ -3,7 +3,7 @@ import { RiderPosition } from '../data/data.cycling-position';
 import { Activity } from './activity';
 import { ActivityTypes } from './activity.types';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { recordingTimeline, setRecordingTimeline } from './activity-recording-timeline';
+import { recordingTimeline, recordingRowBounds, setRecordingTimeline } from './activity-recording-timeline';
 import { Creator } from '../creators/creator';
 import { Stream } from '../streams/stream';
 import { IBIStream } from '../streams/ibi-stream';
@@ -285,4 +285,45 @@ it('retains only positively intersecting laps and remaps pool ownership at share
   expect(source.getLaps().map(lap => lap.lapId)).toEqual([2]);
   expect(source.getSwimLengths()[0].lapIndex).toBe(1);
   expect(source.getSwimLengths()[0].sourceLength?.lapIndex).toBe(2);
+});
+
+
+it('retains independently clipped lap and pool bounds through sub-millisecond nested crops and clones', () => {
+  const source = activity(0, 2000, ActivityTypes.Swimming);
+  source.addLap(new Lap(new Date(0), new Date(2000), 1, LapTypes.Manual));
+  source.addSwimLength(SwimLength.fromJSON({ index: 0, lapIndex: 1, startDate: 0, endDate: 2000, type: 'active', stroke: 'freestyle', strokes: 10,
+    elapsedTime: 2, timerTime: 2, distance: 25, poolLength: 25, avgSpeed: 12.5, avgCadence: 30, avgHeartRate: 120, maxHeartRate: 125, swolf: 12, calories: 2 }));
+  source.cropPrecise({ start: 0.25, end: 0.75 });
+  const clone = source.clone();
+
+  for (const child of [source, clone]) {
+    child.cropPrecise({ start: 0.125, end: 0.375 });
+    expect(child.getRecordingTimeline()).toEqual({ originFractionMs: 0.375, start: 0, end: 0.25 });
+    expect(child.getLaps()).toHaveLength(1);
+    expect(child.getSwimLengths()).toHaveLength(1);
+    expect(recordingRowBounds(child, child.getLaps()[0])).toEqual({ start: 0, end: 0.25 });
+    expect(recordingRowBounds(child, child.getSwimLengths()[0])).toEqual({ start: 0, end: 0.25 });
+    expect(child.getSwimLengths()[0].sourceLength?.distance).toBe(25);
+    expect(child.getSwimLengths()[0].distance).toBeNull();
+  }
+});
+
+it('honors and validates the public exact timeline of a delegating activity', () => {
+  const source = activity(), target = activity();
+  source.addStream(Stream.fromSamples('Power', [{ id: 'precise', time: 1000.25, value: 100 }]));
+  target.addStream(new Stream('Power', [200, 200]));
+  setRecordingTimeline(source, { originFractionMs: 0, start: 0.25, end: 5000 });
+  const previous = target.getStream('Power');
+
+  const proxy: ActivityInterface = Object.assign(Object.create(source), { getRecordingTimeline: () => source.getRecordingTimeline() });
+
+  expect(() => target.transferStreamsFrom(proxy)).toThrow('alignment');
+  expect(target.getStream('Power')).toBe(previous);
+
+  const malformed: ActivityInterface = Object.assign(Object.create(proxy), { getRecordingTimeline: () => ({ originFractionMs: 0, start: 1, end: 0 }) });
+
+  expect(() => target.transferStreamsFrom(malformed, { alignment: 'relative' })).toThrow('timeline');
+  expect(target.getStream('Power')).toBe(previous);
+  target.transferStreamsFrom(proxy, { alignment: 'absolute' });
+  expect(native(target, 'Power').getSamples()[0].time).toBe(1000.25);
 });

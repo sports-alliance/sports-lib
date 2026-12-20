@@ -1,4 +1,5 @@
 import { cropActivity } from '../../activities/activity-lifecycle';
+import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
@@ -747,7 +748,12 @@ export class ActivityUtilities {
       throw new RangeError('Crop must retain at least one timestamp within the activity');
     }
 
-    cropActivity(activity, { start: +croppedStart - +activity.startDate, end: +croppedEnd - +activity.startDate }, false);
+    const clock = recordingTimeline(activity);
+    const origin = +croppedStart - +activity.startDate;
+    const end = +croppedEnd === +activity.endDate ? clock.end : Math.min(clock.end, +croppedEnd - +activity.startDate);
+
+    if (origin === 0 && end === clock.end) return activity;
+    cropActivity(activity, { start: origin, end }, false);
 
     return activity;
   }

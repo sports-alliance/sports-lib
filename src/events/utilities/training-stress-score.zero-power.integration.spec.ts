@@ -3,6 +3,7 @@ import { EventImporterFIT } from '../adapters/importers/fit/importer.fit';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityUtilities } from './activity.utilities';
 import { DataPower } from '../../data/data.power';
+import { Stream } from '../../streams/stream';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
@@ -176,6 +177,24 @@ describe('zero power TSS with recorded evidence', () => {
     activity.removeStream(DataPower.type);
     ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
     expect(evaluate(activity).automatic).toMatchObject({ method: 'HR', score: 100, provenance: 'calculated' });
+  });
+
+  it.each(['remove', 'clear', 'replace'] as const)('refreshes reattached calculated stats after %s', async operation => {
+    const activity = await ride({ hr: true });
+    activity.addStat(new DataTrainingStressScore(0));
+    activity.addStat(new DataTrainingStressScoreMethod('POWER'));
+
+    if (operation === 'clear') activity.clearStreams();
+    else activity.removeStream(DataPower.type);
+    expect(evaluate(activity).automatic).toMatchObject({ method: 'POWER', score: 0 });
+
+    if (operation === 'replace') activity.addStream(new Stream(DataPower.type, Array(3601).fill(300)));
+    activity.recalculate?.();
+    const result = evaluate(activity).automatic;
+    expect(result).toMatchObject(operation === 'clear' ? { method: 'MET', score: 9 } : operation === 'replace' ? { method: 'POWER', score: 144 } : { method: 'HR', score: 100 });
+    expect(activity.getStat(DataTrainingStressScore.type)?.getValue() ?? null).toBe(result.score);
+    expect(activity.getStat(DataTrainingStressScoreMethod.type)?.getValue() ?? null).toBe(result.method);
+    expect(activity.hasStaleCalculations?.()).toBe(false);
   });
 
   it('preserves a positive device NP until explicit regeneration removes it', async () => {

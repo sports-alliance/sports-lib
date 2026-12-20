@@ -11,6 +11,7 @@ import { DataPowerBalanceLeft } from '../../../../data/data.power-balance-left';
 import { DataPowerBalanceRight } from '../../../../data/data.power-balance-right';
 import { DataTime } from '../../../../data/data.time';
 import { IBIStream } from '../../../../streams/ibi-stream';
+import { DataDurabilityEvidence, DurabilityEvidenceValue } from '../../../../data/data.durability-evidence';
 import { DataCadence } from '../../../../data/data.cadence';
 import { DataCadenceAvg } from '../../../../data/data.cadence-avg';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
@@ -86,6 +87,28 @@ describe('EventImporterJSON legacy type compatibility', () => {
     const serialized = activity.toJSON();
     expect(serialized.streams).toContainEqual({ type: DataStrokeRate.type, data: [30, 32, 34] });
     expect(EventImporterJSON.getActivityFromJSON(serialized).toJSON()).toEqual(serialized);
+  });
+
+  it.each([false, true])('hydrates legacy swim cadence and persisted durability without an edit (map=%s)', map => {
+    const evidence: DurabilityEvidenceValue = {
+      protocolVersion: 1, sourceFingerprint: 'durability-v1:0000000000000000',
+      discipline: 'open-water-swimming', outputSource: 'speed', outputUnit: 'm/s', context: null,
+      durationSeconds: 2, qualifyingDurationSeconds: 0, coverageRatio: 0,
+      eligibility: { eligible: false, reason: 'insufficient-duration', validSampleCount: 0,
+        comparisonSegments: 'halves', earlySampleCount: 0, lateSampleCount: 0,
+        outputCoefficientOfVariation: null, hardZoneRatio: null }, evidence: null
+    };
+
+    const activity = EventImporterJSON.getActivityFromJSON({
+      name: 'synthetic', startDate: 0, endDate: 2000, type: ActivityTypes.OpenWaterSwimming,
+      powerMeter: false, trainer: false, stats: { [DataDurabilityEvidence.type]: evidence },
+      streams: map ? { [DataCadence.type]: [30, 32, 34] } : [{ type: DataCadence.type, data: [30, 32, 34] }],
+      laps: [], creator: { name: 'synthetic', devices: [] }, intensityZones: [], events: []
+    });
+
+    expect(activity.getStream(DataStrokeRate.type).getData()).toEqual([30, 32, 34]);
+    expect(activity.getStat(DataDurabilityEvidence.type)?.getValue()).toEqual(evidence);
+    expect(activity.hasStaleCalculations?.()).toBe(false);
   });
 
   it('normalizes homogeneous stroke-rate event summaries without reparsing source files', () => {

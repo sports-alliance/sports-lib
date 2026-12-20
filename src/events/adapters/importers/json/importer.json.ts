@@ -371,17 +371,19 @@ export class EventImporterJSON {
       this.getCanonicalStreamsFromJSON(json.streams).forEach(streamJson => {
         activity.addStream(EventImporterJSON.getStreamFromJSON(streamJson));
       });
+      json.intensityZones.forEach(intensityZonesJSON => {
+        activity.intensityZones.push(EventImporterJSON.getIntensityZonesFromJSON(intensityZonesJSON));
+      });
+
+      if (json.events) {
+        json.events.forEach(activityEvent => {
+          activity.addEvent(this.getActivityEventFromJSON(activityEvent));
+        });
+      }
+
+      normalizeActivityMetricSemanticsForActivity(activity);
     });
 
-    json.intensityZones.forEach(intensityZonesJSON => {
-      activity.intensityZones.push(EventImporterJSON.getIntensityZonesFromJSON(intensityZonesJSON));
-    });
-    if (json.events) {
-      json.events.forEach(activityEvent => {
-        activity.addEvent(this.getActivityEventFromJSON(activityEvent));
-      });
-    }
-    normalizeActivityMetricSemanticsForActivity(activity);
     return activity;
   }
 }

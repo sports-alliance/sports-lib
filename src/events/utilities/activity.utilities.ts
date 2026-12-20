@@ -3204,12 +3204,9 @@ export class ActivityUtilities {
   }
 
   private static generateTrainingStressScore(activity: ActivityInterface): void {
-    const editing = isEditingRecalculation(activity);
-
-    if (editing && activity.getStat(DataTrainingStressScore.type) && trainingStressScoreEvaluations.has(activity)) return;
+    // A cached disposal read may describe the former recording. Reevaluate the
+    // current inputs on generation; the evaluator preserves independent scores.
     const result = this.evaluateTrainingStressScoreFromCurrentInputs(activity).automatic;
-
-    if (editing && activity.getStat(DataTrainingStressScore.type)) return;
     // A failed recalculation must remove a previous calculated result, including its method.
     if (result.score === null || result.method === null) {
       activity.removeStat(DataTrainingStressScore.type);

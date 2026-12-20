@@ -1,3 +1,4 @@
+import { interpolateLengthDistance } from '../../../../streams/pool-length-projection';
 import { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import { getFitSummaryPowerBalance } from './fit-power-balance';
 import { DataPowerBalanceLeft } from '../../../../data/data.power-balance-left';
@@ -293,6 +294,7 @@ export class EventImporterFIT {
         } else if (sample.lengthStart || (distance && sample.lengthEnd)) {
           observations.push({ time: sampleTimes[samplePosition], value, origin: 'calculated',
             evidence: {
+              sourceRecordId: sample.lengthSegment,
               interval: distance ? undefined : { direction: 'starting', durationMs: sample.lengthDurationMs } } });
         }
       }
@@ -1119,7 +1121,7 @@ export class EventImporterFIT {
           lengthStart: index === 0,
           lengthEnd: index === streamLength - 1,
           lengthDurationMs: duration * 1000,
-          distance: distanceKnown ? distance + lengthMeters! * offsetMs / (duration * 1000) : undefined,
+          distance: distanceKnown ? interpolateLengthDistance(distance, lengthMeters!, offsetMs, duration * 1000) : undefined,
           speed: idle ? 0 : length.avg_speed ?? lap.avg_speed,
           cadence: idle ? 0 : length.avg_cadence ?? length.avg_swimming_cadence ?? lap.avg_cadence,
           heart_rate: completeOwnership ? length.avg_heart_rate || lap.avg_heart_rate : undefined

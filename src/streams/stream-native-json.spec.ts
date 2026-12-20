@@ -1,3 +1,7 @@
+import { Activity } from '../activities/activity';
+import { ActivityTypes } from '../activities/activity.types';
+import { Creator } from '../creators/creator';
+import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { Stream } from './stream';
 import { IBIStream } from './ibi-stream';
 import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
@@ -179,4 +183,54 @@ it('retains supported calculated length projection and rejects unsupported secon
   const malformed = speed.toJSON({ format: 'native' });
   malformed.recording!.projection!.source!.data[1] = 3;
   expect(() => EventImporterJSON.getStreamFromJSON(malformed)).toThrow('projection');
+});
+
+
+it.each(['starting', 'ending'] as const)('reopens intentionally omitted partial legacy interval weights (%s)', direction => {
+  const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  const values = direction === 'starting' ? [10, null, 20, null, null] : [null, null, 10, null, 20];
+  const durations = values.map(value => value === null ? null : 2);
+  activity.addStream(new Stream('Speed', values, { direction, durations }));
+  ActivityUtilities.cropTime(activity, new Date(1000), new Date(4000));
+  const stream = activity.getStream('Speed');
+  const restored = EventImporterJSON.getStreamFromJSON(JSON.parse(JSON.stringify(stream.toJSON({ format: 'native' }))));
+  expect(restored.getIntervalSupport!()).toEqual(stream.getIntervalSupport!());
+  expect(restored.getData()).toEqual(stream.getData());
+});
+
+it('prevents a segment edit from moving an observation outside its source extent', () => {
+  const stream = Stream.fromSamples('Power', [
+    { time: 0, value: 100, evidence: { segmentId: 0 } }, { time: 1000, value: 120, evidence: { segmentId: 0 } },
+    { time: 3000, value: 130, evidence: { segmentId: 1 } }, { time: 4000, value: 140, evidence: { segmentId: 1 } }
+  ], { recordingSegments: [{ id: 0, start: 0, end: 1000 }, { id: 1, start: 3000, end: 4000 }] });
+
+  const original = stream.getSamples(), grid = stream.getData(), revision = stream.getRecordingRevision();
+  expect(() => stream.replaceSamples(original.map((sample, index) => index === 1 ? { ...sample, time: 1500 } : sample))).toThrow('segment ownership');
+  expect(stream.getSamples()).toEqual(original);
+  expect(stream.getData()).toBe(grid);
+  expect(stream.getRecordingRevision()).toBe(revision);
+});
+
+it('requires the calculated length owner rather than a recorded alternative or omission', () => {
+  const stream = Stream.fromImportedSamples('Speed', [
+    { id: 'length:0', time: 0, value: 1, origin: 'calculated', evidence: { sourceId: 'fit:length', interval: { direction: 'starting', durationMs: 2000 } } },
+    { id: 'record:0', time: 1000, value: 2, origin: 'recorded' }
+  ], { sourceId: 'fit:record:speed' }, 3, [1, 1, 1]);
+
+  expect(reopen(stream).getUnfilteredData()).toEqual([1, 1, 1]);
+
+  for (const value of [2, null]) {
+    const malformed = stream.toJSON({ format: 'native' });
+    malformed.recording!.projection!.source!.data[1] = value;
+    expect(() => EventImporterJSON.getStreamFromJSON(malformed)).toThrow('projection');
+  }
+});
+
+it('rejects cumulative beat clock overflow before any sample can disappear', () => {
+  const raw = new IBIStream([1e308, 1e308]);
+  expect(() => raw.toJSON({ format: 'native' })).toThrow('beat clock');
+  const malformed = new IBIStream([800, 900]).toJSON({ format: 'native' });
+  malformed.data = [1e308, 1e308];
+  expect(() => EventImporterJSON.getStreamFromJSON(malformed)).toThrow('beat clock');
+  expect(() => raw.getSamples()).toThrow('beat clock');
 });

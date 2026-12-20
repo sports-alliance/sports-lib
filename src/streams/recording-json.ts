@@ -264,7 +264,6 @@ export function decodeObservations(values: readonly (number | null)[], json: Nat
   }
 
   if (overrides !== undefined) requireJSONArray(overrides, values.length);
-  const segments = timing?.recordingSegments && new Map(timing.recordingSegments.map(segment => [segment.id, segment]));
   let metadataIndex = 0, previousTime = -Infinity;
   const samples: NativeSampleInput[] = [];
 
@@ -288,17 +287,7 @@ export function decodeObservations(values: readonly (number | null)[], json: Nat
 
         if (metadata.evidence !== undefined) {
           validateSampleEvidence(metadata.evidence);
-          const segmentId = metadata.evidence.segmentId;
 
-          if (segments && segmentId !== undefined) {
-            const segment = segments.get(segmentId), interval = metadata.evidence.interval;
-            const intervalOffset = interval?.direction === 'ending' ? -interval.durationMs : 0;
-            const from = time + (interval?.support?.startOffsetMs ?? intervalOffset);
-            const to = time + (interval?.support?.endOffsetMs ?? intervalOffset + (interval?.durationMs ?? 0));
-
-            if (!segment || (time < segment.start || time > segment.end) && (!interval || from >= segment.end || to <= segment.start))
-              throw new RangeError('Invalid native recording segment ownership');
-          }
         }
 
         sample = { ...sample, id: metadata.id, validity: metadata.validity, origin: metadata.origin ?? origin, evidence: metadata.evidence };

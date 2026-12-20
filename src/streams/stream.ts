@@ -19,6 +19,7 @@ import {
   sameSampleEvidence,
   validateSampleRange
 } from './native-stream';
+import { matchesPoolLengthProjection } from './pool-length-projection';
 import { sampleBuckets, samplingRequest } from './stream-sampling';
 import { compatibilityCell, copyGrid, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 import { afterRecordingEdit, beforeRecordingEdit, streamSnapshot } from './recording-edits';
@@ -96,53 +97,9 @@ export class Stream implements StreamInterface {
     return result;
   }
 
-  /** The historical dense pool grid is supported by original calculated length endpoints or intervals. */
+  /** The historical dense pool grid must be reproducible from the original length evidence. */
   private supportsSourceProjection(projection: readonly (number | null)[]): boolean {
-    const samples = this.getSamples();
-
-    const lengths = samples.filter(sample => sample.origin === 'calculated' && sample.validity === 'valid' &&
-      (this.native?.timing?.sourceId === 'fit:length' || sample.evidence?.sourceId === 'fit:length'));
-
-    if (!lengths.length) return false;
-    const matching = new Uint8Array(projection.length);
-
-    const match = (index: number, value: number | null): void => {
-      if (index >= 0 && index < projection.length && projection[index] === value) matching[index] = 1;
-    };
-
-    for (const sample of samples) {
-      const index = compatibilityCell(sample.time, sample.validity, this.importedProjectionEnd, false);
-
-      if (index !== undefined) match(index, sample.value);
-    }
-
-    for (const sample of lengths) {
-      const index = Math.round(sample.time / 1000), interval = sample.evidence?.interval;
-
-      if (index >= 0 && index < projection.length && !Number.isFinite(projection[index])) return false;
-
-      if (!interval) continue;
-      const offset = interval.direction === 'ending' ? -interval.durationMs : 0;
-      const start = sample.time + (interval.support?.startOffsetMs ?? offset), end = sample.time + (interval.support?.endOffsetMs ?? offset + interval.durationMs);
-
-      for (let cell = Math.max(0, Math.round(start / 1000)); cell <= Math.min(projection.length - 1, Math.round(end / 1000)); cell++) match(cell, sample.value);
-    }
-
-    if (this.type === 'Distance') {
-      for (let index = 1; index < lengths.length; index++) {
-        const previous = lengths[index - 1], current = lengths[index];
-        const elapsed = current.time - previous.time, first = Math.round(previous.time / 1000);
-
-        if (elapsed <= 0 || previous.value === null || current.value === null) continue;
-
-        for (let cell = Math.max(0, first); cell <= Math.min(projection.length - 1, Math.round(current.time / 1000)); cell++) {
-          const fraction = Math.min(elapsed, (cell - first) * 1000) / elapsed;
-          match(cell, previous.value + (current.value - previous.value) * fraction);
-        }
-      }
-    }
-
-    return projection.every((value, index) => !Number.isFinite(value) || matching[index] === 1);
+    return matchesPoolLengthProjection(this.type, this.getSamples(), projection, this.native?.timing?.sourceId);
   }
 
   /** @internal @hidden Construct an independently rebased or clipped recording. */
@@ -972,7 +929,8 @@ export class Stream implements StreamInterface {
       if (support && this.native) {
         const expected = projectIntervalSupport(this.getSamples(), this.getOriginalGrid().length, this.importedProjectionEnd, intervalSupport.direction);
 
-        if (!expected || !sameGrid(expected.durations, support.durations)) throw new RangeError('Native interval support conflicts with original observations');
+        if (support.durations.some((duration, index) => duration !== null && expected?.durations[index] !== duration))
+          throw new RangeError('Native interval support conflicts with original observations');
       }
 
       if (!support) throw new RangeError('Invalid native interval support');

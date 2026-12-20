@@ -1,3 +1,7 @@
+import { Activity } from '../../../../activities/activity';
+import { Creator } from '../../../../creators/creator';
+import { EventImporterJSON } from '../json/importer.json';
+import { DataDistance } from '../../../../data/data.distance';
 import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
 import { EventImporterFIT } from './importer.fit';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
@@ -565,4 +569,21 @@ it('captures FIT selection before the asynchronous parser boundary', async () =>
   await invalid;
   expect(powerOnly.getAllStreams().map(stream => stream.type)).toEqual([DataPower.type]);
   expect(heartOnly.getAllStreams().map(stream => stream.type)).toEqual([DataHeartRate.type]);
+});
+
+
+it.each([undefined, [DataDistance.type]])('preserves actual FIT calculated pool distance projection through native JSON and aligned transfer (%p)', async selection => {
+  const header = new FitEncoder();
+  header.writeMessage(0, [field(0, 4, B.Enum), field(1, 1, B.Uint16), field(4, start, B.Uint32)]);
+  const source = await importActivity(framed([...payload(header), ...payload(poolTail(2))]), selection);
+  const stream = native(source, DataDistance.type);
+  const values = stream.getUnfilteredData();
+  expect(values.filter(Number.isFinite)).toHaveLength(82);
+  expect(values.slice(0, 5)).toEqual([0, 0.625, 1.25, 1.875, 2.5]);
+  const restored = EventImporterJSON.getStreamFromJSON(JSON.parse(JSON.stringify(stream.toJSON({ format: 'native' }))));
+  expect(restored.getData()).toEqual(stream.getData());
+  const target = new Activity(new Date(+source.startDate), new Date(+source.endDate + 1000), source.type, new Creator('Synthetic'));
+  target.transferStreamsFrom(source, { alignment: { offsetMs: 1000 } });
+  const shifted = native(target, DataDistance.type);
+  expect(shifted.getUnfilteredData().slice(1)).toEqual(values);
 });

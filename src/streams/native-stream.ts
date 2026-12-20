@@ -395,6 +395,19 @@ export interface NativeObservationColumns {
   readonly evidence?: readonly (SampleEvidence | undefined)[];
 }
 
+/** Source segment membership is validated for both imported columns and identity-based edits. */
+function validateSegmentOwnership(segments: ReadonlyMap<string | number, { start: number; end: number }>, time: number, evidence?: SampleEvidence): void {
+  const id = evidence?.segmentId;
+
+  if (id === undefined) return;
+  const segment = segments.get(id), interval = evidence?.interval;
+  const offset = interval?.direction === 'ending' ? -interval.durationMs : 0;
+  const from = time + (interval?.support?.startOffsetMs ?? offset), to = time + (interval?.support?.endOffsetMs ?? offset + (interval?.durationMs ?? 0));
+
+  if (!segment || (time < segment.start || time > segment.end) && (!interval || from >= segment.end || to <= segment.start))
+    throw new RangeError('Invalid native recording segment ownership');
+}
+
 /** Internal compact native storage. Timestamps are implicit when exactly reconstructible;
  * per-observation metadata is allocated only for observations which differ from the defaults.
  */
@@ -410,6 +423,7 @@ export class NativeObservations {
 
   constructor(samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence, columns?: NativeObservationColumns) {
     this.timing = protectTiming(timing);
+    const segments = this.timing?.recordingSegments && new Map(this.timing.recordingSegments.map(segment => [segment.id, segment]));
 
     if (columns) {
       const count = columns.values.length;
@@ -440,6 +454,8 @@ export class NativeObservations {
           if (sampleValidity(value) !== 'invalid') (validityOverrides ??= new Uint8Array(count))[index] = validities.indexOf('invalid') + 1;
         } else if (value !== null && !Number.isFinite(value)) hasInvalid = true;
         const evidence = columns.evidence?.[index];
+
+        if (segments) validateSegmentOwnership(segments, time, evidence);
 
         if (evidence && !(scalarEvidence ??= new ScalarSampleEvidence(count)).add(index, evidence)) {
           (overrides ??= new Map()).set(index, { id: index, origin: 'recorded', evidence: protectEvidence(evidence) });
@@ -523,6 +539,8 @@ export class NativeObservations {
       if (validity === 'invalid') hasInvalid = true;
 
       const inputEvidence = sample.evidence;
+
+      if (segments) validateSegmentOwnership(segments, time, inputEvidence);
 
       const evidence = inputEvidence && !(scalarEvidence ??= new ScalarSampleEvidence(count)).add(index, inputEvidence)
         ? protectEvidence(inputEvidence) : undefined;

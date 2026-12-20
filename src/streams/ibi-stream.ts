@@ -102,6 +102,8 @@ export class IBIStream extends Stream {
       if (valid) cumulative += value!;
       const time = this.sampleTimes?.[index] ?? cumulative;
 
+      if (!Number.isFinite(time)) throw new RangeError('Invalid native beat clock');
+
       if (time < (range?.start ?? -Infinity) || time >= (range?.end ?? Infinity)) return;
       visitor(
         value,
@@ -210,6 +212,7 @@ export class IBIStream extends Stream {
   }
 
   protected override toNativeJSON(): StreamJSONInterface {
+    this.validateOriginalBeatOrder();
     const json = super.toNativeJSON();
     delete json.sampling;
     json.recording!.kind = 'raw-ibi';
@@ -243,8 +246,15 @@ export class IBIStream extends Stream {
       stream.installEditedRecording(native);
     }
 
+    stream.validateOriginalBeatOrder();
+    stream.restoreNativeJSONState(recording);
+
+    return stream;
+  }
+
+  private validateOriginalBeatOrder(): void {
     let lastEnd: number | null = null;
-    stream.forEachSample((value, time, _id, validity) => {
+    this.forEachSample((value, time, _id, validity) => {
       if (!Number.isFinite(time)) throw new RangeError('Invalid native beat clock');
 
       if (validity === 'valid' && value !== null) {
@@ -252,8 +262,5 @@ export class IBIStream extends Stream {
         lastEnd = time;
       }
     });
-    stream.restoreNativeJSONState(recording);
-
-    return stream;
   }
 }

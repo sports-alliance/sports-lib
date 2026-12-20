@@ -11,11 +11,28 @@ Use the public exporters for event output. `EventExporterGPX` writes activities 
 import { EventExporterGPX, SportsLib } from '@sports-alliance/sports-lib';
 
 const event = await SportsLib.importFromFit(fitArrayBuffer);
-const exporter = new EventExporterGPX();
+const exporter = new EventExporterGPX({ timing: 'second' });
 const gpxText = await exporter.getAsString(event);
 
 const file = new Blob([gpxText], { type: exporter.fileType });
 ```
+
+### Event recording timing
+
+`EventExporterGPX()` defaults to `timing: 'second'`. For each activity-relative one-second bucket within a recording segment,
+it exports the last valid atomic latitude/longitude pair at that pair's actual timestamp and uses the last eligible
+reading for each supported sensor in that same bucket. It never carries a reading from an adjacent second or across a
+segment break. `new EventExporterGPX({ timing: 'exact' })` uses distinct original coordinate timestamps and includes only
+sensor readings at that identical native time in the same segment. Tied observations keep the last eligible point/field.
+For example, GPS at 10.100 s, HR at 10.400 s and power at 10.750 s appear together at 10.100 s in second mode;
+exact mode emits that GPS point without the unmatched HR or power. Original fractional milliseconds are retained in UTC.
+
+Both modes preserve recorded zero values and valid intentional edits, including zero elevation, temperature, cadence,
+power, speed and coordinates. They include qualifying Suunto IBI-derived HR and exclude prepared chart fills, invalid
+observations, automatic repairs and unrelated calculated measurements. Historical one-second source grids remain
+supported with their known timing. Export does not change stream membership, data or filters. GPX is a portable
+position-centred projection; use versioned native JSON to retain every independent observation and source identity.
+The event option does not change route GPX export.
 
 GPX represents both cadence and stroke rate through its cadence extension. `EventExporterGPX` writes the canonical
 `Stroke Rate` stream there for supported stroke-rate activities so the values survive a GPX round trip.

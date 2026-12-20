@@ -197,6 +197,19 @@ export function addFitRecordedStreams(
     }
   }
 
+  // Coordinate field IDs are column-local; retain original Record ownership at
+  // tied clocks, where matching by timestamp alone cannot establish an atomic pair.
+  const unorderedTies = new Set<number>();
+
+  if (!ordered && mappings.some(mapping => mapping.dataType === DataLatitudeDegrees.type || mapping.dataType === DataLongitudeDegrees.type)) {
+    const seen = new Set<number>();
+
+    for (const time of times) {
+      if (seen.has(time)) unorderedTies.add(time);
+      seen.add(time);
+    }
+  }
+
   // Counters have independent source ownership even when power is unselected or absent.
   if (compressedPowerCounters.length) retain(activity, DataAccumulatedPower.type, { times: [], values: [] }, {
     sourceId: 'fit:record:compressed_accumulated_power', timestampPrecisionMs: 1000, discontinuities: pauses, compressedPowerCounters
@@ -231,7 +244,10 @@ export function addFitRecordedStreams(
     for (let index = 0; index < records.length; index++) {
       const record = records[index], fieldPresence = presence[index], invalid = fieldPresence?.invalid;
 
-      if (identity && !alternativeFields && (recordingSource === undefined || recordingSource === defaultSource) &&
+      const tiedPosition = position && (times[index] === times[index - 1] || times[index] === times[index + 1] || unorderedTies.has(times[index]) ||
+        fieldPresence?.collisions?.has('position_lat') || fieldPresence?.collisions?.has('position_long'));
+
+      if (identity && !tiedPosition && !alternativeFields && (recordingSource === undefined || recordingSource === defaultSource) &&
           !fieldPresence?.collisions && !fieldPresence?.sources &&
           fieldPresence?.time128 === undefined && fieldPresence?.sensorId === undefined &&
           (!position || fieldPresence?.gpsAccuracy === undefined) && (!power || fieldPresence?.accumulatedCounter === undefined) &&
@@ -312,10 +328,11 @@ export function addFitRecordedStreams(
         const value = (isNumber(mapped) || Number.isNaN(mapped)) ? mapped : (isNumber(rawValue) || Number.isNaN(rawValue)) ? rawValue : null;
         let evidence: SampleEvidence | undefined;
 
-        if (source !== recordingSource || fieldPresence?.sensorId !== undefined || fieldPresence?.time128 !== undefined ||
+        if (tiedPosition || source !== recordingSource || fieldPresence?.sensorId !== undefined || fieldPresence?.time128 !== undefined ||
             (position && fieldPresence?.gpsAccuracy !== undefined) || (power && fieldPresence?.accumulatedCounter !== undefined)) {
           evidence = {
             sourceId: source !== recordingSource ? source : undefined,
+            sourceRecordId: tiedPosition ? index : undefined,
             sensorId: fieldPresence?.sensorId, sourceTime128: fieldPresence?.time128,
             sourceCounter: power ? fieldPresence?.accumulatedCounter : undefined,
             coordinateQuality: position && fieldPresence?.gpsAccuracy !== undefined ? { horizontalAccuracy: fieldPresence.gpsAccuracy } : undefined

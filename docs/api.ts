@@ -89,6 +89,9 @@ export { EventImporterSuuntoJSON, SuuntoSampleMapper } from '../src/events/adapt
  * @category Import and export
  */
 export { EventExporterGPX } from '../src/events/adapters/exporters/exporter.gpx';
+
+export type { EventGPXOptions, GPXTiming } from '../src/events/adapters/exporters/exporter.gpx';
+
 export { EventExporterJSON } from '../src/events/adapters/exporters/exporter.json';
 /** Lazy event summaries for dashboards and lists, with canonical metric construction on demand and stable enumeration.
  * @category Activities and events

@@ -77,23 +77,6 @@ export function createGPXRecordedSpeedReader(root: Element): (point: Element) =>
   };
 }
 
-/** The builder uses truthiness for speed and emits extension fields out of XSD sequence. */
-export function setGPXPointSpeed(point: any, speed: number | null | undefined): void {
-  const key = 'gpxtpx:TrackPointExtension';
-  const fields = { ...point.extensions?.[key] };
-  if (typeof speed === 'number' && Number.isFinite(speed) && speed >= 0) {
-    fields['gpxtpx:speed'] = speed;
-  }
-  if (Object.keys(fields).length) {
-    point.extensions[key] = Object.fromEntries(
-      ['atemp', 'wtemp', 'depth', 'hr', 'cad', 'speed', 'course', 'bearing', 'Extensions']
-        .map(name => `gpxtpx:${name}`)
-        .filter(name => Object.prototype.hasOwnProperty.call(fields, name))
-        .map(name => [name, fields[name]])
-    );
-  }
-}
-
 export function useGPXTrackPointV2(builder: any): void {
   builder.data.attributes['xmlns:gpxtpx'] = TRACK_POINT_V2;
   builder.schemaLocation = builder.schemaLocation.map((uri: string) =>

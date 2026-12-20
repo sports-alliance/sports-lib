@@ -429,7 +429,7 @@ require reparsing activities or routes, regenerating summaries, or migrating nat
 - [Import activities](guides/importing-activities.md) — parse GPX, TCX, FIT, Suunto JSON, and native JSON.
 - [Work with routes](guides/routes.md) — import, export, convert, and preview planned routes, including GPX 1.1 metadata ordering and specific FIT sport/sub-sport round trips.
 - [Configure parsing](guides/parsing-options.md) — control stream output and FIT device metadata.
-- [Export and persist data](guides/exporting.md) — create GPX or native JSON and restore it later.
+- [Export and persist data](guides/exporting.md) — export event GPX with second-grouped or exact native timing, or restore full native JSON.
 - [Read event summaries](guides/json-summaries.md) — read dashboard and list metadata with metrics constructed on demand.
 - [Metrics and calculations](guides/metrics-and-calculations.md) — canonical metric tokens, units, and derivation rules.
 - [Three-dimensional power and training-response model](guides/three-dimensional-training-model.md) — research

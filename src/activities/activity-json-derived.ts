@@ -4,7 +4,7 @@ import { DynamicDataLoader } from '../data/data.store';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { isInternalStream, hasNativeRecording, recordedGrid } from '../streams/stream-views';
 import { sameGrid } from '../streams/stream-internal';
-import { activityCalculationStateToJSON } from './activity-editing';
+import { isGeneratedActivityStream } from './activity-editing';
 import { requireJSONArray, requireJSONIndex, requireJSONRecord } from '../streams/recording-json';
 
 /** An omitted deterministic unit or pace conversion, retaining its original stream position. */
@@ -16,11 +16,9 @@ function isConversion(type: string): boolean {
 
 /** Only omit library-owned conversions when the existing generator proves exact replay from retained sources. */
 export function rebuildableActivityStreams(activity: ActivityInterface, streams: readonly StreamInterface[]): RebuildableStreamJSON[] {
-  const generated = new Set(activityCalculationStateToJSON(activity)?.generatedStreams);
+  if (streams.some(stream => stream.hasFilter())) return [];
 
-  if (!generated.size || streams.some(stream => stream.hasFilter())) return [];
-
-  const candidates = streams.filter(stream => generated.has(stream.type) && isConversion(stream.type) && isInternalStream(stream) &&
+  const candidates = streams.filter(stream => isGeneratedActivityStream(activity, stream.type) && isConversion(stream.type) && isInternalStream(stream) &&
     !hasNativeRecording(stream) && stream.getRecordingRevision() === 0 && !stream.getUnfilteredIntervalSupport() && !stream.hasBoundaryDisplay());
 
   if (!candidates.length) return [];

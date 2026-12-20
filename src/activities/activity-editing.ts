@@ -90,6 +90,11 @@ export function hasStaleEventCalculations(event: EventInterface): boolean {
   return !!eventStale.get(event) || event.getActivities().some(hasStaleCalculations);
 }
 
+/** Whether the current attached stream is owned by library generation. */
+export function isGeneratedActivityStream(activity: ActivityInterface, type: string): boolean {
+  return states.get(activity)?.generatedStreams.has(type) ?? false;
+}
+
 /** Preparation may add derived values but never reports those writes as consumer edits. */
 export function withCalculationPreparation<T>(activity: ActivityInterface, work: () => T): T {
   const owner = state(activity);

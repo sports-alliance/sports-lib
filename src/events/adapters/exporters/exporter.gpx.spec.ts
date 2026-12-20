@@ -1,3 +1,11 @@
+import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
+import { EventImporterFIT } from '../importers/fit/importer.fit';
+import { isNativeStream } from '../../../streams/stream-views';
+import { ActivityParsingOptions } from '../../../activities/activity-parsing-options';
+import { setRecordingTimeline } from '../../../activities/activity-recording-timeline';
+import { DataAltitude } from '../../../data/data.altitude';
+import { DataDistance } from '../../../data/data.distance';
+import { EventImporterSuuntoJSON } from '../importers/suunto/importer.suunto.json';
 import { Activity } from '../../../activities/activity';
 import { ActivityTypes } from '../../../activities/activity.types';
 import { Creator } from '../../../creators/creator';
@@ -150,4 +158,210 @@ describe('EventExporterGPX', () => {
       expect(restored.getStreamData(type)).toEqual(a.getStreamData(type));
     }
   });
+});
+
+function nativeEvent(end = 15000): Event {
+  const event = new Event('Synthetic native', new Date(0), new Date(end), FileType.FIT);
+  event.addActivity(new Activity(event.startDate, event.endDate, ActivityTypes.Cycling, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false })));
+
+  return event;
+}
+
+const xmlPoints = (xml: string): Element[] => Array.from(new xmldom.DOMParser().parseFromString(xml, 'text/xml').getElementsByTagName('trkpt'));
+const text = (point: Element, field: string): string | undefined => point.getElementsByTagName(field)[0]?.textContent ?? undefined;
+const sensor = (point: Element, field: string): string | undefined => point.getElementsByTagNameNS(trackPointNamespace, field)[0]?.textContent ?? undefined;
+
+it('groups independent sensor clocks in the activity-relative second, while exact timing requires equality', async () => {
+  const event = nativeEvent(), a = event.getFirstActivity();
+  a.addStreams([
+    Stream.fromSamples(DataLatitudeDegrees.type, [{ time: 10100, value: 1 }]),
+    Stream.fromSamples(DataLongitudeDegrees.type, [{ time: 10100, value: 2 }]),
+    Stream.fromSamples(DataHeartRate.type, [{ time: 9900, value: 111 }, { time: 10400, value: 140 }, { time: 11000, value: 155 }]),
+    Stream.fromSamples(DataPower.type, [{ time: 10750, value: 200 }, { time: 11750, value: 300 }])
+  ]);
+  const second = await new EventExporterGPX().getAsString(event);
+  const point = xmlPoints(second)[0];
+  expect(text(point, 'time')).toBe('1970-01-01T00:00:10.100Z');
+  expect(sensor(point, 'hr')).toBe('140');
+  expect(text(point, 'power')).toBe('200');
+  const exact = xmlPoints(await new EventExporterGPX({ timing: 'exact' }).getAsString(event))[0];
+  expect(text(exact, 'time')).toBe(text(point, 'time'));
+  expect(sensor(exact, 'hr')).toBeUndefined();
+  expect(text(exact, 'power')).toBeUndefined();
+  const roundtrip = (await EventImporterGPX.getFromString(second, xmldom.DOMParser, new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type, DataPower.type] } }))).getFirstActivity();
+  expect(roundtrip.getStreamData(DataHeartRate.type)).toEqual([140]);
+  expect(roundtrip.getStreamData(DataPower.type)).toEqual([200]);
+});
+
+it.each(['second', 'exact'] as const)('keeps atomic tied positions and sensors inside original segments (%s)', async timing => {
+  const event = nativeEvent(1000), a = event.getFirstActivity();
+  const segments = { recordingSegments: [{ id: 'a', start: 0, end: 500 }, { id: 'b', start: 600, end: 1000 }] };
+
+  const position = (type: string, values: number[]) => Stream.fromSamples(type, [
+    { id: 'a0', time: 100, value: values[0], evidence: { segmentId: 'a' } },
+    { id: 'a1', time: 300, value: values[1], evidence: { segmentId: 'a' } },
+    { id: 'b0', time: 600, value: values[2], evidence: { segmentId: 'b' } },
+    { id: 'b1', time: 600, value: values[3], evidence: { segmentId: 'b' } },
+    { id: 'b2', time: 800, value: 99, validity: 'invalid', evidence: { segmentId: 'b' } }
+  ], segments);
+
+  a.addStreams([
+    position(DataLatitudeDegrees.type, [1, 2, 3, 0]), position(DataLongitudeDegrees.type, [4, 5, 6, 0]),
+    Stream.fromSamples(DataHeartRate.type, [
+      { time: 300, value: 120, evidence: { segmentId: 'a' } }, { time: 400, value: 125, evidence: { segmentId: 'a' } },
+      { time: 600, value: 130, evidence: { segmentId: 'b' } }, { time: 600, value: 135, evidence: { segmentId: 'b' } }
+    ], segments),
+    Stream.fromSamples(DataPower.type, [{ time: 300, value: 0, evidence: { segmentId: 'a' } }], segments)
+  ]);
+  const xml = await new EventExporterGPX({ timing }).getAsString(event);
+  const document = new xmldom.DOMParser().parseFromString(xml, 'text/xml');
+  expect(document.getElementsByTagName('trkseg')).toHaveLength(2);
+  const points = xmlPoints(xml);
+  expect(points.map(point => [point.getAttribute('lat'), point.getAttribute('lon')])).toEqual(timing === 'second' ? [['2', '5'], ['0', '0']] : [['1', '4'], ['2', '5'], ['0', '0']]);
+  const firstGroup = points[points.length - 2], secondGroup = points[points.length - 1];
+  expect(sensor(firstGroup, 'hr')).toBe(timing === 'second' ? '125' : '120');
+  expect(sensor(secondGroup, 'hr')).toBe('135');
+  expect(text(firstGroup, 'power')).toBe('0');
+  expect(text(secondGroup, 'power')).toBeUndefined();
+});
+
+it.each(['second', 'exact'] as const)('exports eligible zeroes and edits, excluding fills, invalidity, repairs and unrelated derived readings (%s)', async timing => {
+  const event = nativeEvent(2000), a = event.getFirstActivity();
+  const power = Stream.fromSamples(DataPower.type, [{ time: 100, value: 200 }, { time: 1100, value: 300, origin: 'calculated' }, { time: 1100, value: 65535, validity: 'invalid' }]);
+  power.updateSample(0, 0);
+  const heart = Stream.fromSamples(DataHeartRate.type, [{ time: 100, value: 120 }, { time: 1100, value: 0, validity: 'invalid' }]);
+  heart.setCompatibilityFill([120, 120]);
+  a.addStreams([
+    Stream.fromSamples(DataLatitudeDegrees.type, [{ time: 100, value: 0 }, { time: 1100, value: 1 }]),
+    Stream.fromSamples(DataLongitudeDegrees.type, [{ time: 100, value: 0 }, { time: 1100, value: 2 }]),
+    power, heart, Stream.fromSamples(DataCadence.type, [{ time: 100, value: 0 }]),
+    Stream.fromSamples(DataTemperature.type, [{ time: 100, value: 0 }, { time: 1100, value: 20, origin: 'repaired' }]),
+    Stream.fromSamples(DataAltitude.type, [{ time: 100, value: 0 }]),
+    Stream.fromSamples(DataDistance.type, [{ time: 100, value: 0 }, { time: 1100, value: 10, origin: 'calculated' }]),
+    Stream.fromSamples(DataSpeed.type, [{ time: 100, value: 0 }, { time: 1100, value: 3, origin: 'repaired' }])
+  ]);
+  const before = event.toJSON(), views = a.getAllStreams().map(stream => stream.getData());
+  const points = xmlPoints(await new EventExporterGPX({ timing }).getAsString(event));
+  expect(points[0].getAttribute('lat')).toBe('0');
+  expect(points[0].getAttribute('lon')).toBe('0');
+  expect(text(points[0], 'ele')).toBe('0');
+  expect(text(points[0], 'power')).toBe('0');
+  expect(text(points[0], 'distance')).toBe('0');
+  expect(['cad', 'atemp', 'speed'].map(field => sensor(points[0], field))).toEqual(['0', '0', '0']);
+  expect(sensor(points[0], 'hr')).toBe('120');
+  expect(points[1].getElementsByTagName('extensions')).toHaveLength(0);
+  expect(event.toJSON()).toEqual(before);
+  expect(a.getAllStreams().map(stream => stream.getData())).toEqual(views);
+});
+
+it('preserves fractional UTC through native crop, reopening, an intentional edit and aligned transfer', async () => {
+  const event = nativeEvent(5000), a = event.getFirstActivity();
+  setRecordingTimeline(a, { originFractionMs: 0.125, start: 0, end: 5000 });
+  const latitude = Stream.fromSamples(DataLatitudeDegrees.type, [{ time: 100.25, value: 1 }]);
+  latitude.updateSample(0, 0);
+  a.addStreams([latitude, Stream.fromSamples(DataLongitudeDegrees.type, [{ time: 100.25, value: 2 }]), Stream.fromSamples(DataPower.type, [{ time: 100.25, value: 0 }])]);
+  const expected = '1970-01-01T00:00:00.100375Z';
+  expect(text(xmlPoints(await new EventExporterGPX({ timing: 'exact' }).getAsString(event))[0], 'time')).toBe(expected);
+  a.cropPrecise!({ start: 100.25, end: 1500 });
+  const reopened = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)));
+  expect(text(xmlPoints(await new EventExporterGPX().getAsString(reopened))[0], 'time')).toBe(expected);
+  const target = nativeEvent(3000);
+  target.getFirstActivity().transferStreamsFrom!(reopened.getFirstActivity(), { alignment: { offsetMs: 125.125 } });
+  const shifted = xmlPoints(await new EventExporterGPX({ timing: 'exact' }).getAsString(target))[0];
+  expect(text(shifted, 'time')).toBe('1970-01-01T00:00:00.125125Z');
+  expect(shifted.getAttribute('lat')).toBe('0');
+  expect(text(shifted, 'power')).toBe('0');
+});
+
+it('uses only qualifying Suunto RR-derived HR in native GPX export', async () => {
+  const timestamp = (seconds: number) => new Date(seconds * 1000).toISOString();
+
+  const payload = (count: number) => ({ DeviceLog: { Device: { Name: 'Synthetic', Info: { HW: '1', SW: '1' } }, Header: { DateTime: timestamp(0), Duration: 12 }, Windows: [], Samples: [
+    { TimeISO8601: timestamp(0), Events: [{ Activity: { ActivityType: 3 } }] },
+    { TimeISO8601: timestamp(2), Latitude: 0.5, Longitude: 0.5 },
+    { TimeISO8601: timestamp(12), Events: [{ Lap: { Type: 'Stop' } }] }
+  ], 'R-R': { Data: Array(count).fill(771) } } });
+
+  for (const count of [10, 11]) {
+    const event = await EventImporterSuuntoJSON.getFromJSONString(JSON.stringify(payload(count)));
+    const point = xmlPoints(await new EventExporterGPX().getAsString(event))[0];
+    expect(point).toBeDefined();
+    expect(sensor(point, 'hr') !== undefined).toBe(count === 11);
+  }
+});
+
+
+it.each([undefined, [DataLatitudeDegrees.type, DataLongitudeDegrees.type]])('keeps actual FIT coordinate Record ownership at tied timestamps (%p)', async includeTypes => {
+  const encoder = new FitEncoder();
+  const start = FitEncoder.toFitTimestamp(new Date('2026-01-01T10:00:00Z'));
+  const field = (number: number, value: number, baseType = B.Uint8) => ({ number, value, baseType, size: baseType === B.Uint32 || baseType === B.Sint32 ? 4 : baseType === B.Uint16 ? 2 : 1 });
+  encoder.writeMessage(0, [field(0, 4, B.Enum), field(1, 1, B.Uint16), field(4, start, B.Uint32)]);
+
+  for (const [second, latitude, longitude] of [[0, 100000000, 200000000], [1, 300000000, undefined], [1, undefined, 400000000],
+    [2, 0, 0], [2, 500000000, undefined], [2, undefined, 600000000], [3, 100000000, 200000000]]) {
+    encoder.writeMessage(20, [field(253, start + second!, B.Uint32), ...(latitude === undefined ? [] : [field(0, latitude, B.Sint32)]), ...(longitude === undefined ? [] : [field(1, longitude, B.Sint32)])], 1);
+  }
+
+  encoder.writeMessage(18, [field(254, 0, B.Uint16), field(253, start + 4, B.Uint32), field(2, start, B.Uint32), field(5, 2, B.Enum), field(7, 4000, B.Uint32), field(8, 4000, B.Uint32)], 2);
+  const event = await EventImporterFIT.getFromArrayBuffer(Buffer.from(encoder.close()), new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes } }));
+  const latitude = event.getFirstActivity().getStream(DataLatitudeDegrees.type), longitude = event.getFirstActivity().getStream(DataLongitudeDegrees.type);
+
+  if (!isNativeStream(latitude) || !isNativeStream(longitude)) throw new Error('Expected native coordinates');
+  expect(latitude.getSamples().find(sample => sample.time === 1000)?.evidence?.sourceRecordId).not.toBe(longitude.getSamples().find(sample => sample.time === 1000)?.evidence?.sourceRecordId);
+  const restored = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)));
+
+  for (const timing of ['second', 'exact'] as const) {
+    const points = xmlPoints(await new EventExporterGPX({ timing }).getAsString(restored));
+    expect(points.map(point => text(point, 'time'))).toEqual(['2026-01-01T10:00:00.000Z', '2026-01-01T10:00:02.000Z', '2026-01-01T10:00:03.000Z']);
+    expect(points[1].getAttribute('lat')).toBe('0');
+    expect(points[1].getAttribute('lon')).toBe('0');
+  }
+});
+
+it('separates coordinates and sensor readings on either side of a pause within the same second', async () => {
+  const event = nativeEvent(1000), a = event.getFirstActivity();
+  const timing = { discontinuities: [{ start: 300, end: 500 }] };
+  a.addStreams([
+    Stream.fromSamples(DataLatitudeDegrees.type, [{ time: 100, value: 1 }, { time: 700, value: 2 }], timing),
+    Stream.fromSamples(DataLongitudeDegrees.type, [{ time: 100, value: 3 }, { time: 700, value: 4 }], timing),
+    Stream.fromSamples(DataPower.type, [{ time: 200, value: 100 }], timing),
+    Stream.fromSamples(DataHeartRate.type, [{ time: 800, value: 140 }], timing)
+  ]);
+  const xml = await new EventExporterGPX().getAsString(event);
+  const document = new xmldom.DOMParser().parseFromString(xml, 'text/xml');
+  expect(document.getElementsByTagName('trkseg')).toHaveLength(2);
+  const points = xmlPoints(xml);
+  expect(text(points[0], 'power')).toBe('100');
+  expect(sensor(points[0], 'hr')).toBeUndefined();
+  expect(text(points[1], 'power')).toBeUndefined();
+  expect(sensor(points[1], 'hr')).toBe('140');
+});
+
+it('uses actual fractional activity origin for second buckets without merging different exact sample times', async () => {
+  const event = nativeEvent(3000), a = event.getFirstActivity();
+  a.addStreams([
+    Stream.fromSamples(DataLatitudeDegrees.type, [{ time: 0.1, value: 1 }, { time: 1000.1, value: 2 }]),
+    Stream.fromSamples(DataLongitudeDegrees.type, [{ time: 0.1, value: 3 }, { time: 1000.1, value: 4 }]),
+    Stream.fromSamples(DataPower.type, [{ time: 1000.0999, value: 100 }, { time: 1000.1, value: 200 }])
+  ]);
+  setRecordingTimeline(a, { originFractionMs: 0, start: 0.1, end: 3000 });
+  const grouped = xmlPoints(await new EventExporterGPX().getAsString(event));
+  expect(grouped.map(point => text(point, 'power'))).toEqual(['100', '200']);
+  const exact = xmlPoints(await new EventExporterGPX({ timing: 'exact' }).getAsString(event));
+  expect(exact.map(point => text(point, 'power'))).toEqual([undefined, '200']);
+});
+
+it('retains independently identified coordinate pairs at a shared segment endpoint', async () => {
+  const event = nativeEvent(1000), a = event.getFirstActivity();
+  const timing = { recordingSegments: [{ id: 'a', start: 0, end: 500 }, { id: 'b', start: 500, end: 1000 }] };
+  a.addStreams([
+    Stream.fromSamples(DataLatitudeDegrees.type, [{ id: 'lat-a', time: 500, value: 1, evidence: { segmentId: 'a' } }, { id: 'lat-b', time: 500, value: 2, evidence: { segmentId: 'b' } }], timing),
+    Stream.fromSamples(DataLongitudeDegrees.type, [{ id: 'lon-a', time: 500, value: 3, evidence: { segmentId: 'a' } }, { id: 'lon-b', time: 500, value: 4, evidence: { segmentId: 'b' } }], timing),
+    Stream.fromSamples(DataHeartRate.type, [{ time: 500, value: 120, evidence: { segmentId: 'a' } }, { time: 500, value: 140, evidence: { segmentId: 'b' } }], timing)
+  ]);
+
+  for (const timing of ['second', 'exact'] as const) {
+    const points = xmlPoints(await new EventExporterGPX({ timing }).getAsString(event));
+    expect(points.map(point => [point.getAttribute('lat'), point.getAttribute('lon'), sensor(point, 'hr')])).toEqual([['1', '3', '120'], ['2', '4', '140']]);
+  }
 });

@@ -1,3 +1,7 @@
+import { DataPower } from '../data/data.power';
+import { DataHeartRate } from '../data/data.heart-rate';
+import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
+import { getImportedSensorFillTimes, hasExclusiveImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import type { ActivityInterface } from './activity.interface';
 import { DataIBI } from '../data/data.ibi';
 import { DataTime } from '../data/data.time';
@@ -46,4 +50,21 @@ export function activityTimeGrid(
   for (const index of beatIndices) time[index] = index;
 
   return time;
+}
+
+/** The shared eligible sensor compatibility-fill clock, independent of display values. */
+export function activitySensorFillGrid(activity: ActivityInterface, length: number): (number | null)[] {
+  const hasPoolLengths = activity.getSwimLengths().length > 0, poolHR = recordedPoolHeartRate.has(activity);
+
+  const types = poolHR || hasPoolLengths ? activity.getAllStreams().filter(stream =>
+    stream.type !== DataIBI.type && !(stream.type === DataHeartRate.type && poolHR) && !(stream.type === DataPower.type && hasPoolLengths)).map(stream => stream.type) : [];
+
+  const exclusive = hasExclusiveImportedSensorFillTimes(activity);
+  const grid: (number | null)[] = exclusive ? Array(length).fill(null) : activityTimeGrid(activity, length, types, true);
+
+  if (exclusive || !hasPoolLengths && !poolHR) {
+    for (const index of getImportedSensorFillTimes(activity)) if (index < grid.length) grid[index] = index;
+  }
+
+  return grid;
 }

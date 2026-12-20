@@ -32,7 +32,8 @@ export function localRecordingTimeline(activity: ActivityInterface): ActivityRec
 function validateTimeline(activity: DateBounds, clock: ActivityRecordingTimeline): void {
   if (!clock || !Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate ||
     !Number.isFinite(clock.start) || !Number.isFinite(clock.end) || clock.start < 0 || clock.end < clock.start ||
-    !Number.isFinite(clock.originFractionMs) || clock.originFractionMs < 0 || clock.originFractionMs >= 1)
+    !Number.isFinite(clock.originFractionMs) || clock.originFractionMs < 0 || clock.originFractionMs >= 1 ||
+    Math.floor(clock.originFractionMs + clock.start) !== 0 || Math.floor(clock.originFractionMs + clock.end) !== +activity.endDate - +activity.startDate)
     throw new RangeError('Invalid recording timeline');
 }
 

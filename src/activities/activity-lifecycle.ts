@@ -1,3 +1,4 @@
+import { calculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
@@ -93,6 +94,13 @@ function copyRowClock(source: ActivityInterface, target: { startDate: Date; endD
   const base = +source.startDate;
   setRowRecordingBounds(target, clock.originFractionMs + bounds.start - (+target.startDate - base),
     clock.originFractionMs + bounds.end - (+target.endDate - base));
+}
+
+function originalRowDateOffsets(activity: ActivityInterface, row: { startDate: Date; endDate: Date }, clock: ActivityRecordingTimeline, bounds: RecordingWindow): RecordingWindow | undefined {
+  const base = +activity.startDate;
+  const start = clock.originFractionMs + bounds.start - (+row.startDate - base), end = clock.originFractionMs + bounds.end - (+row.endDate - base);
+
+  return start || end ? Object.freeze({ start, end }) : undefined;
 }
 
 function clipRow(bounds: RecordingWindow, window: RecordingWindow): RecordingWindow | undefined {
@@ -317,7 +325,11 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
 
     copyRowClock(activity, clone, clock, retained);
 
-    if (clone.sourceLap && !clone.sourceLap.recordingBounds) clone.sourceLap = Object.freeze({ ...clone.sourceLap, recordingBounds: Object.freeze({ ...bounds }) });
+    if (clone.sourceLap && !row.sourceLap) {
+      const offsets = originalRowDateOffsets(activity, row, clock, bounds);
+
+      if (offsets) clone.sourceLap = Object.freeze({ ...clone.sourceLap, sourceDateOffsets: offsets });
+    }
 
     return clone;
   });
@@ -341,7 +353,11 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
       clone.lapIndex = index;
     }
 
-    if (clone.sourceLength && !clone.sourceLength.recordingBounds) clone.sourceLength = Object.freeze({ ...clone.sourceLength, recordingBounds: Object.freeze({ ...bounds }) });
+    if (clone.sourceLength && !length.sourceLength) {
+      const offsets = originalRowDateOffsets(activity, length, clock, bounds);
+
+      if (offsets) clone.sourceLength = Object.freeze({ ...clone.sourceLength, sourceDateOffsets: offsets });
+    }
 
     return [clone];
   }) : undefined;
@@ -488,5 +504,6 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
 
     if (whole) preserveClosingDisplay(originals, target, Math.round(to.end / 1000));
     recalculate();
+    calculationEvidence(target);
   });
 }

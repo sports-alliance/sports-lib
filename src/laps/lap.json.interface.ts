@@ -5,6 +5,8 @@ import { DataJSONInterface } from '../data/data.json.interface';
 export interface LapJSONInterface {
   /** Exact activity-relative row bounds in schema version 1. */
   recordingBounds?: RecordingWindow;
+  /** Original row endpoints relative to their own integral Date bounds; present on a retained fractional source row. */
+  sourceDateOffsets?: RecordingWindow;
   sourceLap?: Readonly<LapJSONInterface>;
   generatedStatTypes?: string[];
   /** Rejected source timing, retained independently of usable values. */

@@ -1,3 +1,4 @@
+import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
 import { calculationEvidence, confirmedPaceExclusions } from './activity-calculation-evidence';
 import type { ActivityInterface } from './activity.interface';
 import type { LegacyJSONWarning } from '../events/event-json-options';
@@ -41,6 +42,8 @@ export function reportLegacyActivityLosses(activity: ActivityInterface, warn: (w
 
     if (intervalLoss) warn({ loss: 'interval-support', streamType: type });
   }
+
+  if (activity.getAllEvents().some(event => event.getType() === DataRiderPositionChangeEvent.type)) warn({ loss: 'source-evidence' });
 
   if (hasImportedSourceEvidence(activity) || hasImportedFillTimes(activity) || suuntoHeartRateSelectionToJSON(activity)) warn({ loss: 'source-evidence' });
   const calculation = activityCalculationStateToJSON(activity);

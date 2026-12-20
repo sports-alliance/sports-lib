@@ -219,3 +219,20 @@ describe('Suunto R-R activity stats', () => {
     expect(event.getStat(DataRRRMSSD.type)!.getValue()).toBe(50);
   });
 });
+
+it('retains the detached raw-beat source and HR selection intent through native JSON selection and cropping', async () => {
+  const data = payload();
+  data.DeviceLog['R-R'].Data = Array(14).fill(700);
+  Object.assign(data.DeviceLog.Samples[0], { HR: 2 });
+  const input = await EventImporterSuuntoJSON.getFromJSONString(JSON.stringify(data));
+  const wire = JSON.parse(JSON.stringify(input));
+  const hr = EventImporterJSON.getEventFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } })).getFirstActivity();
+  const ibi = EventImporterJSON.getEventFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: [DataIBI.type] } })).getFirstActivity();
+  const full = input.getFirstActivity();
+  full.cropPrecise!({ start: 0, end: 9000 });
+  hr.cropPrecise!({ start: 0, end: 9000 });
+  ibi.cropPrecise!({ start: 0, end: 9000 });
+  expect(hr.getStreamData(DataHeartRate.type)).toEqual(full.getStreamData(DataHeartRate.type));
+  expect(hr.getAllStreams().map(stream => stream.type)).toEqual([DataHeartRate.type]);
+  expect(ibi.getAllStreams().map(stream => stream.type)).toEqual([DataIBI.type]);
+});

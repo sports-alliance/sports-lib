@@ -3,6 +3,8 @@ import { TimingValidity } from '../duration/timing-validity';
 export interface SwimLengthJSONInterface {
   /** Exact activity-relative row bounds in schema version 1. */
   recordingBounds?: RecordingWindow;
+  /** Original row endpoints relative to their own integral Date bounds; present on a retained fractional source row. */
+  sourceDateOffsets?: RecordingWindow;
   sourceLength?: Readonly<SwimLengthJSONInterface>;
   /** Rejected source timing, retained independently of usable values. */
   timingValidity?: TimingValidity;

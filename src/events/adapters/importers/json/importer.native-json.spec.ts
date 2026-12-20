@@ -225,4 +225,84 @@ it('retains explicit exclusions, versioned aggregation and original power eviden
   context.sourceContext.calculationEvidence.powerCapacityWitness.contributions[0].watts = 900;
   context.sourceContext.calculationEvidence.aggregations[0].recordings[0].revision = 2;
   expect(() => SportsLib.importFromJSON(corrupted)).toThrow('Stale calculation');
+  const pause = JSON.parse(JSON.stringify(output));
+  pause.activities[0].events = [{ [DataStopEvent.type]: 0.4 }, { [DataStartEvent.type]: 0.9 }];
+  expect(() => SportsLib.importFromJSON(pause)).toThrow('timer pause');
+  const timed = reopened.clone!();
+  timed.addEvent(new DataStopEvent(0.4));
+  expect(timed.getCalculationEvidence!()).toBeUndefined();
+  expect(timed.hasStaleCalculations!()).toBe(true);
+  const retainedEvidence = reopened.clone!();
+  const aggregations = retainedEvidence.getCalculationEvidence!()!.aggregations!;
+  retainedEvidence.setCalculationEvidence!({ ...retainedEvidence.getCalculationEvidence!(), aggregations: [...aggregations,
+    { ...aggregations[0], family: 'pace' }, { ...aggregations[0], family: 'device-distance', provenance: 'device', weighting: 'elapsed-duration-estimate', recordings: [] }] });
+  retainedEvidence.setConfirmedPaceExclusions!([{ start: 5, end: 15 }]);
+  expect(retainedEvidence.getCalculationEvidence!()?.aggregations?.map(item => item.family)).toEqual(['power', 'device-distance']);
+});
+
+it('validates envelopes, exact bounds, reconstruction ownership and canonical stream aliases', () => {
+  const activity = child();
+  activity.addStreams([new Stream('Power', [200, 200]), new Stream('Left Balance', [48, 49])]);
+  const original = JSON.parse(JSON.stringify(event(activity)));
+  const reopened = SportsLib.importFromJSON(original).getFirstActivity();
+  expect(reopened.getAllStreams().length).toBe(2);
+  expect(reopened.getAllStreams()[1].getData()).toEqual([48, 49]);
+  const noEventVersion = { ...original, schemaVersion: undefined };
+  expect(() => SportsLib.importFromJSON(noEventVersion)).toThrow('Mixed');
+  const noChildVersion = { ...original, activities: [{ ...original.activities[0], schemaVersion: undefined }] };
+  expect(() => SportsLib.importFromJSON(noChildVersion)).toThrow('Mixed');
+  const invalidClock = JSON.parse(JSON.stringify(original));
+  invalidClock.activities[0].recording.timeline.end = 10000;
+  expect(() => SportsLib.importFromJSON(invalidClock)).toThrow('timeline');
+  const running = new Activity(new Date(0), new Date(5000), ActivityTypes.Running, new Creator('Synthetic'));
+  running.addStream(new Stream('Speed', [2, 2, 2, 2]));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(running);
+  const conversion = JSON.parse(JSON.stringify(running));
+  expect(conversion.recording.rebuildStreams.length).toBeGreaterThan(0);
+  const unit = conversion.recording.rebuildStreams[0].type;
+  conversion.recording.calculationState.generatedStreams = conversion.recording.calculationState.generatedStreams.filter((type: string) => type !== unit);
+  expect(() => EventImporterJSON.getActivityFromJSON(conversion)).toThrow('reconstruction instruction');
+  conversion.recording.calculationState.generatedStreams.push(unit);
+  conversion.streams.push({ type: 'Time', data: [], role: 'source-context', sourceContext: { calculationEvidence: { aggregations: [{
+    family: 'pace', evidenceVersion: 1, calculationVersion: 1, weighting: 'sample-count', numerator: 100, denominator: 2, provenance: 'calculated', validity: 'valid', recordings: [{ type: unit, revision: 99 }]
+  }] } } });
+
+  for (const options of [undefined, new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } })]) {
+    expect(() => EventImporterJSON.getActivityFromJSON(conversion, options)).toThrow('Stale calculation');
+  }
+});
+
+it('preserves generated event pace ownership after reopening and editing a merged zero-speed leg', () => {
+  const running = () => new Activity(new Date(0), new Date(5000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  const first = running(), second = running();
+  second.startDate = new Date(6000);
+  second.endDate = new Date(11000);
+  first.addStream(new Stream('Speed', [0, 0, 0, 0, 0]));
+  second.addStream(new Stream('Speed', [2, 2, 2, 2, 2]));
+  const left = event(first), right = event(second);
+  EventUtilities.generateStatsForAll(left);
+  EventUtilities.generateStatsForAll(right);
+  const merged = EventUtilities.mergeEvents([left, right]);
+  const reopened = SportsLib.importFromJSON(JSON.parse(JSON.stringify(merged)));
+  merged.getFirstActivity().editAndRecalculate!(() => merged.getFirstActivity().getStream('Speed').setData([4, 4, 4, 4, 4]));
+  reopened.getFirstActivity().editAndRecalculate!(() => reopened.getFirstActivity().getStream('Speed').setData([4, 4, 4, 4, 4]));
+  expect(merged.getStat('Average Pace')?.getValue()).toBe(375);
+  expect(reopened.getStat('Average Pace')?.getValue()).toBe(375);
+});
+
+it('reports rider-position loss even when no stream measurements exist', () => {
+  const activity = child(), warnings: LegacyJSONWarning[] = [];
+  activity.addEvent(new DataRiderPositionChangeEvent(1, RiderPosition.STANDING));
+  activity.toJSON({ format: 'legacy', onWarning: warning => warnings.push(warning) });
+  expect(warnings).toContainEqual({ loss: 'source-evidence' });
+});
+
+it('reconstructs shared display occupancy without hydrating unrelated primary streams', () => {
+  const activity = child();
+  activity.addStreams([new Stream('Heart Rate', [120, null, null, null, 130]), new Stream('Power', [null, 100, null, 100, null])]);
+  ActivityUtilities.addMissingDataToStreams(activity);
+  const json = JSON.parse(JSON.stringify(activity));
+  const selected = EventImporterJSON.getActivityFromJSON(json, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+  expect(selected.getAllStreams().map(stream => stream.type)).toEqual(['Heart Rate']);
+  expect(selected.getStreamData('Heart Rate')).toEqual(activity.getStreamData('Heart Rate'));
 });

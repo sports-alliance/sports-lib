@@ -3,8 +3,8 @@ import { recordingTimeline } from '../../activities/activity-recording-timeline'
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
-import { getImportedSensorFillTimes, hasExclusiveImportedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
-import { activityTimeGrid } from '../../activities/activity-time-grid';
+import { withImportedSensorFillTimes } from './imported-sensor-fill-times';
+import { activitySensorFillGrid } from '../../activities/activity-time-grid';
 import { measurementValues, measurementPositions, measurementSamplesByDuration, withOwnedBoundaryStreams } from '../../activities/activity-stream-data';
 import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
 import { powerIntervals, meanMaxPower } from './power-intervals';
@@ -3822,36 +3822,9 @@ export class ActivityUtilities {
       DataStrokeRate.type
       // DataSpeed.type, @todo should we be backfilling speed?
     ];
-    // Recorded pool sensors have independent coverage. Their timestamps must
-    // not extend length-derived streams. Lengths survive JSON restoration, so
-    // power-only timestamps remain excluded after hydration as well.
-    const hasPoolLengths = activity.getSwimLengths().length > 0;
 
-    const fillStreamTypes = recordedPoolHeartRate.has(activity) || hasPoolLengths
-        ? activity
-            .getAllStreams()
-            .filter(
-              stream =>
-                stream.type !== DataIBI.type &&
-                !(stream.type === DataHeartRate.type && recordedPoolHeartRate.has(activity)) &&
-                !(stream.type === DataPower.type && hasPoolLengths)
-            )
-            .map(stream => stream.type)
-        : [];
-    // Original record timestamps preserve the existing fill behavior of other sensors
-    // when missing watts stop supplying artificial zeros. They are retained for
-    // unchanged recordings and used only to prepare compatibility fills.
-
-    const importedFillTimes = getImportedSensorFillTimes(activity);
     const length = this.getDataLength(activity.startDate, activity.endDate);
-    const exclusiveClock = hasExclusiveImportedSensorFillTimes(activity);
-    const fillGrid: (number | null)[] = exclusiveClock ? Array(length).fill(null) : activityTimeGrid(activity, length, fillStreamTypes, true);
-
-    if (exclusiveClock || !hasPoolLengths && !recordedPoolHeartRate.has(activity)) {
-      for (const index of importedFillTimes) {
-        if (index < fillGrid.length) fillGrid[index] = index;
-      }
-    }
+    const fillGrid = activitySensorFillGrid(activity, length);
     /**
      * We do a second pass here and we add missing data on crossing time indexes
      * for example:

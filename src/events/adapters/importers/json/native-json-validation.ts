@@ -21,6 +21,18 @@ export function validateNativeDates(json: Pick<ActivityJSONInterface, 'startDate
     +new Date(json.startDate) !== json.startDate || +new Date(json.endDate) !== json.endDate) throw new RangeError('Invalid native JSON dates');
 }
 
+export function validateNativeSourceRow(row: { startDate: number; endDate: number; sourceDateOffsets?: { start: number; end: number } }): void {
+  validateNativeDates(row);
+  const offsets = row.sourceDateOffsets;
+
+  if (offsets !== undefined) {
+    requireJSONRecord(offsets);
+
+    if (!Number.isFinite(offsets.start) || !Number.isFinite(offsets.end) || offsets.start < 0 || offsets.start >= 1 || offsets.end < 0 || offsets.end >= 1 ||
+      row.endDate - row.startDate + offsets.end < offsets.start) throw new RangeError('Invalid native source row clock');
+  }
+}
+
 export function validateNativeTypeList(types: readonly string[], maximum = 10000): void {
   requireJSONArray(types, maximum);
 
@@ -148,7 +160,8 @@ export function validateNativeEventJSON(json: EventJSONInterface): void {
   let count = 0;
 
   for (const activity of activities) {
-    if (nativeJSONVersion(activity.schemaVersion)) count += validateNativeActivityJSON(activity);
+    if (!nativeJSONVersion(activity.schemaVersion)) throw new RangeError('Mixed native and historical JSON envelopes');
+    count += validateNativeActivityJSON(activity);
 
     if (count > MAX_EVENT_RECORDING_VALUES) throw new RangeError('Oversized native event recording');
   }

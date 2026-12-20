@@ -953,6 +953,13 @@ export class Stream implements StreamInterface {
 
       if (!support) throw new RangeError('Invalid native interval support');
       this.intervalSupport = support;
+    } else if (this.native && recording.revision > 0) {
+      const samples = this.getSamples(), length = this.getOriginalGrid().length;
+      const expected = projectIntervalSupport(samples, length, this.importedProjectionEnd);
+
+      if (expected?.durations.some(duration => duration !== null) && !matchesProjectedIntervalSupport(samples,
+        { direction: expected.direction, durations: Array(length).fill(null) }, length, this.importedProjectionEnd, this.legacyIntervalProjection))
+        throw new RangeError('Missing native interval support');
     }
   }
 

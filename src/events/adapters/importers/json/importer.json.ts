@@ -1,18 +1,18 @@
-import { storeCalculationEvidence, storeConfirmedPaceExclusions } from '../../../../activities/activity-calculation-evidence';
+import { storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
 import { setRecordingTimeline, restoreRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
-import { restoreGeneratedStatTypes } from '../../../../stats/generated-stat-ownership';
-import { restoreImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
-import { restoreRebuildableStreams } from '../../../../activities/activity-json-derived';
+import { restoreGeneratedStatTypes, withGeneratedStats } from '../../../../stats/generated-stat-ownership';
+import { restoreImportedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
+import { nativeReconstructionOrder, restoreRebuildableStreams } from '../../../../activities/activity-json-derived';
 import { restoreImportedFillTimes, withImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-rate';
 import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
-import { getStreamSelectionFromOptions, pruneActivityStreamsBySelection } from '../../../../streams/stream.selection';
-import { requireJSONArray, requireJSONRecord } from '../../../../streams/recording-json';
-import { nativeJSONVersion, nativeParsingOptions, validateNativeActivityJSON, validateNativeDates, validateNativeEventJSON, validateNativeHeartRateSelection, validateNativeTypeList } from './native-json-validation';
+import { getStreamSelectionFromOptions, pruneActivityStreamsBySelection, type StreamSelection } from '../../../../streams/stream.selection';
+import { requireJSONArray, requireJSONRecord, validateRecordingJSON } from '../../../../streams/recording-json';
+import { nativeJSONVersion, nativeParsingOptions, validateNativeActivityJSON, validateNativeDates, validateNativeEventJSON, validateNativeHeartRateSelection, validateNativeTypeList, validateNativeSourceRow } from './native-json-validation';
 import { DataDuration } from '../../../../data/data.duration';
 import { DataTimerTime } from '../../../../data/data.timer-time';
 import { DataElapsedTime } from '../../../../data/data.elapsed-time';
@@ -44,6 +44,10 @@ import {
 import { IntensityZonesJSONInterface } from '../../../../intensity-zones/intensity-zones.json.interface';
 import { StreamInterface } from '../../../../streams/stream.interface';
 import { Stream, StreamJSONInterface } from '../../../../streams/stream';
+import { canonicalRecordingType } from '../../../../streams/activity-stream-json';
+import { DataPower } from '../../../../data/data.power';
+import { DataHeartRate } from '../../../../data/data.heart-rate';
+import { isNativeStream, isRawIBI } from '../../../../streams/stream-views';
 import { DataIBI } from '../../../../data/data.ibi';
 import { IBIStream } from '../../../../streams/ibi-stream';
 import { DeviceJsonInterface } from '../../../../activities/devices/device.json.interface';
@@ -59,6 +63,8 @@ import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import { hydrateMissingSpeedDerivedStats } from '../../../../stats/speed-derived-stats';
 
+interface NativeStreamHydration { revisions: Map<string, number>; context?: StreamJSONInterface['sourceContext'] }
+
 export class EventImporterJSON {
   /**
    * Restores a native JSON event, canonicalizing stat keys and activity-aware summary semantics
@@ -69,6 +75,7 @@ export class EventImporterJSON {
     const native = nativeJSONVersion(json.schemaVersion);
 
     if (native) validateNativeEventJSON(json);
+    else if (json.activities?.some(activity => activity.schemaVersion !== undefined || activity.recording !== undefined)) throw new RangeError('Mixed native and historical JSON envelopes');
 
     const event = new Event(
       json.name,
@@ -79,7 +86,8 @@ export class EventImporterJSON {
       json.description || undefined,
       json.isMerge || false
     );
-    this.addStatsFromJSON(event, json.stats || {});
+
+    this.addStatsFromJSON(event, json.stats || {}, native);
     this.restoreCurve(event, json.powerCurve, native, json.powerCurveShared);
     (json.activities || []).forEach(activityJSON => {
       event.addActivity(this.getActivityFromJSON(activityJSON, options));
@@ -143,7 +151,7 @@ export class EventImporterJSON {
    * Missing/invalid IDs use the one-based array position. Activity hydration additionally
    * avoids fallback collisions with saved IDs. Missing speed-derived pace summaries are hydrated.
    */
-  static getLapFromJSON(json: LapJSONInterface, lapIndex: number): LapInterface {
+  static getLapFromJSON(json: LapJSONInterface, lapIndex: number, native = false): LapInterface {
     const lap = new Lap(
       new Date(json.startDate),
       new Date(json.endDate),
@@ -151,7 +159,7 @@ export class EventImporterJSON {
       LapTypes[<keyof typeof LapTypes>json.type]
     );
     lap.timingValidity = normalizeTimingValidity(json.timingValidity);
-    this.addStatsFromJSON(lap, json.stats);
+    this.addStatsFromJSON(lap, json.stats, native);
     // An additive validity marker must also protect hydration of stale saved stats.
     if (lap.timingValidity) {
       lap.removeStat(DataPause.type);
@@ -168,11 +176,7 @@ export class EventImporterJSON {
   }
 
   private static getCanonicalDataType(dataType: string): string {
-    try {
-      return DynamicDataLoader.getDataClassFromDataType(dataType).type;
-    } catch (_error) {
-      return dataType;
-    }
+    return canonicalRecordingType(dataType);
   }
 
   private static shouldReplaceCanonicalEntry<T>(
@@ -199,8 +203,9 @@ export class EventImporterJSON {
   }
 
   private static addStatsFromJSON(
-    target: Pick<StatsClassInterface, 'addStat' | 'getStat'>,
-    stats: DataJSONInterface = {}
+    target: StatsClassInterface,
+    stats: DataJSONInterface = {},
+    native = false
   ): void {
     // Older exports stringify infinite pace as null. Filter before alias canonicalization
     // so an invalid canonical entry cannot hide a valid legacy value.
@@ -212,7 +217,9 @@ export class EventImporterJSON {
     this.getCanonicalJSONMap(validStats).forEach((entry, canonicalType) => {
       target.addStat(DynamicDataLoader.getDataInstanceFromDataType(canonicalType, entry.value));
     });
-    hydrateMissingSpeedDerivedStats(target);
+
+    if (native) withGeneratedStats([target], () => hydrateMissingSpeedDerivedStats(target));
+    else hydrateMissingSpeedDerivedStats(target);
   }
 
   static getStreamFromJSON(json: StreamJSONInterface): StreamInterface {
@@ -287,6 +294,7 @@ export class EventImporterJSON {
     if (native) validateNativeActivityJSON(json);
     else if (json.recording !== undefined) throw new RangeError('Native activity recording requires a schema version');
     const recording = native ? json.recording! : undefined;
+    const selection = options ? getStreamSelectionFromOptions(options) : null;
 
     const activity = new Activity(
       new Date(json.startDate),
@@ -313,12 +321,13 @@ export class EventImporterJSON {
       if (recording.recordedPoolHeartRate) recordedPoolHeartRate.add(activity);
     }
 
-    this.addStatsFromJSON(activity, json.stats);
+    this.addStatsFromJSON(activity, json.stats, native);
     this.restoreCurve(activity, json.powerCurve, native, recording?.powerCurveShared);
     const reservedLapIds = new Set((json.laps ?? []).map(lap => lap.lapId).filter(id => this.isValidLapId(id)));
     let nextFallbackLapId = 1;
     (json.laps ?? []).forEach((lapJSON: LapJSONInterface, index: number) => {
-      const lap = this.getLapFromJSON(lapJSON, index);
+      const lap = this.getLapFromJSON(lapJSON, index, native);
+
       if (!this.isValidLapId(lapJSON.lapId)) {
         // Array positions increase, and every ID skipped by an earlier fallback
         // remains occupied. Continue from there without changing the assigned ID.
@@ -340,7 +349,7 @@ export class EventImporterJSON {
 
         if (lapJSON.sourceLap) {
           if (lapJSON.sourceLap.sourceLap) throw new RangeError('Nested native source lap');
-          validateNativeDates(lapJSON.sourceLap);
+          validateNativeSourceRow(lapJSON.sourceLap);
           lap.sourceLap = Object.freeze(copySerializableMetadata(lapJSON.sourceLap));
         }
       }
@@ -358,7 +367,7 @@ export class EventImporterJSON {
 
           if (swimLengthJSON.sourceLength) {
             if (swimLengthJSON.sourceLength.sourceLength) throw new RangeError('Nested native source length');
-            validateNativeDates(swimLengthJSON.sourceLength);
+            validateNativeSourceRow(swimLengthJSON.sourceLength);
             length.sourceLength = Object.freeze(copySerializableMetadata(swimLengthJSON.sourceLength));
           }
         }
@@ -368,8 +377,16 @@ export class EventImporterJSON {
     }
     activity.setDiveSourceRecords(deserializeDiveSourceRecords(json.diveSourceRecords));
 
+    let nativeMembers: string[] = [];
+    let revisions = new Map<string, number>();
+    let sourceContext: StreamJSONInterface['sourceContext'];
     withCalculationPreparation(activity, () => {
-      if (native) this.restoreNativeActivityStreams(activity, json.streams);
+      if (native) {
+        const restored = this.restoreNativeActivityStreams(activity, json.streams, selection);
+        nativeMembers = Array.from(restored.revisions.keys());
+        revisions = restored.revisions;
+        sourceContext = restored.context;
+      }
       else this.getCanonicalStreamsFromJSON(json.streams).forEach(streamJson => {
         activity.addStream(EventImporterJSON.getStreamFromJSON(streamJson));
       });
@@ -396,17 +413,30 @@ export class EventImporterJSON {
 
       if (recording?.preparedDisplay && activity.getAllStreams().length) ActivityUtilities.addMissingDataToStreams(activity);
 
-      if (recording?.rebuildStreams?.length && Array.isArray(json.streams) && json.streams.length) withImportedSensorFillTimes(activity, () => activity.restoreStreamOrder(restoreRebuildableStreams(activity, recording.rebuildStreams!)));
+      if (recording && Array.isArray(json.streams) && json.streams.length) {
+        const order = nativeReconstructionOrder(nativeMembers, recording.rebuildStreams ?? [], recording.calculationState?.generatedStreams ?? []);
+
+        if (recording.calculationState?.generatedStreams.some(type => !order.includes(type))) throw new RangeError('Native generated stream has no corresponding recording');
+
+        for (const item of recording.rebuildStreams ?? []) revisions.set(item.type, 0);
+
+        if (recording.rebuildStreams?.length) withImportedSensorFillTimes(activity, () => activity.restoreStreamOrder(restoreRebuildableStreams(activity, order, selection?.importAllowSet)));
+      }
+
+      if (sourceContext?.calculationEvidence !== undefined) {
+        storeCalculationEvidence(activity, sourceContext.calculationEvidence);
+        validateDeclaredEvidenceRevisions(sourceContext.calculationEvidence, revisions);
+      }
     });
 
     if (recording) {
       if (recording.generatedStatTypes) restoreGeneratedStatTypes(activity, recording.generatedStatTypes.filter(type => !!activity.getStat(type)));
 
-      if (recording.calculationState) restoreActivityCalculationState(activity, recording.calculationState, !activity.getAllStreams().length);
+      if (recording.calculationState) restoreActivityCalculationState(activity, recording.calculationState, !!selection || !activity.getAllStreams().length);
     }
 
     if (options) {
-      pruneActivityStreamsBySelection(activity, getStreamSelectionFromOptions(options));
+      pruneActivityStreamsBySelection(activity, selection);
 
       if (recording && options.streams.includeTypes) activity.parseOptions.streams.includeTypes = options.streams.includeTypes.slice();
     }
@@ -414,12 +444,12 @@ export class EventImporterJSON {
     return activity;
   }
 
-  private static restoreNativeActivityStreams(activity: ActivityInterface, input: ActivityJSONInterface['streams']): void {
-    if (input === undefined) return;
+  private static restoreNativeActivityStreams(activity: ActivityInterface, input: ActivityJSONInterface['streams'], selection: StreamSelection | null): NativeStreamHydration {
+    if (input === undefined) return { revisions: new Map() };
 
     if (!Array.isArray(input)) throw new TypeError('Native activity streams must be an array');
     requireJSONArray(input, 1024);
-    const types = new Set<string>();
+    const types = new Set<string>(), primary: StreamJSONInterface[] = [];
     let context: StreamJSONInterface['sourceContext'];
 
     for (const stream of input) {
@@ -443,18 +473,36 @@ export class EventImporterJSON {
 
       if (stream.role !== undefined || stream.type === DataTime.type || types.has(stream.type)) throw new RangeError('Duplicate or invalid native stream type');
       types.add(stream.type);
+      validateRecordingJSON(stream.recording);
+      primary.push(stream);
+    }
+
+    const selectedHR = context?.suuntoHeartRate?.selected && (!selection || selection.outputAllowSet.has(DataHeartRate.type));
+    const witness = context?.calculationEvidence?.powerCapacityWitness;
+
+    for (const stream of primary) {
+      if (selection && !selection.importAllowSet.has(stream.type) && !(witness && stream.type === DataPower.type)) {
+        if (selectedHR && stream.type === DataIBI.type && stream.recording?.kind === 'raw-ibi') {
+          const beats = this.getStreamFromJSON(stream);
+
+          if (isRawIBI(beats) && isNativeStream(beats)) retainImportedNativeSamples(activity, DataIBI.type, beats.getSamples(), beats.getNativeTimingEvidence());
+        }
+
+        continue;
+      }
+
       activity.addStream(this.getStreamFromJSON(stream));
     }
 
     if (context?.confirmedPaceExclusions !== undefined) storeConfirmedPaceExclusions(activity, context.confirmedPaceExclusions);
 
-    if (context?.calculationEvidence !== undefined) storeCalculationEvidence(activity, context.calculationEvidence);
-
     if (context?.fillTimes !== undefined) restoreImportedFillTimes(activity, context.fillTimes);
 
     if (context?.suuntoHeartRate !== undefined) {
       validateNativeHeartRateSelection(context.suuntoHeartRate, Math.max(0, Math.ceil((+activity.endDate - +activity.startDate) / 1000) + 1));
-      registerSuuntoHeartRateRefresh(activity, context.suuntoHeartRate.selected, copySerializableMetadata(context.suuntoHeartRate.boundary));
+      registerSuuntoHeartRateRefresh(activity, selectedHR === true, copySerializableMetadata(context.suuntoHeartRate.boundary));
     }
+
+    return { revisions: new Map(primary.map(stream => [stream.type, stream.recording!.revision])), context };
   }
 }

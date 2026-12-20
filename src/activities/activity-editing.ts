@@ -556,7 +556,11 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
     owner.changed.add(DataTrainingStressScore.type);
     const evidence = calculationEvidence(activity);
 
-    if (evidence) storeCalculationEvidence(activity, { powerCapacityWitness: evidence.powerCapacityWitness });
+    if (evidence) {
+      const affected = new Set(['pace', 'running-pace', 'running pace', 'pace-tss', DataTrainingStressScore.type.toLowerCase(), 'average pace', 'minimum pace', 'maximum pace']);
+      const aggregations = evidence.aggregations?.filter(item => item.provenance !== 'calculated' || !affected.has(item.family.toLowerCase()));
+      storeCalculationEvidence(activity, aggregations?.length || evidence.powerCapacityWitness ? { aggregations, powerCapacityWitness: evidence.powerCapacityWitness } : undefined);
+    }
 
     for (const target of [activity, ...parents(activity)]) {
       removeGeneratedStat(target, DataTrainingStressScore.type);
@@ -574,6 +578,26 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
 
   if (journal) apply();
   else atomicActivityEdit(activity, apply, undefined, false);
+}
+
+/** Timer edits invalidate the affected compact evidence independent of display occupancy. */
+export function invalidateTimingCalculationEvidence(activity: ActivityInterface): void {
+  const evidence = calculationEvidence(activity);
+
+  if (!evidence) return;
+  const aggregations = evidence.aggregations?.filter(item => item.provenance !== 'calculated' && !item.support?.length && item.weighting !== 'active-timer-estimate');
+  storeCalculationEvidence(activity, aggregations?.length ? { aggregations } : undefined);
+  const owner = state(activity);
+  owner.stale = true;
+  owner.changed.add(DataTrainingStressScore.type);
+  removeGeneratedStat(activity, DataTrainingStressScore.type);
+  removeGeneratedStat(activity, DataTrainingStressScoreMethod.type);
+
+  for (const event of parents(activity)) {
+    removeGeneratedStat(event, DataTrainingStressScore.type);
+    removeGeneratedStat(event, DataTrainingStressScoreMethod.type);
+    eventStale.set(event, true);
+  }
 }
 
 export function pendingRecordingChanges(activity: ActivityInterface): ReadonlySet<string> {

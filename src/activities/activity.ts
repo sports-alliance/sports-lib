@@ -6,7 +6,7 @@ import { cloneActivity, cropPreciseActivity, transferActivityStreams, type Preci
 import { localRecordingTimeline, recordingRowBounds, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { StatsUtilities } from '../stats/stats.utilities';
 import { generatedStatTypes } from '../stats/generated-stat-ownership';
-import { nativeActivityStreamJSON } from '../streams/activity-stream-json';
+import { canonicalRecordingType, nativeActivityStreamJSON } from '../streams/activity-stream-json';
 import { NATIVE_JSON_VERSION } from '../streams/recording-json';
 import type { EventJSONOptions } from '../events/event-json-options';
 import { importedSourceEvidenceToJSON } from '../events/utilities/imported-source-evidence';
@@ -27,7 +27,7 @@ import { ActivityJSONInterface } from './activity.json.interface';
 import { DataPositionInterface } from '../data/data.position.interface';
 import { Stream, StreamJSONInterface } from '../streams/stream';
 import { isNativeStream, isInternalStream, isRawIBI, ownStream, recordedGrid, filteredGrid, isStreamReference, writeLegacyGrid } from '../streams/stream-views';
-import { activityTimeGrid } from './activity-time-grid';
+import { activityTimeGrid, activitySensorFillGrid } from './activity-time-grid';
 import { rangeActivityGrid, positionPairs } from './activity-stream-data';
 import { IntensityZonesJSONInterface } from '../intensity-zones/intensity-zones.json.interface';
 import { isNumber } from '../events/utilities/helpers';
@@ -42,7 +42,7 @@ import { DataTime } from '../data/data.time';
 import { DataIBI } from '../data/data.ibi';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, invalidateTimingCalculationEvidence } from './activity-editing';
 import { currentEdit, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -527,11 +527,19 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   }
 
   addEvent(event: DataEvent): this {
+    if ([DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type].includes(event.getType())) invalidateTimingCalculationEvidence(this);
     this.events.push(event);
     return this;
   }
 
   setAllEvents(events: DataEvent[]): this {
+    if (calculationEvidence(this)) {
+      const timerTypes = [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type];
+      const timing = (items: DataEvent[]) => items.flatMap(event => timerTypes.includes(event.getType()) ? [[event.getType(), event.timestamp]] : []);
+
+      if (JSON.stringify(timing(this.events)) !== JSON.stringify(timing(events))) invalidateTimingCalculationEvidence(this);
+    }
+
     this.events = events;
     return this;
   }
@@ -573,6 +581,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
     // Fetch streams from activity
     const allStreams = this.getAllStreams().filter(stream => stream.type !== DataTime.type);
+    const preparedDisplay = !legacy && allStreams.some(stream => isInternalStream(stream) && stream.hasPreparedCompatibilityFill());
     const rebuild = legacy ? [] : rebuildableActivityStreams(this, allStreams);
     const omitted = new Set(rebuild.map(entry => entry.type));
 
@@ -590,8 +599,14 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     }
 
     if (!legacy) {
+      if (new Set(streams.map(stream => stream.type)).size !== streams.length) throw new RangeError('Ambiguous native stream aliases');
       streams.push(...importedSourceEvidenceToJSON(this));
-      const fillTimes = importedFillTimesToJSON(this), suuntoHeartRate = suuntoHeartRateSelectionToJSON(this);
+
+      const fillTimes = importedFillTimesToJSON(this) ?? (preparedDisplay ? {
+        indices: activitySensorFillGrid(this, ActivityUtilities.getDataLength(this.startDate, this.endDate)).filter((index): index is number => index !== null), exclusive: true
+      } : undefined);
+
+      const suuntoHeartRate = suuntoHeartRateSelectionToJSON(this);
 
       const exclusions = confirmedPaceExclusions(this), evidence = calculationEvidence(this);
 
@@ -663,7 +678,12 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         generateUnitStreams: options.generateUnitStreams, maxActivityDurationDays: options.maxActivityDurationDays, deviceInfoMode: options.deviceInfoMode
       }, calculationState: activityCalculationStateToJSON(this) };
 
-      if (rebuild.length) activityJSON.recording.rebuildStreams = rebuild;
+      if (activityJSON.recording.calculationState) {
+        activityJSON.recording.calculationState.generatedStreams = Array.from(new Set(activityJSON.recording.calculationState.generatedStreams.map(canonicalRecordingType)));
+        activityJSON.recording.calculationState.changed = Array.from(new Set(activityJSON.recording.calculationState.changed.map(canonicalRecordingType)));
+      }
+
+      if (rebuild.length) activityJSON.recording.rebuildStreams = rebuild.map(entry => ({ ...entry, type: canonicalRecordingType(entry.type) }));
       const generated = generatedStatTypes(this).filter(type => type in stats);
 
       if (generated.length) activityJSON.recording.generatedStatTypes = generated;
@@ -674,7 +694,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
       if (recordedPoolHeartRate.has(this)) activityJSON.recording.recordedPoolHeartRate = true;
 
-      if (this.getAllStreams().some(stream => isInternalStream(stream) && stream.hasPreparedCompatibilityFill())) activityJSON.recording.preparedDisplay = true;
+      if (preparedDisplay) activityJSON.recording.preparedDisplay = true;
       const id = this.getID();
 
       if (id !== null) activityJSON.id = id;

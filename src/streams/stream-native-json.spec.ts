@@ -244,3 +244,12 @@ it('rejects omission of a complete interval weight even when a legacy marker is 
   wire.recording!.projection = { legacyIntervalSupport: true, length: 5 };
   expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('interval support');
 });
+
+it('rejects removal of the entire complete interval support vector', () => {
+  const stream = new Stream('Speed', [null, 10, null, 20], { direction: 'ending', durations: [null, 1, null, 2] });
+  stream.updateSample(1, 10);
+  const json = stream.toJSON({ format: 'native' });
+  expect(json.intervalSupport?.durations).toEqual([null, 1, null, 2]);
+  delete json.intervalSupport;
+  expect(() => EventImporterJSON.getStreamFromJSON(json)).toThrow('Missing native interval support');
+});

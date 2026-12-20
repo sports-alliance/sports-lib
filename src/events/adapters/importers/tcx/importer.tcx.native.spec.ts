@@ -465,7 +465,11 @@ it.each([undefined, [DataHeartRate.type]])('preserves both authoritative elapsed
         partial.cropPrecise!(window);
         expect(partial.getLaps()).toHaveLength(1);
         const retained = partial.getLaps()[0];
-        expect(retained.sourceLap).toEqual(original);
+        const offsets = startMs % 1 || endMs % 1 ? { start: startMs % 1, end: endMs % 1 } : undefined;
+        const source = { ...original };
+
+        if (offsets) source.sourceDateOffsets = offsets;
+        expect(retained.sourceLap).toEqual(source);
         expect(retained.getStat(DataEnergy.type)).toBeUndefined();
         expect(retained.getStat(DataTimerTime.type)?.getValue()).not.toBe(timer);
         expect(recordingRowBounds(partial, retained)).toEqual({ start: 0, end: window.end - window.start });

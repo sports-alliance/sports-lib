@@ -1,3 +1,4 @@
+import { shiftRecordingTime } from '../streams/recording-clock';
 import { nativeStatMetadata } from '../stats/native-stat-metadata';
 import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
@@ -96,7 +97,8 @@ function dateOnClock(base: number, clock: ActivityRecordingTimeline, time: numbe
 
 function originalRowDateOffsets(activity: ActivityInterface, row: { startDate: Date; endDate: Date }, clock: ActivityRecordingTimeline, bounds: RecordingWindow): RecordingWindow | undefined {
   const base = +activity.startDate;
-  const start = clock.originFractionMs + bounds.start - (+row.startDate - base), end = clock.originFractionMs + bounds.end - (+row.endDate - base);
+  const start = shiftRecordingTime(shiftRecordingTime(bounds.start, clock.originFractionMs), -(+row.startDate - base));
+  const end = shiftRecordingTime(shiftRecordingTime(bounds.end, clock.originFractionMs), -(+row.endDate - base));
 
   return start || end ? Object.freeze({ start, end }) : undefined;
 }
@@ -123,7 +125,7 @@ const timerTypes = [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.ty
 function cropEvents(activity: ActivityInterface, window: RecordingWindow): DataEvent[] {
   const { start, end } = window;
   const events = activity.getAllEvents().filter(event => Number.isFinite(event.timestamp)).slice().sort((a, b) => a.timestamp - b.timestamp);
-  const retained = events.filter(event => event.timestamp * 1000 >= start && event.timestamp * 1000 <= end).map(event => copyEvent(event, (event.timestamp * 1000 - start) / 1000));
+  const retained = events.filter(event => event.timestamp * 1000 >= start && event.timestamp * 1000 <= end).map(event => copyEvent(event, shiftRecordingTime(event.timestamp * 1000, -start) / 1000));
   const previous = events.filter(event => event.timestamp * 1000 < start && timerTypes.includes(event.getType())).pop();
 
   if (previous && previous.getType() !== DataStartEvent.type && !retained.some(event => event.timestamp === 0 && timerTypes.includes(event.getType())))
@@ -240,7 +242,7 @@ function timeProjectionEnd(duration: number): number {
 }
 
 function cropStreams(activity: ActivityInterface, transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean): StreamInterface[] {
-  const duration = transform.window!.end + transform.shift;
+  const duration = shiftRecordingTime(transform.window!.end, transform.shift);
   const size = Math.ceil(duration / 1000) + 1;
 
   return activity.getAllStreams().map(stream => {
@@ -291,8 +293,8 @@ function setCroppedTiming(activity: ActivityInterface, duration: number, sourceA
 export function cropActivity(activity: ActivityInterface, window: RecordingWindow, precise: boolean, recalculate?: () => void): void {
   const clock = recordingTimeline(activity);
   const { start, end } = window;
-  const base = +activity.startDate, duration = end - start;
-  const absoluteStart = clock.originFractionMs + start, absoluteEnd = clock.originFractionMs + end;
+  const base = +activity.startDate, duration = shiftRecordingTime(end, -start);
+  const absoluteStart = shiftRecordingTime(start, clock.originFractionMs), absoluteEnd = shiftRecordingTime(end, clock.originFractionMs);
   const startDate = new Date(start === clock.start ? +activity.startDate : dateOnClock(base, clock, start));
   const endDate = new Date(end === clock.end ? +activity.endDate : dateOnClock(base, clock, end));
 
@@ -308,9 +310,9 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const dive = precise ? activity.getDiveSourceRecords() : undefined;
   const hadTimers = activity.getAllEvents().some(event => timerTypes.includes(event.getType()));
   const whole = start === clock.start && end === clock.end;
-  const retainedStart = Math.max(start, clock.start) - start;
-  const retainedEnd = Math.min(end, clock.end) - start;
-  const retainedClock = { originFractionMs: absoluteStart - (+startDate - base), start: retainedStart, end: Math.max(retainedStart, retainedEnd) };
+  const retainedStart = shiftRecordingTime(Math.max(start, clock.start), -start);
+  const retainedEnd = shiftRecordingTime(Math.min(end, clock.end), -start);
+  const retainedClock = { originFractionMs: shiftRecordingTime(absoluteStart, -(+startDate - base)), start: retainedStart, end: Math.max(retainedStart, retainedEnd) };
 
   const sourceLaps = activity.getLaps().slice();
 
@@ -325,7 +327,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     const clone = cloneLap(row, retained.start === bounds.start ? +row.startDate : dateOnClock(base, clock, retained.start), retained.end === bounds.end ? +row.endDate : dateOnClock(base, clock, retained.end),
       retained.start !== bounds.start || retained.end !== bounds.end);
 
-    setRowBoundsOnClock(+startDate, retainedClock, clone, { start: retained.start - start, end: retained.end - start });
+    setRowBoundsOnClock(+startDate, retainedClock, clone, { start: shiftRecordingTime(retained.start, -start), end: shiftRecordingTime(retained.end, -start) });
 
     if (clone.sourceLap && !row.sourceLap) {
       const offsets = originalRowDateOffsets(activity, row, clock, bounds);
@@ -345,7 +347,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     const clone = cloneSwimLength(length, retained.start === bounds.start ? +length.startDate : dateOnClock(base, clock, retained.start), retained.end === bounds.end ? +length.endDate : dateOnClock(base, clock, retained.end),
       retained.start !== bounds.start || retained.end !== bounds.end);
 
-    setRowBoundsOnClock(+startDate, retainedClock, clone, { start: retained.start - start, end: retained.end - start });
+    setRowBoundsOnClock(+startDate, retainedClock, clone, { start: shiftRecordingTime(retained.start, -start), end: shiftRecordingTime(retained.end, -start) });
     const sourceLap = length.lapIndex === null ? undefined : sourceLaps[length.lapIndex - 1];
     const lapIndex = sourceLap ? retainedLaps!.findIndex(entry => entry.row === sourceLap) + 1 : 0;
     const index = whole ? clone.lapIndex : lapIndex || null;
@@ -376,7 +378,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
 
     if (lengths) activity.setSwimLengths(lengths);
 
-    if (dive) activity.setDiveSourceRecords({ ...dive, tankUpdates: dive.tankUpdates.filter(record => !record.timestamp || +record.timestamp - base >= clock.originFractionMs + start && +record.timestamp - base <= absoluteEnd) });
+    if (dive) activity.setDiveSourceRecords({ ...dive, tankUpdates: dive.tankUpdates.filter(record => !record.timestamp || +record.timestamp - base >= absoluteStart && +record.timestamp - base <= absoluteEnd) });
 
     if (precise && !whole) {
       clearWindowStats(activity);
@@ -390,13 +392,13 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     if (end === clock.end) preserveClosingDisplay(sourceStreams, activity, Math.round(duration / 1000));
 
     if (precise && !whole) {
-      setCroppedTiming(activity, duration, active, clock.end - clock.start, hadTimers);
+      setCroppedTiming(activity, duration, active, shiftRecordingTime(clock.end, -clock.start), hadTimers);
       requalifyCroppedHeartRate(activity);
-    } else if (!whole && !hadTimers && active === (clock.end - clock.start) / 1000) {
+    } else if (!whole && !hadTimers && active === shiftRecordingTime(clock.end, -clock.start) / 1000) {
       // Legacy cropping preserves its historical summaries. Retain the known
       // continuous timer separately so a later precise crop uses the new bounds.
       const retained = recordingTimeline(activity);
-      fileActiveDuration.set(activity, (retained.end - retained.start) / 1000);
+      fileActiveDuration.set(activity, shiftRecordingTime(retained.end, -retained.start) / 1000);
     }
 
     recalculate?.();
@@ -410,18 +412,19 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
 }
 
 export function cropPreciseActivity(activity: ActivityInterface, { start, end }: PreciseCropOptions, recalculate: () => void): void {
-  const clock = recordingTimeline(activity), span = clock.end - clock.start;
+  const clock = recordingTimeline(activity), span = shiftRecordingTime(clock.end, -clock.start);
+  const wholeSpan = end === span || end === clock.end - clock.start;
 
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || end > span)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || end > span && !wholeSpan)
     throw new RangeError('Precise crop lies outside the recording timeline');
   // Retain the source endpoint itself for a full-range crop, rather than
   // reconstructing it via a subtraction followed by floating-point addition.
-  cropActivity(activity, { start: clock.start + start, end: end === span ? clock.end : clock.start + end }, true, recalculate);
+  cropActivity(activity, { start: shiftRecordingTime(clock.start, start), end: wholeSpan ? clock.end : shiftRecordingTime(clock.start, end) }, true, recalculate);
 }
 
 function alignedShift(source: ActivityInterface, target: ActivityInterface, from: ActivityRecordingTimeline, to: ActivityRecordingTimeline, alignment?: StreamTransferOptions['alignment']): number {
-  const absolute = +source.startDate - +target.startDate + from.originFractionMs - to.originFractionMs;
-  const relative = to.start - from.start;
+  const absolute = shiftRecordingTime(+source.startDate - +target.startDate, shiftRecordingTime(from.originFractionMs, -to.originFractionMs));
+  const relative = shiftRecordingTime(to.start, -from.start);
 
   if (alignment === undefined) {
     if (from.start + absolute !== to.start || from.end + absolute !== to.end) throw new RangeError('Different recording timelines require explicit alignment');
@@ -432,9 +435,9 @@ function alignedShift(source: ActivityInterface, target: ActivityInterface, from
   const offset = alignment !== 'absolute' && alignment !== 'relative' && alignment !== null ? alignment.offsetMs : undefined;
 
   const shift = alignment === 'absolute' ? absolute : alignment === 'relative' ? relative :
-    Number.isFinite(offset) ? relative + offset! : NaN;
+    Number.isFinite(offset) ? shiftRecordingTime(relative, offset!) : NaN;
 
-  if (!Number.isFinite(shift) || from.start + shift < to.start || from.end + shift > to.end) throw new RangeError('Invalid recording alignment');
+  if (!Number.isFinite(shift) || shiftRecordingTime(from.start, shift) < to.start || shiftRecordingTime(from.end, shift) > to.end) throw new RangeError('Invalid recording alignment');
 
   return shift;
 }
@@ -464,7 +467,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   if (source === target) return;
   const from = recordingTimeline(source), to = recordingTimeline(target);
   const shift = alignedShift(source, target, from, to, options.alignment);
-  const whole = from.start + shift === to.start && from.end + shift === to.end;
+  const whole = shiftRecordingTime(from.start, shift) === to.start && shiftRecordingTime(from.end, shift) === to.end;
 
   const transform: RecordingTransform = { shift, sourceBounds: { start: from.start, end: from.end },
     targetBounds: whole ? undefined : { start: to.start, end: to.end }, sourceDiscontinuities: whole ? undefined : explicitSourcePauses(source, from) };
@@ -477,7 +480,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
 
   validateReplacements(originals, streams, target);
   const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform);
-  const events = whole ? source.getAllEvents().map(event => copyEvent(event, (event.timestamp * 1000 + shift) / 1000)) : undefined;
+  const events = whole ? source.getAllEvents().map(event => copyEvent(event, shiftRecordingTime(event.timestamp * 1000, shift) / 1000)) : undefined;
 
   atomicActivityEdit(target, () => {
     target.clearStreams();

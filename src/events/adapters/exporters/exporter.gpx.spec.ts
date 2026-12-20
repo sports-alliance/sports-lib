@@ -636,3 +636,81 @@ it.each([DataLatitudeDegrees.type, DataLongitudeDegrees.type, 'both'])('retains 
     }
   }
 });
+
+it.each([1000.2999999999998, 1000.3, 1000.3000000000001])('rebases an intentional timestamp move across the activity-relative second boundary (%s)', async moved => {
+  const elapsed = 1000 + (moved - 1000.3);
+  const xml = `<gpx version="1.1" creator="Synthetic" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>${['00.000000', '00.400000', '01.100000'].map((time, index) => `<trkpt lat="${index}" lon="${index + 1}"><time>2020-01-01T00:00:${time}Z</time>${index === 1 ? '<extensions><power>123</power></extensions>' : ''}</trkpt>`).join('')}</trkseg></trk></gpx>`;
+
+  for (const reopen of [false, true]) {
+    let event = await EventImporterGPX.getFromString(xml, xmldom.DOMParser, new ActivityParsingOptions({ generateUnitStreams: false }));
+    const activity = event.getFirstActivity();
+
+    for (const type of [DataLatitudeDegrees.type, DataLongitudeDegrees.type]) {
+      const stream = activity.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native coordinates');
+      stream.replaceSamples!(stream.getSamples().map((sample, index) => index === 2 ? { ...sample, time: moved } : sample));
+    }
+
+    for (const start of [0.1, 0.2]) {
+      const a = event.getFirstActivity(), clock = a.getRecordingTimeline!();
+      a.cropPrecise!({ start, end: clock.end - clock.start });
+
+      if (reopen) event = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)));
+    }
+
+    const latitude = event.getFirstActivity().getStream(DataLatitudeDegrees.type);
+
+    if (!isNativeStream(latitude)) throw new Error('Expected native coordinates');
+    expect(latitude.getSamples()[1].time).toBe(elapsed);
+    const exact = xmlPoints(await new EventExporterGPX({ timing: 'exact' }).getAsString(event));
+    expect(exact.map(point => text(point, 'power'))).toEqual(['123', undefined]);
+    const grouped = xmlPoints(await new EventExporterGPX().getAsString(event));
+    expect(grouped.map(point => point.getAttribute('lat'))).toEqual(elapsed < 1000 ? ['2'] : ['1', '2']);
+    expect(grouped.map(point => text(point, 'power'))).toEqual(elapsed < 1000 ? ['123'] : ['123', undefined]);
+
+    if (moved === 1000.3) expect(text(exact[1], 'time')).toBe('2020-01-01T00:00:01.000300Z');
+  }
+});
+
+it('keeps distinct edited decimal timestamps through an intermediate crop and exact GPX reopening', async () => {
+  const event = nativeEvent(2000), a = event.getFirstActivity();
+
+  for (const [type, value] of [[DataLatitudeDegrees.type, 1], [DataLongitudeDegrees.type, 2]] as const) {
+    const stream = Stream.fromSamples(type, [{ time: 1000, value }, { time: 1200, value: value + 1 }], { timestampPrecisionMs: 0.001 });
+    stream.replaceSamples(stream.getSamples().map((sample, index) => ({ ...sample, time: index ? 1000.3000000000001 : 1000.3 })));
+    a.addStream(stream);
+  }
+
+  a.cropPrecise!({ start: 0.1, end: 1900 });
+  const reopened = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)));
+  const coordinates = reopened.getFirstActivity().getStream(DataLatitudeDegrees.type);
+
+  if (!isNativeStream(coordinates)) throw new Error('Expected native coordinates');
+  expect(coordinates.getSamples().map(sample => sample.time)).toEqual([1000.2, 1000.2000000000002]);
+  const xml = await new EventExporterGPX({ timing: 'exact' }).getAsString(reopened);
+  expect(xmlPoints(xml).map(point => text(point, 'time'))).toEqual(['1970-01-01T00:00:01.000300Z', '1970-01-01T00:00:01.0003000000000001Z']);
+  const restored = await EventImporterGPX.getFromString(xml, xmldom.DOMParser);
+  const position = restored.getFirstActivity().getStream(DataLatitudeDegrees.type);
+
+  if (!isNativeStream(position)) throw new Error('Expected native coordinates');
+  expect(position.getSamples().map(sample => sample.time)).toEqual([0.3, 0.3000000000001]);
+});
+
+it.each([0.9999999999999999, 1000.2999999999998, 1000.3000000000001])('retains the moved observation exactly at the crop origin (%s)', moved => {
+  const event = nativeEvent(2000), activity = event.getFirstActivity();
+
+  for (const [type, value] of [[DataLatitudeDegrees.type, 1], [DataLongitudeDegrees.type, 2]] as const) {
+    const stream = Stream.fromSamples(type, [{ time: 100, value }, { time: 1500, value: value + 1 }]);
+    const original = stream.getSamples();
+    stream.replaceSamples([{ ...original[0], time: moved }, original[1]]);
+    activity.addStream(stream);
+  }
+
+  activity.cropPrecise!({ start: moved, end: 2000 });
+  const restored = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)));
+  const latitude = restored.getFirstActivity().getStream(DataLatitudeDegrees.type);
+
+  if (!isNativeStream(latitude)) throw new Error('Expected native coordinates');
+  expect(latitude.getSamples()[0]).toMatchObject({ time: 0, value: 1, origin: 'edited' });
+});

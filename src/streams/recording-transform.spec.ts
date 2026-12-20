@@ -1,5 +1,6 @@
 import { Stream } from './stream';
 import { IBIStream } from './ibi-stream';
+import { shiftRecordingTime } from './recording-clock';
 import { transformRecording } from './recording-transform';
 import { isNativeStream } from './stream-views';
 
@@ -65,4 +66,21 @@ it('normalizes inserted beat intervals to ending orientation before clipping', (
   expect(cropped.getSamples()).toEqual([expect.objectContaining({ id, time: 650, value: 750, evidence: expect.objectContaining({
     interval: { direction: 'ending', durationMs: 750, support: { startOffsetMs: -650, endOffsetMs: -150 } }
   }) })]);
+});
+
+it('rebases adjacent representable times in either direction on the same numeric clock', () => {
+  const positive = [1000.2999999999998, 1000.3, 1000.3000000000001];
+  const negative = positive.map(time => -time).reverse();
+  expect(positive.map(time => shiftRecordingTime(shiftRecordingTime(time, -0.1), -0.2))).toEqual(positive.map(time => 1000 + (time - 1000.3)));
+  expect(negative.map(time => shiftRecordingTime(shiftRecordingTime(time, 0.1), 0.2))).toEqual(negative.map(time => -1000 + (time + 1000.3)));
+  expect(shiftRecordingTime(12_000_000.123, -11_999_000.3)).toBe(999.823);
+  expect(shiftRecordingTime(2000, -1000)).toBe(1000);
+});
+
+it.each([0.9999999999999999, 1000.2999999999998, 1000.3000000000001, -1000.3000000000001])('preserves exact cancellation and symmetry for a represented decimal offset (%s)', time => {
+  expect(shiftRecordingTime(time, -time)).toBe(0);
+  expect(shiftRecordingTime(-time, time)).toBe(0);
+  expect(shiftRecordingTime(time, -0.1)).toBe(shiftRecordingTime(-0.1, time));
+  const nominal = Number(time.toPrecision(15));
+  expect(shiftRecordingTime(time, -nominal)).toBe(time - nominal);
 });

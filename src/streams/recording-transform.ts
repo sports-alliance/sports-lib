@@ -1,3 +1,4 @@
+import { shiftRecordingTime } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { IBIStream } from './ibi-stream';
@@ -27,7 +28,7 @@ function transformRange<T extends RecordingWindow>(range: T, { window, shift }: 
   const start = Math.max(range.start, window?.start ?? -Infinity);
   const end = Math.min(range.end, window?.end ?? Infinity);
 
-  return start <= end ? [{ ...range, start: start + shift, end: end + shift }] : [];
+  return start <= end ? [{ ...range, start: shiftRecordingTime(start, shift), end: shiftRecordingTime(end, shift) }] : [];
 }
 
 /** A second crop cannot extend the timing bounds of an already retained recording. */
@@ -56,17 +57,17 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
   const original = transform.sourceBounds;
 
   if (target && original) {
-    if (target.start < original.start + shift) discontinuities.push({ start: target.start, end: original.start + shift });
+    if (target.start < shiftRecordingTime(original.start, shift)) discontinuities.push({ start: target.start, end: shiftRecordingTime(original.start, shift) });
 
-    if (original.end + shift < target.end) discontinuities.push({ start: original.end + shift, end: target.end });
+    if (shiftRecordingTime(original.end, shift) < target.end) discontinuities.push({ start: shiftRecordingTime(original.end, shift), end: target.end });
   }
 
-  const values = <T extends { time: number }>(items?: readonly T[]): T[] | undefined => items?.flatMap(item => contains(item.time, window) ? [{ ...item, time: item.time + shift }] : []);
+  const values = <T extends { time: number }>(items?: readonly T[]): T[] | undefined => items?.flatMap(item => contains(item.time, window) ? [{ ...item, time: shiftRecordingTime(item.time, shift) }] : []);
 
   return {
     ...timing,
-    activityBounds: bounds && { start: bounds.start + shift, end: Math.max(bounds.start, bounds.end) + shift },
-    acquisitionClock: clock && { ...clock, startOffsetMs: clock.startOffsetMs + shift },
+    activityBounds: bounds && { start: shiftRecordingTime(bounds.start, shift), end: shiftRecordingTime(Math.max(bounds.start, bounds.end), shift) },
+    acquisitionClock: clock && { ...clock, startOffsetMs: shiftRecordingTime(clock.startOffsetMs, shift) },
     counterObservations: values(timing?.counterObservations),
     coordinateAccuracy: values(timing?.coordinateAccuracy),
     fractionalCadence: values(timing?.fractionalCadence),
@@ -82,7 +83,7 @@ function retainedInterval(sample: NativeSample, window: RecordingWindow): Sample
   if (!interval || sample.validity !== 'valid') return undefined;
   const start = interval.support?.startOffsetMs ?? (interval.direction === 'ending' ? -interval.durationMs : 0);
   const end = interval.support?.endOffsetMs ?? (interval.direction === 'ending' ? 0 : interval.durationMs);
-  const left = Math.max(start, window.start - sample.time), right = Math.min(end, window.end - sample.time);
+  const left = Math.max(start, shiftRecordingTime(window.start, -sample.time)), right = Math.min(end, shiftRecordingTime(window.end, -sample.time));
 
   if (left >= right) return undefined;
 
@@ -100,8 +101,8 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
     if (window && (sample.evidence?.interval && sample.validity === 'valid' ? !interval : !contains(sample.time, window))) continue;
     const evidence = sample.evidence && { ...sample.evidence, interval };
 
-    retained.push({ ...sample, time: sample.time + shift, evidence: evidence && {
-      ...evidence, sourceClockTimeMs: evidence.sourceClockTimeMs === undefined ? undefined : evidence.sourceClockTimeMs + shift
+    retained.push({ ...sample, time: shiftRecordingTime(sample.time, shift), evidence: evidence && {
+      ...evidence, sourceClockTimeMs: evidence.sourceClockTimeMs === undefined ? undefined : shiftRecordingTime(evidence.sourceClockTimeMs, shift)
     } });
   }
 

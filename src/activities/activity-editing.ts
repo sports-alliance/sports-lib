@@ -1,3 +1,4 @@
+import { shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform } from '../streams/recording-transform';
 import type { SampleValidity } from '../streams/native-stream';
 import type { ActivityInterface } from './activity.interface';
@@ -263,7 +264,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     retainInstructions(target);
     owner.generatedStreams = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.rrHeartRateSelected = selected;
-    const time = boundary?.time === undefined ? undefined : boundary.time + (transform?.shift ?? 0);
+    const time = boundary?.time === undefined ? undefined : shiftRecordingTime(boundary.time, transform?.shift ?? 0);
     owner.heartRateBoundary = boundary && (time === terminal || !transform ? { ...boundary, time, index: time === undefined ? boundary.index : Math.round(time / 1000) } : {
       index: -1, independentEligible: false
     });

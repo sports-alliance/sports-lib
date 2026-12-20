@@ -1,3 +1,4 @@
+import { shiftRecordingTime } from '../streams/recording-clock';
 import { MAX_JSON_STREAM_VALUES } from '../streams/recording-json';
 import type { ActivityInterface } from './activity.interface';
 import type { RecordingWindow } from '../streams/recording-transform';
@@ -41,7 +42,7 @@ export function localRecordingTimeline(activity: ActivityInterface): ActivityRec
 
 /** The compatibility Date truncates the precise elapsed clock; native times remain independent. */
 export function recordingDateOffset(originFractionMs: number, elapsed: number): number {
-  return Math.floor(originFractionMs + elapsed);
+  return Math.floor(shiftRecordingTime(elapsed, originFractionMs));
 }
 
 // A rebase may subtract two long elapsed offsets before validating a short
@@ -56,7 +57,7 @@ export function isSourceDateOffset(offset: number): boolean {
 
 /** An integer Date may survive cancellation during repeated fractional rebasing. */
 function matchesRecordingDate(originFractionMs: number, elapsed: number, expected: number): boolean {
-  const offset = originFractionMs + elapsed;
+  const offset = shiftRecordingTime(elapsed, originFractionMs);
 
   const date = recordingDateOffset(originFractionMs, elapsed);
 
@@ -124,6 +125,6 @@ export function restoreRowRecordingBounds(activity: ActivityInterface, row: Date
 /** Retain exact relative row bounds and the independent Date-offset fallback. */
 export function setRowBoundsOnClock(base: number, clock: ActivityRecordingTimeline, row: DateBounds, bounds: RecordingWindow): void {
   if (!bounds || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.end < bounds.start) throw new RangeError('Invalid native row recording bounds');
-  setRowRecordingBounds(row, clock.originFractionMs + bounds.start - (+row.startDate - base),
-    clock.originFractionMs + bounds.end - (+row.endDate - base), { base, originFractionMs: clock.originFractionMs, bounds: Object.freeze({ ...bounds }) });
+  setRowRecordingBounds(row, shiftRecordingTime(shiftRecordingTime(bounds.start, clock.originFractionMs), -(+row.startDate - base)),
+    shiftRecordingTime(shiftRecordingTime(bounds.end, clock.originFractionMs), -(+row.endDate - base)), { base, originFractionMs: clock.originFractionMs, bounds: Object.freeze({ ...bounds }) });
 }

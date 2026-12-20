@@ -1,0 +1,62 @@
+/** Rebase finite decimal millisecond offsets on the existing Number clock.
+ * Integer clocks use ordinary addition. When a timestamp is immediately beside
+ * a shorter decimal representation, carry that representable difference through
+ * the shift so rounding the decimal sum cannot collapse the two positions. */
+export function shiftRecordingTime(time: number, shift: number): number {
+  const ordinary = time + shift;
+
+  if (!Number.isFinite(time) || !Number.isFinite(shift) || ordinary === 0 || time === 0 || shift === 0 || Number.isInteger(time) && Number.isInteger(shift))
+    return ordinary;
+  const left = decimalAnchor(time), right = decimalAnchor(shift);
+  const residual = (time - left) + (shift - right);
+  const result = decimalSum(left, right) + residual;
+
+  // Cancellation cannot change the side of zero established by the actual
+  // represented inputs. Close opposite operands on the same anchor subtract
+  // exactly, including their representable residuals.
+  return Math.sign(result) === Math.sign(ordinary) ? result : ordinary;
+}
+
+function decimalAnchor(time: number): number {
+  // Binary64 guarantees 15 significant decimal digits; a neighboring finer
+  // representable position must retain its actual difference from that anchor.
+  const anchor = Number(time.toPrecision(15));
+
+  return Math.abs(time - anchor) <= Number.EPSILON * Math.abs(time) ? anchor : time;
+}
+
+interface DecimalParts { coefficient: string; scale: number }
+
+export interface ExactDecimal { coefficient: bigint; scale: number }
+
+function decimalParts(value: number): DecimalParts {
+  const [mantissa, exponent = '0'] = String(value).split(/[eE]/);
+  const decimals = mantissa.split('.')[1]?.length ?? 0;
+
+  return { coefficient: mantissa.replace('.', ''), scale: decimals - Number(exponent) };
+}
+
+/** Internal decimal arithmetic shared by lifecycle shifts and RR batch ordering. */
+export function exactDecimal(value: number): ExactDecimal {
+  const { coefficient, scale } = decimalParts(value);
+
+  return { coefficient: BigInt(coefficient), scale };
+}
+
+export function addExact(left: ExactDecimal, right: ExactDecimal): ExactDecimal {
+  const scale = Math.max(left.scale, right.scale);
+  const coefficient = left.coefficient * BigInt(`1${'0'.repeat(scale - left.scale)}`) + right.coefficient * BigInt(`1${'0'.repeat(scale - right.scale)}`);
+
+  return { coefficient, scale };
+}
+
+function decimalSum(time: number, shift: number): number {
+  const left = decimalParts(time), right = decimalParts(shift);
+  const scale = Math.max(left.scale, right.scale);
+  const a = Number(left.coefficient) * 10 ** (scale - left.scale), b = Number(right.coefficient) * 10 ** (scale - right.scale);
+
+  if (Number.isSafeInteger(a) && Number.isSafeInteger(b) && Number.isSafeInteger(a + b)) return Number(`${a + b}e${-scale}`);
+  const exact = addExact({ coefficient: BigInt(left.coefficient), scale: left.scale }, { coefficient: BigInt(right.coefficient), scale: right.scale });
+
+  return Number(`${exact.coefficient}e${-exact.scale}`);
+}

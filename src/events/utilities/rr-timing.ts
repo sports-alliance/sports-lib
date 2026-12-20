@@ -1,3 +1,4 @@
+import { exactDecimal, addExact, type ExactDecimal } from '../../streams/recording-clock';
 import { RRIntervalSample } from './rr-analysis';
 
 interface RRBatch {
@@ -6,27 +7,8 @@ interface RRBatch {
   sourceClock?: { milliseconds: number; fractionDigits: string };
 }
 
-interface ExactDecimal {
-  coefficient: bigint;
-  scale: number;
-}
-
 /** Decimal source arithmetic is used only to establish batch independence.
  * The ordinary beat cursor retains the existing numeric representation. */
-function exactDecimal(value: number): ExactDecimal {
-  const [mantissa, exponent = '0'] = String(value).split(/[eE]/);
-  const position = mantissa.indexOf('.');
-
-  return { coefficient: BigInt(mantissa.replace('.', '')), scale: (position < 0 ? 0 : mantissa.length - position - 1) - Number(exponent) };
-}
-
-function addExact(left: ExactDecimal, right: ExactDecimal): ExactDecimal {
-  const scale = Math.max(left.scale, right.scale);
-  const coefficient = left.coefficient * BigInt(`1${'0'.repeat(scale - left.scale)}`) + right.coefficient * BigInt(`1${'0'.repeat(scale - right.scale)}`);
-
-  return { coefficient, scale };
-}
-
 function compareExact(left: ExactDecimal, right: ExactDecimal): number {
   const { coefficient } = addExact(left, { coefficient: -right.coefficient, scale: right.scale });
 

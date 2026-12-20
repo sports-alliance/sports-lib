@@ -1,3 +1,4 @@
+import { shiftRecordingTime } from '../streams/recording-clock';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
 import type { ActivityRecordingTimeline } from './activity-recording-timeline';
@@ -302,7 +303,7 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
     const shifted = transform ? ranges.flatMap(range => {
       const start = Math.max(range.start, transform.window?.start ?? -Infinity), end = Math.min(range.end, transform.window?.end ?? Infinity);
 
-      return end > start ? [{ start: start + transform.shift, end: end + transform.shift }] : [];
+      return end > start ? [{ start: shiftRecordingTime(start, transform.shift), end: shiftRecordingTime(end, transform.shift) }] : [];
     }) : ranges;
 
     const evidence = !transform && +target.startDate === +source.startDate ? prior.calculationEvidence : undefined;

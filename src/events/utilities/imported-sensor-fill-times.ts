@@ -1,3 +1,4 @@
+import { shiftRecordingTime } from '../../streams/recording-clock';
 import { compatibilityGridLength } from '../../activities/activity-recording-timeline';
 import type { RecordingTransform } from '../../streams/recording-transform';
 import type { ActivityInterface } from '../../activities/activity.interface';
@@ -176,7 +177,7 @@ export function prepareImportedFillTimes(source: ActivityInterface, transform?: 
 
   const rebase = (indices: Iterable<number>): number[] => Array.from(indices, index => index * 1000)
     .filter(time => !transform?.window || time >= transform.window.start && time <= transform.window.end)
-    .map(time => Math.round((time + (transform?.shift ?? 0)) / 1000));
+    .map(time => Math.round(shiftRecordingTime(time, transform?.shift ?? 0) / 1000));
 
   const indices = usable ? rebase(evidence.indices) : undefined;
   const independent = usable && evidence.independentHeartRateIndices ? rebase(evidence.independentHeartRateIndices) : undefined;

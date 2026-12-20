@@ -133,7 +133,8 @@ rebases the native recording and regenerates affected compatibility summaries in
 retains the fractional Date-origin offset and exact start/end bounds. Those bounds use the native recording clock relative to
 `activity.startDate` plus `originFractionMs`; an XML source can have a nonzero exact start even when its JavaScript Date is integral.
 Absolute alignment compares the full exact clock. Source observations retain identity and provenance,
-including ordered ties. Cumulative Distance and GNSS Distance start at zero on the first retained valid original measurement;
+including ordered ties. Lifecycle rebasing uses decimal-safe shifts on the same numeric clock, retaining representable
+fractional positions on both sides of a boundary without introducing a second timestamp representation. Cumulative Distance and GNSS Distance start at zero on the first retained valid original measurement;
 its original source value remains in `SampleEvidence.sourceValue`. No new recorded point is inserted at a crop boundary.
 
 An explicitly supported rate or beat can have a measurement timestamp outside the cropped window if the actual interval

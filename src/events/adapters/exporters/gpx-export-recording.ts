@@ -1,3 +1,4 @@
+import { shiftRecordingTime } from '../../../streams/recording-clock';
 import type { ActivityInterface } from '../../../activities/activity.interface';
 import { recordingTimeline, DATE_PROJECTION_ROUNDOFF_MS, type ActivityRecordingTimeline } from '../../../activities/activity-recording-timeline';
 import { isGeneratedActivityStream } from '../../../activities/activity-editing';
@@ -166,13 +167,13 @@ function boundaryPart(cuts: readonly number[], time: number): number {
 }
 
 function elapsedSecond(time: number, start: number): number {
-  const index = Math.floor((time - start) / 1000);
+  const index = Math.floor(shiftRecordingTime(time, -start) / 1000);
   // Use the actual represented boundary when a fractional origin subtraction
   // loses a final bit. Independent measurements are never compared by tolerance.
 
-  if (time < start + index * 1000) return index - 1;
+  if (time < shiftRecordingTime(start, index * 1000)) return index - 1;
 
-  return time >= start + (index + 1) * 1000 ? index + 1 : index;
+  return time >= shiftRecordingTime(start, (index + 1) * 1000) ? index + 1 : index;
 }
 
 function precisionDigits(precision?: number): number {
@@ -182,7 +183,7 @@ function precisionDigits(precision?: number): number {
 /** Recover a decimal UTC source position after rebasing, only at the declared source precision.
  * Exact native equality and structural boundary membership never use this projection. */
 function decimalSourceOffset(clock: ActivityRecordingTimeline, time: number, precision: number | undefined, supplied: boolean, rebased: boolean, terminalRoundoff: number): number | undefined {
-  const offset = clock.originFractionMs + time;
+  const offset = shiftRecordingTime(time, clock.originFractionMs);
   const digits = precisionDigits(precision);
 
   if (!supplied || precision === undefined || digits > 100) return undefined;
@@ -206,7 +207,7 @@ function collectCoordinatePositions(activity: ActivityInterface, latitude: Recor
   const clock = recordingTimeline(activity);
   const latitudeGenerated = isGeneratedActivityStream(activity, DataLatitudeDegrees.type), longitudeGenerated = isGeneratedActivityStream(activity, DataLongitudeDegrees.type);
   const terminal = +activity.endDate - +activity.startDate;
-  const terminalError = terminal - (clock.originFractionMs + clock.end);
+  const terminalError = terminal - (shiftRecordingTime(clock.end, clock.originFractionMs));
   const terminalRoundoff = terminalError > 0 && terminalError <= DATE_PROJECTION_ROUNDOFF_MS ? terminalError : 0;
   const latitudeSegments = latitude.timing?.recordingSegments, longitudeSegments = longitude.timing?.recordingSegments;
   const segments = latitudeSegments ?? longitudeSegments;
@@ -214,7 +215,7 @@ function collectCoordinatePositions(activity: ActivityInterface, latitude: Recor
   const groups = new Map<string, GPXSegment>();
 
   const bucket = (time: number, decimalOffset?: number) => mode === 'exact' ? time : decimalOffset === undefined
-    ? elapsedSecond(time, clock.start) : elapsedSecond(decimalOffset, clock.originFractionMs + clock.start);
+    ? elapsedSecond(time, clock.start) : elapsedSecond(decimalOffset, shiftRecordingTime(clock.start, clock.originFractionMs));
 
   const partAt = (time: number) => boundaryPart(cuts, time);
   const latitudeRuns = sequenceRuns(latitude), longitudeRuns = sequenceRuns(longitude);
@@ -259,7 +260,7 @@ function collectCoordinatePositions(activity: ActivityInterface, latitude: Recor
       const precision = latPrecision === undefined ? lonPrecision : lonPrecision === undefined ? latPrecision : Math.min(latPrecision, lonPrecision);
       const supplied = !a.evidence?.timestampEdited && !b.evidence?.timestampEdited;
       const decimalOffset = decimalSourceOffset(clock, time, precision, supplied, rebased, terminalRoundoff);
-      let offset = decimalOffset ?? clock.originFractionMs + time;
+      let offset = decimalOffset ?? shiftRecordingTime(time, clock.originFractionMs);
 
       if (supplied && precision === undefined && time === clock.end) {
         if (offset < terminal && terminal - offset <= DATE_PROJECTION_ROUNDOFF_MS) offset = terminal;

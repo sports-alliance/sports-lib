@@ -277,3 +277,10 @@ it('retains original timestamp precision and distinguishes value-only edits from
   invalid.recording.observations.overrides[0].evidence.timestampEdited = false;
   expect(() => EventImporterJSON.getStreamFromJSON(invalid)).toThrow('Invalid timestamp edit evidence');
 });
+
+it('rejects contradictory timestamp-edit evidence on a recorded native observation', () => {
+  const stream = Stream.fromSamples('Latitude', [{ time: 100.125, value: 1, evidence: { precisionMs: 0.001 } }]);
+  const invalid = JSON.parse(JSON.stringify(stream.toJSON({ format: 'native' })));
+  invalid.recording.observations.overrides[0].evidence.timestampEdited = true;
+  expect(() => EventImporterJSON.getStreamFromJSON(invalid)).toThrow('Invalid timestamp edit evidence');
+});

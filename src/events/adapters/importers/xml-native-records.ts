@@ -17,11 +17,14 @@ export interface XMLPointTime {
 /** Keep the remaining decimal fraction separately from epoch-sized Date milliseconds. */
 export function parseXMLPointTime(value: string | undefined, acceptUnixMilliseconds = false): XMLPointTime | undefined {
   const unixMilliseconds = acceptUnixMilliseconds && value !== undefined && /^\d{13}$/.test(value);
-  const timestamp = value === undefined ? NaN : unixMilliseconds ? Number(value) : Date.parse(value);
-
-  if (!Number.isFinite(timestamp)) return undefined;
   const match = value !== undefined ? /[T ]\d{2}:\d{2}:\d{2}(?:\.(\d+))?(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(value) : null;
   const digits = match?.[1] ?? '';
+  // Date parsers consume only the integral millisecond part. Keep the remaining
+  // source digits independent, including long fractional timestamps on GPX wire.
+  const dateText = value && digits.length > 3 && match ? value.slice(0, match.index) + match[0].replace(/\.(\d{3})\d+/, '.$1') : value;
+  const timestamp = dateText === undefined ? NaN : unixMilliseconds ? Number(dateText) : Date.parse(dateText);
+
+  if (!Number.isFinite(timestamp)) return undefined;
   const fraction = digits.length > 3 ? Number(`0.${digits.slice(3)}`) : 0;
   const precisionMs = unixMilliseconds ? 1 : match ? 10 ** (3 - digits.length) : undefined;
 

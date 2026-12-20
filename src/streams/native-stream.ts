@@ -460,6 +460,8 @@ export class NativeObservations {
         } else if (value !== null && !Number.isFinite(value)) hasInvalid = true;
         const evidence = columns.evidence?.[index];
 
+        if (evidence?.timestampEdited !== undefined) throw new RangeError('Invalid timestamp edit evidence');
+
         if (segments) validateSegmentOwnership(segments, time, evidence);
 
         if (evidence && !(scalarEvidence ??= new ScalarSampleEvidence(count)).add(index, evidence)) {
@@ -544,6 +546,8 @@ export class NativeObservations {
       if (validity === 'invalid') hasInvalid = true;
 
       const inputEvidence = sample.evidence;
+
+      if (inputEvidence?.timestampEdited !== undefined && origin !== 'edited') throw new RangeError('Invalid timestamp edit evidence');
 
       if (segments) validateSegmentOwnership(segments, time, inputEvidence);
 

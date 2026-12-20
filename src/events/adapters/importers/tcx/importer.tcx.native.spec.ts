@@ -381,3 +381,25 @@ it.each([[false,false],[false,true],[true,false],[true,true]])('continues a tied
   expect(full.getStreamData(DataSpeed.type)[7]).toBe(2);
   expect(selected.getStreamData(DataSpeed.type)).toEqual(full.getStreamData(DataSpeed.type));
 });
+
+it.each([[false, false], [true, false], [false, true], [true, true]])('samples a shared terminal cadence endpoint by explicit field ownership (reversed=%s, invalid=%s)', async (reversed, invalid) => {
+  const cadence = (value: string | number) => `<Cadence>${value}</Cadence>`;
+  const long = track(point('00', cadence(80)), point('06', cadence(86)));
+  const nested = track(point('02', coordinates(1, 2)), point('06', cadence(invalid ? 'bad' : ' ')));
+  const laps = [lap('00', ...(reversed ? [nested, long] : [long, nested])), lap('07', track(point('07', coordinates(1, 2)), point('09', cadence(89))))];
+  const full = native(await activity(laps), DataCadence.type);
+  const selected = native(await activity(laps, [DataCadence.type]), DataCadence.type);
+  const tied = full.getSamples().filter(s => s.time === 6000);
+  expect(tied.map(s => s.validity)).toEqual(reversed ? [invalid ? 'invalid' : 'missing', 'valid'] : ['valid', invalid ? 'invalid' : 'missing']);
+  expect(tied.map(s => s.evidence?.sourceTrackId)).toEqual([0, 1]);
+  const nonValid = tied.find(s => s.validity !== 'valid');
+  expect(nonValid?.evidence?.segmentId === undefined).toBe(!invalid);
+  expect(selected.getSamples()).toEqual(full.getSamples());
+  expect(selected.getNativeTimingEvidence()).toEqual(full.getNativeTimingEvidence());
+  const shouldFill = !invalid || reversed;
+
+  for (const stream of [full, selected]) {
+    expect(stream.getSampledData({resolution: 1000, start: 6000, end: 10000, fill: 'previous'})).toEqual([86, shouldFill ? 86 : null, shouldFill ? 86 : null, 89]);
+    expect(stream.getSampledData({resolution: 1000, start: 6000, end: 10000, fill: 'linear'})).toEqual([86, shouldFill ? 87 : null, shouldFill ? 88 : null, 89]);
+  }
+});

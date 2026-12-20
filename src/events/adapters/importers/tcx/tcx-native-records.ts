@@ -136,6 +136,7 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
   const untimed = new Set<string>();
   const segments = new Map<number, { start: number; end: number }>();
   const continuationOwners: ContinuationOwners = new Map();
+  const missingEndpoints: { type: string; recording: XMLRecording; index: number; target: number }[] = [];
   const times: Date[] = [], eligibleTimes: Date[] = [];
   const precision = points.find(point => point.timing)?.timing?.precisionMs;
   const commonPrecision = points.every(point => !point.timing || point.timing.precisionMs === precision) ? precision : undefined;
@@ -190,12 +191,29 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
       const fieldEvidence = group === segmentId ? evidence : { ...evidence, segmentId: group };
       const sampleEvidence = quality && (type === DataLatitudeDegrees.type || type === DataLongitudeDegrees.type) ? { ...fieldEvidence, coordinateQuality: quality } : fieldEvidence;
 
-      if (primary) appendXMLObservation(recordings, type, primary, time, sampleEvidence, pointIndex);
+      if (primary) {
+        appendXMLObservation(recordings, type, primary, time, sampleEvidence, pointIndex);
+
+        if (primary.validity === 'missing' && continuationTarget !== undefined) {
+          const recording = recordings.get(type)!;
+          missingEndpoints.push({ type, recording, index: recording.times.length - 1, target: continuationTarget });
+        }
+      }
 
       for (const alternative of alternatives) appendXMLObservation(suppressed, type, alternative, time, sampleEvidence, pointIndex, true);
     }
 
     if (eligible && inBounds) eligibleTimes.push(timestamp);
+  }
+
+  // A blank field at a shared endpoint does not own the following metric
+  // continuity. Keep its original Track/lap identity and timing; the actual
+  // structural extents remain available, including for fields without an owner.
+  for (const { type, recording, index, target } of missingEndpoints) {
+    const owner = continuationOwners.get(target)?.get(type);
+    const evidence = recording.evidence[index];
+
+    if (owner !== undefined && evidence?.segmentId !== owner) recording.evidence[index] = { ...evidence, segmentId: undefined };
   }
 
   const order = [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataDistance.type, DataAltitude.type,

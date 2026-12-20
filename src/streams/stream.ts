@@ -12,6 +12,8 @@ import {
   NativeSampleVisitor,
   NativeSampling,
   NativeTimingEvidence,
+  SampleId,
+  SampleValidity,
   StreamSamplingOptions,
   sampleValidity,
   validateSampleRange
@@ -25,7 +27,8 @@ export type NativeStream = { clone(type?: string): NativeStream } & NativeStream
 export class Stream implements StreamInterface {
   public readonly type: string;
   protected data: (number | null)[] = [];
-  private native: NativeObservations | undefined = undefined;
+  protected native: NativeObservations | undefined = undefined;
+  protected nextEditId?: number;
   private intervalSupport?: StreamIntervalSupport;
   private importedGridLength?: number;
   private importedProjectionDecimals?: number;
@@ -97,6 +100,7 @@ export class Stream implements StreamInterface {
     // assigns new storage to its owner, so clones can share original columns safely.
     result.native = this.native ?? result.native;
     result.revision = this.revision;
+    result.nextEditId = this.nextEditId;
     result.importedGridLength = this.importedGridLength;
     result.importedProjectionDecimals = this.importedProjectionDecimals;
     result.importedProjectionEnd = this.importedProjectionEnd;
@@ -199,7 +203,7 @@ export class Stream implements StreamInterface {
     return this.protect(this.getOriginalGrid());
   }
 
-  private getOriginalGrid(): (number | null)[] {
+  protected getOriginalGrid(): (number | null)[] {
     if (!this.native) return this.data;
 
     if (this.importedProjection) return this.importedProjection;
@@ -408,11 +412,143 @@ export class Stream implements StreamInterface {
     this.customViews = undefined;
   }
 
+  /** Update one original observation by identity; duplicate timestamps are independent. */
+  updateSample(id: SampleId, value: number | null, validity = this.editedValidity(value)): this {
+    const samples = Array.from(this.getSamples());
+    const index = samples.findIndex(sample => sample.id === id);
+
+    if (index < 0) throw new RangeError('Unknown sample identity');
+    samples[index] = { ...samples[index], value, validity, origin: 'edited' };
+    this.commitSampleEdit(samples, this.nextEditId, false);
+
+    return this;
+  }
+
+  /** Insert a new observation after existing ties, returning its stable identity. */
+  insertSample(input: NativeSampleInput): SampleId {
+    const samples = Array.from(this.getSamples());
+    const ids = new Set(samples.map(sample => sample.id));
+    let next = this.nextEditId ?? 0;
+    let id = input.id;
+
+    if (id === undefined) {
+      do { id = `edit:${next++}`; } while (ids.has(id));
+    }
+
+    const sample: NativeSample = { ...input, id, validity: input.validity ?? this.editedValidity(input.value), origin: 'edited' };
+    const index = samples.findIndex(existing => existing.time > sample.time);
+    samples.splice(index < 0 ? samples.length : index, 0, sample);
+    this.commitSampleEdit(samples, next, true);
+
+    return id;
+  }
+
+  /** Remove a single observation by identity. Other sample identities are unchanged. */
+  removeSample(id: SampleId): this {
+    const samples = Array.from(this.getSamples());
+    const index = samples.findIndex(sample => sample.id === id);
+
+    if (index < 0) throw new RangeError('Unknown sample identity');
+    samples.splice(index, 1);
+    this.commitSampleEdit(samples, this.nextEditId, true);
+
+    return this;
+  }
+
+  /** Replace the ordered native observations atomically. Unchanged identified samples retain their origin. */
+  replaceSamples(inputs: readonly NativeSampleInput[]): this {
+    const priorSamples = this.getSamples();
+    const existing = new Map(priorSamples.map(sample => [sample.id, sample]));
+    const supplied = Array.from(inputs, input => ({ ...input }));
+    const ids = new Set<SampleId>(existing.keys());
+    let next = this.nextEditId ?? 0;
+
+    for (const input of supplied) if (input.id !== undefined) ids.add(input.id);
+
+    const samples = supplied.map(input => {
+      let id = input.id;
+
+      if (id === undefined) {
+        do { id = `edit:${next++}`; } while (ids.has(id));
+
+        ids.add(id);
+      }
+
+      const prior = existing.get(id);
+      const samePosition = prior?.time === input.time;
+      const sameValue = samePosition && Object.is(prior?.value, input.value);
+      const validity = input.validity ?? (sameValue ? prior!.validity : this.editedValidity(input.value));
+
+      return { ...input, id, validity, origin: sameValue && validity === prior?.validity ? prior.origin : 'edited' as const,
+        evidence: input.evidence ?? (samePosition ? prior?.evidence : undefined) };
+    });
+
+    const changesClock = samples.length !== priorSamples.length || samples.some((sample, index) => sample.id !== priorSamples[index]?.id || sample.time !== priorSamples[index]?.time);
+    this.commitSampleEdit(samples, next, changesClock);
+
+    return this;
+  }
+
+  protected editedValidity(value: number | null): SampleValidity {
+    return sampleValidity(value);
+  }
+
+  protected createEditedRecording(samples: readonly NativeSample[], timing: NativeTimingEvidence | undefined): NativeObservations {
+    return new NativeObservations(samples, timing);
+  }
+
+  protected installEditedRecording(recording: NativeObservations): void {
+    this.importedGridLength ??= this.native ? undefined : this.data.length;
+    this.native = recording;
+    this.data = [];
+  }
+
+  private commitSampleEdit(samples: readonly NativeSample[], next: number | undefined, changesClock: boolean): void {
+    const timing = this.getNativeTimingEvidence();
+
+    const recording = this.createEditedRecording(samples, changesClock && timing?.acquisitionClock ?
+      { ...timing, acquisitionClock: { ...timing.acquisitionClock, verified: false } } : timing);
+
+    const support = this.editIntervalSupport(samples);
+    this.installEditedRecording(recording);
+    this.nextEditId = next;
+    this.dataProtected = false;
+    this.importedProjection = undefined;
+    this.recordingChanged(support);
+  }
+
+  private editIntervalSupport(samples: readonly NativeSample[]): StreamIntervalSupport | undefined {
+    const prior = this.intervalSupport;
+
+    if (!prior) return undefined;
+    const length = prior.durations.length;
+    const values: (number | null)[] = Array(length).fill(null);
+    const durations: (number | null)[] = Array(length).fill(null);
+    let previousIndex = -1;
+
+    for (const sample of samples) {
+      const index = sample.time / 1000;
+
+      if (!Number.isSafeInteger(index) || index <= previousIndex || index >= length) return undefined;
+      previousIndex = index;
+      const interval = sample.evidence?.interval;
+
+      if (sample.validity === 'valid') {
+        values[index] = sample.value;
+
+        if (interval?.direction === prior.direction) durations[index] = interval.durationMs / 1000;
+      }
+    }
+
+    return validateIntervalSupport(values, { direction: prior.direction, durations });
+  }
+
   /** Explicitly replace the recording with legacy one-second data. */
   setData(data: (number | null)[]): this {
     this.data = copyGrid(data);
     this.dataProtected = false;
     this.native = undefined;
+    this.nextEditId = undefined;
     this.importedGridLength = undefined;
     this.importedProjectionDecimals = undefined;
     this.importedProjectionEnd = undefined;
@@ -441,13 +577,13 @@ export class Stream implements StreamInterface {
     return this;
   }
 
-  private recordingChanged(): void {
+  private recordingChanged(support?: StreamIntervalSupport): void {
     this.revision++;
-    this.intervalSupport = undefined;
+    this.intervalSupport = support;
     this.compatibilityTransform = undefined;
     this.compatibilityFill = undefined;
     this.boundaryDisplay = undefined;
-    this.boundaryOnly = this.boundaryOnly && !this.data.some(Number.isFinite);
+    this.boundaryOnly = this.boundaryOnly && !(this.native?.values ?? this.data).some(Number.isFinite);
     this.releaseCachedViews();
   }
 

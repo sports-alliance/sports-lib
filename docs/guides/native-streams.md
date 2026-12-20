@@ -67,8 +67,17 @@ available through native reads. Ordinary sensor occupancy is independent of raw 
 Unfiltered compatibility and custom views are cached frozen arrays. Internal computations use a read-only recording access path and do not need to allocate or freeze a public view before calculating. The custom sampling overload and original-recording grid are typed read-only. Existing boolean overload signatures remain array-typed for consumer compatibility. Treat their contents as read-only. Attempting to write to a frozen view
 throws in strict JavaScript. `setData(values)` is the explicit replacement operation for a legacy one-second stream.
 `setDataAtIndex(index, value)` is the compatibility grid edit used by `Activity.addDataToStream()`. It validates nonnegative integer array positions before mutation and rejects raw IBI writes as well as native
-streams whose duplicate or fractional observations would make an index edit ambiguous. Native identity-based edits
-will be provided by the next milestone.
+streams with explicitly timestamped observations. Built-in native streams expose identity-based `updateSample(id, value, validity?)`,
+`insertSample({ time, value, validity?, evidence? })`, `removeSample(id)` and `replaceSamples(samples)`. An insertion returns its
+stable identity and follows any existing equal-time observations. Replacement inputs must be ordered; unknown or duplicate IDs,
+invalid times and inconsistent validity reject the whole operation before the recording changes. An intentional correction retains
+applicable source evidence and marks its origin `edited`. Zero remains distinct from explicit invalid or missing values. Use the
+optional validity argument to represent a supplied invalid null. Unchanged identified observations in a replacement retain their
+original identity and origin. Structural providers can opt into these methods; legacy callers retain their existing contract.
+
+Raw `IBIStream` edits operate on beat-ending times, retain the raw beat array and validate new supported intervals. Its historical
+`setData()` replacement uses cumulative beat timing. A regular `Stream` with the IBI type remains the separate one-second
+compatibility chart representation.
 
 Filters receive detached arrays and may return an altered read result without affecting stored measurements.
 `releaseCachedViews()` releases derived projections and custom views. A legacy one-second read can directly reuse

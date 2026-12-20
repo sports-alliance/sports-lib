@@ -3,7 +3,7 @@ import { DataIBI } from '../../data/data.ibi';
 import * as RRData from '../../data/data.rr';
 import { DataNumber } from '../../data/data.number';
 import { isNativeStream, isRawIBI } from '../../streams/stream-views';
-import { analyzeRRIntervals, RRAnalysis, RRSummary } from './rr-analysis';
+import { analyzeRRIntervals, RRAnalysis, RRIntervalSample, RRSummary } from './rr-analysis';
 
 /** Analyze the activity's raw IBI stream using elapsed wall time, including recording gaps and pauses. */
 export function analyzeActivityRR(activity: ActivityInterface, includeDetails = true): RRAnalysis | null {
@@ -17,9 +17,13 @@ export function analyzeActivityRR(activity: ActivityInterface, includeDetails = 
 
   if (!Number.isFinite(duration) || duration <= 0) return null;
 
-  const samples = activity
-    .getStreamDataByDuration(DataIBI.type)
-    .map(sample => ({ time: sample.time - start, interval: sample.value ?? NaN }));
+  const samples: RRIntervalSample[] = [];
+
+  if (isNativeStream(stream)) {
+    stream.forEachSample((value, time, _id, validity) => samples.push({ time: time - start, interval: validity === 'valid' ? value ?? NaN : NaN }));
+  } else {
+    for (const sample of activity.getStreamDataByDuration(DataIBI.type)) samples.push({ time: sample.time - start, interval: sample.value ?? NaN });
+  }
 
   return analyzeRRIntervals(samples, duration, { includeDetails });
 }

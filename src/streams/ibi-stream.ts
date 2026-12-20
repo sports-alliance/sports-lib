@@ -1,8 +1,11 @@
 import { Stream, StreamJSONInterface } from './stream';
 import { StreamDataItem } from './stream.interface';
 import {
+  NativeObservations,
+  NativeSample,
   NativeSampleRange,
   NativeSampleVisitor,
+  SampleValidity,
   NativeSampling,
   NativeTimingEvidence,
   protectTiming,
@@ -52,12 +55,14 @@ export class IBIStream extends Stream {
 
     const result = new IBIStream(this.data, this.sampleTimes, this.nullIsInvalid, this.timing);
     result.revision = this.revision;
+    result.native = this.native;
+    result.nextEditId = this.nextEditId;
 
     return result;
   }
 
   override getNativeTimingEvidence(): NativeTimingEvidence | undefined {
-    return this.timing;
+    return this.native?.timing ?? this.timing;
   }
 
   override getNativeSampling(): NativeSampling {
@@ -74,6 +79,7 @@ export class IBIStream extends Stream {
 
   /** Original beat-ending positions, with inferred cumulative timing only for legacy beat arrays. */
   override forEachSample(visitor: NativeSampleVisitor, range?: NativeSampleRange): void {
+    if (this.native) return super.forEachSample(visitor, range);
     validateSampleRange(range);
     let cumulative = 0;
     this.data.forEach((value, index) => {
@@ -92,6 +98,42 @@ export class IBIStream extends Stream {
         valid ? { interval: { direction: 'ending', durationMs: value! } } : undefined
       );
     });
+  }
+
+  protected override editedValidity(value: number | null): SampleValidity {
+    return value !== null && Number.isFinite(value) && value <= 0 ? 'invalid' : sampleValidity(value);
+  }
+
+  protected override createEditedRecording(samples: readonly NativeSample[], timing?: NativeTimingEvidence): NativeObservations {
+    let lastEnd = -Infinity;
+
+    const beats = samples.map(sample => {
+      const valid = sample.validity === 'valid';
+      const { value, time } = sample;
+
+      if (valid && (value === null || !Number.isFinite(value) || value <= 0 || time - value < lastEnd - 0.001))
+        throw new RangeError('Invalid or overlapping edited R-R interval');
+
+      if (valid) lastEnd = time;
+      const evidence = { ...sample.evidence, interval: valid && value !== null ? { direction: 'ending' as const, durationMs: value } : undefined };
+
+      return { ...sample, evidence };
+    });
+
+    return new NativeObservations(beats, timing);
+  }
+
+  protected override installEditedRecording(recording: NativeObservations): void {
+    const times: number[] = [];
+    recording.forEach((_value, time) => times.push(time));
+    this.native = recording;
+    this.data = recording.values;
+    this.sampleTimes = times;
+  }
+
+  /** Raw IBI compatibility data is the beat array, never a one-second chart. */
+  protected override getOriginalGrid(): (number | null)[] {
+    return this.data;
   }
 
   protected override lastNativeTime(): number | undefined {

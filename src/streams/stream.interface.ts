@@ -3,6 +3,9 @@ import { StreamIntervalSupport, StreamJSONInterface } from './stream';
 import { StreamFilterInterface } from './stream.filter.interface';
 import {
   NativeSample,
+  NativeSampleInput,
+  SampleId,
+  SampleValidity,
   NativeSampleRange,
   NativeSampleVisitor,
   NativeSampling,
@@ -43,6 +46,12 @@ export interface StreamInterface extends SerializableClassInterface {
    * @param data
    */
   setData(data: (number | null)[]): this;
+
+  /** Built-in streams support explicit identity-based edits. Structural providers may opt in. */
+  updateSample?(id: SampleId, value: number | null, validity?: SampleValidity): this;
+  insertSample?(sample: NativeSampleInput): SampleId;
+  removeSample?(id: SampleId): this;
+  replaceSamples?(samples: readonly NativeSampleInput[]): this;
 
   /** Optional unfiltered interval evidence for calculated rates. Library preparation retains available validated weights and observes subsequent published corrections. Filtered reads cannot use these weights. */
   getIntervalSupport?(): StreamIntervalSupport | undefined;

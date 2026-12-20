@@ -2,6 +2,7 @@ import { Activity } from './activity';
 import { ActivityTypes } from './activity.types';
 import { Creator } from '../creators/creator';
 import { Stream } from '../streams/stream';
+import { getStreamSelectionFromOptions, pruneActivityStreamsBySelection } from '../streams/stream.selection';
 import { Lap } from '../laps/lap';
 import { LapTypes } from '../laps/lap.types';
 import { Event } from '../events/event';
@@ -247,6 +248,21 @@ it('regenerates distance-derived speed while independent GNSS distance remains a
   activity.recalculate();
   expect(activity.getStat(DataDistance.type)).toBe(zero);
   expect(activity.getStat(DataPowerIntensityFactor.type)).toBe(factor);
+});
+
+it('ends generated stream ownership when importer selection prunes it', () => {
+  const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Distance'));
+  const distance = new Stream(DataDistance.type, [0, 10, 20, 30]);
+  activity.addStreams([new Stream(DataLatitudeDegrees.type, [1, 1.00001, 1.00002, 1.00003]), new Stream(DataLongitudeDegrees.type, [2, 2, 2, 2]), distance]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  expect(activity.getStream(DataSpeed.type).getData()).toEqual([null, 10, 10, 10]);
+  pruneActivityStreamsBySelection(activity, getStreamSelectionFromOptions(new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } })));
+  expect(activity.getAllStreams()).toEqual([distance]);
+  const replacement = new Stream(DataSpeed.type, [null, 3, 3, 3]);
+  activity.addStream(replacement);
+  activity.editAndRecalculate(() => distance.setData([0, 5, 10, 15]));
+  expect(activity.getStream(DataSpeed.type)).toBe(replacement);
+  expect(activity.getStat(DataSpeedAvg.type)?.getValue()).toBe(3);
 });
 
 it('rolls back first-generation batch membership when an independent clone fails', () => {

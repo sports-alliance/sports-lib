@@ -171,7 +171,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       attachment.stream = undefined;
     }
 
-    detachEditingOwner(stream);
+    detachEditingOwner(this, stream);
   }
 
   private resolveStream(streamType: string | StreamInterface): StreamInterface {

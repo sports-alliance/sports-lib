@@ -30,7 +30,7 @@ interface ActivityState {
   initialized: boolean;
   stale: boolean;
   changed: Set<string>;
-  generatedStreams: Map<string, StreamInterface>;
+  generatedStreams: Set<string>;
   rrHeartRateSelected?: boolean;
   refreshSuuntoHeartRate?: (activity: ActivityInterface) => void;
 }
@@ -46,7 +46,7 @@ function state(activity: ActivityInterface): ActivityState {
   let value = states.get(activity);
 
   if (!value) {
-    value = { depth: 0, tracking: false, initialized: false, stale: false, changed: new Set(), generatedStreams: new Map() };
+    value = { depth: 0, tracking: false, initialized: false, stale: false, changed: new Set(), generatedStreams: new Set() };
     states.set(activity, value);
   }
 
@@ -117,17 +117,13 @@ export function trackActivityGeneration<T>(activity: ActivityInterface, work: ()
     return withCalculationPreparation(activity, () => {
       prepare?.();
       const streams = new Map(activity.getAllStreams().map(stream => [stream.type, stream]));
-      const previouslyGenerated = new Set(owner.generatedStreams.keys());
+      const previouslyGenerated = new Set(owner.generatedStreams);
       const targets = [activity, ...activity.getLaps()];
       const result = withGeneratedStats(targets, work);
       const currentStreams = activity.getAllStreams();
 
-      for (const [type, stream] of owner.generatedStreams) {
-        if (!currentStreams.includes(stream)) owner.generatedStreams.delete(type);
-      }
-
       for (const stream of currentStreams) {
-        if (!streams.has(stream.type) || previouslyGenerated.has(stream.type) && streams.get(stream.type) !== stream) owner.generatedStreams.set(stream.type, stream);
+        if (!streams.has(stream.type) || previouslyGenerated.has(stream.type) && streams.get(stream.type) !== stream) owner.generatedStreams.add(stream.type);
       }
 
       owner.initialized = true;
@@ -168,10 +164,12 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
   withCalculationPreparation(activity, () => {
     for (const type of changes) owner.changed.add(type);
 
-    for (const [type, stream] of owner.generatedStreams) {
-      if (!affected.types.has(type) && !isAffectedGeneratedStat(type, affected)) continue;
+    for (const stream of activity.getAllStreams()) {
+      const type = stream.type;
 
-      if (!changes.has(type) && activity.getAllStreams().includes(stream)) activity.removeStream(stream);
+      if (!owner.generatedStreams.has(type) || !affected.types.has(type) && !isAffectedGeneratedStat(type, affected)) continue;
+
+      if (!changes.has(type)) activity.removeStream(stream);
       owner.generatedStreams.delete(type);
     }
 
@@ -273,8 +271,10 @@ export function attachEditingOwner(activity: ActivityInterface, stream: StreamIn
   watchRecording(stream, reference);
 }
 
-export function detachEditingOwner(stream: StreamInterface): void {
+/** Membership is the sole owner of stream objects. Removing a stream also ends its generated ownership. */
+export function detachEditingOwner(activity: ActivityInterface, stream: StreamInterface): void {
   watchRecording(stream);
+  states.get(activity)?.generatedStreams.delete(stream.type);
 }
 
 export function membershipEdited(activity: ActivityInterface, type: string): void {

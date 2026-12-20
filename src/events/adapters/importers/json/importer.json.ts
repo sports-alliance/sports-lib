@@ -168,6 +168,12 @@ export class EventImporterJSON {
   static getStreamFromJSON(json: StreamJSONInterface): StreamInterface {
     const streamType = this.getCanonicalDataType(json.type);
 
+    if (json.recording !== undefined) {
+      const input = streamType === json.type ? json : { ...json, type: streamType };
+
+      return json.recording?.kind === 'raw-ibi' ? IBIStream.fromNativeJSON(input) : Stream.fromNativeJSON(input);
+    }
+
     if (streamType === DataIBI.type && json.sampling !== '1Hz') {
       return new IBIStream(json.data, json.sampleTimes);
     }

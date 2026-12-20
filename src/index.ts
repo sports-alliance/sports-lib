@@ -91,6 +91,8 @@ export * from './streams/stream';
 export { IBIStream } from './streams/ibi-stream';
 export * from './streams/stream.interface';
 
+export type { NativeObservationsJSON, NativeSampleJSONOverride, NonFiniteSampleJSON, StreamProjectionJSON, StreamRecordingJSON, StreamJSONOptions } from './streams/recording-json';
+
 export type { SampleValidity, SampleOrigin, SampleId, SampleEvidence, NativeSampleInput, NativeSample, NativeTimingEvidence, NativeSampling, NativeSampleVisitor, NativeSampleRange, StreamSamplingOptions } from './streams/native-stream';
 
 export * from './swim-lengths/swim-length';

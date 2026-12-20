@@ -22,6 +22,7 @@ import {
 import { sampleBuckets, samplingRequest } from './stream-sampling';
 import { compatibilityCell, copyGrid, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 import { afterRecordingEdit, beforeRecordingEdit, streamSnapshot } from './recording-edits';
+import { decodeObservations, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
 
 /** The concrete built-in native factory result, including independently cloned recordings. */
 export type NativeStream = { clone(type?: string): NativeStream } & NativeStreamInterface & Stream;
@@ -764,8 +765,10 @@ export class Stream implements StreamInterface {
     );
   }
 
-  /** Export the unfiltered legacy projection until the native JSON lifecycle is introduced. */
-  toJSON(): StreamJSONInterface {
+  /** Standalone streams retain their historical one-second JSON unless native format is requested. */
+  toJSON(options?: StreamJSONOptions): StreamJSONInterface {
+    if (options?.format === 'native') return this.toNativeJSON();
+
     const json: StreamJSONInterface = { type: this.type, data: this.publicDisplayGrid().slice() };
 
     if (this.type === 'IBI') json.sampling = '1Hz';
@@ -784,6 +787,120 @@ export class Stream implements StreamInterface {
     return json;
   }
 
+  /** @internal Encode original data and source-specific projection instructions, never filters or fill caches. */
+  protected toNativeJSON(): StreamJSONInterface {
+    const { data, nonFinite } = encodeRecordingValues(this.native?.values ?? this.data);
+
+    const recording: StreamRecordingJSON = {
+      schemaVersion: NATIVE_JSON_VERSION,
+      kind: this.native ? 'observations' : 'grid',
+      revision: this.revision
+    };
+
+    if (this.native) {
+      recording.observations = encodeObservations(this.native);
+
+      if (this.native.timing) recording.timing = this.native.timing;
+    }
+
+    if (nonFinite) recording.nonFinite = nonFinite;
+
+    if (this.nextEditId !== undefined) recording.nextEditId = this.nextEditId;
+
+    if (this.issuedIds?.size) recording.reservedIds = Array.from(this.issuedIds);
+    const projection: StreamProjectionJSON = {};
+
+    if (this.importedGridLength !== undefined) projection.length = this.importedGridLength;
+
+    if (this.importedProjectionDecimals !== undefined) projection.decimals = this.importedProjectionDecimals;
+
+    if (this.importedProjectionEnd !== undefined) projection.end = this.importedProjectionEnd;
+
+    if (this.importedProjection) projection.source = encodeRecordingValues(this.importedProjection).data;
+
+    if (this.compatibilityTransform) projection.transform = encodeRecordingValues(this.compatibilityTransform).data;
+
+    if (this.heartRateZeroProjection) projection.heartRateZero = true;
+
+    if (this.boundaryDisplay) projection.boundary = { ...this.boundaryDisplay };
+
+    if (this.boundaryOnly) projection.boundaryOnly = true;
+
+    if (Object.keys(projection).length) recording.projection = projection;
+    const json: StreamJSONInterface = { type: this.type, data, recording };
+
+    if (this.type === 'IBI') json.sampling = '1Hz';
+
+    if (this.intervalSupport) json.intervalSupport = { direction: this.intervalSupport.direction, durations: this.intervalSupport.durations.slice() };
+
+    return json;
+  }
+
+  /** @internal Reopen a validated, independently owned native stream recording. */
+  static fromNativeJSON(json: StreamJSONInterface): Stream {
+    const recording = json.recording!;
+    validateRecordingJSON(recording);
+
+    if (recording.kind === 'raw-ibi' || String(json.type) !== json.type || (json.type === 'IBI' ? json.sampling !== '1Hz' : json.sampling !== undefined) || json.sampleTimes !== undefined)
+      throw new RangeError('Invalid native stream format');
+    const values = decodeRecordingValues(json.data, recording.nonFinite);
+    const stream = new Stream(json.type, recording.observations ? undefined : values);
+
+    if (recording.observations) stream.native = decodeObservations(values, recording.observations, recording.timing);
+    else if (recording.timing !== undefined) throw new RangeError('Unexpected native timing on regular grid');
+    stream.restoreNativeJSONState(recording, json.intervalSupport);
+
+    return stream;
+  }
+
+  /** @internal Restore recording revision, reserved identities and applicable display instructions. */
+  protected restoreNativeJSONState(recording: StreamRecordingJSON, intervalSupport?: StreamIntervalSupport): void {
+    this.revision = recording.revision;
+    this.nextEditId = recording.nextEditId;
+    this.issuedIds = recording.reservedIds && new Set(recording.reservedIds);
+    const projection = recording.projection;
+
+    if (projection !== undefined) {
+      requireJSONRecord(projection);
+
+      if (projection.length !== undefined) requireJSONIndex(projection.length, MAX_JSON_STREAM_VALUES + 1);
+
+      if (projection.decimals !== undefined) requireJSONIndex(projection.decimals, 16);
+
+      if (projection.end !== undefined && (!Number.isFinite(projection.end) || projection.length === undefined)) throw new RangeError('Invalid native projection end');
+
+      if (projection.heartRateZero !== undefined && (projection.heartRateZero !== true || this.type !== 'Heart Rate' || !this.native) ||
+          projection.boundaryOnly !== undefined && (projection.boundaryOnly !== true || !this.native || this.native.values.length !== 0)) throw new RangeError('Invalid native display marker');
+      this.importedGridLength = projection.length;
+      this.importedProjectionDecimals = projection.decimals;
+      this.importedProjectionEnd = projection.end;
+      this.importedProjection = projection.source === undefined ? undefined : decodeRecordingValues(projection.source);
+      this.boundaryOnly = projection.boundaryOnly === true;
+      this.heartRateZeroProjection = projection.heartRateZero === true;
+
+      if (projection.transform !== undefined) this.setCompatibilityTransform(decodeRecordingValues(projection.transform));
+      else this.reprojectHeartRateZero();
+
+      if (projection.boundary !== undefined) {
+        requireJSONRecord(projection.boundary);
+
+        if (projection.boundary.value !== null && !Number.isFinite(projection.boundary.value)) throw new RangeError('Invalid native boundary display');
+        this.setBoundaryDisplay(projection.boundary.index, projection.boundary.value);
+      }
+    }
+
+    if (recording.kind === 'observations' && this.importedProjectionEnd === undefined && Math.round((this.native?.lastTime() ?? -1000) / 1000) + 1 > MAX_JSON_STREAM_VALUES)
+      throw new RangeError('Native compatibility projection is too large');
+
+    if (intervalSupport !== undefined) {
+      requireJSONRecord(intervalSupport);
+      const support = validateIntervalSupport(this.getOriginalGrid(), intervalSupport);
+
+      if (!support) throw new RangeError('Invalid native interval support');
+      this.intervalSupport = support;
+    }
+  }
+
   private shouldDataBeFiltered(data: any, onlyNumeric: boolean, filterInfinity: boolean): boolean {
     return (onlyNumeric && !isNumber(data)) || (filterInfinity && (data === Infinity || data === -Infinity));
   }
@@ -798,6 +915,8 @@ export interface StreamJSONInterface {
   data: (number | null)[];
   /** Optional calculation evidence; retain it when persisting generated streams. */
   intervalSupport?: StreamIntervalSupport;
+  /** Present only in native JSON. Data then contains original recording values. */
+  recording?: StreamRecordingJSON;
 }
 
 /** Nonoverlapping elapsed-clock intervals represented by generated rate samples.

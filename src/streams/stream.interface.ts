@@ -1,5 +1,6 @@
 import { SerializableClassInterface } from '../serializable/serializable.class.interface';
 import { StreamIntervalSupport, StreamJSONInterface } from './stream';
+import type { StreamJSONOptions } from './recording-json';
 import { StreamFilterInterface } from './stream.filter.interface';
 import {
   NativeSample,
@@ -80,7 +81,7 @@ export interface StreamInterface extends SerializableClassInterface {
    */
   isExportable(): boolean;
 
-  toJSON(): StreamJSONInterface;
+  toJSON(options?: StreamJSONOptions): StreamJSONInterface;
 }
 
 /** Native-capable stream contract. Existing structural StreamInterface implementations remain valid. */

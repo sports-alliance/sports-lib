@@ -1,4 +1,5 @@
 import { Stream, StreamJSONInterface } from './stream';
+import { decodeObservations, decodeRecordingValues, requireJSONArray, StreamJSONOptions, validateRecordingJSON } from './recording-json';
 import { StreamDataItem } from './stream.interface';
 import {
   NativeObservations,
@@ -196,11 +197,51 @@ export class IBIStream extends Stream {
   }
 
   /** Preserve raw/legacy beat-array JSON and optional elapsed end times, without a regular-sampling label. */
-  override toJSON(): StreamJSONInterface {
+  override toJSON(options?: StreamJSONOptions): StreamJSONInterface {
+    if (options?.format === 'native') return this.toNativeJSON();
     const json: StreamJSONInterface = { type: this.type, data: this.data.slice() };
 
     if (this.sampleTimes) json.sampleTimes = [...this.sampleTimes];
 
     return json;
+  }
+
+  protected override toNativeJSON(): StreamJSONInterface {
+    const json = super.toNativeJSON();
+    delete json.sampling;
+    json.recording!.kind = 'raw-ibi';
+    json.recording!.timing = this.getNativeTimingEvidence();
+
+    if (this.nullIsInvalid) json.recording!.nullBeatIsInvalid = true;
+
+    if (!this.native && this.sampleTimes) json.sampleTimes = [...this.sampleTimes];
+
+    return json;
+  }
+
+  /** @internal Retain legacy cumulative timing or independently timed beat-ending observations. */
+  static override fromNativeJSON(json: StreamJSONInterface): IBIStream {
+    const recording = json.recording!;
+    validateRecordingJSON(recording);
+
+    if (json.type !== 'IBI' || recording.kind !== 'raw-ibi' || json.sampling !== undefined || json.intervalSupport !== undefined || recording.projection !== undefined || recording.observations && json.sampleTimes !== undefined)
+      throw new RangeError('Invalid native raw IBI format');
+    const values = decodeRecordingValues(json.data, recording.nonFinite);
+
+    if (json.sampleTimes !== undefined) requireJSONArray(json.sampleTimes, values.length);
+    const stream = new IBIStream(recording.observations ? undefined : values, json.sampleTimes, recording.nullBeatIsInvalid === true, recording.timing);
+
+    if (recording.observations) {
+      const native = decodeObservations(values, recording.observations, recording.timing);
+      native.forEach((value, _time, _id, validity, _origin, evidence) => {
+        if (validity === 'valid' && (value === null || value <= 0 || evidence?.interval?.direction !== 'ending' || evidence.interval.durationMs !== value))
+          throw new RangeError('Invalid native beat-ending evidence');
+      });
+      stream.installEditedRecording(native);
+    }
+
+    stream.restoreNativeJSONState(recording);
+
+    return stream;
   }
 }

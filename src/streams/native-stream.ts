@@ -61,7 +61,7 @@ export interface NativeTimingEvidence {
   /** Separately supplied horizontal coordinate accuracy observations. */
   readonly coordinateAccuracy?: readonly { readonly time: number; readonly value: number }[];
   /** Original standalone fractional cadence observations in rpm. */
-  readonly fractionalCadence?: readonly { readonly time: number; readonly value: number }[];
+  readonly fractionalCadence?: readonly { readonly time: number; readonly value: number; readonly sensorId?: string }[];
   /** Original compressed FIT accumulated-power counters, before rollover interpretation. */
   readonly compressedPowerCounters?: readonly { readonly time: number; readonly value: number }[];
   /** Explicit pauses or recording breaks. A zero-length range still breaks continuity. */
@@ -156,11 +156,11 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   return Object.freeze(owned);
 }
 
-function protectTimedValues(values?: readonly { readonly time: number; readonly value: number }[]): NativeTimingEvidence['counterObservations'] {
-  return values && Object.freeze(Array.from(values, ({ time, value }) => {
+function protectTimedValues(values?: NativeTimingEvidence['fractionalCadence']): NativeTimingEvidence['fractionalCadence'] {
+  return values && Object.freeze(Array.from(values, ({ time, value, sensorId }) => {
     if (!Number.isFinite(time) || !Number.isFinite(value)) throw new RangeError('Invalid source observation');
 
-    return Object.freeze({ time, value });
+    return Object.freeze(sensorId === undefined ? { time, value } : { time, value, sensorId });
   }).sort((left, right) => left.time - right.time));
 }
 

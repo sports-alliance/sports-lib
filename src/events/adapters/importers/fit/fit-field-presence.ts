@@ -1,4 +1,13 @@
+export interface FitNativeField {
+  name: string;
+  type: number;
+  scale?: number;
+  offset?: number;
+  units?: string;
+}
+
 interface FieldLayout {
+  profile: FitNativeField;
   name: string;
   type: number;
   offset: number;
@@ -41,6 +50,12 @@ export interface FitFieldPresence {
   invalid?: readonly string[];
   sources?: ReadonlyMap<string, string>;
   collisions?: ReadonlyMap<string, readonly DeveloperObservation[]>;
+  time128?: number;
+  sensorId?: string;
+  fraction?: number;
+  compressedCounter?: number;
+  accumulatedCounter?: number;
+  gpsAccuracy?: number;
 }
 
 const baseTypes = ['enum', 'sint8', 'uint8', 'sint16', 'uint16', 'sint32', 'uint32', 'string',
@@ -68,7 +83,7 @@ function isInvalid(view: DataView, offset: number, type: number, width: number, 
 }
 
 /** Decode only scalar developer fields which collide in the semantic record. */
-function developerValue(view: DataView, offset: number, field: DeveloperDescription, littleEndian: boolean): number {
+function developerValue(view: DataView, offset: number, field: FitNativeField, littleEndian: boolean): number {
   let value: number;
 
   switch (field.type) {
@@ -84,17 +99,17 @@ function developerValue(view: DataView, offset: number, field: DeveloperDescript
 
   if (field.type === 5 && field.units === 'semicircles') return value * (180 / 2147483648);
 
-  if (field.type === 0 || field.type === 13 || !field.scale) return value;
+  if (field.type === 0 || field.type === 13) return value;
 
-  return value / field.scale - field.offset;
+  return value / (field.scale ?? 1) - (field.offset ?? 0);
 }
 
 /** A bounded wire-layout pass identifies supplied scalar invalid sentinels without
  * copying payload bytes. The semantic decoder remains authoritative for values,
- * and an unreconciled layout contributes no additional evidence. */
+ * and only complete, reconciled prefix records contribute additional evidence. */
 export function fitFieldPresence(
   input: ArrayBuffer | Uint8Array, file: any,
-  nativeFields: ReadonlyMap<number, { name: string; type: number }>, mappedFields: ReadonlySet<string>,
+  nativeFields: ReadonlyMap<number, FitNativeField>, mappedFields: ReadonlySet<string>,
   getFitBaseTypeId: (value: number) => number | null
 ): WeakMap<object, FitFieldPresence> {
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
@@ -103,9 +118,7 @@ export function fitFieldPresence(
   const headerSize = bytes[0];
 
   if (bytes.length < 12 || (headerSize !== 12 && headerSize !== 14)) return empty;
-  const end = headerSize + view.getUint32(4, true);
-
-  if (end > bytes.length) return empty;
+  const end = Math.min(headerSize + view.getUint32(4, true), bytes.length);
   const definitions: (Definition | undefined)[] = new Array(16);
   const developers = new Map<number, DeveloperDescription>();
   let descriptionRevision = 0;
@@ -118,10 +131,10 @@ export function fitFieldPresence(
     const local = compressed ? (header >> 5) & 3 : header & 15;
 
     if (!compressed && (header & 0x40)) {
-      if (offset + 5 > end) return empty;
+      if (offset + 5 > end) return presence;
       const architecture = bytes[offset + 1];
 
-      if (architecture > 1) return empty;
+      if (architecture > 1) return presence;
       const number = view.getUint16(offset + 2, architecture === 0);
       const count = bytes[offset + 4];
       offset += 5;
@@ -129,7 +142,7 @@ export function fitFieldPresence(
       const developerFields: DeveloperFieldLayout[] = [];
       let size = 0, timestampSize = 0;
 
-      if (offset + count * 3 > end) return empty;
+      if (offset + count * 3 > end) return presence;
 
       for (let i = 0; i < count; i++, offset += 3) {
         const field = bytes[offset];
@@ -141,17 +154,17 @@ export function fitFieldPresence(
 
         if (profile && type !== null && widths[type] === width &&
           (type === profile.type || byteTypes.has(type) && byteTypes.has(profile.type))) {
-          fields.push({ name: profile.name, type, offset: size, width });
+          fields.push({ profile, name: profile.name, type, offset: size, width });
         }
 
         size += width;
       }
 
       if (header & 0x20) {
-        if (offset >= end) return empty;
+        if (offset >= end) return presence;
         const count = bytes[offset++];
 
-        if (offset + count * 3 > end) return empty;
+        if (offset + count * 3 > end) return presence;
 
         for (let i = 0; i < count; i++, offset += 3) {
           const width = bytes[offset + 1];
@@ -167,11 +180,11 @@ export function fitFieldPresence(
 
     const definition = definitions[local];
 
-    if (!definition || (!compressed && (header & 0x20)) || compressed && definition.timestampSize !== 0 && definition.timestampSize !== 4) return empty;
+    if (!definition || (!compressed && (header & 0x20)) || compressed && definition.timestampSize !== 0 && definition.timestampSize !== 4) return presence;
     const payload = offset - (compressed ? definition.timestampSize : 0);
     const next = payload + definition.size;
 
-    if (next > end || next < offset) return empty;
+    if (next > end || next < offset) return presence;
     offset = next;
 
     if (definition.number === 206) {
@@ -191,13 +204,16 @@ export function fitFieldPresence(
     } else if (definition.number === 20) {
       const record = file.records[recordIndex++];
 
-      if (!record) return empty;
+      if (!record) return presence;
       let invalid: string[] | undefined;
       let sources: Map<string, string> | undefined;
       let collisions: Map<string, DeveloperObservation[]> | undefined;
 
-      if (definition.descriptionRevision !== descriptionRevision && definition.developerFields.length > 1) {
-        const seen = new Set<string>(), duplicates = new Set<string>();
+      let time128: number | undefined, sensorId: string | undefined, fraction: number | undefined, compressedCounter: number | undefined;
+      let accumulatedCounter: number | undefined, gpsAccuracy: number | undefined;
+
+      if (definition.descriptionRevision !== descriptionRevision && definition.developerFields.length) {
+        const seen = new Set(definition.fields.map(field => field.name)), duplicates = new Set<string>();
 
         for (const field of definition.developerFields) {
           const name = developers.get(field.index * 256 + field.number)?.name;
@@ -213,9 +229,32 @@ export function fitFieldPresence(
       }
 
       for (const field of definition.fields) {
-        if (record[field.name] === undefined && isInvalid(view, payload + field.offset, field.type, field.width, definition.littleEndian)) {
-          (invalid ??= []).push(field.name);
+        const special = field.name === 'time128' || field.name === 'device_index' || field.name === 'fractional_cadence' ||
+          field.name === 'compressed_accumulated_power' || field.name === 'accumulated_power' || field.name === 'gps_accuracy';
+
+        const duplicate = definition.duplicateNames?.has(field.name);
+
+        if (!special && !duplicate && record[field.name] !== undefined) continue;
+        const position = payload + field.offset;
+        const sentinel = isInvalid(view, position, field.type, field.width, definition.littleEndian);
+
+        if (!sentinel) {
+          switch (field.name) {
+            case 'time128': time128 = view.getUint8(position); break;
+            case 'device_index': sensorId = String(view.getUint8(position)); break;
+            case 'fractional_cadence': fraction = view.getUint8(position) / 128; break;
+            case 'compressed_accumulated_power': compressedCounter = view.getUint16(position, definition.littleEndian); break;
+            case 'accumulated_power': accumulatedCounter = view.getUint32(position, definition.littleEndian); break;
+            case 'gps_accuracy': gpsAccuracy = view.getUint8(position); break;
+          }
         }
+
+        if (duplicate) {
+          const value = sentinel ? null : developerValue(view, position, field.profile, definition.littleEndian);
+          (collisions ??= new Map()).set(field.name, [{ value, source: `fit:record:${field.name}` }]);
+        }
+
+        if (sentinel && record[field.name] === undefined) (invalid ??= []).push(field.name);
       }
 
       for (const field of definition.developerFields) {
@@ -238,9 +277,10 @@ export function fitFieldPresence(
         }
       }
 
-      if (invalid?.length || sources || collisions) presence.set(record, { invalid, sources, collisions });
+      if (invalid?.length || sources || collisions || time128 !== undefined || sensorId !== undefined || fraction !== undefined || compressedCounter !== undefined || accumulatedCounter !== undefined || gpsAccuracy !== undefined)
+        presence.set(record, { invalid, sources, collisions, time128, sensorId, fraction, compressedCounter, accumulatedCounter, gpsAccuracy });
     }
   }
 
-  return recordIndex === file.records.length && descriptionIndex === (file.field_descriptions?.length ?? 0) ? presence : empty;
+  return presence;
 }

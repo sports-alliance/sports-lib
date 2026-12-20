@@ -1,3 +1,4 @@
+import { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import { getFitSummaryPowerBalance } from './fit-power-balance';
 import { DataPowerBalanceLeft } from '../../../../data/data.power-balance-left';
 import { DataPowerBalanceRight } from '../../../../data/data.power-balance-right';
@@ -5,7 +6,7 @@ import { rejectImpossiblePoolTiming, rejectedPoolTiming } from './fit-pool-timin
 import { coalesceFitRecords } from './fit-records';
 import { addImportedObservations, addImportedRecordedColumns } from '../import-observations';
 import { isInternalStream } from '../../../../streams/stream-views';
-import { NativeSampleInput } from '../../../../streams/native-stream';
+import { NativeSampleInput, NativeTimingEvidence } from '../../../../streams/native-stream';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
 import { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { resolveFitFunctionalThresholdPower } from './fit-power-calibration';
@@ -254,7 +255,8 @@ export class EventImporterFIT {
     activity: ActivityInterface,
     samples: any[],
     sampleMappings: typeof FITSampleMapper,
-    samplesInfo: SampleInfo
+    samplesInfo: SampleInfo,
+    pauses: NativeTimingEvidence['discontinuities']
   ): void {
     const sampleIndexes = new Array<number>(samples.length);
     const sampleTimes = new Array<number>(samples.length);
@@ -297,7 +299,7 @@ export class EventImporterFIT {
 
       if (streamData) {
         addImportedObservations(activity, sampleMapping.dataType, observations, {
-          sourceId: 'fit:length'
+          sourceId: 'fit:length', discontinuities: pauses
         }, streamData);
       }
     }
@@ -335,7 +337,7 @@ export class EventImporterFIT {
     const { getMissingFinalSession } = await import('./fit-missing-session');
     const { getPoolLengthEvidence } = await import('./fit-pool-evidence');
     const { fitFieldPresence } = await import('./fit-field-presence');
-    const { addFitRecordedStreams, fitInvalidFields, fitPauseEvidence } = await import('./fit-native-records');
+    const { addFitRecordedStreams, fitInvalidFields, fitPauseEvidence, hasFitRecordedPower } = await import('./fit-native-records');
 
     return new Promise((resolve, reject) => {
       const fitFileParser = new FitFileParser({
@@ -675,11 +677,8 @@ export class EventImporterFIT {
           // Single-lap files previously used their records directly. Keep those
           // recorded stream types and use newly supported lengths only for missing types.
 
-          const recordedHasPower = originals.some((sample: any) =>
-            Number.isFinite(
-              isNumber(sample.power) ? sample.power : isNumber(sample.Power) ? sample.Power : sample.RP_Power
-            )
-          );
+          const recordedHasPower = hasFitRecordedPower(originals, invalidFields);
+
           const preserveRecordedTypes =
             isLengthsBased && sessionObject.laps.filter((lap: any) => lap.lengths?.length).length === 1;
           const missingGeneratedDistance =
@@ -700,7 +699,7 @@ export class EventImporterFIT {
 
           if (!isLengthsBased) {
             addFitRecordedStreams(activity, originals, allowedSampleMappings.filter(mapping =>
-              !(recordedHeartRate.length && mapping.dataType === DataHeartRate.type)), { hasPowerMeter: recordedHasPower }, pauses, invalidFields, addImportedRecordedColumns);
+              !(recordedHeartRate.length && mapping.dataType === DataHeartRate.type)), { hasPowerMeter: recordedHasPower }, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence);
           } else this.addSampleStreamsToActivity(
             activity,
             samples,
@@ -709,7 +708,7 @@ export class EventImporterFIT {
                 !(recordedHeartRate.length && mapping.dataType === DataHeartRate.type) &&
                 !recordedMappings.includes(mapping)
             ),
-            samplesInfo
+            samplesInfo, pauses
           );
 
           if (isLengthsBased) {
@@ -718,11 +717,11 @@ export class EventImporterFIT {
             addFitRecordedStreams(activity, originals, allowedSampleMappings.filter(mapping =>
               !(recordedHeartRate.length && mapping.dataType === DataHeartRate.type)), {
               hasPowerMeter: recordedHasPower
-            }, pauses, invalidFields, addImportedRecordedColumns, true);
+            }, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence, true);
           }
           if (recordedHeartRate.length) {
             addFitRecordedStreams(activity, originals,
-              allowedSampleMappings.filter(mapping => mapping.dataType === DataHeartRate.type), samplesInfo, pauses, invalidFields, addImportedRecordedColumns);
+              allowedSampleMappings.filter(mapping => mapping.dataType === DataHeartRate.type), samplesInfo, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence);
             recordedPoolHeartRate.add(activity);
           }
 

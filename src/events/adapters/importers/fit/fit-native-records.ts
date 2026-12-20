@@ -3,7 +3,6 @@ import { NativeTimingEvidence, SampleEvidence } from '../../../../streams/native
 import { DataPower } from '../../../../data/data.power';
 import { DataCadence } from '../../../../data/data.cadence';
 import { DataAccumulatedPower } from '../../../../data/data.accumulated-power';
-import { coalesceFitRecords } from './fit-records';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataStartEvent } from '../../../../data/data.start-event';
 import { DataStopEvent } from '../../../../data/data.stop-event';
@@ -14,22 +13,24 @@ import { SampleInfo } from '../sample-info.interface';
 import type { FITSampleMapper } from './importer.fit.mapper';
 import type { addImportedRecordedColumns } from '../import-observations';
 import { isNumber } from '../../../utilities/helpers';
+import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import { GNSS_DEGREES_PRECISION_NUMBER_OF_DECIMAL_PLACES } from '../../../../constants/constants';
-import type { FitFieldPresence, fitFieldPresence } from './fit-field-presence';
+import type { FitFieldPresence, FitNativeField, fitFieldPresence } from './fit-field-presence';
 
 // FIT Record field definitions corresponding to the supported normalized mappers.
 // A field omitted by the semantic decoder but present in the raw record is an
 // explicit invalid observation. A missing definition is no observation at all.
-const nativeFields = new Map<number, { name: string; type: number }>([
-  [0, { name: 'position_lat', type: 5 }], [1, { name: 'position_long', type: 5 }], [2, { name: 'altitude', type: 4 }], [3, { name: 'heart_rate', type: 2 }], [4, { name: 'cadence', type: 2 }],
-  [5, { name: 'distance', type: 6 }], [6, { name: 'speed', type: 4 }], [7, { name: 'power', type: 4 }], [13, { name: 'temperature', type: 1 }], [29, { name: 'accumulated_power', type: 6 }],
-  [30, { name: 'left_right_balance', type: 2 }], [31, { name: 'gps_accuracy', type: 2 }], [32, { name: 'vertical_speed', type: 3 }], [39, { name: 'vertical_oscillation', type: 4 }],
-  [40, { name: 'stance_time_percent', type: 4 }], [41, { name: 'stance_time', type: 4 }], [43, { name: 'left_torque_effectiveness', type: 2 }], [44, { name: 'right_torque_effectiveness', type: 2 }],
-  [45, { name: 'left_pedal_smoothness', type: 2 }], [46, { name: 'right_pedal_smoothness', type: 2 }], [73, { name: 'enhanced_speed', type: 6 }], [78, { name: 'enhanced_altitude', type: 6 }],
-  [83, { name: 'vertical_ratio', type: 4 }], [84, { name: 'stance_time_balance', type: 4 }], [85, { name: 'step_length', type: 4 }], [92, { name: 'depth', type: 6 }], [93, { name: 'next_stop_depth', type: 6 }],
+const nativeFields = new Map<number, FitNativeField>([
+  [0, { name: 'position_lat', type: 5, units: 'semicircles' }], [1, { name: 'position_long', type: 5, units: 'semicircles' }], [2, { name: 'altitude', type: 4, scale: 5, offset: 500 }], [3, { name: 'heart_rate', type: 2 }], [4, { name: 'cadence', type: 2 }],
+  [5, { name: 'distance', type: 6, scale: 100 }], [6, { name: 'speed', type: 4, scale: 1000 }], [7, { name: 'power', type: 4 }], [13, { name: 'temperature', type: 1 }], [29, { name: 'accumulated_power', type: 6 }],
+  [28, { name: 'compressed_accumulated_power', type: 4 }], [48, { name: 'time128', type: 2, scale: 128 }], [53, { name: 'fractional_cadence', type: 2, scale: 128 }], [62, { name: 'device_index', type: 2 }],
+  [30, { name: 'left_right_balance', type: 2 }], [31, { name: 'gps_accuracy', type: 2 }], [32, { name: 'vertical_speed', type: 3, scale: 1000 }], [39, { name: 'vertical_oscillation', type: 4, scale: 10 }],
+  [40, { name: 'stance_time_percent', type: 4, scale: 100 }], [41, { name: 'stance_time', type: 4, scale: 10 }], [43, { name: 'left_torque_effectiveness', type: 2, scale: 2 }], [44, { name: 'right_torque_effectiveness', type: 2, scale: 2 }],
+  [45, { name: 'left_pedal_smoothness', type: 2, scale: 2 }], [46, { name: 'right_pedal_smoothness', type: 2, scale: 2 }], [73, { name: 'enhanced_speed', type: 6, scale: 1000 }], [78, { name: 'enhanced_altitude', type: 6, scale: 5, offset: 500 }],
+  [83, { name: 'vertical_ratio', type: 4, scale: 100 }], [84, { name: 'stance_time_balance', type: 4, scale: 100 }], [85, { name: 'step_length', type: 4, scale: 10 }], [92, { name: 'depth', type: 6, scale: 1000 }], [93, { name: 'next_stop_depth', type: 6, scale: 1000 }],
   [94, { name: 'next_stop_time', type: 6 }], [95, { name: 'time_to_surface', type: 6 }], [96, { name: 'ndl_time', type: 6 }], [97, { name: 'cns_load', type: 2 }], [98, { name: 'n2_load', type: 4 }],
-  [114, { name: 'grit', type: 8 }], [115, { name: 'flow', type: 8 }], [123, { name: 'air_time_remaining', type: 6 }], [124, { name: 'pressure_sac', type: 4 }], [125, { name: 'volume_sac', type: 4 }],
-  [126, { name: 'rmv', type: 4 }], [127, { name: 'ascent_rate', type: 5 }], [129, { name: 'po2', type: 2 }], [137, { name: 'potential_stamina', type: 2 }], [138, { name: 'stamina', type: 2 }]
+  [114, { name: 'grit', type: 8 }], [115, { name: 'flow', type: 8 }], [123, { name: 'air_time_remaining', type: 6 }], [124, { name: 'pressure_sac', type: 4, scale: 100 }], [125, { name: 'volume_sac', type: 4, scale: 100 }],
+  [126, { name: 'rmv', type: 4, scale: 100 }], [127, { name: 'ascent_rate', type: 5, scale: 1000 }], [129, { name: 'po2', type: 2, scale: 100 }], [137, { name: 'potential_stamina', type: 2 }], [138, { name: 'stamina', type: 2 }]
 ]);
 
 /** Capture wire-level field presence without retaining raw decoder payloads. */
@@ -74,123 +75,189 @@ export function fitPauseEvidence(activity: ActivityInterface, sourceEvents: read
   return pauses.length ? pauses : undefined;
 }
 
+const powerAliases = ['power', 'Power', 'RP_Power'];
+
+function usableField(record: any, field: string, presence: FitFieldPresence | undefined, power: boolean): boolean {
+  const collisions = presence?.collisions?.get(field);
+
+  if (collisions) return collisions.some(({ value }) => Number.isFinite(value) && (!power || value! >= 0));
+  const value = record[field];
+
+  return Number.isFinite(value) && (!power || value >= 0);
+}
+
+export function hasFitRecordedPower(records: any[], presence: WeakMap<object, FitFieldPresence>): boolean {
+  return records.some(record => powerAliases.some(field => usableField(record, field, presence.get(record), true)));
+}
+
 export function addFitRecordedStreams(
   activity: ActivityInterface, records: any[], mappings: typeof FITSampleMapper, info: SampleInfo,
   pauses: NativeTimingEvidence['discontinuities'], invalidFields: WeakMap<object, FitFieldPresence>,
-  attach: typeof addImportedRecordedColumns, mergeGenerated = false
+  attach: typeof addImportedRecordedColumns, retain: typeof retainImportedSourceEvidence, mergeGenerated = false
 ): void {
   const start = +activity.startDate;
   const times = Float64Array.from(records, record => +record.timestamp - start);
-  const invalidByRecord = records.map(record => invalidFields.get(record));
+  const presence = records.map(record => invalidFields.get(record));
   const available = new Set<string>();
+  const compressedPowerCounters: { time: number; value: number }[] = [];
+  const fractionalCadence: { time: number; value: number; sensorId?: string }[] = [];
+  const supplementalCadence = new Map<number, { fraction: number; fractions: number; owners: number; sensorId?: string }>();
 
-  if (mappings.length > 3) {
-    for (let index = 0; index < records.length; index++) {
-      for (const name of Object.keys(records[index])) available.add(name);
+  for (let index = 0; index < records.length; index++) {
+    const record = records[index], fields = presence[index];
 
-      for (const name of invalidByRecord[index]?.invalid ?? []) available.add(name);
+    if (mappings.length > 3) {
+      for (const name of Object.keys(record)) available.add(name);
+
+      if (fields?.invalid) for (const name of fields.invalid) available.add(name);
+
+      if (fields?.collisions) for (const name of fields.collisions.keys()) available.add(name);
+    }
+
+    if (fields?.compressedCounter !== undefined) compressedPowerCounters.push({ time: times[index], value: fields.compressedCounter });
+
+    if (fields?.fraction !== undefined && record.cadence === undefined) {
+      const time = times[index], { fraction, sensorId } = fields;
+      fractionalCadence.push(sensorId === undefined ? { time, value: fraction } : { time, value: fraction, sensorId });
+      const supplemental = supplementalCadence.get(time) ?? { fraction, fractions: 0, owners: 0, sensorId };
+      supplemental.fractions++;
+      supplementalCadence.set(time, supplemental);
     }
   }
 
+  if (supplementalCadence.size) {
+    for (let index = 0; index < records.length; index++) {
+      const supplemental = supplementalCadence.get(times[index]);
+
+      if (supplemental && (Number.isFinite(records[index].cadence) || presence[index]?.invalid?.includes('cadence'))) supplemental.owners++;
+    }
+  }
+
+  // Counters have independent source ownership even when power is unselected or absent.
+  if (compressedPowerCounters.length) retain(activity, DataAccumulatedPower.type, { times: [], values: [] }, {
+    sourceId: 'fit:record:compressed_accumulated_power', timestampPrecisionMs: 1000, discontinuities: pauses, compressedPowerCounters
+  });
+
   for (const mapping of mappings) {
-    if (available.size && !mapping.sourceFields.some(name => available.has(name))) continue;
+    const cadence = mapping.dataType === DataCadence.type;
+
+    if (available.size && !mapping.sourceFields.some(name => available.has(name)) && !(cadence && fractionalCadence.length)) continue;
     const sampleTimes: number[] = [];
     const values: (number | null)[] = [];
     const invalidSamples: boolean[] = [];
     const evidenceRows: (SampleEvidence | undefined)[] = [];
     let hasValid = false, hasHeartRateZero = false;
-    const defaultField = mapping.sourceFields[0];
+    const activeFields = available.size ? mapping.sourceFields.filter(field => available.has(field)) : mapping.sourceFields;
+    const defaultField = activeFields[0] ?? mapping.sourceFields[0], alternativeFields = activeFields.length > 1 ? activeFields : undefined;
+    const defaultSource = `fit:record:${defaultField}`;
     let recordingSource: string | undefined;
     const position = mapping.dataType === DataLatitudeDegrees.type || mapping.dataType === DataLongitudeDegrees.type;
     const power = mapping.dataType === DataPower.type;
     const heartRate = mapping.dataType === DataHeartRate.type;
-    const cadence = mapping.dataType === DataCadence.type;
-    const fractionalCadence: { time: number; value: number }[] = [];
-    const compressedPowerCounters: { time: number; value: number }[] = [];
-    const supplementalCadence = new Map<number, { fraction: number; fractions: number; owners: number }>();
-
-    if (cadence) {
-      for (let index = 0; index < records.length; index++) {
-        const record = records[index];
-
-        if (!Number.isFinite(record.fractional_cadence) || record.cadence !== undefined) continue;
-        const time = times[index];
-        fractionalCadence.push({ time, value: record.fractional_cadence });
-        const evidence = supplementalCadence.get(time) ?? { fraction: record.fractional_cadence, fractions: 0, owners: 0 };
-        evidence.fractions++;
-        supplementalCadence.set(time, evidence);
-      }
-
-      if (supplementalCadence.size) {
-        for (let index = 0; index < records.length; index++) {
-          const evidence = supplementalCadence.get(times[index]);
-
-          if (evidence && (Number.isFinite(records[index].cadence) || invalidByRecord[index]?.invalid?.includes('cadence'))) evidence.owners++;
-        }
-      }
-    }
-
-    const defaultSource = `fit:record:${defaultField}`;
-    const sourceNames = mapping.sourceFields.length > 1 ? new Map(mapping.sourceFields.map(field => [field, `fit:record:${field}`])) : undefined;
     const counterpart: { time: number; value: number }[] = [];
+    const identity = position || power || heartRate || mapping.nativeIdentity === true;
+    const balance = defaultField === 'left_right_balance';
+    const otherTimes: number[] = [], otherValues: (number | null)[] = [], otherInvalid: boolean[] = [], otherEvidence: (SampleEvidence | undefined)[] = [];
+    let otherSource: string | undefined;
 
     for (let index = 0; index < records.length; index++) {
-      const record = records[index];
+      const record = records[index], fieldPresence = presence[index], invalid = fieldPresence?.invalid;
 
-      if ((power || mapping.dataType === DataAccumulatedPower.type) && Number.isFinite(record.compressed_accumulated_power)) {
-        compressedPowerCounters.push({ time: times[index], value: record.compressed_accumulated_power });
+      if (identity && !alternativeFields && !fieldPresence?.collisions && !fieldPresence?.sources &&
+          fieldPresence?.time128 === undefined && fieldPresence?.sensorId === undefined &&
+          (!position || fieldPresence?.gpsAccuracy === undefined) && (!power || fieldPresence?.accumulatedCounter === undefined) &&
+          Number.isFinite(record[defaultField]) && (!heartRate || record[defaultField] > 0) && (!power || record[defaultField] >= 0)) {
+        recordingSource ??= defaultSource;
+        hasValid = true;
+        sampleTimes.push(times[index]); values.push(record[defaultField]);
+        continue;
       }
-      // Alias precedence is scoped to the original record. A fractional cadence
-      // is a supplement to a supplied cadence, never an independent observation.
 
       let field = defaultField;
-      const fieldPresence = invalidByRecord[index];
-      const invalid = fieldPresence?.invalid;
 
-      if (mapping.sourceFields.length > 1) {
-        field = mapping.sourceFields.find(name => isNumber(record[name]) || fieldPresence?.collisions?.has(name)) ??
-          mapping.sourceFields.find(name => record[name] !== undefined || invalid?.includes(name)) ?? defaultField;
+      if (alternativeFields) {
+        let supplied: string | undefined;
+
+        for (const candidate of alternativeFields) {
+          if (usableField(record, candidate, fieldPresence, power)) { field = candidate; supplied = undefined; break; }
+
+          if (!supplied && (fieldPresence?.collisions?.has(candidate) || invalid?.includes(candidate) || (isNumber(record[candidate]) || Number.isNaN(record[candidate])))) supplied = candidate;
+        }
+
+        if (supplied !== undefined) field = supplied;
       }
 
-      const collisions = fieldPresence?.collisions?.get(field);
+      const collisions = fieldPresence?.collisions?.get(field), raw = record[field];
+      // Alternative compatible source fields are retained even when the established alias wins projection.
 
-      if (record[field] === undefined && !invalid?.includes(field) && !collisions?.length) {
-        const value = power ? record.accumulated_power : position ? record.gps_accuracy : undefined;
+      if (alternativeFields) {
+        for (const alias of alternativeFields) {
+          if (alias === field) continue;
+          const recovered = fieldPresence?.collisions?.get(alias);
+          const value = record[alias];
 
-        if (Number.isFinite(value)) counterpart.push({ time: times[index], value });
+          if (!recovered && !isNumber(value) && !Number.isNaN(value) && !invalid?.includes(alias)) continue;
+
+          const observations = recovered ?? [{ value: (isNumber(value) || Number.isNaN(value)) ? value : null,
+            source: fieldPresence?.sources?.get(alias) ?? `fit:record:${alias}` }];
+
+          for (const observation of observations) {
+            otherSource ??= observation.source;
+
+            if (!Number.isFinite(observation.value) || power && observation.value! < 0) otherInvalid[otherTimes.length] = true;
+
+            if (observation.source !== otherSource || fieldPresence?.sensorId !== undefined || fieldPresence?.time128 !== undefined) {
+              otherEvidence[otherTimes.length] = { sourceId: observation.source !== otherSource ? observation.source : undefined,
+                sensorId: fieldPresence?.sensorId, sourceTime128: fieldPresence?.time128 };
+            }
+
+            otherTimes.push(times[index]); otherValues.push(observation.value);
+          }
+        }
+      }
+
+      if (!collisions && !isNumber(raw) && !Number.isNaN(raw) && !(balance && raw && !Array.isArray(raw)) && !invalid?.includes(field)) {
+        const value = power ? fieldPresence?.accumulatedCounter : position ? fieldPresence?.gpsAccuracy : undefined;
+
+        if (value !== undefined) counterpart.push({ time: times[index], value });
         continue;
       }
 
       for (let ordinal = 0; ordinal < (collisions?.length ?? 1); ordinal++) {
         const observation = collisions?.[ordinal];
-        const source = observation?.source ?? fieldPresence?.sources?.get(field) ?? (field === defaultField ? defaultSource : sourceNames!.get(field)!);
+        const source = observation?.source ?? fieldPresence?.sources?.get(field) ?? (field === defaultField ? defaultSource : `fit:record:${field}`);
         recordingSource ??= source;
-        const supplemental = cadence ? supplementalCadence.get(times[index]) : undefined;
-        const rawValue = observation ? observation.value : record[field];
-        let mapped = observation ? observation.value === null ? null : mapping.getSampleValue({ ...record, [field]: observation.value }, info) : mapping.getSampleValue(record, info);
+        const rawValue = observation ? observation.value : raw;
+        let mapped: number | null;
 
-        if (supplemental?.owners === 1 && supplemental.fractions === 1 && !Number.isFinite(record.fractional_cadence) && Number.isFinite(mapped)) {
-          mapped = mapped! + supplemental.fraction;
-        }
+        if (rawValue == null) mapped = null;
+        else if (identity) mapped = rawValue;
+        else if (cadence) {
+          const supplement = supplementalCadence.get(times[index]);
 
-        const numericMapped = isNumber(mapped) || Number.isNaN(mapped);
-        const numericRaw = isNumber(rawValue) || Number.isNaN(rawValue);
+          const compatible = supplement?.owners === 1 && supplement.fractions === 1 &&
+            (supplement.sensorId === fieldPresence?.sensorId);
 
-        if (!numericMapped && !numericRaw && rawValue != null && !invalid?.includes(field) && !observation) continue;
-        const valid = Number.isFinite(mapped) && (!heartRate || mapped! > 0);
-        const value = position && Number.isFinite(rawValue) ? rawValue : numericMapped ? mapped : numericRaw ? rawValue : null;
+          mapped = rawValue + (fieldPresence?.fraction ?? (compatible ? supplement!.fraction : 0));
+        } else if (observation || field !== mapping.sourceFields[0] && fieldPresence?.collisions) {
+          const isolated = { ...record };
 
+          for (const alias of mapping.sourceFields) isolated[alias] = undefined;
+          isolated[field] = balance && (isNumber(rawValue) || Number.isNaN(rawValue)) ? { value: rawValue & 127, right: (rawValue & 128) !== 0 } : rawValue;
+          mapped = mapping.getSampleValue(isolated, info);
+        } else mapped = mapping.getSampleValue(record, info);
+
+        const valid = Number.isFinite(mapped) && (!heartRate || mapped! > 0) && (!power || mapped! >= 0);
+        const value = (isNumber(mapped) || Number.isNaN(mapped)) ? mapped : (isNumber(rawValue) || Number.isNaN(rawValue)) ? rawValue : null;
         let evidence: SampleEvidence | undefined;
 
-        if (source !== recordingSource || record.device_index !== undefined || record.time128 !== undefined ||
-            (position && Number.isFinite(record.gps_accuracy)) ||
-            (power && Number.isFinite(record.accumulated_power))) {
+        if (source !== recordingSource || fieldPresence?.sensorId !== undefined || fieldPresence?.time128 !== undefined ||
+            (position && fieldPresence?.gpsAccuracy !== undefined) || (power && fieldPresence?.accumulatedCounter !== undefined)) {
           evidence = {
             sourceId: source !== recordingSource ? source : undefined,
-            sensorId: record.device_index === undefined ? undefined : String(record.device_index),
-            sourceTime128: Number.isFinite(record.time128) ? record.time128 * 128 : undefined,
-            sourceCounter: power && Number.isFinite(record.accumulated_power) ? record.accumulated_power : undefined,
-            coordinateQuality: position && Number.isFinite(record.gps_accuracy) ? { horizontalAccuracy: record.gps_accuracy } : undefined
+            sensorId: fieldPresence?.sensorId, sourceTime128: fieldPresence?.time128,
+            sourceCounter: power ? fieldPresence?.accumulatedCounter : undefined,
+            coordinateQuality: position && fieldPresence?.gpsAccuracy !== undefined ? { horizontalAccuracy: fieldPresence.gpsAccuracy } : undefined
           };
         }
 
@@ -203,37 +270,26 @@ export function addFitRecordedStreams(
         values.push(value);
       }
     }
-    // FIT definitions often carry unused fields with only invalid placeholders.
-    // Keep established stream availability when no usable observation exists.
 
     const preserveGenerated = mergeGenerated && activity.hasStreamData(mapping.dataType);
+    const columns = { times: sampleTimes, values, invalid: invalidSamples, evidence: evidenceRows };
 
-    if (!hasValid && !hasHeartRateZero && !preserveGenerated) continue;
-
-    const stream = attach(activity, mapping.dataType, {
-      times: sampleTimes, values, invalid: invalidSamples, evidence: evidenceRows
-    }, {
+    const timing: NativeTimingEvidence = {
       sourceId: recordingSource, timestampPrecisionMs: 1000, discontinuities: pauses,
       counterObservations: power && counterpart.length ? counterpart : undefined,
       coordinateAccuracy: position && counterpart.length ? counterpart : undefined,
-      fractionalCadence: fractionalCadence.length ? fractionalCadence : undefined,
-      compressedPowerCounters: compressedPowerCounters.length ? compressedPowerCounters : undefined
-    }, position ? GNSS_DEGREES_PRECISION_NUMBER_OF_DECIMAL_PLACES : undefined, preserveGenerated);
-    // HR zero is a historical visible dropout marker; it remains invalid native evidence.
+      fractionalCadence: cadence && fractionalCadence.length ? fractionalCadence : undefined,
+      compressedPowerCounters: (power || mapping.dataType === DataAccumulatedPower.type) && compressedPowerCounters.length ? compressedPowerCounters : undefined
+    };
 
-    if (stream && supplementalCadence.size && !preserveGenerated) {
-      const projection = stream.getUnfilteredData().slice();
-
-      for (const record of coalesceFitRecords(records)) {
-        const value = mapping.getSampleValue(record, info);
-
-        const index = Math.round((+record.timestamp - start) / 1000);
-
-        if (Number.isFinite(value) && projection[index] !== null) projection[index] = value;
-      }
-
-      stream.setCompatibilityTransform(projection);
+    if (!hasValid && (!hasHeartRateZero && !preserveGenerated || heartRate && preserveGenerated)) {
+      if (values.length || timing.counterObservations?.length || timing.coordinateAccuracy?.length || timing.fractionalCadence?.length) retain(activity, mapping.dataType, columns, timing);
+      continue;
     }
+
+    if (otherTimes.length) retain(activity, mapping.dataType, { times: otherTimes, values: otherValues, invalid: otherInvalid, evidence: otherEvidence }, { sourceId: otherSource, timestampPrecisionMs: 1000, discontinuities: pauses });
+    const stream = attach(activity, mapping.dataType, columns, timing, position ? GNSS_DEGREES_PRECISION_NUMBER_OF_DECIMAL_PLACES : undefined, preserveGenerated);
+    // HR zero is a historical visible dropout marker; it remains invalid native evidence.
 
     if (stream && hasHeartRateZero && !preserveGenerated) {
       const projection = stream.getUnfilteredData().slice();

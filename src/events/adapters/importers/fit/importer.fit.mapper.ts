@@ -78,6 +78,8 @@ const getPositiveBalanceComplementValue = (sample: any, fieldName: string): numb
 export const FITSampleMapper: {
   dataType: string;
   sourceFields: readonly string[];
+  /** The decoded numeric field is already the normalized native value. */
+  nativeIdentity?: boolean;
   getSampleValue(sample: any, sampleInfo?: SampleInfo): number | null;
 }[] = [
   {
@@ -103,6 +105,7 @@ export const FITSampleMapper: {
   {
     dataType: DataDistance.type,
     sourceFields: ['distance', 'Distance'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       // TODO(sports-lib): fix duplicate distance-family outputs at the source by reading FIT field units/metadata
       // instead of blindly preferring `distance`/`Distance`. Some vendor exports can mix differently-scaled fields.
@@ -112,6 +115,7 @@ export const FITSampleMapper: {
   {
     dataType: DataHeartRate.type,
     sourceFields: ['heart_rate'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.heart_rate;
     }
@@ -148,6 +152,7 @@ export const FITSampleMapper: {
   {
     dataType: DataStrydDistance.type,
     sourceFields: ['Distance'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.Distance;
     }
@@ -155,6 +160,7 @@ export const FITSampleMapper: {
   {
     dataType: DataStrydSpeed.type,
     sourceFields: ['Speed'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.Speed;
     }
@@ -173,6 +179,7 @@ export const FITSampleMapper: {
   {
     dataType: DataSpeed.type,
     sourceFields: ['enhanced_speed', 'EnhancedSpeed', 'speed', 'Speed'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       // TODO(sports-lib): fix duplicate speed-family outputs at the source by normalizing vendor-specific speed keys
       // (`enhanced_speed`, `speed`, `Speed`) with explicit unit handling. This should guarantee one canonical base stream.
@@ -198,6 +205,7 @@ export const FITSampleMapper: {
   {
     dataType: DataVerticalSpeed.type,
     sourceFields: ['vertical_speed'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.vertical_speed;
     }
@@ -215,6 +223,7 @@ export const FITSampleMapper: {
   {
     dataType: DataAccumulatedPower.type,
     sourceFields: ['accumulated_power'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.accumulated_power;
     }
@@ -222,6 +231,7 @@ export const FITSampleMapper: {
   {
     dataType: DataTemperature.type,
     sourceFields: ['temperature'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.temperature;
     }
@@ -243,56 +253,67 @@ export const FITSampleMapper: {
   {
     dataType: DataNextStopTime.type,
     sourceFields: ['next_stop_time'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => sample.next_stop_time
   },
   {
     dataType: DataTimeToSurface.type,
     sourceFields: ['time_to_surface'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => sample.time_to_surface
   },
   {
     dataType: DataNoDecompressionLimit.type,
     sourceFields: ['ndl_time'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => sample.ndl_time
   },
   {
     dataType: DataCNSLoad.type,
     sourceFields: ['cns_load'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => sample.cns_load
   },
   {
     dataType: DataN2Load.type,
     sourceFields: ['n2_load'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => sample.n2_load
   },
   {
     dataType: DataAirTimeRemaining.type,
     sourceFields: ['air_time_remaining'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => sample.air_time_remaining
   },
   {
     dataType: DataPressureSAC.type,
     sourceFields: ['pressure_sac'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => sample.pressure_sac
   },
   {
     dataType: DataVolumeSAC.type,
     sourceFields: ['volume_sac'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => sample.volume_sac
   },
   {
     dataType: DataRMV.type,
     sourceFields: ['rmv'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => sample.rmv
   },
   {
     dataType: DataPO2.type,
     sourceFields: ['po2'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => sample.po2
   },
   {
     dataType: DataDiveAscentRate.type,
     sourceFields: ['ascent_rate'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => sample.ascent_rate
   },
   {
@@ -326,6 +347,7 @@ export const FITSampleMapper: {
   {
     dataType: DataVerticalOscillation.type,
     sourceFields: ['vertical_oscillation'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.vertical_oscillation;
     }
@@ -344,6 +366,7 @@ export const FITSampleMapper: {
   {
     dataType: DataGroundContactTime.type,
     sourceFields: ['stance_time', 'Ground Time'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return isNumber(sample.stance_time)
         ? sample.stance_time
@@ -443,6 +466,7 @@ export const FITSampleMapper: {
   {
     dataType: DataVerticalRatio.type,
     sourceFields: ['vertical_ratio'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.vertical_ratio;
     }
@@ -464,6 +488,7 @@ export const FITSampleMapper: {
   {
     dataType: DataGrit.type,
     sourceFields: ['grit'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.grit;
     }
@@ -471,6 +496,7 @@ export const FITSampleMapper: {
   {
     dataType: DataFlow.type,
     sourceFields: ['flow'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.flow;
     }
@@ -478,6 +504,7 @@ export const FITSampleMapper: {
   {
     dataType: DataLeftTorqueEffectiveness.type,
     sourceFields: ['left_torque_effectiveness'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.left_torque_effectiveness;
     }
@@ -485,6 +512,7 @@ export const FITSampleMapper: {
   {
     dataType: DataRightTorqueEffectiveness.type,
     sourceFields: ['right_torque_effectiveness'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.right_torque_effectiveness;
     }
@@ -492,6 +520,7 @@ export const FITSampleMapper: {
   {
     dataType: DataLeftPedalSmoothness.type,
     sourceFields: ['left_pedal_smoothness'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.left_pedal_smoothness;
     }
@@ -499,6 +528,7 @@ export const FITSampleMapper: {
   {
     dataType: DataRightPedalSmoothness.type,
     sourceFields: ['right_pedal_smoothness'],
+    nativeIdentity: true,
     getSampleValue: (sample: any) => {
       return sample.right_pedal_smoothness;
     }

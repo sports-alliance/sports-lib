@@ -97,6 +97,10 @@ describe('FIT pool recorded HR', () => {
   it('retains length HR fallback when all recorded HR is invalid', async () => {
     const activity = await pool('invalid');
     expect(evaluate(activity).automatic).toMatchObject({ method: 'HR', score: 16.2 });
+    const evidence = ActivityUtilities.getImportedSourceEvidence(activity, DataHeartRate.type);
+
+    expect(evidence?.samples.length).toBeGreaterThan(0);
+    expect(evidence?.samples.every(sample => sample.validity === 'invalid')).toBe(true);
   });
 
   it('keeps real HR when no lap or length average HR exists', async () => {

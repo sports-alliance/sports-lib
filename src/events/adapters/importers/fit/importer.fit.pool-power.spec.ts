@@ -11,7 +11,7 @@ import { DataDistance } from '../../../../data/data.distance';
 import { DataSpeed } from '../../../../data/data.speed';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
-import { isNativeStream } from '../../../../streams/stream-views';
+import { isNativeStream, isInternalStream } from '../../../../streams/stream-views';
 
 const field = (number: number, value: number, baseType = B.Uint8) => ({
   number,
@@ -341,4 +341,18 @@ describe('FIT recorded pool power', () => {
       }
     }
   );
+});
+
+it('does not fill calculated length streams across explicit timer pauses', async () => {
+  for (const includeTypes of [undefined, [DataSpeed.type]]) {
+    const activity = (await pool([], { paused: true, truncateLengths: true, parse: { streams: { includeTypes } } })).getFirstActivity();
+    const speed = activity.getStream(DataSpeed.type);
+
+    if (!isInternalStream(speed)) throw new Error('Expected native pool speed');
+    expect(speed.getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 40000, end: 60000 }]);
+
+    for (const fill of ['previous', 'linear'] as const) {
+      expect(speed.getSampledData({ resolution: 1000, fill, start: 41000, end: 60000 }).every(value => value === null)).toBe(true);
+    }
+  }
 });

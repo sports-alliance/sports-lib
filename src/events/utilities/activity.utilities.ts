@@ -1,3 +1,5 @@
+import { importedSourceEvidence } from './imported-source-evidence';
+import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import { getImportedSensorFillTimes, hasExclusiveImportedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { activityTimeGrid } from '../../activities/activity-time-grid';
 import { powerIntervals, meanMaxPower } from './power-intervals';
@@ -393,6 +395,11 @@ interface TssCandidate {
 }
 
 export class ActivityUtilities {
+  /** Original import evidence for a metric without an independent usable stream, or for a suppressed alias. */
+  public static getImportedSourceEvidence(activity: ActivityInterface, type: string): Readonly<{ samples: readonly NativeSample[]; timing: NativeTimingEvidence | undefined }> | undefined {
+    return importedSourceEvidence(activity, type);
+  }
+
   private static readonly calculatedNormalizedPower = new WeakMap<ActivityInterface, { stat: DataPowerNormalized; value: number }>();
   private static readonly calculatedIntensityFactor = new WeakMap<ActivityInterface, { stat: DataPowerIntensityFactor; value: number }>();
 
@@ -3768,7 +3775,7 @@ export class ActivityUtilities {
 
       // The historical legacy shaping path moved the stream to the end of the activity.
       // Retain that ordering while keeping the same recording and attachment reference.
-      if (!hasNativeRecording(sourceStream)) {
+      if (!hasNativeRecording(sourceStream) || sourceStream.getNativeTimingEvidence()?.sourceId?.startsWith('fit:')) {
         activity.removeStream(sourceStream);
         activity.addStream(sourceStream);
       }

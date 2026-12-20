@@ -8,6 +8,8 @@ import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
 import { DataAccumulatedPower } from '../../../../data/data.accumulated-power';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { hasNativeRecording, isNativeStream } from '../../../../streams/stream-views';
+import { ActivityUtilities } from '../../../utilities/activity.utilities';
+import { getHeartRateSamplesWithCoverage } from '../../../utilities/tss/hr-observation-coverage';
 import { ActivityInterface } from '../../../../activities/activity.interface';
 
 function native(activity: ActivityInterface, type: string) {
@@ -176,4 +178,145 @@ it('retains the active developer field identity and ignores unnamed redefinition
   expect(power.getData()).toEqual([200, null, 220, null]);
   const ground = native(activity, DataGroundTime.type);
   expect(ground.getSamples().map(({ time, value }) => [time, value])).toEqual([[2000, 250]]);
+});
+
+function framed(messages: number[]): ArrayBuffer {
+  const bytes = new Uint8Array(12 + messages.length + 2);
+  const view = new DataView(bytes.buffer);
+  bytes.set([12, 0x20, 1, 0]);
+  view.setUint32(4, messages.length, true);
+  bytes.set([0x2e, 0x46, 0x49, 0x54], 8);
+  bytes.set(messages, 12);
+  view.setUint16(bytes.length - 2, FitEncoder.calculateCRC(bytes.subarray(0, -2)), true);
+
+  return bytes.buffer;
+}
+
+function payload(encoder: FitEncoder): number[] {
+  const bytes = encoder.close();
+
+  return [...bytes.subarray(bytes[0], -2)];
+}
+
+const start = FitEncoder.toFitTimestamp(new Date('2026-01-01T10:00:00Z'));
+
+const summary = (encoder: FitEncoder, seconds = 3) => encoder.writeMessage(18, [field(254, 0, B.Uint16),
+  field(253, start + seconds, B.Uint32), field(2, start, B.Uint32), field(5, 2, B.Enum),
+  field(7, seconds * 1000, B.Uint32), field(8, seconds * 1000, B.Uint32)], 2);
+
+async function importActivity(bytes: ArrayBuffer, includeTypes?: string[]) {
+  return (await EventImporterFIT.getFromArrayBuffer(bytes,
+    new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes } }))).getFirstActivity();
+}
+
+function aliasRecord(names: string[], developerValues: number[][], watts?: number): ArrayBuffer {
+  const header = new FitEncoder();
+  header.writeMessage(0, [field(0, 4, B.Enum), field(1, 1, B.Uint16), field(4, start, B.Uint32)]);
+  names.forEach((name, index) => {
+    const encoded = FitEncoder.string(name);
+    header.writeMessage(206, [field(0, index), field(1, 5), field(2, B.Uint16),
+      { number: 3, baseType: B.String, size: encoded.length, value: encoded }], 3);
+  });
+  const tail = new FitEncoder();
+  summary(tail);
+  const uint16 = (value: number) => [value & 255, value >>> 8];
+
+  const record = [0x61, 0, 0, 20, 0, watts === undefined ? 1 : 2, 253, 4, B.Uint32,
+    ...(watts === undefined ? [] : [7, 2, B.Uint16]), developerValues.length,
+    ...developerValues.flatMap((values, index) => [5, values.length * 2, index]),
+    1, ...[0, 8, 16, 24].map(shift => (start >>> shift) & 255),
+    ...(watts === undefined ? [] : uint16(watts)), ...developerValues.flatMap(values => values.flatMap(uint16))];
+
+  return framed([...payload(header), ...record, ...payload(tail)]);
+}
+
+it.each([
+  { names: ['Power', 'Power'], values: [[210], [220, 230]], expected: [210] },
+  { names: ['Power', 'Power'], values: [[220, 230], [210]], expected: [210] },
+  { names: ['Power', 'Power', 'RP_Power'], values: [[65535], [65535], [240]], expected: [240] },
+  { names: ['power'], values: [[210]], watts: 200, expected: [200, 210] },
+  { names: ['time128'], values: [[1]], watts: 200, expected: [200] },
+  { names: ['time128'], values: [[400]], watts: 200, expected: [200] }
+])('preserves recovered power values and genuine timing ($names, $values)', async ({ names, values, watts, expected }) => {
+  for (const selection of [undefined, [DataPower.type]]) {
+    const result = await importActivity(aliasRecord(names, values, watts), selection);
+    const stream = native(result, DataPower.type);
+    expect(stream.getSamples().map(sample => sample.value)).toEqual(expected);
+    expect(stream.getSamples().every(sample => sample.evidence?.sourceTime128 === undefined)).toBe(true);
+
+    if (names.includes('RP_Power')) {
+      const evidence = ActivityUtilities.getImportedSourceEvidence(result, DataPower.type)!;
+      expect(evidence.samples.map(sample => [sample.value, sample.validity])).toEqual([[null, 'invalid'], [null, 'invalid']]);
+    }
+
+    if (names.includes('power')) expect(stream.getSamples().map(sample => sample.evidence?.sourceId ?? stream.getNativeTimingEvidence()?.sourceId))
+      .toEqual(['fit:record:power', 'fit:developer:0:5:power']);
+  }
+});
+
+it('does not associate complementary cadence across explicit devices', async () => {
+  const encoder = new FitEncoder();
+  encoder.writeMessage(20, [field(253, start, B.Uint32), field(4, 80), field(62, 1)], 1);
+  encoder.writeMessage(20, [field(253, start, B.Uint32), field(53, 64), field(62, 2)], 1);
+  summary(encoder);
+
+  for (const selection of [undefined, [DataCadence.type]]) {
+    const result = await importActivity(new Uint8Array(encoder.close()).buffer, selection);
+    const cadence = native(result, DataCadence.type);
+    expect(cadence.getSamples().map(sample => sample.value)).toEqual([80]);
+    expect(cadence.getData()[0]).toBe(80);
+    expect(cadence.getNativeTimingEvidence()?.fractionalCadence).toEqual([{ time: 0, value: 0.5, sensorId: '2' }]);
+  }
+});
+
+it.each([[0x41], [0x41, 0, 3, 20, 0, 0], [1, 0]])('retains accepted prefix evidence with a malformed tail %j', async (...tail) => {
+  const encoder = new FitEncoder();
+  encoder.writeMessage(20, [field(253, start, B.Uint32), field(7, 200, B.Uint16)], 1);
+  encoder.writeMessage(20, [field(253, start + 1, B.Uint32), field(7, 65535, B.Uint16)], 1);
+  summary(encoder);
+  const result = await importActivity(framed([...payload(encoder), ...tail.flat()]), [DataPower.type]);
+  expect(native(result, DataPower.type).getSamples().map(sample => sample.validity)).toEqual(['valid', 'invalid']);
+});
+
+it('retains independent counters and invalid-only source fields without manufacturing streams', async () => {
+  const encoder = new FitEncoder();
+  encoder.writeMessage(20, [field(253, start, B.Uint32), field(3, 120), field(28, 4242, B.Uint16), field(7, 65535, B.Uint16)], 1);
+  encoder.writeMessage(20, [field(253, start + 1, B.Uint32), field(3, 130)], 1);
+  summary(encoder);
+
+  for (const selection of [undefined, [DataHeartRate.type], [DataPower.type]]) {
+    const result = await importActivity(new Uint8Array(encoder.close()).buffer, selection);
+    expect(result.hasStreamData(DataPower.type)).toBe(false);
+    expect(result.hasStreamData(DataAccumulatedPower.type)).toBe(false);
+    const counter = ActivityUtilities.getImportedSourceEvidence(result, DataAccumulatedPower.type)!;
+    expect(counter.timing?.compressedPowerCounters).toEqual([{ time: 0, value: 4242 }]);
+    expect(Object.isFrozen(counter)).toBe(true);
+    expect(Object.isFrozen(counter.timing?.compressedPowerCounters)).toBe(true);
+
+    if (!selection || selection.includes(DataPower.type)) {
+      const power = ActivityUtilities.getImportedSourceEvidence(result, DataPower.type)!;
+      expect(power.samples).toMatchObject([{ time: 0, value: null, validity: 'invalid' }]);
+      expect(Object.isFrozen(power.samples)).toBe(true);
+    }
+  }
+});
+
+it.each([[255], [160, 255], [255, 160], [0], [160, 0]])('keeps classified HR boundaries independent of display occupancy %j', async (...readings) => {
+  for (const withPower of [false, true]) {
+    const encoder = new FitEncoder();
+    encoder.writeMessage(20, [field(253, start, B.Uint32), field(3, 160), ...(withPower ? [field(7, 200, B.Uint16)] : [])], 1);
+
+    for (const reading of readings.flat()) encoder.writeMessage(20, [field(253, start + 120, B.Uint32), field(3, reading)], 1);
+    encoder.writeMessage(20, [field(253, start + 240, B.Uint32), field(3, 160)], 1);
+    summary(encoder, 240);
+
+    for (const selection of [undefined, [DataHeartRate.type]]) {
+      const result = await importActivity(new Uint8Array(encoder.close()).buffer, selection);
+
+      for (let repeat = 0; repeat < 2; repeat++) {
+        expect(getHeartRateSamplesWithCoverage(result).find(sample => sample.duration === 120)?.value).toBeNaN();
+        ActivityUtilities.addMissingDataToStreams(result);
+      }
+    }
+  }
 });

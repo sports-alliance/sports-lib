@@ -32,10 +32,14 @@ export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface):
   });
 
   if (isNativeStream(stream) && hasNativeRecording(stream)) {
-    stream.forEachSample((_value, time, _id, validity) => {
+    stream.forEachSample((value, time, _id, validity) => {
       const index = Math.round(time / 1000);
 
-      if (validity === 'invalid' && index >= 0 && data[index] == null) invalid.add(index);
+      if (validity === 'invalid' && index >= 0) invalid.add(index);
+
+      if (validity === 'valid' && Number.isFinite(value)) {
+        first = Math.min(first, index); last = Math.max(last, index);
+      }
     });
   }
 
@@ -60,7 +64,10 @@ export function getHeartRateSamplesWithCoverage(activity: ActivityInterface): Ar
   const bounds = coverage.get(activity);
 
   return data.flatMap((value, duration) => {
-    if (typeof value !== 'number' || bounds && (duration < bounds.first || duration > bounds.last)) return [];
-    return [{ duration, value: bounds?.invalid.has(duration) ? NaN : value }];
+    if (bounds && (duration < bounds.first || duration > bounds.last)) return [];
+
+    if (bounds?.invalid.has(duration)) return [{ duration, value: NaN }];
+
+    return value == null ? [] : [{ duration, value }];
   });
 }

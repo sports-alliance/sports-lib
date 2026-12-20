@@ -77,8 +77,10 @@ replacement IDs must identify an existing observation. Omit an ID to create a ne
 through removals, replacements and clones. Legacy `setData()` starts a new regular recording with its historical grid identities. An intentional correction retains
 applicable source evidence and marks its origin `edited`. Zero remains distinct from explicit invalid or missing values. Use the
 optional validity argument to represent a supplied invalid null. Unchanged identified observations in a replacement retain their
-original identity and origin. Existing source evidence cannot be replaced under an existing identity. Moving an identified
-observation retains source provenance but invalidates its previous interval support. Structural providers can opt into these methods; legacy callers retain their existing contract.
+original identity and origin. Existing source evidence cannot be replaced under an existing identity. A value-only edit preserves its
+source timestamp precision. A new or explicitly moved timestamp carries `SampleEvidence.timestampEdited` through native JSON
+while retaining applicable original source evidence. Moving an identified observation retains source provenance but invalidates
+its previous interval support. Structural providers can opt into these methods; legacy callers retain their existing contract.
 
 Raw `IBIStream` edits operate on beat-ending times, retain the raw beat array and validate new supported intervals. Its historical
 `setData()` replacement uses cumulative beat timing. A regular `Stream` with the IBI type remains the separate one-second

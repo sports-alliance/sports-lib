@@ -23,9 +23,9 @@ const file = new Blob([gpxText], { type: exporter.fileType });
 it exports the last valid atomic latitude/longitude pair at that pair's actual timestamp and uses the last eligible
 reading for each supported sensor in that same bucket. It never carries a reading from an adjacent second or across a
 segment break. `new EventExporterGPX({ timing: 'exact' })` uses distinct original coordinate timestamps and includes only
-sensor readings at that identical native time in the same segment. Tied observations keep the last eligible point/field.
+sensor readings at that identical native time in the same segment. Tied observations keep the last eligible point/field within each uninterrupted recording segment, including a break between tied observations.
 For example, GPS at 10.100 s, HR at 10.400 s and power at 10.750 s appear together at 10.100 s in second mode;
-exact mode emits that GPS point without the unmatched HR or power. Original fractional milliseconds are retained in UTC.
+exact mode emits that GPS point without the unmatched HR or power. Original fractional milliseconds are retained in UTC, including after value-only edits. Intentional timestamp edits retain their own precision.
 
 Both modes preserve recorded zero values and valid intentional edits, including zero elevation, temperature, cadence,
 power, speed and coordinates. They include qualifying Suunto IBI-derived HR and exclude prepared chart fills, invalid

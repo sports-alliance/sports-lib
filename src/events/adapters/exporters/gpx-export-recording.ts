@@ -26,6 +26,11 @@ interface GPXPosition {
   precisionMs?: number;
   segment: SampleId | null;
   trackId?: number;
+  lapId?: number;
+  provider?: string;
+  recordId?: number;
+  latitudeRun?: SequenceRun;
+  longitudeRun?: SequenceRun;
   offset: number;
   readings: Map<string, GPXReading>;
 }
@@ -37,6 +42,8 @@ interface GPXSegment {
 }
 
 interface Recording { samples: readonly NativeSample[]; timing?: NativeTimingEvidence }
+
+interface SequenceRun { index: number; start: number; end: number; endInclusive: boolean }
 
 interface GPXRecording { segments: GPXPosition[][] }
 
@@ -116,11 +123,32 @@ function segmentFor(sample: NativeSample, own: NativeTimingEvidence['recordingSe
 }
 
 function boundaries(recording: Recording): number[] {
-  const cuts = recording.timing?.discontinuities?.flatMap(range => [range.start, range.end]) ?? [];
+  return recording.timing?.discontinuities?.flatMap(range => [range.start, range.end]) ?? [];
+}
 
-  for (const sample of recording.samples) if (sample.evidence?.discontinuityBefore) cuts.push(sample.time);
+/** A break belongs to the supplied observation, including its source order in a tie. */
+function sequenceRuns(recording: Recording): Map<NativeSample, SequenceRun> | undefined {
+  if (!recording.samples.some(sample => sample.evidence?.discontinuityBefore)) return undefined;
+  const runs = new Map<NativeSample, SequenceRun>();
+  let run: SequenceRun = { index: 0, start: -Infinity, end: Infinity, endInclusive: false };
+  let previousTime = -Infinity;
 
-  return cuts;
+  for (const sample of recording.samples) {
+    if (sample.evidence?.discontinuityBefore) {
+      run.end = sample.time;
+      run.endInclusive = previousTime === sample.time;
+      run = { index: run.index + 1, start: sample.time, end: Infinity, endInclusive: false };
+    }
+
+    runs.set(sample, run);
+    previousTime = sample.time;
+  }
+
+  return runs;
+}
+
+function withinRun(run: SequenceRun | undefined, time: number, ownerTime: number): boolean {
+  return !run || time >= run.start && (time < run.end || run.endInclusive && time === run.end && ownerTime === time);
 }
 
 /** Native GPX positions and matching sensor readings, independently of any prepared chart. */
@@ -174,13 +202,9 @@ function isRetainedClock(timing: NativeTimingEvidence | undefined, clock: Activi
   return timing?.activityBounds?.start === clock.start && timing.activityBounds.end === clock.end;
 }
 
-export function gpxRecordingSegments(activity: ActivityInterface, mode: GPXTiming): GPXRecording | undefined {
-  const streams = new Map(activity.getAllStreams().map(stream => [stream.type, stream]));
-  const lat = streams.get(DataLatitudeDegrees.type), lon = streams.get(DataLongitudeDegrees.type);
-
-  if (!lat || !lon) return undefined;
-  const latitude = recording(lat), longitude = recording(lon), clock = recordingTimeline(activity);
-  const latitudeGenerated = isGeneratedActivityStream(activity, lat.type), longitudeGenerated = isGeneratedActivityStream(activity, lon.type);
+function collectCoordinatePositions(activity: ActivityInterface, latitude: Recording, longitude: Recording, mode: GPXTiming) {
+  const clock = recordingTimeline(activity);
+  const latitudeGenerated = isGeneratedActivityStream(activity, DataLatitudeDegrees.type), longitudeGenerated = isGeneratedActivityStream(activity, DataLongitudeDegrees.type);
   const terminal = +activity.endDate - +activity.startDate;
   const terminalError = terminal - (clock.originFractionMs + clock.end);
   const terminalRoundoff = terminalError > 0 && terminalError <= DATE_PROJECTION_ROUNDOFF_MS ? terminalError : 0;
@@ -193,7 +217,7 @@ export function gpxRecordingSegments(activity: ActivityInterface, mode: GPXTimin
     ? elapsedSecond(time, clock.start) : elapsedSecond(decimalOffset, clock.originFractionMs + clock.start);
 
   const partAt = (time: number) => boundaryPart(cuts, time);
-  const groupKey = (segment: SampleId | null, time: number) => JSON.stringify([segment, partAt(time)]);
+  const latitudeRuns = sequenceRuns(latitude), longitudeRuns = sequenceRuns(longitude);
   const longitudes = byTime(longitude.samples);
   const coordinateBuckets = mode === 'second' ? new Map<number, number | null>() : undefined;
   const rebased = isRetainedClock(latitude.timing, clock) && isRetainedClock(longitude.timing, clock);
@@ -221,7 +245,8 @@ export function gpxRecordingSegments(activity: ActivityInterface, mode: GPXTimin
       paired.add(b);
 
       if (!eligible(a, clock, latitudeGenerated) || !eligible(b, clock, longitudeGenerated) || Math.abs(a.value!) > 90 || Math.abs(b.value!) > 180) continue;
-      const key = groupKey(segment, time);
+      const latitudeRun = latitudeRuns?.get(a), longitudeRun = longitudeRuns?.get(b);
+      const key = JSON.stringify([segment, partAt(time), latitudeRun?.index ?? 0, longitudeRun?.index ?? 0]);
       let group = groups.get(key);
 
       if (!group) {
@@ -232,7 +257,7 @@ export function gpxRecordingSegments(activity: ActivityInterface, mode: GPXTimin
       const latPrecision = a.evidence?.precisionMs ?? latitude.timing?.timestampPrecisionMs;
       const lonPrecision = b.evidence?.precisionMs ?? longitude.timing?.timestampPrecisionMs;
       const precision = latPrecision === undefined ? lonPrecision : lonPrecision === undefined ? latPrecision : Math.min(latPrecision, lonPrecision);
-      const supplied = a.origin !== 'edited' && b.origin !== 'edited';
+      const supplied = !a.evidence?.timestampEdited && !b.evidence?.timestampEdited;
       const decimalOffset = decimalSourceOffset(clock, time, precision, supplied, rebased, terminalRoundoff);
       let offset = decimalOffset ?? clock.originFractionMs + time;
 
@@ -244,11 +269,12 @@ export function gpxRecordingSegments(activity: ActivityInterface, mode: GPXTimin
       const previousBucket = coordinateBuckets?.get(time);
       coordinateBuckets?.set(time, previousBucket === undefined || previousBucket === index ? index : null);
       group.points.set(index, { time, latitude: a.value!, longitude: b.value!, precisionMs: precision,
-        segment, trackId: a.evidence?.sourceTrackId ?? b.evidence?.sourceTrackId, offset, readings: new Map() });
+        segment, trackId: a.evidence?.sourceTrackId ?? b.evidence?.sourceTrackId, lapId: a.evidence?.sourceLapId ?? b.evidence?.sourceLapId,
+        provider: coordinateProvider(a.evidence?.sourceId ?? latitude.timing?.sourceId), recordId: a.evidence?.sourceRecordId,
+        latitudeRun, longitudeRun, offset, readings: new Map() });
     }
   }
 
-  if (!groups.size) return undefined;
   const positions = new Map<number, GPXPosition[]>();
 
   for (const group of groups.values()) {
@@ -260,45 +286,76 @@ export function gpxRecordingSegments(activity: ActivityInterface, mode: GPXTimin
     }
   }
 
-  for (const { type, field, signed } of sensors) {
-    const stream = streams.get(type);
+  return { groups, positions, coordinateBuckets, clock, terminalRoundoff, segments, bucket, partAt };
+}
 
-    if (!stream) continue;
-    const source = recording(stream), sourceCuts = boundaries(source).sort((a, b) => a - b);
-    const sourceSegments = source.timing?.recordingSegments;
-    const rebasedSource = isRetainedClock(source.timing, clock);
-    const generated = isGeneratedActivityStream(activity, type);
-    const ibiHeartRate = type === DataHeartRate.type && source.timing?.sourceId === 'suunto:RR:heart-rate';
+type CoordinateProjection = ReturnType<typeof collectCoordinatePositions>;
 
-    for (const sample of source.samples) {
-      if (!eligible(sample, clock, generated, ibiHeartRate) || !signed && sample.value! < 0 || field === 'hr' && sample.value === 0) continue;
-      const segment = segmentFor(sample, sourceSegments, segments);
+function collectSensorReadings(activity: ActivityInterface, stream: StreamInterface, sensor: typeof sensors[number], projection: CoordinateProjection): void {
+  const { type, field, signed } = sensor;
+  const { clock, terminalRoundoff, segments, bucket, partAt, positions, coordinateBuckets } = projection;
+  const source = recording(stream), sourceCuts = boundaries(source).sort((a, b) => a - b);
+  const sourceRuns = sequenceRuns(source);
+  const sourceSegments = source.timing?.recordingSegments;
+  const rebasedSource = isRetainedClock(source.timing, clock);
+  const generated = isGeneratedActivityStream(activity, type);
+  const ibiHeartRate = type === DataHeartRate.type && source.timing?.sourceId === 'suunto:RR:heart-rate';
 
-      if (segment === undefined) continue;
-      const precision = sample.evidence?.precisionMs ?? source.timing?.timestampPrecisionMs;
-      const decimalOffset = decimalSourceOffset(clock, sample.time, precision, sample.origin !== 'edited', rebasedSource, terminalRoundoff);
-      const track = sample.evidence?.sourceTrackId;
-      const sameTrack = (position: GPXPosition) => track !== undefined && position.trackId === track;
-      const index = coordinateBuckets?.get(sample.time) ?? bucket(sample.time, decimalOffset);
+  for (const sample of source.samples) {
+    if (!eligible(sample, clock, generated, ibiHeartRate) || !signed && sample.value! < 0 || field === 'hr' && sample.value === 0) continue;
+    const segment = segmentFor(sample, sourceSegments, segments);
 
-      const candidates = positions.get(index)?.filter(position =>
-        (position.segment === segment || sameTrack(position)) && partAt(position.time) === partAt(sample.time) &&
-        boundaryPart(sourceCuts, position.time) === boundaryPart(sourceCuts, sample.time) &&
-        (!sourceSegments?.length || sourceSegments.some(extent => extent.id === segment && position.time >= extent.start && position.time <= extent.end)));
-      // TCX may continue each metric from a different predecessor at a tied
-      // lap boundary. A common original Track establishes the actual association.
+    if (segment === undefined) continue;
+    const precision = sample.evidence?.precisionMs ?? source.timing?.timestampPrecisionMs;
+    const decimalOffset = decimalSourceOffset(clock, sample.time, precision, !sample.evidence?.timestampEdited, rebasedSource, terminalRoundoff);
+    const track = sample.evidence?.sourceTrackId, lap = sample.evidence?.sourceLapId;
+    const provider = coordinateProvider(sample.evidence?.sourceId ?? source.timing?.sourceId);
 
-      const onTrack = candidates?.filter(sameTrack);
-      const point = onTrack?.length === 1 ? onTrack[0] : candidates?.length === 1 ? candidates[0] : undefined;
+    const sameTrack = (position: GPXPosition) => provider === 'tcx' && position.provider === provider && track !== undefined && lap !== undefined &&
+      position.trackId === track && position.lapId === lap;
 
-      if (!point) continue;
-      const previous = point.readings.get(field);
+    const sameRecord = (position: GPXPosition) => provider !== undefined && provider === position.provider && sample.evidence?.sourceRecordId !== undefined &&
+      position.recordId === sample.evidence.sourceRecordId && position.time === sample.time;
 
-      if (!previous || sample.time >= previous.time) point.readings.set(field, { time: sample.time, value: sample.value! });
-    }
+    const run = sourceRuns?.get(sample);
+    const index = coordinateBuckets?.get(sample.time) ?? bucket(sample.time, decimalOffset);
+
+    const candidates = positions.get(index)?.filter(position =>
+      (position.segment === segment || sameTrack(position)) && partAt(position.time) === partAt(sample.time) &&
+      boundaryPart(sourceCuts, position.time) === boundaryPart(sourceCuts, sample.time) &&
+      withinRun(position.latitudeRun, sample.time, position.time) && withinRun(position.longitudeRun, sample.time, position.time) && withinRun(run, position.time, sample.time) &&
+      (!sourceSegments?.length || sourceSegments.some(extent => extent.id === segment && position.time >= extent.start && position.time <= extent.end)));
+    // TCX may continue each metric from a different predecessor at a tied lap
+    // boundary. A common original Track and lap resolve those segment IDs.
+    // Tied sequence breaks require an unambiguous original record or run.
+
+    const onRecord = candidates?.filter(sameRecord);
+    const onTrack = candidates?.filter(sameTrack);
+    const point = onRecord?.length === 1 ? onRecord[0] : onTrack?.length === 1 ? onTrack[0] : candidates?.length === 1 ? candidates[0] : undefined;
+
+    if (!point) continue;
+    const previous = point.readings.get(field);
+
+    if (!previous || sample.time >= previous.time) point.readings.set(field, { time: sample.time, value: sample.value! });
+  }
+}
+
+export function gpxRecordingSegments(activity: ActivityInterface, mode: GPXTiming): GPXRecording | undefined {
+  const streams = new Map(activity.getAllStreams().map(stream => [stream.type, stream]));
+  const lat = streams.get(DataLatitudeDegrees.type), lon = streams.get(DataLongitudeDegrees.type);
+
+  if (!lat || !lon) return undefined;
+  const projection = collectCoordinatePositions(activity, recording(lat), recording(lon), mode);
+
+  if (!projection.groups.size) return undefined;
+
+  for (const sensor of sensors) {
+    const stream = streams.get(sensor.type);
+
+    if (stream) collectSensorReadings(activity, stream, sensor, projection);
   }
 
-  return { segments: Array.from(groups.values()).sort((a, b) => a.order - b.order || a.part - b.part).map(group => Array.from(group.points.values())) };
+  return { segments: Array.from(projection.groups.values()).sort((a, b) => a.order - b.order || a.part - b.part).map(group => Array.from(group.points.values())) };
 }
 
 /** Compose UTC without adding fractional milliseconds to an epoch-sized number. */

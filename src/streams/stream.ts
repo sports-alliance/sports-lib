@@ -531,7 +531,9 @@ export class Stream implements StreamInterface {
     } else if ((String(id) !== id && !Number.isSafeInteger(id)) || ids.has(id)) throw new RangeError('Invalid or already issued sample identity');
     ids.add(id);
 
-    const sample: NativeSample = { ...input, id, validity: input.validity ?? this.editedValidity(input.value), origin: 'edited' };
+    const sample: NativeSample = { ...input, id, validity: input.validity ?? this.editedValidity(input.value), origin: 'edited',
+      evidence: { ...input.evidence, timestampEdited: true } };
+
     const index = samples.findIndex(existing => existing.time > sample.time);
     samples.splice(index < 0 ? samples.length : index, 0, sample);
     this.commitSampleEdit(samples, next, true, ids);
@@ -561,7 +563,7 @@ export class Stream implements StreamInterface {
     let next = this.nextEditId ?? 0;
 
 
-    const samples = supplied.map(input => {
+    const samples = supplied.map((input): NativeSample => {
       let id = input.id;
 
       if (id === undefined) {
@@ -585,7 +587,7 @@ export class Stream implements StreamInterface {
       const validity = input.validity ?? (sameValue ? prior!.validity : this.editedValidity(input.value));
 
       return { ...input, id, validity, origin: sameValue && validity === prior?.validity ? prior.origin : 'edited' as const,
-        evidence: prior ? samePosition ? prior.evidence : prior.evidence && { ...prior.evidence, interval: undefined } : input.evidence };
+        evidence: samePosition ? prior?.evidence : { ...(prior?.evidence ?? input.evidence), interval: prior ? undefined : input.evidence?.interval, timestampEdited: true } };
     });
 
     const changesClock = samples.length !== priorSamples.length || samples.some((sample, index) => sample.id !== priorSamples[index]?.id || sample.time !== priorSamples[index]?.time);

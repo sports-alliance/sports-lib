@@ -260,3 +260,20 @@ it('reopens edited raw beats without imposing a regular compatibility interval v
   expect(reopen(beats).getSamples()).toEqual(beats.getSamples());
   expect(reopen(beats).getData()).toEqual(beats.getData());
 });
+
+it('retains original timestamp precision and distinguishes value-only edits from intentional clock changes', () => {
+  const stream = Stream.fromSamples('Latitude', [{ id: 'position', time: 100.125, value: 1, evidence: { precisionMs: 0.001 } }]);
+  stream.updateSample('position', 2);
+  expect(reopen(stream).getSamples()[0]).toMatchObject({ time: 100.125, origin: 'edited', evidence: { precisionMs: 0.001 } });
+  expect(stream.getSamples()[0].evidence?.timestampEdited).toBeUndefined();
+  stream.replaceSamples([{ ...stream.getSamples()[0], time: 100.125001 }]);
+  const inserted = stream.insertSample({ time: 200.125001, value: 3 });
+  const copy = reopen(stream);
+  expect(copy.getSamples()).toEqual(stream.getSamples());
+  expect(copy.clone().getSamples()).toEqual(stream.getSamples());
+  expect(copy.getSamples()[0].evidence).toMatchObject({ precisionMs: 0.001, timestampEdited: true });
+  expect(copy.getSamples().find(sample => sample.id === inserted)?.evidence?.timestampEdited).toBe(true);
+  const invalid = JSON.parse(JSON.stringify(stream.toJSON({ format: 'native' })));
+  invalid.recording.observations.overrides[0].evidence.timestampEdited = false;
+  expect(() => EventImporterJSON.getStreamFromJSON(invalid)).toThrow('Invalid timestamp edit evidence');
+});

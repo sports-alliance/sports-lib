@@ -96,6 +96,8 @@ function validateSampleEvidence(evidence: SampleEvidence): void {
   validateOptionalString(evidence.sourceId);
   validateOptionalString(evidence.sensorId);
 
+  if (evidence.timestampEdited !== undefined && evidence.timestampEdited !== true) throw new TypeError('Invalid timestamp edit evidence');
+
   if (evidence.segmentId !== undefined && !validSampleId(evidence.segmentId) || evidence.discontinuityBefore !== undefined && evidence.discontinuityBefore !== true && evidence.discontinuityBefore !== false)
     throw new TypeError('Invalid native segment evidence');
 

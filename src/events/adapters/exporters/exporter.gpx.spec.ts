@@ -501,7 +501,7 @@ it.each([DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataHeartRate.type
       const separated = source !== DataHeartRate.type || timing === 'exact';
       expect(points.map(point => sensor(point, 'hr'))).toEqual(separated ? ['120', undefined] : [undefined]);
 
-      if (source !== DataHeartRate.type) expect(new xmldom.DOMParser().parseFromString(xml, 'text/xml').getElementsByTagName('trkseg')).toHaveLength(2);
+      if (source !== DataHeartRate.type) expect(new xmldom.DOMParser().parseFromString(xml, 'text/xml').getElementsByTagName('trkseg').length).toBe(2);
     }
   }
 });
@@ -558,4 +558,81 @@ it.each(['03:20:00.000123', '03:20:00.000000'])('keeps decimal UTC on a short fi
 
   const points = xmlPoints(await new EventExporterGPX({ timing: 'exact' }).getAsString(event));
   expect(points.map(point => text(point, 'time'))).toEqual(['2020-01-01T03:19:59.500123Z', `2020-01-01T${terminal}Z`]);
+});
+
+it.each(['update', 'replace'] as const)('retains the fractional second boundary after a value-only coordinate edit (%s)', async operation => {
+  const xml = `<gpx version="1.1" creator="Synthetic" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>${['00.000000', '00.400000', '01.000300'].map((time, index) => `<trkpt lat="${index}" lon="${index + 1}"><time>2020-01-01T00:00:${time}Z</time>${index === 1 ? '<extensions><power>123</power></extensions>' : ''}</trkpt>`).join('')}</trkseg></trk></gpx>`;
+  let event = await EventImporterGPX.getFromString(xml, xmldom.DOMParser, new ActivityParsingOptions({ generateUnitStreams: false }));
+
+  for (const start of [0.1, 0.2]) {
+    const activity = event.getFirstActivity(), clock = activity.getRecordingTimeline!();
+    activity.cropPrecise!({ start, end: clock.end - clock.start });
+    event = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)));
+  }
+
+  const latitude = event.getFirstActivity().getStream(DataLatitudeDegrees.type);
+
+  if (!isNativeStream(latitude)) throw new Error('Expected native coordinates');
+  const samples = latitude.getSamples();
+
+  if (operation === 'update') latitude.updateSample!(samples[1].id, 3);
+  else latitude.replaceSamples!([samples[0], { ...samples[1], value: 3 }]);
+
+  for (const input of [event, EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)))]) {
+    for (const timing of ['second', 'exact'] as const) {
+      const points = xmlPoints(await new EventExporterGPX({ timing }).getAsString(input));
+      expect(points.map(point => text(point, 'time'))).toEqual(['2020-01-01T00:00:00.400000Z', '2020-01-01T00:00:01.000300Z']);
+      expect(points.map(point => text(point, 'power'))).toEqual(['123', undefined]);
+      expect(points.map(point => point.getAttribute('lat'))).toEqual(['1', '3']);
+    }
+  }
+});
+
+it.each([false, true])('does not associate separately imported TCX Tracks with conflicting original laps (selective=%s)', async selective => {
+  const time = (second: number) => `2020-01-01T00:00:0${second}.000Z`;
+  const point = (second: number, fields: string) => `<Trackpoint><Time>${time(second)}</Time>${fields}</Trackpoint>`;
+  const track = (...points: string[]) => `<Track>${points.join('')}</Track>`;
+  const lap = (second: number, ...tracks: string[]) => `<Lap StartTime="${time(second)}">${tracks.join('')}</Lap>`;
+  const gps = (n: number) => `<Position><LatitudeDegrees>${n}</LatitudeDegrees><LongitudeDegrees>${n + 10}</LongitudeDegrees></Position>`;
+  const heart = (n: number) => `<HeartRateBpm><Value>${n}</Value></HeartRateBpm>`;
+  const distance = (n: number) => `<DistanceMeters>${n}</DistanceMeters>`;
+  const document = (laps: string[]) => new xmldom.DOMParser().parseFromString(`<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities><Activity Sport="Biking">${laps.join('')}</Activity></Activities></TrainingCenterDatabase>`, 'application/xml');
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes: selective ? [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataHeartRate.type] : undefined } });
+  const coordinates = await EventImporterTCX.getFromXML(document([lap(0, track(point(0, distance(0))), track(point(1, gps(1)), point(2, gps(2))))]), options);
+  const sensorEvent = await EventImporterTCX.getFromXML(document([lap(0, track(point(0, heart(120)))), lap(1, track(point(1, heart(121)), point(2, heart(122))), track(point(3, distance(3))))]), options);
+  const destination = coordinates.getFirstActivity(), source = sensorEvent.getFirstActivity().getStream(DataHeartRate.type), latitude = destination.getStream(DataLatitudeDegrees.type);
+
+  if (!isNativeStream(source) || !isNativeStream(latitude)) throw new Error('Expected native TCX');
+  expect(latitude.getSamples()[0].evidence).toMatchObject({ sourceTrackId: 1, sourceLapId: 0, segmentId: 1 });
+  expect(source.getSamples()[1].evidence).toMatchObject({ sourceTrackId: 1, sourceLapId: 1, segmentId: 0 });
+  destination.addStream(source.clone());
+
+  for (const input of [coordinates, EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(coordinates)))]) {
+    for (const timing of ['second', 'exact'] as const) {
+      expect(xmlPoints(await new EventExporterGPX({ timing }).getAsString(input)).map(point => sensor(point, 'hr'))).toEqual([undefined, undefined]);
+    }
+  }
+});
+
+it.each([DataLatitudeDegrees.type, DataLongitudeDegrees.type, 'both'])('retains sequence breaks between tied coordinate observations (%s)', async source => {
+  const event = nativeEvent(1000), a = event.getFirstActivity();
+
+  const position = (type: string) => Stream.fromSamples(type, [
+    { id: 'before', time: 500, value: 1 }, { id: 'after', time: 500, value: 2, evidence: type === source || source === 'both' ? { discontinuityBefore: true } : undefined }
+  ]);
+
+  a.addStreams([
+    position(DataLatitudeDegrees.type), position(DataLongitudeDegrees.type),
+    Stream.fromSamples(DataHeartRate.type, [{ time: 400, value: 120 }, { time: 500, value: 121 }, { time: 600, value: 122 }])
+  ]);
+
+  for (const input of [event, EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)))]) {
+    for (const timing of ['second', 'exact'] as const) {
+      const xml = await new EventExporterGPX({ timing }).getAsString(input);
+      const points = xmlPoints(xml);
+      expect(new xmldom.DOMParser().parseFromString(xml, 'text/xml').getElementsByTagName('trkseg').length).toBe(2);
+      expect(points.map(point => [point.getAttribute('lat'), point.getAttribute('lon')])).toEqual([['1', '1'], ['2', '2']]);
+      expect(points.map(point => sensor(point, 'hr'))).toEqual(timing === 'second' ? ['120', '122'] : [undefined, undefined]);
+    }
+  }
 });

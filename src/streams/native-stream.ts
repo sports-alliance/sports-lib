@@ -21,6 +21,8 @@ export interface SampleEvidence {
   readonly sourceClockTimeMs?: number;
   readonly discontinuityBefore?: boolean;
   readonly precisionMs?: number;
+  /** The timestamp itself was inserted or changed by an identity-based edit. */
+  readonly timestampEdited?: true;
   readonly acquisitionPosition?: number;
   readonly sourceCounter?: number;
   /** Original FIT time128 ticks, retained without interpreting them as a timestamp offset. */
@@ -154,7 +156,7 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   const ownedInterval: SampleEvidence['interval'] = intervalFields && Object.freeze(intervalSupport ? { ...intervalFields, support: intervalSupport } : intervalFields);
 
   const owned = {
-    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue']),
+    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'timestampEdited', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue']),
     interval: ownedInterval,
     coordinateQuality: coordinateQuality && Object.freeze(copyFields(coordinateQuality, ['horizontalAccuracy', 'verticalAccuracy', 'hdop', 'vdop', 'pdop', 'satellites', 'fix']))
   };
@@ -177,6 +179,8 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   }
 
   if (owned.sourceValue !== undefined && !Number.isFinite(owned.sourceValue)) throw new RangeError('Invalid original source value');
+
+  if (owned.timestampEdited !== undefined && owned.timestampEdited !== true) throw new RangeError('Invalid timestamp edit evidence');
 
   if (owned.precisionMs !== undefined && !positiveFinite(owned.precisionMs))
     throw new RangeError('Invalid sample precision');
@@ -294,6 +298,7 @@ class ScalarSampleEvidence {
   constructor(private readonly length: number) {}
 
   add(index: number, evidence: SampleEvidence): boolean {
+    if (evidence.timestampEdited !== undefined) return false;
     const { sourceCounter, sourceTime128, coordinateQuality, sensorId, sourceTrackId, sourceLapId, segmentId, sourceRecordId, sourceSnapshotId, sourceClockTimeMs } = evidence;
 
     // Ordinary TCX track ownership is dense. Retain the identifiers without a per-observation object.

@@ -1736,6 +1736,10 @@ from being emitted for one activity.
 
 Use `importFromSuunto(suuntoJson)` for Suunto JSON. Use `importFromJSON(eventJson)` only for Sports Lib's native `EventJSONInterface` representation.
 
+DeviceLog JSON retains source-timed direct sensor observations, including the original HR readings when the
+qualifying IBI-derived HR override supplies the consumer stream. See [Suunto DeviceLog observations](native-streams.md#suunto-devicelog-observations)
+for source identity, GPS evidence, pause boundaries and the raw-beat distinction.
+
 Suunto JSON/SML activity and lap windows without `PauseDuration` supply active time, not elapsed time.
 Elapsed time comes from the owning interval; an explicit elapsed/pause pair retains its supplied semantics.
 Negative pauses are never emitted. An impossible active summary can be recovered from an explicit Activity start

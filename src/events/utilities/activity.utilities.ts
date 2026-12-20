@@ -3783,7 +3783,7 @@ export class ActivityUtilities {
       // Retain that ordering while keeping the same recording and attachment reference.
       const sourceId = sourceStream.getNativeTimingEvidence()?.sourceId;
 
-      if (!hasNativeRecording(sourceStream) || sourceId?.startsWith('fit:') || sourceId?.startsWith('gpx:')) {
+      if (!hasNativeRecording(sourceStream) || sourceId?.startsWith('fit:') || sourceId?.startsWith('gpx:') || sourceId?.startsWith('suunto:')) {
         activity.removeStream(sourceStream);
         activity.addStream(sourceStream);
       }
@@ -3974,7 +3974,7 @@ export class ActivityUtilities {
 
       const sourceId = isNativeStream(stream) ? stream.getNativeTimingEvidence()?.sourceId : undefined;
 
-      if (sourceId?.startsWith('gpx:') || sourceId?.startsWith('tcx:')) {
+      if (sourceId?.startsWith('gpx:') || sourceId?.startsWith('tcx:') || sourceId?.startsWith('suunto:')) {
         activity.removeStream(stream);
         activity.addStream(stream);
         continue;

@@ -12,6 +12,7 @@ import { DataDepthMax } from '../../../../data/data.depth-max';
 import { DataDistance } from '../../../../data/data.distance';
 import { DataDuration } from '../../../../data/data.duration';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
+import { hasNativeRecording, isInternalStream } from '../../../../streams/stream-views';
 
 const origin = Date.parse('2026-01-01T00:00:00Z');
 const time = (seconds: number) => new Date(origin + seconds * 1000).toISOString();
@@ -58,15 +59,18 @@ describe('Suunto diving event summaries', () => {
       expect(event.getStat(DataDepthMax.type)?.getValue()).toBe(8);
       expect(event.getStat(DataDistance.type)?.getValue()).toBe(sports.length * 10);
       expect(event.getStat(DataDuration.type)?.getValue()).toBe(sports.length * 2);
-      for (const [index, activity] of event.getActivities().entries()) {
+
+      for (const activity of event.getActivities()) {
         for (const type of terrain) expect(activity.getStat(type.type)).toBeUndefined();
-        // Adjacent legs retain their shared boundary sample under the existing importer policy.
-        expect(activity.getStreamData(DataAltitude.type).filter(Number.isFinite)).toEqual(
-          index < sports.length - 1 ? [10, 14, 10] : [10, 14]
-        );
-        expect(activity.getStreamData(DataDepth.type).filter(Number.isFinite)).toEqual(
-          index < sports.length - 1 ? [4, 8, 4] : [4, 8]
-        );
+        // A shared boundary point belongs to the later leg only.
+
+        for (const [type, values] of [[DataAltitude.type, [10, 14]], [DataDepth.type, [4, 8]]] as const) {
+          const stream = activity.getStream(type);
+
+          if (!isInternalStream(stream) || !hasNativeRecording(stream)) throw new Error('Expected native diving recording');
+          expect(stream.getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, values[0]], [1000, values[1]]]);
+          expect(activity.getStreamData(type).filter(Number.isFinite)).toEqual(values);
+        }
       }
       const snapshot = JSON.parse(JSON.stringify(event.toJSON()));
       const restored = EventImporterJSON.getEventFromJSON(snapshot);

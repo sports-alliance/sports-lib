@@ -12,8 +12,9 @@ import {
 export class IBIStream extends Stream {
   private sampleTimes?: number[];
 
-  /** Legacy arrays use cumulative timing. Explicit timestamps preserve gaps and activity offsets. */
-  constructor(data?: (number | null)[], sampleTimes?: readonly number[]) {
+  /** Legacy arrays use cumulative timing. Explicit timestamps preserve gaps and activity offsets.
+   * Importers may mark supplied null beat values as explicitly invalid. */
+  constructor(data?: (number | null)[], sampleTimes?: readonly number[], private nullIsInvalid = false) {
     super('IBI', data);
 
     if (sampleTimes) {
@@ -34,6 +35,7 @@ export class IBIStream extends Stream {
   override setData(data: (number | null)[]): this {
     super.setData(data);
     this.sampleTimes = undefined;
+    this.nullIsInvalid = false;
 
     return this;
   }
@@ -43,7 +45,7 @@ export class IBIStream extends Stream {
 
     if (this.getData !== Stream.prototype.getData) throw new Error('Custom display requires clone()');
 
-    const result = new IBIStream(this.data, this.sampleTimes);
+    const result = new IBIStream(this.data, this.sampleTimes, this.nullIsInvalid);
     result.revision = this.revision;
 
     return result;
@@ -76,7 +78,7 @@ export class IBIStream extends Stream {
         value,
         time,
         index,
-        valid ? 'valid' : value === null ? sampleValidity(value) : 'invalid',
+        valid ? 'valid' : value === null && !this.nullIsInvalid ? sampleValidity(value) : 'invalid',
         this.sampleTimes ? 'recorded' : 'unknown',
         valid ? { interval: { direction: 'ending', durationMs: value! } } : undefined
       );

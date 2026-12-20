@@ -8,21 +8,9 @@ import { DataAltitude } from '../../../../data/data.altitude';
 import { DataCadence } from '../../../../data/data.cadence';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataSpeed } from '../../../../data/data.speed';
-import { DataVerticalSpeed } from '../../../../data/data.vertical-speed';
-import { DataTemperature } from '../../../../data/data.temperature';
-import { DataSeaLevelPressure } from '../../../../data/data.sea-level-pressure';
 import { EventInterface } from '../../../event.interface';
-import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
-import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { DataPower } from '../../../../data/data.power';
-import { DataGPSAltitude } from '../../../../data/data.altitude-gps';
-import { DataAbsolutePressure } from '../../../../data/data.absolute-pressure';
-import { DataEHPE } from '../../../../data/data.ehpe';
-import { DataEVPE } from '../../../../data/data.evpe';
-import { DataNumberOfSatellites } from '../../../../data/data.number-of-satellites';
-import { DataSatellite5BestSNR } from '../../../../data/data.satellite-5-best-snr';
 import { IntensityZones } from '../../../../intensity-zones/intensity-zones';
-import { filterRRHeartRate } from '../../../utilities/rr-heart-rate';
 import { collectRRIntervals, isRRIntervalInBounds } from '../../../utilities/rr-timing';
 import { ImporterSuuntoActivityIds } from './importer.suunto.activity.ids';
 import { ImporterSuuntoDeviceNames } from './importer.suunto.device.names';
@@ -73,9 +61,6 @@ import { DataPaceMax } from '../../../../data/data.pace-max';
 import { DataPaceMin } from '../../../../data/data.pace-min';
 import { DataTimerTime } from '../../../../data/data.timer-time';
 import { DataFusedAltitude } from '../../../../data/data.fused-altitude';
-import { DataBatteryCharge } from '../../../../data/data.battery-charge';
-import { DataBatteryCurrent } from '../../../../data/data.battery-current';
-import { DataBatteryVoltage } from '../../../../data/data.battery-voltage';
 import { convertSpeedToPace, isNumber, isNumberOrString } from '../../../utilities/helpers';
 import { EventUtilities } from '../../../utilities/event.utilities';
 import { DataAltiBaroProfile } from '../../../../data/data.alti-baro-profile';
@@ -89,6 +74,9 @@ import { DataHeartRateUsed } from '../../../../data/data.heart-rate-used';
 import { DataPowerPodUsed } from '../../../../data/data.power-pod-used';
 import { DynamicDataLoader } from '../../../../data/data.store';
 import { IBIStream } from '../../../../streams/ibi-stream';
+import { addImportedObservations, addImportedRecordedColumns } from '../import-observations';
+import { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
+import { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { DataSteps } from '../../../../data/data.steps';
 import { DataPoolLength } from '../../../../data/data.pool-length';
 import { DataDeviceLocation } from '../../../../data/data.device-location';
@@ -108,7 +96,6 @@ import { DataSpeedZoneTwoDuration } from '../../../../data/data.speed-zone-two-d
 import { DataSpeedZoneThreeDuration } from '../../../../data/data.speed-zone-three-duration';
 import { DataSpeedZoneFourDuration } from '../../../../data/data.speed-zone-four-duration';
 import { DataSpeedZoneFiveDuration } from '../../../../data/data.speed-zone-five-duration';
-import { DataGroundContactTime } from '../../../../data/data.ground-contact-time';
 import { DataGroundContactTimeAvg } from '../../../../data/data.ground-contact-time-avg';
 import { DataGroundContactTimeMax } from '../../../../data/data.ground-contact-time-max';
 import { DataGroundContactTimeMin } from '../../../../data/data.ground-contact-time-min';
@@ -124,7 +111,6 @@ import {
   DataRunningFlightTimeMax,
   DataRunningFlightTimeMin
 } from '../../../../data/data.running-dynamics';
-import { DataVerticalOscillation } from '../../../../data/data.vertical-oscillation';
 import { DataVerticalOscillationAvg } from '../../../../data/data.vertical-oscillation-avg';
 import { DataVerticalOscillationMax } from '../../../../data/data.vertical-oscillation-max';
 import { DataVerticalOscillationMin } from '../../../../data/data.vertical-oscillation-min';
@@ -139,7 +125,6 @@ import { DataFitnessAge } from '../../../../data/data.fitness-age';
 import { DataMaxHRSetting } from '../../../../data/data.max-hr-setting';
 import { DataStamina, DataStaminaMin } from '../../../../data/data.stamina';
 
-import { DataDepth } from '../../../../data/data.depth';
 import { DataDepthMax } from '../../../../data/data.depth-max';
 import { FileType } from '../../file-type.enum';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
@@ -150,8 +135,7 @@ import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import {
   getStreamSelectionFromOptions,
   isStreamTypeAllowedForImport,
-  pruneActivityStreamsBySelection,
-  StreamSelection
+  pruneActivityStreamsBySelection
 } from '../../../../streams/stream.selection';
 import {
   DataEstimatedSustainableDistance,
@@ -159,8 +143,6 @@ import {
 } from '../../../../data/data.estimated-sustainable-distance';
 
 export class EventImporterSuuntoJSON {
-  private static readonly MIN_VALID_RR_SAMPLES_FOR_HR_OVERRIDE = 10;
-
   /** Import recorded timer events and leg-owned zones. Workout speed limits are
    * shared only across one sport; mixed-sport legs require their own limits.
    * Window active time is distinct from elapsed time. Contradictory timing needs
@@ -176,7 +158,7 @@ export class EventImporterSuuntoJSON {
     jsonString: string,
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT
   ): Promise<EventInterface> {
-    return new Promise((resolve, _reject) => {
+    return import('./suunto-native-records').then(({ readSuuntoRecords, selectSuuntoRecords, suuntoPauseRanges, deriveSuuntoHeartRate, addSuuntoNativeStreams }) => {
       const eventJSONObject = JSON.parse(jsonString);
       const streamSelection = getStreamSelectionFromOptions(options);
       // debugger;
@@ -424,67 +406,36 @@ export class EventImporterSuuntoJSON {
         });
       }
 
-      // Add the samples that belong to the activity and the ibi data.
-      activities.forEach((activity: ActivityInterface) => {
+      const records = readSuuntoRecords(eventJSONObject.DeviceLog.Samples);
+      const wantsIBI = isStreamTypeAllowedForImport('IBI', streamSelection);
+      // HR contributes to the historical fill clock of these sensors even when
+      // only that sensor is requested. An IBI-only query still skips HR filtering.
+      const wantsHeartRateClock = [DataHeartRate.type, DataAltitude.type, DataCadence.type].some(type => isStreamTypeAllowedForImport(type, streamSelection));
+      const rrSource = eventJSONObject.DeviceLog['R-R'];
+      const headerStart = new Date(eventJSONObject.DeviceLog.Header?.DateTime).getTime();
+      const sourceStart = Number.isFinite(headerStart) ? headerStart : activities[0].startDate.getTime();
+
+      const recorded = rrSource?.Data && (wantsIBI || wantsHeartRateClock) ? collectRRIntervals(
+        Array.isArray(rrSource.Batches) ? rrSource.Batches : [{ time: sourceStart, intervals: rrSource.Data }], sourceStart
+      ) : undefined;
+
+      activities.forEach((activity, index) => {
         this.addTimerEvents(activity, eventJSONObject.DeviceLog.Samples);
-        // Get the samples that belong to this activity
-        const activitySamples = eventJSONObject.DeviceLog.Samples.filter(
-          (sample: any) =>
-            new Date(sample.TimeISO8601) >= activity.startDate && new Date(sample.TimeISO8601) <= activity.endDate
-        );
 
-        // debugger;
+        const activitySamples = selectSuuntoRecords(records, activity, activityStartEventSamples[index]?.TimeISO8601,
+          activityStartEventSamples[index + 1]?.TimeISO8601, activityStartEventSamples.length && index === activities.length - 1 ? stopEventSample?.TimeISO8601 : undefined);
 
-        // Check if there is fused Location
-        activity.addStat(new DataFusedLocation(false));
-        activity.addStat(
-          new DataFusedLocation(activitySamples.filter((sample: any) => this.hasFusedLocData(sample)).length > 0)
-        );
+        activity.addStat(new DataFusedLocation(activitySamples.some(({ sample }) => this.hasFusedLocData(sample))));
+        const selected = recorded?.filter(sample => isRRIntervalInBounds(sample, +activity.startDate, +activity.endDate)) ?? [];
+        const ibiData = selected.map(sample => sample.interval);
+        const sampleTimes = selected.map(sample => sample.time - +activity.startDate);
+        const derived = wantsHeartRateClock ? deriveSuuntoHeartRate(+activity.endDate - +activity.startDate, ibiData, sampleTimes) : [];
+        const pauses = suuntoPauseRanges(records, activity, timingSource.conflictingPauses);
+        addSuuntoNativeStreams(activity, activitySamples, pauses, derived, streamSelection?.importAllowSet, addImportedRecordedColumns,
+          addImportedObservations, retainImportedSourceEvidence, captureImportedSensorFillTimes);
 
-        // Should filter on type and create the samples
-        this.setStreamsForActivity(activity, activitySamples, streamSelection);
+        if (wantsIBI && recorded) activity.addStream(new IBIStream(ibiData.map(value => Number.isFinite(value) ? value : null), sampleTimes, true));
       });
-
-      // Add the ibiData
-      if (
-        eventJSONObject.DeviceLog['R-R'] &&
-        eventJSONObject.DeviceLog['R-R'].Data &&
-        (isStreamTypeAllowedForImport('IBI', streamSelection) ||
-          isStreamTypeAllowedForImport(DataHeartRate.type, streamSelection))
-      ) {
-        const source = eventJSONObject.DeviceLog['R-R'];
-        const headerStart = new Date(eventJSONObject.DeviceLog.Header?.DateTime).getTime();
-        const sourceStart = Number.isFinite(headerStart) ? headerStart : activities[0].startDate.getTime();
-        const recorded = collectRRIntervals(
-          Array.isArray(source.Batches) ? source.Batches : [{ time: sourceStart, intervals: source.Data }],
-          sourceStart
-        );
-        activities.forEach((activity: ActivityInterface) => {
-          const selected = recorded.filter(
-            sample => isRRIntervalInBounds(sample, +activity.startDate, +activity.endDate)
-          );
-          const ibiData = selected.map(sample => sample.interval);
-          const sampleTimes = selected.map(sample => sample.time - activity.startDate.getTime());
-          // Override HR from RR only if we get enough plausible samples after filtering.
-          const hrSamplesFromIBI = isStreamTypeAllowedForImport(DataHeartRate.type, streamSelection)
-            ? this.getHRSamplesFromIBIData(activity, ibiData, sampleTimes)
-            : [];
-          if (hrSamplesFromIBI.length > this.MIN_VALID_RR_SAMPLES_FOR_HR_OVERRIDE) {
-            const existingHRStream = activity.getAllStreams().find(stream => stream.type === DataHeartRate.type);
-            if (existingHRStream) {
-              activity.removeStream(existingHRStream);
-            }
-            this.setStreamsForActivity(activity, hrSamplesFromIBI, streamSelection);
-          }
-          if (isStreamTypeAllowedForImport('IBI', streamSelection))
-            activity.addStream(
-              new IBIStream(
-                ibiData.map(value => (Number.isFinite(value) ? value : null)),
-                sampleTimes
-              )
-            );
-        });
-      }
 
       // Create an event
       // @todo check if start and end date can derive from the json
@@ -539,7 +490,8 @@ export class EventImporterSuuntoJSON {
       );
 
       activities.forEach(activity => pruneActivityStreamsBySelection(activity, streamSelection));
-      resolve(event);
+
+      return event;
     });
   }
 
@@ -668,59 +620,6 @@ export class EventImporterSuuntoJSON {
         }
       }
       activity.intensityZones.push(zones);
-    });
-  }
-
-  private static getHRSamplesFromIBIData(activity: ActivityInterface, ibiData: number[], sampleTimes?: number[]) {
-    const duration = +activity.endDate - +activity.startDate;
-    if (!Number.isFinite(duration) || duration <= 0) return [];
-    let elapsed = 0;
-    const intervals = ibiData.map((interval, index) => {
-      if (Number.isFinite(interval) && interval > 0) elapsed += interval;
-      return { time: sampleTimes?.[index] ?? elapsed, interval };
-    });
-    const samples: { TimeISO8601: string; HR: number }[] = [];
-    let plausible = 0;
-    for (const sample of filterRRHeartRate(intervals, duration)) {
-      if (sample.heartRate === null) continue;
-      const interval = Math.round(sample.interval);
-      if (interval >= 250 && interval <= 2000) plausible++;
-      samples.push({
-        TimeISO8601: new Date(+activity.startDate + sample.time).toISOString(),
-        HR: sample.heartRate / 60
-      });
-    }
-    // Held outputs on out-of-range inputs cannot by themselves justify replacing source HR.
-    return plausible > this.MIN_VALID_RR_SAMPLES_FOR_HR_OVERRIDE ? samples : [];
-  }
-
-  private static setStreamsForActivity(
-    activity: ActivityInterface,
-    samples: any[],
-    streamSelection: StreamSelection | null
-  ): void {
-    // console.log(`Setting streams for activity with ${samples.length} samples`);
-    SuuntoSampleMapper.forEach(sampleMapping => {
-      if (!isStreamTypeAllowedForImport(sampleMapping.dataType, streamSelection)) return;
-      const subjectSamples = <any[]>samples.filter(sample => {
-        const value = sample[sampleMapping.sampleField];
-        return (
-          isNumberOrString(value) && (!sampleMapping.isSampleValueValid || sampleMapping.isSampleValueValid(value))
-        );
-      });
-      // if (sampleMapping.sampleField === 'GroundContactTime') {
-      //    console.log(`GCT Samples found: ${subjectSamples.length}`);
-      // }
-      if (subjectSamples.length) {
-        activity.addStream(activity.createStream(sampleMapping.dataType));
-        subjectSamples.forEach(subjectSample => {
-          activity.addDataToStream(
-            sampleMapping.dataType,
-            new Date(subjectSample.TimeISO8601),
-            sampleMapping.convertSampleValue(subjectSample[sampleMapping.sampleField])
-          );
-        });
-      }
     });
   }
 
@@ -1147,171 +1046,6 @@ export const SuuntoIntensityZonesMapper = [
   {
     dataType: DataSpeed.type,
     sampleField: 'SpeedZones',
-    convertSampleValue: (value: number) => Number(value)
-  }
-];
-
-export const SuuntoSampleMapper: {
-  dataType: string;
-  sampleField: string;
-  convertSampleValue(value: number): number;
-  isSampleValueValid?(value: unknown): boolean;
-}[] = [
-  {
-    dataType: DataLatitudeDegrees.type,
-    sampleField: 'Latitude',
-    convertSampleValue: (value: number) => Number(value * (180 / Math.PI))
-  },
-  {
-    dataType: DataLongitudeDegrees.type,
-    sampleField: 'Longitude',
-    convertSampleValue: (value: number) => Number(value * (180 / Math.PI))
-  },
-  {
-    dataType: DataHeartRate.type,
-    sampleField: 'HR',
-    convertSampleValue: (value: number) => Number(value * 60)
-  },
-  {
-    dataType: DataDistance.type,
-    sampleField: 'Distance',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataAbsolutePressure.type,
-    sampleField: 'AbsPressure',
-    convertSampleValue: (value: number) => Number(value / 100)
-  },
-  {
-    dataType: DataSeaLevelPressure.type,
-    sampleField: 'SeaLevelPressure',
-    convertSampleValue: (value: number) => Number(value / 100)
-  },
-  {
-    dataType: DataGPSAltitude.type,
-    sampleField: 'GPSAltitude',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataAltitude.type,
-    sampleField: 'Altitude',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataCadence.type,
-    sampleField: 'Cadence',
-    convertSampleValue: (value: number) => Number(value * 60)
-  },
-  {
-    dataType: DataPower.type,
-    sampleField: 'Power',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataSpeed.type,
-    sampleField: 'Speed',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataTemperature.type,
-    sampleField: 'Temperature',
-    convertSampleValue: (value: number) => Number(value - 273.15)
-  },
-  {
-    dataType: DataVerticalSpeed.type,
-    sampleField: 'VerticalSpeed',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataEHPE.type,
-    sampleField: 'EHPE',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataEVPE.type,
-    sampleField: 'EVPE',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataNumberOfSatellites.type,
-    sampleField: 'NumberOfSatellites',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataSatellite5BestSNR.type,
-    sampleField: 'Satellite5BestSNR',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataBatteryCharge.type,
-    sampleField: 'BatteryCharge',
-    convertSampleValue: (value: number) => Number(value * 100)
-  },
-  {
-    dataType: DataBatteryCurrent.type,
-    sampleField: 'BatteryCurrent',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataBatteryVoltage.type,
-    sampleField: 'BatteryVoltage',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataStamina.type,
-    sampleField: 'Endurance',
-    convertSampleValue: (value: number) => Number(value),
-    isSampleValueValid: value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 100
-  },
-  {
-    dataType: DataEstimatedSustainableDistance.type,
-    sampleField: 'EnduranceDistance',
-    convertSampleValue: (value: number) => Number(value),
-    isSampleValueValid: value => typeof value === 'number' && Number.isFinite(value) && value >= 0
-  },
-  {
-    dataType: DataVerticalOscillation.type,
-    sampleField: 'VerticalOscillation',
-    convertSampleValue: (value: number) => Number(value * 1000) // Convert m to mm
-  },
-  {
-    dataType: DataGroundContactTime.type,
-    sampleField: 'GroundContactTime',
-    convertSampleValue: (value: number) => Number(value * 1000) // Convert s to ms
-  },
-  {
-    dataType: DataGroundContactTimeBalanceLeft.type,
-    sampleField: 'LeftGroundContactBalance',
-    convertSampleValue: (value: number) => Number(value),
-    isSampleValueValid: (value: unknown) => {
-      const numericValue = Number(value);
-      return Number.isFinite(numericValue) && numericValue >= 0 && numericValue <= 100;
-    }
-  },
-  {
-    dataType: DataGroundContactTimeBalanceRight.type,
-    sampleField: 'RightGroundContactBalance',
-    convertSampleValue: (value: number) => Number(value),
-    isSampleValueValid: (value: unknown) => {
-      const numericValue = Number(value);
-      return Number.isFinite(numericValue) && numericValue >= 0 && numericValue <= 100;
-    }
-  },
-  {
-    dataType: DataRunningFlightTime.type,
-    sampleField: 'FlightTime',
-    convertSampleValue: (value: number) => Number(value * 1000), // Convert s to ms
-    isSampleValueValid: (value: unknown) => Number.isFinite(Number(value)) && Number(value) > 0
-  },
-  {
-    dataType: DataContactTimeToFlightTimeRatio.type,
-    sampleField: 'ContactTimeRatio',
-    convertSampleValue: (value: number) => Number(value),
-    isSampleValueValid: (value: unknown) => Number.isFinite(Number(value)) && Number(value) > 0
-  },
-  {
-    dataType: DataDepth.type,
-    sampleField: 'Depth',
     convertSampleValue: (value: number) => Number(value)
   }
 ];

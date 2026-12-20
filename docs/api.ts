@@ -815,6 +815,7 @@ export { analyzeActivityRR } from '../src/events/utilities/activity-rr';
 export { RRHeartRateFilter, filterRRHeartRate } from '../src/events/utilities/rr-heart-rate';
 export type { RRHeartRateSample } from '../src/events/utilities/rr-heart-rate';
 /** Irregular IBI stream supporting explicit elapsed end timestamps and timestamp-based activity cropping.
+ * Explicitly imported invalid null beat values remain distinguishable in native reads.
  * @category Streams
  */
 export { IBIStream } from '../src/streams/ibi-stream';

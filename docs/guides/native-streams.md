@@ -1,7 +1,7 @@
 # Native timestamped activity streams (24.0 foundation)
 
 The native stream foundation introduces activity-relative milliseconds and preserves supplied observations before
-projection. FIT, GPX and TCX activity imports now retain native observations and source evidence. Other import adapters,
+projection. FIT, GPX, TCX and Suunto DeviceLog JSON activity imports now retain native observations and source evidence. Other import adapters,
 editing, transfer and versioned native JSON are continuing data-preservation work. Existing calculations still use
 their established compatibility representations pending the native calculation migration.
 
@@ -147,6 +147,31 @@ TCX activity imports retain source timestamps, including available fractional mi
 Each timed observation retains its zero-based `sourceTrackId` within the activity and `sourceLapId`. For activity recordings with multiple Tracks inside a lap, `segmentId` and `getNativeTimingEvidence().recordingSegments` identify structural continuity groups and bounds. Continuity groups follow chronological Track bounds independently of XML Track order. An ordinary lap boundary alone continues the preceding lap’s Track with the latest chronological endpoint, including when a shorter Track is nested within it. If multiple Tracks share that endpoint, each metric continues from the Track owning its last explicitly supplied field at the shared time. A metric without a supplied endpoint does not acquire an inferred continuation. Native custom sampling respects the original Track breaks. Compatibility sensor filling is local to the same group, and existing distance-derived speed intervals do not bridge Track breaks or explicit invalid distance observations even when a later valid endpoint shares a projected grid slot. Exact duplicate timestamps retain their last explicitly supplied field owner. The precise native distance calculation and geographic movement engine remain scheduled for calculation migration.
 
 Direct valid cadence retains precedence over the wrapped RunCadence alternative. Recorded TPX speed retains precedence over eligible exporter-specific speed layouts, including the recognized COROS km/h conversion. Native source observations preserve genuine zero power, cadence and speed, explicit invalid readings and field omission separately. Eligible blank cadence remains missing evidence and does not erase another supplied reading. Timed observations outside the activity Date bounds remain available through native reads. Compatibility Time, display and legacy calculation support are restricted to the activity bounds, including the fractional remainder of the final recorded Date millisecond. Eligible suppressed alternatives and invalid-only fields are readable through `ActivityUtilities.getImportedSourceEvidence(activity, type)`. The activity's existing cadence-to-stroke-rate semantics apply to native recordings and detached evidence. Saved projected activity JSON remains readable. Reparse original TCX to recover native evidence and refresh dependent summaries.
+
+## Suunto DeviceLog observations
+
+Suunto JSON retains each timed sensor observation with the available fractional timestamp, zero-based
+`sourceRecordId` in the DeviceLog and `sourceSnapshotId` identifying the first occurrence of an equal complete
+non-clock payload. These IDs are independent of stream selection. Equality alone does not classify an observation
+as stale. When `UTC` is supplied separately, `sourceClockTimeMs` retains its activity-relative timestamp without
+assuming that it describes every sensor’s acquisition clock.
+
+The primary latitude and longitude pair is converted from radians to degrees atomically. Stationary zero coordinates
+are valid. Independently supplied `GPSLatitude` and `GPSLongitude` fields retain their original numerical values via
+`ActivityUtilities.getImportedSourceEvidence(activity, 'suunto:GPSLatitude')` and the corresponding longitude key.
+Those source fields do not establish another canonical coordinate stream or a unit interpretation. Supplied positioning
+quality remains attached to its timed evidence, including quality-only observations. Invalid-only and quality-only
+recordings remain accessible via `ActivityUtilities.getImportedSourceEvidence(activity, type)`. The later leg owns
+a point at a shared activity boundary. Explicit, unambiguous pause events are retained as activity-relative ranges.
+
+The existing qualifying IBI-derived HR override continues to use the established causal filter and more than ten plausible
+beat observations. Its native HR samples have `origin: 'ibi-derived'` and their beat-ending times. Original recorded HR
+remains separately accessible through `ActivityUtilities.getImportedSourceEvidence(activity, DataHeartRate.type)` when
+that override applies. Otherwise the native HR stream uses the direct sensor readings. Raw IBI is independent of the HR
+stream and compatibility chart. Invalid supplied beats retain their original position in an imported raw IBI stream.
+Legacy cumulative IBI arrays continue to work. Full and selective imports retain each requested sensor's original
+observations and compatibility fill clock. Reparse original DeviceLog JSON to recover this evidence from older projected
+activity JSON. Native serialization and transfer remain subsequent data-preservation work.
 
 ## Checkpoint comparisons
 

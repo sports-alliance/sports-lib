@@ -339,3 +339,22 @@ it('orders Tracks that begin together by their bounds while keeping tied field s
   expect(full.getStreamData(DataSpeed.type)).toEqual([null,null,2,null,null,2,2]);
   expect(selected.getStreamData(DataSpeed.type)).toEqual(full.getStreamData(DataSpeed.type));
 });
+
+it.each([[false,false],[false,true],[true,false],[true,true]])('continues the preceding lap from its chronological terminal Track (reversed=%s, absentEndpoint=%s)', async (reversed, absentEndpoint) => {
+  const p = (second: string, meter: number, rate: number) => point(second, coordinates(1,2) + distance(meter) + hr(rate));
+  const long = track(p('00',0,100),p('01',2,102),absentEndpoint ? point('06',coordinates(1,2)) : p('06',12,112));
+  const nested = track(p('02',4,104),p('03',6,106));
+  const laps = [lap('00', ...(reversed ? [nested,long] : [long,nested])),lap('07',track(p('07',14,114),p('08',16,116)))];
+  const full = await activity(laps), selected = await activity(laps,[DataSpeed.type,DataHeartRate.type,DataDistance.type]);
+  const d = native(full,DataDistance.type), heart = native(full,DataHeartRate.type);
+  expect(d.getSamples().map(s => s.evidence?.segmentId)).toEqual(absentEndpoint ? [0,0,1,1,0,0] : [0,0,1,1,0,0,0]);
+  const longId = reversed ? 1 : 0, nestedId = reversed ? 0 : 1;
+  const trackIds = [longId, longId, nestedId, nestedId, ...(absentEndpoint ? [] : [longId]), 2, 2];
+  expect(d.getSamples().map(s => s.evidence?.sourceTrackId)).toEqual(trackIds);
+  expect(d.getNativeTimingEvidence()?.recordingSegments).toEqual([{id:0,start:0,end:8000},{id:1,start:2000,end:3000}]);
+  expect(full.getStreamData(DataSpeed.type)).toEqual([null,2,null,2,null,null,null,absentEndpoint?null:2,2]);
+  expect(selected.getStreamData(DataSpeed.type)).toEqual(full.getStreamData(DataSpeed.type));
+  expect(native(selected,DataDistance.type).getSamples()).toEqual(d.getSamples());
+  expect(native(selected,DataHeartRate.type).getSamples()).toEqual(heart.getSamples());
+  expect(heart.getSampledData({resolution:1000,fill:'linear'})).toEqual([100,102,104,106,null,null,absentEndpoint?null:112,114,116]);
+});

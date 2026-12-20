@@ -33,7 +33,6 @@ interface TimedTrack {
   first: XMLPointTime;
   last: XMLPointTime;
   points: TCXPoint[];
-  sourceLapId: number;
 }
 
 function compareTime(left: XMLPointTime, right: XMLPointTime): number {
@@ -43,10 +42,11 @@ function compareTime(left: XMLPointTime, right: XMLPointTime): number {
 /** Assign chronological continuity groups without changing original Track and observation identities. */
 export function readTCXTracks(laps: readonly Element[]) {
   const points: TCXPoint[] = [];
-  const timedTracks: TimedTrack[] = [];
-  let sourceTrackId = 0, hasGpsData = false;
+  let sourceTrackId = 0, hasGpsData = false, nextSegmentId = 0, continuation = 0;
 
   for (let sourceLapId = 0; sourceLapId < laps.length; sourceLapId++) {
+    const timedTracks: TimedTrack[] = [];
+
     for (const track of getTCXTracks(laps[sourceLapId])) {
       const trackPoints: TCXPoint[] = [];
       let first: XMLPointTime | undefined, last: XMLPointTime | undefined;
@@ -67,23 +67,29 @@ export function readTCXTracks(laps: readonly Element[]) {
         }
       }
 
-      if (first && last) timedTracks.push({ first, last, points: trackPoints, sourceLapId });
+      if (first && last) timedTracks.push({ first, last, points: trackPoints });
       sourceTrackId++;
+    }
+
+    timedTracks.sort((a, b) => compareTime(a.first, b.first) || compareTime(a.last, b.last));
+    let terminal: XMLPointTime | undefined;
+
+    for (let trackIndex = 0; trackIndex < timedTracks.length; trackIndex++) {
+      const track = timedTracks[trackIndex];
+      const group = trackIndex === 0 ? continuation : ++nextSegmentId;
+
+      for (const point of track.points) point.segmentId = group;
+
+      // The next ordinary lap continues the Track with the latest endpoint, even
+      // when a later-starting Track is nested inside that recording.
+      if (!terminal || compareTime(track.last, terminal) >= 0) {
+        terminal = track.last;
+        continuation = group;
+      }
     }
   }
 
-  const seenLaps = new Set<number>();
-  let segmentId = 0;
-  timedTracks.sort((a, b) => compareTime(a.first, b.first) || compareTime(a.last, b.last));
-
-  for (const track of timedTracks) {
-    if (seenLaps.has(track.sourceLapId)) segmentId++;
-    seenLaps.add(track.sourceLapId);
-
-    for (const point of track.points) point.segmentId = segmentId;
-  }
-
-  return { points, hasGpsData, hasBreaks: segmentId > 0 };
+  return { points, hasGpsData, hasBreaks: nextSegmentId > 0 };
 }
 
 /** Retain recorded observations before projection. Only requested fields receive columns. */

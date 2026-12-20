@@ -1,3 +1,4 @@
+import { currentEdit, journalWeakMap } from '../../streams/recording-edits';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { NativeObservations, NativeObservationColumns, NativeSample, NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 
@@ -33,4 +34,25 @@ export function importedSourceEvidence(activity: ActivityInterface, type: string
   recording.forEach((value, time, id, validity, origin, evidence) => samples.push(Object.freeze({ value, time, id, validity, origin, evidence })));
 
   return Object.freeze({ samples: Object.freeze(samples), timing: recording.timing });
+}
+
+/** @internal Store exact original evidence without reassigning native sample identities. */
+export function retainImportedNativeSamples(activity: ActivityInterface, type: string, samples: readonly NativeSample[], timing?: NativeTimingEvidence): void {
+  let byType = recordings.get(activity);
+
+  if (!byType) recordings.set(activity, byType = new Map());
+  byType.set(type, new NativeObservations(samples, timing));
+}
+
+/** @internal The native recordings are immutable; only their activity association may change. */
+export function snapshotImportedSourceEvidence(activity: ActivityInterface): void {
+  journalWeakMap(recordings, activity);
+  const byType = recordings.get(activity);
+
+  if (!byType) return;
+  const previous = new Map(byType);
+  currentEdit()?.undo.push(() => {
+    byType.clear();
+    previous.forEach((value, type) => byType.set(type, value));
+  });
 }

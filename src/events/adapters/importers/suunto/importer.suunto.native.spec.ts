@@ -673,3 +673,22 @@ it('inherits a pause across a fractional shared leg boundary and owns resume in 
     expect(native(right,DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual([{start:0.3,end:0.6}]);
   }
 });
+
+
+it.each([undefined, [DataHeartRate.type, DataIBI.type]])('reselects recorded heart rate after editing raw IBI below the eleven-beat threshold (%p)', async selection => {
+  const data = source([activityStart(0), record(0, { HR: 2 }), record(8481, { HR: 2.1 }), stop(8481)], 8.481, { Data: Array(11).fill(771) });
+  const [activity] = (await parse(data, selection)).getActivities();
+  const beats = native(activity, DataIBI.type);
+  const original = ActivityUtilities.getImportedSourceEvidence(activity, DataHeartRate.type);
+  const last = beats.getSamples()[10];
+
+  expect(native(activity, DataHeartRate.type).getSamples()).toHaveLength(11);
+  expect(original?.samples.map(sample => sample.value)).toEqual([120, 126]);
+  activity.editAndRecalculate?.(() => beats.removeSample(last.id));
+  expect(native(activity, DataHeartRate.type).getSamples()).toEqual(original?.samples);
+  expect(analyzeActivityRR(activity)?.summary.intervalCount).toBe(10);
+  expect(activity.hasStaleCalculations?.()).toBe(false);
+  activity.editAndRecalculate?.(() => beats.insertSample({ time: last.time, value: last.value }));
+  expect(native(activity, DataHeartRate.type).getSamples()).toHaveLength(11);
+  expect(ActivityUtilities.getImportedSourceEvidence(activity, DataHeartRate.type)?.samples).toEqual(original?.samples);
+});

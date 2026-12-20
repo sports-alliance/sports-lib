@@ -1,5 +1,8 @@
 import type { TrainingStressScoreMethodType } from '../../../data/data.training-stress-score-method';
 import type { ActivityInterface } from '../../../activities/activity.interface';
+import type { DataPowerNormalized } from '../../../data/data.power-normalized';
+import type { DataPowerIntensityFactor } from '../../../data/data.power-intensity-factor';
+import { sharedWeakMap } from '../../../streams/recording-edits';
 
 /** A requested calculation policy. Imported scores always take precedence. */
 export type TrainingStressScorePreference = 'AUTOMATIC' | 'HR' | 'MET' | 'SWIM_PACE' | 'RUNNING_PACE';
@@ -92,14 +95,20 @@ export interface FileHeartRateCalibration {
 }
 
 // Parser-only evidence must never enter ordinary Activity JSON or DataStore discovery.
-export const fileHeartRateCalibration = new WeakMap<ActivityInterface, FileHeartRateCalibration>();
+export const fileHeartRateCalibration = sharedWeakMap<ActivityInterface, FileHeartRateCalibration>('file-heart-calibration');
 // A numeric FTP stat alone is not evidence: it may be a per-ride estimate or
 // restored JSON. Only the original-file importer can establish this provenance.
-export const fileFunctionalThresholdPower = new WeakMap<ActivityInterface, number>();
+
+export const fileFunctionalThresholdPower = sharedWeakMap<ActivityInterface, number>('file-ftp-calibration');
 // Distinguish an explicitly reconstructed all-paused activity from legacy zero
 // timer placeholders without adding parser evidence to persisted activity data.
 // null marks a contradictory source duration that cannot be independently recovered.
 // It blocks elapsed/moving-time fallback on the parsed instance; ordinary JSON
 // retains missing stats, not the private source evidence.
-export const fileActiveDuration = new WeakMap<ActivityInterface, number | null>();
-export const trainingStressScoreEvaluations = new WeakMap<ActivityInterface, TrainingStressScoreEvaluations>();
+
+export const fileActiveDuration = sharedWeakMap<ActivityInterface, number | null>('file-active-duration');
+export const trainingStressScoreEvaluations = sharedWeakMap<ActivityInterface, TrainingStressScoreEvaluations>('training-stress-evaluations');
+
+/** @internal Reference and value witnesses for calculated power outputs. */
+export const calculatedNormalizedPower = sharedWeakMap<ActivityInterface, { stat: DataPowerNormalized; value: number }>('calculated-normalized-power');
+export const calculatedIntensityFactor = sharedWeakMap<ActivityInterface, { stat: DataPowerIntensityFactor; value: number }>('calculated-intensity-factor');

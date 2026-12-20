@@ -31,6 +31,9 @@ export interface EventInterface
 
   removeActivity(activity: ActivityInterface): void;
 
+  /** Optional stale aggregate state on built-in events. */
+  hasStaleCalculations?(): boolean;
+
   getActivities(): ActivityInterface[];
 
   getActivityTypesAsArray(): string[];

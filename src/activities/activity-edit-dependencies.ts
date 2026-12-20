@@ -1,0 +1,86 @@
+import { DynamicDataLoader } from '../data/data.store';
+import { getStreamDerivationRules } from '../streams/stream.derivation.registry';
+import { STREAM_SUMMARY_FAMILY_POLICIES } from '../events/utilities/stream-summary-policies';
+import { DataPower } from '../data/data.power';
+import { DataPowerNormalized } from '../data/data.power-normalized';
+import { DataPowerCurve } from '../data/data.power-curve';
+import { DataPowerWork } from '../data/data.power-work';
+import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
+import { DataPowerWattsPerKg } from '../data/data.power-watts-per-kg';
+import { DataFTP } from '../data/data.ftp';
+import { DataSpeed } from '../data/data.speed';
+import { DataMovingTime } from '../data/data.moving-time';
+import { DataDuration } from '../data/data.duration';
+import { DataTimerTime } from '../data/data.timer-time';
+import { DataElapsedTime } from '../data/data.elapsed-time';
+import { DataPause } from '../data/data.pause';
+import { DataAltitude } from '../data/data.altitude';
+import { DataAltitudeSmooth } from '../data/data.altitude-smooth';
+import { DataStartAltitude } from '../data/data.start-altitude';
+import { DataEndAltitude } from '../data/data.end-altitude';
+import { DataAscent } from '../data/data.ascent';
+import { DataDescent } from '../data/data.descent';
+import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
+import { DataStartPosition } from '../data/data.start-position';
+import { DataEndPosition } from '../data/data.end-position';
+import { DataIBI } from '../data/data.ibi';
+import { DataHeartRate } from '../data/data.heart-rate';
+import { DataBatteryCharge } from '../data/data.battery-charge';
+import { DataBatteryConsumption } from '../data/data.battery-consumption';
+import { DataBatteryLifeEstimation } from '../data/data.battery-life-estimation';
+import { DataDistance } from '../data/data.distance';
+import { DataActivityTypes } from '../data/data.activity-types';
+import { DataDeviceNames } from '../data/data.device-names';
+import { DataTrainingStressScore } from '../data/data.training-stress-score';
+import { DataTrainingStressScoreMethod } from '../data/data.training-stress-score-method';
+import { DataDurabilityEvidence } from '../data/data.durability-evidence';
+import { DataThreeDimensionalStrainEvidence } from '../data/data.three-dimensional-strain-evidence';
+
+// Track established summary, unit and stream derivations. More complex calculated
+// evidence is conservatively invalidated until the native calculation engine owns it.
+const extraRules = [
+  { sources: [DataPower.type], targets: [DataPowerCurve.type, DataPowerWork.type, DataPowerNormalized.type, DataFTP.type, DataPowerIntensityFactor.type, DataPowerWattsPerKg.type, DataThreeDimensionalStrainEvidence.type] },
+  { sources: [DataPower.type, DataHeartRate.type, DataSpeed.type, DataAltitude.type, DataDistance.type], targets: [DataTrainingStressScore.type, DataTrainingStressScoreMethod.type, DataDurabilityEvidence.type] },
+  { sources: [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataDistance.type], targets: [DataDistance.type] },
+  { sources: [DataSpeed.type], targets: [DataMovingTime.type, DataPause.type] },
+  { sources: [DataAltitude.type, DataAltitudeSmooth.type], targets: [DataAscent.type, DataDescent.type, DataStartAltitude.type, DataEndAltitude.type] },
+  { sources: [DataLatitudeDegrees.type, DataLongitudeDegrees.type], targets: [DataStartPosition.type, DataEndPosition.type] },
+  { sources: [DataBatteryCharge.type], targets: [DataBatteryConsumption.type, DataBatteryLifeEstimation.type] },
+  { sources: [DataIBI.type], targets: [DataHeartRate.type] }
+];
+
+function rules(): { sources: readonly string[]; targets: readonly string[] }[] {
+  return [
+    ...getStreamDerivationRules().map(rule => ({ sources: [...rule.requiresAll ?? [], ...rule.requiresOneOf ?? [], ...rule.importDependencies ?? []], targets: [rule.provides] })),
+    ...STREAM_SUMMARY_FAMILY_POLICIES.map(family => ({ sources: family.sourceTypes, targets: [family.min, family.max, family.avg].flatMap(policy => policy ? [policy.target.type] : []) })),
+    ...Object.entries(DynamicDataLoader.dataTypeUnitGroups).map(([source, units]) => ({ sources: [source], targets: Object.keys(units) })),
+    ...extraRules
+  ];
+}
+
+export function affectedStreamAndStatTypes(changes: ReadonlySet<string>) {
+  const result = new Set(changes);
+  const graph = rules();
+  let prior: number;
+
+  do {
+    prior = result.size;
+
+    for (const rule of graph) if (rule.sources.some(type => result.has(type))) {
+      for (const type of rule.targets) result.add(type);
+    }
+  } while (result.size !== prior);
+
+  return { types: result, known: new Set(graph.flatMap(rule => rule.targets)) };
+}
+
+export function isAffectedGeneratedStat(type: string, affected: ReturnType<typeof affectedStreamAndStatTypes>): boolean {
+  if ([DataDuration.type, DataTimerTime.type, DataElapsedTime.type, DataActivityTypes.type, DataDeviceNames.type].includes(type)) return false;
+
+  if (affected.types.has(type)) return true;
+
+  if (type.startsWith('R-R ')) return affected.types.has(DataIBI.type);
+
+  return !affected.known.has(type);
+}

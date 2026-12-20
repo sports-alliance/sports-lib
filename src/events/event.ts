@@ -10,6 +10,7 @@ import { DataDeviceNames } from '../data/data.device-names';
 import { ActivityJSONInterface } from '../activities/activity.json.interface';
 import { FileType } from './adapters/file-type.enum';
 import { DataPowerCurve } from '../data/data.power-curve';
+import { setEventMembership, hasStaleEventCalculations } from '../activities/activity-editing';
 
 export class Event extends DurationClassAbstract implements EventInterface {
   public name: string;
@@ -44,6 +45,7 @@ export class Event extends DurationClassAbstract implements EventInterface {
 
   addActivity(activity: ActivityInterface) {
     this.activities.push(activity);
+    setEventMembership(activity, this, true);
   }
 
   addActivities(activities: ActivityInterface[]): void {
@@ -51,11 +53,22 @@ export class Event extends DurationClassAbstract implements EventInterface {
   }
 
   clearActivities(): void {
+    this.activities.forEach(activity => setEventMembership(activity, this, false));
     this.activities = [];
   }
 
   removeActivity(activityToRemove: ActivityInterface) {
-    this.activities = this.activities.filter(activity => activityToRemove.getID() !== activity.getID());
+    this.activities = this.activities.filter(activity => {
+      if (activityToRemove.getID() !== activity.getID()) return true;
+      setEventMembership(activity, this, false);
+
+      return false;
+    });
+  }
+
+  /** Whether a child activity edit invalidated the generated aggregate. */
+  hasStaleCalculations(): boolean {
+    return hasStaleEventCalculations(this);
   }
 
   getActivities(): ActivityInterface[] {

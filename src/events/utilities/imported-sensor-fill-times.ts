@@ -3,6 +3,7 @@ import type { StreamInterface } from '../../streams/stream.interface';
 import { DataIBI } from '../../data/data.ibi';
 import { DataTime } from '../../data/data.time';
 import { isNativeStream, recordedGrid } from '../../streams/stream-views';
+import { currentEdit, journalWeakMap } from '../../streams/recording-edits';
 import { copyGrid, sameGrid } from '../../streams/stream-internal';
 
 type RecordingWitness = { revision: number } | { data: readonly (number | null)[] };
@@ -131,4 +132,12 @@ export function getImportedSensorFillTimes(activity: ActivityInterface): Iterabl
 /** A source-specific clock can be the complete eligible fill occupancy. */
 export function hasExclusiveImportedSensorFillTimes(activity: ActivityInterface): boolean {
   return importedSensorFillTimes.get(activity)?.exclusive ?? false;
+}
+
+/** @internal Restore imported occupancy and its revision witness on failed edits. */
+export function snapshotImportedSensorFillTimes(activity: ActivityInterface): void {
+  journalWeakMap(importedSensorFillTimes, activity);
+  const evidence = importedSensorFillTimes.get(activity);
+
+  if (evidence) currentEdit()?.capture(evidence);
 }

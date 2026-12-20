@@ -469,6 +469,31 @@ async function verifyModuleFormats() {
     assert.deepEqual(other.getStreamData('Heart Rate').slice(0, 3), [118, null, 122]);
     assert.deepEqual(activity.getStreamData('Heart Rate').slice(0, 3), [118, 118, 122]);
 
+    // The original activity class and the generator may come from different module formats.
+    const edited = createActivity();
+    const editable = streamExports.Stream.fromSamples('Power', Array.from({ length: 61 }, (_, id) => ({ id, time: id * 1000, value: 200 })));
+    edited.endDate = new Date(60000);
+    edited.addStream(editable);
+    streamExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(edited);
+    const originalGrid = editable.getData();
+    const originalAverage = edited.getStat('Average Power');
+    const originalRevision = editable.getRecordingRevision();
+    const originalScore = activityExports.ActivityUtilities.getTrainingStressScoreEvaluations(edited);
+    assert.throws(() => edited.editAndRecalculate(() => {
+      editable.updateSample(0, 0);
+      throw new Error('mixed edit failed');
+    }), /mixed edit failed/);
+    assert.equal(editable.getData(), originalGrid);
+    assert.equal(editable.getRecordingRevision(), originalRevision);
+    assert.equal(edited.getStat('Average Power'), originalAverage);
+    assert.equal(streamExports.ActivityUtilities.getTrainingStressScoreEvaluations(edited), originalScore);
+    editable.updateSample(0, 0);
+    assert.equal(edited.hasStaleCalculations(), true);
+    assert.equal(edited.getStat('Average Power'), undefined);
+    edited.recalculate();
+    assert.equal(edited.hasStaleCalculations(), false);
+    assert.equal(edited.getStat('Minimum Power').getValue(), 0);
+
     const structuralProvider = (backing, jsonEvidence) => {
       return {
         type: backing.type,

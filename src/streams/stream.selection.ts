@@ -1,3 +1,4 @@
+import { withCalculationPreparation } from '../activities/activity-editing';
 import { ActivityParsingOptions } from '../activities/activity-parsing-options';
 import { ActivityInterface } from '../activities/activity.interface';
 import { DynamicDataLoader } from '../data/data.store';
@@ -97,9 +98,9 @@ export function pruneActivityStreamsBySelection(
 
   // Selection is the final importer-owned preparation step. Preserve the clock
   // evidence and witness only the streams returned by the importer.
-  withImportedSensorFillTimes(activity, () => {
+  withCalculationPreparation(activity, () => withImportedSensorFillTimes(activity, () => {
     activity.getAllStreams().slice().forEach(stream => {
       if (!streamSelection.outputAllowSet.has(stream.type)) activity.removeStream(stream);
     });
-  });
+  }));
 }

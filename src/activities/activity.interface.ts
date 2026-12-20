@@ -33,6 +33,11 @@ export interface ActivityInterface
   intensityZones: IntensityZonesInterface[];
   powerCurve?: DataPowerCurve;
 
+  /** Optional lifecycle capabilities on built-in activities. */
+  hasStaleCalculations?(): boolean;
+  recalculate?(): this;
+  editAndRecalculate?<T>(edit: () => T): T;
+
   /**
    * Checks if there are data for that stream type
    * @param streamType

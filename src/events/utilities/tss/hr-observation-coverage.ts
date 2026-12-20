@@ -1,5 +1,6 @@
 import type { ActivityInterface } from '../../../activities/activity.interface';
 import type { StreamInterface } from '../../../streams/stream.interface';
+import { currentEdit, journalWeakMap, sharedWeakMap } from '../../../streams/recording-edits';
 import { DataHeartRate } from '../../../data/data.heart-rate';
 import { recordedGrid, displayGrid, isNativeStream, hasNativeRecording } from '../../../streams/stream-views';
 
@@ -13,7 +14,15 @@ interface Coverage {
 // Display backfill remains compatible, but must not extend observed HR coverage.
 // Interior smart-recording gaps keep their existing fill policy; explicit invalid
 // readings still break integration even if display filling replaces them.
-const coverage = new WeakMap<ActivityInterface, Coverage>();
+
+const coverage = sharedWeakMap<ActivityInterface, Coverage>('heart-rate-coverage');
+
+export function snapshotHeartRateCoverage(activity: ActivityInterface): void {
+  journalWeakMap(coverage, activity);
+  const entry = coverage.get(activity);
+
+  if (entry) currentEdit()?.capture(entry);
+}
 
 export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface): void {
   if (!activity.hasStreamData(DataHeartRate.type)) return;

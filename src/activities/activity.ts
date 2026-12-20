@@ -12,7 +12,7 @@ import { StreamDataItem, StreamInterface } from '../streams/stream.interface';
 import { ActivityJSONInterface } from './activity.json.interface';
 import { DataPositionInterface } from '../data/data.position.interface';
 import { Stream, StreamJSONInterface } from '../streams/stream';
-import { isNativeStream, isRawIBI, ownStream, recordedGrid, filteredGrid, isStreamReference, writeLegacyGrid } from '../streams/stream-views';
+import { isNativeStream, isInternalStream, isRawIBI, ownStream, recordedGrid, filteredGrid, isStreamReference, writeLegacyGrid } from '../streams/stream-views';
 import { activityTimeGrid } from './activity-time-grid';
 import { rangeActivityGrid, positionPairs } from './activity-stream-data';
 import { IntensityZonesJSONInterface } from '../intensity-zones/intensity-zones.json.interface';
@@ -27,6 +27,9 @@ import { DataStopAllEvent } from '../data/data.stop-all-event';
 import { DataTime } from '../data/data.time';
 import { DataIBI } from '../data/data.ibi';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
+import { EventUtilities } from '../events/utilities/event.utilities';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents } from './activity-editing';
+import { currentEdit, journalWeakMap } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
 import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
@@ -120,10 +123,13 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     else {
       if (isRawIBI(stream)) throw new Error('Cannot edit raw IBI observations by compatibility index');
 
+      if (currentEdit()) throw new Error('Coordinated edits require library-owned streams');
+
       if (!Number.isSafeInteger(index) || index < 0 || index >= 0xffffffff) throw new RangeError('Invalid compatibility grid index');
       const values = recordedGrid(stream).slice();
       values[index] = value;
       writeLegacyGrid(stream, values);
+      membershipEdited(this, stream.type);
     }
 
     return this;
@@ -134,24 +140,38 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       throw new Error(`Duplicate type of stream when adding ${stream.type} to activity ${this.getID()}`);
     }
 
-    this.attachStream(stream);
+    atomicMembershipEdit(this, () => this.attachStream(stream), isInternalStream(stream));
 
     return this;
   }
 
   private attachStream(source: StreamInterface): void {
+    const journal = currentEdit();
+
+    if (journal && (journal.activity !== this || !isInternalStream(source))) throw new Error('Coordinated edits require library-owned streams on this activity');
+    journal?.capture(source);
     const stream = ownStream(source, this.streamOwner);
     const attachment = this.streamReferences.get(stream) ?? { stream };
+    journal?.capture(attachment);
     attachment.stream = stream;
+    journalWeakMap(this.streamReferences, source);
+    journalWeakMap(this.streamReferences, stream);
     this.streamReferences.set(source, attachment);
     this.streamReferences.set(stream, attachment);
     this.streams.push(stream);
+    attachEditingOwner(this, stream);
+    membershipEdited(this, stream.type);
   }
 
   private detachStream(stream: StreamInterface): void {
     const attachment = this.streamReferences.get(stream);
 
-    if (attachment) attachment.stream = undefined;
+    if (attachment) {
+      currentEdit()?.capture(attachment);
+      attachment.stream = undefined;
+    }
+
+    detachEditingOwner(stream);
   }
 
   private resolveStream(streamType: string | StreamInterface): StreamInterface {
@@ -166,39 +186,78 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   }
 
   clearStreams(): this {
-    this.streams.forEach(stream => this.detachStream(stream));
-    this.streams = [];
+    atomicMembershipEdit(this, () => {
+      const previous = this.streams;
+      previous.forEach(stream => this.detachStream(stream));
+      this.streams = [];
+      previous.forEach(stream => membershipEdited(this, stream.type));
+    });
+
     return this;
   }
 
   removeStream(streamType: string | StreamInterface): this {
-    const stream = isStreamReference(streamType) ? this.streamReferences.get(streamType)?.stream ?? streamType : this.getStream(streamType);
-    const index = this.streams.indexOf(stream);
+    atomicMembershipEdit(this, () => {
+      const stream = isStreamReference(streamType) ? this.streamReferences.get(streamType)?.stream ?? streamType : this.getStream(streamType);
+      const index = this.streams.indexOf(stream);
 
-    if (index >= 0) {
-      this.detachStream(stream);
-      this.streams.splice(index, 1);
-    }
+      if (index >= 0) {
+        this.detachStream(stream);
+        this.streams.splice(index, 1);
+        membershipEdited(this, stream.type);
+      }
+    });
 
     return this;
   }
 
   replaceStreamData(streamType: string, data: (number | null)[]): this {
-    this.removeStream(streamType);
-    this.addStream(this.createStream(streamType).setData(data));
+    const replacement = this.createStream(streamType).setData(data);
+
+    const replace = () => {
+      this.removeStream(streamType);
+      this.addStream(replacement);
+    };
+
+    if (currentEdit()) replace();
+    else atomicActivityEdit(this, replace, undefined, false);
+
     return this;
   }
 
-  addStreams(streams: StreamInterface[]): this {
-    const existingTypes = new Set(this.streams.map(stream => stream.type));
-    streams.forEach(stream => {
-      if (existingTypes.has(stream.type)) {
-        return;
-      }
+  /** Whether a consumer edit invalidated generated results. */
+  hasStaleCalculations(): boolean {
+    return hasStaleCalculations(this);
+  }
 
-      this.attachStream(stream);
-      existingTypes.add(stream.type);
-    });
+  /** Recalculate existing compatibility results and the attached event summary. */
+  recalculate(): this {
+    atomicActivityEdit(this, () => undefined, () => this.recalculateEditedActivity());
+
+    return this;
+  }
+
+  /** Apply synchronous edits and recalculate once, or restore the original state on failure. */
+  editAndRecalculate<T>(edit: () => T): T {
+    return atomicActivityEdit(this, edit, () => this.recalculateEditedActivity());
+  }
+
+  private recalculateEditedActivity(): void {
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(this);
+    finishActivityCalculation(this);
+    refreshParentEvents(this, event => EventUtilities.reGenerateStatsForEvent(event));
+  }
+
+  addStreams(streams: StreamInterface[]): this {
+    atomicMembershipEdit(this, () => {
+      const existingTypes = new Set(this.streams.map(stream => stream.type));
+      streams.forEach(stream => {
+        if (existingTypes.has(stream.type)) return;
+        this.attachStream(stream);
+        existingTypes.add(stream.type);
+      });
+    }, streams.every(isInternalStream));
+
     return this;
   }
 

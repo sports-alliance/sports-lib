@@ -84,6 +84,30 @@ Raw `IBIStream` edits operate on beat-ending times, retain the raw beat array an
 `setData()` replacement uses cumulative beat timing. A regular `Stream` with the IBI type remains the separate one-second
 compatibility chart representation.
 
+### Activity editing and recalculation
+
+Built-in activities expose `hasStaleCalculations()`, `recalculate()` and `editAndRecalculate(callback)`. An edit through an attached
+built-in stream invalidates generated dependent streams, compatibility fills and applicable activity, lap and event summaries.
+Device-owned and independently supplied statistics retain their authority. The corresponding event reports stale calculations
+while any of its activities awaits recalculation. For example:
+
+```typescript
+const power = activity.getStream('Power');
+activity.editAndRecalculate?.(() => {
+  power.updateSample?.(firstSampleId, 250);
+  power.updateSample?.(secondSampleId, 275);
+});
+```
+
+The callback must run synchronously. An unsuccessful edit, including an unsuccessful calculation, restores the prior recording,
+its revision and references, existing cached reads, generated results and source timing associations. Coordinated operations
+require library-owned streams. The optional methods on structural interfaces preserve source compatibility for external providers.
+Nested coordinated operations and editing a different activity inside a callback are rejected. Standalone edits can be followed
+by an explicit `recalculate()`. Recalculation uses the existing compatibility calculations and preserves applicable raw timing.
+Suunto edits to raw IBI re-evaluate the existing qualifying-beat HR source rule using the original recorded HR where available.
+The native calculation engine, transfer and versioned persistence are subsequent milestones.
+
+
 Filters receive detached arrays and may return an altered read result without affecting stored measurements.
 `releaseCachedViews()` releases derived projections and custom views. A legacy one-second read can directly reuse
 its protected original grid. Custom caching retains at most four views of at most 50,000 entries each. A request

@@ -14,7 +14,7 @@ import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, g
 import { calculateNormalizedPower } from './normalized-power';
 import { getHeartRateSamplesWithoutPauses } from './tss/hr-tss-samples';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
-import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
+import { calculatedNormalizedPower, calculatedIntensityFactor, fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
 import { ActivityInterface } from '../../activities/activity.interface';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataMaxHRSetting } from '../../data/data.max-hr-setting';
@@ -312,6 +312,7 @@ import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
+import { trackActivityGeneration, finishActivityCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -402,8 +403,8 @@ export class ActivityUtilities {
     return importedSourceEvidence(activity, type);
   }
 
-  private static readonly calculatedNormalizedPower = new WeakMap<ActivityInterface, { stat: DataPowerNormalized; value: number }>();
-  private static readonly calculatedIntensityFactor = new WeakMap<ActivityInterface, { stat: DataPowerIntensityFactor; value: number }>();
+  private static readonly calculatedNormalizedPower = calculatedNormalizedPower;
+  private static readonly calculatedIntensityFactor = calculatedIntensityFactor;
 
   private static invalidateCalculatedPower(activity: ActivityInterface): { normalizedPower: boolean; intensityFactor: boolean } {
     const invalidated = { normalizedPower: false, intensityFactor: false };
@@ -1106,12 +1107,18 @@ export class ActivityUtilities {
    * Those activities retain valid nonnegative source-imported TSS, including legacy scores without a method.
    */
   public static generateMissingStreamsAndStatsForActivity(activity: ActivityInterface): void {
-    return withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsAndStatsForActivityInternal(activity)));
+    withCalculationPreparation(activity, () => {
+      refreshEditedSuuntoHeartRate(activity);
+
+      return withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () =>
+        trackActivityGeneration(activity, () => this.generateMissingStreamsAndStatsForActivityInternal(activity),
+          () => normalizeActivityMetricSemanticsForActivity(activity))));
+    });
+    finishActivityCalculation(activity);
   }
 
   private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
-    this.invalidateCalculatedPower(activity);
-    normalizeActivityMetricSemanticsForActivity(activity);
+    if (!pendingRecordingChanges(activity).size || pendingRecordingChanges(activity).has(DataPower.type)) this.invalidateCalculatedPower(activity);
     this.generateMissingStreams(activity);
     this.fixAbnormalStreamData(activity);
     this.generateMissingStatsForActivity(activity);
@@ -1228,7 +1235,7 @@ export class ActivityUtilities {
   }
 
   public static generateMissingStreams(activity: ActivityInterface): void {
-    return withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsInternal(activity)));
+    return trackActivityGeneration(activity, () => withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsInternal(activity))));
   }
 
   private static generateMissingStreamsInternal(activity: ActivityInterface): void {
@@ -2666,7 +2673,8 @@ export class ActivityUtilities {
     }
 
     const currentFtp = this.toPositiveFiniteNumber(this.getFiniteStatValue(activity, DataFTP.type));
-    if (currentFtp !== calibratedFtp) {
+
+    if (currentFtp !== calibratedFtp && (!pendingRecordingChanges(activity).size || !activity.getStat(DataFTP.type))) {
       activity.addStat(new DataFTP(calibratedFtp));
     }
   }
@@ -3118,7 +3126,17 @@ export class ActivityUtilities {
   /** Read cached parse-time evaluations. Power requires independent file FTP or an explicit override;
    * per-activity FTP estimates and JSON-restored FTP stats are not calibration. */
   public static getTrainingStressScoreEvaluations(activity: ActivityInterface): TrainingStressScoreEvaluations {
-    return trainingStressScoreEvaluations.get(activity) ?? this.evaluateTrainingStressScore(activity);
+    const cached = trainingStressScoreEvaluations.get(activity);
+
+    if (cached) return cached;
+
+    if (hasStaleCalculations(activity)) {
+      const unavailable = (preference: TrainingStressScorePreference): TrainingStressScoreEvaluation => ({ preference, score: null, method: null, estimated: false, provenance: null, reasons: ['calculation-unavailable'] });
+
+      return { version: 1, automatic: unavailable('AUTOMATIC'), hr: unavailable('HR'), met: unavailable('MET'), swimPace: unavailable('SWIM_PACE'), runningPace: unavailable('RUNNING_PACE') };
+    }
+
+    return this.evaluateTrainingStressScore(activity);
   }
 
   /** Evaluate independent consumer calibration without changing recorded statistics,
@@ -3193,7 +3211,7 @@ export class ActivityUtilities {
       this.setCalculatedNormalizedPower(activity, powerTss.normalizedPower as number);
     }
 
-    if (Number.isFinite(powerTss.intensityFactor)) {
+    if (Number.isFinite(powerTss.intensityFactor) && (!pendingRecordingChanges(activity).size || !activity.getStat(DataPowerIntensityFactor.type))) {
       activity.addStat(
         this.createCalculatedIntensityFactor(activity, this.round(powerTss.intensityFactor as number, this.INTENSITY_FACTOR_DECIMALS))
       );
@@ -3208,15 +3226,22 @@ export class ActivityUtilities {
   }
 
   private static generateTrainingStressScore(activity: ActivityInterface): void {
+    const editing = pendingRecordingChanges(activity).size > 0;
+
+    if (editing && activity.getStat(DataTrainingStressScore.type) && trainingStressScoreEvaluations.has(activity)) return;
     const result = this.evaluateTrainingStressScoreFromCurrentInputs(activity).automatic;
+
+    if (editing && activity.getStat(DataTrainingStressScore.type)) return;
     // A failed recalculation must remove a previous calculated result, including its method.
     if (result.score === null || result.method === null) {
       activity.removeStat(DataTrainingStressScore.type);
       activity.removeStat(DataTrainingStressScoreMethod.type);
       return;
     }
-    activity.addStat(new DataTrainingStressScore(result.score));
-    this.setTrainingStressScoreMethod(activity, result.method);
+
+    if (result.provenance !== 'imported' || !activity.getStat(DataTrainingStressScore.type)) activity.addStat(new DataTrainingStressScore(result.score));
+
+    if (activity.getStat(DataTrainingStressScoreMethod.type)?.getValue() !== result.method) this.setTrainingStressScoreMethod(activity, result.method);
   }
 
   /**
@@ -3607,7 +3632,7 @@ export class ActivityUtilities {
    * @param activity
    */
   public static generateMissingStreamsForActivity(activity: ActivityInterface): ActivityInterface {
-    return withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsForActivityInternal(activity)));
+    return trackActivityGeneration(activity, () => withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsForActivityInternal(activity))));
   }
 
   private static generateMissingStreamsForActivityInternal(activity: ActivityInterface): ActivityInterface {
@@ -4099,7 +4124,8 @@ export class ActivityUtilities {
     });
     // If there is no distance or distance for some reason is 0
     const activityDistanceStat = activity.getStat(DataDistance.type);
-    if (!activityDistanceStat || activityDistanceStat.getValue() === 0) {
+
+    if (!activityDistanceStat || activityDistanceStat.getValue() === 0 && !pendingRecordingChanges(activity).size) {
       let distance = 0;
       if (activity.hasStreamData(DataDistance.type)) {
         const distanceData = measurementValues(activity, DataDistance.type);

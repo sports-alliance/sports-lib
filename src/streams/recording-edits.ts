@@ -14,6 +14,7 @@ export interface EditJournal {
   readonly undo: (() => void)[];
   capture<T extends object>(value: T): void;
   recalculating: boolean;
+  recordingChanged: boolean;
 }
 
 interface EditingScope {

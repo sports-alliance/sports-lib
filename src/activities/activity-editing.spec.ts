@@ -1,0 +1,181 @@
+import { Activity } from './activity';
+import { ActivityTypes } from './activity.types';
+import { Creator } from '../creators/creator';
+import { Stream } from '../streams/stream';
+import { Lap } from '../laps/lap';
+import { LapTypes } from '../laps/lap.types';
+import { Event } from '../events/event';
+import { FileType } from '../events/adapters/file-type.enum';
+import { EventUtilities } from '../events/utilities/event.utilities';
+import { ActivityUtilities } from '../events/utilities/activity.utilities';
+import { ActivityParsingOptions } from './activity-parsing-options';
+import { DataPowerAvg } from '../data/data.power-avg';
+import { DataPowerMin } from '../data/data.power-min';
+import { DataPowerMax } from '../data/data.power-max';
+import { DataPowerNormalized } from '../data/data.power-normalized';
+import { DataFTP } from '../data/data.ftp';
+import { DataPowerCurve } from '../data/data.power-curve';
+import { DataHeartRateAvg } from '../data/data.heart-rate-avg';
+import { DataPower } from '../data/data.power';
+import { DataDuration } from '../data/data.duration';
+import { DataTrainingStressScore } from '../data/data.training-stress-score';
+import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
+import { DataDurabilityEvidence } from '../data/data.durability-evidence';
+import { DataDistance } from '../data/data.distance';
+import { fileFunctionalThresholdPower } from '../events/utilities/tss/tss-evaluation';
+
+function workout(seconds=1201) {
+  const start=new Date(0),end=new Date(seconds*1000), creator=new Creator('Synthetic');
+  const activity=new Activity(start,end,ActivityTypes.Cycling,creator,new ActivityParsingOptions({generateUnitStreams:false}));
+  const power=Stream.fromSamples('Power',Array.from({length:seconds+1},(_,id)=>({id,time:id*1000,value:200})));
+  activity.addStreams([power,new Stream('Heart Rate',Array(seconds+1).fill(140))]);
+  const lap=new Lap(start,end,1,LapTypes.Manual);
+  activity.addLap(lap);
+  const event=new Event('Synthetic',start,end,FileType.FIT);
+  event.addActivity(activity);
+  EventUtilities.generateStatsForAll(event);
+
+  return {activity,power,lap,event};
+}
+
+it('invalidates generated power and lap/event summaries and refreshes the 200→300 W case once',()=>{
+  const {activity,power,lap,event}=workout();
+  const heart=activity.getStat(DataHeartRateAvg.type), timer=activity.getStat(DataDuration.type);
+  const eventHeart = event.getStat(DataHeartRateAvg.type), eventTimer = event.getStat(DataDuration.type);
+  expect(activity.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
+  expect(activity.getStat(DataFTP.type)?.getValue()).toBe(190);
+  expect(activity.powerCurve).toBe(activity.getStat(DataPowerCurve.type));
+  const generation=jest.spyOn(ActivityUtilities,'generateMissingStreamsAndStatsForActivity');
+
+  try {
+    activity.editAndRecalculate(()=>power.replaceSamples(power.getSamples().map(sample=>({...sample,value:300}))));
+    expect(generation).toHaveBeenCalledTimes(1);
+    expect(activity.hasStaleCalculations()).toBe(false);
+    expect(event.hasStaleCalculations()).toBe(false);
+
+    for(const type of [DataPowerAvg.type,DataPowerMin.type,DataPowerMax.type,DataPowerNormalized.type])expect(activity.getStat(type)?.getValue()).toBe(300);
+    expect(activity.getStat(DataFTP.type)?.getValue()).toBe(285);
+    expect(lap.getStat(DataPowerAvg.type)?.getValue()).toBe(300);
+    expect(event.getStat(DataPowerAvg.type)?.getValue()).toBe(300);
+    expect(activity.powerCurve).toBe(activity.getStat(DataPowerCurve.type));
+    expect(event.powerCurve).toBe(activity.powerCurve);
+    expect(activity.getStat(DataHeartRateAvg.type)).toBe(heart);
+    expect(activity.getStat(DataDuration.type)).toBe(timer);
+    expect(event.getStat(DataHeartRateAvg.type)).toBe(eventHeart);
+    expect(event.getStat(DataDuration.type)).toBe(eventTimer);
+  } finally { generation.mockRestore(); }
+});
+
+it('direct edits invalidate generated results while a same-valued caller replacement remains authoritative',()=>{
+  const {activity,power,lap,event}=workout(30);
+  const authority=new DataPowerAvg(200);
+  activity.addStat(authority);
+  power.updateSample(0,0);
+  expect(activity.hasStaleCalculations()).toBe(true);
+  expect(event.hasStaleCalculations()).toBe(true);
+  expect(activity.getStat(DataPowerAvg.type)).toBe(authority);
+  expect(activity.getStat(DataPowerMin.type)).toBeUndefined();
+  expect(lap.getStat(DataPowerAvg.type)).toBeUndefined();
+  expect(event.getStat(DataPowerAvg.type)).toBeUndefined();
+  expect(activity.powerCurve).toBeUndefined();
+  activity.recalculate();
+  expect(activity.getStat(DataPowerAvg.type)).toBe(authority);
+  expect(activity.getStat(DataPowerMin.type)?.getValue()).toBe(0);
+  expect(activity.hasStaleCalculations()).toBe(false);
+});
+
+it('restores held recordings, aliases, views and summary references when an edit or regeneration fails',()=>{
+  const {activity,power,lap,event}=workout(30);
+  const prior=power.getSamples(), grid=power.getData(), buckets=power.getSampledData({resolution:500});
+  const stats=activity.getStats(), average=activity.getStat(DataPowerAvg.type), lapAverage=lap.getStat(DataPowerAvg.type), eventAverage=event.getStat(DataPowerAvg.type), curve=activity.powerCurve;
+  const order=activity.getAllStreams(), revision=power.getRecordingRevision(), cached=ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+
+  function expectRestored(){
+    expect(activity.getStream(DataPower.type)).toBe(power);
+    expect(activity.getAllStreams()).toEqual(order);
+    expect(activity.getStreamData(power)).toBe(grid);
+    expect(power.getSamples()).toEqual(prior);
+    expect(power.getSampledData({resolution:500})).toBe(buckets);
+    expect(power.getRecordingRevision()).toBe(revision);
+    expect(activity.getStats()).toBe(stats);
+    expect(activity.getStat(DataPowerAvg.type)).toBe(average);
+    expect(lap.getStat(DataPowerAvg.type)).toBe(lapAverage);
+    expect(event.getStat(DataPowerAvg.type)).toBe(eventAverage);
+    expect(activity.powerCurve).toBe(curve);
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toBe(cached);
+    expect(activity.hasStaleCalculations()).toBe(false);
+  }
+
+  expect(()=>activity.editAndRecalculate(()=>{power.updateSample(0,500);activity.replaceStreamData(DataPower.type,[100]);throw new Error('second edit failed');})).toThrow('second edit failed');
+  expectRestored();
+  const bad=[1,2];Object.defineProperty(bad,1,{get(){throw new Error('copy failed');}});
+  expect(()=>activity.replaceStreamData(DataPower.type,bad)).toThrow('copy failed');
+  expectRestored();
+  const original=ActivityUtilities.generateMissingStreamsAndStatsForActivity;
+  const spy=jest.spyOn(ActivityUtilities,'generateMissingStreamsAndStatsForActivity').mockImplementation(value=>{original.call(ActivityUtilities,value);throw new Error('regeneration failed');});
+
+  try {
+    expect(()=>activity.editAndRecalculate(()=>power.updateSample(0,500))).toThrow('regeneration failed');
+    expectRestored();
+  } finally { spy.mockRestore(); }
+});
+
+it('keeps independently attached recordings and detached references independent',()=>{
+  const {activity,power}=workout(30);
+  const other=new Activity(new Date(0),new Date(30000),ActivityTypes.Cycling,new Creator('Other'));
+  other.addStream(power);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(other);
+  const owned=other.getStream(DataPower.type), otherAverage=other.getStat(DataPowerAvg.type);
+  power.updateSample(0,300);
+  expect(activity.hasStaleCalculations()).toBe(true);
+  expect(other.hasStaleCalculations()).toBe(false);
+  expect(other.getStat(DataPowerAvg.type)).toBe(otherAverage);
+  expect(owned.getData()[0]).toBe(200);
+  activity.removeStream(power);
+  activity.recalculate();
+  power.updateSample(0,400);
+  expect(activity.hasStaleCalculations()).toBe(false);
+  expect(other.hasStaleCalculations()).toBe(false);
+});
+
+
+it('refreshes calibrated power scoring and durability while preserving source calibration and explicit zero summaries', () => {
+  const { activity, power } = workout();
+  fileFunctionalThresholdPower.set(activity, 250);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  const ftp = activity.getStat(DataFTP.type), priorScore = activity.getStat(DataTrainingStressScore.type);
+  const priorEvidence = activity.getStat(DataDurabilityEvidence.type)?.getValue();
+  const distance = new DataDistance(0);
+  activity.addStat(distance);
+
+  expect(ftp?.getValue()).toBe(250);
+  expect(priorScore?.getValue()).toBeGreaterThan(0);
+  power.replaceSamples(power.getSamples().map(sample => ({ ...sample, value: 300 })));
+  expect(activity.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  expect(activity.getStat(DataDurabilityEvidence.type)).toBeUndefined();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBeNull();
+  activity.recalculate();
+  expect(activity.getStat(DataFTP.type)).toBe(ftp);
+  expect(activity.getStat(DataDistance.type)).toBe(distance);
+  expect(Number(activity.getStat(DataTrainingStressScore.type)?.getValue())).toBeGreaterThan(Number(priorScore?.getValue()));
+  expect(activity.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(1.2);
+  expect(activity.getStat(DataDurabilityEvidence.type)?.getValue()).not.toEqual(priorEvidence);
+});
+
+it('rolls back an edit that attempts to mutate a different activity and retains independent caller stats', () => {
+  const { activity, power } = workout(40);
+  const other = workout(40);
+  const before = power.getData();
+  const otherGrid = other.power.getData();
+  const explicit = new DataPowerIntensityFactor(0.7);
+  activity.addStat(explicit);
+  expect(() => activity.editAndRecalculate(() => {
+    power.updateSample(0, 350);
+    other.activity.removeStream(other.power);
+  })).toThrow('Cannot edit another activity');
+  expect(power.getData()).toBe(before);
+  expect(other.activity.getStream(DataPower.type)).toBe(other.power);
+  expect(other.power.getData()).toBe(otherGrid);
+  activity.editAndRecalculate(() => power.updateSample(0, 350));
+  expect(activity.getStat(DataPowerIntensityFactor.type)).toBe(explicit);
+});

@@ -17,7 +17,7 @@ import type { NativeSampleInput, NativeTimingEvidence, SampleEvidence } from '..
 import type { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import { isNumber, isNumberOrString } from '../../../utilities/helpers';
-import { filterRRHeartRate } from '../../../utilities/rr-heart-rate';
+import { deriveSuuntoHeartRate } from '../../../utilities/rr-heart-rate';
 import { collectRRIntervals, isRRIntervalInBounds } from '../../../utilities/rr-timing';
 import type { RRIntervalSample } from '../../../utilities/rr-analysis';
 import type { Stream } from '../../../../streams/stream';
@@ -190,33 +190,6 @@ export function selectSuuntoRR(recorded: readonly RRIntervalSample[] | undefined
   return { ibiData, sampleTimes, derived, activityBounds: { start: localStart, end: localEnd } };
 }
 
-/** The existing causal filter and >10 plausible interval threshold establish the compatibility HR source. */
-export function deriveSuuntoHeartRate(
-  duration: number,
-  intervals: number[],
-  sampleTimes: number[],
-  offset = 0
-): NativeSampleInput[] {
-  if (!Number.isFinite(duration) || duration <= 0) return [];
-
-  const filtered = filterRRHeartRate(
-    intervals.map((interval, index) => ({ interval, time: sampleTimes[index] })),
-    duration
-  );
-
-  const samples: NativeSampleInput[] = [];
-  let plausible = 0;
-
-  for (const sample of filtered) {
-    if (sample.heartRate === null) continue;
-    const interval = Math.round(sample.interval);
-
-    if (interval >= 250 && interval <= 2000) plausible++;
-    samples.push({ time: sample.time + offset, value: (sample.heartRate / 60) * 60, origin: 'ibi-derived' });
-  }
-
-  return plausible > 10 ? samples : [];
-}
 
 function numericReading(
   raw: SuuntoJSONValue | undefined,

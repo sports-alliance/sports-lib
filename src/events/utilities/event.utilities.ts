@@ -1,6 +1,7 @@
 import { EventInterface } from '../event.interface';
 import { ActivityInterface } from '../../activities/activity.interface';
 import { Event } from '../event';
+import { trackEventGeneration } from '../../activities/activity-editing';
 import { DataActivityTypes } from '../../data/data.activity-types';
 import { DataDeviceNames } from '../../data/data.device-names';
 import { Privacy } from '../../privacy/privacy.class.interface';
@@ -77,6 +78,10 @@ export class EventUtilities {
    * - Activity distance is recomputed only when missing or equal to zero (in activity generation path).
    */
   public static reGenerateStatsForEvent(event: EventInterface) {
+    return trackEventGeneration(event, () => this.regenerateEventStats(event));
+  }
+
+  private static regenerateEventStats(event: EventInterface) {
     event.clearStats();
     event.startDate = event.getFirstActivity().startDate;
     event.endDate = event.getLastActivity().endDate;

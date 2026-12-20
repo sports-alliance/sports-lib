@@ -321,14 +321,16 @@ it.each([[255], [160, 255], [255, 160], [0], [160, 0]])('keeps classified HR bou
   }
 });
 
-it('retains independently supplied invalid aliases even when no power recording exists', async () => {
-  const result = await importActivity(aliasRecord(['Power', 'RP_Power'], [[65535], [65535]]), [DataPower.type]);
+it('retains all independently supplied invalid aliases even when no power recording exists', async () => {
+  for (const selection of [undefined, [DataPower.type], [DataPower.type, DataHeartRate.type]]) {
+    const result = await importActivity(aliasRecord(['power', 'Power', 'RP_Power'], [[65535], [65535], [65535]]), selection);
 
-  expect(result.hasStreamData(DataPower.type)).toBe(false);
-  const source = ActivityUtilities.getImportedSourceEvidence(result, DataPower.type)!;
-  expect(source.samples.map(sample => [sample.value, sample.validity, sample.evidence?.sourceId ?? source.timing?.sourceId])).toEqual([
-    [null, 'invalid', 'fit:developer:0:5:Power'], [null, 'invalid', 'fit:developer:1:5:RP_Power']
-  ]);
+    expect(result.hasStreamData(DataPower.type)).toBe(false);
+    const source = ActivityUtilities.getImportedSourceEvidence(result, DataPower.type)!;
+    expect(source.samples.map(sample => [sample.value, sample.validity, sample.evidence?.sourceId ?? source.timing?.sourceId])).toEqual([
+      [null, 'invalid', 'fit:developer:0:5:power'], [null, 'invalid', 'fit:developer:1:5:Power'], [null, 'invalid', 'fit:developer:2:5:RP_Power']
+    ]);
+  }
 });
 
 it('associates a standalone fraction with the unique compatible sensor among same-time cadence values', async () => {
@@ -340,4 +342,78 @@ it('associates a standalone fraction with the unique compatible sensor among sam
 
   const result = await importActivity(new Uint8Array(encoder.close()).buffer, [DataCadence.type]);
   expect(native(result, DataCadence.type).getSamples().map(sample => [sample.value, sample.evidence?.sensorId])).toEqual([[80, '1'], [90.5, '2']]);
+});
+
+function writeDescriptor(encoder: FitEncoder, name: string, type = B.Uint16) {
+  const encoded = FitEncoder.string(name);
+  encoder.writeMessage(206, [field(0, 0), field(1, 5), field(2, type),
+    { number: 3, baseType: B.String, size: encoded.length, value: encoded }], 3);
+}
+
+const encodedTime = (second: number) => [0, 8, 16, 24].map(shift => ((start + second) >>> shift) & 255);
+
+it.each([false, true])('preserves sources across alternating native and developer records (developer first %s)', async developerFirst => {
+  const header = new FitEncoder();
+  writeDescriptor(header, 'power');
+  const tail = new FitEncoder();
+  summary(tail);
+
+  const nativeRecord = (second: number) => {
+    const encoder = new FitEncoder();
+    encoder.writeMessage(20, [field(253, start + second, B.Uint32), field(7, 200, B.Uint16)], 1);
+
+    return payload(encoder);
+  };
+
+  const developerRecord = (second: number) => [0x61, 0, 0, 20, 0, 1, 253, 4, B.Uint32, 1, 5, 2, 0, 1, ...encodedTime(second), 210, 0];
+
+  const messages = developerFirst ? [...developerRecord(0), ...nativeRecord(1), ...developerRecord(2)] :
+    [...nativeRecord(0), ...developerRecord(1), ...nativeRecord(2)];
+
+  const bytes = framed([...payload(header), ...messages, ...payload(tail)]);
+
+  const expectedSources = developerFirst ? ['fit:developer:0:5:power', 'fit:record:power', 'fit:developer:0:5:power'] :
+    ['fit:record:power', 'fit:developer:0:5:power', 'fit:record:power'];
+
+  let original: ReturnType<typeof native> | undefined;
+
+  for (const selection of [undefined, [DataPower.type], [DataPower.type, DataHeartRate.type]]) {
+    const stream = native(await importActivity(bytes, selection), DataPower.type);
+    expect(stream.getSamples().map(sample => sample.evidence?.sourceId ?? stream.getNativeTimingEvidence()?.sourceId)).toEqual(expectedSources);
+
+    if (original) {
+      expect(stream.getSamples()).toEqual(original.getSamples());
+      expect(stream.getNativeTimingEvidence()).toEqual(original.getNativeTimingEvidence());
+      expect(stream.getData()).toEqual(original.getData());
+    } else original = stream;
+  }
+});
+
+it.each([false, true])('keeps recovered scalar HR ahead of pool estimates (lap average %s)', async lapAverage => {
+  const header = new FitEncoder();
+  writeDescriptor(header, 'heart_rate', B.Uint8);
+  const tail = new FitEncoder();
+
+  for (let lap = 0; lap < 2; lap++) {
+    const from = start + lap * 60;
+    tail.writeMessage(101, [field(254, lap, B.Uint16), field(253, from + 40, B.Uint32), field(2, from, B.Uint32),
+      field(3, 40000, B.Uint32), field(4, 40000, B.Uint32), field(6, 1000, B.Uint16), field(12, 1, B.Enum)], 4);
+    tail.writeMessage(19, [field(254, lap, B.Uint16), field(253, from + 60, B.Uint32), field(2, from, B.Uint32),
+      field(7, 60000, B.Uint32), field(8, 60000, B.Uint32), field(9, 2500, B.Uint32), field(32, 1, B.Uint16),
+      field(35, lap, B.Uint16), ...(lapAverage ? [field(15, 100)] : [])], 3);
+  }
+
+  tail.writeMessage(18, [field(254, 0, B.Uint16), field(253, start + 120, B.Uint32), field(2, start, B.Uint32),
+    field(5, 5, B.Enum), field(6, 17, B.Enum), field(7, 120000, B.Uint32), field(8, 120000, B.Uint32), field(26, 2, B.Uint16)], 2);
+
+  const mixedRecord = [0x61, 0, 0, 20, 0, 2, 253, 4, B.Uint32, 3, 1, B.Uint8, 1, 5, 2, 0,
+    1, ...encodedTime(5), 130, 140, 150];
+
+  const bytes = framed([...payload(header), ...mixedRecord, ...payload(tail)]);
+
+  for (const selection of [undefined, [DataHeartRate.type], [DataHeartRate.type, 'Speed']]) {
+    const stream = native(await importActivity(bytes, selection), DataHeartRate.type);
+    expect(stream.getSamples().map(sample => [sample.time, sample.value, sample.origin])).toEqual([[5000, 130, 'recorded']]);
+    expect(stream.getData(true, true)).toEqual([130]);
+  }
 });

@@ -356,3 +356,10 @@ it('does not fill calculated length streams across explicit timer pauses', async
     }
   }
 });
+
+it('retains generated pool stream order when a recorded sensor is merged into a length metric', async () => {
+  const options = { laps: 2, lengthCadence: 45, truncateLengths: true };
+  const estimated = (await pool([], options)).getFirstActivity();
+  const mixed = (await pool([{ second: 5, cadence: 80 }, { second: 65, cadence: 90 }], options)).getFirstActivity();
+  expect(mixed.getAllStreams().map(stream => stream.type)).toEqual(estimated.getAllStreams().map(stream => stream.type));
+});

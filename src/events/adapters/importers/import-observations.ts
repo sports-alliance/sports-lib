@@ -48,8 +48,15 @@ export function addImportedRecordedColumns(activity: ActivityInterface, type: st
     const stream = Stream.fromImportedSamples(type, samples, timing,
       ActivityUtilities.getDataLength(activity.startDate, activity.endDate), existing.getUnfilteredData());
 
+    // Preserve the established position of the length-derived metric. Reattach the
+    // same following streams so their recording references and order survive.
+    const ordered = activity.getAllStreams();
+    const following = ordered.slice(ordered.indexOf(existing) + 1);
     activity.removeStream(existing);
+
+    for (const later of following) activity.removeStream(later);
     activity.addStream(stream);
+    activity.addStreams(following);
 
     return stream;
   }

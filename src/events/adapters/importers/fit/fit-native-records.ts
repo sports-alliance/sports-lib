@@ -180,7 +180,8 @@ export function addFitRecordedStreams(
     for (let index = 0; index < records.length; index++) {
       const record = records[index], fieldPresence = presence[index], invalid = fieldPresence?.invalid;
 
-      if (identity && !alternativeFields && !fieldPresence?.collisions && !fieldPresence?.sources &&
+      if (identity && !alternativeFields && (recordingSource === undefined || recordingSource === defaultSource) &&
+          !fieldPresence?.collisions && !fieldPresence?.sources &&
           fieldPresence?.time128 === undefined && fieldPresence?.sensorId === undefined &&
           (!position || fieldPresence?.gpsAccuracy === undefined) && (!power || fieldPresence?.accumulatedCounter === undefined) &&
           Number.isFinite(record[defaultField]) && (!heartRate || record[defaultField] > 0) && (!power || record[defaultField] >= 0)) {

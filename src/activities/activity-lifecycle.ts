@@ -4,7 +4,7 @@ import { ActivityParsingOptions } from './activity-parsing-options';
 import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
-import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
+import { activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
@@ -99,7 +99,7 @@ function cloneSwimLength(source: SwimLengthInterface, start = +source.startDate,
 }
 
 function copyEvent(event: DataEvent, time = event.timestamp): DataEvent {
-  return EventImporterJSON.getActivityEventFromJSON(copyValue(event.toJSON())).setValue(time);
+  return activityEventFromJSON(copyValue(event.toJSON())).setValue(time);
 }
 
 const timerTypes = [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type];
@@ -164,7 +164,7 @@ export function cloneActivity(source: ActivityInterface): Activity {
   const clock = recordingTimeline(source);
 
   const target = new Activity(new Date(+source.startDate), new Date(+source.endDate), source.type,
-    EventImporterJSON.getCreatorFromJSON(copyValue(source.creator.toJSON())), new ActivityParsingOptions(source.parseOptions), source.name);
+    creatorFromJSON(copyValue(source.creator.toJSON())), new ActivityParsingOptions(source.parseOptions), source.name);
 
   const id = source.getID();
 
@@ -177,7 +177,7 @@ export function cloneActivity(source: ActivityInterface): Activity {
       ? curve : new DataPowerCurve(copyValue(source.powerCurve.toJSON()[DataPowerCurve.type]));
   }
 
-  target.intensityZones = source.intensityZones.map(zone => EventImporterJSON.getIntensityZonesFromJSON(copyValue(zone.toJSON())));
+  target.intensityZones = source.intensityZones.map(zone => intensityZonesFromJSON(copyValue(zone.toJSON())));
   source.getLaps().forEach(lap => target.addLap(cloneLap(lap)));
   target.setSwimLengths(source.getSwimLengths().map(length => cloneSwimLength(length)));
   target.setAllEvents(source.getAllEvents().map(event => copyEvent(event)));

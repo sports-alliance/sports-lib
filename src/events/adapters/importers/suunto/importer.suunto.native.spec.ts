@@ -9,9 +9,10 @@ import { DataIBI } from '../../../../data/data.ibi';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
 import { DataTemperature } from '../../../../data/data.temperature';
 import { Stream } from '../../../../streams/stream';
-import type { SuuntoJSONRecord } from './suunto-sample-mapper';
+import type { SuuntoJSONRecord } from './suunto-native-records';
 import { IBIStream } from '../../../../streams/ibi-stream';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
+import { analyzeActivityRR } from '../../../utilities/activity-rr';
 import { hasNativeRecording, isInternalStream } from '../../../../streams/stream-views';
 
 const origin = Date.parse('2026-01-01T10:00:00Z');
@@ -393,4 +394,132 @@ it('owns and protects original record and snapshot identities and the separate s
   });
   expect(Object.isFrozen(stream.getSamples()[0].evidence)).toBe(true);
   expect(stream.clone().getSamples()).toEqual(stream.getSamples());
+});
+
+it.each([false, true])('uses fractional source anchors before the qualifying HR override (crosses=%s)', async (crosses) => {
+  const data = source([activityStart(0), record(0, { HR: 2 }), record(8481, { HR: 2.1 }), stop(8481)], 8.481, { Data: Array(11).fill(771) });
+  data.DeviceLog.Header.DateTime = crosses ? '2026-01-01T10:00:00.000750Z' : time(0);
+  const full = (await parse(data)).getFirstActivity();
+  const selected = (await parse(data, [DataHeartRate.type])).getFirstActivity();
+  const hr = native(full, DataHeartRate.type);
+  expect(hr.getSamples()).toEqual(native(selected, DataHeartRate.type).getSamples());
+  expect(hr.getSamples().every(sample => sample.origin === (crosses ? 'recorded' : 'ibi-derived'))).toBe(true);
+  expect(native(full, DataIBI.type).getSamples().slice(-1)[0].time).toBe(crosses ? 8481.75 : 8481);
+});
+
+it('protects raw beat sampling from explicit pauses without changing beat-ending positions', async () => {
+  const data = source([activityStart(0), record(1000, { Events: [{ Pause: { State: true } }] }), record(2000, { Events: [{ Pause: { State: false } }] }), stop(3000)], 3, { Data: [500, 2000] });
+  const full = native((await parse(data)).getFirstActivity(), DataIBI.type);
+  const selected = native((await parse(data, [DataIBI.type])).getFirstActivity(), DataIBI.type);
+  expect(full.getSamples().map(s => [s.time, s.value, s.evidence?.interval?.durationMs])).toEqual([[500, 500, 500], [2500, 2000, 2000]]);
+
+  for (const stream of [full, selected, full.clone()]) {
+    expect(stream.getSamples()).toEqual(full.getSamples());
+    expect(stream.getNativeTimingEvidence()?.discontinuities).toEqual([{start:1000,end:2000}]);
+    expect(Object.isFrozen(stream.getNativeTimingEvidence()?.discontinuities)).toBe(true);
+    expect(stream.getSampledData({resolution:1000, fill:'previous'})).toEqual([500,null,2000]);
+    expect(stream.getSampledData({resolution:1000, fill:'linear'})).toEqual([500,null,2000]);
+  }
+});
+
+it('owns invalid timestamp-only beats once and retains genuinely overlapping intervals', async () => {
+  const data = source([activityStart(0), activityStart(1000, 2), stop(3000)], 3, { Data: [1000, null, 1500, 1000] });
+  const full = (await parse(data)).getActivities(), selected = (await parse(data, [DataIBI.type])).getActivities();
+  expect(native(full[0],DataIBI.type).getSamples().map(s => [s.time,s.value,s.validity])).toEqual([[1000,1000,'valid']]);
+  expect(native(full[1],DataIBI.type).getSamples().map(s => [s.time,s.value,s.validity])).toEqual([[0,null,'invalid'],[1500,1500,'valid'],[2500,1000,'valid']]);
+
+  for (let i=0;i<2;i++) expect(native(selected[i],DataIBI.type).getSamples()).toEqual(native(full[i],DataIBI.type).getSamples());
+
+  for (const legs of [full, selected]) expect(legs.map(leg => analyzeActivityRR(leg)?.summary.invalidIntervalCount)).toEqual([0,1]);
+  const spanning = source([activityStart(0), activityStart(1000,2), stop(3000)], 3, { Data: [1500, 1000] });
+  const legs = (await parse(spanning,[DataIBI.type])).getActivities();
+  expect(native(legs[0],DataIBI.type).getSamples().map(s=>[s.time,s.value])).toEqual([[1500,1500]]);
+  expect(native(legs[1],DataIBI.type).getSamples().map(s=>[s.time,s.value])).toEqual([[500,1500],[1500,1000]]);
+});
+
+it('retains the closing display slot independently of original recording, time and calculation support', async () => {
+  const data = source([activityStart(0), record(0,{HR:2,Power:100}), record(1000,{Power:100}), activityStart(2000,2),
+    record(2000,{Power:300,HR:3}), record(3000,{Power:310,HR:3}), stop(4000)],4);
+
+  const full=(await parse(data)).getActivities(), selected=(await parse(data,[DataPower.type])).getActivities();
+
+  for (const leg of [full[0], selected[0]]) {
+    const stream=native(leg,DataPower.type);
+    expect(stream.getSamples().map(s=>[s.time,s.value])).toEqual([[0,100],[1000,100]]);
+    expect(stream.getUnfilteredData()).toEqual([100,100,null]);
+    expect(stream.getData()).toEqual([100,100,300]);
+    expect(stream.clone().getData()).toEqual([100,100,300]);
+    expect(leg.generateTimeStream().getData()).toEqual([0,1,null]);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(leg);
+    expect(stream.getData()).toEqual([100,100,300]);
+    expect(leg.getSquashedStreamData(DataPower.type)).toEqual([100,100,300]);
+    expect(leg.getStreamDataTypesBasedOnDataType(DataPower.type, []).map(row => row[DataPower.type])).toEqual([100,100,300]);
+    expect(leg.getStreamDataTypesBasedOnTime([DataPower.type])[+leg.endDate]?.[DataPower.type]).toBe(300);
+    expect(ActivityUtilities.getStreamDataTypesBasedOnDataType(stream, []).map(row => row[DataPower.type])).toEqual([100,100]);
+    expect(leg.getSquashedStreamData(DataPower.type, leg.startDate, leg.endDate)).toEqual([100,100,300]);
+    expect(ActivityUtilities.getDataTypeAvg(leg,DataPower.type)).toBe(100);
+    expect(ActivityUtilities.getDataTypeAvg(leg,DataPower.type,leg.startDate,leg.endDate)).toBe(100);
+  }
+
+  expect(native(full[1],DataPower.type).getSamples().map(s=>[s.time,s.value])).toEqual([[0,300],[1000,310]]);
+});
+
+it('projects a fractional shared boundary to its original compatibility cell even for a boundary-only sensor', async () => {
+  const data = source([activityStart(0), record(0,{HR:2}), activityStart(1200,2), record(1200,{Power:300}),
+    record(2000,{Power:310}), stop(2200)],2.2);
+
+  for (const include of [undefined, [DataPower.type]]) {
+    const [left,right] = (await parse(data,include)).getActivities();
+    const stream = native(left,DataPower.type);
+    expect(stream.getSamples()).toEqual([]);
+    expect(stream.getUnfilteredData()).toEqual([null,null,null]);
+    expect(stream.getData()).toEqual([null,300,null]);
+    expect(stream.getData(true)).toEqual([300]);
+    expect(stream.getStreamDataByDuration(0,true)).toEqual([{time:1000,value:300}]);
+    expect(left.generateTimeStream([DataPower.type]).getData()).toEqual([null,null,null]);
+    expect(left.getSquashedStreamData(DataPower.type)).toEqual([300]);
+    expect(ActivityUtilities.getDataTypeAvg(left,DataPower.type)).toBeNaN();
+    expect(stream.getSampledData({resolution:1000,end:3000})).toEqual([null,null,null]);
+    expect(native(right,DataPower.type).getSamples().map(s=>[s.time,s.value])).toEqual([[0,300],[800,310]]);
+  }
+});
+
+it('keeps positional and squashed display reads consistent while measurement callers omit the adjacent point', async () => {
+  const data = source([activityStart(0), record(0,{Latitude:0,Longitude:0,Power:100}), record(1000,{Latitude:0,Longitude:0.00001,Power:100}),
+    activityStart(2000,2), record(2000,{Latitude:0,Longitude:0.001,Power:300}), record(3000,{Latitude:0,Longitude:0.002,Power:310}), stop(4000)],4);
+
+  for (const include of [undefined, [DataLatitudeDegrees.type,DataLongitudeDegrees.type,DataPower.type]]) {
+    const [leg] = (await parse(data,include)).getActivities();
+    const stream = native(leg, DataPower.type);
+    const positions = leg.getPositionData();
+    expect(positions).toEqual(leg.getPositionData(leg.startDate,leg.endDate));
+    expect(positions).toHaveLength(3);
+    expect(positions[2]?.longitudeDegrees).toBe(0.001 * (180/Math.PI));
+    expect(ActivityUtilities.calculateTotalDistanceForActivity(leg)).toBeLessThan(100);
+    expect(ActivityUtilities.calculateTotalDistanceForActivity(leg,leg.startDate,leg.endDate)).toBeLessThan(100);
+    expect(native(leg,DataLongitudeDegrees.type).getSamples()).toHaveLength(2);
+    expect(Object.isFrozen(stream.getData())).toBe(true);
+    stream.useFilter({ filterData: values => values.map(value => value === null ? null : value * 2) });
+    expect(stream.getData()).toEqual([200,200,600]);
+    expect(leg.getSquashedStreamData(DataPower.type)).toEqual([200,200,600]);
+    expect(ActivityUtilities.getDataTypeAvg(leg,DataPower.type,leg.startDate,leg.endDate)).toBe(200);
+    expect(stream.clone().getData()).toEqual([100,100,300]);
+    stream.clearFilters();
+    expect(stream.getData()).toEqual([100,100,300]);
+  }
+});
+
+
+it('keeps the existing qualifying-beat override when a header-only activity starts at a fractional anchor', async () => {
+  const start = '2026-01-01T10:00:00.000750Z', end = '2026-01-01T10:00:08.481750Z';
+  const data = source([record(0,{TimeISO8601:start,HR:2}), record(8481,{TimeISO8601:end,HR:2.1})], 8.481, { Data: Array(11).fill(771) });
+  data.DeviceLog.Header.DateTime = start;
+
+  for (const include of [undefined, [DataHeartRate.type]]) {
+    const activity = (await parse(data, include)).getFirstActivity();
+    const stream = native(activity, DataHeartRate.type);
+    expect(stream.getSamples()).toHaveLength(11);
+    expect(stream.getSamples().every(sample=>sample.origin==='ibi-derived')).toBe(true);
+    expect(stream.getSamples()[10].time).toBe(8481.75);
+  }
 });

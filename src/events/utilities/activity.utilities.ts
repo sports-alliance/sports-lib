@@ -2,6 +2,7 @@ import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import { getImportedSensorFillTimes, hasExclusiveImportedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { activityTimeGrid } from '../../activities/activity-time-grid';
+import { measurementGrid, measurementValues, measurementPositions, measurementSamplesByDuration } from '../../activities/activity-stream-data';
 import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
 import { powerIntervals, meanMaxPower } from './power-intervals';
 import type { PowerCoverage } from '../../activities/power-coverage';
@@ -571,15 +572,8 @@ export class ActivityUtilities {
       return sum / count;
     }
 
-    const data = <number[]>(
-      activity
-        .getSquashedStreamData(streamType, startDate, endDate)
-        .filter(
-          streamData =>
-            streamData !== Infinity &&
-            streamData !== -Infinity &&
-            (Number.isFinite(filterOver) ? streamData > <number>filterOver : true)
-        )
+    const data = measurementValues(activity, streamType, startDate, endDate).filter(
+      streamData => Number.isFinite(streamData) && (filterOver === undefined || !Number.isFinite(filterOver) || streamData > filterOver)
     );
     return this.getAverage(data);
   }
@@ -686,7 +680,8 @@ export class ActivityUtilities {
       return undefined as unknown as number;
     }
 
-    const data = <number[]>activity.getSquashedStreamData(streamType, startDate, endDate);
+    const data = measurementValues(activity, streamType, startDate, endDate);
+
     return data[0];
   }
 
@@ -708,7 +703,8 @@ export class ActivityUtilities {
       return undefined as unknown as number;
     }
 
-    const data = <number[]>activity.getSquashedStreamData(streamType, startDate, endDate);
+    const data = measurementValues(activity, streamType, startDate, endDate);
+
     return data[data.length - 1];
   }
 
@@ -819,7 +815,8 @@ export class ActivityUtilities {
         return;
       }
       // Supply both bounds so one-sided crops retain the same inclusive sample clock.
-      const trimmedStreamData = activity.getStreamData(stream.type, croppedStart, croppedEnd);
+
+      const trimmedStreamData = measurementGrid(activity, stream, croppedStart, croppedEnd).slice();
       const evidence = stream.getIntervalSupport?.();
       let croppedEvidence;
       if (evidence) {
@@ -844,13 +841,16 @@ export class ActivityUtilities {
     return activity;
   }
 
+  /** Activity chart reads can opt into display-only shared boundary values. */
   public static getStreamDataTypesBasedOnDataType(
     streamToBaseOn: StreamInterface,
-    streams: StreamInterface[]
+    streams: StreamInterface[],
+    includeBoundaryDisplay = false
   ): { [type: string]: number | null }[] {
-    const streamData = streams.map(stream => ({ type: stream.type, values: filteredGrid(stream) }));
+    const read = (stream: StreamInterface) => includeBoundaryDisplay ? stream.getData() : filteredGrid(stream);
+    const streamData = streams.map(stream => ({ type: stream.type, values: read(stream) }));
 
-    return filteredGrid(streamToBaseOn).reduce((accu: { [type: string]: number | null }[], streamDataItem, index) => {
+    return read(streamToBaseOn).reduce((accu: { [type: string]: number | null }[], streamDataItem, index) => {
       if (!isNumberOrString(streamDataItem)) {
         return accu;
       }
@@ -869,10 +869,12 @@ export class ActivityUtilities {
   public static getStreamDataTypesBasedOnTime(
     startDate: Date,
     endDate: Date,
-    streams: StreamInterface[]
+    streams: StreamInterface[],
+    includeBoundaryDisplay = false
   ): { [type: number]: { [type: string]: number | null } } {
     const streamDataBasedOnTime: { [type: number]: { [type: string]: number | null } } = {};
-    const streamData = streams.map(stream => ({ type: stream.type, values: filteredGrid(stream) }));
+    const read = (stream: StreamInterface) => includeBoundaryDisplay ? stream.getData() : filteredGrid(stream);
+    const streamData = streams.map(stream => ({ type: stream.type, values: read(stream) }));
 
     for (let i = 0; i < this.getDataLength(startDate, endDate); i++) {
       // Perhaps this can be optimized with a search function
@@ -1201,7 +1203,7 @@ export class ActivityUtilities {
       activity.hasStreamData(DataLongitudeDegrees.type)
     ) {
       // Check for speed data dispersion using standard deviation
-      const speedStdDev = standardDeviation(activity.getSquashedStreamData(DataSpeed.type));
+      const speedStdDev = standardDeviation(measurementValues(activity, DataSpeed.type));
 
       // Get speed standard deviation threshold at which we will attempt to fix the stream
       const stdDevThreshold =
@@ -2623,10 +2625,7 @@ export class ActivityUtilities {
       return [];
     }
 
-    return activity
-      .getStreamDataByDuration(streamType, true, true)
-      .map(sample => ({ duration: sample.time / 1000, value: sample.value as number }))
-      .filter(sample => Number.isFinite(sample.duration) && Number.isFinite(sample.value));
+    return measurementSamplesByDuration(activity, streamType);
   }
 
   private static resolveNormalizedPower(activity: ActivityInterface, persist = true): number | null {
@@ -3395,7 +3394,7 @@ export class ActivityUtilities {
     endDate?: Date
   ): number {
     return this.geoLibAdapter.getDistance(
-      <DataPositionInterface[]>activity.getPositionData(startDate, endDate).filter(position => position !== null)
+      measurementPositions(activity, startDate, endDate).filter((position): position is DataPositionInterface => position !== null)
     );
   }
 
@@ -3623,8 +3622,7 @@ export class ActivityUtilities {
     ) {
       const streamData: (number | null)[] = Array(ActivityUtilities.getDataLength(activity.startDate, activity.endDate)).fill(null);
       let distance = 0;
-      activity
-        .getPositionData()
+      measurementPositions(activity)
         .reduce((prevPosition: DataPositionInterface | null, position: DataPositionInterface | null, index: number) => {
           if (!position) {
             return prevPosition;
@@ -4019,7 +4017,7 @@ export class ActivityUtilities {
     endDate?: Date,
     minDiff?: number
   ): number | null {
-    return this.getGainOrLoss(activity.getSquashedStreamData(streamType, startDate, endDate), gain, minDiff);
+    return this.getGainOrLoss(measurementValues(activity, streamType, startDate, endDate), gain, minDiff);
   }
 
   private static getActivityDataTypeMinOrMax(
@@ -4044,8 +4042,7 @@ export class ActivityUtilities {
       return result;
     }
 
-    const data = activity
-      .getSquashedStreamData(streamType, startDate, endDate)
+    const data = measurementValues(activity, streamType, startDate, endDate)
       .filter(
         streamData =>
           streamData !== Infinity &&
@@ -4094,7 +4091,7 @@ export class ActivityUtilities {
     if (!activityDistanceStat || activityDistanceStat.getValue() === 0) {
       let distance = 0;
       if (activity.hasStreamData(DataDistance.type)) {
-        const distanceData = activity.getSquashedStreamData(DataDistance.type);
+        const distanceData = measurementValues(activity, DataDistance.type);
         distance = distanceData[distanceData.length - 1] - distanceData[0] || 0;
       } else if (
         activity.hasStreamData(DataLongitudeDegrees.type) &&
@@ -4242,7 +4239,7 @@ export class ActivityUtilities {
       (!activity.getStat(DataStartPosition.type) || !activity.getStat(DataEndPosition.type)) &&
       activity.hasPositionData()
     ) {
-      const activityPositionData = activity.getPositionData().filter(data => data !== null);
+      const activityPositionData = measurementPositions(activity).filter(data => data !== null);
       const startPosition = activityPositionData[0];
       const endPosition = activityPositionData[activityPositionData.length - 1];
       if (startPosition && !activity.getStat(DataStartPosition.type)) {

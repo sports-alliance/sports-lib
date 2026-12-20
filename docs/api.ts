@@ -79,6 +79,11 @@ export { SportsLib } from '../src/index';
  * @category Import and export
  */
 export { EventImporterSuuntoSML } from '../src/events/adapters/importers/suunto/importer.suunto.sml';
+
+/** DeviceLog JSON import and synchronously accessible source field mappings.
+ * @category Import and export
+ */
+export { EventImporterSuuntoJSON, SuuntoSampleMapper } from '../src/events/adapters/importers/suunto/suunto-json-facade';
 /** Positional activity GPX uses TrackPointExtension/v2, preserving finite nonnegative speed including zero.
  * @category Import and export
  */

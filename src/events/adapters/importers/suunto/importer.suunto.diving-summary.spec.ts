@@ -60,7 +60,7 @@ describe('Suunto diving event summaries', () => {
       expect(event.getStat(DataDistance.type)?.getValue()).toBe(sports.length * 10);
       expect(event.getStat(DataDuration.type)?.getValue()).toBe(sports.length * 2);
 
-      for (const activity of event.getActivities()) {
+      for (const [index, activity] of event.getActivities().entries()) {
         for (const type of terrain) expect(activity.getStat(type.type)).toBeUndefined();
         // A shared boundary point belongs to the later leg only.
 
@@ -69,7 +69,8 @@ describe('Suunto diving event summaries', () => {
 
           if (!isInternalStream(stream) || !hasNativeRecording(stream)) throw new Error('Expected native diving recording');
           expect(stream.getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, values[0]], [1000, values[1]]]);
-          expect(activity.getStreamData(type).filter(Number.isFinite)).toEqual(values);
+          expect(activity.getStreamData(type).filter(Number.isFinite)).toEqual(index < sports.length - 1 ? [...values, values[0]] : values);
+          expect(stream.getUnfilteredData().filter(Number.isFinite)).toEqual(values);
         }
       }
       const snapshot = JSON.parse(JSON.stringify(event.toJSON()));

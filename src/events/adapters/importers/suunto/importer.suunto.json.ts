@@ -9,9 +9,7 @@ import { DataCadence } from '../../../../data/data.cadence';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataSpeed } from '../../../../data/data.speed';
 import { EventInterface } from '../../../event.interface';
-import { DataPower } from '../../../../data/data.power';
 import { IntensityZones } from '../../../../intensity-zones/intensity-zones';
-import { collectRRIntervals, isRRIntervalInBounds } from '../../../utilities/rr-timing';
 import { ImporterSuuntoActivityIds } from './importer.suunto.activity.ids';
 import { ImporterSuuntoDeviceNames } from './importer.suunto.device.names';
 import { ActivityInterface } from '../../../../activities/activity.interface';
@@ -63,15 +61,6 @@ import { DataTimerTime } from '../../../../data/data.timer-time';
 import { DataFusedAltitude } from '../../../../data/data.fused-altitude';
 import { convertSpeedToPace, isNumber, isNumberOrString } from '../../../utilities/helpers';
 import { EventUtilities } from '../../../utilities/event.utilities';
-import { DataAltiBaroProfile } from '../../../../data/data.alti-baro-profile';
-import { DataAutoLapDistance } from '../../../../data/data.auto-lap-distance';
-import { DataAutoLapDuration } from '../../../../data/data.auto-lap-duration';
-import { DataAutoPauseUsed } from '../../../../data/data.auto-pause-used';
-import { DataBikePodUsed } from '../../../../data/data.bike-pod-used';
-import { DataEnabledNavigationSystems } from '../../../../data/data.enabled-navigation-systems';
-import { DataFootPodUsed } from '../../../../data/data.foot-pod-used';
-import { DataHeartRateUsed } from '../../../../data/data.heart-rate-used';
-import { DataPowerPodUsed } from '../../../../data/data.power-pod-used';
 import { DynamicDataLoader } from '../../../../data/data.store';
 import { IBIStream } from '../../../../streams/ibi-stream';
 import { addImportedObservations, addImportedRecordedColumns } from '../import-observations';
@@ -101,16 +90,7 @@ import { DataGroundContactTimeMax } from '../../../../data/data.ground-contact-t
 import { DataGroundContactTimeMin } from '../../../../data/data.ground-contact-time-min';
 import { DataGroundContactTimeBalanceLeft } from '../../../../data/data-ground-contact-time-balance-left';
 import { DataGroundContactTimeBalanceRight } from '../../../../data/data-ground-contact-time-balance-right';
-import {
-  DataContactTimeToFlightTimeRatio,
-  DataContactTimeToFlightTimeRatioAvg,
-  DataContactTimeToFlightTimeRatioMax,
-  DataContactTimeToFlightTimeRatioMin,
-  DataRunningFlightTime,
-  DataRunningFlightTimeAvg,
-  DataRunningFlightTimeMax,
-  DataRunningFlightTimeMin
-} from '../../../../data/data.running-dynamics';
+import { DataContactTimeToFlightTimeRatioAvg, DataContactTimeToFlightTimeRatioMax, DataContactTimeToFlightTimeRatioMin, DataRunningFlightTimeAvg, DataRunningFlightTimeMax, DataRunningFlightTimeMin } from '../../../../data/data.running-dynamics';
 import { DataVerticalOscillationAvg } from '../../../../data/data.vertical-oscillation-avg';
 import { DataVerticalOscillationMax } from '../../../../data/data.vertical-oscillation-max';
 import { DataVerticalOscillationMin } from '../../../../data/data.vertical-oscillation-min';
@@ -142,7 +122,12 @@ import {
   DataEstimatedSustainableDistanceMin
 } from '../../../../data/data.estimated-sustainable-distance';
 
-export class EventImporterSuuntoJSON {
+
+import { SuuntoSampleMapper as sourceSampleMapper, SuuntoSettingsMapper, SuuntoIntensityZonesMapper } from './suunto-source-mappings';
+
+export { EventImporterSuuntoJSON } from './suunto-json-facade';
+
+export class SuuntoJSONImplementation {
   /** Import recorded timer events and leg-owned zones. Workout speed limits are
    * shared only across one sport; mixed-sport legs require their own limits.
    * Window active time is distinct from elapsed time. Contradictory timing needs
@@ -158,7 +143,7 @@ export class EventImporterSuuntoJSON {
     jsonString: string,
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT
   ): Promise<EventInterface> {
-    return import('./suunto-native-records').then(({ readSuuntoRecords, selectSuuntoRecords, suuntoPauseRanges, deriveSuuntoHeartRate, addSuuntoNativeStreams }) => {
+    return import('./suunto-native-records').then(({ readSuuntoRecords, selectSuuntoRecords, suuntoPauseRanges, readSuuntoRRIntervals, selectSuuntoRR, addSuuntoNativeStreams }) => {
       const eventJSONObject = JSON.parse(jsonString);
       const streamSelection = getStreamSelectionFromOptions(options);
       // debugger;
@@ -412,29 +397,28 @@ export class EventImporterSuuntoJSON {
       // only that sensor is requested. An IBI-only query still skips HR filtering.
       const wantsHeartRateClock = [DataHeartRate.type, DataAltitude.type, DataCadence.type].some(type => isStreamTypeAllowedForImport(type, streamSelection));
       const rrSource = eventJSONObject.DeviceLog['R-R'];
-      const headerStart = new Date(eventJSONObject.DeviceLog.Header?.DateTime).getTime();
-      const sourceStart = Number.isFinite(headerStart) ? headerStart : activities[0].startDate.getTime();
+      const clockOrigin = +activities[0].startDate;
 
-      const recorded = rrSource?.Data && (wantsIBI || wantsHeartRateClock) ? collectRRIntervals(
-        Array.isArray(rrSource.Batches) ? rrSource.Batches : [{ time: sourceStart, intervals: rrSource.Data }], sourceStart
-      ) : undefined;
+      const recorded = rrSource?.Data && (wantsIBI || wantsHeartRateClock) ? readSuuntoRRIntervals(rrSource.Data,
+        Array.isArray(rrSource.Batches) ? rrSource.Batches : undefined, eventJSONObject.DeviceLog.Header?.DateTime, clockOrigin) : undefined;
 
       activities.forEach((activity, index) => {
         this.addTimerEvents(activity, eventJSONObject.DeviceLog.Samples);
+        const rawStart = activityStartEventSamples[index]?.TimeISO8601 ?? eventJSONObject.DeviceLog.Header?.DateTime;
+        const fallbackDuration = !activityStartEventSamples.length ? Number(eventJSONObject.DeviceLog.Header?.Duration) * 1000 : undefined;
+        const rawNext = activityStartEventSamples[index + 1]?.TimeISO8601;
+        const final = index === activities.length - 1;
+        const rawStop = activityStartEventSamples.length && final ? stopEventSample?.TimeISO8601 ?? eventJSONObject.DeviceLog.Samples[eventJSONObject.DeviceLog.Samples.length - 1]?.TimeISO8601 : undefined;
+        const { owned, terminal } = selectSuuntoRecords(records, activity, rawStart, rawNext, rawStop, fallbackDuration);
 
-        const activitySamples = selectSuuntoRecords(records, activity, activityStartEventSamples[index]?.TimeISO8601,
-          activityStartEventSamples[index + 1]?.TimeISO8601, activityStartEventSamples.length && index === activities.length - 1 ? stopEventSample?.TimeISO8601 : undefined);
-
-        activity.addStat(new DataFusedLocation(activitySamples.some(({ sample }) => this.hasFusedLocData(sample))));
-        const selected = recorded?.filter(sample => isRRIntervalInBounds(sample, +activity.startDate, +activity.endDate)) ?? [];
-        const ibiData = selected.map(sample => sample.interval);
-        const sampleTimes = selected.map(sample => sample.time - +activity.startDate);
-        const derived = wantsHeartRateClock ? deriveSuuntoHeartRate(+activity.endDate - +activity.startDate, ibiData, sampleTimes) : [];
-        const pauses = suuntoPauseRanges(records, activity, timingSource.conflictingPauses);
-        addSuuntoNativeStreams(activity, activitySamples, pauses, derived, streamSelection?.importAllowSet, addImportedRecordedColumns,
+        activity.addStat(new DataFusedLocation(owned.some(({ sample }) => this.hasFusedLocData(sample)) || terminal.some(({ sample }) => this.hasFusedLocData(sample))));
+        const { ibiData, sampleTimes, derived } = selectSuuntoRR(recorded, activity, clockOrigin, rawStart, rawNext ?? rawStop, final, wantsHeartRateClock, fallbackDuration);
+        const pauses = suuntoPauseRanges(records, activity, timingSource.conflictingPauses, rawStart, rawNext ?? rawStop, fallbackDuration);
+        addSuuntoNativeStreams(activity, owned, terminal, pauses, derived, streamSelection?.importAllowSet, SuuntoSampleMapper, addImportedRecordedColumns,
           addImportedObservations, retainImportedSourceEvidence, captureImportedSensorFillTimes);
 
-        if (wantsIBI && recorded) activity.addStream(new IBIStream(ibiData.map(value => Number.isFinite(value) ? value : null), sampleTimes, true));
+        if (wantsIBI && recorded) activity.addStream(new IBIStream(ibiData.map(value => Number.isFinite(value) ? value : null), sampleTimes, true,
+          { sourceId: 'suunto:RR', discontinuities: pauses }));
       });
 
       // Create an event
@@ -960,92 +944,11 @@ export class EventImporterSuuntoJSON {
   }
 }
 
-export const SuuntoSettingsMapper = [
-  {
-    dataType: DataAltiBaroProfile.type,
-    getValue: (settings: any) => {
-      return settings['AltiBaroProfile'];
-    }
-  },
-  {
-    dataType: DataAutoLapDistance.type,
-    getValue: (settings: any) => {
-      if (!settings['AutoLap']) {
-        return null;
-      }
-      return settings['AutoLap']['Distance'];
-    }
-  },
-  {
-    dataType: DataAutoLapDuration.type,
-    getValue: (settings: any) => {
-      if (!settings['AutoLap']) {
-        return null;
-      }
-      return settings['AutoLap']['Duration'];
-    }
-  },
-  {
-    dataType: DataAutoPauseUsed.type,
-    getValue: (settings: any) => {
-      if (!settings['AutoPause']) {
-        return null;
-      }
-      return settings['AutoPause']['Enabled'];
-    }
-  },
-  {
-    dataType: DataBikePodUsed.type,
-    getValue: (settings: any) => {
-      return settings['BikePodUsed'];
-    }
-  },
-  {
-    dataType: DataEnabledNavigationSystems.type,
-    getValue: (settings: any) => {
-      return settings['EnabledNavigationSystems'];
-    }
-  },
-  {
-    dataType: DataFootPodUsed.type,
-    getValue: (settings: any) => {
-      return settings['FootPodUsed'];
-    }
-  },
-  // {
-  //   dataType: DataFusedAltitude.type,
-  //   getValue: (settings: any) => {
-  //     return settings['FusedAltiUsed'];
-  //   },
-  // },
-  {
-    dataType: DataHeartRateUsed.type,
-    getValue: (settings: any) => {
-      return settings['HrUsed'];
-    }
-  },
-  {
-    dataType: DataPowerPodUsed.type,
-    getValue: (settings: any) => {
-      return settings['PowerPodUsed'];
-    }
-  }
-];
+export { SuuntoSettingsMapper, SuuntoIntensityZonesMapper } from './suunto-source-mappings';
 
-export const SuuntoIntensityZonesMapper = [
-  {
-    dataType: DataHeartRate.type,
-    sampleField: 'HrZones',
-    convertSampleValue: (value: number) => Number(value * 60)
-  },
-  {
-    dataType: DataPower.type,
-    sampleField: 'PowerZones',
-    convertSampleValue: (value: number) => Number(value)
-  },
-  {
-    dataType: DataSpeed.type,
-    sampleField: 'SpeedZones',
-    convertSampleValue: (value: number) => Number(value)
-  }
-];
+export const SuuntoSampleMapper: {
+  dataType: string;
+  sampleField: string;
+  convertSampleValue(value: number): number;
+  isSampleValueValid?(value: unknown): boolean;
+}[] = sourceSampleMapper;

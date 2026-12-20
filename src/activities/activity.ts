@@ -14,6 +14,7 @@ import { DataPositionInterface } from '../data/data.position.interface';
 import { Stream, StreamJSONInterface } from '../streams/stream';
 import { isNativeStream, isRawIBI, ownStream, recordedGrid, filteredGrid, isStreamReference, writeLegacyGrid } from '../streams/stream-views';
 import { activityTimeGrid } from './activity-time-grid';
+import { rangeActivityGrid, positionPairs } from './activity-stream-data';
 import { IntensityZonesJSONInterface } from '../intensity-zones/intensity-zones.json.interface';
 import { isNumber } from '../events/utilities/helpers';
 import { DataPower } from '../data/data.power';
@@ -254,23 +255,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       return stream.getData();
     }
 
-    const data = filteredGrid(stream);
-
-    if (startDate && endDate) {
-      return data
-        .filter((_value, index) => new Date(this.startDate.getTime() + index * 1000) <= endDate)
-        .filter((_value, index) => new Date(this.startDate.getTime() + index * 1000) >= startDate);
-    }
-
-    if (startDate) {
-      return data.filter((_value, index) => new Date(this.startDate.getTime() + index * 1000) > startDate);
-    }
-
-    if (endDate) {
-      return data.filter((_value, index) => new Date(this.startDate.getTime() + index * 1000) < endDate);
-    }
-
-    return [];
+    return rangeActivityGrid(stream.getData(), this.startDate, startDate, endDate);
   }
 
   // @todo see how this fits with the filtering on the stream class
@@ -282,28 +267,14 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
    * @param endDate
    */
   getSquashedStreamData(streamType: string, startDate?: Date, endDate?: Date): number[] {
-    const data = startDate || endDate ? this.getStreamData(streamType, startDate, endDate) : filteredGrid(this.getStream(streamType));
+    const data = this.getStreamData(streamType, startDate, endDate);
 
     return data.filter((value): value is number => isNumber(value));
   }
 
   getPositionData(startDate?: Date, endDate?: Date): (DataPositionInterface | null)[] {
-    const latitudeStreamData = startDate || endDate ? this.getStreamData(DataLatitudeDegrees.type, startDate, endDate) : filteredGrid(this.getStream(DataLatitudeDegrees.type));
-    const longitudeStreamData = startDate || endDate ? this.getStreamData(DataLongitudeDegrees.type, startDate, endDate) : filteredGrid(this.getStream(DataLongitudeDegrees.type));
-
-    return latitudeStreamData.reduce((positionArray: (DataPositionInterface | null)[], _value, index, _array) => {
-      const currentLatitude = latitudeStreamData[index];
-      const currentLongitude = longitudeStreamData[index];
-      if (!isNumber(currentLatitude) || !isNumber(currentLongitude)) {
-        positionArray.push(null);
-        return positionArray;
-      }
-      positionArray.push({
-        latitudeDegrees: <number>currentLatitude,
-        longitudeDegrees: <number>currentLongitude
-      });
-      return positionArray;
-    }, []);
+    return positionPairs(this.getStreamData(DataLatitudeDegrees.type, startDate, endDate),
+      this.getStreamData(DataLongitudeDegrees.type, startDate, endDate));
   }
 
   getSquashedPositionData(startDate?: Date, endDate?: Date): DataPositionInterface[] {
@@ -318,7 +289,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       this.getStream(streamTypeToBaseOn),
       this.getAllStreams()
         .filter(stream => stream.type !== streamTypeToBaseOn)
-        .filter(stream => streamTypes.indexOf(stream.type) !== -1)
+        .filter(stream => streamTypes.indexOf(stream.type) !== -1),
+      true
     );
   }
 
@@ -328,7 +300,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       this.endDate,
       !streamTypes
         ? this.getAllStreams()
-        : this.getAllStreams().filter(stream => streamTypes.indexOf(stream.type) !== -1)
+        : this.getAllStreams().filter(stream => streamTypes.indexOf(stream.type) !== -1),
+      true
     );
   }
 

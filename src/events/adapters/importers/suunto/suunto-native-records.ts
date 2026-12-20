@@ -1,5 +1,6 @@
 import type { ActivityInterface } from '../../../../activities/activity.interface';
 import { ActivityTypesHelper } from '../../../../activities/activity.types';
+import { DataAltitude } from '../../../../data/data.altitude';
 import { DataCadence } from '../../../../data/data.cadence';
 import { DataDistance } from '../../../../data/data.distance';
 import { DataEHPE } from '../../../../data/data.ehpe';
@@ -17,9 +18,18 @@ import type { captureImportedSensorFillTimes } from '../../../utilities/imported
 import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import { isNumber, isNumberOrString } from '../../../utilities/helpers';
 import { filterRRHeartRate } from '../../../utilities/rr-heart-rate';
+import { collectRRIntervals, isRRIntervalInBounds } from '../../../utilities/rr-timing';
+import type { RRIntervalSample } from '../../../utilities/rr-analysis';
+import { Stream } from '../../../../streams/stream';
+import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import type { addImportedObservations, addImportedRecordedColumns } from '../import-observations';
 import { parseXMLPointTime, XMLPointTime } from '../xml-native-records';
-import { SuuntoSampleMapper, SuuntoJSONRecord, SuuntoJSONValue } from './suunto-sample-mapper';
+import type { SuuntoSampleMapper } from './importer.suunto.json';
+
+/** Values supplied in a DeviceLog JSON record, including unmapped sensor payload. */
+export type SuuntoJSONValue = string | number | boolean | null | SuuntoJSONValue[] | SuuntoJSONRecord;
+
+export interface SuuntoJSONRecord { [key: string]: SuuntoJSONValue }
 
 interface SourceRecord {
   sample: SuuntoJSONRecord;
@@ -43,8 +53,6 @@ interface Reading {
   value: number | null;
   validity: 'valid' | 'invalid' | 'missing';
 }
-
-const mappings = new Map(SuuntoSampleMapper.map(mapping => [mapping.sampleField, mapping]));
 
 const nonnegativeTypes = new Set([
   DataHeartRate.type,
@@ -111,38 +119,73 @@ export function readSuuntoRecords(samples: SuuntoJSONRecord[]): SourceRecord[] {
 }
 
 /** An ordinary shared boundary point belongs to the later leg. The final stop is inclusive. */
-export function selectSuuntoRecords(
-  records: readonly SourceRecord[],
-  activity: ActivityInterface,
-  rawStart?: string,
-  rawNext?: string,
-  rawStop?: string
-): SourceRecord[] {
+export function selectSuuntoRecords(records: readonly SourceRecord[], activity: ActivityInterface, rawStart?: string, rawNext?: string, rawStop?: string, fallbackDuration?: number) {
   const start = pointTime(rawStart) ?? { timestamp: +activity.startDate, fraction: 0 };
   const following = pointTime(rawNext);
   const stop = pointTime(rawStop);
+  const owned: SourceRecord[] = [], terminal: SourceRecord[] = [];
+  const fallbackEnd = start.timestamp - +activity.startDate + start.fraction + (fallbackDuration ?? 0);
 
-  return records.filter(
-    ({ timing }) =>
-      compareTime(timing, start) >= 0 &&
-      (following
-        ? compareTime(timing, following) < 0
-        : stop
-          ? compareTime(timing, stop) <= 0
-          : timing.timestamp <= +activity.endDate)
-  );
+  for (const record of records) {
+    const { timing } = record;
+
+    if (compareTime(timing, start) < 0) continue;
+
+    if (following) {
+      const order = compareTime(timing, following);
+
+      if (order < 0) owned.push(record);
+      else if (order === 0) terminal.push(record);
+    } else if (stop ? compareTime(timing, stop) <= 0 : Number.isFinite(fallbackDuration)
+      ? timing.timestamp - +activity.startDate + timing.fraction <= fallbackEnd : timing.timestamp <= +activity.endDate) owned.push(record);
+  }
+
+  return { owned, terminal };
+}
+
+function relativeTime(raw: SuuntoJSONValue | undefined, origin: number, fallback: number): number {
+  const time = pointTime(raw);
+
+  return time ? time.timestamp - origin + time.fraction : fallback - origin;
+}
+
+/** Work on a small relative clock so the header's sub-millisecond digits survive beat accumulation. */
+export function readSuuntoRRIntervals(data: readonly SuuntoJSONValue[], batches: Parameters<typeof collectRRIntervals>[0] | undefined,
+  rawHeader: SuuntoJSONValue | undefined, origin: number): RRIntervalSample[] {
+  const anchor = relativeTime(rawHeader, origin, origin);
+  const relative = batches?.map(batch => ({ time: batch.time !== null && Number.isFinite(batch.time) ? batch.time - origin : null, intervals: batch.intervals }));
+
+  return collectRRIntervals(relative ?? [{ time: anchor, intervals: data }], anchor);
+}
+
+/** Timestamp-only invalid beats have one owner. Positive intervals retain overlapping coverage. */
+export function selectSuuntoRR(recorded: readonly RRIntervalSample[] | undefined, activity: ActivityInterface, origin: number,
+  rawStart: string | undefined, rawEnd: string | undefined, final: boolean, derive: boolean, fallbackDuration?: number) {
+  const dateOffset = +activity.startDate - origin;
+  const start = relativeTime(rawStart, origin, +activity.startDate);
+  const end = Number.isFinite(fallbackDuration) ? start + fallbackDuration! : relativeTime(rawEnd, origin, +activity.endDate);
+  const selected = recorded?.filter(sample => isRRIntervalInBounds(sample, start, end, final)) ?? [];
+  const ibiData = selected.map(sample => sample.interval);
+  const sampleTimes = selected.map(sample => sample.time - dateOffset);
+  const derived = derive ? deriveSuuntoHeartRate(end - start, ibiData, selected.map(sample => sample.time - start), start - dateOffset) : [];
+
+  return { ibiData, sampleTimes, derived };
 }
 
 /** Explicit pause evidence only, without inference from totals or recording gaps. */
 export function suuntoPauseRanges(
   records: readonly SourceRecord[],
   activity: ActivityInterface,
-  conflicting: boolean
+  conflicting: boolean,
+  rawStart?: string,
+  rawEnd?: string,
+  fallbackDuration?: number
 ): NativeTimingEvidence['discontinuities'] {
   if (conflicting) return undefined;
 
-  const start = +activity.startDate,
-    duration = +activity.endDate - start;
+  const start = +activity.startDate;
+  const first = relativeTime(rawStart, start, start);
+  const duration = Number.isFinite(fallbackDuration) ? first + fallbackDuration! : relativeTime(rawEnd, start, +activity.endDate);
 
   const events: { time: number; paused: boolean }[] = [];
 
@@ -165,7 +208,7 @@ export function suuntoPauseRanges(
   for (const { time, paused } of events) {
     if (time > duration) break;
 
-    if (paused) pausedAt ??= Math.max(0, time);
+    if (paused) pausedAt ??= Math.max(first, time);
     else if (pausedAt !== undefined) {
       if (time >= pausedAt) pauses.push({ start: pausedAt, end: time });
       pausedAt = undefined;
@@ -181,7 +224,8 @@ export function suuntoPauseRanges(
 export function deriveSuuntoHeartRate(
   duration: number,
   intervals: number[],
-  sampleTimes: number[]
+  sampleTimes: number[],
+  offset = 0
 ): NativeSampleInput[] {
   if (!Number.isFinite(duration) || duration <= 0) return [];
 
@@ -198,7 +242,7 @@ export function deriveSuuntoHeartRate(
     const interval = Math.round(sample.interval);
 
     if (interval >= 250 && interval <= 2000) plausible++;
-    samples.push({ time: sample.time, value: (sample.heartRate / 60) * 60, origin: 'ibi-derived' });
+    samples.push({ time: sample.time + offset, value: (sample.heartRate / 60) * 60, origin: 'ibi-derived' });
   }
 
   return plausible > 10 ? samples : [];
@@ -297,21 +341,48 @@ function qualityOf(sample: SuuntoJSONRecord): SampleEvidence['coordinateQuality'
   return Object.values(evidence).some(value => value !== undefined) ? evidence : undefined;
 }
 
+function boundaryDisplay(stream: Stream, type: string, index: number, eligible: boolean, reading?: Reading): void {
+  const fill = type === DataAltitude.type || type === DataHeartRate.type || type === DataCadence.type || type === DataStrokeRate.type;
+  const value = reading?.validity === 'valid' || type === DataHeartRate.type && reading?.value === 0 ? reading.value : null;
+
+  if (reading && (!fill || value !== null || !eligible)) {
+    stream.setBoundaryDisplay(index, value);
+
+    return;
+  }
+
+  if (!fill || !eligible) return;
+  const source = stream.getUnfilledCompatibilityData();
+
+  for (let position = Math.min(index, source.length - 1); position >= 0; position--) {
+    if (Number.isFinite(source[position])) {
+      stream.setBoundaryDisplay(index, source[position]);
+
+      return;
+    }
+  }
+}
+
 /** Capture each independently supplied field before projection. Only requested types receive native columns. */
 export function addSuuntoNativeStreams(
   activity: ActivityInterface,
   records: readonly SourceRecord[],
+  terminal: readonly SourceRecord[],
   pauses: NativeTimingEvidence['discontinuities'],
   derivedHR: readonly NativeSampleInput[],
   allowed: ReadonlySet<string> | undefined,
+  sampleMappings: typeof SuuntoSampleMapper,
   attach: typeof addImportedRecordedColumns,
   attachDerived: typeof addImportedObservations,
   retain: typeof retainImportedSourceEvidence,
   captureFillTimes: typeof captureImportedSensorFillTimes
 ): void {
+  const mappings = new Map(sampleMappings.map(mapping => [mapping.sampleField, mapping]));
   const recordings = new Map<string, Recording>();
   const rawPositions = new Map<string, Recording>();
   const eligibleTimes: Date[] = [];
+  const terminalReadings = new Map<string, Reading>();
+  let terminalEligible = false;
 
   const start = +activity.startDate,
     projectionEnd = +activity.endDate - start + 1;
@@ -321,7 +392,9 @@ export function addSuuntoNativeStreams(
   const include = (type: string) => !allowed || allowed.has(type);
   const overrideHR = derivedHR.length > 0;
 
-  for (const { sample, timing, sourceRecordId, sourceSnapshotId, sourceClock } of records) {
+  for (let ordinal = 0; ordinal < records.length + terminal.length; ordinal++) {
+    const displayOnly = ordinal >= records.length;
+    const { sample, timing, sourceRecordId, sourceSnapshotId, sourceClock } = displayOnly ? terminal[ordinal - records.length] : records[ordinal];
     const time = timing.timestamp - start + timing.fraction;
 
     const evidence: SampleEvidence = {
@@ -352,6 +425,11 @@ export function addSuuntoNativeStreams(
       eligible ||= coordinate?.validity === 'valid';
 
       if (!include(type)) continue;
+
+      if (displayOnly) {
+        if (coordinate && coordinate.validity !== 'missing') terminalReadings.set(type, coordinate);
+        continue;
+      }
 
       if (coordinate) add(recordings, type, `suunto:${field}`, time, coordinate, positionEvidence);
       else if (quality)
@@ -391,36 +469,49 @@ export function addSuuntoNativeStreams(
       if (!overrideHR || type !== DataHeartRate.type)
         eligible ||= reading.validity === 'valid' || (type === DataHeartRate.type && reading.value === 0);
 
-      if (include(type)) add(recordings, type, `suunto:${field}`, time, reading, evidence);
+      if (!include(type)) continue;
+
+      if (displayOnly) {
+        if (reading.validity !== 'missing') terminalReadings.set(type, reading);
+      } else add(recordings, type, `suunto:${field}`, time, reading, evidence);
     }
 
-    if (eligible) eligibleTimes.push(new Date(timing.timestamp));
+    if (displayOnly) terminalEligible ||= eligible;
+    else if (eligible) eligibleTimes.push(new Date(timing.timestamp));
   }
 
-  for (const { dataType } of SuuntoSampleMapper) {
-    const recording = recordings.get(dataType);
+  const length = ActivityUtilities.getDataLength(activity.startDate, activity.endDate);
+  const terminalTime = terminal[0]?.timing;
+  const terminalIndex = terminalTime ? Math.round((terminalTime.timestamp - start + terminalTime.fraction) / 1000) : -1;
 
-    if (!recording) continue;
+  for (const { dataType, sampleField } of sampleMappings) {
+    const recording = recordings.get(dataType);
+    const closing = terminalReadings.get(dataType);
+    const displayAvailable = closing?.validity === 'valid' || dataType === DataHeartRate.type && closing?.value === 0;
+
+    if (!recording && !displayAvailable) continue;
 
     const timing: NativeTimingEvidence = {
-      sourceId: recording.sourceId,
+      sourceId: recording?.sourceId ?? `suunto:${sampleField}`,
       timestampPrecisionMs: commonPrecision,
       discontinuities: pauses
     };
 
-    const type =
-      dataType === DataCadence.type && ActivityTypesHelper.usesStrokeRate(activity.type)
-        ? DataStrokeRate.type
-        : dataType;
+    const type = dataType === DataCadence.type && ActivityTypesHelper.usesStrokeRate(activity.type) ? DataStrokeRate.type : dataType;
 
-    if ((overrideHR && type === DataHeartRate.type) || (!recording.hasValid && !recording.hasZero)) {
-      retain(activity, type, recording, timing);
+    if (overrideHR && type === DataHeartRate.type || !recording?.hasValid && !recording?.hasZero && !displayAvailable) {
+      if (recording) retain(activity, type, recording, timing);
       continue;
     }
 
-    const stream = attach(activity, type, recording, timing, undefined, false, projectionEnd);
+    const stream = recording ? attach(activity, type, recording, timing, undefined, false, projectionEnd)
+      : Stream.fromImportedSamples(type, [], timing, length, undefined, undefined, projectionEnd);
 
-    if (stream && recording.hasZero) {
+    if (!stream) continue;
+
+    if (!recording) activity.addStream(stream);
+
+    if (recording?.hasZero) {
       const projection = stream.getUnfilteredData().slice();
       stream.forEachSample((value, time, _id, validity) => {
         if (validity !== 'missing' && time >= 0 && time < projectionEnd)
@@ -428,6 +519,8 @@ export function addSuuntoNativeStreams(
       });
       stream.setCompatibilityTransform(projection);
     }
+
+    if (terminalIndex >= 0) boundaryDisplay(stream, type, terminalIndex, terminalEligible, closing);
   }
 
   for (const [type, recording] of rawPositions)
@@ -438,8 +531,8 @@ export function addSuuntoNativeStreams(
     });
 
   if (overrideHR) {
-    if (include(DataHeartRate.type))
-      attachDerived(
+    if (include(DataHeartRate.type)) {
+      const derivedStream = attachDerived(
         activity,
         DataHeartRate.type,
         [...derivedHR],
@@ -448,6 +541,9 @@ export function addSuuntoNativeStreams(
         undefined,
         projectionEnd
       );
+
+      if (derivedStream && terminalIndex >= 0) boundaryDisplay(derivedStream, DataHeartRate.type, terminalIndex, terminalEligible);
+    }
 
     for (const sample of derivedHR) eligibleTimes.push(new Date(start + sample.time));
   }

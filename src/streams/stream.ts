@@ -35,6 +35,8 @@ export class Stream implements StreamInterface {
   private compatibility: (number | null)[] | undefined = undefined;
   private compatibilityTransform: (number | null)[] | undefined = undefined;
   private compatibilityFill: (number | null)[] | undefined = undefined;
+  private boundaryDisplay?: Readonly<{ index: number; value: number | null }>;
+  private boundaryDisplayGrid?: (number | null)[];
   private defaultRead: (number | null)[] | undefined = undefined;
   private dataProtected = false;
   private customViews: Map<string, (number | null)[]> | undefined = undefined;
@@ -100,6 +102,8 @@ export class Stream implements StreamInterface {
     if (this.importedProjection) result.importedProjection = copyGrid(this.importedProjection);
 
     if (this.compatibilityTransform) result.setCompatibilityTransform(this.compatibilityTransform);
+
+    if (type === this.type) result.boundaryDisplay = this.boundaryDisplay;
 
     return result;
   }
@@ -256,26 +260,53 @@ export class Stream implements StreamInterface {
 
   /** Unfiltered display compatibility grid, including a prepared activity fill. */
   getUnfilteredCompatibilityData(): readonly (number | null)[] {
-    return this.protect(this.compatibilityFill ?? this.compatibilityTransform ?? this.getOriginalGrid());
+    return this.protect(this.publicDisplayGrid());
+  }
+
+  /** @internal Whether public display includes an adjacent activity's point. */
+  hasBoundaryDisplay(): boolean {
+    return this.boundaryDisplay !== undefined;
+  }
+
+  /** @internal A shared point belongs to the adjacent recording; display it without supplying measurement support. */
+  setBoundaryDisplay(index: number, value: number | null): void {
+    if (!Number.isSafeInteger(index) || index < 0 || index >= this.getOriginalGrid().length)
+      throw new RangeError('Invalid boundary display index');
+    this.boundaryDisplay = Object.freeze({ index, value });
+    this.boundaryDisplayGrid = this.defaultRead = undefined;
+  }
+
+  private publicDisplayGrid(): (number | null)[] {
+    const data = this.compatibilityFill ?? this.compatibilityTransform ?? this.getOriginalGrid();
+    const boundary = this.boundaryDisplay;
+
+    if (!boundary) return data;
+
+    if (!this.boundaryDisplayGrid) {
+      this.boundaryDisplayGrid = copyGrid(data);
+      this.boundaryDisplayGrid[boundary.index] = boundary.value;
+    }
+
+    return this.boundaryDisplayGrid;
   }
 
   /** @internal Apply display shaping without replacing recording observations or timing. */
   setCompatibilityTransform(values: readonly (number | null)[]): void {
     this.compatibilityTransform = this.ownDisplay(values, this.getOriginalGrid());
     this.compatibilityFill = undefined;
-    this.defaultRead = undefined;
+    this.boundaryDisplayGrid = this.defaultRead = undefined;
   }
 
   /** @internal Discard activity-specific filling before attaching an independent recording. */
   clearCompatibilityFill(): void {
     this.compatibilityFill = undefined;
-    this.defaultRead = undefined;
+    this.boundaryDisplayGrid = this.defaultRead = undefined;
   }
 
   /** @internal Apply activity-derived display filling independently of the recording. */
   setCompatibilityFill(values: readonly (number | null)[]): void {
     this.compatibilityFill = this.ownDisplay(values, this.compatibilityTransform ?? this.getOriginalGrid());
-    this.defaultRead = undefined;
+    this.boundaryDisplayGrid = this.defaultRead = undefined;
   }
 
   private ownDisplay(
@@ -301,13 +332,13 @@ export class Stream implements StreamInterface {
     }
 
     // A subclass can delegate its boolean overload to super without reentering its override.
-    const values = this[streamRead]('filtered', false);
+    const values = this.boundaryDisplay ? this.readCompatibility() : this[streamRead]('filtered', false);
 
     return values.filter(dataItem => !this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity));
   }
 
   private readCompatibility(): (number | null)[] {
-    const original = this.compatibilityFill ?? this.compatibilityTransform ?? this.getOriginalGrid();
+    const original = this.publicDisplayGrid();
 
     // Consumer filters receive detached data and may change between calls.
     if (this.filter) return this.filter.filterData(original.slice());
@@ -346,7 +377,7 @@ export class Stream implements StreamInterface {
   /** Release derived compatibility and custom views without altering native observations. */
   releaseCachedViews(): void {
     this.compatibility = undefined;
-    this.defaultRead = undefined;
+    this.boundaryDisplayGrid = this.defaultRead = undefined;
     this.customViews = undefined;
   }
 
@@ -388,6 +419,7 @@ export class Stream implements StreamInterface {
     this.intervalSupport = undefined;
     this.compatibilityTransform = undefined;
     this.compatibilityFill = undefined;
+    this.boundaryDisplay = undefined;
     this.releaseCachedViews();
   }
 
@@ -402,7 +434,7 @@ export class Stream implements StreamInterface {
   }
 
   getStreamDataByTime(startDate: Date, onlyNumeric = false, filterInfinity = false): StreamDataItem[] {
-    return this[streamRead]('filtered').reduce(
+    return (this.boundaryDisplay ? this.getData() : this[streamRead]('filtered')).reduce(
       (accu, dataItem, index) => {
         if (this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity)) {
           return accu;
@@ -420,7 +452,7 @@ export class Stream implements StreamInterface {
   }
 
   getStreamDataByDuration(offset = 0, onlyNumeric = false, filterInfinity = false): StreamDataItem[] {
-    return this[streamRead]('filtered').reduce(
+    return (this.boundaryDisplay ? this.getData() : this[streamRead]('filtered')).reduce(
       (accu, dataItem, index) => {
         if (this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity)) {
           return accu;
@@ -447,7 +479,7 @@ export class Stream implements StreamInterface {
 
   /** Export the unfiltered legacy projection until the native JSON lifecycle is introduced. */
   toJSON(): StreamJSONInterface {
-    const json: StreamJSONInterface = { type: this.type, data: this[streamRead]('display').slice() };
+    const json: StreamJSONInterface = { type: this.type, data: this.publicDisplayGrid().slice() };
 
     if (this.type === 'IBI') json.sampling = '1Hz';
 

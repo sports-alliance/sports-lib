@@ -162,16 +162,22 @@ are valid. Independently supplied `GPSLatitude` and `GPSLongitude` fields retain
 Those source fields do not establish another canonical coordinate stream or a unit interpretation. Supplied positioning
 quality remains attached to its timed evidence, including quality-only observations. Invalid-only and quality-only
 recordings remain accessible via `ActivityUtilities.getImportedSourceEvidence(activity, type)`. The later leg owns
-a point at a shared activity boundary. Explicit, unambiguous pause events are retained as activity-relative ranges.
+an ordinary point at a shared activity boundary. The closing leg retains the historical terminal compatibility display
+cell, including when that is the only displayed cell for a selected metric. It is absent from the closing leg’s
+original observations, recorded grid, native custom sampling, Time occupancy and measurement calculation reads. Public squashed, ranged and positional compatibility reads expose the same display cell; measurement helpers retain the owned samples even when a display filter is in use.
+Legacy projected JSON can retain the displayed value but cannot reconstruct this source ownership distinction;
+native serialization remains scheduled for the lifecycle migration. Explicit, unambiguous pause events are retained
+as activity-relative ranges.
 
 The existing qualifying IBI-derived HR override continues to use the established causal filter and more than ten plausible
-beat observations. Its native HR samples have `origin: 'ibi-derived'` and their beat-ending times. Original recorded HR
+beat observations. Fractional source anchors and exact leg endpoints determine which beat intervals qualify. Its native HR samples have `origin: 'ibi-derived'` and their beat-ending times. Original recorded HR
 remains separately accessible through `ActivityUtilities.getImportedSourceEvidence(activity, DataHeartRate.type)` when
 that override applies. Otherwise the native HR stream uses the direct sensor readings. Raw IBI is independent of the HR
-stream and compatibility chart. Invalid supplied beats retain their original position in an imported raw IBI stream.
+stream and compatibility chart. Invalid supplied beats retain their original position in an imported raw IBI stream; a timestamp-only invalid beat at a shared boundary belongs to the later leg, while a positive interval crossing that boundary remains eligible for clipped overlap in both legs. Raw IBI native sampling retains explicit pause discontinuities, including on clones.
 Legacy cumulative IBI arrays continue to work. Full and selective imports retain each requested sensor's original
 observations and compatibility fill clock. Reparse original DeviceLog JSON to recover this evidence from older projected
-activity JSON. Native serialization and transfer remain subsequent data-preservation work.
+activity JSON. Native serialization and transfer remain subsequent data-preservation work. The synchronous `SuuntoSampleMapper`
+export retains the established field mapping and conversion contract. Suunto JSON processing loads asynchronously when requested.
 
 ## Checkpoint comparisons
 

@@ -197,7 +197,7 @@ function protectRecordingSegments(recordingSegments?: NativeTimingEvidence['reco
   }));
 }
 
-function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | undefined {
+export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | undefined {
   if (!timing) return undefined;
 
   const { acquisitionClock, discontinuities, counterObservations, coordinateAccuracy, fractionalCadence, compressedPowerCounters, recordingSegments } = timing;

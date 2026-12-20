@@ -170,6 +170,8 @@ async function verifyModuleFormats() {
   const fitSemanticProfilePath = path.join(path.dirname(fitParserEntryPath), 'profile.js');
   const fitRawEntryPath = require.resolve('fit-file-parser/raw');
   const cjsExports = require(packageJson.name);
+  const suuntoImplementationPath = require.resolve(path.join(packageRoot, 'lib/cjs/events/adapters/importers/suunto/importer.suunto.json.js'));
+  assert.equal(require.cache[suuntoImplementationPath], undefined, 'Loading the package root must defer Suunto JSON processing');
   const esmMetrics = await import(`${packageJson.name}/metrics`);
   const cjsMetrics = require(`${packageJson.name}/metrics`);
   assert.deepEqual(Object.keys(esmMetrics).sort(), Object.keys(cjsMetrics).sort(), 'Metrics module formats differ');
@@ -207,6 +209,16 @@ async function verifyModuleFormats() {
   );
 
   assert.deepEqual(Object.keys(esmExports).sort(), Object.keys(cjsExports).sort(), 'ESM and CommonJS exports differ');
+
+  for (const exports of [esmExports, cjsExports]) {
+    assert.ok(exports.EventImporterSuuntoJSON.getFromJSONString instanceof Function);
+    assert.ok(Array.isArray(exports.SuuntoSettingsMapper));
+    assert.ok(Array.isArray(exports.SuuntoIntensityZonesMapper));
+    const depth = exports.SuuntoSampleMapper.find(mapping => mapping.dataType === exports.DataDepth.type);
+    assert.equal(depth.sampleField, 'Depth');
+    assert.equal(depth.convertSampleValue(3.86), 3.86);
+  }
+
   // Compare the actual shipped enum against TypeScript's unoptimized runtime.
   const enumSource = await readFile(path.join(packageRoot, 'src/activities/activity.types.ts'), 'utf8');
   const enumFile = ts.createSourceFile('activity.types.ts', enumSource, ts.ScriptTarget.Latest, true);
@@ -1243,6 +1255,10 @@ async function verifySportsLibFacadeStartup(temporaryDirectory) {
     .reduce((total, input) => total + input.bytes, 0);
 
   const streamGrowth = Math.max(0, streamBytes - 2_617);
+  assertInputsExcluded(initialOutputs, [
+    '/events/adapters/importers/suunto/importer.suunto.json.js',
+    '/events/adapters/importers/suunto/suunto-native-records.js'
+  ]);
   assertActivityMetadataBudget(initialOutputs);
   assert.ok(
     fitParserBytes <= 30_000,

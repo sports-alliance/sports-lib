@@ -26,7 +26,8 @@ export function collectRRIntervals(
 }
 
 /** Keep overlapping boundary intervals as coverage evidence; invalid observations own only their timestamp. */
-export function isRRIntervalInBounds(sample: RRIntervalSample, start: number, end: number): boolean {
-  if (!Number.isFinite(sample.interval) || sample.interval <= 0) return sample.time >= start && sample.time <= end;
+export function isRRIntervalInBounds(sample: RRIntervalSample, start: number, end: number, includeInvalidEnd = true): boolean {
+  if (!Number.isFinite(sample.interval) || sample.interval <= 0) return sample.time >= start && (sample.time < end || includeInvalidEnd && sample.time === end);
+
   return sample.time > start && sample.time - sample.interval < end;
 }

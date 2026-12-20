@@ -1,5 +1,4 @@
-import { EventImporterSuuntoJSON } from './importer.suunto.json';
-import { SuuntoSampleMapper } from './suunto-sample-mapper';
+import { EventImporterSuuntoJSON, SuuntoSampleMapper } from './importer.suunto.json';
 import { DataDuration } from '../../../../data/data.duration';
 import { DataElapsedTime } from '../../../../data/data.elapsed-time';
 import { DataTimerTime } from '../../../../data/data.timer-time';

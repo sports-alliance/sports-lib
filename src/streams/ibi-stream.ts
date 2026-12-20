@@ -4,6 +4,8 @@ import {
   NativeSampleRange,
   NativeSampleVisitor,
   NativeSampling,
+  NativeTimingEvidence,
+  protectTiming,
   sampleValidity,
   validateSampleRange
 } from './native-stream';
@@ -11,11 +13,13 @@ import {
 /** Irregular intervals in milliseconds, optionally retaining explicit elapsed end timestamps. */
 export class IBIStream extends Stream {
   private sampleTimes?: number[];
+  private timing?: NativeTimingEvidence;
 
   /** Legacy arrays use cumulative timing. Explicit timestamps preserve gaps and activity offsets.
-   * Importers may mark supplied null beat values as explicitly invalid. */
-  constructor(data?: (number | null)[], sampleTimes?: readonly number[], private nullIsInvalid = false) {
+   * Importers may mark supplied null beat values as explicitly invalid and retain protected source timing. */
+  constructor(data?: (number | null)[], sampleTimes?: readonly number[], private nullIsInvalid = false, timing?: NativeTimingEvidence) {
     super('IBI', data);
+    this.timing = protectTiming(timing);
 
     if (sampleTimes) {
       const times = Array.from(sampleTimes);
@@ -36,6 +40,7 @@ export class IBIStream extends Stream {
     super.setData(data);
     this.sampleTimes = undefined;
     this.nullIsInvalid = false;
+    this.timing = undefined;
 
     return this;
   }
@@ -45,10 +50,14 @@ export class IBIStream extends Stream {
 
     if (this.getData !== Stream.prototype.getData) throw new Error('Custom display requires clone()');
 
-    const result = new IBIStream(this.data, this.sampleTimes, this.nullIsInvalid);
+    const result = new IBIStream(this.data, this.sampleTimes, this.nullIsInvalid, this.timing);
     result.revision = this.revision;
 
     return result;
+  }
+
+  override getNativeTimingEvidence(): NativeTimingEvidence | undefined {
+    return this.timing;
   }
 
   override getNativeSampling(): NativeSampling {

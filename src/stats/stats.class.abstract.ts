@@ -2,6 +2,7 @@ import { StatsClassInterface } from './stats.class.interface';
 import { IDClass } from '../id/id.abstract.class';
 import { DataDistance } from '../data/data.distance';
 import { DataInterface, DefaultDataValue } from '../data/data.interface';
+import { forgetGeneratedStat, recordStatWrite } from './generated-stat-ownership';
 
 export abstract class StatsClassAbstract extends IDClass implements StatsClassInterface {
   public stats = new Map<string, DataInterface>(); // this could just be an array
@@ -23,18 +24,27 @@ export abstract class StatsClassAbstract extends IDClass implements StatsClassIn
   }
 
   removeStat(statType: string) {
+    forgetGeneratedStat(this, statType);
     this.stats.delete(statType);
   }
 
   clearStats() {
+    forgetGeneratedStat(this);
     this.stats.clear();
   }
 
   setDistance(distance: DataDistance) {
-    this.stats.set(DataDistance.type, distance);
+    this.writeStat(DataDistance.type, distance);
   }
 
   addStat(stat: DataInterface<unknown>) {
-    this.stats.set(stat.getType(), stat as unknown as DataInterface);
+    this.writeStat(stat.getType(), stat);
+  }
+
+  /** @internal @hidden */
+  protected writeStat(type: string, stat: DataInterface<unknown>): void {
+    recordStatWrite(this, type, stat, this.stats.get(type));
+    // SAFETY: The canonical stat map retains metric objects; getStats<T> supplies their caller-selected value type.
+    this.stats.set(type, stat as DataInterface);
   }
 }

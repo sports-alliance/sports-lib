@@ -19,6 +19,7 @@ import type { retainImportedSourceEvidence } from '../../../utilities/imported-s
 import { isNumber, isNumberOrString } from '../../../utilities/helpers';
 import { deriveSuuntoHeartRate } from '../../../utilities/rr-heart-rate';
 import { importedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
+import { replaceImportedHeartRateFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { isInternalStream, isRawIBI } from '../../../../streams/stream-views';
 import { DataIBI } from '../../../../data/data.ibi';
 import { collectRRIntervals, isRRIntervalInBounds } from '../../../utilities/rr-timing';
@@ -309,6 +310,21 @@ function boundaryDisplay(stream: Stream, type: string, index: number, eligible: 
   }
 }
 
+function projectInvalidZero(stream: Stream, projectionEnd: number): void {
+  const projection = stream.getUnfilteredData().slice();
+  stream.forEachSample((value, time, _id, validity) => {
+    if (validity !== 'missing' && time >= 0 && time < projectionEnd)
+      projection[Math.round(time / 1000)] = validity === 'valid' || value === 0 ? value : null;
+  });
+  stream.setCompatibilityTransform(projection);
+}
+
+interface HeartRateBoundary {
+  index: number;
+  independentEligible: boolean;
+  closing?: Reading;
+}
+
 /** Capture each independently supplied field before projection. Only requested types receive native columns. */
 export function addSuuntoNativeStreams(
   activity: ActivityInterface,
@@ -322,13 +338,13 @@ export function addSuuntoNativeStreams(
   attachDerived: typeof addImportedObservations,
   retain: typeof retainImportedSourceEvidence,
   captureFillTimes: typeof captureImportedSensorFillTimes
-): void {
+): HeartRateBoundary {
   const mappings = new Map(sampleMappings.map(mapping => [mapping.sampleField, mapping]));
   const recordings = new Map<string, Recording>();
   const rawPositions = new Map<string, Recording>();
-  const eligibleTimes: Date[] = [];
+  const eligibleTimes: Date[] = [], independentTimes: Date[] = [];
   const terminalReadings = new Map<string, Reading>();
-  let terminalEligible = false;
+  let terminalEligible = false, terminalIndependentEligible = false;
 
   const start = +activity.startDate,
     projectionEnd = +activity.endDate - start + 1;
@@ -363,7 +379,7 @@ export function addSuuntoNativeStreams(
 
     const gpsRaw = coordinatePair(sample, 'GPSLatitude', 'GPSLongitude', Number, false, quality?.fix);
     const positionEvidence = quality ? { ...evidence, coordinateQuality: quality } : evidence;
-    let eligible = false;
+    let eligible = false, heartRateEligible = false;
 
     for (const [index, type] of [DataLatitudeDegrees.type, DataLongitudeDegrees.type].entries()) {
       const field = index === 0 ? 'Latitude' : 'Longitude';
@@ -412,8 +428,8 @@ export function addSuuntoNativeStreams(
       )
         reading.validity = 'invalid';
 
-      if (!overrideHR || type !== DataHeartRate.type)
-        eligible ||= reading.validity === 'valid' || (type === DataHeartRate.type && reading.value === 0);
+      if (type === DataHeartRate.type) heartRateEligible ||= reading.validity === 'valid' || reading.value === 0;
+      else eligible ||= reading.validity === 'valid';
 
       if (!include(type)) continue;
 
@@ -422,8 +438,17 @@ export function addSuuntoNativeStreams(
       } else add(recordings, type, `suunto:${field}`, time, reading, evidence);
     }
 
-    if (displayOnly) terminalEligible ||= eligible;
-    else if (eligible) eligibleTimes.push(new Date(timing.timestamp));
+    const selectedEligible = eligible || !overrideHR && heartRateEligible;
+
+    if (displayOnly) {
+      terminalEligible ||= selectedEligible;
+      terminalIndependentEligible ||= eligible;
+    } else if (selectedEligible) {
+      const timestamp = new Date(timing.timestamp);
+      eligibleTimes.push(timestamp);
+
+      if (eligible) independentTimes.push(timestamp);
+    }
   }
 
   const terminalTime = terminal[0]?.timing;
@@ -454,14 +479,7 @@ export function addSuuntoNativeStreams(
 
     if (!stream) continue;
 
-    if (recording?.hasZero) {
-      const projection = stream.getUnfilteredData().slice();
-      stream.forEachSample((value, time, _id, validity) => {
-        if (validity !== 'missing' && time >= 0 && time < projectionEnd)
-          projection[Math.round(time / 1000)] = validity === 'valid' || value === 0 ? value : null;
-      });
-      stream.setCompatibilityTransform(projection);
-    }
+    if (recording?.hasZero) projectInvalidZero(stream, projectionEnd);
 
     if (terminalIndex >= 0) boundaryDisplay(stream, type, terminalIndex, terminalEligible, closing);
   }
@@ -491,7 +509,9 @@ export function addSuuntoNativeStreams(
     for (const sample of derivedHR) eligibleTimes.push(new Date(start + sample.time));
   }
 
-  captureFillTimes(activity, eligibleTimes);
+  captureFillTimes(activity, eligibleTimes, false, independentTimes);
+
+  return { index: terminalIndex, independentEligible: terminalIndependentEligible, closing: terminalReadings.get(DataHeartRate.type) };
 }
 
 export { getStats, setIntensityZones, getSettings } from './suunto-summary';
@@ -501,7 +521,7 @@ export { readSuuntoTimingSource, resolveSuuntoTiming, readSuuntoTimerWindow, suu
 export { resolveSuuntoMultisportLaps } from './suunto-laps';
 
 /** Reuse the importer's existing causal filter and source-selection threshold. */
-export function refreshSuuntoHeartRate(activity: ActivityInterface): void {
+export function refreshSuuntoHeartRate(activity: ActivityInterface, boundary: HeartRateBoundary): void {
   const heart = activity.getAllStreams().find(stream => stream.type === DataHeartRate.type);
   const beats = activity.getAllStreams().find(stream => stream.type === DataIBI.type);
   const source = beats && isInternalStream(beats) ? beats.getNativeTimingEvidence() : undefined;
@@ -514,27 +534,37 @@ export function refreshSuuntoHeartRate(activity: ActivityInterface): void {
   const length = Math.ceil((+activity.endDate - +activity.startDate) / 1000) + 1;
   const projectionEnd = +activity.endDate - +activity.startDate + 1;
 
+  let selected = heart && isInternalStream(heart) ? heart : undefined;
+
   if (derived.length) {
-    if (heart && isInternalStream(heart)) {
-      retainImportedNativeSamples(activity, DataHeartRate.type, heart.getSamples(), heart.getNativeTimingEvidence());
-      activity.removeStream(heart);
+    if (selected) {
+      const recorded = selected.getSamples();
+
+      if (recorded.length) retainImportedNativeSamples(activity, DataHeartRate.type, recorded, selected.getNativeTimingEvidence());
+      activity.removeStream(selected);
     }
 
-    activity.addStream(Stream.fromImportedSamples(DataHeartRate.type, derived, { sourceId: 'suunto:RR:heart-rate', discontinuities: source?.discontinuities }, length, undefined, undefined, projectionEnd));
-  } else if (!heart) {
+    selected = Stream.fromImportedSamples(DataHeartRate.type, derived, { sourceId: 'suunto:RR:heart-rate', discontinuities: source?.discontinuities }, length, undefined, undefined, projectionEnd);
+
+    if (boundary.index >= 0) boundaryDisplay(selected, DataHeartRate.type, boundary.index, boundary.independentEligible);
+    activity.addStream(selected);
+  } else if (!selected) {
     const prior = importedSourceEvidence(activity, DataHeartRate.type);
+    const recorded = prior?.samples.some(sample => sample.validity === 'valid' || sample.value === 0) ? prior.samples : [];
+    const closingAvailable = boundary.closing?.validity === 'valid' || boundary.closing?.value === 0;
 
-    if (!prior || !prior.samples.some(sample => sample.validity === 'valid' || sample.value === 0)) return;
-    const stream = Stream.fromImportedSamples(DataHeartRate.type, prior.samples, prior.timing ?? { sourceId: 'suunto:HR' }, length, undefined, undefined, projectionEnd);
+    if (recorded.length || closingAvailable) {
+      selected = Stream.fromImportedSamples(DataHeartRate.type, recorded, prior?.timing ?? { sourceId: 'suunto:HR', discontinuities: source?.discontinuities }, length, undefined, undefined, projectionEnd);
 
-    if (prior.samples.some(sample => sample.value === 0)) {
-      const grid = stream.getUnfilteredData().slice();
+      if (recorded.some(sample => sample.value === 0)) projectInvalidZero(selected, projectionEnd);
 
-      for (const sample of prior.samples) if (sample.validity !== 'missing' && sample.time >= 0 && sample.time < projectionEnd)
-        grid[Math.round(sample.time / 1000)] = sample.validity === 'valid' || sample.value === 0 ? sample.value : null;
-      stream.setCompatibilityTransform(grid);
+      if (boundary.index >= 0) boundaryDisplay(selected, DataHeartRate.type, boundary.index, boundary.independentEligible || closingAvailable, boundary.closing);
+      activity.addStream(selected);
     }
-
-    activity.addStream(stream);
   }
+
+  const times = selected?.getSamples().filter(sample => sample.validity === 'valid' || sample.value === 0)
+    .map(sample => new Date(+activity.startDate + sample.time)) ?? [];
+
+  replaceImportedHeartRateFillTimes(activity, times);
 }

@@ -1,3 +1,4 @@
+import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import { getImportedSensorFillTimes, hasExclusiveImportedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
@@ -14,7 +15,7 @@ import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, g
 import { calculateNormalizedPower } from './normalized-power';
 import { getHeartRateSamplesWithoutPauses } from './tss/hr-tss-samples';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
-import { calculatedNormalizedPower, calculatedIntensityFactor, fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
+import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
 import { ActivityInterface } from '../../activities/activity.interface';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataMaxHRSetting } from '../../data/data.max-hr-setting';
@@ -403,42 +404,16 @@ export class ActivityUtilities {
     return importedSourceEvidence(activity, type);
   }
 
-  private static readonly calculatedNormalizedPower = calculatedNormalizedPower;
-  private static readonly calculatedIntensityFactor = calculatedIntensityFactor;
-
-  private static invalidateCalculatedPower(activity: ActivityInterface): { normalizedPower: boolean; intensityFactor: boolean } {
-    const invalidated = { normalizedPower: false, intensityFactor: false };
-    const np = this.calculatedNormalizedPower.get(activity);
-    if (np && activity.getStat(DataPowerNormalized.type) === np.stat && np.stat.getValue() === np.value) {
-      activity.removeStat(DataPowerNormalized.type);
-      invalidated.normalizedPower = true;
-    }
-    const factor = this.calculatedIntensityFactor.get(activity);
-    if (factor && activity.getStat(DataPowerIntensityFactor.type) === factor.stat && factor.stat.getValue() === factor.value) {
-      activity.removeStat(DataPowerIntensityFactor.type);
-      invalidated.intensityFactor = true;
-    }
-    this.calculatedNormalizedPower.delete(activity);
-    this.calculatedIntensityFactor.delete(activity);
-    return invalidated;
+  private static invalidateCalculatedPower(activity: ActivityInterface) {
+    return { normalizedPower: removeGeneratedStat(activity, DataPowerNormalized.type), intensityFactor: removeGeneratedStat(activity, DataPowerIntensityFactor.type) };
   }
 
   private static setCalculatedNormalizedPower(activity: ActivityInterface, value: number): void {
-    const stat = new DataPowerNormalized(value);
-    activity.addStat(stat);
-    this.calculatedNormalizedPower.set(activity, { stat, value });
-  }
-
-  private static createCalculatedIntensityFactor(activity: ActivityInterface, value: number): DataPowerIntensityFactor {
-    const stat = new DataPowerIntensityFactor(value);
-    this.calculatedIntensityFactor.set(activity, { stat, value });
-    return stat;
+    addGeneratedStat(activity, new DataPowerNormalized(value));
   }
 
   private static isCalculatedNormalizedPower(activity: ActivityInterface): boolean {
-    const calculated = this.calculatedNormalizedPower.get(activity);
-    return !!calculated && activity.getStat(DataPowerNormalized.type) === calculated.stat &&
-      calculated.stat.getValue() === calculated.value;
+    return isGeneratedStat(activity, DataPowerNormalized.type);
   }
 
   /** Measures observed active power support from unfiltered samples without changing streams or persisted statistics.
@@ -2539,7 +2514,8 @@ export class ActivityUtilities {
     // IF may be generated even when imported TSS bypasses calculated TSS selection.
     // Keep its displayed denominator consistent with the calibration actually used.
     this.persistCalibratedFunctionalThresholdPower(activity);
-    return this.createCalculatedIntensityFactor(activity, this.round(normalizedPower / ftp, this.INTENSITY_FACTOR_DECIMALS));
+
+    return new DataPowerIntensityFactor(this.round(normalizedPower / ftp, this.INTENSITY_FACTOR_DECIMALS));
   }
 
   private static toPositiveFiniteNumber(value: number | null | undefined): number | null {
@@ -3000,10 +2976,14 @@ export class ActivityUtilities {
       const invalidated = this.invalidateCalculatedPower(activity);
       // These remain useful activity statistics even when this sport or its
       // calibration is ineligible for power TSS. Refresh only removed outputs.
-      if (invalidated.normalizedPower) this.resolveNormalizedPower(activity);
-      if (invalidated.intensityFactor) {
+      const pending = pendingRecordingChanges(activity);
+
+      if (invalidated.normalizedPower || pending.has(DataPowerNormalized.type) && !activity.getStat(DataPowerNormalized.type)) this.resolveNormalizedPower(activity);
+
+      if (invalidated.intensityFactor || pending.has(DataPowerIntensityFactor.type) && !activity.getStat(DataPowerIntensityFactor.type)) {
         const factor = this.calculatePowerIntensityFactor(activity);
-        if (factor) activity.addStat(factor);
+
+        if (factor) addGeneratedStat(activity, factor);
       }
     }
     const eligible = supportsCalculatedTrainingStressScore(activity.type);
@@ -3212,9 +3192,7 @@ export class ActivityUtilities {
     }
 
     if (Number.isFinite(powerTss.intensityFactor) && (!isEditingRecalculation(activity) || !activity.getStat(DataPowerIntensityFactor.type))) {
-      activity.addStat(
-        this.createCalculatedIntensityFactor(activity, this.round(powerTss.intensityFactor as number, this.INTENSITY_FACTOR_DECIMALS))
-      );
+      addGeneratedStat(activity, new DataPowerIntensityFactor(this.round(Number(powerTss.intensityFactor), this.INTENSITY_FACTOR_DECIMALS)));
     }
   }
 
@@ -4243,7 +4221,7 @@ export class ActivityUtilities {
     if (!activity.getStat(DataPowerIntensityFactor.type)) {
       const intensityFactor = this.calculatePowerIntensityFactor(activity);
       if (intensityFactor) {
-        activity.addStat(intensityFactor);
+        addGeneratedStat(activity, intensityFactor);
       }
     }
 

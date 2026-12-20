@@ -32,18 +32,18 @@ export abstract class DurationClassAbstract extends StatsClassAbstract implement
   }
 
   setDuration(duration: DataDuration) {
-    this.stats.set(DataDuration.type, duration);
+    this.writeStat(DataDuration.type, duration);
   }
 
   setTimer(duration: DataTimerTime) {
-    this.stats.set(DataTimerTime.type, duration);
+    this.writeStat(DataTimerTime.type, duration);
   }
 
   setMovingTime(duration: DataMovingTime) {
-    this.stats.set(DataMovingTime.type, duration);
+    this.writeStat(DataMovingTime.type, duration);
   }
 
   setPause(pause: DataPause) {
-    this.stats.set(DataPause.type, pause);
+    this.writeStat(DataPause.type, pause);
   }
 }

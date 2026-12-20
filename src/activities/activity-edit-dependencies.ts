@@ -42,7 +42,6 @@ import { DataThreeDimensionalStrainEvidence } from '../data/data.three-dimension
 const extraRules = [
   { sources: [DataPower.type], targets: [DataPowerCurve.type, DataPowerWork.type, DataPowerNormalized.type, DataFTP.type, DataPowerIntensityFactor.type, DataPowerWattsPerKg.type, DataThreeDimensionalStrainEvidence.type] },
   { sources: [DataPower.type, DataHeartRate.type, DataSpeed.type, DataAltitude.type, DataDistance.type], targets: [DataTrainingStressScore.type, DataTrainingStressScoreMethod.type, DataDurabilityEvidence.type] },
-  { sources: [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataDistance.type], targets: [DataDistance.type] },
   { sources: [DataSpeed.type], targets: [DataMovingTime.type, DataPause.type] },
   { sources: [DataAltitude.type, DataAltitudeSmooth.type], targets: [DataAscent.type, DataDescent.type, DataStartAltitude.type, DataEndAltitude.type] },
   { sources: [DataLatitudeDegrees.type, DataLongitudeDegrees.type], targets: [DataStartPosition.type, DataEndPosition.type] },
@@ -50,18 +49,15 @@ const extraRules = [
   { sources: [DataIBI.type], targets: [DataHeartRate.type] }
 ];
 
-function rules(): { sources: readonly string[]; targets: readonly string[] }[] {
-  return [
+const standardRules = [
     ...getStreamDerivationRules().map(rule => ({ sources: [...rule.requiresAll ?? [], ...rule.requiresOneOf ?? [], ...rule.importDependencies ?? []], targets: [rule.provides] })),
     ...STREAM_SUMMARY_FAMILY_POLICIES.map(family => ({ sources: family.sourceTypes, targets: [family.min, family.max, family.avg].flatMap(policy => policy ? [policy.target.type] : []) })),
-    ...Object.entries(DynamicDataLoader.dataTypeUnitGroups).map(([source, units]) => ({ sources: [source], targets: Object.keys(units) })),
     ...extraRules
   ];
-}
 
 export function affectedStreamAndStatTypes(changes: ReadonlySet<string>) {
   const result = new Set(changes);
-  const graph = rules();
+  const graph = [...standardRules, ...Object.entries(DynamicDataLoader.dataTypeUnitGroups).map(([source, units]) => ({ sources: [source], targets: Object.keys(units) }))];
   let prior: number;
 
   do {

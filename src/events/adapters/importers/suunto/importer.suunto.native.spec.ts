@@ -714,3 +714,36 @@ it('keeps IBI-only selection independent of newly qualifying derived heart rate'
   expect(analyzeActivityRR(activity)?.summary.intervalCount).toBe(11);
   expect(activity.hasStreamData(DataHeartRate.type)).toBe(false);
 });
+
+
+it('retains the independent sensor fill clock when derived HR falls below qualification', async () => {
+  const data = source([activityStart(0), record(0, { HR: 2 }), record(1000, { Power: 200 }), record(5000, { HR: 2.1 }), stop(10000)], 10, { Data: Array(11).fill(771) });
+  const [whole] = (await parse(data)).getActivities();
+  const [selected] = (await parse(data, [DataHeartRate.type, DataIBI.type])).getActivities();
+
+  for (const activity of [whole, selected]) {
+    const beats = native(activity, DataIBI.type);
+    activity.editAndRecalculate?.(() => beats.removeSample(beats.getSamples()[10].id));
+    expect(native(activity, DataHeartRate.type).getData().slice(0, 6)).toEqual([120, 120, null, null, null, 126]);
+    expect(activity.getStat('Average Heart Rate')?.getValue()).toBe(122);
+  }
+
+  expect(native(whole, DataHeartRate.type).getSamples()).toEqual(native(selected, DataHeartRate.type).getSamples());
+});
+
+it.each([true, false])('restores a shared closing HR display at threshold fallback with direct HR=%s', async direct => {
+  const data = source([activityStart(0), ...(direct ? [record(0, { HR: 2 }), record(5000, { HR: 2.1 })] : []),
+    record(12000, { HR: 2.2, Events: [{ Activity: { ActivityType: 6 } }] }), stop(15000)], 15, { Data: Array(11).fill(771) });
+
+  for (const selection of [undefined, [DataHeartRate.type, DataIBI.type]]) {
+    const [outgoing, incoming] = (await parse(data, selection)).getActivities();
+    const beats = native(outgoing, DataIBI.type);
+    outgoing.editAndRecalculate?.(() => beats.removeSample(beats.getSamples()[10].id));
+    const hr = outgoing.getStream(DataHeartRate.type);
+
+    if (!isInternalStream(hr)) throw new Error('Expected built-in HR stream');
+    expect(hr.getData()[12]).toBe(132);
+    expect(hr.getSamples().map(sample => sample.time)).toEqual(direct ? [0, 5000] : []);
+    expect(native(incoming, DataHeartRate.type).getSamples()[0].value).toBe(132);
+  }
+});

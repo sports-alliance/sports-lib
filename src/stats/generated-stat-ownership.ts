@@ -1,0 +1,82 @@
+import type { DataInterface } from '../data/data.interface';
+import type { StatsClassInterface } from './stats.class.interface';
+import { currentEdit, journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
+
+interface GeneratedStat {
+  stat: DataInterface<unknown>;
+  value: unknown;
+}
+
+const generated = sharedWeakMap<StatsClassInterface, Map<string, GeneratedStat>>('generated-stat-ownership');
+const generating = sharedWeakMap<StatsClassInterface, number>('generated-stat-scope');
+
+/** Existing generators identify their activity/lap/event targets once. Writes then mark their own results. */
+export function withGeneratedStats<T>(targets: readonly StatsClassInterface[], generate: () => T): T {
+  for (const target of targets) generating.set(target, (generating.get(target) ?? 0) + 1);
+
+  try {
+    return generate();
+  } finally {
+    for (const target of targets) {
+      const remaining = generating.get(target)! - 1;
+
+      if (remaining) generating.set(target, remaining);
+      else generating.delete(target);
+    }
+  }
+}
+
+export function generatedStatOwnership(target: StatsClassInterface): ReadonlyMap<string, GeneratedStat> | undefined {
+  return generated.get(target);
+}
+
+export function markGeneratedStat(target: StatsClassInterface, type: string, stat: DataInterface<unknown>): void {
+  let ownership = generated.get(target);
+
+  if (!ownership) {
+    journalWeakMap(generated, target);
+    generated.set(target, (ownership = new Map()));
+  }
+
+  currentEdit()?.capture(ownership);
+  ownership.set(type, { stat, value: stat.getValue() });
+}
+
+export function forgetGeneratedStat(target: StatsClassInterface, type?: string): void {
+  const ownership = generated.get(target);
+
+  if (!ownership) return;
+  currentEdit()?.capture(ownership);
+
+  if (type === undefined) ownership.clear();
+  else ownership.delete(type);
+}
+
+/** An independent replacement wins even when its numeric value happens to be unchanged. */
+export function recordStatWrite(target: StatsClassInterface, type: string, stat: DataInterface<unknown>, previous?: DataInterface<unknown>): void {
+  if (previous === stat) return;
+
+  if (generating.has(target)) markGeneratedStat(target, type, stat);
+  else forgetGeneratedStat(target, type);
+}
+
+export function isGeneratedStat(target: StatsClassInterface, type: string): boolean {
+  const witness = generated.get(target)?.get(type);
+
+  return !!witness && target.getStat(type) === witness.stat && Object.is(witness.stat.getValue(), witness.value);
+}
+
+export function removeGeneratedStat(target: StatsClassInterface, type: string): boolean {
+  const owned = isGeneratedStat(target, type);
+
+  if (owned) target.removeStat(type);
+  forgetGeneratedStat(target, type);
+
+  return owned;
+}
+
+/** Direct calculation helpers can establish generated ownership outside a full generation pass. */
+export function addGeneratedStat(target: StatsClassInterface, stat: DataInterface<unknown>): void {
+  target.addStat(stat);
+  markGeneratedStat(target, stat.getType(), stat);
+}

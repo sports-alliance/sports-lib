@@ -2,6 +2,7 @@ import type { StreamInterface } from './stream.interface';
 
 /** Internal transaction callbacks shared across the two public module formats. */
 export const streamSnapshot = Symbol.for('@sports-alliance/sports-lib/stream-edit-snapshot');
+export const membershipSnapshot = Symbol.for('@sports-alliance/sports-lib/membership-edit-snapshot');
 
 interface RecordingOwner {
   activity(): object | undefined;

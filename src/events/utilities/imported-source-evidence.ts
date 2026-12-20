@@ -49,10 +49,5 @@ export function snapshotImportedSourceEvidence(activity: ActivityInterface): voi
   journalWeakMap(recordings, activity);
   const byType = recordings.get(activity);
 
-  if (!byType) return;
-  const previous = new Map(byType);
-  currentEdit()?.undo.push(() => {
-    byType.clear();
-    previous.forEach((value, type) => byType.set(type, value));
-  });
+  if (byType) currentEdit()?.capture(byType);
 }

@@ -29,7 +29,7 @@ import { DataIBI } from '../data/data.ibi';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
 import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents } from './activity-editing';
-import { currentEdit, journalWeakMap } from '../streams/recording-edits';
+import { currentEdit, journalWeakMap, membershipSnapshot, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
 import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
@@ -259,6 +259,11 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     }, streams.every(isInternalStream), streams.length > 1);
 
     return this;
+  }
+
+  /** @internal @hidden */
+  [membershipSnapshot](journal: EditJournal): void {
+    journal.capture(this.streams);
   }
 
   /** A detached membership snapshot; attach and remove streams through the activity methods. */

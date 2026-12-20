@@ -101,7 +101,9 @@ activity.editAndRecalculate?.(() => {
 
 The callback must run synchronously. An unsuccessful edit, including an unsuccessful calculation, restores the prior recording,
 its revision and references, existing cached reads, generated results and source timing associations. Coordinated operations
-require library-owned streams. The optional methods on structural interfaces preserve source compatibility for external providers.
+require library-owned streams. The snapshot covers library-owned activity membership, recordings, calculation instructions,
+statistics and evidence associations. The optional methods on structural interfaces preserve source compatibility for external
+providers. Arbitrary external objects or provider-side mutations require their own transaction mechanism.
 Recognizable async callbacks are rejected before invocation. Returned promises are rejected as transaction results and observed to avoid unhandled rejections.
 Do not schedule work that changes the activity beyond the callback’s synchronous lifetime. Nested coordinated operations and editing a different activity inside a callback are rejected. Standalone edits can be followed
 by an explicit `recalculate()`. Recalculation uses the existing compatibility calculations and preserves applicable raw timing.

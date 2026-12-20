@@ -2,30 +2,27 @@
 import type { ActivityInterface } from './activity.interface';
 import type { EventInterface } from '../events/event.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
+import type { DurationClassInterface } from '../duration/duration.class.interface';
+import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-curve';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
 import { isInternalStream } from '../streams/stream-views';
-import { currentEdit, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
+import { currentEdit, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
-import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, calculatedNormalizedPower, calculatedIntensityFactor } from '../events/utilities/tss/tss-evaluation';
+import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
 import { DataIBI } from '../data/data.ibi';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataPower } from '../data/data.power';
-import { DataPowerNormalized } from '../data/data.power-normalized';
-import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
+import { DataDurabilityEvidence } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
 import { sameGrid } from '../streams/stream-internal';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
-
-interface GeneratedStat {
-  stat: DataInterface;
-  value: unknown;
-}
+import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, markGeneratedStat, removeGeneratedStat } from '../stats/generated-stat-ownership';
 
 interface ActivityState {
   depth: number;
@@ -41,7 +38,6 @@ interface ActivityState {
 interface OwnerRef<T extends object> { deref(): T | undefined }
 
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
-const generatedStats = sharedWeakMap<StatsClassInterface, Map<string, GeneratedStat>>('generated-stat-ownership');
 const eventParents = sharedWeakMap<ActivityInterface, readonly OwnerRef<EventInterface>[]>('activity-event-ownership');
 const eventStale = sharedWeakMap<EventInterface, boolean>('event-calculation-state');
 const ownerRefs = sharedWeakMap<ActivityInterface, { activity(): object | undefined; changed(type: string): void }>('recording-owner-refs');
@@ -96,22 +92,6 @@ export function hasStaleEventCalculations(event: EventInterface): boolean {
   return !!eventStale.get(event) || event.getActivities().some(hasStaleCalculations);
 }
 
-function trackStats(target: StatsClassInterface, before: ReadonlyMap<string, DataInterface>): void {
-  const owned = generatedStats.get(target) ?? new Map<string, GeneratedStat>();
-
-  for (const [type, witness] of owned) {
-    const current = target.getStat(type);
-
-    if (current !== witness.stat || !Object.is(witness.value, current.getValue())) owned.delete(type);
-  }
-
-  for (const [type, stat] of target.getStats()) {
-    if (before.get(type) !== stat) owned.set(type, { stat, value: stat.getValue() });
-  }
-
-  generatedStats.set(target, owned);
-}
-
 /** Preparation may add derived values but never reports those writes as consumer edits. */
 export function withCalculationPreparation<T>(activity: ActivityInterface, work: () => T): T {
   const owner = state(activity);
@@ -139,18 +119,17 @@ export function trackActivityGeneration<T>(activity: ActivityInterface, work: ()
       const streams = new Map(activity.getAllStreams().map(stream => [stream.type, stream]));
       const previouslyGenerated = new Set(owner.generatedStreams.keys());
       const targets = [activity, ...activity.getLaps()];
-      const before = targets.map(target => new Map(target.getStats()));
-      const result = work();
+      const result = withGeneratedStats(targets, work);
+      const currentStreams = activity.getAllStreams();
 
       for (const [type, stream] of owner.generatedStreams) {
-        if (!activity.getAllStreams().includes(stream)) owner.generatedStreams.delete(type);
+        if (!currentStreams.includes(stream)) owner.generatedStreams.delete(type);
       }
 
-      for (const stream of activity.getAllStreams()) {
+      for (const stream of currentStreams) {
         if (!streams.has(stream.type) || previouslyGenerated.has(stream.type) && streams.get(stream.type) !== stream) owner.generatedStreams.set(stream.type, stream);
       }
 
-      targets.forEach((target, index) => trackStats(target, before[index]));
       owner.initialized = true;
 
       return result;
@@ -162,30 +141,22 @@ export function trackActivityGeneration<T>(activity: ActivityInterface, work: ()
 
 /** Track event summaries independently of source-owned device statistics. */
 export function trackEventGeneration<T>(event: EventInterface, work: () => T): T {
-  const before = new Map(event.getStats());
-  const result = work();
-  trackStats(event, before);
+  const result = withGeneratedStats([event], work);
   eventStale.set(event, event.getActivities().some(hasStaleCalculations));
 
   return result;
 }
 
-function removeGeneratedStats(target: StatsClassInterface, affected?: ReturnType<typeof affectedStreamAndStatTypes>): void {
-  const owned = generatedStats.get(target);
-
-  if (!owned) return;
-
-  for (const [type, witness] of owned) {
+function removeGeneratedStats(target: StatsClassInterface, affected: ReturnType<typeof affectedStreamAndStatTypes>, removed?: Set<string>): void {
+  for (const [type] of generatedStatOwnership(target) ?? []) {
     if (affected && !isAffectedGeneratedStat(type, affected)) continue;
     const current = target.getStat(type);
 
-    if (current === witness.stat && Object.is(current.getValue(), witness.value)) {
-      target.removeStat(type);
+    if (removeGeneratedStat(target, type)) {
+      removed?.add(type);
 
       if ('powerCurve' in target && target.powerCurve === current) target.powerCurve = undefined;
     }
-
-    owned.delete(type);
   }
 }
 
@@ -208,20 +179,12 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
     invalidateSuuntoHeartRate(activity, owner, changes);
     const calibratedFtp = activity.getStat(DataFTP.type);
 
-    if (calibratedFtp && calibratedFtp.getValue() === fileFunctionalThresholdPower.get(activity)) generatedStats.get(activity)?.delete(DataFTP.type);
-    removeGeneratedStats(activity, affected);
+    if (calibratedFtp && calibratedFtp.getValue() === fileFunctionalThresholdPower.get(activity)) forgetGeneratedStat(activity, DataFTP.type);
+    removeGeneratedStats(activity, affected, owner.changed);
 
-    if (affected.types.has(DataPower.type)) {
-      activity.removeStat(DataThreeDimensionalStrainEvidence.type);
+    if (affected.types.has(DataPower.type)) activity.removeStat(DataThreeDimensionalStrainEvidence.type);
 
-      for (const [type, records] of [[DataPowerNormalized.type, calculatedNormalizedPower], [DataPowerIntensityFactor.type, calculatedIntensityFactor]] as const) {
-        const witness = records.get(activity);
-
-        if (witness && activity.getStat(type) === witness.stat && witness.stat.getValue() === witness.value) activity.removeStat(type);
-        records.delete(activity);
-      }
-    }
-
+    if (affected.types.has(DataDurabilityEvidence.type)) activity.removeStat(DataDurabilityEvidence.type);
     activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected));
 
     if (affected.types.has(DataTrainingStressScore.type) && trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
@@ -270,6 +233,10 @@ export function refreshEditedSuuntoHeartRate(activity: ActivityInterface): void 
   if (owner?.rrHeartRateSelected && owner.changed.has(DataIBI.type)) owner.refreshSuuntoHeartRate?.(activity);
 }
 
+function hasCalculatedState(activity: ActivityInterface, owner = states.get(activity)): boolean {
+  return !!(owner?.initialized || owner?.stale || trainingStressScoreEvaluations.has(activity) || activity.getStat(DataDurabilityEvidence.type) || activity.getStat(DataThreeDimensionalStrainEvidence.type));
+}
+
 function recordingEdited(activity: ActivityInterface, type: string, recording = true): void {
   const owner = state(activity);
 
@@ -283,7 +250,7 @@ function recordingEdited(activity: ActivityInterface, type: string, recording = 
     return;
   }
 
-  if (owner.initialized || trainingStressScoreEvaluations.has(activity)) {
+  if (hasCalculatedState(activity, owner)) {
     atomicActivityEdit(activity, () => {
       invalidate(activity, new Set([type]), recording && type !== DataIBI.type);
     }, undefined, false);
@@ -313,7 +280,7 @@ export function detachEditingOwner(stream: StreamInterface): void {
 export function membershipEdited(activity: ActivityInterface, type: string): void {
   const owner = states.get(activity);
 
-  if (owner?.initialized || currentEdit()?.activity === activity) recordingEdited(activity, type, false);
+  if (hasCalculatedState(activity, owner) || currentEdit()?.activity === activity) recordingEdited(activity, type, false);
 }
 
 /** Membership operations join a batch or obtain their own rollback boundary once calculations exist. */
@@ -324,7 +291,7 @@ export function atomicMembershipEdit<T>(activity: ActivityInterface, work: () =>
   if (journal && journal.activity !== activity) throw new Error('Cannot edit another activity inside a coordinated edit');
 
   if (!journal && libraryOwned && !owner?.depth && activity.getAllStreams().every(isInternalStream)) {
-    if (owner?.initialized) return atomicActivityEdit(activity, work, undefined, false);
+    if (hasCalculatedState(activity, owner)) return atomicActivityEdit(activity, work, undefined, false);
 
     if (batch) return atomicActivityEdit(activity, () => withCalculationPreparation(activity, work), undefined, false);
   }
@@ -332,7 +299,7 @@ export function atomicMembershipEdit<T>(activity: ActivityInterface, work: () =>
   return work();
 }
 
-/** In-place restoration retains held references and the original container ordering. */
+/** Restore explicitly captured library containers and scalar state in place. */
 function makeJournal(activity: ActivityInterface): EditJournal {
   const undo: (() => void)[] = [];
   const seen = new WeakSet<object>();
@@ -360,11 +327,6 @@ function makeJournal(activity: ActivityInterface): EditJournal {
         }
       });
 
-      for (const [key, value] of entries) {
-        if (key && Object(key) === key) capture(key);
-
-        if (value && Object(value) === value) capture(value);
-      }
 
       return;
     }
@@ -382,9 +344,6 @@ function makeJournal(activity: ActivityInterface): EditJournal {
       Object.defineProperties(target, properties);
     });
 
-    for (const descriptor of Object.values(properties)) {
-      if (descriptor.value && Object(descriptor.value) === descriptor.value && !(descriptor.value instanceof Function)) capture(descriptor.value);
-    }
   };
 
   return { activity, changes: new Set(), undo, capture, recalculating: false, recordingChanged: false };
@@ -397,15 +356,82 @@ function rememberEntry<K extends object, V>(journal: EditJournal, map: WeakMap<K
   if (value instanceof Object) journal.capture(value);
 }
 
-function snapshotActivity(journal: EditJournal, activity: ActivityInterface): void {
-  journal.capture(activity);
-  rememberEntry(journal, states, activity);
+function snapshotPowerCurve(journal: EditJournal, curve?: DataInterface<DataPowerCurvePoint[]> | void): void {
+  if (!curve) return;
+  journal.capture(curve);
+  const points = curve.getValue();
 
-  for (const target of [activity, ...activity.getLaps()]) rememberEntry(journal, generatedStats, target);
+  if (!Array.isArray(points)) return;
+  journal.capture(points);
+
+  for (const point of points) {
+    if (!point) continue;
+    journal.capture(point);
+    journal.capture(point.duration);
+    journal.capture(point.power);
+
+    if (point.wattsPerKg) journal.capture(point.wattsPerKg);
+  }
+}
+
+function snapshotStats(journal: EditJournal, target: StatsClassInterface & DurationClassInterface & { powerCurve?: DataPowerCurve }): void {
+  journal.capture(target);
+  journal.capture(target.startDate);
+  journal.capture(target.endDate);
+  journal.capture(target.getStats());
+
+  for (const stat of target.getStats().values()) {
+    journal.capture(stat);
+    const value = stat.getValue();
+
+    if (value instanceof Object) journal.capture(value);
+  }
+
+  snapshotPowerCurve(journal, target.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type));
+  snapshotPowerCurve(journal, target.powerCurve);
+}
+
+function snapshotMembership(journal: EditJournal, target: ActivityInterface | EventInterface): void {
+  if (membershipSnapshot in target && target[membershipSnapshot] instanceof Function) target[membershipSnapshot](journal);
+}
+
+function snapshotActivity(journal: EditJournal, activity: ActivityInterface): void {
+  snapshotStats(journal, activity);
+  snapshotMembership(journal, activity);
+  rememberEntry(journal, states, activity);
+  const owner = states.get(activity);
+
+  if (owner) {
+    journal.capture(owner.changed);
+    journal.capture(owner.generatedStreams);
+  }
+
+  for (const stream of activity.getAllStreams()) journal.capture(stream);
+  const laps = activity.getLaps(), events = activity.getAllEvents(), lengths = activity.getSwimLengths();
+  journal.capture(laps);
+  journal.capture(events);
+  journal.capture(lengths);
+  laps.forEach(lap => snapshotStats(journal, lap));
+  events.forEach(event => journal.capture(event));
+  lengths.forEach(length => {
+    journal.capture(length);
+    journal.capture(length.startDate);
+    journal.capture(length.endDate);
+
+    for (const value of [length.elapsedTime, length.timerTime, length.distance, length.poolLength, length.avgSpeed, length.avgCadence,
+      length.avgHeartRate, length.maxHeartRate, length.calories]) if (value) journal.capture(value);
+  });
+
+  // These are the persisted instructions and activity-owned metadata used by existing calculations.
+  const options = activity.parseOptions;
+
+  for (const value of [options, options?.streams, options?.streams?.smooth, options?.streams?.fixAbnormal,
+    options?.streams?.includeTypes, options?.tcx, options?.tss, options?.tss?.overrides, activity.creator,
+    activity.creator?.devices, ...activity.creator?.devices ?? [], activity.intensityZones, ...activity.intensityZones]) if (value) journal.capture(value);
 
   for (const event of parents(activity)) {
-    journal.capture(event);
-    rememberEntry(journal, generatedStats, event);
+    snapshotStats(journal, event);
+    snapshotMembership(journal, event);
     rememberEntry(journal, eventStale, event);
   }
 
@@ -413,8 +439,6 @@ function snapshotActivity(journal: EditJournal, activity: ActivityInterface): vo
   rememberEntry(journal, fileActiveDuration, activity);
   rememberEntry(journal, fileFunctionalThresholdPower, activity);
   rememberEntry(journal, fileHeartRateCalibration, activity);
-  rememberEntry(journal, calculatedNormalizedPower, activity);
-  rememberEntry(journal, calculatedIntensityFactor, activity);
   snapshotImportedSensorFillTimes(activity);
   snapshotImportedSourceEvidence(activity);
   snapshotHeartRateCoverage(activity);
@@ -478,17 +502,15 @@ export function refreshParentEvents(activity: ActivityInterface, generate: (even
   for (const event of parents(activity)) {
     if (event.getActivities().some(hasStaleCalculations)) continue;
     const retained = new Map(event.getStats());
-    const previousOwnership = new Map(generatedStats.get(event));
+    const previousOwnership = new Map(generatedStatOwnership(event));
     const curve = event.powerCurve;
     generate(event);
-    const ownership = generatedStats.get(event);
 
     for (const [type, stat] of retained) {
       event.addStat(stat);
       const witness = previousOwnership.get(type);
 
-      if (witness?.stat === stat && Object.is(witness.value, stat.getValue())) ownership?.set(type, witness);
-      else ownership?.delete(type);
+      if (witness?.stat === stat && Object.is(witness.value, stat.getValue())) markGeneratedStat(event, type, stat);
     }
 
     if (curve) event.powerCurve = curve;

@@ -2,6 +2,7 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { DataIBI } from '../../data/data.ibi';
 import { DataTime } from '../../data/data.time';
+import { DataHeartRate } from '../../data/data.heart-rate';
 import { isNativeStream, recordedGrid } from '../../streams/stream-views';
 import { currentEdit, journalWeakMap } from '../../streams/recording-edits';
 import { copyGrid, sameGrid } from '../../streams/stream-internal';
@@ -14,6 +15,7 @@ interface FillBasis {
   activityType: ActivityInterface['type'];
   poolLengths: number;
   count: number;
+  heartRatePresent: boolean;
   streams: WeakMap<StreamInterface, RecordingWitness>;
 }
 
@@ -22,6 +24,7 @@ interface ImportedFillEvidence {
   basis: FillBasis;
   depth: number;
   exclusive: boolean;
+  independentHeartRateIndices?: Uint32Array | Float64Array;
 }
 
 // Original record timestamps inform the legacy display fill, independently of
@@ -54,15 +57,17 @@ function fillBasis(activity: ActivityInterface): FillBasis {
     activityType: activity.type,
     poolLengths: activity.getSwimLengths().length,
     count: streams.length,
+    heartRatePresent: streams.some(stream => stream.type === DataHeartRate.type),
     streams: witnesses
   };
 }
 
-function unchangedRecording(activity: ActivityInterface, basis: FillBasis): boolean {
-  const streams = sensorStreams(activity);
+function unchangedRecording(activity: ActivityInterface, basis: FillBasis, excludeHeartRate = false): boolean {
+  const streams = sensorStreams(activity).filter(stream => !excludeHeartRate || stream.type !== DataHeartRate.type);
+  const count = basis.count - Number(excludeHeartRate && basis.heartRatePresent);
 
   if (basis.start !== +activity.startDate || basis.end !== +activity.endDate || basis.activityType !== activity.type ||
-    basis.poolLengths !== activity.getSwimLengths().length || basis.count !== streams.length) return false;
+    basis.poolLengths !== activity.getSwimLengths().length || count !== streams.length) return false;
 
   return streams.every(stream => {
     const witness = basis.streams.get(stream);
@@ -75,7 +80,7 @@ function unchangedRecording(activity: ActivityInterface, basis: FillBasis): bool
   });
 }
 
-export function captureImportedSensorFillTimes(activity: ActivityInterface, timestamps: Date[], exclusive = false): void {
+function clockIndices(activity: ActivityInterface, timestamps: readonly Date[]): Uint32Array | Float64Array {
   const length = Math.max(0, Math.round((+activity.endDate - +activity.startDate) / 1000) + 1);
   const indices = new Set<number>();
 
@@ -85,14 +90,33 @@ export function captureImportedSensorFillTimes(activity: ActivityInterface, time
     if (Number.isSafeInteger(index) && index >= 0 && index < length) indices.add(index);
   }
 
-  if (!indices.size && !exclusive) {
+  return length <= 0xffffffff ? Uint32Array.from(indices) : Float64Array.from(indices);
+}
+
+export function captureImportedSensorFillTimes(activity: ActivityInterface, timestamps: Date[], exclusive = false, independentHeartRateTimes?: Date[]): void {
+  const indices = clockIndices(activity, timestamps);
+
+  if (!indices.length && !exclusive && !independentHeartRateTimes?.length) {
     importedSensorFillTimes.delete(activity);
 
     return;
   }
 
-  const clock = length <= 0xffffffff ? Uint32Array.from(indices) : Float64Array.from(indices);
-  importedSensorFillTimes.set(activity, { indices: clock, basis: fillBasis(activity), depth: 0, exclusive });
+  const independentHeartRateIndices = independentHeartRateTimes ? clockIndices(activity, independentHeartRateTimes) : undefined;
+  importedSensorFillTimes.set(activity, { indices, basis: fillBasis(activity), depth: 0, exclusive, independentHeartRateIndices });
+}
+
+/** Refresh only an importer-selected HR source while retaining unchanged independent sensor occupancy. */
+export function replaceImportedHeartRateFillTimes(activity: ActivityInterface, timestamps: readonly Date[]): void {
+  const evidence = importedSensorFillTimes.get(activity);
+
+  if (!evidence?.independentHeartRateIndices || !unchangedRecording(activity, evidence.basis, true)) return;
+  const indices = new Set(evidence.independentHeartRateIndices);
+
+  for (const index of clockIndices(activity, timestamps)) indices.add(index);
+  currentEdit()?.capture(evidence);
+  evidence.indices = evidence.independentHeartRateIndices instanceof Uint32Array ? Uint32Array.from(indices) : Float64Array.from(indices);
+  evidence.basis = fillBasis(activity);
 }
 
 /** Retain the same import occupancy through nested regeneration, and refresh its

@@ -11,6 +11,7 @@ import { ActivityJSONInterface } from '../activities/activity.json.interface';
 import { FileType } from './adapters/file-type.enum';
 import { DataPowerCurve } from '../data/data.power-curve';
 import { setEventMembership, hasStaleEventCalculations } from '../activities/activity-editing';
+import { membershipSnapshot, EditJournal } from '../streams/recording-edits';
 
 export class Event extends DurationClassAbstract implements EventInterface {
   public name: string;
@@ -69,6 +70,11 @@ export class Event extends DurationClassAbstract implements EventInterface {
   /** Whether a child activity edit invalidated the generated aggregate. */
   hasStaleCalculations(): boolean {
     return hasStaleEventCalculations(this);
+  }
+
+  /** @internal @hidden */
+  [membershipSnapshot](journal: EditJournal): void {
+    journal.capture(this.activities);
   }
 
   getActivities(): ActivityInterface[] {

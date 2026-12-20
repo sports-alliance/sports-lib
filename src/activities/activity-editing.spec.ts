@@ -304,3 +304,46 @@ it('invalidates a previously evaluated score while leaving a new uncalculated re
   activity.recalculate();
   expect(activity.hasStaleCalculations()).toBe(false);
 });
+
+
+it('invalidates an independently evaluated result when replacing stream membership before full generation', () => {
+  const activity = new Activity(new Date(0), new Date(60000), ActivityTypes.Cycling, new Creator('Precomputed'));
+  activity.addStream(new Stream(DataPower.type, Array(61).fill(200)));
+  fileFunctionalThresholdPower.set(activity, 250);
+  ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(200);
+  activity.removeStream(DataPower.type);
+  activity.addStream(new Stream(DataPower.type, Array(61).fill(300)));
+  expect(activity.hasStaleCalculations()).toBe(true);
+  activity.recalculate();
+  expect(activity.getStat(DataPowerAvg.type)?.getValue()).toBe(300);
+  expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(300);
+  expect(activity.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(1.2);
+  expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2.4);
+});
+
+it('rolls back explicit library-owned calculation instructions and held curve values', () => {
+  const { activity, event, power } = workout(60);
+  const start = activity.startDate, options = activity.parseOptions, curve = event.powerCurve;
+  const events = activity.getAllEvents();
+  const values = curve?.getValue();
+  const point = values?.[0], originalWatts = point?.power.getValue();
+  const priorOptions = options.tss?.overrides.functionalThresholdPower;
+  expect(point).toBeDefined();
+  expect(() => activity.editAndRecalculate(() => {
+    power.updateSample(0, 350);
+    start.setTime(100);
+
+    if (options.tss) options.tss.overrides.functionalThresholdPower = 215;
+    point?.power.setValue(12);
+    throw new Error('restore instructions');
+  })).toThrow('restore instructions');
+  expect(activity.startDate).toBe(start);
+  expect(+start).toBe(0);
+  expect(activity.parseOptions).toBe(options);
+  expect(options.tss?.overrides.functionalThresholdPower).toBe(priorOptions);
+  expect(activity.getAllEvents()).toBe(events);
+  expect(event.powerCurve).toBe(curve);
+  expect(event.powerCurve?.getValue()).toBe(values);
+  expect(point?.power.getValue()).toBe(originalWatts);
+});

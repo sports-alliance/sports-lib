@@ -1,7 +1,5 @@
 import type { TrainingStressScoreMethodType } from '../../../data/data.training-stress-score-method';
 import type { ActivityInterface } from '../../../activities/activity.interface';
-import type { DataPowerNormalized } from '../../../data/data.power-normalized';
-import type { DataPowerIntensityFactor } from '../../../data/data.power-intensity-factor';
 import { sharedWeakMap } from '../../../streams/recording-edits';
 
 /** A requested calculation policy. Imported scores always take precedence. */
@@ -108,7 +106,3 @@ export const fileFunctionalThresholdPower = sharedWeakMap<ActivityInterface, num
 
 export const fileActiveDuration = sharedWeakMap<ActivityInterface, number | null>('file-active-duration');
 export const trainingStressScoreEvaluations = sharedWeakMap<ActivityInterface, TrainingStressScoreEvaluations>('training-stress-evaluations');
-
-/** @internal Reference and value witnesses for calculated power outputs. */
-export const calculatedNormalizedPower = sharedWeakMap<ActivityInterface, { stat: DataPowerNormalized; value: number }>('calculated-normalized-power');
-export const calculatedIntensityFactor = sharedWeakMap<ActivityInterface, { stat: DataPowerIntensityFactor; value: number }>('calculated-intensity-factor');

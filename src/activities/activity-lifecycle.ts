@@ -317,6 +317,8 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
 
     copyRowClock(activity, clone, clock, retained);
 
+    if (clone.sourceLap && !clone.sourceLap.recordingBounds) clone.sourceLap = Object.freeze({ ...clone.sourceLap, recordingBounds: Object.freeze({ ...bounds }) });
+
     return clone;
   });
 
@@ -338,6 +340,8 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
       clone.sourceLength ??= Object.freeze(copySerializableMetadata(length.toJSON()));
       clone.lapIndex = index;
     }
+
+    if (clone.sourceLength && !clone.sourceLength.recordingBounds) clone.sourceLength = Object.freeze({ ...clone.sourceLength, recordingBounds: Object.freeze({ ...bounds }) });
 
     return [clone];
   }) : undefined;

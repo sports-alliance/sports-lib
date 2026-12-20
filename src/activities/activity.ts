@@ -1,5 +1,6 @@
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
 import { rebuildableActivityStreams } from './activity-json-derived';
+import { calculationEvidence, confirmedPaceExclusions, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
 import { localRecordingTimeline, recordingRowBounds, type ActivityRecordingTimeline } from './activity-recording-timeline';
@@ -41,7 +42,7 @@ import { DataTime } from '../data/data.time';
 import { DataIBI } from '../data/data.ibi';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions } from './activity-editing';
 import { currentEdit, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -262,6 +263,30 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   /** Exact source-relative bounds, including any fractional Date-origin offset. */
   getRecordingTimeline(): ActivityRecordingTimeline {
     return Object.freeze({ ...localRecordingTimeline(this) });
+  }
+
+  /** Confirmed calculation instructions on the exact activity clock. */
+  getConfirmedPaceExclusions(): readonly ConfirmedPaceExclusion[] {
+    return confirmedPaceExclusions(this);
+  }
+
+  setConfirmedPaceExclusions(ranges: readonly ConfirmedPaceExclusion[]): this {
+    confirmPaceExclusions(this, ranges);
+
+    return this;
+  }
+
+  getCalculationEvidence(): ActivityCalculationEvidence | undefined {
+    return calculationEvidence(this);
+  }
+
+  setCalculationEvidence(evidence?: ActivityCalculationEvidence): this {
+    const journal = currentEdit();
+
+    if (journal && journal.activity !== this) throw new Error('Cannot edit another activity inside a coordinated edit');
+    storeCalculationEvidence(this, evidence);
+
+    return this;
   }
 
   /** Crop on the original millisecond clock, preserving measurement identity and clipped support. */
@@ -568,7 +593,9 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       streams.push(...importedSourceEvidenceToJSON(this));
       const fillTimes = importedFillTimesToJSON(this), suuntoHeartRate = suuntoHeartRateSelectionToJSON(this);
 
-      if (fillTimes || suuntoHeartRate) streams.push({ type: DataTime.type, data: [], role: 'source-context', sourceContext: { fillTimes, suuntoHeartRate } });
+      const exclusions = confirmedPaceExclusions(this), evidence = calculationEvidence(this);
+
+      if (fillTimes || suuntoHeartRate || exclusions.length || evidence) streams.push({ type: DataTime.type, data: [], role: 'source-context', sourceContext: { fillTimes, suuntoHeartRate, confirmedPaceExclusions: exclusions.length ? exclusions : undefined, calculationEvidence: evidence } });
     }
 
     const hasDiveSourceRecords =

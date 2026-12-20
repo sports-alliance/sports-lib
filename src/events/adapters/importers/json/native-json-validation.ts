@@ -67,10 +67,22 @@ function nativeStreamValueCount(stream: StreamJSONInterface): number {
     stream.recording?.projection?.source?.nonFinite, stream.recording?.projection?.transform?.nonFinite, stream.intervalSupport?.durations,
     stream.recording?.timing?.counterObservations, stream.recording?.timing?.fractionalCadence, stream.recording?.timing?.compressedPowerCounters,
     stream.recording?.timing?.coordinateAccuracy, stream.recording?.timing?.recordingSegments, stream.recording?.timing?.discontinuities,
-    stream.sourceContext?.fillTimes?.indices, stream.sourceContext?.fillTimes?.independentHeartRateIndices]) {
+    stream.sourceContext?.fillTimes?.indices, stream.sourceContext?.fillTimes?.independentHeartRateIndices, stream.sourceContext?.confirmedPaceExclusions,
+    stream.sourceContext?.calculationEvidence?.aggregations, stream.sourceContext?.calculationEvidence?.powerCapacityWitness?.contributions]) {
     if (array === undefined) continue;
     requireJSONArray(array);
     count += array.length;
+  }
+
+  for (const aggregation of stream.sourceContext?.calculationEvidence?.aggregations ?? []) {
+    requireJSONRecord(aggregation);
+    requireJSONArray(aggregation.recordings, 1024);
+    count += aggregation.recordings.length;
+
+    if (aggregation.support !== undefined) {
+      requireJSONArray(aggregation.support);
+      count += aggregation.support.length;
+    }
   }
 
   return count;

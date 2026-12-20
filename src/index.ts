@@ -136,3 +136,5 @@ export * from './duration/timing-validity';
 export type { PowerCoverage } from './activities/power-coverage';
 
 export { isValidTrainingStressScoreHrCalibration } from './events/utilities/tss/tss-evaluation';
+
+export type { ActivityCalculationEvidence, NativeAggregationEvidence, NativePowerCapacityWitness, PowerWitnessContribution, ConfirmedPaceExclusion, EvidenceRecordingRevision } from './activities/activity-calculation-evidence';

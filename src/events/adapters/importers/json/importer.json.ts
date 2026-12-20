@@ -1,3 +1,4 @@
+import { storeCalculationEvidence, storeConfirmedPaceExclusions } from '../../../../activities/activity-calculation-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
 import { setRecordingTimeline, restoreRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
@@ -429,7 +430,7 @@ export class EventImporterJSON {
         requireJSONRecord(stream.sourceContext);
         context = stream.sourceContext;
 
-        if (!context?.fillTimes && !context?.suuntoHeartRate) throw new RangeError('Empty native source context');
+        if (!context?.fillTimes && !context?.suuntoHeartRate && !context?.confirmedPaceExclusions && !context?.calculationEvidence) throw new RangeError('Empty native source context');
         continue;
       }
 
@@ -444,6 +445,10 @@ export class EventImporterJSON {
       types.add(stream.type);
       activity.addStream(this.getStreamFromJSON(stream));
     }
+
+    if (context?.confirmedPaceExclusions !== undefined) storeConfirmedPaceExclusions(activity, context.confirmedPaceExclusions);
+
+    if (context?.calculationEvidence !== undefined) storeCalculationEvidence(activity, context.calculationEvidence);
 
     if (context?.fillTimes !== undefined) restoreImportedFillTimes(activity, context.fillTimes);
 

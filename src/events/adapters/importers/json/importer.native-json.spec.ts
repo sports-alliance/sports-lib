@@ -1,3 +1,8 @@
+import { DataPowerCurve } from '../../../../data/data.power-curve';
+import { DataPower } from '../../../../data/data.power';
+import { DataDuration } from '../../../../data/data.duration';
+import type { ActivityCalculationEvidence } from '../../../../activities/activity-calculation-evidence';
+import type { StreamJSONInterface } from '../../../../streams/stream';
 import { Activity } from '../../../../activities/activity';
 import { ActivityTypes } from '../../../../activities/activity.types';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
@@ -156,4 +161,68 @@ it('reconstructs exact owned unit conversions in their original positions and pr
   const edited = activity.toJSON();
   expect(edited.recording?.rebuildStreams?.map(value => value.type) ?? []).not.toContain(speedUnit);
   expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(edited))).getStreamData(speedUnit)).toEqual([1, 2, 3]);
+});
+
+it('retains explicit exclusions, versioned aggregation and original power evidence without promoting them to observations', () => {
+  const activity = child();
+
+  const power = Stream.fromSamples('Power', [
+    { id: 'a', time: 0, value: 900, origin: 'recorded', evidence: { interval: { direction: 'starting', durationMs: 800 }, sensorId: 'meter' } },
+    { id: 'b', time: 800, value: 900, origin: 'recorded', evidence: { interval: { direction: 'starting', durationMs: 800 }, sensorId: 'meter' } }
+  ]);
+
+  activity.addStream(power);
+  activity.powerCurve = new DataPowerCurve([1, 2, 3].map((duration, index) => ({ duration: new DataDuration(duration), power: new DataPower([900, 600, 400][index]) })));
+  activity.addStat(activity.powerCurve);
+  const ranges = [{ start: 100.25, end: 1000.75 }, { start: 2000, end: 3000 }];
+  activity.setConfirmedPaceExclusions(ranges);
+
+  const input: ActivityCalculationEvidence = {
+    aggregations: [{ evidenceVersion: 1, calculationVersion: 1, family: 'power', provenance: 'calculated', validity: 'valid', weighting: 'measurement-integral', numerator: 1440000, denominator: 1600, recordings: [{ type: 'Power', revision: power.getRecordingRevision() }], support: [{ start: 0, end: 1600 }] }],
+    powerCapacityWitness: { evidenceVersion: 1, policyVersion: 1, activityStartDate: 0, timeline: activity.getRecordingTimeline(), recordingRevision: power.getRecordingRevision(), curve: [900, 600, 400], start: 300, durationMs: 1000, contributions: [
+      { id: 'a', time: 0, start: 300, end: 800, watts: 900, origin: 'recorded', sensorId: 'meter' },
+      { id: 'b', time: 800, start: 800, end: 1300, watts: 900, origin: 'recorded', sensorId: 'meter' }
+    ] }
+  };
+
+  activity.setCalculationEvidence(input);
+  ranges[0].start = 400;
+  expect(activity.getConfirmedPaceExclusions()[0].start).toBe(100.25);
+  expect(Object.isFrozen(activity.getCalculationEvidence()?.powerCapacityWitness?.contributions[0])).toBe(true);
+  const output = JSON.parse(JSON.stringify(event(activity)));
+  const reopened = SportsLib.importFromJSON(output).getFirstActivity();
+  expect(reopened.getCalculationEvidence!()).toEqual(activity.getCalculationEvidence());
+  expect(reopened.getConfirmedPaceExclusions!()).toEqual(activity.getConfirmedPaceExclusions());
+  expect(reopened.getAllStreams().map(stream => stream.type)).toEqual(['Power']);
+  const clone = reopened.clone!();
+  expect(clone.getCalculationEvidence!()).toEqual(reopened.getCalculationEvidence!());
+  expect(() => clone.editAndRecalculate!(() => {
+    clone.setConfirmedPaceExclusions!([{ start: 1, end: 10 }]);
+    clone.setCalculationEvidence!();
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(clone.getCalculationEvidence!()).toEqual(reopened.getCalculationEvidence!());
+  expect(clone.getConfirmedPaceExclusions!()).toEqual(reopened.getConfirmedPaceExclusions!());
+  native(clone, 'Power').updateSample!('a', 900);
+  expect(clone.getCalculationEvidence!()).toBeUndefined();
+  expect(reopened.getCalculationEvidence!()).toEqual(activity.getCalculationEvidence());
+  const crop = reopened.clone!();
+  crop.cropPrecise!({ start: 500.125, end: 2500.125 });
+  expect(crop.getConfirmedPaceExclusions!()).toEqual([{ start: 0, end: 500.625 }, { start: 1499.875, end: 2000 }]);
+  expect(crop.getCalculationEvidence!()).toBeUndefined();
+  const stripped = JSON.parse(JSON.stringify(output));
+  delete stripped.activities[0].streams;
+  expect(SportsLib.importFromJSON(stripped).getFirstActivity().getCalculationEvidence!()).toBeUndefined();
+  const warnings: LegacyJSONWarning[] = [];
+  event(activity).toJSON({ format: 'legacy', onWarning: warning => warnings.push(warning) });
+  expect(warnings.map(warning => warning.loss)).toEqual(expect.arrayContaining(['confirmed-exclusions', 'calculation-evidence']));
+  expect(() => activity.setConfirmedPaceExclusions([{ start: 1000, end: 2000 }, { start: 1500, end: 2500 }])).toThrow('interval');
+  expect(activity.getConfirmedPaceExclusions()[0].start).toBe(100.25);
+  const corrupted = JSON.parse(JSON.stringify(output));
+  const context = corrupted.activities[0].streams.find((stream: StreamJSONInterface) => stream.role === 'source-context');
+  context.sourceContext.calculationEvidence.powerCapacityWitness.contributions[0].watts = 800;
+  expect(() => SportsLib.importFromJSON(corrupted)).toThrow('original observation');
+  context.sourceContext.calculationEvidence.powerCapacityWitness.contributions[0].watts = 900;
+  context.sourceContext.calculationEvidence.aggregations[0].recordings[0].revision = 2;
+  expect(() => SportsLib.importFromJSON(corrupted)).toThrow('Stale calculation');
 });

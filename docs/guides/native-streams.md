@@ -2,7 +2,7 @@
 
 The native stream foundation introduces activity-relative milliseconds and preserves supplied observations before
 projection. FIT, GPX, TCX, Suunto DeviceLog JSON and Suunto SML activity imports now retain native observations and source evidence. Other import adapters,
-lifecycle operations are available on built-in activities; versioned native JSON is continuing data-preservation work. Existing calculations still use
+lifecycle operations and versioned native JSON are available on built-in activities. Existing calculations still use
 their established compatibility representations pending the native calculation migration. Async FIT import loads
 its parser and source-specific helpers on demand. Facade and direct named adapters preserve their established invocation contracts,
 including synchronous JSON reads and route export capture.
@@ -168,9 +168,8 @@ retained activity window and subtracts the crop start, discarding empty intersec
 observation IDs survive; excluded observations themselves are never removed or changed. Clones copy the instructions
 independently, merges retain them on their respective activity timelines, and aligned transfer shifts source recording-dependent
 instructions with the transferred recording. Obsolete destination recording-dependent instructions must be replaced with this
-source set when the versioned schema is implemented. Timeline-independent calibration remains independent. An unconfirmed
-sport-consistency diagnostic never becomes an exclusion. The following native JSON and calculation-engine slices implement
-and verify persistence and numerical effect of these instruction transformations.
+source set. Timeline-independent calibration remains independent. An unconfirmed
+sport-consistency diagnostic never becomes an exclusion. Native JSON preserves these confirmed ranges. M3 will implement and verify their numerical scoring effect.
 
 
 Filters receive detached arrays and may return an altered read result without affecting stored measurements.
@@ -180,6 +179,19 @@ larger than that is served without retention. Replacement invalidates cached vie
 
 Standalone `stream.toJSON()` retains its historical shape and is a projected, lossy representation of a manually created
 native stream. Use `stream.toJSON({ format: 'native' })` for schema version 1 recording data and reopen it with `EventImporterJSON.getStreamFromJSON`. Native data values retain their own timestamps, identities, validity, original source metadata and current revision. Any source-specific compatibility projection is labelled separately; active filters and prepared display fills are omitted. Raw IBI preserves its beat-ending clock or historical cumulative timing rather than becoming a regular chart. Existing scoring and GPX calculation semantics remain unchanged.
+
+
+### Activity and event JSON
+
+`event.toJSON()` and `JSON.stringify(event)` produce native schema version 1. Reopen using `SportsLib.importFromJSON(payload)`; `EventImporterJSON.getActivityFromJSON` also accepts an individual activity. The schema version is independent of the package version. An unsupported native version or conflicting recording evidence is rejected. Unversioned historical activity and event arrays and stream dictionaries remain supported. Their original sample times and acquisition evidence are unknown unless specifically present in the input.
+
+Use `event.toJSON({ format: 'legacy', onWarning: warning => { /* handle loss */ } })` for consumers requiring the previous one-second shape. Warnings describe applicable timing, identities, source evidence, invalidity, interval support, calculation evidence and confirmed exclusion losses. Legacy data cannot recreate high-frequency source evidence. Native data keeps source context and detached observations within `activity.streams`, allowing summary-only consumers to remove that property and reopen summary statistics without serializing source observation arrays elsewhere.
+
+Native serialization preserves original observations, edited revisions, source clocks, recorded and generated summary authority, exact lap/length boundaries, raw/legacy/1Hz IBI and selection evidence. Reproducible library-owned unit conversions and pace streams are regenerated only when the existing generator proves identical values from the retained inputs. Other streams, including source-dependent derived HR, interval-based speeds, distance, terrain results, historical values and selected conversions without their source stream, retain their recording and ownership. No private parser-only physiological calibration is exported. Reprocessing from original source files is necessary to recover information missing from earlier one-second exports.
+
+`activity.setConfirmedPaceExclusions([{ start: 100.25, end: 300.75 }])` records a confirmed half-open interval in elapsed milliseconds, on the clock returned by `getRecordingTimeline()`. Ranges must be finite, ordered, nonoverlapping and within the activity. `getConfirmedPaceExclusions()` returns immutable independent ranges. Keeping these instructions does not delete observations or change the timer or distance. M2 stores these instructions and invalidates affected generated summaries; the native pace scoring policy is M3.
+
+`getCalculationEvidence()` and `setCalculationEvidence()` expose versioned storage for unrounded aggregation inputs (`NativeAggregationEvidence`) and a compact `NativePowerCapacityWitness`. These records carry their calculation/recording association, provenance and support. They are separate from calculated stream measurements and deprecated 3D strain evidence. Reopening checks the supplied versions, original contribution identities and values where available, interval bounds and curve anchors. Selection or summary-only reconstruction may retain a structurally valid compact witness when its underlying stream is absent; the evidence alone does not establish eligibility. The native engine must verify qualification and reproduce evidence under its calculation policy in M3. Relevant recording changes invalidate recorded calculation evidence; partial crops and shifted transfers require newly calculated evidence. Historical data without such evidence stays explicitly unavailable.
 
 The original structural `StreamInterface` remains compatible with legacy custom implementations. Use
 `NativeStreamInterface` for the additional native API. Stream operations work across the package’s separate ESM and CommonJS entry points.

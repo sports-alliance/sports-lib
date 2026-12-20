@@ -852,3 +852,5 @@ export * from '../src/data/data.rr';
 
 export { GoogleHealthAPIEventMetaData, ServiceNames } from '../src/index';
 export type { GoogleHealthAPIEventMetaDataInterface, GoogleHealthAPIEventMetaDataJsonInterface } from '../src/index';
+
+export type { ActivityCalculationEvidence, NativeAggregationEvidence, NativePowerCapacityWitness, PowerWitnessContribution, ConfirmedPaceExclusion, EvidenceRecordingRevision } from '../src/activities/activity-calculation-evidence';

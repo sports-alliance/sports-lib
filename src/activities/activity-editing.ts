@@ -17,6 +17,8 @@ import { DataIBI } from '../data/data.ibi';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataPower } from '../data/data.power';
+import { DataTrainingStressScoreMethod } from '../data/data.training-stress-score-method';
+import { calculationEvidence, confirmedPaceExclusions, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
@@ -159,6 +161,14 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
   withCalculationPreparation(activity, () => {
     for (const type of changes) owner.changed.add(type);
 
+    const evidence = calculationEvidence(activity);
+
+    if (evidence) {
+      const aggregations = evidence.aggregations?.filter(item => (item.provenance !== 'calculated' || item.recordings.length > 0) && !item.recordings.some(source => affected.types.has(source.type)));
+      const witness = affected.types.has(DataPower.type) ? undefined : evidence.powerCapacityWitness;
+      storeCalculationEvidence(activity, aggregations?.length || witness ? { aggregations, powerCapacityWitness: witness } : undefined);
+    }
+
     for (const stream of activity.getAllStreams()) {
       const type = stream.type;
 
@@ -234,6 +244,7 @@ export function refreshEditedSuuntoHeartRate(activity: ActivityInterface): void 
 /** Copy calculation ownership without sharing mutable state or retaining source activity objects. */
 export function prepareLifecycleCalculationState(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface, terminal: number, clone: boolean) => void {
   const prior = states.get(source);
+  const retainInstructions = prepareCalculationInstructions(source, transform);
   const generated = new Set(prior?.generatedStreams);
   const changed = new Set(prior?.changed);
   const initialized = prior?.initialized ?? false, stale = prior?.stale ?? false;
@@ -242,6 +253,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
   return (target, terminal, clone) => {
     const owner = state(target);
+    retainInstructions(target);
     owner.generatedStreams = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.rrHeartRateSelected = selected;
     const time = boundary?.time === undefined ? undefined : boundary.time + (transform?.shift ?? 0);
@@ -265,7 +277,7 @@ export function requalifyCroppedHeartRate(activity: ActivityInterface): void {
 }
 
 function hasCalculatedState(activity: ActivityInterface, owner = states.get(activity)): boolean {
-  return !!(owner?.initialized || owner?.stale || generatedStatOwnership(activity)?.size || trainingStressScoreEvaluations.has(activity) || activity.getStat(DataDurabilityEvidence.type) || activity.getStat(DataThreeDimensionalStrainEvidence.type));
+  return !!(owner?.initialized || owner?.stale || generatedStatOwnership(activity)?.size || trainingStressScoreEvaluations.has(activity) || activity.getStat(DataDurabilityEvidence.type) || activity.getStat(DataThreeDimensionalStrainEvidence.type) || calculationEvidence(activity) || confirmedPaceExclusions(activity).length);
 }
 
 function recordingEdited(activity: ActivityInterface, type: string, recording = true): void {
@@ -533,6 +545,35 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
   } finally {
     setEditJournal();
   }
+}
+
+/** Record an explicit calculation instruction without changing measurements or timer ownership. */
+export function confirmPaceExclusions(activity: ActivityInterface, ranges: readonly ConfirmedPaceExclusion[]): void {
+  const apply = () => {
+    if (!storeConfirmedPaceExclusions(activity, ranges)) return;
+    const owner = state(activity);
+    owner.stale = true;
+    owner.changed.add(DataTrainingStressScore.type);
+    const evidence = calculationEvidence(activity);
+
+    if (evidence) storeCalculationEvidence(activity, { powerCapacityWitness: evidence.powerCapacityWitness });
+
+    for (const target of [activity, ...parents(activity)]) {
+      removeGeneratedStat(target, DataTrainingStressScore.type);
+      removeGeneratedStat(target, DataTrainingStressScoreMethod.type);
+    }
+
+    if (trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
+
+    for (const event of parents(activity)) eventStale.set(event, true);
+  };
+
+  const journal = currentEdit();
+
+  if (journal && journal.activity !== activity) throw new Error('Cannot edit another activity inside a coordinated edit');
+
+  if (journal) apply();
+  else atomicActivityEdit(activity, apply, undefined, false);
 }
 
 export function pendingRecordingChanges(activity: ActivityInterface): ReadonlySet<string> {

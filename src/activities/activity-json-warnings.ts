@@ -1,3 +1,4 @@
+import { calculationEvidence, confirmedPaceExclusions } from './activity-calculation-evidence';
 import type { ActivityInterface } from './activity.interface';
 import type { LegacyJSONWarning } from '../events/event-json-options';
 import { generatedStatTypes } from '../stats/generated-stat-ownership';
@@ -44,5 +45,7 @@ export function reportLegacyActivityLosses(activity: ActivityInterface, warn: (w
   if (hasImportedSourceEvidence(activity) || hasImportedFillTimes(activity) || suuntoHeartRateSelectionToJSON(activity)) warn({ loss: 'source-evidence' });
   const calculation = activityCalculationStateToJSON(activity);
 
-  if (generatedStatTypes(activity).length || calculation?.generatedStreams.length || calculation?.stale || activity.getLaps().some(lap => generatedStatTypes(lap).length)) warn({ loss: 'calculation-evidence' });
+  if (confirmedPaceExclusions(activity).length) warn({ loss: 'confirmed-exclusions' });
+
+  if (calculationEvidence(activity) || generatedStatTypes(activity).length || calculation?.generatedStreams.length || calculation?.stale || activity.getLaps().some(lap => generatedStatTypes(lap).length)) warn({ loss: 'calculation-evidence' });
 }

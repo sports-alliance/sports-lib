@@ -1,5 +1,6 @@
 import type { EventJSONOptions } from '../events/event-json-options';
 import type { PreciseCropOptions, StreamTransferOptions } from './activity-lifecycle';
+import type { ActivityCalculationEvidence, ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import type { ActivityRecordingTimeline } from './activity-recording-timeline';
 import { CreatorInterface } from '../creators/creator.interface';
 import { SerializableClassInterface } from '../serializable/serializable.class.interface';
@@ -42,6 +43,10 @@ export interface ActivityInterface
   editAndRecalculate?<T>(edit: () => T): T;
   clone?(): ActivityInterface;
   getRecordingTimeline?(): ActivityRecordingTimeline;
+  getConfirmedPaceExclusions?(): readonly ConfirmedPaceExclusion[];
+  setConfirmedPaceExclusions?(ranges: readonly ConfirmedPaceExclusion[]): this;
+  getCalculationEvidence?(): ActivityCalculationEvidence | undefined;
+  setCalculationEvidence?(evidence?: ActivityCalculationEvidence): this;
   cropPrecise?(options: PreciseCropOptions): this;
   transferStreamsFrom?(source: ActivityInterface, options?: StreamTransferOptions): this;
 

@@ -1,0 +1,262 @@
+import type { ActivityInterface } from './activity.interface';
+import type { ActivityRecordingTimeline } from './activity-recording-timeline';
+import { recordingTimeline } from './activity-recording-timeline';
+import type { SampleId } from '../streams/native-stream';
+import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
+import { requireJSONArray, requireJSONRecord, validSampleId } from '../streams/recording-json';
+import { journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
+import { isNativeStream } from '../streams/stream-views';
+import { DataPower } from '../data/data.power';
+import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-curve';
+
+/** A consumer-confirmed half-open exclusion on the activity's exact elapsed clock (ms). */
+export interface ConfirmedPaceExclusion { readonly start: number; readonly end: number }
+
+export interface EvidenceRecordingRevision { readonly type: string; readonly revision: number }
+
+/** Durable inputs to one generated aggregation; estimates retain their own weighting methodology. */
+export interface NativeAggregationEvidence {
+  readonly evidenceVersion: 1;
+  readonly calculationVersion: 1;
+  readonly family: string;
+  readonly provenance: 'calculated' | 'device' | 'historical';
+  readonly validity: 'valid' | 'invalid' | 'unavailable';
+  readonly weighting: 'measurement-integral' | 'sample-count' | 'rolling-window-fourth-power' | 'active-timer-estimate' | 'elapsed-duration-estimate';
+  readonly numerator: number | null;
+  readonly denominator: number | null;
+  readonly recordings: readonly EvidenceRecordingRevision[];
+  /** Applicable nonoverlapping support on the activity's exact clock. */
+  readonly support?: readonly ConfirmedPaceExclusion[];
+}
+
+/** One original power observation's contribution to a qualifying one-second effort. */
+export interface PowerWitnessContribution extends ConfirmedPaceExclusion {
+  readonly id: SampleId;
+  readonly time: number;
+  readonly watts: number;
+  readonly origin: 'recorded';
+  readonly sourceId?: string;
+  readonly sensorId?: string;
+  readonly segmentId?: SampleId;
+}
+
+/** Durable O11 input, separate from 3D strain and from ordinary curve calculation. */
+export interface NativePowerCapacityWitness {
+  readonly evidenceVersion: 1;
+  readonly policyVersion: 1;
+  readonly activityStartDate: number;
+  readonly timeline: ActivityRecordingTimeline;
+  readonly recordingRevision: number;
+  /** Power-curve anchors which participate in the capacity ratio check. */
+  readonly curve: readonly [number, number, number];
+  readonly start: number;
+  readonly durationMs: 1000;
+  readonly contributions: readonly PowerWitnessContribution[];
+}
+
+/** Persisted calculation inputs. M2 stores and validates evidence; scoring is a separate calculation responsibility. */
+export interface ActivityCalculationEvidence {
+  readonly aggregations?: readonly NativeAggregationEvidence[];
+  readonly powerCapacityWitness?: NativePowerCapacityWitness;
+}
+
+interface ActivityInstructions {
+  readonly confirmedPaceExclusions?: readonly ConfirmedPaceExclusion[];
+  readonly calculationEvidence?: ActivityCalculationEvidence;
+}
+
+const instructions = sharedWeakMap<ActivityInterface, ActivityInstructions>('native-calculation-instructions');
+const emptyRanges: readonly ConfirmedPaceExclusion[] = Object.freeze([]);
+
+function replace(activity: ActivityInterface, value: ActivityInstructions): void {
+  journalWeakMap(instructions, activity);
+
+  if (value.confirmedPaceExclusions?.length || value.calculationEvidence) instructions.set(activity, Object.freeze(value));
+  else instructions.delete(activity);
+}
+
+function validRange(range: RecordingWindow, clock: RecordingWindow): boolean {
+  return Number.isFinite(range.start) && Number.isFinite(range.end) && range.end > range.start && range.start >= clock.start && range.end <= clock.end;
+}
+
+function copyRanges(ranges: readonly ConfirmedPaceExclusion[], clock: RecordingWindow): readonly ConfirmedPaceExclusion[] {
+  requireJSONArray(ranges);
+  let end = clock.start;
+
+  return Object.freeze(Array.from(ranges, range => {
+    requireJSONRecord(range);
+
+    if (!validRange(range, clock) || range.start < end) throw new RangeError('Invalid native calculation interval');
+    end = range.end;
+
+    return Object.freeze({ start: range.start, end: range.end });
+  }));
+}
+
+export function confirmedPaceExclusions(activity: ActivityInterface): readonly ConfirmedPaceExclusion[] {
+  return instructions.get(activity)?.confirmedPaceExclusions ?? emptyRanges;
+}
+
+export function storeConfirmedPaceExclusions(activity: ActivityInterface, ranges: readonly ConfirmedPaceExclusion[]): boolean {
+  const copy = copyRanges(ranges, recordingTimeline(activity)), previous = confirmedPaceExclusions(activity);
+
+  if (copy.length === previous.length && copy.every((range, index) => range.start === previous[index].start && range.end === previous[index].end)) return false;
+  replace(activity, { ...instructions.get(activity), confirmedPaceExclusions: copy });
+
+  return true;
+}
+
+function validRevision(value: number): boolean {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+
+function requireRecordingRevision(activity: ActivityInterface, source: EvidenceRecordingRevision): void {
+  requireJSONRecord(source);
+
+  if (String(source.type) !== source.type || !source.type.length || !validRevision(source.revision)) throw new RangeError('Invalid calculation recording association');
+  const stream = activity.getAllStreams().find(value => value.type === source.type);
+
+  if (stream && (!isNativeStream(stream) || stream.getRecordingRevision() !== source.revision)) throw new RangeError('Stale calculation recording association');
+}
+
+function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvidence): NativeAggregationEvidence {
+  requireJSONRecord(item);
+  const { evidenceVersion, calculationVersion, family, provenance, validity, weighting, numerator, denominator } = item;
+
+  if (evidenceVersion !== 1 || calculationVersion !== 1 || String(family) !== family || !family.length || !['calculated', 'device', 'historical'].includes(provenance) ||
+    !['valid', 'invalid', 'unavailable'].includes(validity) || !['measurement-integral', 'sample-count', 'rolling-window-fourth-power', 'active-timer-estimate', 'elapsed-duration-estimate'].includes(weighting) ||
+    numerator !== null && !Number.isFinite(numerator) || denominator !== null && (!Number.isFinite(denominator) || denominator < 0) ||
+    validity === 'valid' && (numerator === null || denominator === null || denominator <= 0) ||
+    ['sample-count', 'rolling-window-fourth-power'].includes(weighting) && denominator !== null && !Number.isSafeInteger(denominator) ||
+    weighting === 'rolling-window-fourth-power' && numerator !== null && numerator < 0 ||
+    provenance !== 'calculated' && ['sample-count', 'rolling-window-fourth-power'].includes(weighting)) throw new RangeError('Invalid native aggregation evidence');
+  requireJSONArray(item.recordings, 1024);
+  const types = new Set<string>();
+
+  const recordings = Object.freeze(Array.from(item.recordings, source => {
+    requireRecordingRevision(activity, source);
+
+    if (types.has(source.type)) throw new RangeError('Duplicate calculation recording association');
+    types.add(source.type);
+
+    return Object.freeze({ type: source.type, revision: source.revision });
+  }));
+
+  const support = item.support === undefined ? undefined : copyRanges(item.support, recordingTimeline(activity));
+
+  return Object.freeze({ evidenceVersion, calculationVersion, family, provenance, validity, weighting, numerator, denominator, recordings, support });
+}
+
+function copyWitness(activity: ActivityInterface, witness: NativePowerCapacityWitness): NativePowerCapacityWitness {
+  requireJSONRecord(witness);
+  const { evidenceVersion, policyVersion, activityStartDate, recordingRevision, timeline, start, durationMs } = witness;
+  const clock = recordingTimeline(activity);
+  requireJSONRecord(timeline);
+  requireJSONArray(witness.curve, 3);
+  const curve = activity.powerCurve ?? activity.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
+  const points = curve?.getValue();
+
+  if (evidenceVersion !== 1 || policyVersion !== 1 || activityStartDate !== +activity.startDate || !validRevision(recordingRevision) ||
+    timeline.start !== clock.start || timeline.end !== clock.end || timeline.originFractionMs !== clock.originFractionMs || durationMs !== 1000 ||
+    !validRange({ start, end: start + durationMs }, clock) || witness.curve.length !== 3 || witness.curve.some((watts, index) => !Number.isFinite(watts) || watts < 0 ||
+      !points?.some(point => point.duration.getValue() === index + 1 && point.power.getValue() === watts))) throw new RangeError('Invalid or stale power-capacity witness');
+  requireRecordingRevision(activity, { type: DataPower.type, revision: recordingRevision });
+  requireJSONArray(witness.contributions);
+  const power = activity.getAllStreams().find(stream => stream.type === DataPower.type);
+
+  const requested = new Set(witness.contributions.map(item => {
+    requireJSONRecord(item);
+
+    return item.id;
+  }));
+
+  const original = new Map(power && isNativeStream(power) ? power.getSamples().filter(sample => requested.has(sample.id)).map(sample => [sample.id, sample]) : []);
+  const timing = power && isNativeStream(power) ? power.getNativeTimingEvidence() : undefined;
+
+  if (timing?.discontinuities?.some(range => range.start < start + durationMs && range.end > start || range.start === range.end && range.start > start && range.start < start + durationMs)) throw new RangeError('Power witness crosses a recording break');
+  const seen = new Set<SampleId>();
+  let cursor = start;
+
+  const contributions = Object.freeze(Array.from(witness.contributions, item => {
+    requireJSONRecord(item);
+    const { id, time, watts, origin, sourceId, sensorId, segmentId, start: left, end } = item;
+
+    if (!validSampleId(id) || seen.has(id) || !Number.isFinite(time) || !Number.isFinite(watts) || watts < 0 || origin !== 'recorded' ||
+      sourceId !== undefined && String(sourceId) !== sourceId || sensorId !== undefined && String(sensorId) !== sensorId || segmentId !== undefined && !validSampleId(segmentId) ||
+      left !== cursor || !validRange(item, { start, end: start + durationMs })) throw new RangeError('Invalid power witness contribution');
+    const observation = original.get(id);
+
+    if (power && (!observation || observation.time !== time || observation.value !== watts || observation.origin !== origin || observation.validity !== 'valid' ||
+      observation.evidence?.sourceId !== sourceId || observation.evidence?.sensorId !== sensorId || observation.evidence?.segmentId !== segmentId)) throw new RangeError('Power witness contribution does not match original observation');
+    const interval = observation?.evidence?.interval;
+
+    if (interval) {
+      const lower = time + (interval.support?.startOffsetMs ?? (interval.direction === 'ending' ? -interval.durationMs : 0));
+      const upper = time + (interval.support?.endOffsetMs ?? (interval.direction === 'starting' ? interval.durationMs : 0));
+
+      if (left < lower || end > upper) throw new RangeError('Power witness exceeds original interval support');
+    }
+
+    seen.add(id);
+    cursor = end;
+
+    return Object.freeze({ id, time, watts, origin, start: left, end, sourceId, sensorId, segmentId });
+  }));
+
+  if (cursor !== start + durationMs) throw new RangeError('Incomplete power witness support');
+
+  return Object.freeze({ evidenceVersion, policyVersion, activityStartDate, timeline: Object.freeze({ ...clock }), recordingRevision, curve: Object.freeze([witness.curve[0], witness.curve[1], witness.curve[2]] as const), start, durationMs, contributions });
+}
+
+export function calculationEvidence(activity: ActivityInterface): ActivityCalculationEvidence | undefined {
+  return instructions.get(activity)?.calculationEvidence;
+}
+
+export function storeCalculationEvidence(activity: ActivityInterface, input?: ActivityCalculationEvidence): void {
+  if (input === undefined) {
+    replace(activity, { ...instructions.get(activity), calculationEvidence: undefined });
+
+    return;
+  }
+
+  requireJSONRecord(input);
+  const families = new Set<string>();
+
+  if (input.aggregations !== undefined) requireJSONArray(input.aggregations, 1024);
+
+  const aggregations = input.aggregations === undefined ? undefined : Object.freeze(Array.from(input.aggregations, item => {
+    const copy = copyAggregation(activity, item);
+
+    if (families.has(copy.family)) throw new RangeError('Duplicate native aggregation family');
+    families.add(copy.family);
+
+    return copy;
+  }));
+
+  const powerCapacityWitness = input.powerCapacityWitness === undefined ? undefined : copyWitness(activity, input.powerCapacityWitness);
+  replace(activity, { ...instructions.get(activity), calculationEvidence: Object.freeze({ aggregations, powerCapacityWitness }) });
+}
+
+/** Capture the immutable inputs before replacing a target recording. Crops and shifts require new calculation evidence. */
+export function prepareCalculationInstructions(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface) => void {
+  const prior = instructions.get(source);
+
+  return target => {
+    if (!prior) {
+      replace(target, {});
+
+      return;
+    }
+
+    const ranges = prior.confirmedPaceExclusions ?? emptyRanges;
+
+    const shifted = transform ? ranges.flatMap(range => {
+      const start = Math.max(range.start, transform.window?.start ?? -Infinity), end = Math.min(range.end, transform.window?.end ?? Infinity);
+
+      return end > start ? [{ start: start + transform.shift, end: end + transform.shift }] : [];
+    }) : ranges;
+
+    const evidence = !transform && +target.startDate === +source.startDate ? prior.calculationEvidence : undefined;
+    replace(target, { confirmedPaceExclusions: copyRanges(shifted, recordingTimeline(target)), calculationEvidence: evidence });
+  };
+}

@@ -3578,6 +3578,9 @@ export class ActivityUtilities {
             return;
           }
 
+          const unitGroup = DynamicDataLoader.dataTypeUnitGroups[baseDataType];
+          const convert = unitGroup[unitBasedDataType].bind(unitGroup);
+
           generatedStreamsByType.set(
             unitBasedDataType,
             new Stream(
@@ -3586,7 +3589,9 @@ export class ActivityUtilities {
                 if (!isNumber(dataValue)) {
                   return null;
                 }
-                return DynamicDataLoader.dataTypeUnitGroups[baseDataType][unitBasedDataType](<number>dataValue);
+
+                // SAFETY: isNumber verified the numeric conversion input.
+                return convert(<number>dataValue);
               })
             )
           );

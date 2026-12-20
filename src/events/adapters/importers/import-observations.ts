@@ -61,7 +61,7 @@ export function addImportedRecordedColumns(activity: ActivityInterface, type: st
     return stream;
   }
 
-  if (columns.times.some((time, index) => index > 0 && time < columns.times[index - 1])) {
+  if (!columns.ordered && columns.times.some((time, index) => index > 0 && time < columns.times[index - 1])) {
     const samples = columns.times.map((time, index): NativeSampleInput => ({ time, value: columns.values[index],
       validity: columns.invalid?.[index] ? 'invalid' : undefined, evidence: columns.evidence?.[index] }));
 

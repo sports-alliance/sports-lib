@@ -360,6 +360,8 @@ class ScalarSampleEvidence {
 /** @internal Ordered decoded measurements with recorded origin and implicit stream-local IDs. */
 export interface NativeObservationColumns {
   readonly times: readonly number[];
+  /** Importer-proven nondecreasing source clock; native storage still validates each timestamp. */
+  readonly ordered?: boolean;
   readonly values: readonly (number | null)[];
   readonly invalid?: readonly boolean[];
   readonly evidence?: readonly (SampleEvidence | undefined)[];

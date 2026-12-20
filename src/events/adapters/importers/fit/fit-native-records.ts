@@ -146,8 +146,9 @@ export function addFitRecordedStreams(
   attach: typeof addImportedRecordedColumns, retain: typeof retainImportedSourceEvidence, mergeGenerated = false
 ): void {
   const start = +activity.startDate;
-  const times = Float64Array.from(records, record => +record.timestamp - start);
-  const presence = records.map(record => invalidFields.get(record));
+  const times = new Array<number>(records.length);
+  const presence = new Array<FitFieldPresence | undefined>(records.length);
+  let ordered = true, previousTime = -Infinity;
   const available = new Set<string>();
   let hasCounter = false, hasAccuracy = false;
   const compressedPowerCounters: { time: number; value: number }[] = [];
@@ -155,7 +156,12 @@ export function addFitRecordedStreams(
   const supplementalCadence = new Map<number, Map<string | undefined, { fraction: number; fractions: number; owners: number }>>();
 
   for (let index = 0; index < records.length; index++) {
-    const record = records[index], fields = presence[index];
+    const record = records[index], fields = invalidFields.get(record);
+    const time = +record.timestamp - start;
+    times[index] = time;
+    presence[index] = fields;
+    ordered &&= time >= previousTime;
+    previousTime = time;
 
     if (mappings.length > 3) {
       for (const name of Object.keys(record)) available.add(name);
@@ -203,7 +209,9 @@ export function addFitRecordedStreams(
     const hasSupplement = cadence && fractionalCadence.length || position && hasAccuracy || power && hasCounter;
 
     if (available.size && !hasSupplement && !mapping.sourceFields.some(name => available.has(name))) continue;
-    const sampleTimes: number[] = [];
+    // Dense columns borrow the temporary source clock until an omission or
+    // additional observation makes their positions diverge.
+    let sparseTimes: number[] | undefined;
     const values: (number | null)[] = [];
     const invalidSamples: boolean[] = [];
     const evidenceRows: (SampleEvidence | undefined)[] = [];
@@ -231,7 +239,10 @@ export function addFitRecordedStreams(
         recordingSource ??= defaultSource;
         hasValid = true;
         detachedOrder = undefined;
-        sampleTimes.push(times[index]); values.push(record[defaultField]);
+
+        if (!sparseTimes && values.length !== index) sparseTimes = times.slice(0, values.length);
+        sparseTimes?.push(times[index]);
+        values.push(record[defaultField]);
         continue;
       }
 
@@ -319,13 +330,16 @@ export function addFitRecordedStreams(
         else detachedOrder?.push({ record: index, ordinal: observation?.ordinal ?? fieldPresence?.ordinals?.get(field) ?? mapping.sourceFields.indexOf(field), index: values.length, alternative: false });
         hasValid ||= valid;
         hasHeartRateZero ||= heartRate && value === 0;
-        sampleTimes.push(times[index]);
+
+        if (!sparseTimes && values.length !== index) sparseTimes = times.slice(0, values.length);
+        sparseTimes?.push(times[index]);
         values.push(value);
       }
     }
 
+    const sampleTimes = sparseTimes ?? (values.length === times.length ? times : times.slice(0, values.length));
     const preserveGenerated = mergeGenerated && activity.hasStreamData(mapping.dataType);
-    const columns = { times: sampleTimes, values, invalid: invalidSamples, evidence: evidenceRows };
+    const columns = { times: sampleTimes, values, invalid: invalidSamples, evidence: evidenceRows, ordered };
 
     const timing: NativeTimingEvidence = {
       sourceId: recordingSource, timestampPrecisionMs: 1000, discontinuities: pauses,

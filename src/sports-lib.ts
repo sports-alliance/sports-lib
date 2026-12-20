@@ -1,13 +1,19 @@
+import { EventImporterGPX } from './events/adapters/importers/gpx/importer.gpx';
 import { EventInterface } from './events/event.interface';
+import { EventImporterTCX } from './events/adapters/importers/tcx/importer.tcx';
 import { EventImporterFIT } from './events/adapters/importers/fit/importer.fit';
+import { EventImporterSuuntoJSON } from './events/adapters/importers/suunto/importer.suunto.json';
 import { EventImporterJSON } from './events/adapters/importers/json/importer.json';
 import { EventJSONInterface } from './events/event.json.interface';
 import { ActivityParsingOptions } from './activities/activity-parsing-options';
+import { RouteImporterGPX } from './routes/adapters/importers/gpx/importer.route.gpx';
 import { RouteImporterJSON } from './routes/adapters/importers/json/importer.route.json';
+import { RouteImporterFIT } from './routes/adapters/importers/fit/importer.route.fit';
+import { RouteExporterGPX } from './routes/adapters/exporters/exporter.route.gpx';
+import { RouteExporterFIT } from './routes/adapters/exporters/exporter.route.fit';
 import { RouteParsingOptions } from './routes/route-parsing-options';
 import { RouteFileInterface } from './routes/route-file.interface';
 import { RouteFileJSONInterface } from './routes/route-file.json.interface';
-
 
 /**
  * Primary facade for importing activities and routes, exporting route files, and restoring
@@ -25,7 +31,7 @@ export class SportsLib {
     domParser?: any,
     options?: ActivityParsingOptions
   ): Promise<EventInterface> {
-    return import('./events/adapters/importers/gpx/importer.gpx').then(({ EventImporterGPX }) => EventImporterGPX.getFromString(gpxString, domParser, options));
+    return EventImporterGPX.getFromString(gpxString, domParser, options);
   }
 
   /**
@@ -42,7 +48,7 @@ export class SportsLib {
    * `PARSING_LIB_ERROR` if only some do. Neither error contains a partial event.
    */
   public static importFromTCX(xmlDocument: XMLDocument, options?: ActivityParsingOptions): Promise<EventInterface> {
-    return import('./events/adapters/importers/tcx/importer.tcx').then(({ EventImporterTCX }) => EventImporterTCX.getFromXML(xmlDocument, options));
+    return EventImporterTCX.getFromXML(xmlDocument, options);
   }
 
   /**
@@ -72,7 +78,7 @@ export class SportsLib {
    * @param options
    */
   public static importFromSuunto(jsonString: string, options?: ActivityParsingOptions): Promise<EventInterface> {
-    return import('./events/adapters/importers/suunto/importer.suunto.json').then(({ EventImporterSuuntoJSON }) => EventImporterSuuntoJSON.getFromJSONString(jsonString, options));
+    return EventImporterSuuntoJSON.getFromJSONString(jsonString, options);
   }
 
   /**
@@ -101,7 +107,7 @@ export class SportsLib {
     domParser?: any,
     options?: RouteParsingOptions
   ): Promise<RouteFileInterface> {
-    return import('./routes/adapters/importers/gpx/importer.route.gpx').then(({ RouteImporterGPX }) => RouteImporterGPX.getFromString(gpxString, domParser, options));
+    return RouteImporterGPX.getFromString(gpxString, domParser, options);
   }
 
   /**
@@ -114,7 +120,7 @@ export class SportsLib {
     arrayBuffer: ArrayBuffer | Buffer<ArrayBuffer>,
     options?: RouteParsingOptions
   ): Promise<RouteFileInterface> {
-    return import('./routes/adapters/importers/fit/importer.route.fit').then(({ RouteImporterFIT }) => RouteImporterFIT.getFromArrayBuffer(arrayBuffer, options));
+    return RouteImporterFIT.getFromArrayBuffer(arrayBuffer, options);
   }
 
   /**
@@ -132,7 +138,7 @@ export class SportsLib {
    * @param routeFile
    */
   public static exportRoutesToGPX(routeFile: RouteFileInterface): Promise<string> {
-    return import('./routes/adapters/exporters/exporter.route.gpx').then(({ RouteExporterGPX }) => RouteExporterGPX.getAsString(routeFile));
+    return RouteExporterGPX.getAsString(routeFile);
   }
 
   /**
@@ -141,7 +147,7 @@ export class SportsLib {
    * @param routeFile
    */
   public static exportRoutesToFit(routeFile: RouteFileInterface): Promise<ArrayBuffer> {
-    return import('./routes/adapters/exporters/exporter.route.fit').then(({ RouteExporterFIT }) => RouteExporterFIT.getAsArrayBuffer(routeFile));
+    return RouteExporterFIT.getAsArrayBuffer(routeFile);
   }
 
   /**

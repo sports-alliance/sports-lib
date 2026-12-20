@@ -199,3 +199,22 @@ describe('RouteExporterFIT', () => {
     );
   });
 });
+
+
+it('captures route exports synchronously and rejects multi-route FIT before returning', async () => {
+  const source = await SportsLib.importRoutesFromGPX(GPX_ROUTE, DOMParser);
+  const fit = SportsLib.exportRoutesToFit(source), gpx = SportsLib.exportRoutesToGPX(source);
+  source.getFirstRoute().name = 'Renamed';
+
+  expect((await SportsLib.importRoutesFromFit(await fit)).getFirstRoute().name).toBe('Morning Ride');
+  expect(await gpx).toContain('<name>Morning Ride</name>');
+  expect(await gpx).not.toContain('Renamed');
+  const creator = new Creator('Test');
+
+  const routes = new RouteFile('Multiple', undefined, creator, [
+    new Route(creator, undefined, 'A', null, [{ latitudeDegrees: 1, longitudeDegrees: 2 }]),
+    new Route(creator, undefined, 'B', null, [{ latitudeDegrees: 2, longitudeDegrees: 3 }])
+  ]);
+
+  expect(() => SportsLib.exportRoutesToFit(routes)).toThrow('FIT route export requires exactly one route');
+});

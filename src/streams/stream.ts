@@ -564,7 +564,9 @@ export class Stream implements StreamInterface {
     const direction = this.intervalSupport?.direction ?? samples.find(sample => sample.evidence?.interval)?.evidence?.interval?.direction;
 
     if (!direction) return undefined;
-    const length = this.importedGridLength ?? this.intervalSupport?.durations.length ?? Math.max(this.data.length, Math.round((samples[samples.length - 1]?.time ?? -1000) / 1000) + 1);
+
+    const length = Math.max(this.importedGridLength ?? 0, this.intervalSupport?.durations.length ?? 0,
+      this.data.length, Math.round((samples[samples.length - 1]?.time ?? -1000) / 1000) + 1);
 
     if (length > 10000000) return undefined;
     const values: (number | null)[] = Array(length).fill(null);

@@ -1,6 +1,7 @@
 import { Stream } from './stream';
 import { IBIStream } from './ibi-stream';
 import { NativeObservations } from './native-stream';
+import { intervalAverage } from '../events/utilities/distance-intervals';
 
 const sample = (id: string, time: number, value: number) => ({ id, time, value });
 
@@ -175,4 +176,17 @@ it('restores observations, issued IDs, revision and cached reads after a failing
   expect(stream.getData()).toBe(prior);
   expect(stream.getSampledData({resolution:100})).toBe(buckets);
   expect(stream.getRecordingRevision()).toBe(0);
+});
+
+
+it.each(['insert', 'replace'])('extends ending interval support with a new final observation (%s)', operation => {
+  const stream = new Stream('Speed', [null, 10, null, 20], { direction: 'ending', durations: [null, 1, null, 2] });
+  const final = { time: 4000, value: 50, evidence: { interval: { direction: 'ending' as const, durationMs: 1000 } } };
+
+  if (operation === 'insert') stream.insertSample(final);
+  else stream.replaceSamples([...stream.getSamples(), final]);
+
+  expect(stream.getData()).toEqual([null, 10, null, 20, 50]);
+  expect(stream.getIntervalSupport()?.durations).toEqual([null, 1, null, 2, 1]);
+  expect(intervalAverage(stream)).toBe(25);
 });

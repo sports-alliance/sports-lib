@@ -901,7 +901,7 @@ async function verifyModuleFormats() {
       const rawPower = [200, null, null, null, null, null, null];
       const rawHR = [100, null, null, null, 110, null, null];
       const filledHR = [100, 100, 100, null, 110, 110, 110];
-      const filledTime = [0, 1, 2, null, 4, 5, 6];
+      const recordedTime = [0, null, null, null, 4, null, null];
 
       if (selective)
         assert.deepEqual(
@@ -914,13 +914,31 @@ async function verifyModuleFormats() {
 
       for (const exports of [streamExports, activityExports, streamExports]) {
         assert.deepEqual(imported.getStreamData('Heart Rate'), filledHR);
-        assert.deepEqual(imported.generateTimeStream().getData(), filledTime);
+        assert.deepEqual(imported.generateTimeStream().getData(), recordedTime);
         assert.deepEqual(imported.getStreamData('Power'), rawPower);
+        const heartRate = imported.getStream('Heart Rate');
+        assert.equal(heartRate.hasNativeObservations(), true);
+        assert.deepEqual(
+          heartRate
+            .getSamples()
+            .map(({ time, value, evidence }) => [time, value, evidence.sourceTrackId, evidence.sourceLapId]),
+          [
+            [0, 100, 0, 0],
+            [4000, 110, 0, 0]
+          ]
+        );
+        assert.deepEqual(
+          imported
+            .getStream('Power')
+            .getSamples()
+            .map(({ time, value }) => [time, value]),
+          [[0, 200]]
+        );
         exports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(imported);
       }
 
       assert.deepEqual(imported.getStreamData('Heart Rate'), filledHR);
-      assert.deepEqual(imported.generateTimeStream().getData(), filledTime);
+      assert.deepEqual(imported.generateTimeStream().getData(), recordedTime);
 
       if (selective) imported.removeStream('Power');
       else imported.getStream('Power').setData(rawPower);

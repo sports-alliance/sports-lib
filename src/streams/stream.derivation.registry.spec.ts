@@ -3,6 +3,8 @@ import { DataAltitudeSmooth } from '../data/data.altitude-smooth';
 import { DataDistance } from '../data/data.distance';
 import { DataGrade } from '../data/data.grade';
 import { DataPace } from '../data/data.pace';
+import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataSpeed } from '../data/data.speed';
 import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
@@ -24,6 +26,12 @@ describe('stream.derivation.registry', () => {
     const rule = getStreamDerivationRule(DataPace.type);
     expect(rule).not.toBeNull();
     expect(rule?.requiresAll).toEqual([DataSpeed.type]);
+  });
+
+  it('includes recorded distance when resolving Speed selection while preserving the GPS derivation predicate', () => {
+    expect(new Set(getDependencyTypesForResolution(DataSpeed.type))).toEqual(new Set([DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataDistance.type]));
+    expect(canDeriveStreamType(DataSpeed.type, type => type === DataDistance.type)).toBe(false);
+    expect(canDeriveStreamType(DataSpeed.type, type => type === DataLatitudeDegrees.type || type === DataLongitudeDegrees.type)).toBe(true);
   });
 
   it('should define Stroke Rate as an activity-aware semantic projection of Cadence', () => {

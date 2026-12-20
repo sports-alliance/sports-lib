@@ -109,7 +109,8 @@ it('retains segments and independent eligible sensor timings with no custom fill
 
   for (const type of [DataLatitudeDegrees.type, DataPower.type, DataHeartRate.type]) {
     const stream = native(full, type), selected = native(await activity(xml, [type]), type);
-    expect(stream.getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 1250, end: 4250 }]);
+    expect(stream.getNativeTimingEvidence()?.recordingSegments).toEqual([{ id: 0, start: 0, end: 1250 }, { id: 1, start: 4250, end: 5250 }]);
+    expect(stream.getNativeTimingEvidence()?.discontinuities).toBeUndefined();
     expect(stream.getSamples().map(sample => sample.evidence?.segmentId)).toContain(1);
     expect(stream.getSamples()).toEqual(selected.getSamples());
     expect(stream.getNativeTimingEvidence()).toEqual(selected.getNativeTimingEvidence());
@@ -220,5 +221,91 @@ it('retains both preferred invalid and compatible suppressed HR in detached wire
     const source = ActivityUtilities.getImportedSourceEvidence(result, DataHeartRate.type)!;
     expect(result.hasStreamData(DataHeartRate.type)).toBe(false);
     expect(source.samples.map(sample => [sample.value, sample.validity])).toEqual([[120, 'valid'], [null, 'invalid']]);
+  }
+});
+
+it('interpolates within a segment and leaves the structural gap empty', async () => {
+  const xml = gpx([point('00', undefined, '', '<heartrate>120</heartrate>'), point('04', undefined, '', '<heartrate>124</heartrate>')],
+    [point('08', undefined, '', '<heartrate>130</heartrate>')]);
+
+  const stream = native(await activity(xml, [DataHeartRate.type]), DataHeartRate.type);
+  expect(stream.getSampledData({ resolution: 1000, fill: 'linear' })).toEqual([120, 121, 122, 123, 124, null, null, null, 130]);
+});
+
+it.each([false, true])('does not previous-fill across a shared segment endpoint with or without an HR reading there (%s)', async endpointReading => {
+  const xml = gpx([point('00', undefined, '', '<heartrate>120</heartrate>'), point('04', undefined, '', endpointReading ? '<heartrate>124</heartrate>' : '')],
+    [point('04'), point('12', undefined, '', '<heartrate>132</heartrate>')]);
+
+  const stream = native(await activity(xml, [DataHeartRate.type]), DataHeartRate.type);
+  const filled = stream.getSampledData({ resolution: 1000, fill: 'previous', end: 11000 });
+
+  expect(filled.slice(endpointReading ? 5 : 1)).toEqual(Array(endpointReading ? 6 : 10).fill(null));
+});
+
+it('uses a reading from the new segment at its shared start instead of the prior segment', async () => {
+  const xml = gpx([point('00', undefined, '', '<heartrate>120</heartrate>'), point('04', undefined, '', '<heartrate>124</heartrate>')],
+    [point('04', undefined, '', '<heartrate>130</heartrate>'), point('12', undefined, '', '<heartrate>132</heartrate>')]);
+
+  const stream = native(await activity(xml, [DataHeartRate.type]), DataHeartRate.type);
+  expect(stream.getSampledData({ resolution: 1000, fill: 'previous', end: 11000 }).slice(5)).toEqual([130, 130, 130, 130, 130, 130]);
+});
+
+it('retains reversed and overlapping source segments without suppressing interpolation inside one', async () => {
+  const reversed = gpx([point('08'), point('12', undefined, '', '<heartrate>132</heartrate>')],
+    [point('00', undefined, '', '<heartrate>120</heartrate>'), point('04', undefined, '', '<heartrate>124</heartrate>')]);
+
+  const reversedHR = native(await activity(reversed, [DataHeartRate.type]), DataHeartRate.type);
+  expect(reversedHR.getSampledData({ resolution: 1000, fill: 'linear' }).slice(0, 5)).toEqual([120, 121, 122, 123, 124]);
+  expect(reversedHR.getSampledData({ resolution: 1000, fill: 'previous', end: 11000 }).slice(5)).toEqual([null, null, null, null, null, null]);
+
+  const overlapping = gpx([point('00', undefined, '', '<heartrate>120</heartrate>'), point('06', undefined, '', '<heartrate>126</heartrate>')],
+    [point('04'), point('10', undefined, '', '<heartrate>130</heartrate>')]);
+
+  const overlappingHR = native(await activity(overlapping, [DataHeartRate.type]), DataHeartRate.type);
+  const linear = overlappingHR.getSampledData({ resolution: 1000, fill: 'linear' });
+  expect(linear.slice(0, 7)).toEqual([120, 121, expect.closeTo(122, 10), 123, 124, 125, 126]);
+  expect(linear.slice(7)).toEqual([null, null, null, 130]);
+  expect(overlappingHR.getSampledData({ resolution: 1000, fill: 'previous', end: 9000 }).slice(7)).toEqual([null, null]);
+});
+
+it('prefers recorded distance for derived speed regardless of stream selection', async () => {
+  const xml = gpx([0, 1, 2, 3].map(second => point(`0${second}`, 'lat="1" lon="2"', '', `<distance>${second * 4}</distance>`)));
+  const full = await activity(xml), selected = await activity(xml, [DataSpeed.type]);
+  expect(selected.getAllStreams().map(stream => stream.type)).toEqual([DataSpeed.type]);
+  expect(selected.getStreamData(DataSpeed.type)).toEqual(full.getStreamData(DataSpeed.type));
+  expect(selected.getStream(DataSpeed.type).getData(true, true)).toEqual([4, 4, 4]);
+});
+
+it.each([false, true])('captures eligible fields in separate Garmin blocks and preserves qualified direct power alternatives (reversed=%s)', async reversed => {
+  const blocks = ['<v1:TrackPointExtension><v1:cad>80</v1:cad></v1:TrackPointExtension>', '<gpxtpx:TrackPointExtension><gpxtpx:hr>120</gpxtpx:hr></gpxtpx:TrackPointExtension>'];
+
+  const xml = gpx([point('00', undefined, '', (reversed ? [...blocks].reverse() : blocks).join('') + '<a:power>200</a:power><b:power>210</b:power>')])
+    .replace('<gpx ', '<gpx xmlns:v1="http://www.garmin.com/xmlschemas/TrackPointExtension/v1" xmlns:a="urn:a" xmlns:b="urn:b" ');
+
+  const full = await activity(xml);
+
+  for (const [type, value] of [[DataCadence.type, 80], [DataHeartRate.type, 120], [DataPower.type, 200]] as const) {
+    const chosen = await activity(xml, [type]);
+    expect(chosen.getAllStreams().map(stream => stream.type)).toEqual([type]);
+    expect(native(chosen, type).getSamples()).toEqual(native(full, type).getSamples());
+    expect(native(chosen, type).getSamples().map(sample => sample.value)).toEqual([value]);
+
+    if (type === DataPower.type) {
+      const source = ActivityUtilities.getImportedSourceEvidence(full, type)!;
+      expect(source.samples.map(sample => sample.value)).toEqual([210]);
+      expect(ActivityUtilities.getImportedSourceEvidence(chosen, type)).toEqual(source);
+    }
+  }
+});
+
+it('supports ClueTrust scalar metadata and leaves foreign, nested and ambiguous fields ineligible', async () => {
+  const xml = gpx([point('00', undefined, '', '<gpxdata:hr units="bpm">120</gpxdata:hr><x:TrackPointExtension xmlns:x="urn:foreign"><x:cad>999</x:cad></x:TrackPointExtension>'),
+    point('01', undefined, '', '<gpxdata:hr><value>140</value></gpxdata:hr><gpxdata:hr>150</gpxdata:hr>')]);
+
+  for (const selection of [undefined, [DataHeartRate.type]]) {
+    const a = await activity(xml, selection);
+    expect(native(a, DataHeartRate.type).getSamples().map(sample => sample.value)).toEqual([120]);
+    expect(a.hasStreamData(DataCadence.type)).toBe(false);
+    expect(ActivityUtilities.getImportedSourceEvidence(a, DataHeartRate.type)).toBeUndefined();
   }
 });

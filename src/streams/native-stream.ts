@@ -66,6 +66,8 @@ export interface NativeTimingEvidence {
   readonly fractionalCadence?: readonly { readonly time: number; readonly value: number; readonly sensorId?: string }[];
   /** Original compressed FIT accumulated-power counters, before rollover interpretation. */
   readonly compressedPowerCounters?: readonly { readonly time: number; readonly value: number }[];
+  /** Source recording segment extents in original order, including sparse and overlapping segments. */
+  readonly recordingSegments?: readonly { readonly id: string | number; readonly start: number; readonly end: number }[];
   /** Explicit pauses or recording breaks. A zero-length range still breaks continuity. */
   readonly discontinuities?: readonly { readonly start: number; readonly end: number }[];
 }
@@ -166,12 +168,27 @@ function protectTimedValues(values?: NativeTimingEvidence['fractionalCadence']):
   }).sort((left, right) => left.time - right.time));
 }
 
+function protectRecordingSegments(recordingSegments?: NativeTimingEvidence['recordingSegments']): NativeTimingEvidence['recordingSegments'] {
+  if (!recordingSegments) return undefined;
+  const segmentIds = new Set<string | number>();
+
+  return Object.freeze(Array.from(recordingSegments, ({ id, start, end }) => {
+    if ((String(id) !== id && !Number.isSafeInteger(id)) || segmentIds.has(id) || !Number.isFinite(start) || !Number.isFinite(end) || start > end)
+      throw new RangeError('Invalid recording segment');
+    segmentIds.add(id);
+
+    return Object.freeze({ id, start, end });
+  }));
+}
+
 function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | undefined {
   if (!timing) return undefined;
 
-  const { acquisitionClock, discontinuities, counterObservations, coordinateAccuracy, fractionalCadence, compressedPowerCounters } = timing;
+  const { acquisitionClock, discontinuities, counterObservations, coordinateAccuracy, fractionalCadence, compressedPowerCounters, recordingSegments } = timing;
 
   const clock = acquisitionClock && Object.freeze(copyFields(acquisitionClock, ['verified', 'startOffsetMs', 'periodNumeratorMs', 'periodDenominator']));
+
+  const segments = protectRecordingSegments(recordingSegments);
 
   const owned = {
     ...copyFields(timing, ['sourceId', 'sensorId', 'timestampPrecisionMs', 'nominalFrequencyHz']),
@@ -180,6 +197,7 @@ function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | un
     coordinateAccuracy: protectTimedValues(coordinateAccuracy),
     fractionalCadence: protectTimedValues(fractionalCadence),
     compressedPowerCounters: protectTimedValues(compressedPowerCounters),
+    recordingSegments: segments,
     discontinuities: discontinuities && Object.freeze(Array.from(discontinuities, ({ start, end }) => {
       if (!Number.isFinite(start) || !Number.isFinite(end) || start > end)
         throw new RangeError('Invalid discontinuity');

@@ -191,13 +191,7 @@ export function addGPXRecordedStreams(activity: ActivityInterface, source: GPXTr
     if (eligible) eligibleTimes.push(new Date(timestamp));
   }
 
-  const discontinuities: { start: number; end: number }[] = [];
-  let previous: { start: number; end: number } | undefined;
-
-  for (const bounds of segments.values()) {
-    if (previous) discontinuities.push({ start: Math.min(previous.end, bounds.start), end: bounds.start });
-    previous = bounds;
-  }
+  const recordingSegments = multipleSegments ? Array.from(segments, ([id, extent]) => ({ id, ...extent })) : undefined;
 
   for (const { dataType } of GPXSampleMapper) {
     const recording = recordings.get(dataType);
@@ -205,7 +199,7 @@ export function addGPXRecordedStreams(activity: ActivityInterface, source: GPXTr
     if (!recording) continue;
 
     const timing: NativeTimingEvidence = { sourceId: recording.sourceId, timestampPrecisionMs: commonPrecision,
-      discontinuities: discontinuities.length ? discontinuities : undefined };
+      recordingSegments };
 
     const alternative = suppressed.get(dataType);
 

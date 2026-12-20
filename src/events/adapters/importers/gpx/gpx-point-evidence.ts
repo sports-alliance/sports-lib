@@ -3,6 +3,9 @@ import { createGPXRecordedSpeedObservationReader, GPXSpeedObservation } from '..
 
 const CLUETRUST = 'http://www.cluetrust.com/XML/GPXDATA/1/0';
 const xmlns = 'http://www.w3.org/2000/xmlns/';
+const garmin = new Set(['http://www.garmin.com/xmlschemas/TrackPointExtension/v1', 'http://www.garmin.com/xmlschemas/TrackPointExtension/v2']);
+const directNames = new Set(['heartrate', 'cadence', 'temp', 'distance', 'seaLevelPressure', 'speed', 'verticalSpeed', 'power']);
+const wrappedNames = new Set(['hr', 'cad', 'atemp']);
 
 export interface GPXSourceField {
   raw: string;
@@ -11,7 +14,7 @@ export interface GPXSourceField {
 }
 
 export interface GPXPointEvidence {
-  fields: ReadonlyMap<string, GPXSourceField>;
+  fields: ReadonlyMap<string, readonly GPXSourceField[]>;
   latitude?: string;
   longitude?: string;
   quality?: SampleEvidence['coordinateQuality'];
@@ -48,33 +51,42 @@ export function createGPXPointEvidenceReader(root: Element): (point: Element) =>
 
   return point => {
     const children = elements(point);
-    const extension = children.find(child => child.localName === 'extensions');
-    const fields = new Map<string, GPXSourceField>();
+    const extension = children.find(child => child.localName === 'extensions' && child.namespaceURI === point.namespaceURI);
+    const fields = new Map<string, GPXSourceField[]>();
     const extensions = extension ? elements(extension) : [];
-    const trackPointBlock = extensions.find(child => child.localName === 'TrackPointExtension');
-    const wrapped = trackPointBlock ? elements(trackPointBlock) : [];
+    const wrapped: Element[] = [];
 
-    for (const name of ['heartrate', 'cadence', 'temp', 'distance', 'seaLevelPressure', 'speed', 'verticalSpeed', 'power']) {
-      const element = extensions.find(child => child.localName === name);
-      const raw = scalar(element);
+    const register = (key: string, raw: string | undefined, sourceId: string, ordinal: number) => {
+      if (raw === undefined) return;
+      const readings = fields.get(key) ?? [];
+      readings.push({ raw, sourceId, ordinal });
+      fields.set(key, readings);
+    };
 
-      if (raw !== undefined && element) fields.set(name, { raw, sourceId: `gpx:extensions:${qualified(element)}`, ordinal: extensions.indexOf(element) });
-    }
+    for (let index = 0; index < extensions.length; index++) {
+      const element = extensions[index];
 
-    if (trackPointBlock) {
-      for (const name of ['hr', 'cad', 'atemp']) {
-        const element = wrapped.find(child => child.localName === name);
-        const raw = scalar(element);
+      if (directNames.has(element.localName)) register(element.localName, scalar(element), `gpx:extensions:${qualified(element)}`, index);
 
-        if (raw !== undefined && element) fields.set(`TrackPointExtension/${name}`, { raw,
-          sourceId: `gpx:extensions:${qualified(trackPointBlock)}/${qualified(element)}`, ordinal: extensions.indexOf(trackPointBlock) });
+      if (element.localName !== 'TrackPointExtension' || !element.namespaceURI || !garmin.has(element.namespaceURI)) continue;
+      const children = elements(element);
+
+      for (let childIndex = 0; childIndex < children.length; childIndex++) {
+        const child = children[childIndex];
+
+        if (child.namespaceURI !== element.namespaceURI) continue;
+        wrapped.push(child);
+
+        if (wrappedNames.has(child.localName)) register(`TrackPointExtension/${child.localName}`, scalar(child),
+          `gpx:extensions:${qualified(element)}/${qualified(child)}`, index + (childIndex + 1) / (children.length + 1));
       }
     }
 
     const clueTrust = extensions.filter(child => child.localName === 'hr' && child.namespaceURI === CLUETRUST);
-    const heartRate = clueTrust.length === 1 ? scalar(clueTrust[0]) : undefined;
+    // The qualified GPXDATA alias historically accepts scalar metadata, including units="bpm".
 
-    if (heartRate !== undefined) fields.set('cluetrust:hr', { raw: heartRate, sourceId: `gpx:extensions:${qualified(clueTrust[0])}`, ordinal: extensions.indexOf(clueTrust[0]) });
+    if (clueTrust.length === 1 && !elements(clueTrust[0]).length) register('cluetrust:hr', clueTrust[0].textContent ?? '',
+      `gpx:extensions:${qualified(clueTrust[0])}`, extensions.indexOf(clueTrust[0]));
     const core = (name: string) => scalar(children.find(child => child.localName === name && child.namespaceURI === point.namespaceURI));
 
     const accuracy = (names: readonly string[]) => {

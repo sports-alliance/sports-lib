@@ -21,10 +21,12 @@ export interface GPXObservation {
   ordinal?: number;
 }
 
+type GPXReadings = GPXObservation | GPXObservation[] | undefined;
+
 interface GPXMapping {
   dataType: string;
   hasAliases: boolean;
-  getObservations(sample: any): GPXObservation | GPXObservation[] | undefined;
+  getObservations(sample: any): GPXReadings;
   getSampleValue(sample: any, sampleInfo?: SampleInfo): number | null;
 }
 
@@ -40,11 +42,15 @@ function evidence(sample: any): GPXPointEvidence | undefined {
   return sample[GPX_POINT_EVIDENCE];
 }
 
-function extension(sample: any, name: string, minimum = -Infinity): GPXObservation | undefined {
+function extension(sample: any, name: string, minimum = -Infinity): GPXReadings {
   const parsed = evidence(sample);
-  const field = parsed?.fields.get(name);
 
-  if (parsed) return field ? numberObservation(field.raw, field.sourceId, minimum, field.ordinal) : undefined;
+  if (parsed) {
+    const fields = parsed.fields.get(name);
+
+    return fields ? alternatives(...fields.map(field => numberObservation(field.raw, field.sourceId, minimum, field.ordinal))) : undefined;
+  }
+
   const ext = sample.extensions?.[0];
 
   const raw = name === 'cluetrust:hr' ? ext?.[CLUETRUST_HEART_RATE]?.length === 1 ? ext[CLUETRUST_HEART_RATE][0] : undefined :
@@ -73,16 +79,18 @@ export function coordinates(sample: any): { latitude: GPXObservation; longitude:
   };
 }
 
-function alternatives(...observations: (GPXObservation | undefined)[]): GPXObservation | GPXObservation[] | undefined {
-  const supplied = observations.filter((item): item is GPXObservation => item !== undefined);
+function alternatives(...observations: GPXReadings[]): GPXReadings {
+  const supplied = observations.flatMap(item => Array.isArray(item) ? item : item ? [item] : []);
 
   return supplied.length > 1 ? supplied : supplied[0];
 }
 
-function heartRate(reading: GPXObservation | undefined): GPXObservation | undefined {
-  if (reading?.value !== null && reading?.value !== undefined && reading.value <= 0) reading.validity = 'invalid';
+function heartRate(readings: GPXReadings): GPXReadings {
+  for (const reading of Array.isArray(readings) ? readings : readings ? [readings] : []) {
+    if (reading.value !== null && reading.value <= 0) reading.validity = 'invalid';
+  }
 
-  return reading;
+  return readings;
 }
 
 function mapping(dataType: string, getObservations: GPXMapping['getObservations'], hasAliases = false): GPXMapping {
@@ -103,9 +111,9 @@ export const GPXSampleMapper: GPXMapping[] = [
   mapping(DataCadence.type, sample => alternatives(extension(sample, 'cadence', 0), extension(sample, 'TrackPointExtension/cad', 0)), true),
   mapping(DataTemperature.type, sample => alternatives(extension(sample, 'temp'), extension(sample, 'TrackPointExtension/atemp')), true),
   // Vendor-specific distance and direct speed units keep their established compatibility convention.
-  mapping(DataDistance.type, sample => extension(sample, 'distance', 0)),
-  mapping(DataSeaLevelPressure.type, sample => extension(sample, 'seaLevelPressure')),
+  mapping(DataDistance.type, sample => extension(sample, 'distance', 0), true),
+  mapping(DataSeaLevelPressure.type, sample => extension(sample, 'seaLevelPressure'), true),
   mapping(DataSpeed.type, sample => alternatives(extension(sample, 'speed', 0), evidence(sample)?.speed ?? numberObservation(sample[GPX_RECORDED_SPEED], 'gpx:extensions:TrackPointExtension/speed', 0)), true),
-  mapping(DataVerticalSpeed.type, sample => extension(sample, 'verticalSpeed')),
-  mapping(DataPower.type, sample => extension(sample, 'power', 0))
+  mapping(DataVerticalSpeed.type, sample => extension(sample, 'verticalSpeed'), true),
+  mapping(DataPower.type, sample => extension(sample, 'power', 0), true)
 ];

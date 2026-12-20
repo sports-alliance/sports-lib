@@ -72,6 +72,22 @@ describe('Native stream observations (A70)', () => {
     expect(stream.clone().getNativeTimingEvidence()?.counterObservations).toEqual([{ time: 25, value: 6 }, { time: 50, value: 7 }]);
   });
 
+  it('owns original recording segment extents in source order independently of pauses and clones', () => {
+    const segments = [{ id: 1, start: 40, end: 50 }, { id: 0, start: 0, end: 10 }];
+    const injected = [{ id: 99, start: 0, end: 200 }];
+    Object.defineProperty(segments, 'constructor', { value: { [Symbol.species]: function () { return injected; } } });
+    const stream = Stream.fromSamples('Power', [{ time: 0, value: 100, evidence: { segmentId: 0 } }], { recordingSegments: segments });
+    const timing = stream.getNativeTimingEvidence()!;
+    expect(Object.isFrozen(timing.recordingSegments)).toBe(true);
+    expect(Object.isFrozen(timing.recordingSegments![0])).toBe(true);
+    expect(Object.isFrozen(injected)).toBe(false);
+    expect(Object.isFrozen(segments)).toBe(false);
+    segments[0].start = 49;
+    expect(stream.clone().getNativeTimingEvidence()?.recordingSegments).toEqual([{ id: 1, start: 40, end: 50 }, { id: 0, start: 0, end: 10 }]);
+    expect(timing.discontinuities).toBeUndefined();
+    expect(() => Stream.fromSamples('Power', [], { recordingSegments: [{ id: 0, start: 10, end: 0 }] })).toThrow(RangeError);
+  });
+
   it('uses exact uniform timing, even for an acquisition period independent of storage cadence', () => {
     const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 6 };
     const timing: NativeTimingEvidence = { acquisitionClock: clock, nominalFrequencyHz: 6, timestampPrecisionMs: 1 };

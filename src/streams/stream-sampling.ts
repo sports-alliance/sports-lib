@@ -57,6 +57,29 @@ export function sampleBuckets(
   const lastTimes = firstTimes && new Float64Array(count);
   const firstRuns = firstTimes && new Uint32Array(count);
   const lastRuns = firstTimes && new Uint32Array(count);
+  const segments = timing?.recordingSegments;
+  const segmentEnds = firstTimes && segments?.length ? new Map<string | number, number>() : undefined;
+
+  if (segmentEnds && segments) {
+    let latestEnd = -Infinity, latestStart = -Infinity, latestStartCount = 0;
+
+    for (const extent of segments) {
+      latestEnd = Math.max(latestEnd, extent.end);
+
+      if (extent.start > latestStart) {
+        latestStart = extent.start;
+        latestStartCount = 1;
+      } else if (extent.start === latestStart) latestStartCount++;
+    }
+
+    for (const extent of segments) {
+      // A segment with later recording evidence has a structural endpoint, including a shared endpoint.
+      if (extent.end < latestEnd || extent.end === latestStart && (extent.start !== latestStart || latestStartCount > 1))
+        segmentEnds.set(extent.id, extent.end);
+    }
+  }
+
+  const lastSegments = segmentEnds?.size ? new Array<string | number | undefined>(count) : undefined;
   const barriers: number[] = [];
   const structuralRuns: number[] = [];
   let segment: string | number | undefined;
@@ -117,6 +140,8 @@ export function sampleBuckets(
 
         lastTimes[index] = time;
         lastRuns[index] = barriers.length;
+
+        if (lastSegments) lastSegments[index] = evidence?.segmentId;
       }
     },
     { start, end }
@@ -183,6 +208,15 @@ export function sampleBuckets(
           structuralIndex < structuralRuns.length &&
           structuralRuns[structuralIndex] < (firstRuns[right] ?? barriers.length)
         ) {
+          left = right;
+          continue;
+        }
+
+        const segmentId = lastSegments?.[left];
+        const segmentEnd = segmentId === undefined ? undefined : segmentEnds?.get(segmentId);
+
+        // A sparse segment endpoint remains a structural boundary even when its next reading is outside the request.
+        if (segmentEnd !== undefined && (right < count ? firstTimes[right] : end) > segmentEnd) {
           left = right;
           continue;
         }

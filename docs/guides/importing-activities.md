@@ -1157,20 +1157,20 @@ to correct manufacturer values persisted by older importers.
 Heart-rate observations include direct `heartrate`, Garmin track-point extensions and direct ClueTrust GPXDATA `hr`
 elements in `http://www.cluetrust.com/XML/GPXDATA/1/0`, as used by COROS. The namespace URI establishes this alias;
 an arbitrary XML prefix or unrelated `hr` element does not. Original-file reparsing recovers previously missed samples
-and related summaries. Eligible alternative source paths at a common trackpoint retain their native evidence separately from the preferred compatibility value. HR observations alone do not provide the calibration required for HR TSS.
+and related summaries. The ClueTrust scalar may carry metadata such as `units="bpm"`. Independent recognized Garmin blocks retain eligible fields, and qualified direct extension alternatives at a common trackpoint retain their native evidence in XML order separately from the preferred compatibility value. HR observations alone do not provide the calibration required for HR TSS.
 
 Recorded `trkpt/extensions/TrackPointExtension/speed` uses canonical `Speed` in m/s when the block and field
 belong to Garmin's `http://www.garmin.com/xmlschemas/TrackPointExtension/v2` namespace. The v1 schema never
 defined speed; compatibility is limited to the evidenced Amazfit/Zepp (`Amazfit ` creator prefix or `Zepp App`),
 `Intervals.icu`, and explicitly allowlisted legacy exports identified by their direct GPX metadata link.
 An unknown v1 exporter does not inherit a unit assumption. Prefix spelling is irrelevant; namespace and direct
-ownership are required. One extension and one recognized direct block establish an eligible source. Finite nonnegative scalar speed, including
+ownership are required. The nested speed fallback specifically requires one extension and one recognized direct block. Finite nonnegative scalar speed, including
 zero, is retained. Blank, non-finite or negative scalar values from that source are preserved as invalid native evidence.
 Nested, attributed or duplicate/conflicting fallback fields lack scalar ownership (namespace declarations are allowed).
 Direct `extensions/speed` retains precedence.
 
 Recovery supplies the existing Speed stream, without adding a metric or blending missing samples with GPS speed.
-When no usable speed stream exists, the established distance/GPS fallback remains. Speed-dependent pace, moving time,
+When no usable speed stream exists, the established distance/GPS fallback remains. Selective speed imports also consider recorded distance for that fallback. Speed-dependent pace, moving time,
 work and durability summaries can change; recorded distance and timer duration remain independent. Pace-based TSS
 still requires eligible calibration, and no calibration is inferred from these readings. Selective stream parsing
 and canonical JSON names/units remain unchanged. Reparse original GPX files and refresh dependent summaries to

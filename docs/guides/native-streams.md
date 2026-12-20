@@ -133,8 +133,7 @@ an omitted unit or an explicit `m` unit. Dilution of precision remains distinct 
 Each original recording preserves its source extension path. Valid zero power, cadence and speed observations remain
 available, while an explicit invalid scalar creates an invalid observation and an omitted field supplies no observation.
 A recorded HR zero remains a visible compatibility dropout marker and invalid for native HR coverage. Eligible direct,
-Garmin and ClueTrust extensions retain their documented precedence. Eligible alternate extension fields remain accessible in detached source evidence in XML field order. Segment identity and discontinuity ranges are available
-through native measurement evidence in full and selective reads. Custom sampling respects those breaks. Legacy display
+Garmin and ClueTrust extensions retain their documented precedence. Eligible alternate qualified extension fields remain accessible in detached source evidence in XML field order. Multiple recognized Garmin extension blocks can supply independent observations. Original segment identities are available with each observation; `getNativeTimingEvidence().recordingSegments` records the source-ordered segment extents when more than one segment is available. These structural boundaries are independent of half-open timer pause ranges. Custom sampling respects segment ownership, including sparse readings at shared endpoints. Legacy display
 filling and existing projected derived calculations remain subject to the calculation migration. Native GPS coordinates
 remain the original source for that migration. Invalid-only and quality-only source evidence is accessible through
 `ActivityUtilities.getImportedSourceEvidence(activity, type)` without creating a usable stream. Original GPX files are

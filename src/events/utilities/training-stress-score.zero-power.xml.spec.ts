@@ -6,6 +6,7 @@ import { ActivityUtilities } from './activity.utilities';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPower } from '../../data/data.power';
+import { hasNativeRecording, isInternalStream } from '../../streams/stream-views';
 
 type Coverage =
   | 'complete'
@@ -86,15 +87,27 @@ async function parse(format: 'TCX' | 'GPX', coverage: Coverage) {
 }
 
 describe.each(['TCX', 'GPX'] as const)('%s zero-power source evidence', format => {
-  it.each(['complete', 'thirty', 'delayed', 'positive'] as Coverage[])(
+  const duplicateMissing: Coverage[] = ['duplicate-missing'];
+
+  it.each(['complete', 'thirty', 'delayed', 'positive', ...(format === 'GPX' ? duplicateMissing : [])] satisfies Coverage[])(
     'uses complete recorded windows, including shifted grids and positive power: %s',
     async coverage => {
       const activity = await parse(format, coverage);
       for (let repeat = 0; repeat < 2; repeat++) {
         expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({
-          method: ['thirty', 'delayed'].includes(coverage) ? 'HR' : 'POWER',
-          score: ['thirty', 'delayed'].includes(coverage) ? 1.7 : coverage === 'positive' ? 1.1 : 0
+          method: ['thirty', 'delayed', 'duplicate-missing'].includes(coverage) ? 'HR' : 'POWER',
+          score: ['thirty', 'delayed', 'duplicate-missing'].includes(coverage) ? 1.7 : coverage === 'positive' ? 1.1 : 0
         });
+
+        if (coverage === 'duplicate-missing') {
+          const stream = activity.getStream(DataPower.type);
+
+          if (!isInternalStream(stream) || !hasNativeRecording(stream)) throw new Error('Expected native power recording');
+          expect(stream.getSamples().map(sample => [sample.value, sample.validity])).toEqual(Array(30).fill([0, 'valid']));
+          expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(0);
+          expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.reasons).toContain('calculation-unavailable');
+        }
+
         activity.removeStat(DataPowerNormalized.type);
         activity.removeStat(DataPowerIntensityFactor.type);
         ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
@@ -102,7 +115,7 @@ describe.each(['TCX', 'GPX'] as const)('%s zero-power source evidence', format =
     }
   );
 
-  it.each(['short', 'single', 'gappy', 'missing', 'invalid', 'blank', 'duplicate-missing'] as Coverage[])(
+  it.each(['short', 'single', 'gappy', 'missing', 'invalid', 'blank', ...(format === 'TCX' ? duplicateMissing : [])] satisfies Coverage[])(
     'never treats padding as a complete recorded zero window: %s',
     async coverage => {
       const activity = await parse(format, coverage);

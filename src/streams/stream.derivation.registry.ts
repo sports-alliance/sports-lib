@@ -25,6 +25,8 @@ export interface StreamDerivationRule {
   provides: string;
   requiresAll?: string[];
   requiresOneOf?: string[];
+  /** Additional source inputs to preserve when resolving selective import precedence. */
+  importDependencies?: string[];
 }
 
 const STREAM_DERIVATION_RULES: StreamDerivationRule[] = [
@@ -47,7 +49,8 @@ const STREAM_DERIVATION_RULES: StreamDerivationRule[] = [
   },
   {
     provides: DataSpeed.type,
-    requiresAll: [DataLatitudeDegrees.type, DataLongitudeDegrees.type]
+    requiresAll: [DataLatitudeDegrees.type, DataLongitudeDegrees.type],
+    importDependencies: [DataDistance.type]
   },
   {
     provides: DataGrade.type,
@@ -110,7 +113,7 @@ export function getDependencyTypesForResolution(targetType: string): string[] {
     return [];
   }
 
-  return [...new Set([...(rule.requiresAll || []), ...(rule.requiresOneOf || [])])];
+  return [...new Set([...(rule.requiresAll || []), ...(rule.requiresOneOf || []), ...(rule.importDependencies || [])])];
 }
 
 export function canDeriveStreamType(targetType: string, hasStreamType: (streamType: string) => boolean): boolean {

@@ -10,7 +10,7 @@ import { ActivityUtilities } from './activity.utilities';
 import { DOMParser } from '@xmldom/xmldom';
 import { SportsLib } from '../../index';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
-import { recordedGrid } from '../../streams/stream-views';
+import { hasNativeRecording, isInternalStream, recordedGrid } from '../../streams/stream-views';
 import { FitBaseType, FitEncoder } from 'fit-file-parser/encoder';
 
 const seconds = [0, 1, 2, 4, 5, 6];
@@ -68,8 +68,15 @@ describe.each([['TCX', tcxActivity], ['GPX', gpxActivity], ['FIT', fitActivity]]
 
     for (let repeat = 0; repeat < 3; repeat++) {
       expect(activity.getStreamData(DataHeartRate.type)).toEqual(filledHeartRate);
-      expect(activity.generateTimeStream().getData()).toEqual(format === 'FIT' ? [0, null, null, null, 4, null, null] : filledTime);
-      expect(recordedGrid(activity.getStream(DataHeartRate.type))).toEqual(rawHeartRate);
+      expect(activity.generateTimeStream().getData()).toEqual(format === 'FIT' || format === 'GPX' && selective ? [0, null, null, null, 4, null, null] : filledTime);
+      const heartRate = activity.getStream(DataHeartRate.type);
+      expect(recordedGrid(heartRate)).toEqual(rawHeartRate);
+
+      if (format !== 'TCX') {
+        if (!isInternalStream(heartRate) || !hasNativeRecording(heartRate)) throw new Error('Expected native HR recording');
+        expect(heartRate.getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 100], [4000, 110]]);
+      }
+
       expect(activity.getStreamData(DataPower.type)).toEqual(rawPower);
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
     }

@@ -9,6 +9,7 @@ import { ActivityUtilities } from './activity.utilities';
 import { DataPower } from '../../data/data.power';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
+import { hasNativeRecording, isInternalStream } from '../../streams/stream-views';
 
 type Format = 'FIT' | 'TCX' | 'GPX';
 type Coverage = 'complete' | 'single' | 'short' | 'thirty' | 'gappy' | 'one-gap' | 'coasting' | 'zero' | 'duplicate-missing';
@@ -68,9 +69,11 @@ const clearDerivedPower = (activity: Awaited<ReturnType<typeof parse>>) => {
 };
 
 describe.each(['FIT', 'TCX', 'GPX'] as const)('%s recorded positive-power coverage', format => {
-  // FIT coalesces complementary same-timestamp records before padding. XML
-  // importers retain their existing last-record behavior.
-  it.each(['single', 'short', 'gappy', ...(format === 'FIT' ? [] : ['duplicate-missing'])] as Coverage[])(
+  const duplicateMissing: Coverage[] = ['duplicate-missing'];
+
+  // FIT and GPX retain observations through complementary same-timestamp records.
+  // TCX still uses its existing last-record behavior.
+  it.each(['single', 'short', 'gappy', ...(format === 'TCX' ? duplicateMissing : [])] satisfies Coverage[])(
     'does not promote missing power fields into complete NP windows: %s', async coverage => {
       const activity = await parse(format, coverage);
       const displayPower = activity.getStreamData(DataPower.type).slice();
@@ -85,12 +88,21 @@ describe.each(['FIT', 'TCX', 'GPX'] as const)('%s recorded positive-power covera
       }
     });
 
-  it.each(['complete', 'thirty', 'one-gap', 'zero', ...(format === 'FIT' ? ['duplicate-missing'] : [])] as Coverage[])(
+  it.each(['complete', 'thirty', 'one-gap', 'zero', ...(format === 'TCX' ? [] : duplicateMissing)] satisfies Coverage[])(
     'calculates NP only from complete recorded windows: %s', async coverage => {
       const activity = await parse(format, coverage);
       for (let repeat = 0; repeat < 2; repeat++) {
         expect(evaluate(activity).automatic).toMatchObject({ method: ['thirty', 'duplicate-missing'].includes(coverage) ? 'HR' : 'POWER', score: coverage === 'zero' ? 0 : 1.7 });
         expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBeCloseTo(coverage === 'zero' ? 0 : 250, 8);
+
+        if (coverage === 'duplicate-missing') {
+          const stream = activity.getStream(DataPower.type);
+          expect(activity.getStreamData(DataPower.type)[15]).toBe(250);
+
+          if (!isInternalStream(stream) || !hasNativeRecording(stream)) throw new Error('Expected native power recording');
+          expect(stream.getSamples({ start: 15000, end: 15001 }).map(sample => [sample.value, sample.validity])).toEqual([[250, 'valid']]);
+        }
+
         clearDerivedPower(activity);
       }
     });

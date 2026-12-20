@@ -20,6 +20,7 @@ interface ImportedFillEvidence {
   indices: Uint32Array | Float64Array;
   basis: FillBasis;
   depth: number;
+  exclusive: boolean;
 }
 
 // Original record timestamps inform the legacy display fill, independently of
@@ -73,7 +74,7 @@ function unchangedRecording(activity: ActivityInterface, basis: FillBasis): bool
   });
 }
 
-export function captureImportedSensorFillTimes(activity: ActivityInterface, timestamps: Date[]): void {
+export function captureImportedSensorFillTimes(activity: ActivityInterface, timestamps: Date[], exclusive = false): void {
   const length = Math.max(0, Math.round((+activity.endDate - +activity.startDate) / 1000) + 1);
   const indices = new Set<number>();
 
@@ -83,14 +84,14 @@ export function captureImportedSensorFillTimes(activity: ActivityInterface, time
     if (Number.isSafeInteger(index) && index >= 0 && index < length) indices.add(index);
   }
 
-  if (!indices.size) {
+  if (!indices.size && !exclusive) {
     importedSensorFillTimes.delete(activity);
 
     return;
   }
 
   const clock = length <= 0xffffffff ? Uint32Array.from(indices) : Float64Array.from(indices);
-  importedSensorFillTimes.set(activity, { indices: clock, basis: fillBasis(activity), depth: 0 });
+  importedSensorFillTimes.set(activity, { indices: clock, basis: fillBasis(activity), depth: 0, exclusive });
 }
 
 /** Retain the same import occupancy through nested regeneration, and refresh its
@@ -125,4 +126,9 @@ export function withImportedSensorFillTimes<Result>(activity: ActivityInterface,
 /** Read only inside an active generation scope. Never persisted in legacy JSON. */
 export function getImportedSensorFillTimes(activity: ActivityInterface): Iterable<number> {
   return importedSensorFillTimes.get(activity)?.indices.values() ?? [];
+}
+
+/** A source-specific clock can be the complete eligible fill occupancy. */
+export function hasExclusiveImportedSensorFillTimes(activity: ActivityInterface): boolean {
+  return importedSensorFillTimes.get(activity)?.exclusive ?? false;
 }

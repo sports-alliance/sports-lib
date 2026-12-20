@@ -12,6 +12,20 @@ interface DeveloperFieldLayout {
   width: number;
 }
 
+interface DeveloperDescription {
+  name: string;
+  type: number;
+  source: string;
+  scale: number;
+  offset: number;
+  units: string;
+}
+
+interface DeveloperObservation {
+  readonly value: number | null;
+  readonly source: string;
+}
+
 interface Definition {
   number: number;
   size: number;
@@ -19,11 +33,14 @@ interface Definition {
   littleEndian: boolean;
   fields: readonly FieldLayout[];
   developerFields: readonly DeveloperFieldLayout[];
+  descriptionRevision?: number;
+  duplicateNames?: ReadonlySet<string>;
 }
 
 export interface FitFieldPresence {
   invalid?: readonly string[];
   sources?: ReadonlyMap<string, string>;
+  collisions?: ReadonlyMap<string, readonly DeveloperObservation[]>;
 }
 
 const baseTypes = ['enum', 'sint8', 'uint8', 'sint16', 'uint16', 'sint32', 'uint32', 'string',
@@ -50,6 +67,28 @@ function isInvalid(view: DataView, offset: number, type: number, width: number, 
   }
 }
 
+/** Decode only scalar developer fields which collide in the semantic record. */
+function developerValue(view: DataView, offset: number, field: DeveloperDescription, littleEndian: boolean): number {
+  let value: number;
+
+  switch (field.type) {
+    case 1: value = view.getInt8(offset); break;
+    case 3: value = view.getInt16(offset, littleEndian); break;
+    case 4: case 11: value = view.getUint16(offset, littleEndian); break;
+    case 5: value = view.getInt32(offset, littleEndian); break;
+    case 6: case 12: value = view.getUint32(offset, littleEndian); break;
+    case 8: value = view.getFloat32(offset, littleEndian); break;
+    case 9: value = view.getFloat64(offset, littleEndian); break;
+    default: value = view.getUint8(offset);
+  }
+
+  if (field.type === 5 && field.units === 'semicircles') return value * (180 / 2147483648);
+
+  if (field.type === 0 || field.type === 13 || !field.scale) return value;
+
+  return value / field.scale - field.offset;
+}
+
 /** A bounded wire-layout pass identifies supplied scalar invalid sentinels without
  * copying payload bytes. The semantic decoder remains authoritative for values,
  * and an unreconciled layout contributes no additional evidence. */
@@ -68,7 +107,8 @@ export function fitFieldPresence(
 
   if (end > bytes.length) return empty;
   const definitions: (Definition | undefined)[] = new Array(16);
-  const developers = new Map<number, { name: string; type: number; source: string }>();
+  const developers = new Map<number, DeveloperDescription>();
+  let descriptionRevision = 0;
   const presence = new WeakMap<object, FitFieldPresence>();
   let offset = headerSize, recordIndex = 0, descriptionIndex = 0;
 
@@ -144,14 +184,33 @@ export function fitFieldPresence(
 
       if (mappedFields.has(description.field_name) && base !== null && widths[base]) {
         developers.set(key, { name: description.field_name, type: base,
-          source: `fit:developer:${description.developer_data_index}:${description.field_definition_number}:${description.field_name}` });
+          source: `fit:developer:${description.developer_data_index}:${description.field_definition_number}:${description.field_name}`,
+          scale: description.scale ?? 1, offset: description.offset ?? 0, units: description.units ?? '' });
       } else developers.delete(key);
+      descriptionRevision++;
     } else if (definition.number === 20) {
       const record = file.records[recordIndex++];
 
       if (!record) return empty;
       let invalid: string[] | undefined;
       let sources: Map<string, string> | undefined;
+      let collisions: Map<string, DeveloperObservation[]> | undefined;
+
+      if (definition.descriptionRevision !== descriptionRevision && definition.developerFields.length > 1) {
+        const seen = new Set<string>(), duplicates = new Set<string>();
+
+        for (const field of definition.developerFields) {
+          const name = developers.get(field.index * 256 + field.number)?.name;
+
+          if (!name) continue;
+
+          if (seen.has(name)) duplicates.add(name);
+          seen.add(name);
+        }
+
+        definition.descriptionRevision = descriptionRevision;
+        definition.duplicateNames = duplicates;
+      }
 
       for (const field of definition.fields) {
         if (record[field.name] === undefined && isInvalid(view, payload + field.offset, field.type, field.width, definition.littleEndian)) {
@@ -165,6 +224,13 @@ export function fitFieldPresence(
         if (!developer || widths[developer.type] !== field.width) continue;
         const sentinel = isInvalid(view, payload + field.offset, developer.type, field.width, definition.littleEndian);
 
+        if (definition.duplicateNames?.has(developer.name)) {
+          const value = sentinel ? null : developerValue(view, payload + field.offset, developer, definition.littleEndian);
+          const observations = (collisions ??= new Map()).get(developer.name) ?? [];
+          observations.push({ value, source: developer.source });
+          collisions.set(developer.name, observations);
+        }
+
         if (sentinel && record[developer.name] === undefined) (invalid ??= []).push(developer.name);
 
         if (!sentinel && record[developer.name] !== undefined || sentinel && record[developer.name] === undefined) {
@@ -172,7 +238,7 @@ export function fitFieldPresence(
         }
       }
 
-      if (invalid?.length || sources) presence.set(record, { invalid, sources });
+      if (invalid?.length || sources || collisions) presence.set(record, { invalid, sources, collisions });
     }
   }
 

@@ -1,6 +1,7 @@
 import { ActivityInterface } from '../../../activities/activity.interface';
 import { NativeObservationColumns, NativeSampleInput, NativeTimingEvidence } from '../../../streams/native-stream';
 import { Stream } from '../../../streams/stream';
+import { isInternalStream } from '../../../streams/stream-views';
 import { ActivityUtilities } from '../../utilities/activity.utilities';
 
 /** Assign identities before chronological ordering. Stable sorting preserves all timestamp ties. */
@@ -26,8 +27,32 @@ export function addImportedObservations(
 /** Attach an ordered recorded stream directly from normalized columns. Rare
  * out-of-order input follows the stable identity-preserving sample path. */
 export function addImportedRecordedColumns(activity: ActivityInterface, type: string, columns: NativeObservationColumns,
-  timing: NativeTimingEvidence, projectionDecimals?: number): Stream | undefined {
+  timing: NativeTimingEvidence, projectionDecimals?: number, mergeExisting = false): Stream | undefined {
   if (!columns.values.length) return undefined;
+
+  if (mergeExisting && activity.hasStreamData(type)) {
+    const existing = activity.getStream(type);
+
+    if (!isInternalStream(existing)) throw new Error('Expected importer-owned stream');
+    const existingSource = existing.getNativeTimingEvidence()?.sourceId;
+
+    const generated = existing.getSamples().map(sample => ({ ...sample, id: `length:${sample.id}`,
+      evidence: { ...sample.evidence, sourceId: sample.evidence?.sourceId ?? existingSource } }));
+
+    const recorded = columns.times.map((time, index): NativeSampleInput => ({ time, value: columns.values[index],
+      id: `record:${index}`, validity: columns.invalid?.[index] ? 'invalid' : undefined,
+      evidence: { ...columns.evidence?.[index], sourceId: columns.evidence?.[index]?.sourceId ?? timing.sourceId } }));
+
+    const samples = [...generated, ...recorded].sort((a, b) => a.time - b.time);
+
+    const stream = Stream.fromImportedSamples(type, samples, timing,
+      ActivityUtilities.getDataLength(activity.startDate, activity.endDate), existing.getUnfilteredData());
+
+    activity.removeStream(existing);
+    activity.addStream(stream);
+
+    return stream;
+  }
 
   if (columns.times.some((time, index) => index > 0 && time < columns.times[index - 1])) {
     const samples = columns.times.map((time, index): NativeSampleInput => ({ time, value: columns.values[index],

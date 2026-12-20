@@ -59,6 +59,19 @@ describe('Native stream observations (A70)', () => {
     expect(stream.getSamples()[2].value).toBe(0);
   });
 
+  it('owns independent supplemental timing arrays even with caller-defined species', () => {
+    const source = [{ time: 50, value: 7 }, { time: 25, value: 6 }];
+    const injected = [{ time: 999, value: 999 }];
+    Object.defineProperty(source, 'constructor', { value: { [Symbol.species]: function () { return injected; } } });
+    const stream = Stream.fromSamples('Power', [{ time: 0, value: 100 }], { counterObservations: source });
+
+    expect(stream.getNativeTimingEvidence()?.counterObservations).toEqual([{ time: 25, value: 6 }, { time: 50, value: 7 }]);
+    expect(Object.isFrozen(injected)).toBe(false);
+    expect(Object.isFrozen(source)).toBe(false);
+    source[0].value = 999;
+    expect(stream.clone().getNativeTimingEvidence()?.counterObservations).toEqual([{ time: 25, value: 6 }, { time: 50, value: 7 }]);
+  });
+
   it('uses exact uniform timing, even for an acquisition period independent of storage cadence', () => {
     const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 6 };
     const timing: NativeTimingEvidence = { acquisitionClock: clock, nominalFrequencyHz: 6, timestampPrecisionMs: 1 };

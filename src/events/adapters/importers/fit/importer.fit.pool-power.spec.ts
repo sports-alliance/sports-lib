@@ -10,6 +10,7 @@ import { DataPowerIntensityFactor } from '../../../../data/data.power-intensity-
 import { DataDistance } from '../../../../data/data.distance';
 import { DataSpeed } from '../../../../data/data.speed';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
+import { DataStrokeRate } from '../../../../data/data.stroke-rate';
 import { isNativeStream } from '../../../../streams/stream-views';
 
 const field = (number: number, value: number, baseType = B.Uint8) => ({
@@ -19,12 +20,14 @@ const field = (number: number, value: number, baseType = B.Uint8) => ({
   size: baseType === B.Uint32 ? 4 : baseType === B.Uint16 ? 2 : 1
 });
 const start = FitEncoder.toFitTimestamp(new Date('2026-01-01T10:00:00Z'));
-type Observation = { second: number; power?: number; hr?: number };
+
+type Observation = { second: number; power?: number; hr?: number; cadence?: number };
 
 async function pool(
   records: Observation[],
   options: {
     laps?: number;
+    lengthCadence?: number;
     sessions?: number;
     overlap?: boolean;
     truncateLengths?: boolean;
@@ -44,7 +47,8 @@ async function pool(
       [
         field(253, start + record.second, B.Uint32),
         ...(record.power === undefined ? [] : [field(7, record.power, B.Uint16)]),
-        ...(record.hr === undefined ? [] : [field(3, record.hr)])
+        ...(record.hr === undefined ? [] : [field(3, record.hr)]),
+        ...(record.cadence === undefined ? [] : [field(4, record.cadence)])
       ],
       1
     );
@@ -71,6 +75,7 @@ async function pool(
           field(3, duration * 1000, B.Uint32),
           field(4, duration * 1000, B.Uint32),
           field(6, 1000, B.Uint16),
+          ...(options.lengthCadence === undefined ? [] : [field(9, options.lengthCadence)]),
           field(12, 1, B.Enum)
         ],
         2
@@ -171,6 +176,31 @@ describe('FIT recorded pool power', () => {
     ]);
     expect(speed.getData()[50]).toBeNull();
     expect(speed.getData()[119]).toBeNull();
+  });
+
+  it.each([1, 2])('retains recorded cadence, length estimates and selective occupancy with %s lap(s)', async laps => {
+    const observations = [{ second: 5, cadence: 80 }, { second: 65, cadence: 90 }, { second: 119, power: 180, hr: 120 }];
+    const options = { laps, lengthCadence: 45, truncateLengths: true };
+    const full = (await pool(observations, options)).getFirstActivity();
+    const selected = (await pool(observations, { ...options, parse: { streams: { includeTypes: [DataStrokeRate.type] } } })).getFirstActivity();
+    const stroke = full.getStream(DataStrokeRate.type), selectedStroke = selected.getStream(DataStrokeRate.type);
+
+    if (!isNativeStream(stroke) || !isNativeStream(selectedStroke)) throw new Error('Expected native pool stroke rate');
+    expect(stroke.getSamples().filter(sample => sample.origin === 'recorded').map(({ time, value }) => [time, value])).toEqual([[5000, 80], [65000, 90]]);
+
+    if (laps === 2) {
+      expect(stroke.getSamples().filter(sample => sample.origin === 'calculated').map(({ time, value }) => [time, value])).toEqual([[0, 45], [60000, 45]]);
+      expect(stroke.getData()[5]).toBe(45);
+    } else expect(stroke.getData()[5]).toBe(80);
+
+    for (let repeat = 0; repeat < 3; repeat++) {
+      expect(stroke.getSamples()).toEqual(selectedStroke.getSamples());
+      expect(stroke.getNativeTimingEvidence()).toEqual(selectedStroke.getNativeTimingEvidence());
+      expect(stroke.getData()).toEqual(selectedStroke.getData());
+      expect(stroke.getData()[119]).toBeNull();
+      ActivityUtilities.generateMissingStreamsAndStatsForActivity(full);
+      ActivityUtilities.generateMissingStreamsAndStatsForActivity(selected);
+    }
   });
 
   it('does not extend length-derived streams to independent power timestamps', async () => {

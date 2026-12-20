@@ -1,4 +1,4 @@
-import { getImportedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
+import { getImportedSensorFillTimes, hasExclusiveImportedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { activityTimeGrid } from '../../activities/activity-time-grid';
 import { powerIntervals, meanMaxPower } from './power-intervals';
 import type { PowerCoverage } from '../../activities/power-coverage';
@@ -3880,9 +3880,11 @@ export class ActivityUtilities {
     // unchanged recordings and used only to prepare compatibility fills.
 
     const importedFillTimes = getImportedSensorFillTimes(activity);
-    const fillGrid = activityTimeGrid(activity, this.getDataLength(activity.startDate, activity.endDate), fillStreamTypes, true);
+    const length = this.getDataLength(activity.startDate, activity.endDate);
+    const exclusiveClock = hasExclusiveImportedSensorFillTimes(activity);
+    const fillGrid: (number | null)[] = exclusiveClock ? Array(length).fill(null) : activityTimeGrid(activity, length, fillStreamTypes, true);
 
-    if (!hasPoolLengths && !recordedPoolHeartRate.has(activity)) {
+    if (exclusiveClock || !hasPoolLengths && !recordedPoolHeartRate.has(activity)) {
       for (const index of importedFillTimes) {
         if (index < fillGrid.length) fillGrid[index] = index;
       }

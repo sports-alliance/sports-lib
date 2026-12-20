@@ -60,6 +60,10 @@ export interface NativeTimingEvidence {
   readonly counterObservations?: readonly { readonly time: number; readonly value: number }[];
   /** Separately supplied horizontal coordinate accuracy observations. */
   readonly coordinateAccuracy?: readonly { readonly time: number; readonly value: number }[];
+  /** Original standalone fractional cadence observations in rpm. */
+  readonly fractionalCadence?: readonly { readonly time: number; readonly value: number }[];
+  /** Original compressed FIT accumulated-power counters, before rollover interpretation. */
+  readonly compressedPowerCounters?: readonly { readonly time: number; readonly value: number }[];
   /** Explicit pauses or recording breaks. A zero-length range still breaks continuity. */
   readonly discontinuities?: readonly { readonly start: number; readonly end: number }[];
 }
@@ -153,7 +157,7 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
 }
 
 function protectTimedValues(values?: readonly { readonly time: number; readonly value: number }[]): NativeTimingEvidence['counterObservations'] {
-  return values && Object.freeze(values.map(({ time, value }) => {
+  return values && Object.freeze(Array.from(values, ({ time, value }) => {
     if (!Number.isFinite(time) || !Number.isFinite(value)) throw new RangeError('Invalid source observation');
 
     return Object.freeze({ time, value });
@@ -163,7 +167,7 @@ function protectTimedValues(values?: readonly { readonly time: number; readonly 
 function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | undefined {
   if (!timing) return undefined;
 
-  const { acquisitionClock, discontinuities, counterObservations, coordinateAccuracy } = timing;
+  const { acquisitionClock, discontinuities, counterObservations, coordinateAccuracy, fractionalCadence, compressedPowerCounters } = timing;
 
   const clock = acquisitionClock && Object.freeze(copyFields(acquisitionClock, ['verified', 'startOffsetMs', 'periodNumeratorMs', 'periodDenominator']));
 
@@ -172,6 +176,8 @@ function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | un
     acquisitionClock: clock,
     counterObservations: protectTimedValues(counterObservations),
     coordinateAccuracy: protectTimedValues(coordinateAccuracy),
+    fractionalCadence: protectTimedValues(fractionalCadence),
+    compressedPowerCounters: protectTimedValues(compressedPowerCounters),
     discontinuities: discontinuities && Object.freeze(Array.from(discontinuities, ({ start, end }) => {
       if (!Number.isFinite(start) || !Number.isFinite(end) || start > end)
         throw new RangeError('Invalid discontinuity');

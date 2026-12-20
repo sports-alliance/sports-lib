@@ -3,8 +3,7 @@ import { DataPowerBalanceLeft } from '../../../../data/data.power-balance-left';
 import { DataPowerBalanceRight } from '../../../../data/data.power-balance-right';
 import { rejectImpossiblePoolTiming, rejectedPoolTiming } from './fit-pool-timing';
 import { coalesceFitRecords } from './fit-records';
-import { addFitRecordedStreams, fitInvalidFields, fitPauseEvidence } from './fit-native-records';
-import { addImportedObservations } from '../import-observations';
+import { addImportedObservations, addImportedRecordedColumns } from '../import-observations';
 import { isInternalStream } from '../../../../streams/stream-views';
 import { NativeSampleInput } from '../../../../streams/native-stream';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
@@ -336,6 +335,7 @@ export class EventImporterFIT {
     const { getMissingFinalSession } = await import('./fit-missing-session');
     const { getPoolLengthEvidence } = await import('./fit-pool-evidence');
     const { fitFieldPresence } = await import('./fit-field-presence');
+    const { addFitRecordedStreams, fitInvalidFields, fitPauseEvidence } = await import('./fit-native-records');
 
     return new Promise((resolve, reject) => {
       const fitFileParser = new FitFileParser({
@@ -436,7 +436,9 @@ export class EventImporterFIT {
           this.getActivityFromSessionObject(session, fitDataObject, options, index,
             index === 0 ? corroboratedSessionElapsed : null));
         const sessionRecords = this.getSessionRecords(fitDataObject.records, sessionActivities);
-        const invalidFields = fitInvalidFields(arrayBuffer, fitDataObject, fitFieldPresence, getFitBaseTypeId);
+
+        const invalidFields = fitInvalidFields(arrayBuffer, fitDataObject, fitFieldPresence, getFitBaseTypeId,
+          new Set(FITSampleMapper.flatMap(mapping => mapping.sourceFields)));
 
         // Iterate over the sessions and create their activities
         const recordedFile = fitDataObject;
@@ -683,7 +685,7 @@ export class EventImporterFIT {
           const missingGeneratedDistance =
             isLengthsBased && !samples.some((sample: any) => Number.isFinite(sample.distance));
           const recordedMappings = isLengthsBased
-            ? allowedSampleMappings.filter(
+            ? FITSampleMapper.filter(
                 mapping =>
                   mapping.dataType !== DataHeartRate.type &&
                   (preserveRecordedTypes ||
@@ -698,7 +700,7 @@ export class EventImporterFIT {
 
           if (!isLengthsBased) {
             addFitRecordedStreams(activity, originals, allowedSampleMappings.filter(mapping =>
-              !(recordedHeartRate.length && mapping.dataType === DataHeartRate.type)), { hasPowerMeter: recordedHasPower }, pauses, invalidFields);
+              !(recordedHeartRate.length && mapping.dataType === DataHeartRate.type)), { hasPowerMeter: recordedHasPower }, pauses, invalidFields, addImportedRecordedColumns);
           } else this.addSampleStreamsToActivity(
             activity,
             samples,
@@ -709,16 +711,18 @@ export class EventImporterFIT {
             ),
             samplesInfo
           );
-          if (recordedMappings.length) {
-            // Recorded pool power has its own coverage. Retain actual observations
-            // rather than deriving power samples from swim lengths.
-            addFitRecordedStreams(activity, originals, recordedMappings, {
+
+          if (isLengthsBased) {
+            // Keep every selected recorded sensor. When a length-derived stream
+            // has compatibility precedence, preserve both sources in its native recording.
+            addFitRecordedStreams(activity, originals, allowedSampleMappings.filter(mapping =>
+              !(recordedHeartRate.length && mapping.dataType === DataHeartRate.type)), {
               hasPowerMeter: recordedHasPower
-            }, pauses, invalidFields);
+            }, pauses, invalidFields, addImportedRecordedColumns, true);
           }
           if (recordedHeartRate.length) {
             addFitRecordedStreams(activity, originals,
-              allowedSampleMappings.filter(mapping => mapping.dataType === DataHeartRate.type), samplesInfo, pauses, invalidFields);
+              allowedSampleMappings.filter(mapping => mapping.dataType === DataHeartRate.type), samplesInfo, pauses, invalidFields, addImportedRecordedColumns);
             recordedPoolHeartRate.add(activity);
           }
 
@@ -730,6 +734,20 @@ export class EventImporterFIT {
               FITSampleMapper.some(mapping => isNumber(mapping.getSampleValue(sample, { hasPowerMeter: false }))));
 
             captureImportedSensorFillTimes(activity, fillRecords.map(sample => new Date(sample.timestamp)));
+          } else {
+            // Reproduce the established length/record fill clock from source
+            // evidence independently of the selected output streams. Newly
+            // accessible independent sensors must not extend generated lengths.
+            const lengthMappings = FITSampleMapper.filter(mapping => !recordedMappings.includes(mapping) &&
+              !(recordedHeartRate.length && mapping.dataType === DataHeartRate.type));
+
+            const eligibleRecorded = recordedMappings.filter(mapping => mapping.dataType !== DataPower.type && mapping.dataType !== DataHeartRate.type);
+
+            const fillRecords = recordedSamples.filter(sample => eligibleRecorded.some(mapping =>
+              isNumber(mapping.getSampleValue(sample, { hasPowerMeter: recordedHasPower }))));
+
+            const fillLengths = samples.filter(sample => lengthMappings.some(mapping => isNumber(mapping.getSampleValue(sample, samplesInfo))));
+            captureImportedSensorFillTimes(activity, [...fillRecords, ...fillLengths].map(sample => new Date(sample.timestamp)), true);
           }
 
           return activity;

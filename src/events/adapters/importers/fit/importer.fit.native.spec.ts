@@ -2,6 +2,8 @@ import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
 import { EventImporterFIT } from './importer.fit';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { DataPower } from '../../../../data/data.power';
+import { DataCadence } from '../../../../data/data.cadence';
+import { DataGroundTime } from '../../../../data/data.ground-time';
 import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
 import { DataAccumulatedPower } from '../../../../data/data.accumulated-power';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
@@ -37,8 +39,10 @@ async function activity(includeTypes?: string[]) {
 
   // Same-second complementary quality/counter observations and an incompatible
   // power definition. The latter is not a valid or invalid power observation.
-  encoder.writeMessage(20, [field(253, start, B.Uint32), field(31, 7), field(29, 101, B.Uint32)], 1);
+  encoder.writeMessage(20, [field(253, start, B.Uint32), field(31, 7), field(29, 101, B.Uint32), field(28, 4242, B.Uint16)], 1);
   encoder.writeMessage(20, [field(253, start + 3, B.Uint32), field(7, 255, B.Uint8)], 1);
+  encoder.writeMessage(20, [field(253, start + 3, B.Uint32), field(4, 80)], 1);
+  encoder.writeMessage(20, [field(253, start + 3, B.Uint32), field(53, 64)], 1);
   encoder.writeMessage(18, [field(254, 0, B.Uint16), field(253, start + 5, B.Uint32),
     field(2, start, B.Uint32), field(5, 2, B.Enum), field(7, 5000, B.Uint32), field(8, 4000, B.Uint32)], 2);
 
@@ -73,6 +77,11 @@ describe('FIT native observations', () => {
     expect(latitude.getData()[0]).toBe(8.3819032);
     expect(latitude.getNativeTimingEvidence()?.coordinateAccuracy).toEqual([{ time: 0, value: 7 }]);
     expect(power.getNativeTimingEvidence()?.counterObservations).toEqual([{ time: 0, value: 101 }]);
+    expect(power.getNativeTimingEvidence()?.compressedPowerCounters).toEqual([{ time: 0, value: 4242 }]);
+    const cadence = native(full, DataCadence.type);
+    expect(cadence.getSamples().map(({ time, value }) => [time, value])).toEqual([[3000, 80.5]]);
+    expect(cadence.getData()[3]).toBe(80.5);
+    expect(cadence.getNativeTimingEvidence()?.fractionalCadence).toEqual([{ time: 3000, value: 0.5 }]);
     const powerOnly = native(await activity([DataPower.type]), DataPower.type);
     expect(powerOnly.getSamples()).toEqual(power.getSamples());
     expect(powerOnly.getNativeTimingEvidence()).toEqual(power.getNativeTimingEvidence());
@@ -105,6 +114,13 @@ function developerRecords(): ArrayBuffer {
       { number: 3, baseType: B.String, size: name.length, value: name }], 3);
   }
 
+  const groundName = FitEncoder.string('Ground Time');
+
+  for (const index of [2, 3]) {
+    header.writeMessage(206, [field(0, index), field(1, 6), field(2, B.Uint16),
+      { number: 3, baseType: B.String, size: groundName.length, value: groundName }], 3);
+  }
+
   const descriptorRedefinition = new FitEncoder();
   descriptorRedefinition.writeMessage(206, [field(0, 0), field(1, 5), field(2, B.Uint16)], 3);
   const summary = new FitEncoder();
@@ -122,8 +138,14 @@ function developerRecords(): ArrayBuffer {
     1, ...[0, 8, 16, 24].map(shift => ((start + second) >>> shift) & 255), power & 255, power >>> 8
   ];
 
-  const messages = [...data(header), ...record(0, 0, 250), ...record(1, 0, 200),
-    ...data(descriptorRedefinition), ...record(0, 0, 65535), ...record(1, 1, 65535), ...record(1, 2, 220), ...data(summary)];
+  const pair = (second: number, number: number, firstIndex: number, secondIndex: number, first: number, secondValue: number, third?: number) => [
+    0x61, 0, 0, 20, 0, 1, 253, 4, B.Uint32, 2, number, 2, firstIndex, number, third === undefined ? 2 : 4, secondIndex,
+    1, ...[0, 8, 16, 24].map(shift => ((start + second) >>> shift) & 255), first & 255, first >>> 8,
+    secondValue & 255, secondValue >>> 8, ...(third === undefined ? [] : [third & 255, third >>> 8])
+  ];
+
+  const messages = [...data(header), ...pair(0, 5, 0, 1, 240, 230), ...record(0, 0, 250), ...record(1, 0, 200),
+    ...data(descriptorRedefinition), ...record(0, 0, 65535), ...record(1, 1, 65535), ...record(1, 2, 220), ...pair(2, 6, 2, 3, 250, 300, 310), ...data(summary)];
 
   const bytes = new Uint8Array(12 + messages.length + 2);
   const view = new DataView(bytes.buffer);
@@ -144,10 +166,14 @@ it('retains the active developer field identity and ignores unnamed redefinition
   expect(power.getSamples().map(({ time, value, validity, evidence }) => [
     time, value, validity, evidence?.sourceId ?? power.getNativeTimingEvidence()?.sourceId
   ])).toEqual([
+    [0, 240, 'valid', 'fit:developer:0:5:Power'],
+    [0, 230, 'valid', 'fit:developer:1:5:Power'],
     [0, 250, 'valid', 'fit:developer:0:5:Power'],
     [0, 200, 'valid', 'fit:developer:1:5:Power'],
     [1000, null, 'invalid', 'fit:developer:1:5:Power'],
     [2000, 220, 'valid', 'fit:developer:1:5:Power']
   ]);
   expect(power.getData()).toEqual([200, null, 220, null]);
+  const ground = native(activity, DataGroundTime.type);
+  expect(ground.getSamples().map(({ time, value }) => [time, value])).toEqual([[2000, 250]]);
 });

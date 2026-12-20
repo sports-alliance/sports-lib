@@ -111,9 +111,13 @@ uses elapsed milliseconds, including stop/resume boundaries. Native samples rema
 
 A bounded FIT definition pass distinguishes explicitly supplied invalid fields from unsupplied fields without retaining
 raw message payloads. Best-effort recovery of malformed files can lack that evidence. Fields with exclusively invalid placeholders retain
-historical stream availability and are not yet exposed as standalone native streams. A decoder collision between multiple
-fields with the same semantic name retains the decoder-selected observation and its available source identity. Pool length-derived metrics use calculated interval observations and an independent legacy
-projection, while recorded pool HR and power retain their own samples. Native persistence, broader acquisition evidence
+historical stream availability and are not yet exposed as standalone native streams. Compatible scalar developer fields with the same name within one Record retain independent source identities and wire order.
+Unsupported nonscalar developer fields cannot erase an independent scalar observation. Standalone fractional cadence
+retains its own elapsed position, and uniquely associated same-time cadence values retain the fractional component.
+Compressed accumulated-power counters remain accessible without assuming rollover or counter expansion. Pool length-derived metrics use calculated interval observations and an independent legacy
+projection. When a recorded sensor and a calculated length value share a metric, native observations identify both sources
+and the established compatibility precedence is retained. Pool occupancy for filling remains independent of selective output
+and of independent HR and power timestamps. Native persistence, broader acquisition evidence
 and downstream calculation migration are outstanding. Original source files are required to recover observations from
 older projected JSON.
 

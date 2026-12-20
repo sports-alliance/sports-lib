@@ -92,8 +92,8 @@ export class SportsLib {
    * @param json Sports Lib's native event representation.
    * @returns The restored event with canonical stat keys and additive speed-derived summaries.
    */
-  public static importFromJSON(json: EventJSONInterface): EventInterface {
-    return EventImporterJSON.getEventFromJSON(json);
+  public static importFromJSON(json: EventJSONInterface, options?: ActivityParsingOptions): EventInterface {
+    return EventImporterJSON.getEventFromJSON(json, options);
   }
 
   /**

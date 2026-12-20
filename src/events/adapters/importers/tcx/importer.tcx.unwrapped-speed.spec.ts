@@ -113,7 +113,10 @@ describe('TCX speed without the Extensions wrapper', () => {
     const restored = SportsLib.importFromJSON(JSON.parse(JSON.stringify(event.toJSON())));
     const reloaded = SportsLib.importFromJSON(JSON.parse(JSON.stringify(restored.toJSON()))).getFirstActivity();
     expect(reloaded.getStreamData(DataSpeed.type)).toEqual([0, 2, null, 4, 2]);
-    expect(reloaded.getStreamData(DataPace.type)).toEqual([null, 500, null, 250, 500]);
+    expect(reloaded.getStreamData(DataPace.type)).toEqual([Infinity, 500, null, 250, 500]);
+    const legacy = SportsLib.importFromJSON(JSON.parse(JSON.stringify(event.toJSON({ format: 'legacy' })))).getFirstActivity();
+    expect(legacy.getStreamData(DataPace.type)).toEqual([null, 500, null, 250, 500]);
+
     for (const type of [DataSpeed.type, DataPace.type]) {
       expect(reloaded.getAllStreams().filter(s => s.type === type)).toHaveLength(1);
       expect(Object.values(DataStore).some((entry: any) => entry?.type === type)).toBe(true);

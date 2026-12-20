@@ -91,10 +91,12 @@ describe('EventImporterFIT interleaved device-info regression', () => {
     expect(Buffer.byteLength(JSON.stringify(raw.creator.toJSON()))).toBeGreaterThan(1024 * 1024);
     expect(Buffer.byteLength(JSON.stringify(changes.creator.toJSON()))).toBeLessThan(10_000);
 
-    expect(changes.toJSON()).toEqual({
-      ...raw.toJSON(),
+    expect(changes.toJSON({ format: 'legacy' })).toEqual({
+      ...raw.toJSON({ format: 'legacy' }),
       creator: { ...raw.creator.toJSON(), devices: changes.creator.devices.map(device => device.toJSON()) }
     });
+    expect(changes.toJSON().recording?.options.deviceInfoMode).toBe('changes');
+    expect(raw.toJSON().recording?.options.deviceInfoMode).toBe('raw');
     expect(changes.getStat(DataBatteryConsumption.type)?.getValue()).toBe(2);
   });
 });

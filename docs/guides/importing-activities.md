@@ -1734,7 +1734,7 @@ kayaking, canoeing, paddling, and stand-up paddling expose `Stroke Rate` in `spm
 `Cadence` in `rpm`. The same rule covers streams plus activity and lap summaries, and prevents both semantic families
 from being emitted for one activity.
 
-Use `importFromSuunto(suuntoJson)` for Suunto JSON. Use `importFromJSON(eventJson)` only for Sports Lib's native `EventJSONInterface` representation.
+Use `importFromSuunto(suuntoJson)` for Suunto JSON. Use `importFromJSON(eventJson)` for Sports Lib schema version 1 and historical unversioned activity JSON. An optional `ActivityParsingOptions` stream selection retains the requested recording types from the saved event. See [native JSON and legacy export](exporting.md#activity-recording-schema-version-1).
 
 DeviceLog JSON retains source-timed direct sensor observations, including the original HR readings when the
 qualifying IBI-derived HR override supplies the consumer stream. See [Suunto DeviceLog observations](native-streams.md#suunto-devicelog-observations)

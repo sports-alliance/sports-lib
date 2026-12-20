@@ -176,10 +176,16 @@ export type { ActivityInterface } from '../src/activities/activity.interface';
 /** @category Activities and events */
 export type { ActivityRecordingTimeline } from '../src/activities/activity-recording-timeline';
 
+export type { ActivityCalculationStateJSON, SuuntoHeartRateSelectionJSON, ImportedHeartRateBoundary } from '../src/activities/activity-editing';
+
+export type { RecordingWindow } from '../src/streams/recording-transform';
+
+export type { ImportedFillTimesJSON } from '../src/events/utilities/imported-sensor-fill-times';
+
 /** @category Activities and events */
 export type { PreciseCropOptions, StreamTransferOptions } from '../src/activities/activity-lifecycle';
 
-export type { ActivityJSONInterface } from '../src/activities/activity.json.interface';
+export type { ActivityJSONInterface, ActivityRecordingJSON } from '../src/activities/activity.json.interface';
 /**
  * Structured FIT gas and tank records are native activity JSON data, not
  * numeric metrics. `ActivityInterface.getDiveSourceRecords()` preserves their
@@ -312,6 +318,9 @@ export type { ActivityTypeGroup, ActivityTypeSource } from '../src/activities/ac
  * @category Activities and events
  */
 export type { EventInterface } from '../src/events/event.interface';
+
+export type { EventJSONOptions, LegacyJSONLoss, LegacyJSONWarning } from '../src/events/event-json-options';
+
 export type { EventJSONInterface } from '../src/events/event.json.interface';
 export { FileType } from '../src/events/adapters/file-type.enum';
 

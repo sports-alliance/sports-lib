@@ -21,7 +21,9 @@ import {
 } from './native-stream';
 import { matchesPoolLengthProjection } from './pool-length-projection';
 import { sampleBuckets, samplingRequest } from './stream-sampling';
-import { compatibilityCell, copyGrid, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
+import { compatibilityCell, copyGrid, matchesProjectedIntervalSupport, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
+import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
+import type { SuuntoHeartRateSelectionJSON } from '../activities/activity-editing';
 import { afterRecordingEdit, beforeRecordingEdit, streamSnapshot } from './recording-edits';
 import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
 
@@ -38,6 +40,7 @@ export class Stream implements StreamInterface {
   /** @internal @hidden */
   protected issuedIds?: ReadonlySet<SampleId>;
   private intervalSupport?: StreamIntervalSupport;
+  private legacyIntervalProjection = false;
   private importedGridLength?: number;
   private importedProjectionDecimals?: number;
   private importedProjectionEnd?: number;
@@ -104,9 +107,10 @@ export class Stream implements StreamInterface {
 
   /** @internal @hidden Construct an independently rebased or clipped recording. */
   createLifecycleRecording(samples: readonly NativeSample[], timing: NativeTimingEvidence, length: number,
-    projection?: readonly (number | null)[], intervalSupport?: StreamIntervalSupport, projectionEnd?: number): NativeStream {
+    projection?: readonly (number | null)[], intervalSupport?: StreamIntervalSupport, projectionEnd?: number, legacyIntervalProjection = false): NativeStream {
     const result = Stream.fromImportedSamples(this.type, samples, timing, length, projection, this.importedProjectionDecimals, projectionEnd);
     result.intervalSupport = validateIntervalSupport(result.getOriginalGrid(), intervalSupport);
+    result.legacyIntervalProjection = legacyIntervalProjection;
     result.boundaryOnly = this.boundaryOnly && samples.length === 0;
     result.heartRateZeroProjection = this.heartRateZeroProjection;
     result.copyLifecycleIdentity(this);
@@ -138,6 +142,7 @@ export class Stream implements StreamInterface {
     result.native = this.native ?? result.native;
 
     if (this.native) result.intervalSupport = this.intervalSupport;
+    result.legacyIntervalProjection = this.legacyIntervalProjection;
     result.revision = this.revision;
     result.nextEditId = this.nextEditId;
     result.issuedIds = this.issuedIds;
@@ -409,6 +414,11 @@ export class Stream implements StreamInterface {
         this.setCompatibilityFill(padded);
       }
     }
+  }
+
+  /** @internal Whether reopening must regenerate a prepared compatibility fill. */
+  hasPreparedCompatibilityFill(): boolean {
+    return this.compatibilityFill !== undefined;
   }
 
   /** @internal Apply activity-derived display filling independently of the recording. */
@@ -703,6 +713,7 @@ export class Stream implements StreamInterface {
   }
 
   private recordingChanged(support?: StreamIntervalSupport, restoreHRZero = false): void {
+    this.legacyIntervalProjection = false;
     this.revision++;
     this.intervalSupport = support;
     this.compatibilityTransform = undefined;
@@ -731,6 +742,11 @@ export class Stream implements StreamInterface {
   /** Duration represented by each calculated sample. Filters cannot reuse the original weights. */
   getIntervalSupport(): StreamIntervalSupport | undefined {
     return this.filter ? undefined : this.intervalSupport;
+  }
+
+  /** @internal Legacy cropping intentionally omits partially retained one-second weights. */
+  hasLegacyIntervalProjection(): boolean {
+    return this.legacyIntervalProjection;
   }
 
   /** Original interval evidence for explicit unfiltered compatibility transformations. */
@@ -841,6 +857,8 @@ export class Stream implements StreamInterface {
 
     if (this.heartRateZeroProjection) projection.heartRateZero = true;
 
+    if (this.legacyIntervalProjection) projection.legacyIntervalSupport = true;
+
     if (this.boundaryDisplay) projection.boundary = { ...this.boundaryDisplay };
 
     if (this.boundaryOnly) projection.boundaryOnly = true;
@@ -908,6 +926,9 @@ export class Stream implements StreamInterface {
       this.boundaryOnly = projection.boundaryOnly === true;
       this.heartRateZeroProjection = projection.heartRateZero === true;
 
+      if (projection.legacyIntervalSupport !== undefined && (projection.legacyIntervalSupport !== true || !this.native)) throw new RangeError('Invalid native legacy interval marker');
+      this.legacyIntervalProjection = projection.legacyIntervalSupport === true;
+
       if (projection.transform !== undefined) this.setCompatibilityTransform(decodeProjectionValues(projection.transform));
       else this.reprojectHeartRateZero();
 
@@ -926,12 +947,8 @@ export class Stream implements StreamInterface {
       requireJSONRecord(intervalSupport);
       const support = validateIntervalSupport(this.getOriginalGrid(), intervalSupport);
 
-      if (support && this.native) {
-        const expected = projectIntervalSupport(this.getSamples(), this.getOriginalGrid().length, this.importedProjectionEnd, intervalSupport.direction);
-
-        if (support.durations.some((duration, index) => duration !== null && expected?.durations[index] !== duration))
-          throw new RangeError('Native interval support conflicts with original observations');
-      }
+      if (support && this.native && !matchesProjectedIntervalSupport(this.getSamples(), support, this.getOriginalGrid().length, this.importedProjectionEnd, this.legacyIntervalProjection))
+        throw new RangeError('Native interval support conflicts with original observations');
 
       if (!support) throw new RangeError('Invalid native interval support');
       this.intervalSupport = support;
@@ -954,6 +971,10 @@ export interface StreamJSONInterface {
   intervalSupport?: StreamIntervalSupport;
   /** Present only in native JSON. Data then contains original recording values. */
   recording?: StreamRecordingJSON;
+  /** Native activity-only entries do not become independent stream channels. */
+  role?: 'source-evidence' | 'source-context';
+  /** Original activity-wide occupancy and HR intent are kept within the streams payload. */
+  sourceContext?: { fillTimes?: ImportedFillTimesJSON; suuntoHeartRate?: SuuntoHeartRateSelectionJSON };
 }
 
 /** Nonoverlapping elapsed-clock intervals represented by generated rate samples.

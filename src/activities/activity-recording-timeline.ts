@@ -70,3 +70,12 @@ export function setRowRecordingBounds(row: DateBounds, startOffsetMs: number, en
   journalWeakMap(rowTimelines, row);
   rowTimelines.set(row, { startDate: +row.startDate, endDate: +row.endDate, startOffsetMs, endOffsetMs });
 }
+
+/** Restore an exact source row using the same clock conversion as lifecycle clipping. */
+export function restoreRowRecordingBounds(activity: ActivityInterface, row: DateBounds, bounds: RecordingWindow): void {
+  const clock = recordingTimeline(activity), base = +activity.startDate;
+
+  if (!bounds || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.end < bounds.start) throw new RangeError('Invalid native row recording bounds');
+  setRowRecordingBounds(row, clock.originFractionMs + bounds.start - (+row.startDate - base),
+    clock.originFractionMs + bounds.end - (+row.endDate - base));
+}

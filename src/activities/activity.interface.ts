@@ -1,3 +1,4 @@
+import type { EventJSONOptions } from '../events/event-json-options';
 import type { PreciseCropOptions, StreamTransferOptions } from './activity-lifecycle';
 import type { ActivityRecordingTimeline } from './activity-recording-timeline';
 import { CreatorInterface } from '../creators/creator.interface';
@@ -298,5 +299,5 @@ export interface ActivityInterface
    */
   getDateIndex(date: Date): number;
 
-  toJSON(): ActivityJSONInterface;
+  toJSON(options?: EventJSONOptions): ActivityJSONInterface;
 }

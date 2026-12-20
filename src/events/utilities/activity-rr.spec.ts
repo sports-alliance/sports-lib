@@ -29,7 +29,8 @@ const activity = (rr: number[], times?: number[]) => {
 
 describe('activity R-R stats', () => {
   it.each([false, true])('keeps legacy raw IBI readable with dictionary=%s', dictionary => {
-    const json = activity([800, 900]).toJSON();
+    const json = activity([800, 900]).toJSON({ format: 'legacy' });
+
     if (dictionary) json.streams = { IBI: [800, 900] };
     const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(json)));
     expect(restored.getStream('IBI')).toBeInstanceOf(IBIStream);

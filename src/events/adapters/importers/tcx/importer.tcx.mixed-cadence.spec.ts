@@ -57,7 +57,7 @@ describe('TCX trackpoint cadence', () => {
         'Maximum Cadence': 86,
         'Average Cadence': 86
       });
-      expect(json.activities[0]).toEqual(control.toJSON().activities[0]);
+      expect(event.toJSON({ format: 'legacy' }).activities[0]).toEqual(control.toJSON({ format: 'legacy' }).activities[0]);
       const restored = SportsLib.importFromJSON(JSON.parse(JSON.stringify(json)));
       expect(restored.toJSON().activities[0].streams).toEqual(json.activities[0].streams);
       expect(restored.getStat('Average Cadence')?.getValue()).toBe(86);
@@ -70,7 +70,7 @@ describe('TCX trackpoint cadence', () => {
     );
     const json = event.toJSON();
     const readings = [null, 87, 88, 0, 0, 89];
-    expect(json.activities[0].streams).toContainEqual({ type: 'Cadence', data: readings });
+    expect(event.toJSON({ format: 'legacy' }).activities[0].streams).toContainEqual({ type: 'Cadence', data: readings });
     const restored = SportsLib.importFromJSON(JSON.parse(JSON.stringify(json)));
     expect(restored.getFirstActivity().getStreamData('Cadence')).toEqual(readings);
     expect(restored.toJSON().activities[0].stats).toEqual(json.activities[0].stats);
@@ -131,7 +131,7 @@ describe('TCX trackpoint cadence', () => {
     };
     const mixed = await parse(run);
     expect(mixed.getStreamData('Cadence')).toEqual([null, 85, 87, null, 87, null, 88]);
-    expect(mixed.toJSON().streams).toEqual((await parse(direct)).toJSON().streams);
+    expect(mixed.toJSON({ format: 'legacy' }).streams).toEqual((await parse(direct)).toJSON({ format: 'legacy' }).streams);
   });
 
   it.each(['', '<Time>bad-time</Time>'])(
@@ -142,8 +142,12 @@ describe('TCX trackpoint cadence', () => {
       const event = await SportsLib.importFromTCX(document(activity(lap(track, 0, fields))));
       const json = JSON.parse(JSON.stringify(event.toJSON()));
       const restored = SportsLib.importFromJSON(json);
-      for (const result of [json, restored.toJSON()]) {
-        expect(result.activities[0].streams.slice(0, 2)).toEqual([
+
+      for (const result of [event.toJSON({ format: 'legacy' }), restored.toJSON({ format: 'legacy' })]) {
+        const streams = result.activities[0].streams;
+
+        if (!Array.isArray(streams)) throw new Error('Expected legacy stream array');
+        expect(streams.slice(0, 2)).toEqual([
           { type: 'Cadence', data: [null, null, null] },
           { type: 'Heart Rate', data: [null, null, null] }
         ]);

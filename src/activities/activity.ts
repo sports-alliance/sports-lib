@@ -1,6 +1,16 @@
+import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
+import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
-import { localRecordingTimeline, type ActivityRecordingTimeline } from './activity-recording-timeline';
+import { localRecordingTimeline, recordingRowBounds, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { StatsUtilities } from '../stats/stats.utilities';
+import { generatedStatTypes } from '../stats/generated-stat-ownership';
+import { nativeActivityStreamJSON } from '../streams/activity-stream-json';
+import { NATIVE_JSON_VERSION } from '../streams/recording-json';
+import type { EventJSONOptions } from '../events/event-json-options';
+import { importedSourceEvidenceToJSON } from '../events/utilities/imported-source-evidence';
+import { importedFillTimesToJSON } from '../events/utilities/imported-sensor-fill-times';
+import { fileActiveDuration } from '../events/utilities/tss/tss-evaluation';
+import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
 import { ActivityInterface } from './activity.interface';
 import { LapInterface } from '../laps/lap.interface';
 import { IntensityZonesInterface } from '../intensity-zones/intensity-zones.interface';
@@ -20,7 +30,7 @@ import { rangeActivityGrid, positionPairs } from './activity-stream-data';
 import { IntensityZonesJSONInterface } from '../intensity-zones/intensity-zones.json.interface';
 import { isNumber } from '../events/utilities/helpers';
 import { DataPower } from '../data/data.power';
-import { DataPowerCurve } from '../data/data.power-curve';
+import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-curve';
 import { DataEvent } from '../data/data.event';
 import { DataStartEvent } from '../data/data.start-event';
 import { DataStopEvent } from '../data/data.stop-event';
@@ -30,7 +40,7 @@ import { DataTime } from '../data/data.time';
 import { DataIBI } from '../data/data.ibi';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON } from './activity-editing';
 import { currentEdit, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -512,26 +522,39 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     return Math.round(milliseconds / 1000);
   }
 
-  /** Exports native activity JSON, retaining gaps and interval evidence, with one union-of-sensors Time stream. */
-  toJSON(): ActivityJSONInterface {
+  /** Native JSON retains original recordings; explicit legacy format exports the historical one-second projection. */
+  toJSON(options?: EventJSONOptions): ActivityJSONInterface {
+    const legacy = options?.format === 'legacy';
+
+    if (legacy && options?.onWarning) reportLegacyActivityLosses(this, options.onWarning);
     const intensityZones: IntensityZonesJSONInterface[] = [];
     this.intensityZones.forEach((value: IntensityZonesInterface) => {
       intensityZones.push(value.toJSON());
     });
-    const stats = StatsUtilities.serializeStats(this.stats);
+    const serializedStats = StatsUtilities.serializeStats(this.stats);
+    const stats = legacy ? serializedStats : copySerializableMetadata(serializedStats);
 
     // Fetch streams from activity
     const streams = this.getAllStreams().reduce((streams: StreamJSONInterface[], stream) => {
-      if (stream.type !== DataTime.type) streams.push(stream.toJSON());
+      if (stream.type !== DataTime.type) streams.push(legacy ? stream.toJSON() : nativeActivityStreamJSON(stream));
+
       return streams;
     }, []);
 
     // Now append missing time stream to JSON export
-    if (streams?.length) {
+    if (legacy && streams.length) {
       const hasRegularStream = streams.some(stream => stream.type !== DataIBI.type);
       const timeStream = this.generateTimeStream(hasRegularStream ? [] : [DataIBI.type]).toJSON();
       streams.push(timeStream);
     }
+
+    if (!legacy) {
+      streams.push(...importedSourceEvidenceToJSON(this));
+      const fillTimes = importedFillTimesToJSON(this), suuntoHeartRate = suuntoHeartRateSelectionToJSON(this);
+
+      if (fillTimes || suuntoHeartRate) streams.push({ type: DataTime.type, data: [], role: 'source-context', sourceContext: { fillTimes, suuntoHeartRate } });
+    }
+
     const hasDiveSourceRecords =
       this.diveSourceRecords.gases.length > 0 ||
       this.diveSourceRecords.tankSummaries.length > 0 ||
@@ -546,26 +569,71 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       intensityZones: intensityZones,
       powerMeter: this.hasPowerMeter(),
       trainer: this.isTrainer(),
-      powerCurve: this.powerCurve ? this.powerCurve.toJSON() : null,
+      powerCurve: this.powerCurve ? copySerializableMetadata(this.powerCurve.toJSON()) : null,
       stats: stats,
       streams: streams,
       events: this.getAllEvents().reduce((eventsArray: DataJSONInterface[], event) => {
-        eventsArray.push(event.toJSON());
+        eventsArray.push(legacy ? event.toJSON() : activityEventToNativeJSON(event));
+
         return eventsArray;
       }, []),
       ...(hasDiveSourceRecords ? { diveSourceRecords: serializeDiveSourceRecords(this.diveSourceRecords) } : {}),
       laps: this.getLaps().reduce((jsonLapsArray: LapJSONInterface[], lap: LapInterface) => {
-        jsonLapsArray.push(lap.toJSON(this));
+        const json = lap.toJSON(this);
+
+        if (!legacy) {
+          json.recordingBounds = recordingRowBounds(this, lap);
+
+          if (lap.sourceLap) json.sourceLap = copySerializableMetadata(lap.sourceLap);
+          const generated = generatedStatTypes(lap).filter(type => type in json.stats);
+
+          if (generated.length) json.generatedStatTypes = generated;
+        }
+
+        jsonLapsArray.push(json);
+
         return jsonLapsArray;
       }, []),
       swimLengths: this.getSwimLengths().reduce(
         (jsonSwimLengthsArray: SwimLengthJSONInterface[], swimLength: SwimLengthInterface) => {
-          jsonSwimLengthsArray.push(swimLength.toJSON());
+          const json = swimLength.toJSON();
+
+          if (!legacy) {
+            json.recordingBounds = recordingRowBounds(this, swimLength);
+
+            if (swimLength.sourceLength) json.sourceLength = copySerializableMetadata(swimLength.sourceLength);
+          }
+
+          jsonSwimLengthsArray.push(json);
+
           return jsonSwimLengthsArray;
         },
         []
       )
     };
+
+    if (!legacy) {
+      activityJSON.schemaVersion = NATIVE_JSON_VERSION;
+      const options = this.parseOptions;
+      activityJSON.recording = { timeline: this.getRecordingTimeline(), calculationVersion: 1, options: {
+        streams: { smooth: { ...options.streams.smooth }, fixAbnormal: { ...options.streams.fixAbnormal }, includeTypes: options.streams.includeTypes && Array.from(new Set(options.streams.includeTypes)) },
+        generateUnitStreams: options.generateUnitStreams, maxActivityDurationDays: options.maxActivityDurationDays, deviceInfoMode: options.deviceInfoMode
+      }, calculationState: activityCalculationStateToJSON(this) };
+      const generated = generatedStatTypes(this).filter(type => type in stats);
+
+      if (generated.length) activityJSON.recording.generatedStatTypes = generated;
+
+      if (this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) activityJSON.recording.powerCurveShared = true;
+
+      if (fileActiveDuration.has(this)) activityJSON.recording.fileActiveDuration = fileActiveDuration.get(this);
+
+      if (recordedPoolHeartRate.has(this)) activityJSON.recording.recordedPoolHeartRate = true;
+
+      if (this.getAllStreams().some(stream => isInternalStream(stream) && stream.hasPreparedCompatibilityFill())) activityJSON.recording.preparedDisplay = true;
+      const id = this.getID();
+
+      if (id !== null) activityJSON.id = id;
+    }
 
     return activityJSON;
   }

@@ -6,8 +6,27 @@ import { StreamJSONInterface } from '../streams/stream';
 import { ActivityTypes } from './activity.types';
 import { SwimLengthJSONInterface } from '../swim-lengths/swim-length.json.interface';
 import type { DiveSourceRecordsJSONInterface } from './dive-source-records';
+import type { ActivityRecordingTimeline } from './activity-recording-timeline';
+import type { ActivityCalculationStateJSON } from './activity-editing';
+import type { ActivityParsingOptionsInput } from './activity-parsing-options';
+
+export interface ActivityRecordingJSON {
+  timeline: ActivityRecordingTimeline;
+  /** Calculation options without parser-only physiological calibration. */
+  options: Pick<ActivityParsingOptionsInput, 'streams' | 'generateUnitStreams' | 'maxActivityDurationDays' | 'deviceInfoMode'>;
+  calculationVersion: 1;
+  calculationState?: ActivityCalculationStateJSON;
+  generatedStatTypes?: string[];
+  powerCurveShared?: true;
+  fileActiveDuration?: number | null;
+  recordedPoolHeartRate?: true;
+  preparedDisplay?: true;
+}
+
 
 export interface ActivityJSONInterface {
+  schemaVersion?: 1;
+  recording?: ActivityRecordingJSON;
   id?: string;
   name: string | null;
   startDate: number;

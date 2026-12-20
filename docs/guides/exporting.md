@@ -77,12 +77,29 @@ const restoredRouteFile = SportsLib.importRoutesFromJSON(routeJson);
 
 The `EventJSONInterface` and `RouteFileJSONInterface` API pages describe the JSON shapes. Use native route JSON when route metadata must be retained beyond FIT Course capabilities.
 
+### Activity recording schema version 1
+
+Sports Lib 24's event and activity JSON defaults to the independent `schemaVersion: 1` recording schema. `JSON.stringify(event)`, `event.toJSON()` and `EventExporterJSON` use the same schema. The schema version is independent of the library release. Reopening version 1 retains full available timestamp precision, ordered tied observations, original identities and edit revisions, source validity, provenance, interval and acquisition evidence, detached source alternatives, and precise activity, lap and pool bounds. Raw beat-ending IBI, historical cumulative beats and one-second IBI charts remain distinguishable. Use the activity's stream APIs for display and calculations; native `data` contains the original recording values. Regular observations use a declared start and interval, while irregular observations carry explicit timestamps. Sparse metadata holds identity, validity and source overrides. Source context and disfavored recordings are contained inside `activity.streams` and do not become independent stream channels. Display projections, original recording evidence, and generated authority have distinct fields.
+
+Version 1 rejects unsupported versions, malformed or oversized recording arrays, inconsistent interval and sample metadata, and unusable recording clocks. The individual recording array limit is 10,000,000 entries and the aggregate native event recording payload limit is 30,000,000 array entries. Stored original measurements do not include active display filters or custom sampled caches. Prepared sensor fills can be regenerated from the original eligible occupancy. Parser-only physiological calibration and evaluation diagnostics remain outside JSON. An estimated or restored FTP alone cannot establish independently calibrated power TSS.
+
+```ts
+import { ActivityParsingOptions, SportsLib, type LegacyJSONWarning } from '@sports-alliance/sports-lib';
+
+const native = event.toJSON();
+const selected = SportsLib.importFromJSON(native, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+const warnings: LegacyJSONWarning[] = [];
+const legacy = event.toJSON({ format: 'legacy', onWarning: warning => warnings.push(warning) });
+```
+
+Import remains synchronous. Selection returns the requested stream types with the same eligible source evidence and compatibility behavior as selecting them from the complete saved event. A legacy consumer that previously received one-second arrays should explicitly request `format: 'legacy'` for export and use ordinary `data` and `Time` fields. The optional warning callback reports applicable timing, identity, source evidence, invalidity, interval and generated calculation losses; the legacy output maintains its published payload shape. Legacy warning codes provide a stable way for consumers to explain losses. Use `EventExporterJSON.export(event, options)` or `EventExporterJSON.getAsString(event, options)` for the equivalent explicit file export. Summary-only consumers can continue omitting `activities` or `activity.streams` without carrying source observation arrays into their summary payload.
+
+Unversioned sports-lib JSON remains readable in its historical stream array and dictionary forms. Recovered one-second values have unknown measurement provenance where original source identities or support were unavailable. Reopening old filled arrays cannot recover lost duplicates, sub-second times, independent HR coverage or missing invalid boundaries. Reparse the original file to recover that evidence. Route JSON keeps its existing separate format.
+
 ## Sparse distance and calculated intervals
 
 Activity Distance streams preserve missing readings as `null`; zero and repeated distances are retained. Other sensors
-keep their own timestamps. `Activity.toJSON()` exports exactly one Time stream based on the union of regular stream
-timestamps, so a sparse Distance stream cannot remove HR or power readings from the exported clock. IBI-only exports
-retain their existing projected time behavior.
+keep their own timestamps. `Activity.toJSON({ format: 'legacy' })` exports exactly one Time stream based on the union of regular stream timestamps, so a sparse Distance stream cannot remove HR or power readings from the exported clock. IBI-only legacy exports retain their existing projected time behavior. Native JSON preserves the individual recording clocks and eligible source context; it does not persist a generated Time chart as measurements.
 
 Consumers must check for finite numeric readings before converting values: `Number(null)` produces zero and loses
 the distinction between missing and stationary distance. Distance cursors should match only finite distance/time
@@ -100,7 +117,7 @@ Generated interval-rate streams may include the additive `StreamJSONInterface.in
 
 This example represents 2 m/s over the two-second interval ending at index 2. `starting` is used for calculated grade.
 The duration array is parallel to `data`; null means no supported interval at that sample. Values are positive integer
-seconds, bounded by the stream and nonoverlapping. Malformed evidence is ignored during hydration. Legacy streams
+seconds, bounded by the stream and nonoverlapping. Historical hydration omits malformed legacy interval evidence; versioned native hydration rejects inconsistent supplied weights. Legacy streams
 without the field remain readable, with their existing summary policy. Retain the complete stream object when storing
 JSON to preserve duration-weighted recalculation. Older consumers can read the ordinary values but may discard the
 additional field when writing JSON again.
@@ -110,7 +127,7 @@ original values even while a read filter is active; filtered display values are 
 filter disables interval evidence for filtered reads, while serialization still exports the original unfiltered data and
 evidence. Consumers editing arrays in place must replace the data through `setData()` to invalidate old weights.
 
-Time cropping retains weights only for intervals wholly inside the crop; a retained boundary sample does not imply
+Legacy time cropping retains weights only for intervals wholly inside the crop; a retained boundary sample does not imply
 that the full interval belongs to the crop. Both boundaries are inclusive, including one-sided crops. The range is
 bounded by the original activity, and a fractional start advances to the first retained sample on the original
 one-second grid. Invalid ranges or ranges containing no sample slot throw before changing the activity; omitted

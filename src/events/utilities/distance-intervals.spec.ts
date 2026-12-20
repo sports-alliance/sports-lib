@@ -877,7 +877,7 @@ describe('sparse distance generation and persistence', () => {
     ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
     expect(a.getStreamData('Distance')).toEqual(distance);
     expect(a.getStreamData('Distance in miles').map(Number.isFinite)).toEqual(distance.map(Number.isFinite));
-    const json = JSON.parse(JSON.stringify(a.toJSON()));
+    const json = JSON.parse(JSON.stringify(a.toJSON({ format: 'legacy' })));
     expect(json.streams.filter((s: { type: string }) => s.type === 'Time')).toHaveLength(1);
     expect(json.streams.find((s: { type: string }) => s.type === 'Time').data).toEqual(
       Array.from({ length: 61 }, (_, i) => i)

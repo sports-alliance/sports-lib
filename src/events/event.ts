@@ -1,3 +1,7 @@
+import { copySerializableMetadata } from '../activities/activity-metadata';
+import { generatedStatTypes } from '../stats/generated-stat-ownership';
+import { NATIVE_JSON_VERSION } from '../streams/recording-json';
+import type { EventJSONOptions } from './event-json-options';
 import { StatsUtilities } from '../stats/stats.utilities';
 import { EventInterface } from './event.interface';
 import { ActivityInterface } from '../activities/activity.interface';
@@ -9,7 +13,7 @@ import { DataActivityTypes } from '../data/data.activity-types';
 import { DataDeviceNames } from '../data/data.device-names';
 import { ActivityJSONInterface } from '../activities/activity.json.interface';
 import { FileType } from './adapters/file-type.enum';
-import { DataPowerCurve } from '../data/data.power-curve';
+import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-curve';
 import { setEventMembership, hasStaleEventCalculations } from '../activities/activity-editing';
 import { membershipSnapshot, EditJournal } from '../streams/recording-edits';
 
@@ -160,10 +164,12 @@ export class Event extends DurationClassAbstract implements EventInterface {
     return !this.isMerge && this.getActivities().length > 1;
   }
 
-  /** Exports native event JSON, omitting non-finite scalar summary stats. */
-  toJSON(): EventJSONInterface {
-    const stats = StatsUtilities.serializeStats(this.stats);
-    return {
+  /** Full-precision event JSON by default; explicit legacy format preserves the historical consumer payload. */
+  toJSON(options?: EventJSONOptions): EventJSONInterface {
+    const serializedStats = StatsUtilities.serializeStats(this.stats);
+    const stats = options?.format === 'legacy' ? serializedStats : copySerializableMetadata(serializedStats);
+
+    const json: EventJSONInterface = {
       name: this.name,
       srcFileType: this.srcFileType,
       description: this.description || null,
@@ -171,13 +177,35 @@ export class Event extends DurationClassAbstract implements EventInterface {
       startDate: this.startDate.getTime(),
       endDate: this.endDate.getTime(),
       stats: stats,
-      powerCurve: this.powerCurve ? this.powerCurve.toJSON() : null,
+      powerCurve: this.powerCurve ? copySerializableMetadata(this.powerCurve.toJSON()) : null,
       isMerge: this.isMerge,
-      activities: this.getActivities().reduce((activities: ActivityJSONInterface[], activity: ActivityInterface) => {
-        const jsonActivity = activity.toJSON();
+      activities: this.getActivities().reduce((activities: ActivityJSONInterface[], activity: ActivityInterface, activityIndex: number) => {
+        const warn = options?.format === 'legacy' ? options.onWarning : undefined;
+        let activityOptions = options;
+
+        if (warn) activityOptions = { ...options, onWarning: warning => warn({ ...warning, activityIndex }) };
+        const jsonActivity = activity.toJSON(activityOptions);
         activities.push(jsonActivity);
         return activities;
       }, [])
     };
+
+    if (options?.format === 'legacy' && options.onWarning && (generatedStatTypes(this).length || this.hasStaleCalculations())) options.onWarning({ loss: 'calculation-evidence' });
+
+    if (options?.format !== 'legacy') {
+      json.schemaVersion = NATIVE_JSON_VERSION;
+      const generated = generatedStatTypes(this).filter(type => type in stats);
+
+      if (generated.length) json.generatedStatTypes = generated;
+
+      if (this.hasStaleCalculations()) json.staleCalculations = true;
+
+      if (this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) json.powerCurveShared = true;
+      const id = this.getID();
+
+      if (id !== null) json.id = id;
+    }
+
+    return json;
   }
 }

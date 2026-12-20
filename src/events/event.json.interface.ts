@@ -4,6 +4,10 @@ import { ActivityJSONInterface } from '../activities/activity.json.interface';
 import { FileType } from './adapters/file-type.enum';
 
 export interface EventJSONInterface {
+  schemaVersion?: 1;
+  generatedStatTypes?: string[];
+  staleCalculations?: true;
+  powerCurveShared?: true;
   id?: string;
   name: string;
   srcFileType: FileType;

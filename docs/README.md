@@ -1,6 +1,6 @@
 # Sports Lib documentation
 
-[Native timestamped activity streams](guides/native-streams.md) describes the 24.0 stream foundation, original observations, custom sampling, typed recording clones, interval evidence, protected compatibility reads, subclass compatibility, FIT, GPX, TCX, Suunto DeviceLog JSON and SML source observations.
+[Native timestamped activity streams](guides/native-streams.md) describes the 24.0 stream foundation, original observations, custom sampling, typed recording clones, interval evidence, protected compatibility reads, subclass compatibility, FIT, GPX, TCX, Suunto DeviceLog JSON and SML source observations. [Native activity JSON and explicit legacy export](guides/exporting.md#activity-recording-schema-version-1) describes the versioned recording format, reopening and consumer migration.
 
 [Google Health import metadata](guides/importing-activities.md#google-health-import-metadata) preserves the source of a recorded exercise separately from its device.
 

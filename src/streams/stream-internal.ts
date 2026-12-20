@@ -112,3 +112,24 @@ export function projectIntervalSupport(samples: readonly NativeSample[], length:
 
   return validateIntervalSupport(values, { direction, durations });
 }
+
+/** Historical crop projections can omit a clipped interval's weight, but cannot omit complete interval ownership. */
+export function matchesProjectedIntervalSupport(samples: readonly NativeSample[], support: StreamIntervalSupport, length: number,
+  projectionEnd?: number, legacyCrop = false): boolean {
+  const expected = projectIntervalSupport(samples, length, projectionEnd, support.direction);
+  const omitted = new Set<number>();
+
+  if (legacyCrop) {
+    for (const sample of samples) {
+      const interval = sample.evidence?.interval;
+
+      if (interval?.support && interval.support.endOffsetMs - interval.support.startOffsetMs < interval.durationMs) omitted.add(Math.round(sample.time / 1000));
+    }
+  }
+
+  return support.durations.every((duration, index) => {
+    const projected = expected?.durations[index] ?? null;
+
+    return duration === projected || duration === null && omitted.has(index);
+  });
+}

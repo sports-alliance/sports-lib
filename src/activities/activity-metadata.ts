@@ -9,6 +9,8 @@ import type { IntensityZonesJSONInterface } from '../intensity-zones/intensity-z
 import { DynamicDataLoader } from '../data/data.store';
 import type { DataJSONInterface } from '../data/data.json.interface';
 import type { DataEvent } from '../data/data.event';
+import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
+import { RiderPosition } from '../data/data.cycling-position';
 
 /** Hydrate independently owned metadata without depending on an import adapter. */
 export function creatorFromJSON(json: CreatorJSONInterface, getDevice = deviceFromJSON): CreatorInterface {
@@ -142,4 +144,33 @@ export function intensityZonesFromJSON(json: IntensityZonesJSONInterface): Inten
 export function activityEventFromJSON(json: DataJSONInterface): DataEvent {
   // SAFETY: Activity-event metadata is passed through the existing canonical Data registry.
   return DynamicDataLoader.getDataInstanceFromDataType(Object.keys(json)[0], Object.values(json)[0]) as DataEvent;
+}
+
+export function activityEventToNativeJSON(event: DataEvent): DataJSONInterface {
+  const type = event.getType();
+
+  if (type === DataRiderPositionChangeEvent.type && 'positionChange' in event) {
+    const positionChange = event.positionChange;
+
+    if (positionChange === RiderPosition.SEATED || positionChange === RiderPosition.STANDING || positionChange === RiderPosition.TRANSITION_TO_SEATED || positionChange === RiderPosition.TRANSITION_TO_STANDING)
+      return { [type]: { index: event.timestamp, positionChange } };
+    throw new RangeError('Invalid native rider position event');
+  }
+
+  return event.toJSON();
+}
+
+/** Own copies of serializable metadata, including source rows retained during lifecycle operations. */
+export function copySerializableMetadata<T>(value: T): T {
+  if (Array.isArray(value)) {
+    // SAFETY: Array elements in this serializable DTO retain their original types.
+    return Array.from(value, item => copySerializableMetadata(item)) as T;
+  }
+
+  if (value instanceof Object) {
+    // SAFETY: The DTO's keys and recursively copied values preserve its input shape.
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copySerializableMetadata(item)])) as T;
+  }
+
+  return value;
 }

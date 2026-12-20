@@ -84,9 +84,12 @@ describe('EventImporterJSON legacy type compatibility', () => {
     expect(activity.getStat(DataCadenceAvg.type)).toBeUndefined();
     expect(activity.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(32);
     expect(activity.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(31);
-    const serialized = activity.toJSON();
+    const serialized = activity.toJSON({ format: 'legacy' });
     expect(serialized.streams).toContainEqual({ type: DataStrokeRate.type, data: [30, 32, 34] });
-    expect(EventImporterJSON.getActivityFromJSON(serialized).toJSON()).toEqual(serialized);
+    expect(EventImporterJSON.getActivityFromJSON(serialized).toJSON({ format: 'legacy' })).toEqual(serialized);
+    const native = activity.toJSON();
+    expect(native.schemaVersion).toBe(1);
+    expect(EventImporterJSON.getActivityFromJSON(native).toJSON()).toEqual(native);
   });
 
   it.each([false, true])('hydrates legacy swim cadence and persisted durability without an edit (map=%s)', map => {

@@ -230,7 +230,7 @@ export class IBIStream extends Stream {
     const recording = json.recording!;
     validateRecordingJSON(recording);
 
-    if (json.type !== 'IBI' || recording.kind !== 'raw-ibi' || json.sampling !== undefined || json.intervalSupport !== undefined || (recording.projection && (recording.projection.source !== undefined || recording.projection.length !== undefined || recording.projection.end !== undefined || recording.projection.decimals !== undefined || recording.projection.boundary !== undefined || recording.projection.boundaryOnly !== undefined || recording.projection.heartRateZero !== undefined)) || recording.observations && json.sampleTimes !== undefined)
+    if (json.type !== 'IBI' || recording.kind !== 'raw-ibi' || json.sampling !== undefined || json.intervalSupport !== undefined || (recording.projection && (recording.projection.source !== undefined || recording.projection.length !== undefined || recording.projection.end !== undefined || recording.projection.decimals !== undefined || recording.projection.boundary !== undefined || recording.projection.boundaryOnly !== undefined || recording.projection.heartRateZero !== undefined || recording.projection.legacyIntervalSupport !== undefined)) || recording.observations && json.sampleTimes !== undefined)
       throw new RangeError('Invalid native raw IBI format');
     const values = decodeRecordingValues(json.data, recording.nonFinite, recording.holes);
 

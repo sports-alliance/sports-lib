@@ -1,5 +1,16 @@
-import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON } from '../../../../activities/activity-metadata';
-import { withCalculationPreparation } from '../../../../activities/activity-editing';
+import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
+import { registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
+import { setRecordingTimeline, restoreRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
+import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
+import { restoreGeneratedStatTypes } from '../../../../stats/generated-stat-ownership';
+import { restoreImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
+import { restoreImportedFillTimes } from '../../../utilities/imported-sensor-fill-times';
+import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-rate';
+import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
+import { ActivityUtilities } from '../../../utilities/activity.utilities';
+import { getStreamSelectionFromOptions, pruneActivityStreamsBySelection } from '../../../../streams/stream.selection';
+import { requireJSONArray, requireJSONRecord } from '../../../../streams/recording-json';
+import { nativeJSONVersion, nativeParsingOptions, validateNativeActivityJSON, validateNativeDates, validateNativeEventJSON, validateNativeHeartRateSelection, validateNativeTypeList } from './native-json-validation';
 import { DataDuration } from '../../../../data/data.duration';
 import { DataTimerTime } from '../../../../data/data.timer-time';
 import { DataElapsedTime } from '../../../../data/data.elapsed-time';
@@ -37,8 +48,10 @@ import { DeviceJsonInterface } from '../../../../activities/devices/device.json.
 import { DeviceInterface } from '../../../../activities/devices/device.interface';
 import { DataJSONInterface } from '../../../../data/data.json.interface';
 import { DataEvent } from '../../../../data/data.event';
+import { DataRiderPositionChangeEvent } from '../../../../data/data.rider-position-change-event';
+import { RiderPosition } from '../../../../data/data.cycling-position';
 import { DataTime } from '../../../../data/data.time';
-import { DataPowerCurve } from '../../../../data/data.power-curve';
+import { DataPowerCurve, type DataPowerCurvePoint } from '../../../../data/data.power-curve';
 import { DataActivityTypes } from '../../../../data/data.activity-types';
 import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
@@ -50,7 +63,11 @@ export class EventImporterJSON {
    * while hydrating missing speed-derived pace summaries on the event, its activities, and their
    * laps. Null and non-finite scalar stats are omitted; stream null gaps remain intact.
    */
-  static getEventFromJSON(json: EventJSONInterface): EventInterface {
+  static getEventFromJSON(json: EventJSONInterface, options?: ActivityParsingOptions): EventInterface {
+    const native = nativeJSONVersion(json.schemaVersion);
+
+    if (native) validateNativeEventJSON(json);
+
     const event = new Event(
       json.name,
       new Date(json.startDate),
@@ -61,12 +78,9 @@ export class EventImporterJSON {
       json.isMerge || false
     );
     this.addStatsFromJSON(event, json.stats || {});
-    if (json.powerCurve && json.powerCurve[DataPowerCurve.type] !== undefined) {
-      event.powerCurve = new DataPowerCurve(<any>json.powerCurve[DataPowerCurve.type]);
-      event.addStat(<any>event.powerCurve);
-    }
+    this.restoreCurve(event, json.powerCurve, native, json.powerCurveShared);
     (json.activities || []).forEach(activityJSON => {
-      event.addActivity(this.getActivityFromJSON(activityJSON));
+      event.addActivity(this.getActivityFromJSON(activityJSON, options));
     });
     const activities = event.getActivities();
     const activityTypes = activities.map(activity => activity.type);
@@ -77,7 +91,41 @@ export class EventImporterJSON {
         removeExcludedTerrainSummaryMetricsForStats(event, summaryActivityTypes);
       }
     }
+
+    if (native) {
+      if (json.id !== undefined) {
+        if (String(json.id) !== json.id) throw new RangeError('Invalid native event identity');
+        event.setID(json.id);
+      }
+
+      if (json.generatedStatTypes) restoreGeneratedStatTypes(event, json.generatedStatTypes.filter(type => !!event.getStat(type)));
+      restoreEventStaleState(event, json.staleCalculations === true);
+    }
+
     return event;
+  }
+
+  private static restoreCurve(target: EventInterface | ActivityInterface, curve: DataJSONInterface | null | undefined, native: boolean, shared?: true): void {
+    if (!curve || curve[DataPowerCurve.type] === undefined) {
+      if (shared) throw new RangeError('Missing shared native power curve');
+
+      return;
+    }
+
+    const property = DynamicDataLoader.getDataInstanceFromDataType(DataPowerCurve.type, curve[DataPowerCurve.type]);
+
+    if (!(property instanceof DataPowerCurve)) throw new TypeError('Invalid power curve');
+
+    if (shared) {
+      const stat = target.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
+
+      if (!(stat instanceof DataPowerCurve) || JSON.stringify(stat.getValue()) !== JSON.stringify(property.getValue())) throw new RangeError('Conflicting shared native power curve');
+      target.powerCurve = stat;
+    } else {
+      target.powerCurve = property;
+
+      if (!native) target.addStat(property);
+    }
   }
 
   static getCreatorFromJSON(json: CreatorJSONInterface): CreatorInterface {
@@ -166,6 +214,7 @@ export class EventImporterJSON {
   }
 
   static getStreamFromJSON(json: StreamJSONInterface): StreamInterface {
+    if (json.role !== undefined || json.sourceContext !== undefined) throw new RangeError('Source context is not an independent stream');
     const streamType = this.getCanonicalDataType(json.type);
 
     if (json.recording !== undefined) {
@@ -185,6 +234,7 @@ export class EventImporterJSON {
   ): StreamJSONInterface[] {
     const canonicalMap = new Map<string, { sourceType: string; value: StreamJSONInterface }>();
     const addStream = (stream: StreamJSONInterface) => {
+      if (stream.recording !== undefined || stream.role !== undefined || stream.sourceContext !== undefined) throw new RangeError('Native stream requires a versioned activity');
       const { type: sourceType, data, intervalSupport, sampleTimes, sampling } = stream;
       const canonicalType = this.getCanonicalDataType(sourceType);
       if (canonicalType === DataTime.type) {
@@ -229,7 +279,13 @@ export class EventImporterJSON {
    * missing speed-derived pace summaries on it and its laps. Canonical sport names and aliases are restored;
    * invalid or unrecognized sport names become Unknown Sport.
    */
-  static getActivityFromJSON(json: ActivityJSONInterface): ActivityInterface {
+  static getActivityFromJSON(json: ActivityJSONInterface, options?: ActivityParsingOptions): ActivityInterface {
+    const native = nativeJSONVersion(json.schemaVersion);
+
+    if (native) validateNativeActivityJSON(json);
+    else if (json.recording !== undefined) throw new RangeError('Native activity recording requires a schema version');
+    const recording = native ? json.recording! : undefined;
+
     const activity = new Activity(
       new Date(json.startDate),
       new Date(json.endDate),
@@ -238,17 +294,28 @@ export class EventImporterJSON {
         getActivityTypeSourceFromManufacturer(json.creator?.manufacturer)
       ) ?? ActivityTypes.unknown,
       EventImporterJSON.getCreatorFromJSON(json.creator),
-      undefined,
+      recording ? nativeParsingOptions(recording) : options,
       json.name ?? ''
     );
-    this.addStatsFromJSON(activity, json.stats);
-    if (json.powerCurve && json.powerCurve[DataPowerCurve.type] !== undefined) {
-      activity.powerCurve = new DataPowerCurve(<any>json.powerCurve[DataPowerCurve.type]);
-      activity.addStat(<any>activity.powerCurve);
+
+    if (recording) {
+      setRecordingTimeline(activity, recording.timeline);
+
+      if (json.id !== undefined) {
+        if (String(json.id) !== json.id) throw new RangeError('Invalid native activity identity');
+        activity.setID(json.id);
+      }
+
+      if (recording.fileActiveDuration !== undefined) fileActiveDuration.set(activity, recording.fileActiveDuration);
+
+      if (recording.recordedPoolHeartRate) recordedPoolHeartRate.add(activity);
     }
-    const reservedLapIds = new Set(json.laps.map(lap => lap.lapId).filter(id => this.isValidLapId(id)));
+
+    this.addStatsFromJSON(activity, json.stats);
+    this.restoreCurve(activity, json.powerCurve, native, recording?.powerCurveShared);
+    const reservedLapIds = new Set((json.laps ?? []).map(lap => lap.lapId).filter(id => this.isValidLapId(id)));
     let nextFallbackLapId = 1;
-    json.laps.forEach((lapJSON: LapJSONInterface, index: number) => {
+    (json.laps ?? []).forEach((lapJSON: LapJSONInterface, index: number) => {
       const lap = this.getLapFromJSON(lapJSON, index);
       if (!this.isValidLapId(lapJSON.lapId)) {
         // Array positions increase, and every ID skipped by an earlier fallback
@@ -258,32 +325,128 @@ export class EventImporterJSON {
         reservedLapIds.add(lap.lapId);
         nextFallbackLapId = lap.lapId + 1;
       }
+
+      if (native) {
+        validateNativeDates(lapJSON);
+
+        if (lapJSON.recordingBounds) restoreRowRecordingBounds(activity, lap, lapJSON.recordingBounds);
+
+        if (lapJSON.generatedStatTypes) {
+          validateNativeTypeList(lapJSON.generatedStatTypes);
+          restoreGeneratedStatTypes(lap, lapJSON.generatedStatTypes);
+        }
+
+        if (lapJSON.sourceLap) {
+          if (lapJSON.sourceLap.sourceLap) throw new RangeError('Nested native source lap');
+          validateNativeDates(lapJSON.sourceLap);
+          lap.sourceLap = Object.freeze(copySerializableMetadata(lapJSON.sourceLap));
+        }
+      }
+
       activity.addLap(lap);
     });
     if (Array.isArray(json.swimLengths)) {
       json.swimLengths.forEach(swimLengthJSON => {
-        activity.addSwimLength(SwimLength.fromJSON(swimLengthJSON));
+        const length = SwimLength.fromJSON(swimLengthJSON);
+
+        if (native) {
+          validateNativeDates(swimLengthJSON);
+
+          if (swimLengthJSON.recordingBounds) restoreRowRecordingBounds(activity, length, swimLengthJSON.recordingBounds);
+
+          if (swimLengthJSON.sourceLength) {
+            if (swimLengthJSON.sourceLength.sourceLength) throw new RangeError('Nested native source length');
+            validateNativeDates(swimLengthJSON.sourceLength);
+            length.sourceLength = Object.freeze(copySerializableMetadata(swimLengthJSON.sourceLength));
+          }
+        }
+
+        activity.addSwimLength(length);
       });
     }
     activity.setDiveSourceRecords(deserializeDiveSourceRecords(json.diveSourceRecords));
 
     withCalculationPreparation(activity, () => {
-      this.getCanonicalStreamsFromJSON(json.streams).forEach(streamJson => {
+      if (native) this.restoreNativeActivityStreams(activity, json.streams);
+      else this.getCanonicalStreamsFromJSON(json.streams).forEach(streamJson => {
         activity.addStream(EventImporterJSON.getStreamFromJSON(streamJson));
       });
-      json.intensityZones.forEach(intensityZonesJSON => {
+      (json.intensityZones ?? []).forEach(intensityZonesJSON => {
         activity.intensityZones.push(EventImporterJSON.getIntensityZonesFromJSON(intensityZonesJSON));
       });
 
       if (json.events) {
         json.events.forEach(activityEvent => {
-          activity.addEvent(this.getActivityEventFromJSON(activityEvent));
+          const parsed = this.getActivityEventFromJSON(activityEvent);
+
+          if (native) {
+            if (!(parsed instanceof DataEvent) || !Number.isFinite(parsed.timestamp)) throw new RangeError('Invalid native activity event');
+
+            if (parsed instanceof DataRiderPositionChangeEvent && ![RiderPosition.SEATED, RiderPosition.STANDING, RiderPosition.TRANSITION_TO_SEATED, RiderPosition.TRANSITION_TO_STANDING].includes(parsed.positionChange))
+              throw new RangeError('Invalid native rider position');
+          }
+
+          activity.addEvent(parsed);
         });
       }
 
       normalizeActivityMetricSemanticsForActivity(activity);
+
+      if (recording?.preparedDisplay && activity.getAllStreams().length) ActivityUtilities.addMissingDataToStreams(activity);
     });
 
+    if (recording) {
+      if (recording.generatedStatTypes) restoreGeneratedStatTypes(activity, recording.generatedStatTypes.filter(type => !!activity.getStat(type)));
+
+      if (recording.calculationState) restoreActivityCalculationState(activity, recording.calculationState, !activity.getAllStreams().length);
+    }
+
+    if (options) {
+      pruneActivityStreamsBySelection(activity, getStreamSelectionFromOptions(options));
+
+      if (recording && options.streams.includeTypes) activity.parseOptions.streams.includeTypes = options.streams.includeTypes.slice();
+    }
+
     return activity;
+  }
+
+  private static restoreNativeActivityStreams(activity: ActivityInterface, input: ActivityJSONInterface['streams']): void {
+    if (input === undefined) return;
+
+    if (!Array.isArray(input)) throw new TypeError('Native activity streams must be an array');
+    requireJSONArray(input, 1024);
+    const types = new Set<string>();
+    let context: StreamJSONInterface['sourceContext'];
+
+    for (const stream of input) {
+      requireJSONRecord(stream);
+
+      if (stream.role === 'source-context') {
+        if (context || stream.type !== DataTime.type || stream.data.length || stream.recording !== undefined || stream.sampleTimes !== undefined || stream.intervalSupport !== undefined) throw new RangeError('Invalid native source context');
+        requireJSONRecord(stream.sourceContext);
+        context = stream.sourceContext;
+
+        if (!context?.fillTimes && !context?.suuntoHeartRate) throw new RangeError('Empty native source context');
+        continue;
+      }
+
+      if (stream.type !== this.getCanonicalDataType(stream.type) || stream.sourceContext !== undefined || !stream.recording) throw new RangeError('Invalid native stream entry');
+
+      if (stream.role === 'source-evidence') {
+        restoreImportedSourceEvidence(activity, stream);
+        continue;
+      }
+
+      if (stream.role !== undefined || stream.type === DataTime.type || types.has(stream.type)) throw new RangeError('Duplicate or invalid native stream type');
+      types.add(stream.type);
+      activity.addStream(this.getStreamFromJSON(stream));
+    }
+
+    if (context?.fillTimes !== undefined) restoreImportedFillTimes(activity, context.fillTimes);
+
+    if (context?.suuntoHeartRate !== undefined) {
+      validateNativeHeartRateSelection(context.suuntoHeartRate, Math.max(0, Math.ceil((+activity.endDate - +activity.startDate) / 1000) + 1));
+      registerSuuntoHeartRateRefresh(activity, context.suuntoHeartRate.selected, copySerializableMetadata(context.suuntoHeartRate.boundary));
+    }
   }
 }

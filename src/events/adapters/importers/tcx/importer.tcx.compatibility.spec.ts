@@ -162,7 +162,8 @@ describe('TCX exporter-specific speed and nested altitude', () => {
     const options = new ActivityParsingOptions({ streams: { smooth: { altitudeSmooth: false } } });
     const event = await EventImporterTCX.getFromXML(document(activity(raw)), options);
     const reference = await EventImporterTCX.getFromXML(document(activity(standard)), options);
-    expect(event.toJSON()).toEqual(reference.toJSON());
+    expect(event.toJSON({ format: 'legacy' })).toEqual(reference.toJSON({ format: 'legacy' }));
+    expect(event.toJSON()).not.toEqual(reference.toJSON());
     const leg = event.getFirstActivity();
     expect(leg.getStreamData(DataSpeed.type)).toEqual([0, 2, null, 4, 2]);
     expect(leg.getStreamData(DataPace.type)).toEqual([Infinity, 500, null, 250, 500]);
@@ -172,9 +173,11 @@ describe('TCX exporter-specific speed and nested altitude', () => {
     let restored = event;
     for (let round = 0; round < 2; round++) {
       restored = SportsLib.importFromJSON(JSON.parse(JSON.stringify(restored.toJSON())));
-      expect(restored.toJSON()).toEqual(
-        SportsLib.importFromJSON(JSON.parse(JSON.stringify(reference.toJSON()))).toJSON()
+      expect(restored.toJSON({ format: 'legacy' })).toEqual(
+        SportsLib.importFromJSON(JSON.parse(JSON.stringify(reference.toJSON()))).toJSON({ format: 'legacy' })
       );
+      expect(JSON.parse(JSON.stringify(restored.toJSON()))).toEqual(JSON.parse(JSON.stringify(event.toJSON())));
+
       for (const type of [DataSpeed.type, DataPace.type, DataAltitude.type]) {
         expect(
           restored

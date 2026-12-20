@@ -234,3 +234,13 @@ it('rejects cumulative beat clock overflow before any sample can disappear', () 
   expect(() => EventImporterJSON.getStreamFromJSON(malformed)).toThrow('beat clock');
   expect(() => raw.getSamples()).toThrow('beat clock');
 });
+
+it('rejects omission of a complete interval weight even when a legacy marker is supplied', () => {
+  const speed = new Stream('Speed', [10, null, 20, null, null], { direction: 'starting', durations: [2, null, 2, null, null] });
+  speed.updateSample(0, 10);
+  const wire = speed.toJSON({ format: 'native' });
+  wire.intervalSupport!.durations[2] = null;
+  expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('interval support');
+  wire.recording!.projection = { legacyIntervalSupport: true, length: 5 };
+  expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('interval support');
+});

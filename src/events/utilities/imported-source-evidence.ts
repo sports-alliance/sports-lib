@@ -1,6 +1,8 @@
 import { RecordingTransform, intersectRecordingWindow, transformSamples, transformTiming } from '../../streams/recording-transform';
 import { currentEdit, journalWeakMap } from '../../streams/recording-edits';
 import type { ActivityInterface } from '../../activities/activity.interface';
+import type { StreamJSONInterface } from '../../streams/stream';
+import { decodeObservations, decodeRecordingValues, encodeObservations, encodeRecordingValues, NATIVE_JSON_VERSION, validateRecordingJSON } from '../../streams/recording-json';
 import { NativeObservations, NativeObservationColumns, NativeSample, NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 
 // The two public package formats must recognize the same imported activity.
@@ -70,4 +72,33 @@ export function prepareSourceEvidence(source: ActivityInterface, transform?: Rec
     if (prepared) recordings.set(target, new Map(prepared));
     else recordings.delete(target);
   };
+}
+
+export function hasImportedSourceEvidence(activity: ActivityInterface): boolean {
+  return !!recordings.get(activity)?.size;
+}
+
+/** Detached recordings occupy their own wire entries and never become activity stream membership. */
+export function importedSourceEvidenceToJSON(activity: ActivityInterface): StreamJSONInterface[] {
+  return Array.from(recordings.get(activity) ?? [], ([type, recording]) => {
+    const { data, nonFinite } = encodeRecordingValues(recording.values);
+
+    return { type, data, role: 'source-evidence', recording: { schemaVersion: NATIVE_JSON_VERSION, kind: 'observations', revision: 0,
+      observations: encodeObservations(recording), timing: recording.timing, nonFinite } };
+  });
+}
+
+export function restoreImportedSourceEvidence(activity: ActivityInterface, json: StreamJSONInterface): void {
+  const recording = json.recording!;
+  validateRecordingJSON(recording);
+
+  if (recording.kind !== 'observations' || recording.revision !== 0 || !recording.observations || recording.projection !== undefined || recording.nextEditId !== undefined || recording.reservedIds !== undefined || json.sampleTimes !== undefined || json.intervalSupport !== undefined)
+    throw new RangeError('Invalid detached native recording');
+  const decoded = decodeObservations(decodeRecordingValues(json.data, recording.nonFinite), recording.observations, recording.timing);
+  let byType = recordings.get(activity);
+
+  if (!byType) recordings.set(activity, byType = new Map());
+
+  if (byType.has(json.type)) throw new RangeError('Duplicate detached native recording');
+  byType.set(json.type, decoded);
 }

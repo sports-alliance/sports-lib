@@ -1,0 +1,160 @@
+import type { ActivityJSONInterface, ActivityRecordingJSON } from '../../../../activities/activity.json.interface';
+import type { EventJSONInterface } from '../../../event.json.interface';
+import type { StreamJSONInterface } from '../../../../streams/stream';
+import type { SuuntoHeartRateSelectionJSON } from '../../../../activities/activity-editing';
+import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
+import { MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONArray, requireJSONIndex, requireJSONRecord } from '../../../../streams/recording-json';
+
+const MAX_EVENT_RECORDING_VALUES = 30_000_000;
+
+/** A version marker selects the strict native schema. Unversioned data remains historical JSON. */
+export function nativeJSONVersion(version: number | undefined): boolean {
+  if (version === undefined) return false;
+
+  if (version !== NATIVE_JSON_VERSION) throw new RangeError('Unsupported native JSON schema version');
+
+  return true;
+}
+
+export function validateNativeDates(json: Pick<ActivityJSONInterface, 'startDate' | 'endDate'>): void {
+  if (!Number.isFinite(json.startDate) || !Number.isFinite(json.endDate) || json.endDate < json.startDate ||
+    +new Date(json.startDate) !== json.startDate || +new Date(json.endDate) !== json.endDate) throw new RangeError('Invalid native JSON dates');
+}
+
+export function validateNativeTypeList(types: readonly string[], maximum = 10000): void {
+  requireJSONArray(types, maximum);
+
+  if (types.some(type => String(type) !== type || !type.length) || new Set(types).size !== types.length) throw new RangeError('Invalid native JSON type list');
+}
+
+function checkOptionalBoolean(value: boolean | undefined): void {
+  if (value !== undefined && value !== true && value !== false) throw new RangeError('Invalid native JSON option');
+}
+
+/** Only explicitly public, non-physiological calculation configuration is restored. */
+export function nativeParsingOptions(recording: ActivityRecordingJSON): ActivityParsingOptions {
+  const options = recording.options;
+  requireJSONRecord(options);
+
+  if (options.streams !== undefined) requireJSONRecord(options.streams);
+  const smooth = options.streams?.smooth, fixAbnormal = options.streams?.fixAbnormal;
+
+  if (smooth !== undefined) requireJSONRecord(smooth);
+
+  if (fixAbnormal !== undefined) requireJSONRecord(fixAbnormal);
+  [smooth?.altitudeSmooth, smooth?.grade, smooth?.gradeSmooth, fixAbnormal?.speed, options.generateUnitStreams].forEach(checkOptionalBoolean);
+
+  if (options.streams?.includeTypes !== undefined) validateNativeTypeList(options.streams.includeTypes);
+
+  if (options.maxActivityDurationDays !== undefined && (!Number.isFinite(options.maxActivityDurationDays) || options.maxActivityDurationDays <= 0 || options.maxActivityDurationDays > MAX_JSON_STREAM_VALUES / 86400))
+    throw new RangeError('Invalid native activity duration limit');
+
+  if (options.deviceInfoMode !== undefined && options.deviceInfoMode !== 'raw' && options.deviceInfoMode !== 'changes') throw new RangeError('Invalid native device mode');
+
+  return new ActivityParsingOptions({ streams: { smooth: { altitudeSmooth: smooth?.altitudeSmooth, grade: smooth?.grade, gradeSmooth: smooth?.gradeSmooth },
+    fixAbnormal: { speed: fixAbnormal?.speed }, includeTypes: options.streams?.includeTypes }, generateUnitStreams: options.generateUnitStreams,
+    maxActivityDurationDays: options.maxActivityDurationDays, deviceInfoMode: options.deviceInfoMode });
+}
+
+function nativeStreamValueCount(stream: StreamJSONInterface): number {
+  requireJSONRecord(stream);
+  requireJSONArray(stream.data);
+  let count = stream.data.length;
+
+  for (const array of [stream.sampleTimes, stream.recording?.observations?.timestamps, stream.recording?.observations?.overrides,
+    stream.recording?.reservedIds, stream.recording?.holes, stream.recording?.nonFinite, stream.recording?.projection?.source?.data,
+    stream.recording?.projection?.transform?.data, stream.recording?.projection?.source?.holes, stream.recording?.projection?.transform?.holes,
+    stream.recording?.projection?.source?.nonFinite, stream.recording?.projection?.transform?.nonFinite, stream.intervalSupport?.durations,
+    stream.recording?.timing?.counterObservations, stream.recording?.timing?.fractionalCadence, stream.recording?.timing?.compressedPowerCounters,
+    stream.recording?.timing?.coordinateAccuracy, stream.recording?.timing?.recordingSegments, stream.recording?.timing?.discontinuities,
+    stream.sourceContext?.fillTimes?.indices, stream.sourceContext?.fillTimes?.independentHeartRateIndices]) {
+    if (array === undefined) continue;
+    requireJSONArray(array);
+    count += array.length;
+  }
+
+  return count;
+}
+
+/** Validate envelope and resource limits before activity or stream allocations. A stripped streams property is a summary-only record. */
+export function validateNativeActivityJSON(json: ActivityJSONInterface): number {
+  validateNativeDates(json);
+  const recording = json.recording!;
+  requireJSONRecord(recording);
+  requireJSONRecord(recording.timeline);
+
+  if (recording.calculationVersion !== 1) throw new RangeError('Unsupported native calculation configuration');
+
+  if (recording.fileActiveDuration !== undefined && recording.fileActiveDuration !== null && (!Number.isFinite(recording.fileActiveDuration) || recording.fileActiveDuration < 0))
+    throw new RangeError('Invalid native file timer evidence');
+
+  if (recording.preparedDisplay !== undefined && recording.preparedDisplay !== true || recording.recordedPoolHeartRate !== undefined && recording.recordedPoolHeartRate !== true || recording.powerCurveShared !== undefined && recording.powerCurveShared !== true)
+    throw new RangeError('Invalid native activity marker');
+
+  if (recording.generatedStatTypes !== undefined) validateNativeTypeList(recording.generatedStatTypes);
+
+  if (recording.calculationState !== undefined) {
+    requireJSONRecord(recording.calculationState);
+    const { initialized, stale, changed, generatedStreams } = recording.calculationState;
+
+    if (initialized !== true && initialized !== false || stale !== true && stale !== false) throw new RangeError('Invalid native calculation state');
+    validateNativeTypeList(changed);
+    validateNativeTypeList(generatedStreams);
+  }
+
+  const streams = json.streams ?? [];
+
+  if (!Array.isArray(streams)) throw new TypeError('Native activity streams must be an array');
+  requireJSONArray(streams, 1024);
+
+  for (const rows of [json.laps, json.swimLengths, json.events, json.intensityZones]) {
+    if (rows !== undefined) requireJSONArray(rows, 1_000_000);
+  }
+
+  let count = 0;
+
+  for (const stream of streams) {
+    count += nativeStreamValueCount(stream);
+
+    if (count > MAX_EVENT_RECORDING_VALUES) throw new RangeError('Oversized native activity recording');
+  }
+
+  return count;
+}
+
+export function validateNativeEventJSON(json: EventJSONInterface): void {
+  validateNativeDates(json);
+
+  if (json.generatedStatTypes !== undefined) validateNativeTypeList(json.generatedStatTypes);
+
+  if (json.staleCalculations !== undefined && json.staleCalculations !== true || json.powerCurveShared !== undefined && json.powerCurveShared !== true)
+    throw new RangeError('Invalid native event marker');
+  const activities = json.activities ?? [];
+  requireJSONArray(activities, 10000);
+  let count = 0;
+
+  for (const activity of activities) {
+    if (nativeJSONVersion(activity.schemaVersion)) count += validateNativeActivityJSON(activity);
+
+    if (count > MAX_EVENT_RECORDING_VALUES) throw new RangeError('Oversized native event recording');
+  }
+}
+
+export function validateNativeHeartRateSelection(json: SuuntoHeartRateSelectionJSON, length: number): void {
+  requireJSONRecord(json);
+  const { selected, boundary } = json;
+  requireJSONRecord(boundary);
+
+  if (selected !== true && selected !== false || boundary.independentEligible !== true && boundary.independentEligible !== false || boundary.time !== undefined && !Number.isFinite(boundary.time))
+    throw new RangeError('Invalid native HR selection intent');
+
+  if (boundary.index !== -1) requireJSONIndex(boundary.index, length);
+
+  if (boundary.closing !== undefined) {
+    requireJSONRecord(boundary.closing);
+    const { value, validity } = boundary.closing;
+
+    if (!['valid', 'invalid', 'missing'].includes(validity) || value !== null && !Number.isFinite(value) || validity === 'valid' && value === null || validity === 'missing' && value !== null)
+      throw new RangeError('Invalid native terminal HR evidence');
+  }
+}

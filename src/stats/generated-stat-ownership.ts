@@ -80,3 +80,17 @@ export function addGeneratedStat(target: StatsClassInterface, stat: DataInterfac
   target.addStat(stat);
   markGeneratedStat(target, stat.getType(), stat);
 }
+
+/** Persist only current witnesses; an independent caller replacement retains its authority. */
+export function generatedStatTypes(target: StatsClassInterface): string[] {
+  return Array.from(generatedStatOwnership(target)?.keys() ?? []).filter(type => isGeneratedStat(target, type));
+}
+
+export function restoreGeneratedStatTypes(target: StatsClassInterface, types: readonly string[]): void {
+  for (const type of types) {
+    const stat = target.getStat(type);
+
+    if (!stat) throw new RangeError('Native generated stat has no corresponding value');
+    markGeneratedStat(target, type, stat);
+  }
+}

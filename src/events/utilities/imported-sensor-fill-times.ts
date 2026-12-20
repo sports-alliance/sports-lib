@@ -6,6 +6,7 @@ import { DataTime } from '../../data/data.time';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { isNativeStream, recordedGrid } from '../../streams/stream-views';
 import { currentEdit, journalWeakMap } from '../../streams/recording-edits';
+import { requireJSONArray, requireJSONIndex, requireJSONRecord } from '../../streams/recording-json';
 import { copyGrid, sameGrid } from '../../streams/stream-internal';
 
 type RecordingWitness = { revision: number } | { data: readonly (number | null)[] };
@@ -188,4 +189,48 @@ export function prepareImportedFillTimes(source: ActivityInterface, transform?: 
       captureImportedSensorFillTimes(target, times(indices), evidence?.exclusive, independent && times(independent));
     }
   };
+}
+
+/** JSON stores eligible source clock positions, not previously prepared sensor values. */
+export interface ImportedFillTimesJSON {
+  indices: number[];
+  exclusive: boolean;
+  independentHeartRateIndices?: number[];
+}
+
+export function hasImportedFillTimes(activity: ActivityInterface): boolean {
+  const evidence = importedSensorFillTimes.get(activity);
+
+  return !!evidence && unchangedRecording(activity, evidence.basis);
+}
+
+export function importedFillTimesToJSON(activity: ActivityInterface): ImportedFillTimesJSON | undefined {
+  const evidence = importedSensorFillTimes.get(activity);
+
+  if (!evidence || !unchangedRecording(activity, evidence.basis)) return undefined;
+  const result: ImportedFillTimesJSON = { indices: Array.from(evidence.indices), exclusive: evidence.exclusive };
+
+  if (evidence.independentHeartRateIndices) result.independentHeartRateIndices = Array.from(evidence.independentHeartRateIndices);
+
+  return result;
+}
+
+export function restoreImportedFillTimes(activity: ActivityInterface, json: ImportedFillTimesJSON): void {
+  requireJSONRecord(json);
+  const length = Math.max(0, Math.round((+activity.endDate - +activity.startDate) / 1000) + 1);
+
+  if (json.exclusive !== true && json.exclusive !== false) throw new RangeError('Invalid native fill clock policy');
+
+  const indices = (values: number[]) => {
+    requireJSONArray(values, length);
+
+    for (const index of values) requireJSONIndex(index, length);
+
+    if (new Set(values).size !== values.length) throw new RangeError('Duplicate native fill clock position');
+
+    return length <= 0xffffffff ? Uint32Array.from(values) : Float64Array.from(values);
+  };
+
+  importedSensorFillTimes.set(activity, { indices: indices(json.indices), basis: fillBasis(activity), depth: 0, exclusive: json.exclusive,
+    independentHeartRateIndices: json.independentHeartRateIndices === undefined ? undefined : indices(json.independentHeartRateIndices) });
 }

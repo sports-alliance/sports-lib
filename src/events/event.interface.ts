@@ -1,3 +1,4 @@
+import type { EventJSONOptions } from './event-json-options';
 import { SerializableClassInterface } from '../serializable/serializable.class.interface';
 import { StatsClassInterface } from '../stats/stats.class.interface';
 import { ActivityInterface } from '../activities/activity.interface';
@@ -50,5 +51,5 @@ export interface EventInterface
 
   isMultiSport(): boolean;
 
-  toJSON(): EventJSONInterface;
+  toJSON(options?: EventJSONOptions): EventJSONInterface;
 }

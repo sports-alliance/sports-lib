@@ -587,3 +587,26 @@ it.each([undefined, [DataDistance.type]])('preserves actual FIT calculated pool 
   const shifted = native(target, DataDistance.type);
   expect(shifted.getUnfilteredData().slice(1)).toEqual(values);
 });
+
+it.each([undefined, [DataDistance.type]])('retains the partial pool display projection through native reopen and aligned transfer (%p)', async selection => {
+  const header = new FitEncoder();
+  header.writeMessage(0, [field(0, 4, B.Enum), field(1, 1, B.Uint16), field(4, start, B.Uint32)]);
+  const source = await importActivity(framed([...payload(header), ...payload(poolTail(1))]), selection);
+  const origin = +source.startDate;
+  ActivityUtilities.cropTime(source, new Date(origin + 10000), new Date(origin + 30000));
+  const display = source.getStreamData(DataDistance.type);
+  expect(display).toHaveLength(21);
+  expect(display.every(Number.isFinite)).toBe(true);
+  expect(native(source, DataDistance.type).getSamples()).toEqual([]);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())));
+  expect(reopened.getStreamData(DataDistance.type)).toEqual(display);
+  expect(native(reopened, DataDistance.type).getSamples()).toEqual([]);
+
+  const noOp = reopened.clone!();
+  noOp.transferStreamsFrom!(reopened);
+  expect(noOp.getStreamData(DataDistance.type)).toEqual(display);
+  const target = new Activity(new Date(+reopened.startDate), new Date(+reopened.endDate + 1000), source.type, new Creator('Synthetic'));
+  target.transferStreamsFrom(reopened, { alignment: { offsetMs: 1000 } });
+  expect(target.getStreamData(DataDistance.type).slice(1)).toEqual(display);
+  expect(native(target, DataDistance.type).getSamples()).toEqual([]);
+});

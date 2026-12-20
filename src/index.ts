@@ -15,6 +15,14 @@ export type { PreciseCropOptions, StreamTransferOptions } from './activities/act
 
 export type { ActivityRecordingTimeline } from './activities/activity-recording-timeline';
 
+export type { ActivityCalculationStateJSON, SuuntoHeartRateSelectionJSON, ImportedHeartRateBoundary } from './activities/activity-editing';
+
+export type { RecordingWindow } from './streams/recording-transform';
+
+export type { ImportedFillTimesJSON } from './events/utilities/imported-sensor-fill-times';
+
+export type { EventJSONOptions, LegacyJSONLoss, LegacyJSONWarning } from './events/event-json-options';
+
 export { normalizeActivityMetricSemanticsForStats } from './activities/activity.metric-semantics';
 export * from './activities/activity-parsing-options';
 export * from './activities/activity.json.interface';

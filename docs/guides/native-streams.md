@@ -278,7 +278,7 @@ that override applies. Otherwise the native HR stream uses the direct sensor rea
 stream and compatibility chart. Invalid supplied beats retain their original position in an imported raw IBI stream; a timestamp-only invalid beat at a shared boundary belongs to the later leg, while a positive interval crossing that boundary remains eligible for clipped overlap in both legs. Raw IBI native sampling retains explicit pause discontinuities, including on clones. RR analysis and HR qualification use the same precise `activityBounds` evidence. Distinct fractional pause and resume times remain distinct during timer validation and event creation. Incoming legs inherit an active pause from the same chronologically ordered source events.
 Legacy cumulative IBI arrays continue to work. Full and selective imports retain each requested sensor's original
 observations and compatibility fill clock. Reparse original DeviceLog JSON to recover this evidence from older projected
-activity JSON. Native serialization remains subsequent data-preservation work. The synchronous `SuuntoSampleMapper`
+activity JSON. Versioned activity JSON preserves the acquired native observations and source clock. The synchronous `SuuntoSampleMapper`
 export retains the established field mapping and conversion contract. Suunto JSON native collection and summary mapping load asynchronously when requested.
 
 ## Suunto SML observations

@@ -123,13 +123,22 @@ it('keeps source timestamps for other sensor filling without storing clock metad
   expect(a.getStreamData(DataHeartRate.type)).toEqual(filled);
   expect(a.generateTimeStream().getData()).toEqual(time);
 
-  const json = JSON.parse(JSON.stringify(a.toJSON()));
+  const json = JSON.parse(JSON.stringify(a.toJSON({ format: 'legacy' })));
   expect(json.stats['Power Coverage']).toBeUndefined();
   expect(json.streams.every((s: any) => Object.keys(s).every(key => ['type', 'data'].includes(key)))).toBe(true);
   const restored = EventImporterJSON.getActivityFromJSON(json);
   expect(restored.getStreamData(DataHeartRate.type)).toEqual(a.getStreamData(DataHeartRate.type));
   expect(restored.getStreamData(DataPower.type)).toEqual(a.getStreamData(DataPower.type));
   expect(restored.generateTimeStream().getData()).toEqual(a.generateTimeStream().getData());
+
+  const nativeJSON = JSON.parse(JSON.stringify(a.toJSON()));
+  const context = nativeJSON.streams.find((s: { role?: string }) => s.role === 'source-context');
+  expect(context?.sourceContext?.fillTimes).toBeDefined();
+  const nativeRestored = EventImporterJSON.getActivityFromJSON(nativeJSON);
+  expect(nativeRestored.getStreamData(DataHeartRate.type)).toEqual(a.getStreamData(DataHeartRate.type));
+  expect(nativeRestored.getStreamData(DataPower.type)).toEqual(a.getStreamData(DataPower.type));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(nativeRestored);
+  expect(nativeRestored.getStreamData(DataHeartRate.type)).toEqual(filled);
 
   // Replacing streams must not revive timestamps captured during the original import.
   a.getStream(DataHeartRate.type).setData([100, null, null, null, 110, null, null]);

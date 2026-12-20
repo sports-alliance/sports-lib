@@ -22,6 +22,7 @@ import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/da
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
 import { sameGrid } from '../streams/stream-internal';
+import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
 import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, markGeneratedStat, removeGeneratedStat } from '../stats/generated-stat-ownership';
 
@@ -40,7 +41,6 @@ interface ActivityState {
   changed: Set<string>;
   generatedStreams: Set<string>;
   rrHeartRateSelected?: boolean;
-  refreshSuuntoHeartRate?: (activity: ActivityInterface, boundary: ImportedHeartRateBoundary) => void;
   heartRateBoundary?: ImportedHeartRateBoundary;
 }
 
@@ -213,11 +213,9 @@ function invalidateSuuntoHeartRate(activity: ActivityInterface, owner: ActivityS
   if (source === 'suunto:RR:heart-rate') activity.removeStream(heart);
 }
 
-/** Install the source-specific HR refresh only when the Suunto decoder has been loaded. */
-export function registerSuuntoHeartRateRefresh(activity: ActivityInterface, refresh: NonNullable<ActivityState['refreshSuuntoHeartRate']>,
-  selected: boolean, boundary: ImportedHeartRateBoundary): void {
+/** Retain the source-specific HR selection intent independently of active stream membership. */
+export function registerSuuntoHeartRateRefresh(activity: ActivityInterface, selected: boolean, boundary: ImportedHeartRateBoundary): void {
   const owner = state(activity);
-  owner.refreshSuuntoHeartRate = refresh;
   owner.rrHeartRateSelected = selected;
   owner.heartRateBoundary = boundary;
 }
@@ -225,12 +223,12 @@ export function registerSuuntoHeartRateRefresh(activity: ActivityInterface, refr
 export function refreshEditedSuuntoHeartRate(activity: ActivityInterface): void {
   const owner = states.get(activity);
 
-  if (!owner?.rrHeartRateSelected || !owner.changed.has(DataIBI.type) || !owner.heartRateBoundary || !owner.refreshSuuntoHeartRate) return;
+  if (!owner?.rrHeartRateSelected || !owner.changed.has(DataIBI.type) || !owner.heartRateBoundary) return;
   const heart = activity.getAllStreams().find(stream => stream.type === DataHeartRate.type);
 
   if (heart && isInternalStream(heart) && heart.getNativeTimingEvidence()?.sourceId === 'suunto:RR:heart-rate')
     withCalculationPreparation(activity, () => activity.removeStream(heart));
-  owner.refreshSuuntoHeartRate(activity, owner.heartRateBoundary);
+  refreshSuuntoHeartRate(activity, owner.heartRateBoundary);
 }
 
 /** Copy calculation ownership without sharing mutable state or retaining source activity objects. */
@@ -239,14 +237,13 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const generated = new Set(prior?.generatedStreams);
   const changed = new Set(prior?.changed);
   const initialized = prior?.initialized ?? false, stale = prior?.stale ?? false;
-  const selected = prior?.rrHeartRateSelected, refresh = prior?.refreshSuuntoHeartRate;
+  const selected = prior?.rrHeartRateSelected;
   const boundary = prior?.heartRateBoundary;
 
   return (target, terminal, clone) => {
     const owner = state(target);
     owner.generatedStreams = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.rrHeartRateSelected = selected;
-    owner.refreshSuuntoHeartRate = refresh;
     const time = boundary?.time === undefined ? undefined : boundary.time + (transform?.shift ?? 0);
     owner.heartRateBoundary = boundary && (time === terminal || !transform ? { ...boundary, time, index: time === undefined ? boundary.index : Math.round(time / 1000) } : {
       index: -1, independentEligible: false
@@ -264,11 +261,11 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 export function requalifyCroppedHeartRate(activity: ActivityInterface): void {
   const owner = states.get(activity);
 
-  if (owner?.rrHeartRateSelected && owner.refreshSuuntoHeartRate) owner.changed.add(DataIBI.type);
+  if (owner?.rrHeartRateSelected) owner.changed.add(DataIBI.type);
 }
 
 function hasCalculatedState(activity: ActivityInterface, owner = states.get(activity)): boolean {
-  return !!(owner?.initialized || owner?.stale || trainingStressScoreEvaluations.has(activity) || activity.getStat(DataDurabilityEvidence.type) || activity.getStat(DataThreeDimensionalStrainEvidence.type));
+  return !!(owner?.initialized || owner?.stale || generatedStatOwnership(activity)?.size || trainingStressScoreEvaluations.has(activity) || activity.getStat(DataDurabilityEvidence.type) || activity.getStat(DataThreeDimensionalStrainEvidence.type));
 }
 
 function recordingEdited(activity: ActivityInterface, type: string, recording = true): void {
@@ -582,4 +579,50 @@ export function refreshParentEvents(activity: ActivityInterface, generate: (even
     if (curve) event.powerCurve = curve;
     eventStale.set(event, false);
   }
+}
+
+/** Serializable ownership is independent of cached evaluations and private parser calibration. */
+export interface ActivityCalculationStateJSON {
+  initialized: boolean;
+  stale: boolean;
+  changed: string[];
+  generatedStreams: string[];
+}
+
+export interface SuuntoHeartRateSelectionJSON {
+  selected: boolean;
+  boundary: ImportedHeartRateBoundary;
+}
+
+export function activityCalculationStateToJSON(activity: ActivityInterface): ActivityCalculationStateJSON | undefined {
+  const owner = states.get(activity);
+
+  if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size) return undefined;
+
+  return { initialized: owner.initialized, stale: owner.stale, changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
+}
+
+export function suuntoHeartRateSelectionToJSON(activity: ActivityInterface): SuuntoHeartRateSelectionJSON | undefined {
+  const owner = states.get(activity);
+
+  if (owner?.rrHeartRateSelected === undefined || !owner.heartRateBoundary) return undefined;
+
+  const boundary = owner.heartRateBoundary;
+
+  return { selected: owner.rrHeartRateSelected, boundary: { ...boundary, closing: boundary.closing && { ...boundary.closing } } };
+}
+
+export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON, summaryOnly = false): void {
+  const owner = state(activity);
+  owner.initialized = json.initialized;
+  owner.stale = json.stale;
+  owner.changed = new Set(json.changed);
+  const available = new Set(activity.getAllStreams().map(stream => stream.type));
+
+  if (!summaryOnly && json.generatedStreams.some(type => !available.has(type))) throw new RangeError('Native generated stream has no corresponding recording');
+  owner.generatedStreams = new Set(json.generatedStreams.filter(type => available.has(type)));
+}
+
+export function restoreEventStaleState(event: EventInterface, stale: boolean): void {
+  eventStale.set(event, stale);
 }

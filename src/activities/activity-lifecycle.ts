@@ -4,7 +4,7 @@ import { ActivityParsingOptions } from './activity-parsing-options';
 import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowRecordingBounds, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
-import { activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
+import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
@@ -47,22 +47,6 @@ export interface PreciseCropOptions { start: number; end: number }
 /** Offset alignment locates the source activity's start on the destination elapsed clock. */
 export interface StreamTransferOptions { alignment?: 'absolute' | 'relative' | { offsetMs: number } }
 
-// Only serializable metadata and compact stat values pass through this copy.
-// Recording storage and activity ownership have their own explicit operations.
-function copyValue<T>(value: T): T {
-  if (Array.isArray(value)) {
-    // SAFETY: Array elements in this serializable DTO retain their original types.
-    return value.map(item => copyValue(item)) as T;
-  }
-
-  if (value instanceof Object) {
-    // SAFETY: The DTO's keys and recursively copied values preserve its input shape.
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, copyValue(item)])) as T;
-  }
-
-  return value;
-}
-
 const retainedStatTypes = new Set([DataFTP.type, DataMaxHRSetting.type, DataPoolLength.type, DataSportProfileName.type, DataWeight.type, DataAge.type, DataGender.type, DataDescription.type]);
 
 function copyStats(source: StatsClassInterface, target: StatsClassInterface, partial = false): void {
@@ -70,7 +54,7 @@ function copyStats(source: StatsClassInterface, target: StatsClassInterface, par
     const generated = isGeneratedStat(source, type);
 
     if (partial && (!retainedStatTypes.has(type) || generated)) continue;
-    const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copyValue(stat.toJSON()[type]));
+    const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copySerializableMetadata(stat.toJSON()[type]));
     target.addStat(copy);
 
     if (generated) markGeneratedStat(target, type, copy);
@@ -79,23 +63,23 @@ function copyStats(source: StatsClassInterface, target: StatsClassInterface, par
 
 function cloneLap(source: LapInterface, start = +source.startDate, end = +source.endDate, partial = start !== +source.startDate || end !== +source.endDate): Lap {
   const lap = new Lap(new Date(start), new Date(end), source.lapId, source.type);
-  lap.timingValidity = copyValue(source.timingValidity);
+  lap.timingValidity = copySerializableMetadata(source.timingValidity);
   copyStats(source, lap, partial);
 
-  if (partial || source.sourceLap) lap.sourceLap = Object.freeze(copyValue(source.sourceLap ?? source.toJSON()));
+  if (partial || source.sourceLap) lap.sourceLap = Object.freeze(copySerializableMetadata(source.sourceLap ?? source.toJSON()));
 
   return lap;
 }
 
 function cloneSwimLength(source: SwimLengthInterface, start = +source.startDate, end = +source.endDate, partial = false): SwimLength {
-  const original = copyValue(source.toJSON());
+  const original = copySerializableMetadata(source.toJSON());
 
   const length = SwimLength.fromJSON(partial ? {
     ...original, startDate: start, endDate: end, strokes: null, elapsedTime: null, timerTime: null,
     distance: null, avgSpeed: null, avgCadence: null, avgHeartRate: null, maxHeartRate: null, swolf: null, calories: null
   } : original);
 
-  if (partial || source.sourceLength) length.sourceLength = Object.freeze(copyValue(source.sourceLength ?? original));
+  if (partial || source.sourceLength) length.sourceLength = Object.freeze(copySerializableMetadata(source.sourceLength ?? original));
 
   return length;
 }
@@ -125,7 +109,7 @@ function copyEvent(event: DataEvent, time = event.timestamp): DataEvent {
       return new DataRiderPositionChangeEvent(time, position);
   }
 
-  return activityEventFromJSON(copyValue(event.toJSON())).setValue(time);
+  return activityEventFromJSON(copySerializableMetadata(event.toJSON())).setValue(time);
 }
 
 const timerTypes = [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type];
@@ -173,7 +157,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
     if (pool) recordedPoolHeartRate.add(target);
     else recordedPoolHeartRate.delete(target);
 
-    if (clone && evaluations) trainingStressScoreEvaluations.set(target, copyValue(evaluations));
+    if (clone && evaluations) trainingStressScoreEvaluations.set(target, copySerializableMetadata(evaluations));
   };
 }
 
@@ -201,7 +185,7 @@ export function cloneActivity(source: ActivityInterface): Activity {
   validateReplacements(originals, streams);
 
   const target = new Activity(new Date(+source.startDate), new Date(+source.endDate), source.type,
-    creatorFromJSON(copyValue(source.creator.toJSON())), new ActivityParsingOptions(source.parseOptions), source.name);
+    creatorFromJSON(copySerializableMetadata(source.creator.toJSON())), new ActivityParsingOptions(source.parseOptions), source.name);
 
   const id = source.getID();
 
@@ -211,10 +195,10 @@ export function cloneActivity(source: ActivityInterface): Activity {
   if (source.powerCurve) {
     const curve = target.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
     target.powerCurve = curve instanceof DataPowerCurve && source.powerCurve === source.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)
-      ? curve : new DataPowerCurve(copyValue(source.powerCurve.toJSON()[DataPowerCurve.type]));
+      ? curve : new DataPowerCurve(copySerializableMetadata(source.powerCurve.toJSON()[DataPowerCurve.type]));
   }
 
-  target.intensityZones = source.intensityZones.map(zone => intensityZonesFromJSON(copyValue(zone.toJSON())));
+  target.intensityZones = source.intensityZones.map(zone => intensityZonesFromJSON(copySerializableMetadata(zone.toJSON())));
 
   for (const lap of source.getLaps()) {
     const clone = cloneLap(lap);
@@ -351,7 +335,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     const index = whole ? clone.lapIndex : lapIndex || null;
 
     if (index !== clone.lapIndex) {
-      clone.sourceLength ??= Object.freeze(copyValue(length.toJSON()));
+      clone.sourceLength ??= Object.freeze(copySerializableMetadata(length.toJSON()));
       clone.lapIndex = index;
     }
 
@@ -488,7 +472,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
         target.removeStat(type);
 
         if (stat) {
-          const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copyValue(stat.toJSON()[type]));
+          const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copySerializableMetadata(stat.toJSON()[type]));
           target.addStat(copy);
 
           if (isGeneratedStat(source, type)) markGeneratedStat(target, type, copy);

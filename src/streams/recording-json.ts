@@ -40,6 +40,8 @@ export interface StreamProjectionJSON {
   /** Deliberate compatibility transformation, distinct from a prepared fill or filter. */
   transform?: RecordingValuesJSON;
   heartRateZero?: true;
+  /** Historical grid cropping omits partially retained interval weights. */
+  legacyIntervalSupport?: true;
   boundary?: { index: number; value: number | null };
   boundaryOnly?: true;
 }

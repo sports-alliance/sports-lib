@@ -5,7 +5,7 @@ import type { NativeSample, NativeTimingEvidence, SampleEvidence } from './nativ
 import { Stream, StreamIntervalSupport } from './stream';
 import { projectIntervalSupport } from './stream-internal';
 import type { StreamInterface } from './stream.interface';
-import { cloneRecording, isInternalStream, isNativeStream, isRawIBI, nativeIBI, recordedGrid, legacyIntervalSupport } from './stream-views';
+import { cloneRecording, isInternalStream, isNativeStream, isRawIBI, nativeIBI, recordedGrid, unfilledGrid, legacyIntervalSupport } from './stream-views';
 
 export interface RecordingWindow { start: number; end: number }
 
@@ -127,19 +127,33 @@ export function transformRecording(stream: StreamInterface, transform: Recording
   const samples = transformSamples(stream.type, source.getSamples(), intersectRecordingWindow(source.getNativeTimingEvidence(), transform));
 
   if (isRawIBI(stream)) return IBIStream.fromRetainedBeats(factory, samples, timing);
-  let projection = legacy?.values;
+  let projection = legacy?.values, support = legacy?.support;
+  let legacyProjection = !!legacy;
 
-  if (!projection && !transform.window && transform.shift % 1000 === 0) {
-    const values: (number | null)[] = Array(length).fill(null);
-    recordedGrid(stream).forEach((value, index) => {
-      const target = index + transform.shift / 1000;
+  if (!legacy && !transform.window && transform.shift % 1000 === 0) {
+    const shiftGrid = (values: readonly (number | null)[]): (number | null)[] => {
+      const shifted: (number | null)[] = Array(length).fill(null);
+      values.forEach((value, index) => {
+        const target = index + transform.shift / 1000;
 
-      if (target >= 0 && target < length) values[target] = value;
-    });
-    projection = values;
+        if (target >= 0 && target < length) shifted[target] = value;
+      });
+
+      return shifted;
+    };
+    // A clipped source-specific display projection may outlive its original endpoints.
+
+    projection = shiftGrid(unfilledGrid(stream));
+
+    if (isInternalStream(stream) && stream.hasLegacyIntervalProjection()) {
+      legacyProjection = true;
+      const original = stream.getUnfilteredIntervalSupport();
+
+      if (original) support = { direction: original.direction, durations: shiftGrid(original.durations) };
+    }
   }
 
-  const result = factory.createLifecycleRecording(samples, timing, length, projection, legacy?.support ?? projectIntervalSupport(samples, length, projectionEnd), projectionEnd);
+  const result = factory.createLifecycleRecording(samples, timing, length, projection, legacyProjection ? support : projectIntervalSupport(samples, length, projectionEnd), projectionEnd, legacyProjection);
 
   if (!legacy) result.reprojectHeartRateZero();
 

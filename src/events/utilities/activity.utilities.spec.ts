@@ -439,7 +439,7 @@ describe('Activity Utilities', () => {
     activity.addLap(lap2);
 
     // When serialize
-    const activitySerialized = activity.toJSON();
+    const activitySerialized = activity.toJSON({ format: 'legacy' });
 
     // Then
     expect(activitySerialized.name).toBeNull();
@@ -532,7 +532,7 @@ describe('Activity Utilities', () => {
     activity.addStream(new IBIStream([823, 823, 823]));
     activity.addStream(new Stream(DataDistance.type, [0, 9, null, 30]));
 
-    const activitySerialized = activity.toJSON();
+    const activitySerialized = activity.toJSON({ format: 'legacy' });
     const timeStream = (activitySerialized.streams as StreamJSONInterface[]).find(s => s.type === DataTime.type);
 
     expect(timeStream?.data).toEqual([0, 1, null, 3]);
@@ -547,7 +547,7 @@ describe('Activity Utilities', () => {
     );
     activity.addStream(new IBIStream([823, 823, 823]));
 
-    const activitySerialized = activity.toJSON();
+    const activitySerialized = activity.toJSON({ format: 'legacy' });
     const timeStream = (activitySerialized.streams as StreamJSONInterface[]).find(s => s.type === DataTime.type);
     const activityDeserialized = EventImporterJSON.getActivityFromJSON(activitySerialized);
 

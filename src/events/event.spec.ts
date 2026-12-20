@@ -4,6 +4,7 @@ import { Activity } from '../activities/activity';
 import { Creator } from '../creators/creator';
 import { ActivityTypes } from '../activities/activity.types';
 import { FileType } from './adapters/file-type.enum';
+import { Privacy } from '../privacy/privacy.class.interface';
 import { EventJSONInterface } from './event.json.interface';
 import { DataActivityTypes } from '../data/data.activity-types';
 import { DataDeviceNames } from '../data/data.device-names';
@@ -55,18 +56,19 @@ describe('Event', () => {
     const activity = new Activity(d1, d2, ActivityTypes.Running, new Creator('Test'));
     event.addActivity(activity);
     event.setID('123');
-    expect(event.toJSON()).toEqual({
+    expect(event.toJSON({ format: 'legacy' })).toEqual({
       name: 'Test',
       description: 'Test',
       isMerge: false,
       powerCurve: null,
-      privacy: 'private',
+      privacy: Privacy.Private,
       srcFileType: FileType.FIT,
       stats: {},
-      activities: [activity.toJSON()],
+      activities: [activity.toJSON({ format: 'legacy' })],
       startDate: d1.getTime(),
       endDate: d2.getTime()
-    } as EventJSONInterface);
+    } satisfies EventJSONInterface);
+    expect(event.toJSON()).toMatchObject({ schemaVersion: 1, id: '123' });
   });
 
   it('should normalize single activity type aliases when formatting type string', () => {

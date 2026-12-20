@@ -40,7 +40,7 @@ export class EventExporterGPX implements EventExporter {
       const recording = gpxRecordingSegments(activity, this.timing);
 
       if (!recording) continue;
-      const { clock, segments } = recording;
+      const { segments } = recording;
 
       const encoded = segments.map(points => new Segment(points.map(point => {
         const fields: Record<string, number> = {}, extensions: Record<string, number | Record<string, number>> = {};
@@ -64,7 +64,7 @@ export class EventExporterGPX implements EventExporter {
         const xmlPoint: GPXPointObject = { attributes: { lat: point.latitude, lon: point.longitude } };
 
         if (elevation !== undefined) xmlPoint.ele = elevation;
-        xmlPoint.time = gpxRecordingTimestamp(activity, clock, point);
+        xmlPoint.time = gpxRecordingTimestamp(activity, point);
 
         if (Object.keys(extensions).length) xmlPoint.extensions = extensions;
 

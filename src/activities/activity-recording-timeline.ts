@@ -47,7 +47,7 @@ export function recordingDateOffset(originFractionMs: number, elapsed: number): 
 // A rebase may subtract two long elapsed offsets before validating a short
 // retained window. Bound only the integral Date projection by the arithmetic
 // precision of the maximum supported compatibility grid (under 3 ns).
-const DATE_PROJECTION_ROUNDOFF_MS = Number.EPSILON * MAX_JSON_STREAM_VALUES * 1000;
+export const DATE_PROJECTION_ROUNDOFF_MS = Number.EPSILON * MAX_JSON_STREAM_VALUES * 1000;
 
 /** A retained source row can have a tiny negative Date-offset from the same rebasing arithmetic. */
 export function isSourceDateOffset(offset: number): boolean {

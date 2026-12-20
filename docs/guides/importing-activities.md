@@ -1740,6 +1740,10 @@ DeviceLog JSON retains source-timed direct sensor observations, including the or
 qualifying IBI-derived HR override supplies the consumer stream. See [Suunto DeviceLog observations](native-streams.md#suunto-devicelog-observations)
 for source identity, GPS evidence, pause boundaries and the raw-beat distinction.
 
+`EventImporterSuuntoSML.getFromXML` preserves the XML sample timestamp and supported `True`/`False` pause fields.
+`EventImporterSuuntoSML.getFromJSONString` supports the nested `suunto/sml` sample and beat-batch envelope. See
+[Suunto SML observations](native-streams.md#suunto-sml-observations) for original source clock and selection behavior.
+
 Suunto JSON/SML activity and lap windows without `PauseDuration` supply active time, not elapsed time.
 Elapsed time comes from the owning interval; an explicit elapsed/pause pair retains its supplied semantics.
 Negative pauses are never emitted. An impossible active summary can be recovered from an explicit Activity start

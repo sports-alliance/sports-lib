@@ -26,10 +26,10 @@ import { parseXMLPointTime, XMLPointTime } from '../xml-native-records';
 import type { SuuntoSampleMapper } from './importer.suunto.json';
 import type { SuuntoTimingSource } from './suunto-timing';
 
-/** Values supplied in a DeviceLog JSON record, including unmapped sensor payload. */
-export type SuuntoJSONValue = string | number | boolean | null | SuuntoJSONValue[] | SuuntoJSONRecord;
+import { isJSONRecord } from './suunto-source-values';
+import type { SuuntoJSONValue, SuuntoJSONRecord, SuuntoSourceRecord } from './suunto-source-values';
 
-export interface SuuntoJSONRecord { [key: string]: SuuntoJSONValue }
+export type { SuuntoJSONValue, SuuntoJSONRecord } from './suunto-source-values';
 
 interface SourceRecord {
   sample: SuuntoJSONRecord;
@@ -78,9 +78,7 @@ function compareTime(a: XMLPointTime, b: XMLPointTime): number {
 }
 
 /** Compare the complete supplied non-clock payload, regardless of selected metrics or object key order. */
-export function isJSONRecord(value: SuuntoJSONValue | undefined): value is SuuntoJSONRecord {
-  return value !== null && value !== undefined && Object(value) === value && !Array.isArray(value);
-}
+
 
 function canonical(value: SuuntoJSONValue): SuuntoJSONValue {
   if (Array.isArray(value)) return value.map(canonical);
@@ -95,15 +93,23 @@ function canonical(value: SuuntoJSONValue): SuuntoJSONValue {
   return value;
 }
 
-export function readSuuntoRecords(samples: SuuntoJSONRecord[]): SourceRecord[] {
+export function readSuuntoRecords(samples: SuuntoJSONRecord[], sourceRecords?: readonly SuuntoSourceRecord[]): SourceRecord[] {
   const records: SourceRecord[] = [];
   const snapshots = new Map<string, number>();
 
-  for (let sourceRecordId = 0; sourceRecordId < samples.length; sourceRecordId++) {
-    const sample = samples[sourceRecordId];
+  if (sourceRecords && (sourceRecords.length !== samples.length || new Set(sourceRecords.map(record => record.sourceRecordId)).size !== samples.length ||
+    sourceRecords.some(record => !Number.isSafeInteger(record.sourceRecordId) || record.sourceRecordId < 0 ||
+      record.precisionMs !== undefined && (!Number.isFinite(record.precisionMs) || record.precisionMs <= 0)))) throw new RangeError('Invalid adapter source record identities');
+
+  for (let index = 0; index < samples.length; index++) {
+    const sample = samples[index];
+    const source = sourceRecords?.[index];
+    const sourceRecordId = source?.sourceRecordId ?? index;
     const timing = pointTime(sample.TimeISO8601);
 
     if (!timing) continue;
+
+    if (source?.precisionMs !== undefined) timing.precisionMs = source.precisionMs;
 
     const payload = Object.fromEntries(
       Object.entries(sample).filter(([key]) => key !== 'TimeISO8601' && key !== 'UTC' && key !== 'Time')
@@ -150,10 +156,18 @@ function relativeTime(raw: SuuntoJSONValue | undefined, origin: number, fallback
 }
 
 /** Work on a small relative clock so the header's sub-millisecond digits survive beat accumulation. */
-export function readSuuntoRRIntervals(data: readonly SuuntoJSONValue[], batches: Parameters<typeof collectRRIntervals>[0] | undefined,
+type SuuntoRRBatch = Parameters<typeof collectRRIntervals>[0][number] & { sourceTimeISO8601?: string };
+
+export function readSuuntoRRIntervals(data: readonly SuuntoJSONValue[], batches: readonly SuuntoRRBatch[] | undefined,
   rawHeader: SuuntoJSONValue | undefined, origin: number): RRIntervalSample[] {
   const anchor = relativeTime(rawHeader, origin, origin);
-  const relative = batches?.map(batch => ({ time: batch.time !== null && Number.isFinite(batch.time) ? batch.time - origin : null, intervals: batch.intervals }));
+
+  const relative = batches?.map(batch => {
+    const source = pointTime(batch.sourceTimeISO8601);
+    const time = source ? source.timestamp - origin + source.fraction : batch.time !== null && Number.isFinite(batch.time) ? batch.time - origin : null;
+
+    return { time, intervals: batch.intervals };
+  });
 
   return collectRRIntervals(relative ?? [{ time: anchor, intervals: data }], anchor);
 }

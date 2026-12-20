@@ -77,8 +77,8 @@ import { DataStamina, DataStaminaMin } from '../../../../data/data.stamina';
 import { DataDepthMax } from '../../../../data/data.depth-max';
 import { DataEstimatedSustainableDistance, DataEstimatedSustainableDistanceMin } from '../../../../data/data.estimated-sustainable-distance';
 import { SuuntoSettingsMapper, SuuntoIntensityZonesMapper } from './suunto-source-mappings';
-import type { SuuntoJSONValue, SuuntoJSONRecord } from './suunto-native-records';
-import { isJSONRecord } from './suunto-native-records';
+import type { SuuntoJSONValue, SuuntoJSONRecord } from './suunto-source-values';
+import { isJSONRecord } from './suunto-source-values';
 
 function getNonnegativeNumber(value: SuuntoJSONValue | undefined): number | undefined {
   if (!isNumberOrString(value) || !String(value).trim()) return undefined;

@@ -1,7 +1,7 @@
 # Native timestamped activity streams (24.0 foundation)
 
 The native stream foundation introduces activity-relative milliseconds and preserves supplied observations before
-projection. FIT, GPX, TCX and Suunto DeviceLog JSON activity imports now retain native observations and source evidence. Other import adapters,
+projection. FIT, GPX, TCX, Suunto DeviceLog JSON and Suunto SML activity imports now retain native observations and source evidence. Other import adapters,
 editing, transfer and versioned native JSON are continuing data-preservation work. Existing calculations still use
 their established compatibility representations pending the native calculation migration.
 
@@ -178,6 +178,24 @@ Legacy cumulative IBI arrays continue to work. Full and selective imports retain
 observations and compatibility fill clock. Reparse original DeviceLog JSON to recover this evidence from older projected
 activity JSON. Native serialization and transfer remain subsequent data-preservation work. The synchronous `SuuntoSampleMapper`
 export retains the established field mapping and conversion contract. Suunto JSON native collection and summary mapping load asynchronously when requested.
+
+## Suunto SML observations
+
+The XML adapter retains the supplied UTC timestamp text or combines a supplied elapsed `Time` with its first valid
+UTC anchor (or a valid header timestamp when UTC is absent). The XML numeric clock's decimal precision is retained,
+independently of the anchor precision. XML `Pause.State` values `True` and `False` are normalized only within the
+supported SML pause field. Other malformed state representations and exact conflicting timestamps retain the existing
+invalid timing protections. Repeated state representations are idempotent. XML continues to use its existing header
+sport authority, and its synthetic activity marker has no sensor observations.
+
+The SML JSON envelope accepts independently encoded string and object `Attributes`. An envelope row can contain a
+sensor sample, an RR batch, both or neither. Recoverable malformed attributes do not discard adjacent valid samples
+or subsequent batches. Original source row ordinals, including positions separated by RR-only rows, remain accessible
+on native sensor observations. A separately supplied UTC clock remains independent. Timed beat batches retain their
+fractional source anchor; untimed intervals retain the existing cumulative behavior. Direct/derived HR selection and
+raw IBI eligibility continue to use the shared DeviceLog path. Full and selective reads retain the same requested
+observations, pause ranges and beat-ending times. Reparse original SML files for these observations; the legacy activity
+JSON projection cannot recover discarded timing evidence.
 
 ## Checkpoint comparisons
 

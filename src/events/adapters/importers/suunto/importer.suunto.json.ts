@@ -50,7 +50,12 @@ import { DataEstimatedSustainableDistance } from '../../../../data/data.estimate
 
 import { SuuntoSampleMapper as sourceSampleMapper, SuuntoSettingsMapper, SuuntoIntensityZonesMapper } from './suunto-source-mappings';
 
+import type { SuuntoSourceRecord } from './suunto-source-values';
+
 export class EventImporterSuuntoJSON {
+  /** @internal Retain original positions and precision supplied by the SML adapter. */
+  static getFromJSONString(jsonString: string, options: ActivityParsingOptions | undefined, sourceRecords: readonly SuuntoSourceRecord[]): Promise<EventInterface>;
+
   /** Import recorded timer events and leg-owned zones. Workout speed limits are
    * shared only across one sport; mixed-sport legs require their own limits.
    * Window active time is distinct from elapsed time. Contradictory timing needs
@@ -62,9 +67,12 @@ export class EventImporterSuuntoJSON {
    * timestamped Activity summary in the final leg and cannot move an explicit lap endpoint.
    * Cross-leg laps stay on their ending activity. All-diving workout summaries
    * exclude terrain metrics after the header merge, preserving source streams. */
+  static getFromJSONString(jsonString: string, options?: ActivityParsingOptions): Promise<EventInterface>;
+
   static getFromJSONString(
     jsonString: string,
-    options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT
+    options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
+    sourceRecords?: readonly SuuntoSourceRecord[]
   ): Promise<EventInterface> {
     return import('./suunto-native-records').then(({ readSuuntoRecords, selectSuuntoRecords, suuntoPauseRanges, readSuuntoRRIntervals, selectSuuntoRR, addSuuntoNativeStreams, getStats, setIntensityZones, getSettings, readSuuntoTimingSource, resolveSuuntoTiming, resolveSuuntoMultisportLaps }) => {
       const eventJSONObject = JSON.parse(jsonString);
@@ -316,7 +324,7 @@ export class EventImporterSuuntoJSON {
         });
       }
 
-      const records = readSuuntoRecords(eventJSONObject.DeviceLog.Samples);
+      const records = readSuuntoRecords(eventJSONObject.DeviceLog.Samples, sourceRecords);
       const wantsIBI = isStreamTypeAllowedForImport('IBI', streamSelection);
       // HR contributes to the historical fill clock of these sensors even when
       // only that sensor is requested. An IBI-only query still skips HR filtering.

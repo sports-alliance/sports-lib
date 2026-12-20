@@ -172,6 +172,9 @@ async function verifyModuleFormats() {
   const cjsExports = require(packageJson.name);
   const suuntoImplementationPath = require.resolve(path.join(packageRoot, 'lib/cjs/events/adapters/importers/suunto/suunto-native-records.js'));
   assert.equal(require.cache[suuntoImplementationPath], undefined, 'Loading the package root must defer Suunto native collection');
+  const smlNormalizationPath = require.resolve(path.join(packageRoot, 'lib/cjs/events/adapters/importers/suunto/suunto-sml-normalization.js'));
+  assert.equal(require.cache[smlNormalizationPath], undefined, 'Loading the package root must defer SML normalization');
+  assert.equal(require.cache[require.resolve('fast-xml-parser')], undefined, 'Loading the package root must defer the SML XML parser');
   const esmMetrics = await import(`${packageJson.name}/metrics`);
   const cjsMetrics = require(`${packageJson.name}/metrics`);
   assert.deepEqual(Object.keys(esmMetrics).sort(), Object.keys(cjsMetrics).sort(), 'Metrics module formats differ');
@@ -1257,7 +1260,8 @@ async function verifySportsLibFacadeStartup(temporaryDirectory) {
   const streamGrowth = Math.max(0, streamBytes - 2_617);
   assertInputsExcluded(initialOutputs, [
     '/events/adapters/importers/suunto/suunto-summary.js',
-    '/events/adapters/importers/suunto/suunto-native-records.js'
+    '/events/adapters/importers/suunto/suunto-native-records.js',
+    '/events/adapters/importers/suunto/suunto-sml-normalization.js'
   ]);
   assertActivityMetadataBudget(initialOutputs);
   assert.ok(

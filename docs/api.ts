@@ -76,6 +76,7 @@ export { SportsLib } from '../src/index';
 /**
  * Suunto SML imports load the XML parser when getFromXML is called; failures reject its promise.
  * JSON imports and ordinary package imports do not load the XML parser.
+ * SML retains fractional sample and beat clocks, original source positions and supported pause representations.
  * @category Import and export
  */
 export { EventImporterSuuntoSML } from '../src/events/adapters/importers/suunto/importer.suunto.sml';

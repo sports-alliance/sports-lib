@@ -53,9 +53,6 @@ import { SuuntoSampleMapper as sourceSampleMapper, SuuntoSettingsMapper, SuuntoI
 import type { SuuntoSourceRecord } from './suunto-source-values';
 
 export class EventImporterSuuntoJSON {
-  /** @internal Retain original positions and precision supplied by the SML adapter. */
-  static getFromJSONString(jsonString: string, options: ActivityParsingOptions | undefined, sourceRecords: readonly SuuntoSourceRecord[]): Promise<EventInterface>;
-
   /** Import recorded timer events and leg-owned zones. Workout speed limits are
    * shared only across one sport; mixed-sport legs require their own limits.
    * Window active time is distinct from elapsed time. Contradictory timing needs
@@ -67,8 +64,17 @@ export class EventImporterSuuntoJSON {
    * timestamped Activity summary in the final leg and cannot move an explicit lap endpoint.
    * Cross-leg laps stay on their ending activity. All-diving workout summaries
    * exclude terrain metrics after the header merge, preserving source streams. */
-  static getFromJSONString(jsonString: string, options?: ActivityParsingOptions): Promise<EventInterface>;
+  static getFromJSONString(jsonString: string, options?: ActivityParsingOptions): Promise<EventInterface> {
+    return SuuntoJSONReader.getFromJSONString(jsonString, options);
+  }
+}
 
+/** Internal adapter entry retaining original SML source positions and precision. */
+export function getSuuntoFromAdapterJSONString(jsonString: string, options: ActivityParsingOptions, sourceRecords: readonly SuuntoSourceRecord[]): Promise<EventInterface> {
+  return SuuntoJSONReader.getFromJSONString(jsonString, options, sourceRecords);
+}
+
+class SuuntoJSONReader {
   static getFromJSONString(
     jsonString: string,
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
@@ -133,10 +139,8 @@ export class EventImporterSuuntoJSON {
       // Create the activities
       const activities: ActivityInterface[] = activityStartEventSamples.map(
         (activityStartEventSample: any, index: number): ActivityInterface => {
-          // If no stop event, use the last sample time as end date
-          const lastSampleTime =
-            eventJSONObject.DeviceLog.Samples[eventJSONObject.DeviceLog.Samples.length - 1].TimeISO8601;
-          const fallbackEndTime = stopEventSample ? stopEventSample.TimeISO8601 : lastSampleTime;
+          // An explicit stop owns the endpoint; otherwise use the latest valid source clock.
+          const fallbackEndTime = stopEventSample ? stopEventSample.TimeISO8601 : timingSource.lastSampleTime;
 
           const activity = new Activity(
             new Date(activityStartEventSample.TimeISO8601),
@@ -340,7 +344,7 @@ export class EventImporterSuuntoJSON {
         const fallbackDuration = !activityStartEventSamples.length ? Number(eventJSONObject.DeviceLog.Header?.Duration) * 1000 : undefined;
         const rawNext = activityStartEventSamples[index + 1]?.TimeISO8601;
         const final = index === activities.length - 1;
-        const rawStop = activityStartEventSamples.length && final ? stopEventSample?.TimeISO8601 ?? eventJSONObject.DeviceLog.Samples[eventJSONObject.DeviceLog.Samples.length - 1]?.TimeISO8601 : undefined;
+        const rawStop = activityStartEventSamples.length && final ? stopEventSample?.TimeISO8601 ?? timingSource.lastSampleTime : undefined;
         const { owned, terminal } = selectSuuntoRecords(records, activity, rawStart, rawNext, rawStop, fallbackDuration);
 
         activity.addStat(new DataFusedLocation(owned.some(({ sample }) => this.hasFusedLocData(sample)) || terminal.some(({ sample }) => this.hasFusedLocData(sample))));
@@ -426,6 +430,10 @@ export class EventImporterSuuntoJSON {
   }
 
   private static addTimerEvents(activity: ActivityInterface, source: SuuntoTimingSource, bounds: { start: number; end: number }, final: boolean): void {
+    // Independent valid events remain visible when other states are malformed.
+    // Contradictory states at one instant cannot establish a timer transition.
+    if (source.contradictoryPauseStates) return;
+
     const origin = +activity.startDate;
     let inheritedPause = false;
     let started = false;

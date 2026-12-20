@@ -220,7 +220,7 @@ export * from './events/adapters/importers/fit/importer.fit';
 export * from './events/adapters/importers/gpx/importer.gpx';
 export * from './events/adapters/importers/json/importer.json';
 
-export * from './events/adapters/importers/suunto/importer.suunto.json';
+export { EventImporterSuuntoJSON, SuuntoSampleMapper, SuuntoSettingsMapper, SuuntoIntensityZonesMapper } from './events/adapters/importers/suunto/importer.suunto.json';
 
 export * from './events/adapters/importers/suunto/importer.suunto.sml';
 export * from './events/adapters/importers/tcx/importer.tcx';

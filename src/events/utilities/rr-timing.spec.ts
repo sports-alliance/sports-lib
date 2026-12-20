@@ -10,6 +10,20 @@ describe('R-R batch timing', () => {
       ]).map(sample => sample.time)
     ).toEqual([800, 1700, 2700, 3550]);
   });
+  it('orders disjoint reversed groups while keeping untimed continuations attached', () => {
+    const earlier = [{ time: 0, intervals: [800] }, { time: null, intervals: [900] }];
+    const later = [{ time: 5000, intervals: [1000] }, { time: null, intervals: [850] }];
+    const expected = [800, 1700, 6000, 6850];
+    expect(collectRRIntervals([...earlier, ...later]).map(sample => sample.time)).toEqual(expected);
+    expect(collectRRIntervals([...later, ...earlier]).map(sample => sample.time)).toEqual(expected);
+  });
+
+  it('leaves reversed overlaps and repeated anchors on the existing source cursor', () => {
+    expect(collectRRIntervals([{ time: 1000, intervals: [800] }, { time: 0, intervals: [1200] }]).map(sample => sample.time)).toEqual([1800, 3000]);
+    expect(collectRRIntervals([{ time: 5000, intervals: [800] }, { time: 0, intervals: [800] }, { time: 0, intervals: [1000] }]).map(sample => sample.time)).toEqual([5800, 6600, 7600]);
+    expect(collectRRIntervals([{ time: null, intervals: [800] }, { time: 5000, intervals: [900] }, { time: 0, intervals: [800] }], 1000).map(sample => sample.time)).toEqual([1800, 5900, 6700]);
+  });
+
   it('retains an explicit timestamp advance and continues untimed subsequent batches', () => {
     expect(
       collectRRIntervals([

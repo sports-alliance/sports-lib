@@ -185,14 +185,20 @@ The XML adapter retains the supplied UTC timestamp text or combines a supplied e
 UTC anchor (or a valid header timestamp when UTC is absent). The XML numeric clock's decimal precision is retained,
 independently of the anchor precision. XML `Pause.State` values `True` and `False` are normalized only within the
 supported SML pause field. Other malformed state representations and exact conflicting timestamps retain the existing
-invalid timing protections. Repeated state representations are idempotent. XML continues to use its existing header
+invalid timing protections. Repeated state representations are idempotent. Contradictory simultaneous states cannot
+supply activity timer events or an inferred active duration. Malformed states leave inferred timing unresolved;
+independently valid compatibility timer events and validated summary timing retain their established behavior. XML continues to use its existing header
 sport authority, and its synthetic activity marker has no sensor observations.
 
 The SML JSON envelope accepts independently encoded string and object `Attributes`. An envelope row can contain a
 sensor sample, an RR batch, both or neither. Recoverable malformed attributes do not discard adjacent valid samples
 or subsequent batches. Original source row ordinals, including positions separated by RR-only rows, remain accessible
-on native sensor observations. A separately supplied UTC clock remains independent. Timed beat batches retain their
-fractional source anchor; untimed intervals retain the existing cumulative behavior. Direct/derived HR selection and
+on native sensor observations. A separately supplied UTC clock remains independent. Missing inner clock values can
+use a valid envelope clock. Without an explicit final stop the latest valid sample supplies the endpoint, independent
+of source row order. Timed beat batches retain their fractional source anchor. Independent non-overlapping anchored
+batches are processed chronologically and carry their untimed continuations. Repeated or overlapping anchors retain
+the existing cumulative interpretation. An absent or empty RR container does not establish a raw IBI stream.
+Direct/derived HR selection and
 raw IBI eligibility continue to use the shared DeviceLog path. Full and selective reads retain the same requested
 observations, pause ranges and beat-ending times. Reparse original SML files for these observations; the legacy activity
 JSON projection cannot recover discarded timing evidence.

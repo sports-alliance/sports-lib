@@ -155,3 +155,110 @@ it('uses an inner SML UTC clock when the outer envelope has no timestamp and rej
   expect(native(activity,DataPower.type).getSamples()[0]).toMatchObject({time:1250.125,value:0,evidence:{sourceRecordId:1,sourceClockTimeMs:1250.125}});
   await expect(EventImporterSuuntoSML.getFromJSONString(JSON.stringify({Samples:[{Attributes:'{invalid'}]}))).rejects.toThrow('Missing Suunto SML source measurements');
 });
+
+it.each([false,true])('does not manufacture a raw IBI stream when an SML source has no supplied intervals (empty=%s)', async empty=>{
+  const xml=xmlFixture([xmlSample(`<UTC>${start}</UTC>`,'<Power>200</Power>'),xmlSample('<Time>5</Time>','<Power>200</Power>')],empty?'<R-R><Data></Data></R-R>':'',5);
+
+  const samples=[{TimeISO8601:start,Attributes:{'suunto/sml':{Sample:{Events:[{Activity:{ActivityType:3}}],Power:200}}}},
+    {TimeISO8601:time('05.000125'),Attributes:{'suunto/sml':{Sample:{Events:[{Lap:{Type:'Stop'}}]}}}}];
+
+  const data={Samples:empty?[...samples,{TimeISO8601:start,Attributes:{'suunto/sml':{'R-R':{IBI:[]}}}}]:samples};
+
+  for(const include of [undefined,[DataIBI.type]]){
+    const events=await Promise.all([EventImporterSuuntoSML.getFromXML(xml,options(include)),EventImporterSuuntoSML.getFromJSONString(JSON.stringify(data),options(include))]);
+
+    for(const event of events){
+      const activity=event.getFirstActivity();
+      expect(activity.hasStreamData(DataIBI.type)).toBe(false);
+      expect(analyzeActivityRR(activity)).toBeNull();
+    }
+  }
+});
+
+it.each([false,true])('rejects ambiguous pause evidence consistently in both SML adapters (reversed=%s)', async reversed=>{
+  const states=reversed?['False','True']:['True','False'];
+  const rows=Array.from({length:6},(_,index)=>({TimeISO8601:time(`0${index}.000125`),Power:200}));
+  const input=(sample:SuuntoJSONRecord)=>({TimeISO8601:sample.TimeISO8601,Attributes:{'suunto/sml':{Sample:sample}}});
+  const pauseRows=states.map(State=>input({TimeISO8601:time('01.000125'),Events:[{Pause:{State}}]}));
+  const wrapper={Samples:[input({...rows[0],Events:[{Activity:{ActivityType:3}}]}),...pauseRows,...rows.slice(1).map(input)]};
+
+  const xml=xmlFixture([xmlSample(`<UTC>${start}</UTC>`,'<Power>200</Power>'),...states.map(state=>xmlSample('<Time>1</Time>',`<Events><Pause><State>${state}</State></Pause></Events>`)),
+    ...rows.slice(1).map((_,index)=>xmlSample(`<Time>${index+1}</Time>`,'<Power>200</Power>'))],'',6);
+
+  for(const selection of [undefined,[DataPower.type]]){
+    const parsed=await Promise.all([EventImporterSuuntoSML.getFromXML(xml,options(selection)),EventImporterSuuntoSML.getFromJSONString(JSON.stringify(wrapper),options(selection))]);
+
+    for(const event of parsed){
+      const activity=event.getFirstActivity();
+      expect(activity.getAllEvents()).toEqual([]);
+      expect(activity.getTimer()).toBeUndefined();
+      expect(activity.getDuration()).toBeUndefined();
+      expect(native(activity,DataPower.type).getNativeTimingEvidence()?.discontinuities).toBeUndefined();
+      // Legacy per-bin work is still observable from genuine power readings,
+      // without manufacturing a validated file timer or choosing a conflicting state.
+      expect(ActivityUtilities.getPowerCoverage(activity).observedWorkKilojoules).toBeCloseTo(1);
+    }
+  }
+});
+
+it.each(['','False','0'])('retains a malformed scalar XML or wrapper Pause as unresolved evidence (%s)',async value=>{
+  const scalar=value==='False'?false:value==='0'?0:'';
+
+  const wrapper={Samples:[{TimeISO8601:start,Attributes:{'suunto/sml':{Sample:{Events:[{Activity:{ActivityType:3}}],Power:200}}}},
+    {TimeISO8601:time('01.000125'),Attributes:{'suunto/sml':{Sample:{Events:[{Pause:scalar}]}}}},
+    {TimeISO8601:time('02.000125'),Attributes:{'suunto/sml':{Sample:{Events:[{Pause:{State:'True'}}]}}}},
+    {TimeISO8601:time('03.000125'),Attributes:{'suunto/sml':{Sample:{Power:200}}}}]};
+
+  const xml=xmlFixture([xmlSample(`<UTC>${start}</UTC>`,'<Power>200</Power>'),xmlSample('<Time>1</Time>',`<Events><Pause>${value}</Pause></Events>`),
+    xmlSample('<Time>2</Time>','<Events><Pause><State>True</State></Pause></Events>'),xmlSample('<Time>3</Time>','<Power>200</Power>')],'',4);
+
+  for(const include of [undefined,[DataPower.type]]){
+    const events=await Promise.all([EventImporterSuuntoSML.getFromXML(xml,options(include)),EventImporterSuuntoSML.getFromJSONString(JSON.stringify(wrapper),options(include))]);
+
+    for(const event of events){
+      const activity=event.getFirstActivity();
+      expect(activity.getAllEvents().map(event=>[event.timestamp,event.getType()])).toEqual([[2.000125,DataStopEvent.type]]);
+      expect(native(activity,DataPower.type).getNativeTimingEvidence()?.discontinuities).toBeUndefined();
+      expect(activity.getTimer()).toBeUndefined();
+    }
+  }
+});
+
+it.each([false,true])('uses the latest valid chronological SML point unless explicitly stopped (stop=%s)',async stopped=>{
+  const rows=[{UTC:start,Events:[{Activity:{ActivityType:3}}],Power:100},{TimeISO8601:null,Power:110},{TimeISO8601:' ',Power:130},{Power:120},{Power:999}];
+  const clocks=[start,time('01.000125'),time('03.000625'),time('02.000125'),undefined];
+  const wrapped=rows.map((Sample,index)=>({TimeISO8601:clocks[index],Attributes:{'suunto/sml':{Sample}}}));
+  const stop={TimeISO8601:time('02.000125'),Attributes:{'suunto/sml':{Sample:{Events:[{Lap:{Type:'Stop'}}]}}}};
+
+  const xmlRows=[xmlSample(`<UTC>${start}</UTC>`,'<Power>100</Power>'),xmlSample('<Time>1</Time>','<Power>110</Power>'),
+    xmlSample('<Time>3.0005</Time>','<Power>130</Power>'),xmlSample('<Time>2</Time>','<Power>120</Power>'),xmlSample('','<Power>999</Power>')];
+
+  if(stopped)xmlRows.push(xmlSample('<Time>2</Time>','<Events><Lap><Type>Stop</Type></Lap></Events>'));
+  const xml=xmlFixture(xmlRows,'',4);
+
+  for(const selection of [undefined,[DataPower.type]]){
+    const events=await Promise.all([EventImporterSuuntoSML.getFromXML(xml,options(selection)),EventImporterSuuntoSML.getFromJSONString(JSON.stringify({Samples:stopped?[...wrapped,stop]:wrapped}),options(selection))]);
+
+    for(const event of events){
+      const activity=event.getFirstActivity();
+      expect(+activity.endDate-+activity.startDate).toBe(stopped?2000:3000);
+      expect(native(activity,DataPower.type).getSamples().map(sample=>[sample.time,sample.value,sample.evidence?.sourceRecordId])).toEqual(stopped?[[0.125,100,0],[1000.125,110,1],[2000.125,120,3]]:[[0.125,100,0],[1000.125,110,1],[2000.125,120,3],[3000.625,130,2]]);
+    }
+  }
+});
+
+it.each([false,true])('orders independently anchored non-overlapping RR batches before HR qualification (reverse=%s)',async reverse=>{
+  const wrap=(timestamp:string,fields:SuuntoJSONRecord)=>({TimeISO8601:timestamp,Attributes:{'suunto/sml':fields}});
+  const batches=[wrap(start,{'R-R':{IBI:Array(6).fill(771)}}),wrap(time('05.000125'),{'R-R':{IBI:Array(5).fill(771)}})];
+  const rows=[wrap(start,{Sample:{HR:2,Events:[{Activity:{ActivityType:3}}]}}),...(reverse?batches.reverse():batches),wrap(time('09.000125'),{Sample:{HR:2,Events:[{Lap:{Type:'Stop'}}]}})];
+
+  for(const selection of [undefined,[DataHeartRate.type],[DataHeartRate.type,DataIBI.type]]){
+    const activity=(await EventImporterSuuntoSML.getFromJSONString(JSON.stringify({Samples:rows}),options(selection))).getFirstActivity();
+    const hr=native(activity,DataHeartRate.type).getSamples();
+    const expected=[771.125,1542.125,2313.125,3084.125,3855.125,4626.125,5771.125,6542.125,7313.125,8084.125,8855.125];
+    expect(hr.map(sample=>sample.time)).toEqual(expected);
+    expect(hr.every(sample=>sample.origin==='ibi-derived')).toBe(true);
+
+    if(activity.hasStreamData(DataIBI.type))expect(native(activity,DataIBI.type).getSamples().map(sample=>sample.time)).toEqual(expected);
+  }
+});

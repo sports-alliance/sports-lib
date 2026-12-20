@@ -1,5 +1,5 @@
 import type { EventInterface } from '../../../event.interface';
-import { EventImporterSuuntoJSON } from './importer.suunto.json';
+import { getSuuntoFromAdapterJSONString } from './importer.suunto.json';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 
 /** Imports Suunto SML XML and JSON without loading the XML parser until XML is requested. */
@@ -20,7 +20,7 @@ export class EventImporterSuuntoSML {
 
     const normalized = normalizeSMLXML(parser.parse(contents).sml);
 
-    return EventImporterSuuntoJSON.getFromJSONString(JSON.stringify(normalized.payload), options, normalized.sourceRecords);
+    return getSuuntoFromAdapterJSONString(JSON.stringify(normalized.payload), options, normalized.sourceRecords);
   }
 
   static getFromJSONString(
@@ -32,7 +32,7 @@ export class EventImporterSuuntoSML {
     return import('./suunto-sml-normalization').then(({ normalizeSMLJSON }) => {
       const normalized = normalizeSMLJSON(json);
 
-      return EventImporterSuuntoJSON.getFromJSONString(JSON.stringify(normalized.payload), options, normalized.sourceRecords);
+      return getSuuntoFromAdapterJSONString(JSON.stringify(normalized.payload), options, normalized.sourceRecords);
     });
   }
 }

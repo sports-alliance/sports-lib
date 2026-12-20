@@ -66,7 +66,7 @@ function normalizeEvents(sample: SuuntoJSONRecord, headerSport: boolean): void {
 
     if (!headerSport) delete event.Pause;
 
-    if (Array.isArray(Pause)) {
+    if (Array.isArray(Pause) && Pause.length) {
       if (Object.keys(event).length) events.push(event);
 
       for (const observation of Pause) events.push({ Pause: normalizePause(observation) });
@@ -160,8 +160,11 @@ export function normalizeSMLXML(input: SuuntoJSONValue): NormalizedSML {
   if (isJSONRecord(log['R-R'])) {
     const rr = log['R-R'];
     const intervals = rrValues(rr.Data, false);
-    rr.Data = intervals;
-    rr.Batches = [{ time: anchor.timestamp, sourceTimeISO8601: rawAnchor, intervals }];
+
+    if (intervals.length) {
+      rr.Data = intervals;
+      rr.Batches = [{ time: anchor.timestamp, sourceTimeISO8601: rawAnchor, intervals }];
+    } else delete log['R-R'];
   }
 
   for (const field of ['Altitude', 'HR', 'Cadence', 'Speed', 'Power', 'Temperature']) {
@@ -213,7 +216,10 @@ export function normalizeSMLJSON(input: SuuntoJSONValue): NormalizedSML {
 
       if (explicit && isNumber(sample.TimeISO8601)) sample.TimeISO8601 = explicit;
 
-      if (sample.TimeISO8601 === undefined && timestamp !== undefined) sample.TimeISO8601 = timestamp;
+      if ((sample.TimeISO8601 === undefined || sample.TimeISO8601 === null || isNumberOrString(sample.TimeISO8601) && !String(sample.TimeISO8601).trim()) && timestamp !== undefined) {
+        sample.TimeISO8601 = timestamp;
+      }
+
       normalizeEvents(sample, false);
       samples.push(sample);
       sourceRecords.push({ sourceRecordId });
@@ -224,6 +230,8 @@ export function normalizeSMLJSON(input: SuuntoJSONValue): NormalizedSML {
 
     if (!isJSONRecord(rr)) continue;
     const intervals = Array.isArray(rr.IBI) ? rr.IBI : rrValues(rr.Data, true);
+
+    if (!intervals.length) continue;
     const timing = parseXMLPointTime(sourceTime);
     const batch: SuuntoJSONRecord = { time: timing?.timestamp ?? null, intervals };
 
@@ -233,8 +241,9 @@ export function normalizeSMLJSON(input: SuuntoJSONValue): NormalizedSML {
 
   if (!samples.length) throw new Error('Missing Suunto SML source measurements');
 
-  return { sourceRecords, payload: { DeviceLog: {
-    Header: {}, Device: { Name: 'Suunto unknown', Info: { HW: 0, SW: 0, SerialNumber: 0 } },
-    Windows: [], Samples: samples, 'R-R': { Data: [], Batches: batches }
-  } } };
+  const log: SuuntoJSONRecord = { Header: {}, Device: { Name: 'Suunto unknown', Info: { HW: 0, SW: 0, SerialNumber: 0 } }, Windows: [], Samples: samples };
+
+  if (batches.length) log['R-R'] = { Data: [], Batches: batches };
+
+  return { sourceRecords, payload: { DeviceLog: log } };
 }

@@ -5,8 +5,10 @@ import { isNumberOrString } from '../../../utilities/helpers';
 export interface SuuntoTimingSource {
   firstActivity: number;
   lastSample: number;
+  lastSampleTime?: string;
   pauses: { time: number; fraction: number; paused: boolean }[];
   conflictingPauses: boolean;
+  contradictoryPauseStates: boolean;
 }
 export interface SuuntoTiming {
   elapsed: number;
@@ -26,17 +28,26 @@ const timestamp = (value: unknown): number =>
 export function readSuuntoTimingSource(samples: any[]): SuuntoTimingSource {
   let firstActivity = Infinity;
   let lastSample = -Infinity;
+  let lastSampleFraction = -Infinity;
+  let lastSampleTime: string | undefined;
   const pauses: SuuntoTimingSource['pauses'] = [];
   let conflictingPauses = false;
   for (const sample of samples) {
     const timing = parseXMLPointTime(isNumberOrString(sample.TimeISO8601) && String(sample.TimeISO8601) === sample.TimeISO8601 && String(sample.TimeISO8601).trim() ? String(sample.TimeISO8601) : undefined);
     const time = timing?.timestamp ?? NaN;
 
-    if (Number.isFinite(time)) lastSample = Math.max(lastSample, time);
+    if (timing && (time > lastSample || time === lastSample && timing.fraction > lastSampleFraction)) {
+      lastSample = time;
+      lastSampleFraction = timing.fraction;
+      lastSampleTime = sample.TimeISO8601;
+    }
+
     for (const event of Array.isArray(sample.Events) ? sample.Events : []) {
       if (event?.Activity && Number.isFinite(time)) firstActivity = Math.min(firstActivity, time);
-      if (!event?.Pause) continue;
-      if (!Number.isFinite(time) || typeof event.Pause.State !== 'boolean') {
+
+      if (!event || !Object.prototype.hasOwnProperty.call(event, 'Pause')) continue;
+
+      if (!Number.isFinite(time) || (event.Pause?.State !== true && event.Pause?.State !== false)) {
         conflictingPauses = true;
         continue;
       }
@@ -47,10 +58,9 @@ export function readSuuntoTimingSource(samples: any[]): SuuntoTimingSource {
 
   pauses.sort((a, b) => a.time - b.time || a.fraction - b.fraction);
 
-  if (pauses.some((p, i) => i > 0 && p.time === pauses[i - 1].time && p.fraction === pauses[i - 1].fraction && p.paused !== pauses[i - 1].paused)) {
-    conflictingPauses = true;
-  }
-  return { firstActivity, lastSample, pauses, conflictingPauses };
+  const contradictoryPauseStates = pauses.some((p, i) => i > 0 && p.time === pauses[i - 1].time && p.fraction === pauses[i - 1].fraction && p.paused !== pauses[i - 1].paused);
+
+  return { firstActivity, lastSample, lastSampleTime, pauses, conflictingPauses: conflictingPauses || contradictoryPauseStates, contradictoryPauseStates };
 }
 
 /** An explicit Activity start supplies the initial running state. Pause.State is
@@ -138,7 +148,8 @@ export function resolveSuuntoTiming(
   }
   const recorded = recordedActiveTime(start, end, source);
   if (recorded !== undefined) return { elapsed: span, active: recorded, pause: span - recorded };
-  if (!ambiguousWindow && window?.Duration === undefined && !hasPause) {
+
+  if (!ambiguousWindow && !source.conflictingPauses && window?.Duration === undefined && !hasPause) {
     // Preserve the existing samples-only compatibility fallback. A present but
     // invalid/conflicting summary must not enter this missing-input branch.
     return { elapsed: span, active: span, pause: 0 };

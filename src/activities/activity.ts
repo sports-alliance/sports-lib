@@ -140,7 +140,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       throw new Error(`Duplicate type of stream when adding ${stream.type} to activity ${this.getID()}`);
     }
 
-    atomicMembershipEdit(this, () => this.attachStream(stream), isInternalStream(stream));
+    atomicMembershipEdit(this, () => this.attachStream(stream), { libraryOwned: isInternalStream(stream) });
 
     return this;
   }
@@ -191,7 +191,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       previous.forEach(stream => this.detachStream(stream));
       this.streams = [];
       previous.forEach(stream => membershipEdited(this, stream.type));
-    });
+    }, { disposal: true });
 
     return this;
   }
@@ -206,7 +206,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         this.streams.splice(index, 1);
         membershipEdited(this, stream.type);
       }
-    });
+    }, { disposal: true });
 
     return this;
   }
@@ -256,7 +256,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         this.attachStream(stream);
         existingTypes.add(stream.type);
       });
-    }, streams.every(isInternalStream), streams.length > 1);
+    }, { libraryOwned: streams.every(isInternalStream), batch: streams.length > 1 });
 
     return this;
   }

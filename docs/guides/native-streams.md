@@ -106,7 +106,7 @@ statistics and evidence associations. The optional methods on structural interfa
 providers. Arbitrary external objects or provider-side mutations require their own transaction mechanism.
 Recognizable async callbacks are rejected before invocation. Returned promises are rejected as transaction results and observed to avoid unhandled rejections.
 Do not schedule work that changes the activity beyond the callback’s synchronous lifetime. Nested coordinated operations and editing a different activity inside a callback are rejected. Standalone edits can be followed
-by an explicit `recalculate()`. Recalculation uses the existing compatibility calculations and preserves applicable raw timing.
+by an explicit `recalculate()`. Legacy standalone stream disposal retains the last cached file-only training stress evaluation for summary-only callers. Explicit replacement and recalculation use the actual current inputs. Recalculation uses the existing compatibility calculations and preserves applicable raw timing.
 Suunto edits to raw IBI re-evaluate the existing qualifying-beat HR source rule using the original recorded HR where available.
 The native calculation engine, transfer and versioned persistence are subsequent milestones.
 

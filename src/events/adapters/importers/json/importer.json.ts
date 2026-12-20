@@ -1,3 +1,4 @@
+import { withCalculationPreparation } from '../../../../activities/activity-editing';
 import { DataDuration } from '../../../../data/data.duration';
 import { DataTimerTime } from '../../../../data/data.timer-time';
 import { DataElapsedTime } from '../../../../data/data.elapsed-time';
@@ -366,8 +367,10 @@ export class EventImporterJSON {
     }
     activity.setDiveSourceRecords(deserializeDiveSourceRecords(json.diveSourceRecords));
 
-    this.getCanonicalStreamsFromJSON(json.streams).forEach(streamJson => {
-      activity.addStream(EventImporterJSON.getStreamFromJSON(streamJson));
+    withCalculationPreparation(activity, () => {
+      this.getCanonicalStreamsFromJSON(json.streams).forEach(streamJson => {
+        activity.addStream(EventImporterJSON.getStreamFromJSON(streamJson));
+      });
     });
 
     json.intensityZones.forEach(intensityZonesJSON => {

@@ -284,14 +284,26 @@ export function membershipEdited(activity: ActivityInterface, type: string): voi
 }
 
 /** Membership operations join a batch or obtain their own rollback boundary once calculations exist. */
-export function atomicMembershipEdit<T>(activity: ActivityInterface, work: () => T, libraryOwned = true, batch = false): T {
+export function atomicMembershipEdit<T>(
+  activity: ActivityInterface, work: () => T,
+  { libraryOwned = true, batch = false, disposal = false }: { libraryOwned?: boolean; batch?: boolean; disposal?: boolean } = {}
+): T {
   const journal = currentEdit();
   const owner = states.get(activity);
 
   if (journal && journal.activity !== activity) throw new Error('Cannot edit another activity inside a coordinated edit');
 
   if (!journal && libraryOwned && !owner?.depth && activity.getAllStreams().every(isInternalStream)) {
-    if (hasCalculatedState(activity, owner)) return atomicActivityEdit(activity, work, undefined, false);
+    if (hasCalculatedState(activity, owner)) {
+      // Legacy stream disposal preserves the last file-only evaluation for summary-only callers.
+      // A replacement or explicit recalculation still computes from the actual current inputs.
+      const cached = disposal ? trainingStressScoreEvaluations.get(activity) : undefined;
+      const result = atomicActivityEdit(activity, work, undefined, false);
+
+      if (cached) trainingStressScoreEvaluations.set(activity, cached);
+
+      return result;
+    }
 
     if (batch) return atomicActivityEdit(activity, () => withCalculationPreparation(activity, work), undefined, false);
   }

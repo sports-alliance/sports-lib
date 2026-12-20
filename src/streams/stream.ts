@@ -27,7 +27,9 @@ export type NativeStream = { clone(type?: string): NativeStream } & NativeStream
 export class Stream implements StreamInterface {
   public readonly type: string;
   protected data: (number | null)[] = [];
+  /** @internal @hidden */
   protected native: NativeObservations | undefined = undefined;
+  /** @internal @hidden */
   protected nextEditId?: number;
   private intervalSupport?: StreamIntervalSupport;
   private importedGridLength?: number;
@@ -493,10 +495,12 @@ export class Stream implements StreamInterface {
     return sampleValidity(value);
   }
 
+  /** @internal @hidden */
   protected createEditedRecording(samples: readonly NativeSample[], timing: NativeTimingEvidence | undefined): NativeObservations {
     return new NativeObservations(samples, timing);
   }
 
+  /** @internal @hidden */
   protected installEditedRecording(recording: NativeObservations): void {
     this.importedGridLength ??= this.native ? undefined : this.data.length;
     this.native = recording;

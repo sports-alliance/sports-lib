@@ -104,6 +104,7 @@ export class IBIStream extends Stream {
     return value !== null && Number.isFinite(value) && value <= 0 ? 'invalid' : sampleValidity(value);
   }
 
+  /** @internal @hidden */
   protected override createEditedRecording(samples: readonly NativeSample[], timing?: NativeTimingEvidence): NativeObservations {
     let lastEnd = -Infinity;
 
@@ -123,6 +124,7 @@ export class IBIStream extends Stream {
     return new NativeObservations(beats, timing);
   }
 
+  /** @internal @hidden */
   protected override installEditedRecording(recording: NativeObservations): void {
     const times: number[] = [];
     recording.forEach((_value, time) => times.push(time));

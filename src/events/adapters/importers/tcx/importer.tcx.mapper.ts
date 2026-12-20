@@ -116,6 +116,11 @@ export function readTCXPoint(point: Element, corosDirectSpeed: boolean): TCXPoin
   set(DataHeartRate.type, heart);
   const cadence = direct('Cadence', 0);
   const run = wrapped('RunCadence');
+
+  for (const field of [cadence, run]) {
+    if (field && !field.element.textContent?.trim()) field.validity = 'missing';
+  }
+
   const primaryCadence = cadence?.validity === 'valid' ? cadence : run?.validity === 'valid' ? run : cadence ?? run;
   set(DataCadence.type, primaryCadence, cadence, run);
   const speedFields = getTCXSpeedFields(point, corosDirectSpeed, extensions, tpx);

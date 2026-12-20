@@ -27,25 +27,58 @@ interface TCXPoint {
   segmentId: number;
 }
 
-/** A new Track in the same lap is a recording break. The first Track in a
- * subsequent lap continues the preceding recording group. */
+interface TimedTrack {
+  first: XMLPointTime;
+  last: XMLPointTime;
+  points: TCXPoint[];
+  sourceLapId: number;
+}
+
+function compareTime(left: XMLPointTime, right: XMLPointTime): number {
+  return left.timestamp - right.timestamp || left.fraction - right.fraction;
+}
+
+/** Assign chronological continuity groups without changing original Track and observation identities. */
 export function readTCXTracks(laps: readonly Element[]) {
   const points: TCXPoint[] = [];
-  let segmentId = 0, sourceTrackId = 0, hasGpsData = false;
+  const timedTracks: TimedTrack[] = [];
+  let sourceTrackId = 0, hasGpsData = false;
 
   for (let sourceLapId = 0; sourceLapId < laps.length; sourceLapId++) {
-    const tracks = getTCXTracks(laps[sourceLapId]);
+    for (const track of getTCXTracks(laps[sourceLapId])) {
+      const trackPoints: TCXPoint[] = [];
+      let first: XMLPointTime | undefined, last: XMLPointTime | undefined;
 
-    for (let trackIndex = 0; trackIndex < tracks.length; trackIndex++, sourceTrackId++) {
-      if (trackIndex > 0) segmentId++;
-
-      for (const element of getTCXTrackPoints(tracks[trackIndex])) {
+      for (const element of getTCXTrackPoints(track)) {
         const namespace = element.namespaceURI || '';
         const time = uniqueChild(element, 'Time', [namespace]);
+        const timing = parseXMLPointTime(time?.textContent ?? undefined);
         hasGpsData ||= !!uniqueChild(element, 'Position', [namespace]);
-        points.push({ element, timing: parseXMLPointTime(time?.textContent ?? undefined), segmentId, sourceLapId, sourceTrackId });
+        const point = { element, timing, segmentId: 0, sourceLapId, sourceTrackId };
+        points.push(point);
+        trackPoints.push(point);
+
+        if (timing) {
+          if (!first || compareTime(timing, first) < 0) first = timing;
+
+          if (!last || compareTime(timing, last) > 0) last = timing;
+        }
       }
+
+      if (first && last) timedTracks.push({ first, last, points: trackPoints, sourceLapId });
+      sourceTrackId++;
     }
+  }
+
+  const seenLaps = new Set<number>();
+  let segmentId = 0;
+  timedTracks.sort((a, b) => compareTime(a.first, b.first) || compareTime(a.last, b.last));
+
+  for (const track of timedTracks) {
+    if (seenLaps.has(track.sourceLapId)) segmentId++;
+    seenLaps.add(track.sourceLapId);
+
+    for (const point of track.points) point.segmentId = segmentId;
   }
 
   return { points, hasGpsData, hasBreaks: segmentId > 0 };
@@ -63,6 +96,7 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
   const times: Date[] = [], eligibleTimes: Date[] = [];
   const precision = points.find(point => point.timing)?.timing?.precisionMs;
   const commonPrecision = points.every(point => !point.timing || point.timing.precisionMs === precision) ? precision : undefined;
+  const projectionEnd = +activity.endDate - +activity.startDate + 1;
   let hasPower = false, hasDirectCadence = false;
 
   for (let pointIndex = 0; pointIndex < points.length; pointIndex++) {
@@ -70,10 +104,8 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
     const { fields, quality, directCadence } = readTCXPoint(element, corosDirectSpeed);
     hasDirectCadence ||= directCadence;
     const time = timing ? timing.timestamp - +activity.startDate + timing.fraction : NaN;
-    const index = Math.round(time / 1000);
-    const usableTime = !!timing && Number.isSafeInteger(index) && index >= 0 && index < 0xffffffff;
 
-    if (!usableTime) {
+    if (!timing || !Number.isFinite(time)) {
       for (const [type, { primary }] of fields) {
         if ((!allowed || allowed.has(type)) && primary?.validity === 'valid') untimed.add(type);
       }
@@ -92,12 +124,14 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
       precisionMs: commonPrecision === undefined ? timing.precisionMs : undefined };
 
     const timestamp = new Date(timing.timestamp);
-    times.push(timestamp);
+    const inBounds = time >= 0 && time < projectionEnd;
+
+    if (inBounds) times.push(timestamp);
     let eligible = false;
 
     for (const [type, { primary, alternatives }] of fields) {
       eligible ||= primary?.validity === 'valid' || type === DataHeartRate.type && primary?.value === 0;
-      hasPower ||= type === DataPower.type && primary?.validity === 'valid';
+      hasPower ||= inBounds && type === DataPower.type && primary?.validity === 'valid';
 
       if (allowed && !allowed.has(type)) continue;
       const sampleEvidence = quality && (type === DataLatitudeDegrees.type || type === DataLongitudeDegrees.type) ? { ...evidence, coordinateQuality: quality } : evidence;
@@ -107,10 +141,10 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
       for (const alternative of alternatives) appendXMLObservation(suppressed, type, alternative, time, sampleEvidence, pointIndex, true);
     }
 
-    if (eligible) eligibleTimes.push(timestamp);
+    if (eligible && inBounds) eligibleTimes.push(timestamp);
   }
 
-  const recordingSegments = hasBreaks ? Array.from(segments, ([id, extent]) => ({ id, ...extent })) : undefined;
+  const recordingSegments = hasBreaks ? Array.from(segments, ([id, extent]) => ({ id, ...extent })).sort((a, b) => a.id - b.id) : undefined;
 
   const order = [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataDistance.type, DataAltitude.type,
     ...(hasDirectCadence ? [DataCadence.type, DataHeartRate.type] : [DataHeartRate.type, DataCadence.type]), DataSpeed.type, DataPace.type, DataPower.type];
@@ -143,12 +177,12 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
     }
 
     if (alternative) retain(activity, evidenceType, alternative, { ...timing, sourceId: alternative.sourceId });
-    const stream = attach(activity, type, recording, timing);
+    const stream = attach(activity, type, recording, timing, undefined, false, projectionEnd);
 
     if (stream && recording.hasHeartRateZero) {
       const projection = stream.getUnfilteredData().slice();
       stream.forEachSample((value, time, _id, validity) => {
-        if (validity !== 'missing') projection[Math.round(time / 1000)] = validity === 'valid' || value === 0 ? value : null;
+        if (validity !== 'missing' && time >= 0 && time < projectionEnd) projection[Math.round(time / 1000)] = validity === 'valid' || value === 0 ? value : null;
       });
       stream.setCompatibilityTransform(projection);
     }

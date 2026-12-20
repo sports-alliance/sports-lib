@@ -32,7 +32,9 @@ export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface):
   });
 
   if (isNativeStream(stream) && hasNativeRecording(stream)) {
+    const tcxEnd = stream.getNativeTimingEvidence()?.sourceId?.startsWith('tcx:') ? +activity.endDate - +activity.startDate + 1 : undefined;
     stream.forEachSample((value, time, _id, validity) => {
+      if (tcxEnd !== undefined && (time < 0 || time >= tcxEnd)) return;
       const index = Math.round(time / 1000);
 
       if (validity === 'invalid' && index >= 0) invalid.add(index);

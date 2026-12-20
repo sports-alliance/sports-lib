@@ -29,6 +29,7 @@ export class Stream implements StreamInterface {
   private intervalSupport?: StreamIntervalSupport;
   private importedGridLength?: number;
   private importedProjectionDecimals?: number;
+  private importedProjectionEnd?: number;
   private importedProjection?: (number | null)[];
   protected revision = 0;
   private compatibility: (number | null)[] | undefined = undefined;
@@ -61,13 +62,14 @@ export class Stream implements StreamInterface {
    * @hidden
    */
   static fromImportedSamples(type: string, samples: readonly NativeSampleInput[] | NativeObservationColumns, timing: NativeTimingEvidence,
-    length: number, projection?: readonly (number | null)[], projectionDecimals?: number): NativeStream {
+    length: number, projection?: readonly (number | null)[], projectionDecimals?: number, projectionEnd?: number): NativeStream {
     const stream = new Stream(type);
     stream.native = 'times' in samples ? new NativeObservations([], timing, samples) : new NativeObservations(samples, timing);
     // SAFETY: Both internal construction paths initialize the built-in native recording.
     const result = stream as NativeStream;
     result.importedGridLength = length;
     result.importedProjectionDecimals = projectionDecimals;
+    result.importedProjectionEnd = projectionEnd;
 
     if (projection && !sameGrid(projection, result.getOriginalGrid())) {
       result.importedProjection = copyGrid(projection);
@@ -93,6 +95,7 @@ export class Stream implements StreamInterface {
     result.revision = this.revision;
     result.importedGridLength = this.importedGridLength;
     result.importedProjectionDecimals = this.importedProjectionDecimals;
+    result.importedProjectionEnd = this.importedProjectionEnd;
 
     if (this.importedProjection) result.importedProjection = copyGrid(this.importedProjection);
 
@@ -194,13 +197,14 @@ export class Stream implements StreamInterface {
       const layout = this.native.sampling;
 
       if (layout.kind === 'regular' && layout.start === 0 && layout.interval === 1000 && !this.native.hasInvalid && this.importedProjectionDecimals === undefined &&
-          (this.importedGridLength === undefined || this.importedGridLength === this.native.values.length)) {
+          (this.importedGridLength === undefined || this.importedGridLength === this.native.values.length) &&
+          (this.importedProjectionEnd === undefined || (this.native.lastTime() ?? 0) < this.importedProjectionEnd)) {
         this.compatibility = this.native.values;
 
         return this.compatibility;
       }
 
-      const length = Math.max(this.importedGridLength ?? 0, Math.round((this.native.lastTime() ?? -1000) / 1000) + 1);
+      const length = this.importedProjectionEnd === undefined ? Math.max(this.importedGridLength ?? 0, Math.round((this.native.lastTime() ?? -1000) / 1000) + 1) : this.importedGridLength!;
 
       if (length > 10_000_000) throw new RangeError('Compatibility view is too large');
       const values: (number | null)[] = Array(length).fill(null);
@@ -208,7 +212,7 @@ export class Stream implements StreamInterface {
       this.native.forEachValue((value, time, validity) => {
         const index = Math.round(time / 1000);
 
-        if (index < 0) return;
+        if (index < 0 || this.importedProjectionEnd !== undefined && (time < 0 || time >= this.importedProjectionEnd)) return;
 
         if (validity === 'valid') values[index] = scale === undefined ? value : Math.round(value! * scale) / scale;
         else if (this.importedGridLength !== undefined && validity === 'invalid') values[index] = null;
@@ -353,6 +357,7 @@ export class Stream implements StreamInterface {
     this.native = undefined;
     this.importedGridLength = undefined;
     this.importedProjectionDecimals = undefined;
+    this.importedProjectionEnd = undefined;
     this.importedProjection = undefined;
     this.recordingChanged();
 

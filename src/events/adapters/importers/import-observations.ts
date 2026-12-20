@@ -7,7 +7,7 @@ import { ActivityUtilities } from '../../utilities/activity.utilities';
 /** Assign identities before chronological ordering. Stable sorting preserves all timestamp ties. */
 export function addImportedObservations(
   activity: ActivityInterface, type: string, samples: NativeSampleInput[], timing: NativeTimingEvidence,
-  projection?: readonly (number | null)[], projectionDecimals?: number
+  projection?: readonly (number | null)[], projectionDecimals?: number, projectionEnd?: number
 ): Stream | undefined {
   if (!samples.length) return undefined;
 
@@ -17,7 +17,7 @@ export function addImportedObservations(
   }
 
   const stream = Stream.fromImportedSamples(type, samples, timing,
-    ActivityUtilities.getDataLength(activity.startDate, activity.endDate), projection, projectionDecimals);
+    ActivityUtilities.getDataLength(activity.startDate, activity.endDate), projection, projectionDecimals, projectionEnd);
 
   activity.addStream(stream);
 
@@ -27,7 +27,7 @@ export function addImportedObservations(
 /** Attach an ordered recorded stream directly from normalized columns. Rare
  * out-of-order input follows the stable identity-preserving sample path. */
 export function addImportedRecordedColumns(activity: ActivityInterface, type: string, columns: NativeObservationColumns,
-  timing: NativeTimingEvidence, projectionDecimals?: number, mergeExisting = false): Stream | undefined {
+  timing: NativeTimingEvidence, projectionDecimals?: number, mergeExisting = false, projectionEnd?: number): Stream | undefined {
   if (!columns.values.length) return undefined;
 
   if (mergeExisting && activity.hasStreamData(type)) {
@@ -65,11 +65,11 @@ export function addImportedRecordedColumns(activity: ActivityInterface, type: st
     const samples = columns.times.map((time, index): NativeSampleInput => ({ time, value: columns.values[index],
       validity: columns.invalid?.[index] ? 'invalid' : undefined, evidence: columns.evidence?.[index] }));
 
-    return addImportedObservations(activity, type, samples, timing, undefined, projectionDecimals);
+    return addImportedObservations(activity, type, samples, timing, undefined, projectionDecimals, projectionEnd);
   }
 
   const stream = Stream.fromImportedSamples(type, columns, timing,
-    ActivityUtilities.getDataLength(activity.startDate, activity.endDate), undefined, projectionDecimals);
+    ActivityUtilities.getDataLength(activity.startDate, activity.endDate), undefined, projectionDecimals, projectionEnd);
 
   activity.addStream(stream);
 

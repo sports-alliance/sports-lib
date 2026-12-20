@@ -3648,7 +3648,8 @@ export class ActivityUtilities {
 
       if (!activity.hasStreamData(DataSpeed.type)) {
         const distance = filteredGrid(activity.getStream(DataDistance.type));
-        const owners = (recordedDistance && tcxSegmentOwners(recordedDistance, distance.length)) ?? tcxSegmentOwners(activity.getStream(DataLatitudeDegrees.type), distance.length);
+        const projectionEnd = +activity.endDate - +activity.startDate + 1;
+        const owners = (recordedDistance && tcxSegmentOwners(recordedDistance, distance.length, projectionEnd)) ?? tcxSegmentOwners(activity.getStream(DataLatitudeDegrees.type), distance.length, projectionEnd);
         activity.addStream(speedFromDistance(activity, distance, owners));
       }
     }
@@ -3919,7 +3920,7 @@ export class ActivityUtilities {
       .forEach(stream => {
         // Recompute from original evidence; neither a previous fill nor a filter supplies occupancy.
         const source = unfilledGrid(stream);
-        const segmented = fillTCXRecordingSegments(stream, source, fillGrid);
+        const segmented = fillTCXRecordingSegments(stream, source, fillGrid, +activity.endDate - +activity.startDate + 1);
 
         if (segmented && isNativeStream(stream)) {
           stream.setCompatibilityFill?.(segmented);

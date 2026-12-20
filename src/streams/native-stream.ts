@@ -69,7 +69,7 @@ export interface NativeTimingEvidence {
   readonly fractionalCadence?: readonly { readonly time: number; readonly value: number; readonly sensorId?: string }[];
   /** Original compressed FIT accumulated-power counters, before rollover interpretation. */
   readonly compressedPowerCounters?: readonly { readonly time: number; readonly value: number }[];
-  /** Source recording segment extents in original order, including sparse and overlapping segments. */
+  /** Source recording continuity-group extents, including sparse and overlapping segments. */
   readonly recordingSegments?: readonly { readonly id: string | number; readonly start: number; readonly end: number }[];
   /** Explicit pauses or recording breaks. A zero-length range still breaks continuity. */
   readonly discontinuities?: readonly { readonly start: number; readonly end: number }[];

@@ -20,7 +20,7 @@ import { DataSpeedAvg } from '../../../../data/data.speed-avg';
 import { LapTypes } from '../../../../laps/lap.types';
 import { ImporterSuuntoDeviceNames } from '../suunto/importer.suunto.device.names';
 import { ActivityInterface } from '../../../../activities/activity.interface';
-import { findTCXDirectCadence, findTCXSpeed, getTCXActivitySource, getTCXTrackPoints, getTCXTracks, hasCorosDirectSpeed, uniqueChild } from './tcx.compatibility';
+import { findTCXDirectCadence, findTCXSpeed, getTCXActivitySource, getTCXTrackPoints, getTCXTracks, hasCorosDirectSpeed, numericText, uniqueChild } from './tcx.compatibility';
 import { EventUtilities } from '../../../utilities/event.utilities';
 import { convertSpeedToPace, convertSpeedToSwimPace } from '../../../utilities/helpers';
 import { DataMovingTime } from '../../../../data/data.moving-time';
@@ -404,29 +404,24 @@ export class EventImporterTCX {
             return;
           }
 
-          const seconds = (trackPointTime(trackPointElement) - trackPointTime(trackPointsElements[index - 1])) / 1000;
-          if (!Number.isFinite(seconds) || seconds <= 0) return;
+          const previousPoint = trackPointsElements[index - 1];
+          const previousTime = trackPointTime(previousPoint);
+          const seconds = (trackPointTime(trackPointElement) - previousTime) / 1000;
+
+          if (!Number.isFinite(seconds) || seconds <= 0 || previousTime < +startDate) return;
 
           let speed = findTCXSpeed(trackPointElement, corosDirectSpeed);
 
-          // Try to get m/s using delta distance if speed extension is missing
+          // Keep the existing point-to-point lap fallback within valid cumulative endpoints.
           if (speed === null) {
-            // If distance available on track point, then compute speed with it
-            if (
-              trackPointElement.getElementsByTagName('DistanceMeters').length &&
-              trackPointsElements[index - 1].getElementsByTagName('DistanceMeters').length
-            ) {
-              const currentDistance = Number(trackPointElement.getElementsByTagName('DistanceMeters')[0].textContent);
-              const previousDistance = Number(
-                trackPointsElements[index - 1].getElementsByTagName('DistanceMeters')[0].textContent
-              );
-              const meters = currentDistance - previousDistance;
-              speed = meters / seconds;
-              trackSpeeds.push(speed);
-            }
-          } else {
-            trackSpeeds.push(speed);
+            const previousDistance = numericText(uniqueChild(previousPoint, 'DistanceMeters', [previousPoint.namespaceURI || '']));
+            const currentDistance = numericText(uniqueChild(trackPointElement, 'DistanceMeters', [trackPointElement.namespaceURI || '']));
+
+            if (previousDistance !== null && currentDistance !== null && previousDistance >= 0 && currentDistance >= previousDistance)
+              speed = (currentDistance - previousDistance) / seconds;
           }
+
+          if (speed !== null) trackSpeeds.push(speed);
 
           // We track moving time only if speed available on track points and upper than threshold
           if (speed !== null && speed > speedThreshold) {

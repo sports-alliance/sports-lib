@@ -9,7 +9,7 @@ import { DataSpeed } from '../../data/data.speed';
 import { DataGrade } from '../../data/data.grade';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
-import type { SegmentOwner } from './tcx-recording-support';
+import type { TCXProjectedContinuity } from './tcx-recording-support';
 import { GradeCalculator, CLAMP, LOOK_AHEAD_IN_METERS } from './grade-calculator/grade-calculator';
 // @ts-expect-error kalmanjs has no declarations (same runtime used by stream smoothing).
 import KalmanFilter from 'kalmanjs';
@@ -104,8 +104,10 @@ export function activeDistanceSegments(activity: ActivityInterface): Segment[] {
 }
 
 /** Endpoint-supported interval speeds. Missing readings never become stationary seconds. */
-export function speedFromDistance(activity: ActivityInterface, distance: readonly (number | null)[], owners?: readonly SegmentOwner[]): Stream {
+export function speedFromDistance(activity: ActivityInterface, distance: readonly (number | null)[], continuity?: TCXProjectedContinuity): Stream {
   const values: Values = Array(distance.length).fill(null);
+  const owners = continuity?.owners;
+
   const from = Array(distance.length).fill(NaN),
     to = Array(distance.length).fill(NaN);
   for (const segment of activeDistanceSegments(activity)) {
@@ -113,9 +115,10 @@ export function speedFromDistance(activity: ActivityInterface, distance: readonl
     for (let i = Math.ceil(segment.start); i <= Math.min(segment.end, distance.length - 1); i++) {
       const value = distance[i];
 
-      if (owners?.[i] === null || previous !== undefined && owners?.[i] !== undefined && owners[i] !== owners[previous]) previous = undefined;
+      if (continuity?.invalidBefore.has(i) || previous !== undefined && owners?.[i] !== undefined && owners[i] !== owners[previous]) previous = undefined;
 
-      if (value === null || value === undefined) continue;
+      if (owners?.[i] === null || value === null || value === undefined) continue;
+
       if (!finite(value) || value < 0) {
         previous = undefined;
         continue;

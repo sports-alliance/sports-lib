@@ -13,6 +13,7 @@ import { DataSpeed } from '../../../../data/data.speed';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
 import { hasNativeRecording, isInternalStream } from '../../../../streams/stream-views';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
+import { getHeartRateSamplesWithCoverage } from '../../../utilities/tss/hr-observation-coverage';
 import { EventImporterTCX } from './importer.tcx';
 
 const time = (second: string) => `2026-01-01T10:00:${second}Z`;
@@ -217,4 +218,124 @@ it('keeps foreign or ambiguous wrapped speed out of both native observations and
   expect(selected.hasStreamData(DataSpeed.type)).toBe(false);
   expect(full.getLaps()[0].getStat(DataSpeedMax.type)?.getValue()).toBe(4);
   expect(ActivityUtilities.getImportedSourceEvidence(full, DataSpeed.type)).toBeUndefined();
+});
+
+it.each([false, true])('assigns continuity by chronological Track bounds while preserving wire Track IDs (reversed=%s)', async reversed => {
+  const p = (second: string, meters: number, sensor = '') => point(second, coordinates(1, 2) + distance(meters) + sensor);
+  const early = track(p('00', 0, hr(100)), p('01', 2, hr(101)));
+  const late = track(p('03', 30), p('04', 32));
+  const laps = [lap('00', ...(reversed ? [late, early] : [early, late])), lap('05', track(p('05', 34, hr(120)), p('06', 36, hr(121))))];
+  const full = await activity(laps), selected = await activity(laps, [DataSpeed.type, DataHeartRate.type, DataDistance.type]);
+  const stream = native(full, DataDistance.type);
+  expect(stream.getSamples().map(s => s.evidence?.segmentId)).toEqual([0, 0, 1, 1, 1, 1]);
+  expect(stream.getSamples().map(s => s.evidence?.sourceTrackId)).toEqual(reversed ? [1, 1, 0, 0, 2, 2] : [0, 0, 1, 1, 2, 2]);
+  expect(stream.getSamples().map(s => s.id)).toEqual(reversed ? [2, 3, 0, 1, 4, 5] : [0, 1, 2, 3, 4, 5]);
+  expect(full.getStreamData(DataSpeed.type)).toEqual([null, 2, null, null, 2, 2, 2]);
+  expect(selected.getStreamData(DataSpeed.type)).toEqual(full.getStreamData(DataSpeed.type));
+  const heart = native(full, DataHeartRate.type);
+  expect(heart.getSampledData({resolution: 1000, fill: 'linear'})).toEqual([100, 101, null, null, null, 120, 121]);
+  expect(heart.getSampledData({resolution: 1000, fill: 'previous', end: 5000})).toEqual([100, 101, null, null, null]);
+  expect(native(selected, DataHeartRate.type).getSamples()).toEqual(heart.getSamples());
+});
+
+it('keeps three reversed and sparse Tracks in their own continuity groups within the lap', async () => {
+  const p = (second: string, meter: number, sensor = '') => point(second, coordinates(1, 2) + distance(meter) + sensor);
+
+  const laps = [lap('00', track(p('06', 60, hr(130)), p('07', 62)), track(p('00', 0, hr(110)), p('01', 2, hr(112))), track(p('03', 30), p('04', 32))),
+    lap('08', track(p('08', 64), p('09', 66, hr(133))))];
+
+  const full = await activity(laps), selected = await activity(laps, [DataDistance.type, DataHeartRate.type, DataSpeed.type]);
+  const d = native(full, DataDistance.type);
+  expect(d.getSamples().map(s => s.evidence?.segmentId)).toEqual([0, 0, 1, 1, 2, 2, 2, 2]);
+  expect(d.getSamples().map(s => s.evidence?.sourceTrackId)).toEqual([1, 1, 2, 2, 0, 0, 3, 3]);
+  expect(d.getSamples()).toEqual(native(selected, DataDistance.type).getSamples());
+  expect(full.getStreamData(DataSpeed.type)).toEqual([null, 2, null, null, 2, null, null, 2, 2, 2]);
+  expect(selected.getStreamData(DataSpeed.type)).toEqual(full.getStreamData(DataSpeed.type));
+  expect(native(full, DataHeartRate.type).getSampledData({resolution:1000, fill:'linear'}).slice(2, 6)).toEqual([null, null, null, null]);
+});
+
+it.each([false, true])('does not erase an invalid cumulative endpoint before a later valid point in the same projected slot (exactTie=%s)', async exactTie => {
+  const p = (second: string, meters: number) => point(second, coordinates(1, 2) + distance(meters));
+  const laps = [lap('00', track(p('00', 0), p('01', 2), p(exactTie ? '02.400' : '02.100', -1), p('02.400', 4), p('03', 6)))];
+  const full = await activity(laps), selected = await activity(laps, [DataSpeed.type, DataDistance.type]);
+  const expected = [null, 2, exactTie ? 2 : null, 2];
+  expect(full.getStreamData(DataDistance.type)).toEqual([0, 2, 4, 6]);
+  expect(full.getStreamData(DataSpeed.type)).toEqual(expected);
+  expect(selected.getStreamData(DataSpeed.type)).toEqual(expected);
+  expect(native(selected, DataDistance.type).getSamples()).toEqual(native(full, DataDistance.type).getSamples());
+  expect(native(full, DataDistance.type).getSamples().map(s => [s.value,s.validity])).toEqual([[0,'valid'],[2,'valid'],[-1,'invalid'],[4,'valid'],[6,'valid']]);
+  expect(full.getLaps()[0].getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(10 / 3, 8);
+});
+
+it('seeds each segmented display from the winning projected cadence including a last tied zero', async () => {
+  const first = track(point('00', distance(0)), point('01', '<Cadence>90</Cadence>'), point('01', '<Cadence>0</Cadence>'));
+  const second = track(point('03', distance(30)), point('04', distance(32)));
+
+  for (const selection of [undefined, [DataCadence.type]]) {
+    const single = await activity([lap('00', first)], selection), segmented = await activity([lap('00', first, second)], selection);
+    expect(single.getStreamData(DataCadence.type)).toEqual([0,0]);
+    expect(segmented.getStreamData(DataCadence.type)).toEqual([0,0,null,null,null]);
+    expect(native(segmented, DataCadence.type).getSamples().map(s => s.value)).toEqual([90,0]);
+  }
+});
+
+it.each([false, true])('retains the last supplied cadence through a tied blank field (wrapped=%s)', async isWrapped => {
+  const blank = isWrapped ? wrapped('<ae:RunCadence> </ae:RunCadence>') : '<Cadence/>';
+  const laps = [lap('00', track(point('00','<Cadence>90</Cadence>'),point('00', blank),point('01','<Cadence>88</Cadence>')))];
+
+  for (const selection of [undefined, [DataCadence.type]]) {
+    const result = await activity(laps, selection);
+    expect(result.getStreamData(DataCadence.type)).toEqual([90,88]);
+    expect(native(result, DataCadence.type).getSamples().map(s => [s.value,s.validity])).toEqual([[90,'valid'],[null,'missing'],[88,'valid']]);
+  }
+});
+
+it('retains originally timed pre-start points independently of rounded compatibility eligibility', async () => {
+  const p = (second: string, meter: number, rate: number) => point(second, coordinates(1,2) + distance(meter) + hr(rate));
+  const laps = [lap('01', track(p('00.490',0,100),p('00.510',1,101),p('01.900',4,120),p('03',6,121)))];
+  const full = await activity(laps), selected = await activity(laps,[DataDistance.type,DataHeartRate.type,DataSpeed.type]);
+  expect(native(full, DataDistance.type).getSamples().map(s => [s.time,s.value])).toEqual([[-510,0],[-490,1],[900,4],[2000,6]]);
+  expect(native(selected, DataDistance.type).getSamples()).toEqual(native(full, DataDistance.type).getSamples());
+  expect(full.getStreamData(DataDistance.type)).toEqual([null,4,6]);
+  expect(full.getStreamData(DataHeartRate.type)).toEqual([null,120,121]);
+  expect(full.getStreamData(DataSpeed.type)).toEqual([null,null,2]);
+  expect(selected.getStreamData(DataSpeed.type)).toEqual(full.getStreamData(DataSpeed.type));
+  expect(full.generateTimeStream().getData()).toEqual([null,1,2]);
+  expect(full.getLaps()[0].getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(2 / 1.1, 8);
+});
+
+it('retains a timed point beyond the last lap bounds without extending compatibility occupancy', async () => {
+  const laps = [lap('00', track(point('00',power(200)),point('10',power(250)))),
+    lap('01',track(point('01',power(201)),point('03.000125',power(203))))];
+
+  const full = await activity(laps), selected = await activity(laps,[DataPower.type]);
+  const stream = native(full,DataPower.type);
+  expect(stream.getSamples().map(s => [s.time,s.value])).toEqual([[0,200],[1000,201],[3000.125,203],[10000,250]]);
+  expect(stream.getData()).toEqual([200,201,null,203]);
+  expect(selected.getStreamData(DataPower.type)).toEqual(stream.getData());
+  expect(full.generateTimeStream().getData()).toEqual([0,1,null,3]);
+});
+
+
+it('pre-start HR evidence cannot extend legacy calculated coverage into a display-filled slot', async () => {
+  const laps = [lap('01', track(point('00.510',hr(100)),point('01',power(200)),point('02',hr(120)),point('03',hr(121))))];
+
+  for (const selection of [undefined, [DataHeartRate.type]]) {
+    const result = await activity(laps,selection);
+    expect(native(result, DataHeartRate.type).getSamples().map(s => [s.time,s.value])).toEqual([[-490,100],[1000,120],[2000,121]]);
+    expect(result.getStreamData(DataHeartRate.type)).toEqual([120,120,121]);
+    expect(getHeartRateSamplesWithCoverage(result)).toEqual([{duration:1,value:120},{duration:2,value:121}]);
+  }
+});
+
+
+it('orders Tracks that begin together by their bounds while keeping tied field source order', async () => {
+  const p = (second: string, meter: number) => point(second, coordinates(1,2) + distance(meter));
+  const laps = [lap('00', track(p('00',0),p('04',8)), track(p('00',0),p('02',4))), lap('05',track(p('05',10),p('06',12)))];
+  const full = await activity(laps), selected = await activity(laps,[DataSpeed.type,DataDistance.type]);
+  const stream = native(full,DataDistance.type);
+  expect(stream.getSamples().map(s => s.evidence?.sourceTrackId)).toEqual([0,1,1,0,2,2]);
+  expect(stream.getSamples().map(s => s.evidence?.segmentId)).toEqual([1,0,0,1,1,1]);
+  expect(full.getStreamData(DataSpeed.type)).toEqual([null,null,2,null,null,2,2]);
+  expect(selected.getStreamData(DataSpeed.type)).toEqual(full.getStreamData(DataSpeed.type));
 });

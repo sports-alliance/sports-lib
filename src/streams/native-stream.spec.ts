@@ -104,6 +104,19 @@ describe('Native stream observations (A70)', () => {
     expect(() => Stream.fromSamples('Latitude', [{ time: 0, value: 1, evidence: { sourceTrackId: -1 } }])).toThrow(RangeError);
   });
 
+  it('keeps bounded importer observations outside the compatibility grid through clones and cache release', () => {
+    const stream = Stream.fromImportedSamples('Power', { times: [-510, -490, 0, 1000, 2000.125, 10000], values: [1, 2, 3, 4, 5, 6] }, {}, 3, undefined, undefined, 2001);
+    expect(stream.getSamples().map(sample => sample.time)).toEqual([-510, -490, 0, 1000, 2000.125, 10000]);
+    expect(stream.getData()).toEqual([3,4,5]);
+    const copy = stream.clone();
+    stream.releaseCachedViews();
+    expect(stream.getData()).toEqual([3,4,5]);
+    expect(copy.getData()).toEqual([3,4,5]);
+    expect(copy.getSamples()).toEqual(stream.getSamples());
+    copy.setData([9]);
+    expect(copy.getData()).toEqual([9]);
+  });
+
   it('uses exact uniform timing, even for an acquisition period independent of storage cadence', () => {
     const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 6 };
     const timing: NativeTimingEvidence = { acquisitionClock: clock, nominalFrequencyHz: 6, timestampPrecisionMs: 1 };

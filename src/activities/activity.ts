@@ -29,7 +29,7 @@ import { DataIBI } from '../data/data.ibi';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
 import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents } from './activity-editing';
-import { currentEdit, journalWeakMap, membershipSnapshot, EditJournal } from '../streams/recording-edits';
+import { currentEdit, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
 import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
@@ -223,6 +223,22 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     else atomicActivityEdit(this, replace, undefined, false);
 
     return this;
+  }
+
+  /** @internal @hidden Replace a recording at its original membership position. */
+  [replaceStreamAttachment](original: StreamInterface, replacement: StreamInterface): void {
+    const index = this.streams.indexOf(original);
+
+    if (index < 0 || this.streams.some(stream => stream !== original && stream.type === replacement.type))
+      throw new Error('Invalid replacement stream attachment');
+
+    atomicMembershipEdit(this, () => {
+      this.detachStream(original);
+      this.streams.splice(index, 1);
+      membershipEdited(this, original.type);
+      this.attachStream(replacement);
+      this.streams.splice(index, 0, this.streams.pop()!);
+    }, { libraryOwned: isInternalStream(replacement) });
   }
 
   /** Whether a consumer edit invalidated generated results. */

@@ -266,6 +266,29 @@ it('regenerates distance-derived speed while independent GNSS distance remains a
   expect(activity.getStat(DataPowerIntensityFactor.type)).toBe(factor);
 });
 
+it('preserves generated speed ownership and unrelated stream references during swim cadence normalization', () => {
+  const start = new Date(0), end = new Date(3000);
+  const activity = new Activity(start, end, ActivityTypes.OpenWaterSwimming, new Creator('Swim'));
+  const distance = new Stream(DataDistance.type, [0, 3, 6, 9]);
+  activity.addStreams([new Stream(DataLatitudeDegrees.type, [1, 1.00001, 1.00002, 1.00003]), new Stream(DataLongitudeDegrees.type, [2, 2, 2, 2]), distance]);
+  const lap = new Lap(start, end, 1, LapTypes.Manual);
+  activity.addLap(lap);
+  const event = new Event('Swim', start, end, FileType.FIT);
+  event.addActivity(activity);
+  EventUtilities.generateStatsForAll(event);
+  const speed = activity.getStream(DataSpeed.type), order = activity.getAllStreams();
+  activity.editAndRecalculate(() => activity.addStream(new Stream('Cadence', [30, 30, 30, 30])));
+  expect(activity.getStream(DataSpeed.type)).toBe(speed);
+
+  for (const stream of order) expect(activity.getStream(stream.type)).toBe(stream);
+  expect(activity.getStream('Stroke Rate').getData()).toEqual([30, 30, 30, 30]);
+  activity.editAndRecalculate(() => distance.setData([0, 1, 2, 3]));
+
+  for (const target of [activity, lap, event]) expect(target.getStat(DataSpeedAvg.type)?.getValue()).toBe(1);
+  expect(activity.hasStaleCalculations()).toBe(false);
+  expect(event.hasStaleCalculations()).toBe(false);
+});
+
 it('ends generated stream ownership when importer selection prunes it', () => {
   const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Distance'));
   const distance = new Stream(DataDistance.type, [0, 10, 20, 30]);

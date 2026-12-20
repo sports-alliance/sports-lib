@@ -1,3 +1,4 @@
+import { replaceStreamAttachment } from '../streams/recording-edits';
 import { DataAltitudeAvg } from '../data/data.altitude-avg';
 import { DataAltitudeMax } from '../data/data.altitude-max';
 import { DataAltitudeMin } from '../data/data.altitude-min';
@@ -162,14 +163,17 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
   const strokeRateStream = activity.getAllStreams().find(stream => stream.type === DataStrokeRate.type);
 
   if (cadenceStream) {
-    const normalizedStreams = activity
-      .getAllStreams()
-      .filter(stream => stream !== cadenceStream || !strokeRateStream)
-      .map(stream => {
-        return stream === cadenceStream ? cloneRecording(cadenceStream, DataStrokeRate.type) : stream;
-      });
-    activity.clearStreams();
-    activity.addStreams(normalizedStreams);
+    if (strokeRateStream) activity.removeStream(cadenceStream);
+    else {
+      const replacement = cloneRecording(cadenceStream, DataStrokeRate.type);
+
+      if (replaceStreamAttachment in activity && activity[replaceStreamAttachment] instanceof Function) {
+        activity[replaceStreamAttachment](cadenceStream, replacement);
+      } else {
+        activity.removeStream(cadenceStream);
+        activity.addStream(replacement);
+      }
+    }
   }
 
   normalizeActivityMetricSemanticsForStats(activity, [activity.type]);

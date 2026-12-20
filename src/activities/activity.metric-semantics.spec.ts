@@ -36,6 +36,18 @@ const strokeRateActivityTypes = [
 ];
 
 describe('activity metric semantics', () => {
+  it('replaces only the cadence attachment at its original index', () => {
+    const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.OpenWaterSwimming, new Creator('Swim'));
+    const power = new Stream(DataPower.type, [100, 100, 100]);
+    const cadence = new Stream(DataCadence.type, [30, 32, 34]);
+    const heart = new Stream(DataHeartRate.type, [110, 120, 130]);
+    activity.addStreams([power, cadence, heart]);
+    normalizeStrokeRateSemanticsForActivity(activity);
+    expect(activity.getAllStreams().map(stream => stream.type)).toEqual([DataPower.type, DataStrokeRate.type, DataHeartRate.type]);
+    expect(activity.getStream(DataPower.type)).toBe(power);
+    expect(activity.getStream(DataHeartRate.type)).toBe(heart);
+  });
+
   it('classifies every supported stroke-rate activity through one resolver', () => {
     strokeRateActivityTypes.forEach(activityType => {
       expect(ActivityTypesHelper.usesStrokeRate(activityType)).toBe(true);

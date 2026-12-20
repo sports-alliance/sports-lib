@@ -365,3 +365,60 @@ it('retains independently identified coordinate pairs at a shared segment endpoi
     expect(points.map(point => [point.getAttribute('lat'), point.getAttribute('lon'), sensor(point, 'hr')])).toEqual([['1', '3', '120'], ['2', '4', '140']]);
   }
 });
+
+it.each([['01.100000', [0.1, 0.3]], ['01.100123', [128.333333]]] as const)('renders the original UTC source precision after fractional crops (%s)', async (seconds, starts) => {
+  const expected = `2020-01-01T00:00:${seconds}Z`;
+  const xml = `<gpx version="1.1" creator="Synthetic" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>${['00.900123', seconds, '01.900123'].map((time, index) => `<trkpt lat="${index}" lon="${index + 1}"><time>2020-01-01T00:00:${time}Z</time></trkpt>`).join('')}</trkseg></trk></gpx>`;
+  let event = await EventImporterGPX.getFromString(xml, xmldom.DOMParser, new ActivityParsingOptions({ generateUnitStreams: false }));
+
+  for (const start of starts) {
+    const activity = event.getFirstActivity(), clock = activity.getRecordingTimeline!();
+    activity.cropPrecise!({ start, end: clock.end - clock.start });
+    event = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)));
+  }
+
+  const exported = await new EventExporterGPX({ timing: 'exact' }).getAsString(event);
+  const points = xmlPoints(exported);
+  expect(text(points[0], 'time')).toBe(expected);
+  expect(new Date(text(points[0], 'time')!).toISOString()).toBe('2020-01-01T00:00:01.100Z');
+  expect(text(points[1], 'time')).toBe('2020-01-01T00:00:01.900123Z');
+  const restored = await EventImporterGPX.getFromString(exported, xmldom.DOMParser);
+  expect(+restored.getFirstActivity().startDate).toBe(Date.parse(expected));
+});
+
+it('keeps genuine finer timestamps and deliberate alignment shifts beyond declared source precision', async () => {
+  const source = nativeEvent(1000), a = source.getFirstActivity();
+
+  for (const [type, value] of [[DataLatitudeDegrees.type, 1], [DataLongitudeDegrees.type, 2]] as const) {
+    a.addStream(Stream.fromSamples(type, [{ time: 100.123456, value }], { timestampPrecisionMs: 0.001 }));
+  }
+
+  const exported = new EventExporterGPX({ timing: 'exact' });
+  expect(text(xmlPoints(await exported.getAsString(source))[0], 'time')).toBe('1970-01-01T00:00:00.100123456Z');
+  const target = nativeEvent(2000);
+  target.getFirstActivity().transferStreamsFrom!(a, { alignment: { offsetMs: 0.000001 } });
+  const shifted = text(xmlPoints(await exported.getAsString(target))[0], 'time')!;
+  expect(shifted).not.toBe('1970-01-01T00:00:00.100123Z');
+  expect(Number(`0.${shifted.slice(20, -1)}`)).toBeCloseTo(0.100123457, 12);
+
+  for (const type of [DataLatitudeDegrees.type, DataLongitudeDegrees.type]) {
+    const stream = a.getStream(type);
+
+    if (!isNativeStream(stream)) throw new Error('Expected native coordinates');
+    const original = stream.getSamples()[0];
+    stream.replaceSamples!([{ id: original.id, time: 100.12300000000002, value: original.value }]);
+  }
+
+  const edited = text(xmlPoints(await exported.getAsString(source))[0], 'time')!;
+  expect(edited).not.toBe('1970-01-01T00:00:00.100123Z');
+  expect(Number(`0.${edited.slice(20, -1)}`)).toBe(0.10012300000000002);
+});
+
+it.each(['second', 'exact'] as const)('omits nonpositive legacy HR while retaining genuine power and speed zeroes (%s)', async timing => {
+  const event = speedEvent([0, 0, 0]), activity = event.getFirstActivity();
+  activity.addStreams([new Stream(DataHeartRate.type, [0, -1, 120]), new Stream(DataPower.type, [0, 0, 0])]);
+  const points = xmlPoints(await new EventExporterGPX({ timing }).getAsString(event));
+  expect(points.map(point => sensor(point, 'hr'))).toEqual([undefined, undefined, '120']);
+  expect(points.map(point => sensor(point, 'speed'))).toEqual(['0', '0', '0']);
+  expect(points.map(point => text(point, 'power'))).toEqual(['0', '0', '0']);
+});

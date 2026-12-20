@@ -24,6 +24,7 @@ interface GPXPosition {
   latitude: number;
   longitude: number;
   precisionMs?: number;
+  suppliedTime: boolean;
   readings: Map<string, GPXReading>;
 }
 
@@ -177,7 +178,10 @@ export function gpxRecordingSegments(activity: ActivityInterface, mode: GPXTimin
         groups.set(key, group = { order: sourceOrder >= 0 ? sourceOrder : groups.size, part: partAt(time), points: new Map() });
       }
 
-      group.points.set(bucket(time), { time, latitude: a.value!, longitude: b.value!, precisionMs: a.evidence?.precisionMs ?? latitude.timing?.timestampPrecisionMs, readings: new Map() });
+      const latPrecision = a.evidence?.precisionMs ?? latitude.timing?.timestampPrecisionMs;
+      const lonPrecision = b.evidence?.precisionMs ?? longitude.timing?.timestampPrecisionMs;
+      const precision = latPrecision === undefined ? lonPrecision : lonPrecision === undefined ? latPrecision : Math.min(latPrecision, lonPrecision);
+      group.points.set(bucket(time), { time, latitude: a.value!, longitude: b.value!, precisionMs: precision, suppliedTime: a.origin !== 'edited' && b.origin !== 'edited', readings: new Map() });
     }
   }
 
@@ -192,7 +196,7 @@ export function gpxRecordingSegments(activity: ActivityInterface, mode: GPXTimin
     const ibiHeartRate = type === DataHeartRate.type && source.timing?.sourceId === 'suunto:RR:heart-rate';
 
     for (const sample of source.samples) {
-      if (!eligible(sample, clock, generated, ibiHeartRate) || !signed && sample.value! < 0) continue;
+      if (!eligible(sample, clock, generated, ibiHeartRate) || !signed && sample.value! < 0 || field === 'hr' && sample.value === 0) continue;
       const segment = segmentFor(sample, segments);
 
       if (segment === undefined) continue;
@@ -213,12 +217,25 @@ export function gpxRecordingTimestamp(activity: ActivityInterface, clock: Activi
   const base = +activity.startDate;
   let offset = clock.originFractionMs + point.time;
 
-  // A known integral terminal Date may survive cancellation during repeated crops.
-  if (point.time === clock.end && Math.floor(offset) < +activity.endDate - base) offset = +activity.endDate - base;
+  const precision = point.precisionMs && point.precisionMs < 1 ? Math.ceil(-Math.log10(point.precisionMs)) : 0;
+  const roundoff = 2 * Number.EPSILON * Math.max(1, Math.abs(point.time), Math.abs(offset));
+
+  // Decimal source timestamps survive rebasing with only floating representation
+  // noise. Normalize that noise for XML/Date consumers, while leaving genuinely
+  // finer aligned times and all intentional edits at their represented precision.
+  if (point.suppliedTime && point.precisionMs !== undefined && precision <= 100) {
+    const rounded = Number(offset.toFixed(precision));
+
+    if (Math.abs(rounded - offset) <= roundoff) offset = rounded;
+  } else if (point.suppliedTime && point.precisionMs === undefined && point.time === clock.end) {
+    const terminalDate = +activity.endDate - base;
+
+    if (Math.abs(terminalDate - offset) <= roundoff) offset = terminalDate;
+  }
+
   const date = new Date(base + Math.floor(offset)).toISOString();
   const [mantissa, exponent] = String(offset).split('e-');
   const fraction = exponent ? '0'.repeat(Number(exponent) - 1) + mantissa.replace('.', '') : mantissa.split('.')[1] ?? '';
-  const precision = point.precisionMs && point.precisionMs < 1 ? Math.ceil(-Math.log10(point.precisionMs)) : 0;
 
   return date.slice(0, -1) + fraction.padEnd(precision, '0') + 'Z';
 }

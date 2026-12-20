@@ -1,0 +1,153 @@
+import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
+import { EventImporterFIT } from './importer.fit';
+import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
+import { DataPower } from '../../../../data/data.power';
+import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
+import { DataAccumulatedPower } from '../../../../data/data.accumulated-power';
+import { DataHeartRate } from '../../../../data/data.heart-rate';
+import { hasNativeRecording, isNativeStream } from '../../../../streams/stream-views';
+import { ActivityInterface } from '../../../../activities/activity.interface';
+
+function native(activity: ActivityInterface, type: string) {
+  const stream = activity.getStream(type);
+
+  if (!isNativeStream(stream) || !hasNativeRecording(stream)) throw new Error('Expected native stream');
+
+  return stream;
+}
+
+const field = (number: number, value: number, baseType = B.Uint8) => ({
+  number, value, baseType, size: baseType === B.Uint32 || baseType === B.Sint32 ? 4 : baseType === B.Uint16 ? 2 : 1
+});
+
+async function activity(includeTypes?: string[]) {
+  const encoder = new FitEncoder();
+  const start = FitEncoder.toFitTimestamp(new Date('2026-01-01T10:00:00Z'));
+  encoder.writeMessage(0, [field(0, 4, B.Enum), field(1, 1, B.Uint16), field(4, start, B.Uint32)]);
+
+  for (const [second, power, hr] of [
+    [0, 245, undefined], [1, 200, undefined], [0, undefined, 120], [0, 0, undefined],
+    [1, 65535, undefined], [2, undefined, 130], [3, 300, undefined]
+  ]) {
+    encoder.writeMessage(20, [field(253, start + second!, B.Uint32),
+      ...(power === undefined ? [] : [field(7, power, B.Uint16)]),
+      ...(hr === undefined ? [] : [field(3, hr)]),
+      ...(power === 245 ? [field(48, 64), field(29, 100, B.Uint32), field(0, 100000000, B.Sint32), field(1, 200000000, B.Sint32), field(31, 5)] : [])], 1);
+  }
+
+  // Same-second complementary quality/counter observations and an incompatible
+  // power definition. The latter is not a valid or invalid power observation.
+  encoder.writeMessage(20, [field(253, start, B.Uint32), field(31, 7), field(29, 101, B.Uint32)], 1);
+  encoder.writeMessage(20, [field(253, start + 3, B.Uint32), field(7, 255, B.Uint8)], 1);
+  encoder.writeMessage(18, [field(254, 0, B.Uint16), field(253, start + 5, B.Uint32),
+    field(2, start, B.Uint32), field(5, 2, B.Enum), field(7, 5000, B.Uint32), field(8, 4000, B.Uint32)], 2);
+
+  for (const [second, type] of [[0, 0], [1, 1], [2, 0]]) {
+    encoder.writeMessage(21, [field(253, start + second, B.Uint32), field(0, 0, B.Enum), field(1, type, B.Enum)], 3);
+  }
+
+  return (await EventImporterFIT.getFromArrayBuffer(new Uint8Array(encoder.close()).buffer,
+    new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes } }))).getFirstActivity();
+}
+
+describe('FIT native observations', () => {
+  it('retains individually supplied observations, ties, zeros and invalid field presence', async () => {
+    const full = await activity();
+    const power = native(full, DataPower.type);
+    const hr = native(full, DataHeartRate.type);
+    expect(power.getSamples().map(({ time, value, validity, origin }) => ({ time, value, validity, origin }))).toEqual([
+      { time: 0, value: 245, validity: 'valid', origin: 'recorded' },
+      { time: 0, value: 0, validity: 'valid', origin: 'recorded' },
+      { time: 1000, value: 200, validity: 'valid', origin: 'recorded' },
+      { time: 1000, value: null, validity: 'invalid', origin: 'recorded' },
+      { time: 3000, value: 300, validity: 'valid', origin: 'recorded' }
+    ]);
+    expect(power.getSamples().map(sample => sample.id)).toEqual([0, 2, 1, 3, 4]);
+    expect(power.clone().getSamples()).toEqual(power.getSamples());
+    expect(power.getNativeTimingEvidence()).toMatchObject({ timestampPrecisionMs: 1000, discontinuities: [{ start: 1000, end: 2000 }] });
+    expect(power.getSamples()[0].evidence).toMatchObject({ sourceTime128: 64, sourceCounter: 100 });
+    expect(native(full, DataAccumulatedPower.type).getSamples()[0].value).toBe(100);
+    const latitude = native(full, DataLatitudeDegrees.type);
+    expect(latitude.getSamples()[0].evidence).toMatchObject({ coordinateQuality: { horizontalAccuracy: 5 } });
+    expect(latitude.getSamples()[0].value).toBe(100000000 * (180 / 2147483648));
+    expect(latitude.getData()[0]).toBe(8.3819032);
+    expect(latitude.getNativeTimingEvidence()?.coordinateAccuracy).toEqual([{ time: 0, value: 7 }]);
+    expect(power.getNativeTimingEvidence()?.counterObservations).toEqual([{ time: 0, value: 101 }]);
+    const powerOnly = native(await activity([DataPower.type]), DataPower.type);
+    expect(powerOnly.getSamples()).toEqual(power.getSamples());
+    expect(powerOnly.getNativeTimingEvidence()).toEqual(power.getNativeTimingEvidence());
+    expect(hr.getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 120], [2000, 130]]);
+    expect(power.getData()).toEqual([0, null, null, 300, null, null]);
+    expect(full.generateTimeStream().getData()).toEqual([0, null, 2, 3, null, null]);
+    expect(Object.isFrozen(power.getData())).toBe(true);
+    const hrOnly = await activity([DataHeartRate.type]);
+    expect(native(hrOnly, DataHeartRate.type).getSamples()).toEqual(hr.getSamples());
+    expect(hrOnly.getStreamData(DataHeartRate.type)).toEqual(hr.getData());
+    const selected = await activity([DataPower.type, DataHeartRate.type]);
+
+    for (const stream of [power, hr]) {
+      const corresponding = native(selected, stream.type);
+      expect(corresponding.getSamples()).toEqual(stream.getSamples());
+      expect(corresponding.getNativeTimingEvidence()).toEqual(stream.getNativeTimingEvidence());
+      expect(corresponding.getData()).toEqual(stream.getData());
+    }
+  });
+});
+
+function developerRecords(): ArrayBuffer {
+  const start = FitEncoder.toFitTimestamp(new Date('2026-01-01T10:00:00Z'));
+  const header = new FitEncoder();
+  header.writeMessage(0, [field(0, 4, B.Enum), field(1, 1, B.Uint16), field(4, start, B.Uint32)]);
+  const name = FitEncoder.string('Power');
+
+  for (const index of [0, 1]) {
+    header.writeMessage(206, [field(0, index), field(1, 5), field(2, B.Uint16),
+      { number: 3, baseType: B.String, size: name.length, value: name }], 3);
+  }
+
+  const descriptorRedefinition = new FitEncoder();
+  descriptorRedefinition.writeMessage(206, [field(0, 0), field(1, 5), field(2, B.Uint16)], 3);
+  const summary = new FitEncoder();
+  summary.writeMessage(18, [field(254, 0, B.Uint16), field(253, start + 3, B.Uint32), field(2, start, B.Uint32),
+    field(5, 2, B.Enum), field(7, 3000, B.Uint32), field(8, 3000, B.Uint32)], 2);
+
+  const data = (encoder: FitEncoder) => {
+    const bytes = encoder.close();
+
+    return [...bytes.subarray(bytes[0], -2)];
+  };
+
+  const record = (index: number, second: number, power: number) => [
+    0x61, 0, 0, 20, 0, 1, 253, 4, B.Uint32, 1, 5, 2, index,
+    1, ...[0, 8, 16, 24].map(shift => ((start + second) >>> shift) & 255), power & 255, power >>> 8
+  ];
+
+  const messages = [...data(header), ...record(0, 0, 250), ...record(1, 0, 200),
+    ...data(descriptorRedefinition), ...record(0, 0, 65535), ...record(1, 1, 65535), ...record(1, 2, 220), ...data(summary)];
+
+  const bytes = new Uint8Array(12 + messages.length + 2);
+  const view = new DataView(bytes.buffer);
+  bytes.set([12, 0x20, 1, 0]);
+  view.setUint32(4, messages.length, true);
+  bytes.set([0x2e, 0x46, 0x49, 0x54], 8);
+  bytes.set(messages, 12);
+  view.setUint16(bytes.length - 2, FitEncoder.calculateCRC(bytes.subarray(0, -2)), true);
+
+  return bytes.buffer;
+}
+
+it('retains the active developer field identity and ignores unnamed redefinitions', async () => {
+  const activity = (await EventImporterFIT.getFromArrayBuffer(developerRecords(),
+    new ActivityParsingOptions({ generateUnitStreams: false }))).getFirstActivity();
+
+  const power = native(activity, DataPower.type);
+  expect(power.getSamples().map(({ time, value, validity, evidence }) => [
+    time, value, validity, evidence?.sourceId ?? power.getNativeTimingEvidence()?.sourceId
+  ])).toEqual([
+    [0, 250, 'valid', 'fit:developer:0:5:Power'],
+    [0, 200, 'valid', 'fit:developer:1:5:Power'],
+    [1000, null, 'invalid', 'fit:developer:1:5:Power'],
+    [2000, 220, 'valid', 'fit:developer:1:5:Power']
+  ]);
+  expect(power.getData()).toEqual([200, null, 220, null]);
+});

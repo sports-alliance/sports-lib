@@ -5,6 +5,7 @@ import { StreamFilterInterface } from './stream.filter.interface';
 
 import {
   NativeObservations,
+  NativeObservationColumns,
   NativeSample,
   NativeSampleInput,
   NativeSampleRange,
@@ -26,6 +27,9 @@ export class Stream implements StreamInterface {
   protected data: (number | null)[] = [];
   private native: NativeObservations | undefined = undefined;
   private intervalSupport?: StreamIntervalSupport;
+  private importedGridLength?: number;
+  private importedProjectionDecimals?: number;
+  private importedProjection?: (number | null)[];
   protected revision = 0;
   private compatibility: (number | null)[] | undefined = undefined;
   private compatibilityTransform: (number | null)[] | undefined = undefined;
@@ -52,17 +56,45 @@ export class Stream implements StreamInterface {
     return result as NativeStream;
   }
 
+  /** Retain activity bounds and, when needed, a source-specific legacy projection.
+   * @internal
+   * @hidden
+   */
+  static fromImportedSamples(type: string, samples: readonly NativeSampleInput[] | NativeObservationColumns, timing: NativeTimingEvidence,
+    length: number, projection?: readonly (number | null)[], projectionDecimals?: number): NativeStream {
+    const stream = new Stream(type);
+    stream.native = 'times' in samples ? new NativeObservations([], timing, samples) : new NativeObservations(samples, timing);
+    // SAFETY: Both internal construction paths initialize the built-in native recording.
+    const result = stream as NativeStream;
+    result.importedGridLength = length;
+    result.importedProjectionDecimals = projectionDecimals;
+
+    if (projection && !sameGrid(projection, result.getOriginalGrid())) {
+      result.importedProjection = copyGrid(projection);
+      result.compatibility = undefined;
+    }
+
+    return result;
+  }
+
   /** Independently owned original recording with the same sample identities and timing.
    * A custom display subclass must implement its own same-type clone. A renamed
    * recording is a plain stream suitable for deriving another metric. */
   clone(type = this.type): Stream {
     if (type === this.type && this.getData !== Stream.prototype.getData) throw new Error('Custom display requires clone()');
 
-    const result = this.hasNativeObservations()
+    const result = this.native ? new Stream(type) : this.hasNativeObservations()
       ? Stream.fromSamples(type, this.getSamples(), this.getNativeTimingEvidence())
       : new Stream(type, this.data, this.intervalSupport);
 
+    // NativeObservations is immutable after construction. A recording replacement
+    // assigns new storage to its owner, so clones can share original columns safely.
+    result.native = this.native ?? result.native;
     result.revision = this.revision;
+    result.importedGridLength = this.importedGridLength;
+    result.importedProjectionDecimals = this.importedProjectionDecimals;
+
+    if (this.importedProjection) result.importedProjection = copyGrid(this.importedProjection);
 
     if (this.compatibilityTransform) result.setCompatibilityTransform(this.compatibilityTransform);
 
@@ -156,23 +188,30 @@ export class Stream implements StreamInterface {
   private getOriginalGrid(): (number | null)[] {
     if (!this.native) return this.data;
 
+    if (this.importedProjection) return this.importedProjection;
+
     if (!this.compatibility) {
       const layout = this.native.sampling;
 
-      if (layout.kind === 'regular' && layout.start === 0 && layout.interval === 1000 && !this.native.hasInvalid) {
+      if (layout.kind === 'regular' && layout.start === 0 && layout.interval === 1000 && !this.native.hasInvalid && this.importedProjectionDecimals === undefined &&
+          (this.importedGridLength === undefined || this.importedGridLength === this.native.values.length)) {
         this.compatibility = this.native.values;
 
         return this.compatibility;
       }
 
-      const length = Math.max(0, Math.round((this.native.lastTime() ?? -1000) / 1000) + 1);
+      const length = Math.max(this.importedGridLength ?? 0, Math.round((this.native.lastTime() ?? -1000) / 1000) + 1);
 
       if (length > 10_000_000) throw new RangeError('Compatibility view is too large');
       const values: (number | null)[] = Array(length).fill(null);
-      this.native.forEach((value, time, _id, validity) => {
+      const scale = this.importedProjectionDecimals === undefined ? undefined : 10 ** this.importedProjectionDecimals;
+      this.native.forEachValue((value, time, validity) => {
         const index = Math.round(time / 1000);
 
-        if (index >= 0 && validity === 'valid') values[index] = value;
+        if (index < 0) return;
+
+        if (validity === 'valid') values[index] = scale === undefined ? value : Math.round(value! * scale) / scale;
+        else if (this.importedGridLength !== undefined && validity === 'invalid') values[index] = null;
       });
       this.compatibility = values;
     }
@@ -312,6 +351,9 @@ export class Stream implements StreamInterface {
     this.data = copyGrid(data);
     this.dataProtected = false;
     this.native = undefined;
+    this.importedGridLength = undefined;
+    this.importedProjectionDecimals = undefined;
+    this.importedProjection = undefined;
     this.recordingChanged();
 
     return this;

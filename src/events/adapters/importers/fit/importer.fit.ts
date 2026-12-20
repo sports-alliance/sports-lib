@@ -3,6 +3,9 @@ import { DataPowerBalanceLeft } from '../../../../data/data.power-balance-left';
 import { DataPowerBalanceRight } from '../../../../data/data.power-balance-right';
 import { rejectImpossiblePoolTiming, rejectedPoolTiming } from './fit-pool-timing';
 import { coalesceFitRecords } from './fit-records';
+import { addImportedObservations } from '../import-observations';
+import { isInternalStream } from '../../../../streams/stream-views';
+import { NativeSampleInput } from '../../../../streams/native-stream';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
 import { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { resolveFitFunctionalThresholdPower } from './fit-power-calibration';
@@ -232,7 +235,6 @@ import {
   isStreamTypeAllowedForImport,
   pruneActivityStreamsBySelection
 } from '../../../../streams/stream.selection';
-import { Stream } from '../../../../streams/stream';
 import { StatsUtilities } from '../../../../stats/stats.utilities';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import { SampleInfo } from '../sample-info.interface';
@@ -255,9 +257,11 @@ export class EventImporterFIT {
     samplesInfo: SampleInfo
   ): void {
     const sampleIndexes = new Array<number>(samples.length);
+    const sampleTimes = new Array<number>(samples.length);
 
     for (const sampleMapping of sampleMappings) {
       let streamData: (number | null)[] | undefined;
+      const observations: NativeSampleInput[] = [];
 
       for (let samplePosition = 0; samplePosition < samples.length; samplePosition++) {
         if (!(samplePosition in samples)) {
@@ -273,16 +277,28 @@ export class EventImporterFIT {
         }
         if (!(samplePosition in sampleIndexes)) {
           const timestamp = samples[samplePosition].timestamp;
-          sampleIndexes[samplePosition] = activity.getDateIndex(
-            timestamp instanceof Date ? timestamp : new Date(timestamp)
-          );
+          const date = timestamp instanceof Date ? timestamp : new Date(timestamp);
+          sampleIndexes[samplePosition] = activity.getDateIndex(date);
+          sampleTimes[samplePosition] = +date - +activity.startDate;
         }
 
         streamData[sampleIndexes[samplePosition]] = value;
+        const sample = samples[samplePosition];
+        const distance = sampleMapping.dataType === DataDistance.type;
+
+        if (sample.lengthSegment === undefined) {
+          observations.push({ time: sampleTimes[samplePosition], value, origin: 'unknown' });
+        } else if (sample.lengthStart || (distance && sample.lengthEnd)) {
+          observations.push({ time: sampleTimes[samplePosition], value, origin: 'calculated',
+            evidence: {
+              interval: distance ? undefined : { direction: 'starting', durationMs: sample.lengthDurationMs } } });
+        }
       }
 
       if (streamData) {
-        activity.addStream(new Stream(sampleMapping.dataType, streamData));
+        addImportedObservations(activity, sampleMapping.dataType, observations, {
+          sourceId: 'fit:length'
+        }, streamData);
       }
     }
   }
@@ -318,6 +334,8 @@ export class EventImporterFIT {
     const { default: FitFileParser } = await import('fit-file-parser');
     const { getMissingFinalSession } = await import('./fit-missing-session');
     const { getPoolLengthEvidence } = await import('./fit-pool-evidence');
+    const { addFitRecordedStreams, fitInvalidFields, fitPauseEvidence } = await import('./fit-native-records');
+
     return new Promise((resolve, reject) => {
       const fitFileParser = new FitFileParser({
         force: true,
@@ -417,6 +435,7 @@ export class EventImporterFIT {
           this.getActivityFromSessionObject(session, fitDataObject, options, index,
             index === 0 ? corroboratedSessionElapsed : null));
         const sessionRecords = this.getSessionRecords(fitDataObject.records, sessionActivities);
+        const invalidFields = fitInvalidFields(arrayBuffer, fitDataObject);
 
         // Iterate over the sessions and create their activities
         const recordedFile = fitDataObject;
@@ -625,12 +644,15 @@ export class EventImporterFIT {
           // with lap averages or use those averages to fill a partial HR stream.
           const isLengthsBased = this.isLengthsBased(sessionObject);
           const recordedSamples = coalesceFitRecords(sessionRecords[sessionIndex]);
+          const originals = sessionRecords[sessionIndex];
+          const pauses = fitPauseEvidence(activity, fitDataObject.events);
 
           // Once a real HR stream exists, keep explicit zero/invalid observations
           // as coverage boundaries too. Dropping them bridges sensor dropouts.
-          const hasRecordedHeartRate = (isLengthsBased || sessionObject.lengths?.length) && recordedSamples.some((record: any) =>
+          const hasRecordedHeartRate = (isLengthsBased || sessionObject.lengths?.length) && originals.some((record: any) =>
             Number.isFinite(record.heart_rate) && record.heart_rate > 0);
-          const recordedHeartRate = hasRecordedHeartRate ? recordedSamples.filter((record: any) =>
+
+          const recordedHeartRate = hasRecordedHeartRate ? originals.filter((record: any) =>
             record.heart_rate !== undefined && record.heart_rate !== null) : [];
           const cumulativePoolDistance = isLengthsBased
             ? this.resolveCumulativePoolDistance(sessionObject, activity, recordedSamples) : null;
@@ -649,7 +671,8 @@ export class EventImporterFIT {
           const samplesInfo = { hasPowerMeter: hasPowerMeter };
           // Single-lap files previously used their records directly. Keep those
           // recorded stream types and use newly supported lengths only for missing types.
-          const recordedHasPower = recordedSamples.some((sample: any) =>
+
+          const recordedHasPower = originals.some((sample: any) =>
             Number.isFinite(
               isNumber(sample.power) ? sample.power : isNumber(sample.Power) ? sample.Power : sample.RP_Power
             )
@@ -666,12 +689,16 @@ export class EventImporterFIT {
                     mapping.dataType === DataPower.type ||
                     (mapping.dataType === DataDistance.type &&
                       (missingGeneratedDistance || cumulativePoolDistance === 'recorded'))) &&
-                  recordedSamples.some((sample: any) =>
+                  originals.some((sample: any) =>
                     isNumber(mapping.getSampleValue(sample, { hasPowerMeter: recordedHasPower }))
                   )
               )
             : [];
-          this.addSampleStreamsToActivity(
+
+          if (!isLengthsBased) {
+            addFitRecordedStreams(activity, originals, allowedSampleMappings.filter(mapping =>
+              !(recordedHeartRate.length && mapping.dataType === DataHeartRate.type)), { hasPowerMeter: recordedHasPower }, pauses, invalidFields);
+          } else this.addSampleStreamsToActivity(
             activity,
             samples,
             allowedSampleMappings.filter(
@@ -684,19 +711,24 @@ export class EventImporterFIT {
           if (recordedMappings.length) {
             // Recorded pool power has its own coverage. Retain actual observations
             // rather than deriving power samples from swim lengths.
-            this.addSampleStreamsToActivity(activity, recordedSamples, recordedMappings, {
+            addFitRecordedStreams(activity, originals, recordedMappings, {
               hasPowerMeter: recordedHasPower
-            });
+            }, pauses, invalidFields);
           }
           if (recordedHeartRate.length) {
-            this.addSampleStreamsToActivity(activity, recordedHeartRate,
-              allowedSampleMappings.filter(mapping => mapping.dataType === DataHeartRate.type), samplesInfo);
+            addFitRecordedStreams(activity, originals,
+              allowedSampleMappings.filter(mapping => mapping.dataType === DataHeartRate.type), samplesInfo, pauses, invalidFields);
             recordedPoolHeartRate.add(activity);
           }
 
-          if (!isLengthsBased && activity.hasStreamData(DataPower.type) &&
-              activity.getStreamData(DataPower.type).some(isNumber)) {
-            captureImportedSensorFillTimes(activity, recordedSamples.map((sample: any) => new Date(sample.timestamp)));
+          if (!isLengthsBased) {
+            // Historically power-bearing files use all record timestamps. For other
+            // files reproduce the full-import eligible sensor occupancy even when
+            // only a subset of sensor streams is constructed.
+            const fillRecords = recordedHasPower ? recordedSamples : recordedSamples.filter(sample =>
+              FITSampleMapper.some(mapping => isNumber(mapping.getSampleValue(sample, { hasPowerMeter: false }))));
+
+            captureImportedSensorFillTimes(activity, fillRecords.map(sample => new Date(sample.timestamp)));
           }
 
           return activity;
@@ -813,6 +845,12 @@ export class EventImporterFIT {
         EventUtilities.generateStatsForAll(event);
         event.getActivities().forEach(activity => {
           pruneActivityStreamsBySelection(activity, streamSelection);
+          // Preparation may have read native projected grids. Leave cold views
+          // available on demand instead of retaining a second recording by default.
+
+          for (const stream of activity.getAllStreams()) {
+            if (isInternalStream(stream)) stream.releaseCachedViews();
+          }
         });
         // debugger;
         resolve(event);
@@ -831,6 +869,13 @@ export class EventImporterFIT {
 
   private static getSessionRecords(records: any[], activities: ActivityInterface[]): any[][] {
     const result: any[][] = activities.map(() => []);
+
+    if (activities.length === 1) {
+      const start = +activities[0].startDate, end = +activities[0].endDate;
+
+      return [records.filter(record => +record.timestamp >= start && +record.timestamp <= end)];
+    }
+
     const windows = activities.map((activity, index) => ({ activity, index }));
     for (const record of records) {
       const timestamp = +record.timestamp;
@@ -1015,7 +1060,7 @@ export class EventImporterFIT {
     let distanceKnown = completeSourceLengths && completeOwnership && !missingActiveLap &&
       Array.from(activeCounts.values()).some(count => count > 0);
 
-    for (const { length, lap, lapIndex } of lengths) {
+    for (const [lengthSegment, { length, lap, lapIndex }] of lengths.entries()) {
       if (length[rejectedPoolTiming]) {
         if (this.getSwimLengthType(length.length_type) === 'active') distanceKnown = false;
         continue;
@@ -1052,6 +1097,10 @@ export class EventImporterFIT {
           // The last point is the actual endpoint, including subsecond lengths.
           // The activity then projects that instant onto its standard 1 Hz grid.
           timestamp: new Date(+lengthStartDate + offsetMs),
+          lengthSegment,
+          lengthStart: index === 0,
+          lengthEnd: index === streamLength - 1,
+          lengthDurationMs: duration * 1000,
           distance: distanceKnown ? distance + lengthMeters! * offsetMs / (duration * 1000) : undefined,
           speed: idle ? 0 : length.avg_speed ?? lap.avg_speed,
           cadence: idle ? 0 : length.avg_cadence ?? length.avg_swimming_cadence ?? lap.avg_cadence,

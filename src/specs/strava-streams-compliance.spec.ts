@@ -1,6 +1,8 @@
 import fs from 'fs';
 import { SportsLib } from '../index';
 import { EventInterface } from '../events/event.interface';
+import { ActivityInterface } from '../activities/activity.interface';
+import { hasNativeRecording, isNativeStream } from '../streams/stream-views';
 import * as strava_3156040843 from './fixtures/streams/strava/runs/3156040843.json';
 import * as strava_3182900697 from './fixtures/streams/strava/runs/3182900697.json';
 import * as strava_2451375851 from './fixtures/streams/strava/runs/2451375851.json';
@@ -25,6 +27,35 @@ export const GRADE_TOLERANCE = 1.7;
 
 function clone<T>(obj: T): T {
   return JSON.parse(JSON.stringify(obj));
+}
+
+/** Strava's published time grid includes prepared display values. Native FIT
+ * occupancy is independently verified against original eligible observations. */
+function expectFitTimeOccupancy(activity: ActivityInterface, expected: number[]): void {
+  const types = [DataDistance.type, DataAltitude.type];
+  const display = new Set<number>();
+  const recorded = new Set<number>();
+
+  for (const type of types) {
+    const stream = activity.getStream(type);
+
+    stream.getData().forEach((value, index) => {
+      if (Number.isFinite(value)) display.add(index);
+    });
+
+    if (!isNativeStream(stream) || !hasNativeRecording(stream)) throw new Error('Expected native FIT source');
+    const eligible = new Map<number, boolean>();
+
+    stream.forEachSample((_value, time, _id, validity) => {
+      if (validity !== 'missing') eligible.set(Math.round(time / 1000), validity === 'valid');
+    });
+    eligible.forEach((valid, index) => {
+      if (valid) recorded.add(index);
+    });
+  }
+
+  expect([...display].sort((a, b) => a - b)).toEqual(expected);
+  expect(activity.generateTimeStream(types).getData(true)).toEqual([...recorded].sort((a, b) => a - b));
 }
 
 describe('Strava stream compliance', () => {
@@ -123,12 +154,7 @@ describe('Strava stream compliance', () => {
       // Then
       eventInterfacePromise
         .then((event: EventInterface) => {
-          expect(stravaCadenceStream.length).toEqual(
-            event.getFirstActivity().generateTimeStream([DataDistance.type, DataAltitude.type]).getData(true).length
-          );
-          expect(stravaCadenceStream).toEqual(
-            event.getFirstActivity().generateTimeStream([DataDistance.type, DataAltitude.type]).getData(true)
-          );
+          expectFitTimeOccupancy(event.getFirstActivity(), stravaCadenceStream);
           done();
         })
         .catch(done);
@@ -320,12 +346,7 @@ describe('Strava stream compliance', () => {
       // Then
       eventInterfacePromise
         .then((event: EventInterface) => {
-          expect(stravaCadenceStream.length).toEqual(
-            event.getFirstActivity().generateTimeStream([DataDistance.type, DataAltitude.type]).getData(true).length
-          );
-          expect(stravaCadenceStream).toEqual(
-            event.getFirstActivity().generateTimeStream([DataDistance.type, DataAltitude.type]).getData(true)
-          );
+          expectFitTimeOccupancy(event.getFirstActivity(), stravaCadenceStream);
           done();
         })
         .catch(done);
@@ -474,12 +495,8 @@ describe('Strava stream compliance', () => {
       // Then
       eventInterfacePromise
         .then((event: EventInterface) => {
-          expect(stravaCadenceStream.length).toEqual(
-            event.getFirstActivity().generateTimeStream().getData(true).length
-          );
-          expect(stravaCadenceStream).toEqual(
-            event.getFirstActivity().generateTimeStream([DataDistance.type, DataAltitude.type]).getData(true)
-          );
+          expect(event.getFirstActivity().generateTimeStream().getData(true)).toHaveLength(stravaCadenceStream.length);
+          expectFitTimeOccupancy(event.getFirstActivity(), stravaCadenceStream);
           done();
         })
         .catch(done);

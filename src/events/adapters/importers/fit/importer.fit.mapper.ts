@@ -77,10 +77,12 @@ const getPositiveBalanceComplementValue = (sample: any, fieldName: string): numb
 
 export const FITSampleMapper: {
   dataType: string;
+  sourceFields: readonly string[];
   getSampleValue(sample: any, sampleInfo?: SampleInfo): number | null;
 }[] = [
   {
     dataType: DataLatitudeDegrees.type,
+    sourceFields: ['position_lat'],
     getSampleValue: (sample: any) => {
       return isNumber(sample.position_lat)
         ? Math.round(sample.position_lat * Math.pow(10, GNSS_DEGREES_PRECISION_NUMBER_OF_DECIMAL_PLACES)) /
@@ -90,6 +92,7 @@ export const FITSampleMapper: {
   },
   {
     dataType: DataLongitudeDegrees.type,
+    sourceFields: ['position_long'],
     getSampleValue: (sample: any) => {
       return isNumber(sample.position_long)
         ? Math.round(sample.position_long * Math.pow(10, GNSS_DEGREES_PRECISION_NUMBER_OF_DECIMAL_PLACES)) /
@@ -99,6 +102,7 @@ export const FITSampleMapper: {
   },
   {
     dataType: DataDistance.type,
+    sourceFields: ['distance', 'Distance'],
     getSampleValue: (sample: any) => {
       // TODO(sports-lib): fix duplicate distance-family outputs at the source by reading FIT field units/metadata
       // instead of blindly preferring `distance`/`Distance`. Some vendor exports can mix differently-scaled fields.
@@ -107,12 +111,14 @@ export const FITSampleMapper: {
   },
   {
     dataType: DataHeartRate.type,
+    sourceFields: ['heart_rate'],
     getSampleValue: (sample: any) => {
       return sample.heart_rate;
     }
   },
   {
     dataType: DataAltitude.type,
+    sourceFields: ['enhanced_altitude', 'EnhancedAltitude', 'altitude', 'Altitude'],
     getSampleValue: (sample: any) => {
       const altitude = isNumber(sample.enhanced_altitude)
         ? sample.enhanced_altitude
@@ -131,6 +137,7 @@ export const FITSampleMapper: {
   },
   {
     dataType: DataStrydAltitude.type,
+    sourceFields: ['Elevation'],
     getSampleValue: (sample: any) => {
       return isNumber(sample.Elevation)
         ? Math.round(sample.Elevation * Math.pow(10, ALTITUDE_PRECISION_NUMBER_OF_DECIMAL_PLACES)) /
@@ -140,18 +147,21 @@ export const FITSampleMapper: {
   },
   {
     dataType: DataStrydDistance.type,
+    sourceFields: ['Distance'],
     getSampleValue: (sample: any) => {
       return sample.Distance;
     }
   },
   {
     dataType: DataStrydSpeed.type,
+    sourceFields: ['Speed'],
     getSampleValue: (sample: any) => {
       return sample.Speed;
     }
   },
   {
     dataType: DataCadence.type,
+    sourceFields: ['cadence'],
     getSampleValue: (sample: any) => {
       let cadenceValue = sample.cadence;
       if (isNumber(sample.fractional_cadence)) {
@@ -162,6 +172,7 @@ export const FITSampleMapper: {
   },
   {
     dataType: DataSpeed.type,
+    sourceFields: ['enhanced_speed', 'EnhancedSpeed', 'speed', 'Speed'],
     getSampleValue: (sample: any) => {
       // TODO(sports-lib): fix duplicate speed-family outputs at the source by normalizing vendor-specific speed keys
       // (`enhanced_speed`, `speed`, `Speed`) with explicit unit handling. This should guarantee one canonical base stream.
@@ -186,12 +197,14 @@ export const FITSampleMapper: {
   },
   {
     dataType: DataVerticalSpeed.type,
+    sourceFields: ['vertical_speed'],
     getSampleValue: (sample: any) => {
       return sample.vertical_speed;
     }
   },
   {
     dataType: DataPower.type,
+    sourceFields: ['power', 'Power', 'RP_Power'],
     getSampleValue: (sample: any, sampleInfo?: SampleInfo) => {
       const watts = isNumber(sample.power) ? sample.power : isNumber(sample.Power) ? sample.Power : sample.RP_Power;
       return sampleInfo?.hasPowerMeter && typeof watts === 'number' && Number.isFinite(watts) && watts >= 0
@@ -201,113 +214,136 @@ export const FITSampleMapper: {
   },
   {
     dataType: DataAccumulatedPower.type,
+    sourceFields: ['accumulated_power'],
     getSampleValue: (sample: any) => {
       return sample.accumulated_power;
     }
   },
   {
     dataType: DataTemperature.type,
+    sourceFields: ['temperature'],
     getSampleValue: (sample: any) => {
       return sample.temperature;
     }
   },
   {
     dataType: DataDepth.type,
+    sourceFields: ['depth'],
     getSampleValue: (sample: any) => {
       return isNumber(sample.depth) ? sample.depth : null;
     }
   },
   {
     dataType: DataNextStopDepth.type,
+    sourceFields: ['next_stop_depth'],
     getSampleValue: (sample: any) => {
       return isNumber(sample.next_stop_depth) ? sample.next_stop_depth : null;
     }
   },
   {
     dataType: DataNextStopTime.type,
+    sourceFields: ['next_stop_time'],
     getSampleValue: (sample: any) => sample.next_stop_time
   },
   {
     dataType: DataTimeToSurface.type,
+    sourceFields: ['time_to_surface'],
     getSampleValue: (sample: any) => sample.time_to_surface
   },
   {
     dataType: DataNoDecompressionLimit.type,
+    sourceFields: ['ndl_time'],
     getSampleValue: (sample: any) => sample.ndl_time
   },
   {
     dataType: DataCNSLoad.type,
+    sourceFields: ['cns_load'],
     getSampleValue: (sample: any) => sample.cns_load
   },
   {
     dataType: DataN2Load.type,
+    sourceFields: ['n2_load'],
     getSampleValue: (sample: any) => sample.n2_load
   },
   {
     dataType: DataAirTimeRemaining.type,
+    sourceFields: ['air_time_remaining'],
     getSampleValue: (sample: any) => sample.air_time_remaining
   },
   {
     dataType: DataPressureSAC.type,
+    sourceFields: ['pressure_sac'],
     getSampleValue: (sample: any) => sample.pressure_sac
   },
   {
     dataType: DataVolumeSAC.type,
+    sourceFields: ['volume_sac'],
     getSampleValue: (sample: any) => sample.volume_sac
   },
   {
     dataType: DataRMV.type,
+    sourceFields: ['rmv'],
     getSampleValue: (sample: any) => sample.rmv
   },
   {
     dataType: DataPO2.type,
+    sourceFields: ['po2'],
     getSampleValue: (sample: any) => sample.po2
   },
   {
     dataType: DataDiveAscentRate.type,
+    sourceFields: ['ascent_rate'],
     getSampleValue: (sample: any) => sample.ascent_rate
   },
   {
     dataType: DataFormPower.type,
+    sourceFields: ['Form Power'],
     getSampleValue: (sample: any) => {
       return sample['Form Power'];
     }
   },
   {
     dataType: DataAirPower.type,
+    sourceFields: ['Air Power'],
     getSampleValue: (sample: any) => {
       return sample['Air Power'];
     }
   },
   {
     dataType: DataGroundTime.type,
+    sourceFields: ['Ground Time'],
     getSampleValue: (sample: any) => {
       return sample['Ground Time'];
     }
   },
   {
     dataType: DataLegStiffness.type,
+    sourceFields: ['Leg Spring Stiffness'],
     getSampleValue: (sample: any) => {
       return sample['Leg Spring Stiffness'];
     }
   },
   {
     dataType: DataVerticalOscillation.type,
+    sourceFields: ['vertical_oscillation'],
     getSampleValue: (sample: any) => {
       return sample.vertical_oscillation;
     }
   },
   {
     dataType: DataPowerBalanceRight.type,
+    sourceFields: ['left_right_balance'],
     getSampleValue: (sample: any) => getFitRecordPowerBalance(sample)?.right ?? null
   },
   // @todo if conservation of data is needed this can be taken of and generated on the fly
   {
     dataType: DataPowerBalanceLeft.type,
+    sourceFields: ['left_right_balance'],
     getSampleValue: (sample: any) => getFitRecordPowerBalance(sample)?.left ?? null
   },
   {
     dataType: DataGroundContactTime.type,
+    sourceFields: ['stance_time', 'Ground Time'],
     getSampleValue: (sample: any) => {
       return isNumber(sample.stance_time)
         ? sample.stance_time
@@ -318,6 +354,7 @@ export const FITSampleMapper: {
   },
   {
     dataType: DataGroundContactTimePercentage.type,
+    sourceFields: ['stance_time_percent'],
     getSampleValue: (sample: any) => {
       return Number.isFinite(sample.stance_time_percent) &&
         sample.stance_time_percent > 0 &&
@@ -329,6 +366,7 @@ export const FITSampleMapper: {
 
   {
     dataType: DataGroundContactTimeBalanceLeft.type,
+    sourceFields: ['stance_time_balance'],
     getSampleValue: (sample: any) => {
       // The FIT stance_time_balance field refers to the balance on the left leg.
       return getPositiveBalanceValue(sample, 'stance_time_balance');
@@ -336,54 +374,63 @@ export const FITSampleMapper: {
   },
   {
     dataType: DataGroundContactTimeBalanceRight.type,
+    sourceFields: ['stance_time_balance'],
     getSampleValue: (sample: any) => {
       return getPositiveBalanceComplementValue(sample, 'stance_time_balance');
     }
   },
   {
     dataType: DataVerticalOscillationBalanceLeft.type,
+    sourceFields: ['Vertical Oscillation Balance'],
     getSampleValue: (sample: any) => {
       return getPositiveBalanceValue(sample, 'Vertical Oscillation Balance');
     }
   },
   {
     dataType: DataVerticalOscillationBalanceRight.type,
+    sourceFields: ['Vertical Oscillation Balance'],
     getSampleValue: (sample: any) => {
       return getPositiveBalanceComplementValue(sample, 'Vertical Oscillation Balance');
     }
   },
   {
     dataType: DataLegSpringStiffnessBalanceLeft.type,
+    sourceFields: ['Leg Spring Stiffness Balance'],
     getSampleValue: (sample: any) => {
       return getPositiveBalanceValue(sample, 'Leg Spring Stiffness Balance');
     }
   },
   {
     dataType: DataLegSpringStiffnessBalanceRight.type,
+    sourceFields: ['Leg Spring Stiffness Balance'],
     getSampleValue: (sample: any) => {
       return getPositiveBalanceComplementValue(sample, 'Leg Spring Stiffness Balance');
     }
   },
   {
     dataType: DataImpactLoadingRateBalanceLeft.type,
+    sourceFields: ['Impact Loading Rate Balance'],
     getSampleValue: (sample: any) => {
       return getPositiveBalanceValue(sample, 'Impact Loading Rate Balance');
     }
   },
   {
     dataType: DataImpactLoadingRateBalanceRight.type,
+    sourceFields: ['Impact Loading Rate Balance'],
     getSampleValue: (sample: any) => {
       return getPositiveBalanceComplementValue(sample, 'Impact Loading Rate Balance');
     }
   },
   {
     dataType: DataStepLength.type,
+    sourceFields: ['step_length'],
     getSampleValue: (sample: any) => {
       return sample.step_length / 1000;
     }
   },
   {
     dataType: DataEffortPace.type,
+    sourceFields: ['Effort Pace'],
     getSampleValue: (sample: any) => {
       if (!isNumber(sample['Effort Pace']) || sample['Effort Pace'] <= 0) {
         return null;
@@ -395,54 +442,63 @@ export const FITSampleMapper: {
   },
   {
     dataType: DataVerticalRatio.type,
+    sourceFields: ['vertical_ratio'],
     getSampleValue: (sample: any) => {
       return sample.vertical_ratio;
     }
   },
   {
     dataType: DataStamina.type,
+    sourceFields: ['stamina'],
     getSampleValue: (sample: any) => {
       return isNumber(sample.stamina) ? sample.stamina : null;
     }
   },
   {
     dataType: DataPotentialStamina.type,
+    sourceFields: ['potential_stamina'],
     getSampleValue: (sample: any) => {
       return isNumber(sample.potential_stamina) ? sample.potential_stamina : null;
     }
   },
   {
     dataType: DataGrit.type,
+    sourceFields: ['grit'],
     getSampleValue: (sample: any) => {
       return sample.grit;
     }
   },
   {
     dataType: DataFlow.type,
+    sourceFields: ['flow'],
     getSampleValue: (sample: any) => {
       return sample.flow;
     }
   },
   {
     dataType: DataLeftTorqueEffectiveness.type,
+    sourceFields: ['left_torque_effectiveness'],
     getSampleValue: (sample: any) => {
       return sample.left_torque_effectiveness;
     }
   },
   {
     dataType: DataRightTorqueEffectiveness.type,
+    sourceFields: ['right_torque_effectiveness'],
     getSampleValue: (sample: any) => {
       return sample.right_torque_effectiveness;
     }
   },
   {
     dataType: DataLeftPedalSmoothness.type,
+    sourceFields: ['left_pedal_smoothness'],
     getSampleValue: (sample: any) => {
       return sample.left_pedal_smoothness;
     }
   },
   {
     dataType: DataRightPedalSmoothness.type,
+    sourceFields: ['right_pedal_smoothness'],
     getSampleValue: (sample: any) => {
       return sample.right_pedal_smoothness;
     }

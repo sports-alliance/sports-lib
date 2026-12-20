@@ -2,11 +2,28 @@
  * mappers can pad absent fields. The last explicitly supplied value for each
  * field wins, including zero/invalid observations. Source records stay untouched. */
 export function coalesceFitRecords(records: any[]): any[] {
+  // The common ordered, unique clock needs no coalescing or timestamp map.
+  let previous = -Infinity;
+  let unique = true;
+
+  for (const record of records) {
+    const timestamp = record.timestamp;
+    const time = timestamp == null ? NaN : timestamp instanceof Date ? +timestamp : +new Date(timestamp);
+
+    if (!Number.isFinite(time) || time <= previous) {
+      unique = false;
+      break;
+    }
+
+    previous = time;
+  }
+
+  if (unique) return records;
   const result: any[] = [];
   const positions = new Map<number, number>();
   for (const record of records) {
     const timestamp = record.timestamp;
-    const time = timestamp == null ? NaN : +new Date(timestamp);
+    const time = timestamp == null ? NaN : timestamp instanceof Date ? +timestamp : +new Date(timestamp);
     const position = Number.isFinite(time) ? positions.get(time) : undefined;
     if (position === undefined) {
       if (Number.isFinite(time)) positions.set(time, result.length);

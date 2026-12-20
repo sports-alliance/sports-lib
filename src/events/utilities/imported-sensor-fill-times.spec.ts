@@ -60,7 +60,7 @@ async function fitActivity(selective: boolean) {
   return (await SportsLib.importFromFit(new Uint8Array(encoder.close()).buffer, options(selective))).getFirstActivity();
 }
 
-describe.each([['TCX', tcxActivity], ['GPX', gpxActivity], ['FIT', fitActivity]] as const)('%s imported clock', (_format, read) => {
+describe.each([['TCX', tcxActivity], ['GPX', gpxActivity], ['FIT', fitActivity]] as const)('%s imported clock', (format, read) => {
   it.each([false, true])('preserves unchanged regeneration with selective=%s', async selective => {
     const activity = await read(selective);
 
@@ -68,7 +68,7 @@ describe.each([['TCX', tcxActivity], ['GPX', gpxActivity], ['FIT', fitActivity]]
 
     for (let repeat = 0; repeat < 3; repeat++) {
       expect(activity.getStreamData(DataHeartRate.type)).toEqual(filledHeartRate);
-      expect(activity.generateTimeStream().getData()).toEqual(filledTime);
+      expect(activity.generateTimeStream().getData()).toEqual(format === 'FIT' ? [0, null, null, null, 4, null, null] : filledTime);
       expect(recordedGrid(activity.getStream(DataHeartRate.type))).toEqual(rawHeartRate);
       expect(activity.getStreamData(DataPower.type)).toEqual(rawPower);
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);

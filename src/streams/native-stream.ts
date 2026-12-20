@@ -15,6 +15,8 @@ export interface SampleEvidence {
   readonly precisionMs?: number;
   readonly acquisitionPosition?: number;
   readonly sourceCounter?: number;
+  /** Original FIT time128 ticks, retained without interpreting them as a timestamp offset. */
+  readonly sourceTime128?: number;
   readonly interval?: { readonly direction: 'starting' | 'ending'; readonly durationMs: number };
   readonly coordinateQuality?: {
     readonly horizontalAccuracy?: number;
@@ -54,6 +56,10 @@ export interface NativeTimingEvidence {
     readonly periodDenominator: number;
   };
   readonly nominalFrequencyHz?: number;
+  /** Separately supplied counters with no associated measurement in the source record. */
+  readonly counterObservations?: readonly { readonly time: number; readonly value: number }[];
+  /** Separately supplied horizontal coordinate accuracy observations. */
+  readonly coordinateAccuracy?: readonly { readonly time: number; readonly value: number }[];
   /** Explicit pauses or recording breaks. A zero-length range still breaks continuity. */
   readonly discontinuities?: readonly { readonly start: number; readonly end: number }[];
 }
@@ -120,7 +126,7 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   const { interval, coordinateQuality } = evidence;
 
   const owned = {
-    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'discontinuityBefore', 'precisionMs', 'acquisitionPosition', 'sourceCounter']),
+    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'discontinuityBefore', 'precisionMs', 'acquisitionPosition', 'sourceCounter', 'sourceTime128']),
     interval: interval && Object.freeze(copyFields(interval, ['direction', 'durationMs'])),
     coordinateQuality: coordinateQuality && Object.freeze(copyFields(coordinateQuality, ['horizontalAccuracy', 'verticalAccuracy', 'hdop', 'vdop', 'fix']))
   };
@@ -140,19 +146,32 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   if (owned.sourceCounter !== undefined && !Number.isFinite(owned.sourceCounter))
     throw new RangeError('Invalid source counter');
 
+  if (owned.sourceTime128 !== undefined && (!Number.isInteger(owned.sourceTime128) || owned.sourceTime128 < 0 || owned.sourceTime128 > 254))
+    throw new RangeError('Invalid FIT time128 evidence');
+
   return Object.freeze(owned);
+}
+
+function protectTimedValues(values?: readonly { readonly time: number; readonly value: number }[]): NativeTimingEvidence['counterObservations'] {
+  return values && Object.freeze(values.map(({ time, value }) => {
+    if (!Number.isFinite(time) || !Number.isFinite(value)) throw new RangeError('Invalid source observation');
+
+    return Object.freeze({ time, value });
+  }).sort((left, right) => left.time - right.time));
 }
 
 function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | undefined {
   if (!timing) return undefined;
 
-  const { acquisitionClock, discontinuities } = timing;
+  const { acquisitionClock, discontinuities, counterObservations, coordinateAccuracy } = timing;
 
   const clock = acquisitionClock && Object.freeze(copyFields(acquisitionClock, ['verified', 'startOffsetMs', 'periodNumeratorMs', 'periodDenominator']));
 
   const owned = {
     ...copyFields(timing, ['sourceId', 'sensorId', 'timestampPrecisionMs', 'nominalFrequencyHz']),
     acquisitionClock: clock,
+    counterObservations: protectTimedValues(counterObservations),
+    coordinateAccuracy: protectTimedValues(coordinateAccuracy),
     discontinuities: discontinuities && Object.freeze(Array.from(discontinuities, ({ start, end }) => {
       if (!Number.isFinite(start) || !Number.isFinite(end) || start > end)
         throw new RangeError('Invalid discontinuity');
@@ -181,9 +200,70 @@ function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | un
 
 interface SampleOverride {
   readonly id: SampleId;
-  readonly validity: SampleValidity;
   readonly origin: SampleOrigin;
   readonly evidence?: SampleEvidence;
+}
+
+/** Dense scalar evidence uses numeric columns rather than an object and map entry per observation. */
+class ScalarSampleEvidence {
+  private counters?: Float64Array;
+  private time128?: Uint8Array;
+  private accuracy?: Float64Array;
+  private sensors?: (string | undefined)[];
+
+  constructor(private readonly length: number) {}
+
+  add(index: number, evidence: SampleEvidence): boolean {
+    const { sourceCounter, sourceTime128, coordinateQuality, sensorId } = evidence;
+
+    if (evidence.sourceId !== undefined || evidence.segmentId !== undefined || evidence.discontinuityBefore !== undefined ||
+      evidence.precisionMs !== undefined || evidence.acquisitionPosition !== undefined || evidence.interval ||
+      coordinateQuality && (!Number.isFinite(coordinateQuality.horizontalAccuracy) || coordinateQuality.verticalAccuracy !== undefined ||
+        coordinateQuality.hdop !== undefined || coordinateQuality.vdop !== undefined || coordinateQuality.fix !== undefined) ||
+      sourceCounter === undefined && sourceTime128 === undefined && !coordinateQuality && sensorId === undefined) return false;
+
+    if (sourceCounter !== undefined) {
+      if (!Number.isFinite(sourceCounter)) throw new RangeError('Invalid source counter');
+      (this.counters ??= new Float64Array(this.length).fill(NaN))[index] = sourceCounter;
+    }
+
+    if (sourceTime128 !== undefined) {
+      if (!Number.isInteger(sourceTime128) || sourceTime128 < 0 || sourceTime128 > 254) throw new RangeError('Invalid FIT time128 evidence');
+      (this.time128 ??= new Uint8Array(this.length).fill(255))[index] = sourceTime128;
+    }
+
+    if (coordinateQuality) {
+      (this.accuracy ??= new Float64Array(this.length).fill(NaN))[index] = coordinateQuality.horizontalAccuracy!;
+    }
+
+    if (sensorId !== undefined) (this.sensors ??= new Array(this.length))[index] = sensorId;
+
+    return true;
+  }
+
+  get(index: number): SampleEvidence | undefined {
+    const counter = this.counters?.[index];
+    const tick = this.time128?.[index];
+    const accuracy = this.accuracy?.[index];
+    const sensorId = this.sensors?.[index];
+
+    if (!Number.isFinite(counter) && (tick === undefined || tick === 255) && !Number.isFinite(accuracy) && sensorId === undefined) return undefined;
+
+    return Object.freeze({
+      sourceCounter: Number.isFinite(counter) ? counter : undefined,
+      sourceTime128: tick === 255 ? undefined : tick,
+      coordinateQuality: Number.isFinite(accuracy) ? Object.freeze({ horizontalAccuracy: accuracy }) : undefined,
+      sensorId
+    });
+  }
+}
+
+/** @internal Ordered decoded measurements with recorded origin and implicit stream-local IDs. */
+export interface NativeObservationColumns {
+  readonly times: readonly number[];
+  readonly values: readonly (number | null)[];
+  readonly invalid?: readonly boolean[];
+  readonly evidence?: readonly (SampleEvidence | undefined)[];
 }
 
 /** Internal compact native storage. Timestamps are implicit when exactly reconstructible;
@@ -196,36 +276,89 @@ export class NativeObservations {
   readonly timing?: NativeTimingEvidence;
   private readonly timestamps?: Float64Array;
   private readonly overrides?: Map<number, SampleOverride>;
+  private readonly scalarEvidence?: ScalarSampleEvidence;
+  private readonly validityOverrides?: Uint8Array;
 
-  constructor(samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence) {
-    this.values = new Array(samples.length);
+  constructor(samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence, columns?: NativeObservationColumns) {
     this.timing = protectTiming(timing);
+
+    if (columns) {
+      const count = columns.values.length;
+
+      if (columns.times.length !== count) throw new RangeError('Unaligned native observation columns');
+      this.values = columns.values.slice();
+      const start = columns.times[0] ?? 0;
+      const interval = count > 1 ? columns.times[1] - start : 1000;
+      let regular = interval > 0, previous = -Infinity, hasInvalid = false;
+      let validityOverrides: Uint8Array | undefined;
+      let scalarEvidence: ScalarSampleEvidence | undefined;
+      let overrides: Map<number, SampleOverride> | undefined;
+
+      for (let index = 0; index < count; index++) {
+        const time = columns.times[index], value = columns.values[index];
+
+        if (!Number.isFinite(time) || time < previous) throw new RangeError('Sample times must be finite and ordered');
+
+        if (time !== start + index * interval) regular = false;
+        previous = time;
+
+        if (!Number.isFinite(value) && value !== null && !Number.isNaN(value) && value !== Infinity && value !== -Infinity)
+          throw new TypeError('Invalid sample value');
+
+        if (columns.invalid?.[index]) {
+          hasInvalid = true;
+
+          if (sampleValidity(value) !== 'invalid') (validityOverrides ??= new Uint8Array(count))[index] = validities.indexOf('invalid') + 1;
+        } else if (value !== null && !Number.isFinite(value)) hasInvalid = true;
+        const evidence = columns.evidence?.[index];
+
+        if (evidence && !(scalarEvidence ??= new ScalarSampleEvidence(count)).add(index, evidence)) {
+          (overrides ??= new Map()).set(index, { id: index, origin: 'recorded', evidence: protectEvidence(evidence) });
+        }
+      }
+
+      this.sampling = regular ? Object.freeze({ kind: 'regular', start, interval }) : Object.freeze({ kind: 'irregular' });
+
+      if (!regular) this.timestamps = Float64Array.from(columns.times);
+      this.hasInvalid = hasInvalid;
+      this.overrides = overrides;
+      this.scalarEvidence = scalarEvidence;
+      this.validityOverrides = validityOverrides;
+
+      return;
+    }
+
+    const count = samples.length;
+    this.values = new Array(count);
     const start = samples[0]?.time ?? 0;
-    const interval = samples.length > 1 ? samples[1].time - start : 1000;
+    const interval = count > 1 ? samples[1].time - start : 1000;
     let regular = interval > 0;
     let previous = -Infinity;
     let hasInvalid = false;
     let overrides: Map<number, SampleOverride> | undefined;
+    let scalarEvidence: ScalarSampleEvidence | undefined;
+    let validityOverrides: Uint8Array | undefined;
     const explicitIds = new Set<SampleId>();
 
-    for (let index = 0; index < samples.length; index++) {
+    for (let index = 0; index < count; index++) {
       const sample = samples[index];
+      const { time, value } = sample;
 
-      if (!Number.isFinite(sample.time) || sample.time < previous)
+      if (!Number.isFinite(time) || time < previous)
         throw new RangeError('Sample times must be finite and ordered');
 
-      if (sample.time !== start + index * interval) regular = false;
-      previous = sample.time;
+      if (time !== start + index * interval) regular = false;
+      previous = time;
 
       if (
-        sample.value !== null &&
-        !Number.isFinite(sample.value) &&
-        !Number.isNaN(sample.value) &&
-        sample.value !== Infinity &&
-        sample.value !== -Infinity
+        value !== null &&
+        !Number.isFinite(value) &&
+        !Number.isNaN(value) &&
+        value !== Infinity &&
+        value !== -Infinity
       )
         throw new TypeError('Invalid sample value');
-      const inferred = sampleValidity(sample.value);
+      const inferred = sampleValidity(value);
       const validity = sample.validity ?? inferred;
       const origin = sample.origin ?? 'recorded';
 
@@ -233,7 +366,7 @@ export class NativeObservations {
         !validities.includes(validity) ||
         !origins.includes(origin) ||
         (validity === 'valid' && inferred !== 'valid') ||
-        (validity === 'missing' && sample.value !== null)
+        (validity === 'missing' && value !== null)
       ) {
         throw new RangeError('Inconsistent native sample validity or origin');
       }
@@ -246,7 +379,7 @@ export class NativeObservations {
           explicitIds.has(id) ||
           (Number.isSafeInteger(id) &&
             Number(id) >= 0 &&
-            Number(id) < samples.length &&
+            Number(id) < count &&
             id !== index &&
             samples[Number(id)].id === undefined)
         ) {
@@ -256,16 +389,22 @@ export class NativeObservations {
         explicitIds.add(id);
       }
 
-      this.values[index] = sample.value;
+      this.values[index] = value;
 
       if (validity === 'invalid') hasInvalid = true;
 
-      if (id !== index || validity !== inferred || origin !== 'recorded' || sample.evidence) {
+      const inputEvidence = sample.evidence;
+
+      const evidence = inputEvidence && !(scalarEvidence ??= new ScalarSampleEvidence(count)).add(index, inputEvidence)
+        ? protectEvidence(inputEvidence) : undefined;
+
+      if (validity !== inferred) (validityOverrides ??= new Uint8Array(count))[index] = validities.indexOf(validity) + 1;
+
+      if (id !== index || origin !== 'recorded' || evidence) {
         (overrides ??= new Map()).set(index, {
           id,
-          validity,
           origin,
-          evidence: sample.evidence && protectEvidence(sample.evidence)
+          evidence
         });
       }
     }
@@ -276,6 +415,8 @@ export class NativeObservations {
 
     if (!regular) this.timestamps = Float64Array.from(samples, sample => sample.time);
     this.overrides = overrides;
+    this.scalarEvidence = scalarEvidence;
+    this.validityOverrides = validityOverrides;
     this.hasInvalid = hasInvalid;
   }
 
@@ -311,10 +452,24 @@ export class NativeObservations {
         value,
         this.timeAt(index),
         override?.id ?? index,
-        override?.validity ?? sampleValidity(value),
+        this.validityAt(index, value),
         override?.origin ?? 'recorded',
-        override?.evidence
+        override?.evidence ?? this.scalarEvidence?.get(index)
       );
+    }
+  }
+
+  private validityAt(index: number, value: number | null): SampleValidity {
+    const code = this.validityOverrides?.[index];
+
+    return code ? validities[code - 1] : sampleValidity(value);
+  }
+
+  /** Grid projection does not need source metadata or sample identity. */
+  forEachValue(visitor: (value: number | null, time: number, validity: SampleValidity) => void): void {
+    for (let index = 0; index < this.values.length; index++) {
+      const value = this.values[index];
+      visitor(value, this.timeAt(index), this.validityAt(index, value));
     }
   }
 

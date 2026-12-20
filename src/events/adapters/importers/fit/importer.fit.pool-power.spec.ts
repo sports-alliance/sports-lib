@@ -10,6 +10,7 @@ import { DataPowerIntensityFactor } from '../../../../data/data.power-intensity-
 import { DataDistance } from '../../../../data/data.distance';
 import { DataSpeed } from '../../../../data/data.speed';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
+import { isNativeStream } from '../../../../streams/stream-views';
 
 const field = (number: number, value: number, baseType = B.Uint8) => ({
   number,
@@ -153,6 +154,24 @@ describe('FIT recorded pool power', () => {
       }
     }
   );
+
+  it('retains explicit length support separately from recorded sensor timestamps', async () => {
+    const activity = (await pool([{ second: 50, power: 120 }, { second: 119, power: 180 }],
+      { truncateLengths: true })).getFirstActivity();
+
+    const speed = activity.getStream(DataSpeed.type), power = activity.getStream(DataPower.type);
+
+    if (!isNativeStream(speed) || !isNativeStream(power)) throw new Error('Expected native pool streams');
+    expect(speed.getSamples().map(({ time, origin, evidence }) => [time, origin, evidence?.interval])).toEqual([
+      [0, 'calculated', { direction: 'starting', durationMs: 40000 }],
+      [60000, 'calculated', { direction: 'starting', durationMs: 40000 }]
+    ]);
+    expect(power.getSamples().map(({ time, value, origin }) => [time, value, origin])).toEqual([
+      [50000, 120, 'recorded'], [119000, 180, 'recorded']
+    ]);
+    expect(speed.getData()[50]).toBeNull();
+    expect(speed.getData()[119]).toBeNull();
+  });
 
   it('does not extend length-derived streams to independent power timestamps', async () => {
     const activity = (

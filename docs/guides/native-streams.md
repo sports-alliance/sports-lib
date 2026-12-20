@@ -1,8 +1,9 @@
 # Native timestamped activity streams (24.0 foundation)
 
 The native stream foundation introduces activity-relative milliseconds and preserves supplied observations before
-projection. Existing import adapters and calculations continue using their established one-second representation at
-this milestone. Source extraction and native JSON, editing, transfer and calculations are subsequent milestones.
+projection. FIT activity imports now retain native Record observations and source evidence. Other import adapters,
+editing, transfer and versioned native JSON are continuing data-preservation work. Existing calculations still use
+their established compatibility representations pending the native calculation migration.
 
 ## Creating and reading a native stream
 
@@ -27,7 +28,8 @@ hr.getData({ resolution: 1000, aggregation: 'average' }); // [118, null, 121.5]
 `fromSamples` requires finite times in nondecreasing order. Duplicate timestamps retain input order and separate
 identities. IDs are local to a stream recording revision. Supply unique string or integer IDs when you have them,
 or use the automatically assigned numeric positions. A recording replacement advances the revision. `clone()`
-retains the original recording revision and identities and owns its recording independently.
+retains the original recording revision and identities and owns its recording independently. Built-in clones may
+share immutable observation columns until an owner explicitly replaces its recording.
 
 Values retain genuine zero and nonfinite numbers. Supply `validity: 'invalid'` to preserve an explicit invalid
 observation, including a supplied invalid null or finite value. A null with no specified validity is a missing
@@ -94,6 +96,26 @@ Time occupancy. Valid zero remains eligible. Regeneration computes sensor fillin
 half-open and resets at invalid or structural breaks.
 
 Recorded HR from length-based pool imports remains independently sparse during full or selective activity regeneration, including when the activity is imported and regenerated through opposite module formats.
+
+## FIT observations
+
+FIT Record timestamps retain their whole-second precision, including ordered, independently addressable observations
+at the same instant. Complementary records supply only their own fields. A later supplied invalid observation removes
+that field's eligible value from the compatibility slot. Omitted fields leave the preceding observation intact. Source
+field names are exposed through stream timing and sample evidence, and explicit `device_index`, power counters and GPS
+accuracy are retained when available. Independent counter and coordinate accuracy records retain their own elapsed positions
+in stream timing evidence. Decoded coordinate precision is preserved in native samples while the compatibility
+projection retains its existing rounding. `sourceTime128` holds the original FIT ticks (0–254) for interpretation separately
+from the timestamp. FIT import does not assign fractional observation times from these ticks. Original pause evidence
+uses elapsed milliseconds, including stop/resume boundaries. Native samples remain independent of historical display fill.
+
+A bounded FIT definition pass distinguishes explicitly supplied invalid fields from unsupplied fields without retaining
+raw message payloads. Best-effort recovery of malformed files can lack that evidence. Fields with exclusively invalid placeholders retain
+historical stream availability and are not yet exposed as standalone native streams. A decoder collision between multiple
+fields with the same semantic name retains the decoder-selected observation and its available source identity. Pool length-derived metrics use calculated interval observations and an independent legacy
+projection, while recorded pool HR and power retain their own samples. Native persistence, broader acquisition evidence
+and downstream calculation migration are outstanding. Original source files are required to recover observations from
+older projected JSON.
 
 ## Checkpoint comparisons
 

@@ -14,7 +14,7 @@ resting/threshold/maximum-HR tuple; omitting the choice retains existing behavio
 [consumer calibration](guides/metrics-and-calculations.md#independent-consumer-calibration).
 
 Sports Lib normalizes GPX, TCX, FIT, and service-specific JSON into shared activity and route models. Activity imports
-and native JSON hydration consistently fill missing speed-derived pace summaries on events, activities, and laps while
+and historical JSON hydration consistently fill missing speed-derived pace summaries on events, activities, and laps while
 preserving applicable explicit values except Diving-group terrain summaries. Supported activity aliases are normalized to
 canonical types, including Diving-group Snorkeling and Mermaiding. The API reference documents the supported consumer
 API; implementation adapters and parsers remain available for compatibility but are intentionally outside this reference.
@@ -510,7 +510,7 @@ handles this in its swim calculations; applications doing their own timing calcu
 Duration, timer, moving-time and pause getters now correctly declare `Data… | undefined`. Guard missing statistics
 before reading them and retain valid zero. This typing correction changes no stored JSON and needs no reparse by itself;
 see [optional duration statistics](guides/importing-activities.md#optional-duration-statistics).
-Native JSON also omits non-finite scalar summaries and restores
+Versioned native JSON retains explicit non-finite summary values in tagged metadata, while legacy JSON omits them and restores
 legacy null summaries safely, preserving valid zero values and stream gaps; that repair needs only JSON restoration.
 
 Swimming without an independent threshold now skips swim-pace TSS instead of assuming threshold effort. FIT files with

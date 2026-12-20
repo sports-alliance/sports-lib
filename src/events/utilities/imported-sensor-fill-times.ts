@@ -1,3 +1,4 @@
+import { compatibilityGridLength } from '../../activities/activity-recording-timeline';
 import type { RecordingTransform } from '../../streams/recording-transform';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
@@ -217,7 +218,7 @@ export function importedFillTimesToJSON(activity: ActivityInterface): ImportedFi
 
 export function restoreImportedFillTimes(activity: ActivityInterface, json: ImportedFillTimesJSON): void {
   requireJSONRecord(json);
-  const length = Math.max(0, Math.round((+activity.endDate - +activity.startDate) / 1000) + 1);
+  const length = Math.max(0, compatibilityGridLength(activity.startDate, activity.endDate));
 
   if (json.exclusive !== true && json.exclusive !== false) throw new RangeError('Invalid native fill clock policy');
 

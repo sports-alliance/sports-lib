@@ -283,9 +283,10 @@ summary values before deriving missing stats, and numeric discovery must require
 ## Numeric summary persistence
 
 Runtime pace at zero speed remains infinite, preserving the existing calculation and display behavior.
-Event, activity, lap, route, and route-file summary JSON omits non-finite scalar numbers instead of persisting null-valued
-metrics. Native event/activity/lap/route/route-file JSON restoration ignores legacy null/non-finite scalar stats while preserving finite
-zero/negative values, structured data, and stream null gaps. Canonical metric names, aliases, units, formulas and the
+Event, activity, lap, route, and route-file `stats` preserve finite scalar values without introducing null-valued metrics.
+The versioned activity/event JSON additionally retains explicit nonfinite scalar summaries in tagged `nonFiniteStats` metadata,
+including generated ownership, so reopening never manufactures a finite summary when one was absent. Historical JSON recovery
+continues ignoring untagged null/non-finite scalar stats and filling recoverable missing pace summaries. Canonical metric names, aliases, units, formulas and the
 imported TSS policy remain unchanged. See [native JSON round trips](exporting.md#native-json-round-trips).
 
 The public numeric catalog remains enumerable/loadable through `DataStore`/`DynamicDataLoader`; finite values retain

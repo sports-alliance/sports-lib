@@ -72,9 +72,26 @@ describe('Native JSON non-finite stat compatibility', () => {
     expect(restored.getFirstActivity().getStream(DataDistance.type).getData()).toEqual([0, null, 10]);
     for (const target of [restored, restored.getFirstActivity(), restored.getFirstActivity().getLaps()[0]]) {
       expect(target.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
-      // Zero speed can still hydrate an infinite runtime pace, which is omitted again on export.
       expect(target.getStat(DataPaceMax.type)?.getValue()).toBe(Infinity);
+      expect(target.getStat(DataPaceMin.type)?.getValue()).toBe(-Infinity);
+      expect(target.getStat(DataPaceAvg.type)?.getValue()).toBeNaN();
     }
+  });
+
+  it('distinguishes an explicitly absent native pace summary from historical pace recovery', () => {
+    const { event, activity, lap } = createEvent();
+    const speed = 'Maximum Speed';
+
+    for (const target of [event, activity, lap]) target.addStat(new DataSpeedMin(0));
+    const native = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)));
+    const legacy = EventImporterJSON.getEventFromJSON(event.toJSON({ format: 'legacy' }));
+
+    for (const target of [native, native.getFirstActivity(), native.getFirstActivity().getLaps()[0]]) expect(target.getStat(DataPaceMax.type)).toBeUndefined();
+
+    for (const target of [legacy, legacy.getFirstActivity(), legacy.getFirstActivity().getLaps()[0]]) expect(target.getStat(DataPaceMax.type)?.getValue()).toBe(Infinity);
+    const invalid = JSON.parse(JSON.stringify(event));
+    invalid.nonFiniteStats = [{ type: speed, value: 'garbage' }];
+    expect(() => EventImporterJSON.getEventFromJSON(invalid)).toThrow('nonfinite summary');
   });
 
   it('keeps shared route-file summary serialization safe for finite stats', () => {

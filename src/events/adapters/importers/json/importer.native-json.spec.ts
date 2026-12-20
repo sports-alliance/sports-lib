@@ -306,3 +306,64 @@ it('reconstructs shared display occupancy without hydrating unrelated primary st
   expect(selected.getAllStreams().map(stream => stream.type)).toEqual(['Heart Rate']);
   expect(selected.getStreamData('Heart Rate')).toEqual(activity.getStreamData('Heart Rate'));
 });
+
+it('retains the precise clock through fractional crops and JSON reopening', () => {
+  const activity = child();
+  activity.addStream(Stream.fromSamples('Power', [{ time: 1500, value: 100 }, { time: 5000, value: 120 }]));
+  activity.cropPrecise({ start: 0.1, end: 5000 });
+  const reopened = SportsLib.importFromJSON(JSON.parse(JSON.stringify(event(activity)))).getFirstActivity();
+  reopened.cropPrecise!({ start: 1250.1, end: 4999.9 });
+  expect(reopened.getRecordingTimeline!().end).toBeCloseTo(3749.8, 10);
+  expect(+reopened.endDate).toBe(5000);
+  expect(native(reopened, 'Power').getSamples().map(sample => sample.value)).toEqual([100, 120]);
+  const again = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened)));
+  expect(again.getRecordingTimeline!()).toEqual(reopened.getRecordingTimeline!());
+});
+
+it('binds native aggregation evidence to the canonical recording even when its attached source used an alias', () => {
+  const activity = child();
+  const alias = Stream.fromSamples('Left Balance', [{ time: 0, value: 48 }, { time: 1000, value: 50 }]);
+  activity.addStream(alias);
+  activity.setCalculationEvidence({ aggregations: [{ family: 'balance', evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'valid', weighting: 'sample-count', numerator: 98, denominator: 2, recordings: [{ type: alias.type, revision: 0 }] }] });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity)));
+  const type = reopened.getAllStreams()[0].type;
+  expect(type).toBe('Power Balance Left');
+  expect(reopened.getCalculationEvidence!()?.aggregations?.[0].recordings).toEqual([{ type, revision: 0 }]);
+  native(reopened, type).updateSample!(0, 49);
+  expect(reopened.getCalculationEvidence!()).toBeUndefined();
+  expect(reopened.hasStaleCalculations!()).toBe(true);
+  alias.updateSample(0, 49);
+  expect(activity.getCalculationEvidence()).toBeUndefined();
+});
+
+it('uses the same six-position compatibility clock when writing and reading a fractional legacy duration', () => {
+  const activity = new Activity(new Date(0), new Date(4100), ActivityTypes.Cycling, new Creator('Synthetic'));
+  activity.addStreams([new Stream('Heart Rate', [120, null, null, 130, null, null]), new Stream('Power', [200, null, 200, null, null, 200])]);
+  ActivityUtilities.addMissingDataToStreams(activity);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity)));
+  expect(reopened.getStreamData('Heart Rate')).toEqual(activity.getStreamData('Heart Rate'));
+  expect(reopened.getStreamData('Heart Rate')).toHaveLength(6);
+});
+
+it('rejects timer event writes to a different owner before a failed coordinated edit', () => {
+  const activity = child(), other = child();
+  other.setCalculationEvidence({ aggregations: [{ family: 'hr', evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'valid', weighting: 'measurement-integral', numerator: 100, denominator: 1, recordings: [] }] });
+  const evidence = other.getCalculationEvidence();
+
+  for (const edit of [() => other.addEvent(new DataStopEvent(1)), () => other.setAllEvents([new DataStopEvent(1)])]) {
+    expect(() => activity.editAndRecalculate(edit)).toThrow('another activity');
+    expect(other.getAllEvents()).toEqual([]);
+    expect(other.getCalculationEvidence()).toBe(evidence);
+    expect(other.hasStaleCalculations()).toBe(false);
+  }
+});
+
+
+it('retains independently attached canonical and alias recordings instead of dropping one', () => {
+  const activity = child();
+  activity.addStreams([new Stream('Left Balance', [48, 49]), new Stream('Power Balance Left', [53, 54])]);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity)));
+  expect(restored.getAllStreams().map(stream => [stream.type, stream.getData()])).toEqual(activity.getAllStreams().map(stream => [stream.type, stream.getData()]));
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity)), new ActivityParsingOptions({ streams: { includeTypes: ['Left Balance'] } }));
+  expect(selected.getAllStreams().map(stream => [stream.type, stream.getData()])).toEqual([['Power Balance Left', [53, 54]]]);
+});

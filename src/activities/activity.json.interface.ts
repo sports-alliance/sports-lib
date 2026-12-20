@@ -1,3 +1,4 @@
+import type { NativeStatMetadata } from '../stats/native-stat-metadata';
 import { CreatorJSONInterface } from '../creators/creator.json.interface';
 import { IntensityZonesJSONInterface } from '../intensity-zones/intensity-zones.json.interface';
 import { LapJSONInterface } from '../laps/lap.json.interface';
@@ -11,13 +12,12 @@ import type { RebuildableStreamJSON } from './activity-json-derived';
 import type { ActivityCalculationStateJSON } from './activity-editing';
 import type { ActivityParsingOptionsInput } from './activity-parsing-options';
 
-export interface ActivityRecordingJSON {
+export interface ActivityRecordingJSON extends NativeStatMetadata {
   timeline: ActivityRecordingTimeline;
   /** Calculation options without parser-only physiological calibration. */
   options: Pick<ActivityParsingOptionsInput, 'streams' | 'generateUnitStreams' | 'maxActivityDurationDays' | 'deviceInfoMode'>;
   calculationVersion: 1;
   calculationState?: ActivityCalculationStateJSON;
-  generatedStatTypes?: string[];
   rebuildStreams?: RebuildableStreamJSON[];
   powerCurveShared?: true;
   fileActiveDuration?: number | null;

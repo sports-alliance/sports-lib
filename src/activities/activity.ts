@@ -5,7 +5,7 @@ import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
 import { localRecordingTimeline, recordingRowBounds, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { StatsUtilities } from '../stats/stats.utilities';
-import { generatedStatTypes } from '../stats/generated-stat-ownership';
+import { nativeStatMetadata } from '../stats/native-stat-metadata';
 import { canonicalRecordingType, nativeActivityStreamJSON } from '../streams/activity-stream-json';
 import { NATIVE_JSON_VERSION } from '../streams/recording-json';
 import type { EventJSONOptions } from '../events/event-json-options';
@@ -43,7 +43,7 @@ import { DataIBI } from '../data/data.ibi';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
 import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, invalidateTimingCalculationEvidence } from './activity-editing';
-import { currentEdit, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
+import { currentEdit, assertActivityEditOwner, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
 import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
@@ -281,9 +281,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   }
 
   setCalculationEvidence(evidence?: ActivityCalculationEvidence): this {
-    const journal = currentEdit();
-
-    if (journal && journal.activity !== this) throw new Error('Cannot edit another activity inside a coordinated edit');
+    assertActivityEditOwner(this);
     storeCalculationEvidence(this, evidence);
 
     return this;
@@ -527,12 +525,16 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   }
 
   addEvent(event: DataEvent): this {
+    assertActivityEditOwner(this);
+
     if ([DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type].includes(event.getType())) invalidateTimingCalculationEvidence(this);
     this.events.push(event);
     return this;
   }
 
   setAllEvents(events: DataEvent[]): this {
+    assertActivityEditOwner(this);
+
     if (calculationEvidence(this)) {
       const timerTypes = [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type];
       const timing = (items: DataEvent[]) => items.flatMap(event => timerTypes.includes(event.getType()) ? [[event.getType(), event.timestamp]] : []);
@@ -582,11 +584,24 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     // Fetch streams from activity
     const allStreams = this.getAllStreams().filter(stream => stream.type !== DataTime.type);
     const preparedDisplay = !legacy && allStreams.some(stream => isInternalStream(stream) && stream.hasPreparedCompatibilityFill());
+    const streamNames = new Set(allStreams.map(stream => stream.type)), wireNames = new Map<string, string>();
+
+    if (!legacy) {
+      const used = new Set<string>();
+
+      for (const stream of allStreams) {
+        const canonical = canonicalRecordingType(stream.type);
+        const type = canonical !== stream.type && (streamNames.has(canonical) || used.has(canonical)) ? stream.type : canonical;
+        wireNames.set(stream.type, type);
+        used.add(type);
+      }
+    }
+
     const rebuild = legacy ? [] : rebuildableActivityStreams(this, allStreams);
     const omitted = new Set(rebuild.map(entry => entry.type));
 
     const streams = allStreams.reduce((streams: StreamJSONInterface[], stream) => {
-      if (!omitted.has(stream.type)) streams.push(legacy ? stream.toJSON() : nativeActivityStreamJSON(stream));
+      if (!omitted.has(stream.type)) streams.push(legacy ? stream.toJSON() : nativeActivityStreamJSON(stream, wireNames.get(stream.type)));
 
       return streams;
     }, []);
@@ -599,7 +614,6 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     }
 
     if (!legacy) {
-      if (new Set(streams.map(stream => stream.type)).size !== streams.length) throw new RangeError('Ambiguous native stream aliases');
       streams.push(...importedSourceEvidenceToJSON(this));
 
       const fillTimes = importedFillTimesToJSON(this) ?? (preparedDisplay ? {
@@ -643,9 +657,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
           json.recordingBounds = recordingRowBounds(this, lap);
 
           if (lap.sourceLap) json.sourceLap = copySerializableMetadata(lap.sourceLap);
-          const generated = generatedStatTypes(lap).filter(type => type in json.stats);
-
-          if (generated.length) json.generatedStatTypes = generated;
+          Object.assign(json, nativeStatMetadata(lap, json.stats));
         }
 
         jsonLapsArray.push(json);
@@ -679,14 +691,12 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       }, calculationState: activityCalculationStateToJSON(this) };
 
       if (activityJSON.recording.calculationState) {
-        activityJSON.recording.calculationState.generatedStreams = Array.from(new Set(activityJSON.recording.calculationState.generatedStreams.map(canonicalRecordingType)));
-        activityJSON.recording.calculationState.changed = Array.from(new Set(activityJSON.recording.calculationState.changed.map(canonicalRecordingType)));
+        activityJSON.recording.calculationState.generatedStreams = Array.from(new Set(activityJSON.recording.calculationState.generatedStreams.map(type => wireNames.get(type) ?? canonicalRecordingType(type))));
+        activityJSON.recording.calculationState.changed = Array.from(new Set(activityJSON.recording.calculationState.changed.map(type => wireNames.get(type) ?? canonicalRecordingType(type))));
       }
 
-      if (rebuild.length) activityJSON.recording.rebuildStreams = rebuild.map(entry => ({ ...entry, type: canonicalRecordingType(entry.type) }));
-      const generated = generatedStatTypes(this).filter(type => type in stats);
-
-      if (generated.length) activityJSON.recording.generatedStatTypes = generated;
+      if (rebuild.length) activityJSON.recording.rebuildStreams = rebuild.map(entry => ({ ...entry, type: wireNames.get(entry.type) ?? canonicalRecordingType(entry.type) }));
+      Object.assign(activityJSON.recording, nativeStatMetadata(this, stats));
 
       if (this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) activityJSON.recording.powerCurveShared = true;
 

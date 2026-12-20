@@ -29,11 +29,30 @@ export function localRecordingTimeline(activity: ActivityInterface): ActivityRec
   return { originFractionMs: 0, start: 0, end: +activity.endDate - +activity.startDate };
 }
 
+/** The compatibility Date truncates the precise elapsed clock; native times remain independent. */
+export function recordingDateOffset(originFractionMs: number, elapsed: number): number {
+  return Math.floor(originFractionMs + elapsed);
+}
+
+/** An integer Date may survive rebasing through a one-ULP arithmetic difference. */
+function matchesRecordingDate(originFractionMs: number, elapsed: number, expected: number): boolean {
+  const offset = originFractionMs + elapsed;
+
+  const date = recordingDateOffset(originFractionMs, elapsed);
+
+  return date === expected || expected === date + 1 && offset !== date && expected - offset <= Number.EPSILON * Math.max(1, Math.abs(offset));
+}
+
+/** Inclusive historical one-second compatibility grid length. */
+export function compatibilityGridLength(startDate: Date, endDate: Date): number {
+  return Math.ceil((+endDate - +startDate) / 1000) + 1;
+}
+
 function validateTimeline(activity: DateBounds, clock: ActivityRecordingTimeline): void {
   if (!clock || !Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate ||
     !Number.isFinite(clock.start) || !Number.isFinite(clock.end) || clock.start < 0 || clock.end < clock.start ||
     !Number.isFinite(clock.originFractionMs) || clock.originFractionMs < 0 || clock.originFractionMs >= 1 ||
-    Math.floor(clock.originFractionMs + clock.start) !== 0 || Math.floor(clock.originFractionMs + clock.end) !== +activity.endDate - +activity.startDate)
+    !matchesRecordingDate(clock.originFractionMs, clock.start, 0) || !matchesRecordingDate(clock.originFractionMs, clock.end, +activity.endDate - +activity.startDate))
     throw new RangeError('Invalid recording timeline');
 }
 

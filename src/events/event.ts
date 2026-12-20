@@ -1,3 +1,4 @@
+import { nativeStatMetadata } from '../stats/native-stat-metadata';
 import { copySerializableMetadata } from '../activities/activity-metadata';
 import { generatedStatTypes } from '../stats/generated-stat-ownership';
 import { NATIVE_JSON_VERSION } from '../streams/recording-json';
@@ -194,9 +195,7 @@ export class Event extends DurationClassAbstract implements EventInterface {
 
     if (options?.format !== 'legacy') {
       json.schemaVersion = NATIVE_JSON_VERSION;
-      const generated = generatedStatTypes(this).filter(type => type in stats);
-
-      if (generated.length) json.generatedStatTypes = generated;
+      Object.assign(json, nativeStatMetadata(this, stats));
 
       if (this.hasStaleCalculations()) json.staleCalculations = true;
 

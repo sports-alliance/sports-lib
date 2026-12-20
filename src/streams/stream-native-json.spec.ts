@@ -253,3 +253,10 @@ it('rejects removal of the entire complete interval support vector', () => {
   delete json.intervalSupport;
   expect(() => EventImporterJSON.getStreamFromJSON(json)).toThrow('Missing native interval support');
 });
+
+it('reopens edited raw beats without imposing a regular compatibility interval vector', () => {
+  const beats = new IBIStream([null, 1000, 900], [0, 1000, 2000]);
+  beats.updateSample(2, 1000);
+  expect(reopen(beats).getSamples()).toEqual(beats.getSamples());
+  expect(reopen(beats).getData()).toEqual(beats.getData());
+});

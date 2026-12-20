@@ -854,3 +854,5 @@ export { GoogleHealthAPIEventMetaData, ServiceNames } from '../src/index';
 export type { GoogleHealthAPIEventMetaDataInterface, GoogleHealthAPIEventMetaDataJsonInterface } from '../src/index';
 
 export type { ActivityCalculationEvidence, NativeAggregationEvidence, NativePowerCapacityWitness, PowerWitnessContribution, ConfirmedPaceExclusion, EvidenceRecordingRevision } from '../src/activities/activity-calculation-evidence';
+
+export type { NativeStatMetadata } from '../src/stats/native-stat-metadata';

@@ -1,3 +1,4 @@
+import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
 import type { ActivityRecordingTimeline } from './activity-recording-timeline';
 import { recordingTimeline } from './activity-recording-timeline';
@@ -115,7 +116,11 @@ function requireRecordingRevision(activity: ActivityInterface, source: EvidenceR
   requireJSONRecord(source);
 
   if (String(source.type) !== source.type || !source.type.length || !validRevision(source.revision)) throw new RangeError('Invalid calculation recording association');
-  const stream = activity.getAllStreams().find(value => value.type === source.type);
+  const type = canonicalRecordingType(source.type);
+  const streams = activity.getAllStreams().filter(value => canonicalRecordingType(value.type) === type);
+
+  if (streams.length > 1) throw new RangeError('Ambiguous calculation recording association');
+  const stream = streams[0];
 
   if (stream && (!isNativeStream(stream) || stream.getRecordingRevision() !== source.revision)) throw new RangeError('Stale calculation recording association');
 }
@@ -137,10 +142,12 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
   const recordings = Object.freeze(Array.from(item.recordings, source => {
     requireRecordingRevision(activity, source);
 
-    if (types.has(source.type)) throw new RangeError('Duplicate calculation recording association');
-    types.add(source.type);
+    const type = canonicalRecordingType(source.type);
 
-    return Object.freeze({ type: source.type, revision: source.revision });
+    if (types.has(type)) throw new RangeError('Duplicate calculation recording association');
+    types.add(type);
+
+    return Object.freeze({ type, revision: source.revision });
   }));
 
   const support = item.support === undefined ? undefined : copyRanges(item.support, recordingTimeline(activity));
@@ -226,7 +233,6 @@ export function calculationEvidence(activity: ActivityInterface): ActivityCalcul
     return evidence;
   } catch (_error) {
     const retained = evidence.aggregations?.length ? Object.freeze({ aggregations: evidence.aggregations }) : undefined;
-    replace(activity, { ...prior, calculationEvidence: retained });
 
     return retained;
   }
@@ -235,7 +241,9 @@ export function calculationEvidence(activity: ActivityInterface): ActivityCalcul
 /** Validate associations against declared recordings even when selective reopening omits their storage. */
 export function validateDeclaredEvidenceRevisions(evidence: ActivityCalculationEvidence, revisions: ReadonlyMap<string, number>): void {
   const check = (type: string, revision: number) => {
-    if (revisions.has(type) && revisions.get(type) !== revision) throw new RangeError('Stale calculation recording association');
+    const canonical = canonicalRecordingType(type);
+
+    if (revisions.has(canonical) && revisions.get(canonical) !== revision) throw new RangeError('Stale calculation recording association');
   };
 
   for (const item of evidence.aggregations ?? []) {
@@ -243,6 +251,14 @@ export function validateDeclaredEvidenceRevisions(evidence: ActivityCalculationE
   }
 
   if (evidence.powerCapacityWitness) check(DataPower.type, evidence.powerCapacityWitness.recordingRevision);
+}
+
+/** Revalidate the retained source association after a lifecycle operation recalculates the destination. */
+export function revalidateCalculationEvidence(activity: ActivityInterface): void {
+  const prior = instructions.get(activity);
+  const value = calculationEvidence(activity);
+
+  if (prior?.calculationEvidence !== value) replace(activity, { ...prior, calculationEvidence: value });
 }
 
 export function storeCalculationEvidence(activity: ActivityInterface, input?: ActivityCalculationEvidence): void {

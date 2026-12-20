@@ -1,11 +1,11 @@
+import type { NativeStatMetadata } from '../stats/native-stat-metadata';
 import { DataJSONInterface } from '../data/data.json.interface';
 import { Privacy } from '../privacy/privacy.class.interface';
 import { ActivityJSONInterface } from '../activities/activity.json.interface';
 import { FileType } from './adapters/file-type.enum';
 
-export interface EventJSONInterface {
+export interface EventJSONInterface extends NativeStatMetadata {
   schemaVersion?: 1;
-  generatedStatTypes?: string[];
   staleCalculations?: true;
   powerCurveShared?: true;
   id?: string;

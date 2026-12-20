@@ -1,3 +1,4 @@
+import { compatibilityGridLength } from '../../activities/activity-recording-timeline';
 import { cropActivity } from '../../activities/activity-lifecycle';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
@@ -807,7 +808,7 @@ export class ActivityUtilities {
   }
 
   public static getDataLength(startDate: Date, endDate: Date): number {
-    return Math.ceil((+endDate - +startDate) / 1000) + 1;
+    return compatibilityGridLength(startDate, endDate);
   }
 
   private static createJumpAggregate(): { min: number; max: number; sum: number; count: number } {

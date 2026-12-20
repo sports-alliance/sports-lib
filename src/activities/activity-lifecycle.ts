@@ -1,9 +1,9 @@
-import { calculationEvidence } from './activity-calculation-evidence';
+import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
 import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries } from './activity-editing';
-import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowRecordingBounds, type ActivityRecordingTimeline } from './activity-recording-timeline';
+import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowRecordingBounds, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
@@ -86,7 +86,7 @@ function cloneSwimLength(source: SwimLengthInterface, start = +source.startDate,
 }
 
 function dateOnClock(base: number, clock: ActivityRecordingTimeline, time: number): number {
-  return base + Math.floor(clock.originFractionMs + time);
+  return base + recordingDateOffset(clock.originFractionMs, time);
 }
 
 /** Retain the exact source fractions through independent clones and every crop. */
@@ -370,7 +370,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     activity.setAllEvents(events);
     const retainedStart = Math.max(start, clock.start) - start;
     const retainedEnd = Math.min(end, clock.end) - start;
-    setRecordingTimeline(activity, { originFractionMs: absoluteStart - Math.floor(absoluteStart), start: retainedStart, end: Math.max(retainedStart, retainedEnd) });
+    setRecordingTimeline(activity, { originFractionMs: absoluteStart - recordingDateOffset(clock.originFractionMs, start), start: retainedStart, end: Math.max(retainedStart, retainedEnd) });
 
     if (laps) activity.getLaps().splice(0, activity.getLaps().length, ...laps);
 
@@ -504,6 +504,6 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
 
     if (whole) preserveClosingDisplay(originals, target, Math.round(to.end / 1000));
     recalculate();
-    calculationEvidence(target);
+    revalidateCalculationEvidence(target);
   });
 }

@@ -1,3 +1,4 @@
+import type { ActivityInterface } from '../activities/activity.interface';
 import type { StreamInterface } from './stream.interface';
 
 /** Internal transaction callbacks shared across the two public module formats. */
@@ -32,6 +33,13 @@ const shared = (scope[editKey] ??= { owners: new WeakMap() });
 
 export function currentEdit(): EditJournal | undefined {
   return shared.journal;
+}
+
+/** Reject writes to another activity during its neighbor's coordinated transaction. */
+export function assertActivityEditOwner(activity: ActivityInterface): void {
+  const journal = currentEdit();
+
+  if (journal && journal.activity !== activity) throw new Error('Cannot edit another activity inside a coordinated edit');
 }
 
 export function setEditJournal(journal?: EditJournal): void {

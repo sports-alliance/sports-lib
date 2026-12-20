@@ -8,7 +8,7 @@ import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-cur
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
 import { isInternalStream } from '../streams/stream-views';
-import { currentEdit, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
+import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
@@ -18,6 +18,7 @@ import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataPower } from '../data/data.power';
 import { DataTrainingStressScoreMethod } from '../data/data.training-stress-score-method';
+import { canonicalRecordingType } from '../streams/activity-stream-json';
 import { calculationEvidence, confirmedPaceExclusions, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
@@ -164,7 +165,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
     const evidence = calculationEvidence(activity);
 
     if (evidence) {
-      const aggregations = evidence.aggregations?.filter(item => (item.provenance !== 'calculated' || item.recordings.length > 0) && !item.recordings.some(source => affected.types.has(source.type)));
+      const canonicalTypes = new Set(Array.from(affected.types, canonicalRecordingType));
+      const aggregations = evidence.aggregations?.filter(item => (item.provenance !== 'calculated' || item.recordings.length > 0) && !item.recordings.some(source => canonicalTypes.has(source.type)));
       const witness = affected.types.has(DataPower.type) ? undefined : evidence.powerCapacityWitness;
       storeCalculationEvidence(activity, aggregations?.length || witness ? { aggregations, powerCapacityWitness: witness } : undefined);
     }
@@ -331,7 +333,7 @@ export function atomicMembershipEdit<T>(
   const journal = currentEdit();
   const owner = states.get(activity);
 
-  if (journal && journal.activity !== activity) throw new Error('Cannot edit another activity inside a coordinated edit');
+  assertActivityEditOwner(activity);
 
   if (!journal && libraryOwned && !owner?.depth && activity.getAllStreams().every(isInternalStream)) {
     if (hasCalculatedState(activity, owner)) {
@@ -574,7 +576,7 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
 
   const journal = currentEdit();
 
-  if (journal && journal.activity !== activity) throw new Error('Cannot edit another activity inside a coordinated edit');
+  assertActivityEditOwner(activity);
 
   if (journal) apply();
   else atomicActivityEdit(activity, apply, undefined, false);

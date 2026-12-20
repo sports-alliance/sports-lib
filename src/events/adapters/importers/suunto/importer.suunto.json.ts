@@ -362,7 +362,7 @@ class SuuntoJSONReader {
         addSuuntoNativeStreams(activity, owned, terminal, pauses, derived, streamSelection?.importAllowSet, SuuntoSampleMapper, addImportedRecordedColumns,
           addImportedObservations, retainImportedSourceEvidence, captureImportedSensorFillTimes);
 
-        registerSuuntoHeartRateRefresh(activity, refreshSuuntoHeartRate);
+        registerSuuntoHeartRateRefresh(activity, refreshSuuntoHeartRate, !streamSelection || streamSelection.outputAllowSet.has(DataHeartRate.type));
 
         if (wantsIBI && recorded) activity.addStream(new IBIStream(ibiData.map(value => Number.isFinite(value) ? value : null), sampleTimes, true,
           { sourceId: 'suunto:RR', discontinuities: pauses, activityBounds }));

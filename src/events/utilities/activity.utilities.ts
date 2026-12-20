@@ -312,7 +312,7 @@ import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -1118,7 +1118,7 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
-    if (!pendingRecordingChanges(activity).size || pendingRecordingChanges(activity).has(DataPower.type)) this.invalidateCalculatedPower(activity);
+    if (!isEditingRecalculation(activity) || pendingRecordingChanges(activity).has(DataPower.type)) this.invalidateCalculatedPower(activity);
     this.generateMissingStreams(activity);
     this.fixAbnormalStreamData(activity);
     this.generateMissingStatsForActivity(activity);
@@ -2674,7 +2674,7 @@ export class ActivityUtilities {
 
     const currentFtp = this.toPositiveFiniteNumber(this.getFiniteStatValue(activity, DataFTP.type));
 
-    if (currentFtp !== calibratedFtp && (!pendingRecordingChanges(activity).size || !activity.getStat(DataFTP.type))) {
+    if (currentFtp !== calibratedFtp && (!isEditingRecalculation(activity) || !activity.getStat(DataFTP.type))) {
       activity.addStat(new DataFTP(calibratedFtp));
     }
   }
@@ -3211,7 +3211,7 @@ export class ActivityUtilities {
       this.setCalculatedNormalizedPower(activity, powerTss.normalizedPower as number);
     }
 
-    if (Number.isFinite(powerTss.intensityFactor) && (!pendingRecordingChanges(activity).size || !activity.getStat(DataPowerIntensityFactor.type))) {
+    if (Number.isFinite(powerTss.intensityFactor) && (!isEditingRecalculation(activity) || !activity.getStat(DataPowerIntensityFactor.type))) {
       activity.addStat(
         this.createCalculatedIntensityFactor(activity, this.round(powerTss.intensityFactor as number, this.INTENSITY_FACTOR_DECIMALS))
       );
@@ -3226,7 +3226,7 @@ export class ActivityUtilities {
   }
 
   private static generateTrainingStressScore(activity: ActivityInterface): void {
-    const editing = pendingRecordingChanges(activity).size > 0;
+    const editing = isEditingRecalculation(activity);
 
     if (editing && activity.getStat(DataTrainingStressScore.type) && trainingStressScoreEvaluations.has(activity)) return;
     const result = this.evaluateTrainingStressScoreFromCurrentInputs(activity).automatic;
@@ -3647,11 +3647,10 @@ export class ActivityUtilities {
     // Fill supported non-distance display streams.
     this.addMissingDataToStreams(activity);
 
-    if (
-      activity.hasStreamData(DataLatitudeDegrees.type) &&
-      activity.hasStreamData(DataLongitudeDegrees.type) &&
-      (!activity.hasStreamData(DataDistance.type) || !activity.hasStreamData(DataGNSSDistance.type))
-    ) {
+    const coordinates = activity.hasStreamData(DataLatitudeDegrees.type) && activity.hasStreamData(DataLongitudeDegrees.type);
+    const recordedDistance = activity.hasStreamData(DataDistance.type) ? activity.getStream(DataDistance.type) : undefined;
+
+    if (coordinates && (!recordedDistance || !activity.hasStreamData(DataGNSSDistance.type))) {
       const streamData: (number | null)[] = Array(ActivityUtilities.getDataLength(activity.startDate, activity.endDate)).fill(null);
       let distance = 0;
       measurementPositions(activity)
@@ -3666,9 +3665,7 @@ export class ActivityUtilities {
           return position;
         }, null);
 
-      const recordedDistance = activity.hasStreamData(DataDistance.type) ? activity.getStream(DataDistance.type) : undefined;
-
-      if (!activity.hasStreamData(DataDistance.type)) {
+      if (!recordedDistance) {
         activity.addStream(new Stream(DataDistance.type, streamData));
       }
 
@@ -3676,12 +3673,13 @@ export class ActivityUtilities {
         activity.addStream(new Stream(DataGNSSDistance.type, streamData));
       }
 
-      if (!activity.hasStreamData(DataSpeed.type)) {
-        const distance = filteredGrid(activity.getStream(DataDistance.type));
-        const projectionEnd = +activity.endDate - +activity.startDate + 1;
-        const owners = (recordedDistance && tcxSegmentOwners(recordedDistance, distance.length, projectionEnd)) ?? tcxSegmentOwners(activity.getStream(DataLatitudeDegrees.type), distance.length, projectionEnd);
-        activity.addStream(speedFromDistance(activity, distance, owners));
-      }
+    }
+
+    if (coordinates && !activity.hasStreamData(DataSpeed.type) && activity.hasStreamData(DataDistance.type)) {
+      const distance = filteredGrid(activity.getStream(DataDistance.type));
+      const projectionEnd = +activity.endDate - +activity.startDate + 1;
+      const owners = (recordedDistance && tcxSegmentOwners(recordedDistance, distance.length, projectionEnd)) ?? tcxSegmentOwners(activity.getStream(DataLatitudeDegrees.type), distance.length, projectionEnd);
+      activity.addStream(speedFromDistance(activity, distance, owners));
     }
 
     // Check if we can get a grade stream
@@ -4125,7 +4123,7 @@ export class ActivityUtilities {
     // If there is no distance or distance for some reason is 0
     const activityDistanceStat = activity.getStat(DataDistance.type);
 
-    if (!activityDistanceStat || activityDistanceStat.getValue() === 0 && !pendingRecordingChanges(activity).size) {
+    if (!activityDistanceStat || activityDistanceStat.getValue() === 0 && !isEditingRecalculation(activity)) {
       let distance = 0;
       if (activity.hasStreamData(DataDistance.type)) {
         const distanceData = measurementValues(activity, DataDistance.type);

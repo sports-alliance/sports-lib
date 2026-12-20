@@ -692,3 +692,25 @@ it.each([undefined, [DataHeartRate.type, DataIBI.type]])('reselects recorded hea
   expect(native(activity, DataHeartRate.type).getSamples()).toHaveLength(11);
   expect(ActivityUtilities.getImportedSourceEvidence(activity, DataHeartRate.type)?.samples).toEqual(original?.samples);
 });
+
+
+it.each([undefined, [DataHeartRate.type, DataIBI.type]])('retains requested HR authority even with no direct sensor and rejects regular chart IBI (%p)', async selection => {
+  const data = (count: number) => source([activityStart(0), stop(15000)], 15, { Data: Array(count).fill(771) });
+  const [unqualified] = (await parse(data(10), selection)).getActivities();
+  expect(unqualified.hasStreamData(DataHeartRate.type)).toBe(false);
+  unqualified.editAndRecalculate?.(() => native(unqualified, DataIBI.type).insertSample({ time: 8481, value: 771 }));
+  expect(native(unqualified, DataHeartRate.type).getSamples()).toHaveLength(11);
+  unqualified.replaceStreamData(DataIBI.type, Array(13).fill(771));
+  unqualified.recalculate?.();
+  expect(analyzeActivityRR(unqualified)).toBeNull();
+  expect(unqualified.hasStreamData(DataHeartRate.type)).toBe(false);
+});
+
+
+it('keeps IBI-only selection independent of newly qualifying derived heart rate', async () => {
+  const data = source([activityStart(0), stop(15000)], 15, { Data: Array(10).fill(771) });
+  const [activity] = (await parse(data, [DataIBI.type])).getActivities();
+  activity.editAndRecalculate?.(() => native(activity, DataIBI.type).insertSample({ time: 8481, value: 771 }));
+  expect(analyzeActivityRR(activity)?.summary.intervalCount).toBe(11);
+  expect(activity.hasStreamData(DataHeartRate.type)).toBe(false);
+});

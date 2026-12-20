@@ -14,6 +14,8 @@ import { DataIBI } from '../data/data.ibi';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataPower } from '../data/data.power';
+import { DataPowerNormalized } from '../data/data.power-normalized';
+import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataThreeDimensionalStrainEvidence } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
@@ -209,7 +211,17 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
     if (calibratedFtp && calibratedFtp.getValue() === fileFunctionalThresholdPower.get(activity)) generatedStats.get(activity)?.delete(DataFTP.type);
     removeGeneratedStats(activity, affected);
 
-    if (affected.types.has(DataPower.type)) activity.removeStat(DataThreeDimensionalStrainEvidence.type);
+    if (affected.types.has(DataPower.type)) {
+      activity.removeStat(DataThreeDimensionalStrainEvidence.type);
+
+      for (const [type, records] of [[DataPowerNormalized.type, calculatedNormalizedPower], [DataPowerIntensityFactor.type, calculatedIntensityFactor]] as const) {
+        const witness = records.get(activity);
+
+        if (witness && activity.getStat(type) === witness.stat && witness.stat.getValue() === witness.value) activity.removeStat(type);
+        records.delete(activity);
+      }
+    }
+
     activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected));
 
     if (affected.types.has(DataTrainingStressScore.type) && trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
@@ -230,21 +242,26 @@ function invalidateSuuntoHeartRate(activity: ActivityInterface, owner: ActivityS
     return;
   }
 
-  if (!changes.has(DataIBI.type)) return;
+  if (!changes.has(DataIBI.type) || !owner.rrHeartRateSelected) return;
   const heart = activity.getAllStreams().find(stream => stream.type === DataHeartRate.type);
 
   if (!heart || !isInternalStream(heart)) return;
   const source = heart.getNativeTimingEvidence()?.sourceId;
 
-  if (!source?.startsWith('suunto:') || heart.getSamples().some(sample => sample.origin === 'edited')) return;
-  owner.rrHeartRateSelected = true;
+  if (!source?.startsWith('suunto:') || heart.getSamples().some(sample => sample.origin === 'edited')) {
+    owner.rrHeartRateSelected = false;
+
+    return;
+  }
 
   if (source === 'suunto:RR:heart-rate') activity.removeStream(heart);
 }
 
 /** Install the source-specific HR refresh only when the Suunto decoder has been loaded. */
-export function registerSuuntoHeartRateRefresh(activity: ActivityInterface, refresh: (activity: ActivityInterface) => void): void {
-  state(activity).refreshSuuntoHeartRate = refresh;
+export function registerSuuntoHeartRateRefresh(activity: ActivityInterface, refresh: (activity: ActivityInterface) => void, selected: boolean): void {
+  const owner = state(activity);
+  owner.refreshSuuntoHeartRate = refresh;
+  owner.rrHeartRateSelected = selected;
 }
 
 export function refreshEditedSuuntoHeartRate(activity: ActivityInterface): void {
@@ -266,11 +283,11 @@ function recordingEdited(activity: ActivityInterface, type: string, recording = 
     return;
   }
 
-  if (owner.initialized) {
+  if (owner.initialized || trainingStressScoreEvaluations.has(activity)) {
     atomicActivityEdit(activity, () => {
       invalidate(activity, new Set([type]), recording && type !== DataIBI.type);
     }, undefined, false);
-  } else invalidate(activity, new Set([type]));
+  }
 }
 
 export function attachEditingOwner(activity: ActivityInterface, stream: StreamInterface): void {
@@ -300,14 +317,17 @@ export function membershipEdited(activity: ActivityInterface, type: string): voi
 }
 
 /** Membership operations join a batch or obtain their own rollback boundary once calculations exist. */
-export function atomicMembershipEdit<T>(activity: ActivityInterface, work: () => T, libraryOwned = true): T {
+export function atomicMembershipEdit<T>(activity: ActivityInterface, work: () => T, libraryOwned = true, batch = false): T {
   const journal = currentEdit();
   const owner = states.get(activity);
 
   if (journal && journal.activity !== activity) throw new Error('Cannot edit another activity inside a coordinated edit');
 
-  if (!journal && libraryOwned && owner?.initialized && !owner.depth && activity.getAllStreams().every(isInternalStream))
-    return atomicActivityEdit(activity, work, undefined, false);
+  if (!journal && libraryOwned && !owner?.depth && activity.getAllStreams().every(isInternalStream)) {
+    if (owner?.initialized) return atomicActivityEdit(activity, work, undefined, false);
+
+    if (batch) return atomicActivityEdit(activity, () => withCalculationPreparation(activity, work), undefined, false);
+  }
 
   return work();
 }
@@ -404,7 +424,7 @@ function snapshotActivity(journal: EditJournal, activity: ActivityInterface): vo
 export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T, recalculate?: () => void, requireOwnedStreams = true): T {
   if (currentEdit()) throw new Error('Nested coordinated edits are not supported');
 
-  if (work.constructor.name === 'AsyncFunction') throw new TypeError('An editing callback must be synchronous');
+  if (Object.prototype.toString.call(work) === '[object AsyncFunction]') throw new TypeError('An editing callback must be synchronous');
 
   if (requireOwnedStreams && activity.getAllStreams().some(stream => !isInternalStream(stream)))
     throw new Error('Coordinated edits require library-owned streams');
@@ -416,7 +436,11 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
     const occupancy = activityTimeGrid(activity, 0, [], true);
     const result = work();
 
-    if (result && 'then' in Object(result)) throw new TypeError('An editing callback must be synchronous');
+    if (result && 'then' in Object(result)) {
+      void Promise.resolve(result).catch(() => undefined);
+      throw new TypeError('An editing callback must be synchronous');
+    }
+
     const occupancyChanged = journal.changes.size > 0 && !sameGrid(occupancy, activityTimeGrid(activity, 0, [], true));
 
     invalidate(activity, journal.changes, journal.recordingChanged || occupancyChanged);
@@ -437,6 +461,12 @@ export function pendingRecordingChanges(activity: ActivityInterface): ReadonlySe
   return state(activity).changed;
 }
 
+export function isEditingRecalculation(activity: ActivityInterface): boolean {
+  const journal = currentEdit();
+
+  return journal?.activity === activity && journal.recalculating || !!states.get(activity)?.changed.size;
+}
+
 export function finishActivityCalculation(activity: ActivityInterface): void {
   const owner = state(activity);
   owner.stale = false;
@@ -447,10 +477,19 @@ export function finishActivityCalculation(activity: ActivityInterface): void {
 export function refreshParentEvents(activity: ActivityInterface, generate: (event: EventInterface) => void): void {
   for (const event of parents(activity)) {
     if (event.getActivities().some(hasStaleCalculations)) continue;
-    const authority = new Map(event.getStats());
+    const retained = new Map(event.getStats());
+    const previousOwnership = new Map(generatedStats.get(event));
     const curve = event.powerCurve;
     generate(event);
-    authority.forEach(stat => event.addStat(stat));
+    const ownership = generatedStats.get(event);
+
+    for (const [type, stat] of retained) {
+      event.addStat(stat);
+      const witness = previousOwnership.get(type);
+
+      if (witness?.stat === stat && Object.is(witness.value, stat.getValue())) ownership?.set(type, witness);
+      else ownership?.delete(type);
+    }
 
     if (curve) event.powerCurve = curve;
     eventStale.set(event, false);

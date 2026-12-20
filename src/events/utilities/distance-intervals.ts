@@ -1,6 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
-import { Stream } from '../../streams/stream';
+import { Stream, StreamIntervalSupport } from '../../streams/stream';
 import { filteredGrid, isNativeStream, legacyIntervalSupport } from '../../streams/stream-views';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
@@ -21,6 +21,7 @@ interface Segment {
 }
 interface Support {
   revision?: number;
+  intervals?: StreamIntervalSupport;
   from: number[];
   to: number[];
 }
@@ -41,7 +42,7 @@ function createSupportedStream(
     durations: data.map((value, i) => (finite(value) && finite(from[i]) && finite(to[i]) ? to[i] - from[i] : null))
   });
 
-  support.set(stream, { from, to, revision: stream.getRecordingRevision() });
+  support.set(stream, { from, to, revision: stream.getRecordingRevision(), intervals: stream.getIntervalSupport() });
 
   return stream;
 }
@@ -55,7 +56,7 @@ function getSupport(stream: StreamInterface): Support | undefined {
   const revision = native ? stream.getRecordingRevision() : undefined;
   const evidence = support.get(stream);
 
-  if (revision !== undefined && evidence?.revision === revision) return evidence;
+  if (revision !== undefined && evidence?.revision === revision && evidence.intervals === intervals) return evidence;
 
   const { direction, durations } = intervals;
 
@@ -67,7 +68,7 @@ function getSupport(stream: StreamInterface): Support | undefined {
     seconds === null ? NaN : direction === 'ending' ? i : i + seconds
   );
 
-  const restored = { from, to, revision };
+  const restored = { from, to, revision, intervals };
 
   if (revision !== undefined) support.set(stream, restored);
 

@@ -22,6 +22,10 @@ import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { DataDurabilityEvidence } from '../data/data.durability-evidence';
 import { DataDistance } from '../data/data.distance';
+import { DataSpeedAvg } from '../data/data.speed-avg';
+import { DataSpeed } from '../data/data.speed';
+import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { fileFunctionalThresholdPower } from '../events/utilities/tss/tss-evaluation';
 
 function workout(seconds=1201) {
@@ -159,6 +163,12 @@ it('refreshes calibrated power scoring and durability while preserving source ca
   expect(activity.getStat(DataDistance.type)).toBe(distance);
   expect(Number(activity.getStat(DataTrainingStressScore.type)?.getValue())).toBeGreaterThan(Number(priorScore?.getValue()));
   expect(activity.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(1.2);
+  const factor = new DataPowerIntensityFactor(0.7);
+  activity.addStat(factor);
+  activity.recalculate();
+  activity.recalculate();
+  expect(activity.getStat(DataPowerIntensityFactor.type)).toBe(factor);
+  expect(activity.getStat(DataDistance.type)).toBe(distance);
   expect(activity.getStat(DataDurabilityEvidence.type)?.getValue()).not.toEqual(priorEvidence);
 });
 
@@ -178,4 +188,119 @@ it('rolls back an edit that attempts to mutate a different activity and retains 
   expect(other.power.getData()).toBe(otherGrid);
   activity.editAndRecalculate(() => power.updateSample(0, 350));
   expect(activity.getStat(DataPowerIntensityFactor.type)).toBe(explicit);
+});
+
+
+it('retains generated event ownership through successive edits of different metrics', () => {
+  const first = workout(60), second = workout(60);
+  const event = new Event('Two legs', new Date(0), new Date(60000), FileType.FIT);
+  event.addActivities([first.activity, second.activity]);
+  EventUtilities.generateStatsForAll(event);
+  const heart = first.activity.getStream('Heart Rate');
+  first.activity.editAndRecalculate(() => heart.setData(Array(61).fill(150)));
+  first.activity.editAndRecalculate(() => first.power.replaceSamples(first.power.getSamples().map(sample => ({ ...sample, value: 300 }))));
+  expect(event.getStat(DataPowerAvg.type)?.getValue()).toBe(250);
+  expect(event.powerCurve).toBe(event.getStat(DataPowerCurve.type));
+  expect(event.powerCurve?.getValue()[0].power.getValue()).toBe(300);
+  expect(event.hasStaleCalculations()).toBe(false);
+});
+
+it('restores decoded interval bounds on a failed and retried recording revision', () => {
+  const start = new Date(0), end = new Date(3000);
+  const activity = new Activity(start, end, ActivityTypes.Cycling, new Creator('Intervals'));
+  const speed = new Stream(DataSpeed.type, [null, 10, null, 20], { direction: 'ending', durations: [null, 1, null, 2] });
+  const lap = new Lap(start, end, 1, LapTypes.Manual);
+  activity.addStream(speed);
+  activity.addLap(lap);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  const original = ActivityUtilities.generateMissingStreamsAndStatsForActivity;
+
+  const generation = jest.spyOn(ActivityUtilities, 'generateMissingStreamsAndStatsForActivity').mockImplementation(value => {
+    original.call(ActivityUtilities, value);
+    throw new Error('late failure');
+  });
+
+  try {
+    expect(() => activity.editAndRecalculate(() => speed.updateSample(1, null, 'invalid'))).toThrow('late failure');
+  } finally { generation.mockRestore(); }
+
+  activity.editAndRecalculate(() => speed.updateSample(1, 30));
+  expect(activity.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(70 / 3);
+  expect(lap.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(70 / 3);
+});
+
+it('regenerates distance-derived speed while independent GNSS distance remains available', () => {
+  const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Distance'));
+  const distance = new Stream(DataDistance.type, [0, 10, 20, 30]);
+  activity.addStreams([new Stream(DataLatitudeDegrees.type, [1, 1.00001, 1.00002, 1.00003]), new Stream(DataLongitudeDegrees.type, [2, 2, 2, 2]), distance]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  const gnss = activity.getStream('GNSS Distance');
+  expect(activity.getStat(DataSpeedAvg.type)?.getValue()).toBe(10);
+  activity.editAndRecalculate(() => distance.setData([0, 5, 10, 15]));
+  expect(activity.getStream('GNSS Distance')).toBe(gnss);
+  expect(activity.getStream(DataSpeed.type).getData()).toEqual([null, 5, 5, 5]);
+  expect(activity.getStat(DataSpeedAvg.type)?.getValue()).toBe(5);
+  const zero = new DataDistance(0), factor = new DataPowerIntensityFactor(0.7);
+  activity.addStat(zero);
+  activity.addStat(factor);
+  activity.recalculate();
+  activity.recalculate();
+  expect(activity.getStat(DataDistance.type)).toBe(zero);
+  expect(activity.getStat(DataPowerIntensityFactor.type)).toBe(factor);
+});
+
+it('rolls back first-generation batch membership when an independent clone fails', () => {
+  class FailingClone extends Stream {
+    override clone(): Stream { throw new Error('clone refused'); }
+  }
+
+  const source = new Activity(new Date(0), new Date(1000), ActivityTypes.Cycling, new Creator('Source'));
+  const target = new Activity(new Date(0), new Date(1000), ActivityTypes.Cycling, new Creator('Target'));
+  const occupied = new FailingClone('Heart Rate', [100]);
+  const first = new Stream('Power', [200]);
+  source.addStream(occupied);
+  expect(() => target.addStreams([first, occupied])).toThrow('clone refused');
+  expect(target.getAllStreams()).toEqual([]);
+  expect(source.getStream('Heart Rate')).toBe(occupied);
+  target.addStream(first);
+  expect(target.getStream('Power')).toBe(first);
+});
+
+it('rejects recognizable async callbacks before invocation, and observes rejected returned promises', async () => {
+  const { activity, power } = workout(30);
+  const before = power.getData();
+  let calls = 0;
+  // Jest transpiles TypeScript async functions to ordinary functions. Exercise a native async callback as well.
+  const callback = new Function('notify', 'return async function () { notify(); }')(() => { calls++; power.updateSample(0, 0); });
+
+  expect(() => activity.editAndRecalculate(callback.bind(null))).toThrow('synchronous');
+  expect(calls).toBe(0);
+  expect(() => activity.editAndRecalculate(() => {
+    power.updateSample(0, 0);
+    activity.recalculate();
+  })).toThrow('Nested coordinated edits');
+  expect(power.getData()).toBe(before);
+  expect(() => activity.editAndRecalculate(() => {
+    power.updateSample(0, 0);
+
+    return Promise.reject(new Error('callback rejection'));
+  })).toThrow('synchronous');
+  await Promise.resolve();
+  expect(power.getData()).toBe(before);
+  expect(activity.hasStaleCalculations()).toBe(false);
+});
+
+
+it('invalidates a previously evaluated score while leaving a new uncalculated recording ready for its first evaluation', () => {
+  const activity = new Activity(new Date(0), new Date(60000), ActivityTypes.Cycling, new Creator('Score'));
+  const power = new Stream(DataPower.type, Array(61).fill(200));
+  activity.addStream(power);
+  power.setDataAtIndex(0, 190);
+  expect(activity.hasStaleCalculations()).toBe(false);
+  ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  power.setDataAtIndex(0, 180);
+  expect(activity.hasStaleCalculations()).toBe(true);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBeNull();
+  activity.recalculate();
+  expect(activity.hasStaleCalculations()).toBe(false);
 });

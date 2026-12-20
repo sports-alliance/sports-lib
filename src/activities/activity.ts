@@ -256,7 +256,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         this.attachStream(stream);
         existingTypes.add(stream.type);
       });
-    }, streams.every(isInternalStream));
+    }, streams.every(isInternalStream), streams.length > 1);
 
     return this;
   }

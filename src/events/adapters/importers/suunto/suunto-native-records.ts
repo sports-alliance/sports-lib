@@ -19,7 +19,7 @@ import type { retainImportedSourceEvidence } from '../../../utilities/imported-s
 import { isNumber, isNumberOrString } from '../../../utilities/helpers';
 import { deriveSuuntoHeartRate } from '../../../utilities/rr-heart-rate';
 import { importedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
-import { isInternalStream } from '../../../../streams/stream-views';
+import { isInternalStream, isRawIBI } from '../../../../streams/stream-views';
 import { DataIBI } from '../../../../data/data.ibi';
 import { collectRRIntervals, isRRIntervalInBounds } from '../../../utilities/rr-timing';
 import type { RRIntervalSample } from '../../../utilities/rr-analysis';
@@ -506,7 +506,7 @@ export function refreshSuuntoHeartRate(activity: ActivityInterface): void {
   const beats = activity.getAllStreams().find(stream => stream.type === DataIBI.type);
   const source = beats && isInternalStream(beats) ? beats.getNativeTimingEvidence() : undefined;
   const bounds = source?.activityBounds ?? { start: 0, end: +activity.endDate - +activity.startDate };
-  const samples = beats && isInternalStream(beats) ? beats.getSamples() : [];
+  const samples = beats && isRawIBI(beats) && isInternalStream(beats) ? beats.getSamples() : [];
 
   const derived = deriveSuuntoHeartRate(bounds.end - bounds.start, samples.map(sample => sample.validity === 'valid' ? sample.value ?? NaN : NaN),
     samples.map(sample => sample.time - bounds.start), bounds.start);

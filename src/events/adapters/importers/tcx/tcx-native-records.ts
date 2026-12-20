@@ -19,6 +19,8 @@ import { appendXMLObservation, mergeDetachedXMLRecordings, parseXMLPointTime, XM
 import { getTCXTrackPoints, getTCXTracks, uniqueChild } from './tcx.compatibility';
 import { readTCXPoint } from './importer.tcx.mapper';
 
+export { findTCXSpeed, hasCorosDirectSpeed } from './tcx-speed-fields';
+
 interface TCXPoint {
   element: Element;
   timing?: XMLPointTime;

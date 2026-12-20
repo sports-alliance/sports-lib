@@ -8,7 +8,8 @@ import { DataSpeed } from '../../../../data/data.speed';
 import { DataPower } from '../../../../data/data.power';
 import type { SampleEvidence } from '../../../../streams/native-stream';
 import type { XMLObservation } from '../xml-native-records';
-import { activityExtensionNamespace, children, getTCXSpeedFields, numericText, scalarField, tcxNamespace, uniqueChild } from './tcx.compatibility';
+import { activityExtensionNamespace, children, numericText, scalarField, tcxNamespace, uniqueChild } from './tcx.compatibility';
+import { getTCXSpeedFields } from './tcx-speed-fields';
 
 interface FieldReading extends XMLObservation {
   element: Element;

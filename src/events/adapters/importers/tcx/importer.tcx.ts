@@ -20,7 +20,8 @@ import { DataSpeedAvg } from '../../../../data/data.speed-avg';
 import { LapTypes } from '../../../../laps/lap.types';
 import { ImporterSuuntoDeviceNames } from '../suunto/importer.suunto.device.names';
 import { ActivityInterface } from '../../../../activities/activity.interface';
-import { findTCXDirectCadence, findTCXSpeed, getTCXActivitySource, getTCXTrackPoints, getTCXTracks, hasCorosDirectSpeed, numericText, uniqueChild } from './tcx.compatibility';
+import { findTCXDirectCadence, getTCXActivitySource, getTCXTrackPoints, getTCXTracks, numericText, uniqueChild } from './tcx.compatibility';
+import type { findTCXSpeed } from './tcx-speed-fields';
 import { EventUtilities } from '../../../utilities/event.utilities';
 import { convertSpeedToPace, convertSpeedToSwimPace } from '../../../utilities/helpers';
 import { DataMovingTime } from '../../../../data/data.moving-time';
@@ -90,7 +91,7 @@ export class EventImporterTCX {
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
     name = 'New Event'
   ): Promise<EventInterface> {
-    const { addTCXRecordedStreams, readTCXTracks } = await import('./tcx-native-records');
+    const { addTCXRecordedStreams, readTCXTracks, findTCXSpeed, hasCorosDirectSpeed } = await import('./tcx-native-records');
     const streamSelection = getStreamSelectionFromOptions(options);
 
     const sources = Array.from(
@@ -119,7 +120,7 @@ export class EventImporterTCX {
 
       // TCX begins with laps, get them
       const corosDirectSpeed = hasCorosDirectSpeed(activityElement);
-      const laps = this.getLaps(lapElements, activityType, corosDirectSpeed);
+      const laps = this.getLaps(lapElements, activityType, corosDirectSpeed, findTCXSpeed);
 
       // Create activity
       const startDate = laps[0].startDate;
@@ -353,7 +354,7 @@ export class EventImporterTCX {
     return creator;
   }
 
-  private static getLaps(lapElements: HTMLElement[], activityType: ActivityTypes, corosDirectSpeed = false): LapInterface[] {
+  private static getLaps(lapElements: HTMLElement[], activityType: ActivityTypes, corosDirectSpeed: boolean, findSpeed: typeof findTCXSpeed): LapInterface[] {
     return lapElements.reduce((lapArray: LapInterface[], lapElement: HTMLElement, lapIndex: number) => {
       // Calculating lap time data (moving time, timer time, elapsed time...)
       const speedThreshold = ActivityTypesMoving.getSpeedThreshold(activityType);
@@ -410,7 +411,7 @@ export class EventImporterTCX {
 
           if (!Number.isFinite(seconds) || seconds <= 0 || previousTime < +startDate) return;
 
-          let speed = findTCXSpeed(trackPointElement, corosDirectSpeed);
+          let speed = findSpeed(trackPointElement, corosDirectSpeed);
 
           // Keep the existing point-to-point lap fallback within valid cumulative endpoints.
           if (speed === null) {

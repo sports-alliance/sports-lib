@@ -1,5 +1,6 @@
 import { DOMParser } from '@xmldom/xmldom';
-import { findTCXAltitude, findTCXSpeed, hasCorosDirectSpeed } from './tcx.compatibility';
+import { findTCXAltitude } from './tcx.compatibility';
+import { findTCXSpeed, hasCorosDirectSpeed } from './tcx-speed-fields';
 import { EventImporterTCX } from './importer.tcx';
 import { SportsLib } from '../../../../index';
 import { DataSpeed } from '../../../../data/data.speed';

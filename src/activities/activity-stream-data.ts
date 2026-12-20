@@ -70,3 +70,23 @@ export function measurementSamplesByDuration(activity: ActivityInterface, type: 
     .filter(sample => Number.isFinite(sample.time / 1000) && Number.isFinite(sample.value))
     .map(sample => ({ duration: sample.time / 1000, value: Number(sample.value) }));
 }
+
+/** Temporarily exclude streams with a closing display cell but no owned observations from calculation dependencies. */
+export function withOwnedBoundaryStreams<T>(activity: ActivityInterface, calculate: () => T): T {
+  const placeholders = activity.getAllStreams().filter(stream => isInternalStream(stream) && stream.isBoundaryDisplayOnly?.());
+
+  if (!placeholders.length) return calculate();
+
+  for (const stream of placeholders) activity.removeStream(stream);
+
+  try {
+    return calculate();
+  } finally {
+    for (const stream of placeholders) {
+      const target = activity.getAllStreams().find(candidate => candidate.type === stream.type);
+
+      if (!target) activity.addStream(stream);
+      else if (isInternalStream(stream) && isInternalStream(target)) stream.transferBoundaryDisplay(target);
+    }
+  }
+}

@@ -2,7 +2,7 @@ import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import { getImportedSensorFillTimes, hasExclusiveImportedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { activityTimeGrid } from '../../activities/activity-time-grid';
-import { measurementGrid, measurementValues, measurementPositions, measurementSamplesByDuration } from '../../activities/activity-stream-data';
+import { measurementGrid, measurementValues, measurementPositions, measurementSamplesByDuration, withOwnedBoundaryStreams } from '../../activities/activity-stream-data';
 import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
 import { powerIntervals, meanMaxPower } from './power-intervals';
 import type { PowerCoverage } from '../../activities/power-coverage';
@@ -1106,7 +1106,7 @@ export class ActivityUtilities {
    * Those activities retain valid nonnegative source-imported TSS, including legacy scores without a method.
    */
   public static generateMissingStreamsAndStatsForActivity(activity: ActivityInterface): void {
-    return withImportedSensorFillTimes(activity, () => this.generateMissingStreamsAndStatsForActivityInternal(activity));
+    return withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsAndStatsForActivityInternal(activity)));
   }
 
   private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
@@ -3600,7 +3600,7 @@ export class ActivityUtilities {
    * @param activity
    */
   public static generateMissingStreamsForActivity(activity: ActivityInterface): ActivityInterface {
-    return withImportedSensorFillTimes(activity, () => this.generateMissingStreamsForActivityInternal(activity));
+    return withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsForActivityInternal(activity)));
   }
 
   private static generateMissingStreamsForActivityInternal(activity: ActivityInterface): ActivityInterface {
@@ -3810,6 +3810,10 @@ export class ActivityUtilities {
    * @param activity
    */
   public static createDerivedStreams(activity: ActivityInterface): ActivityInterface {
+    return withOwnedBoundaryStreams(activity, () => this.createDerivedStreamsInternal(activity));
+  }
+
+  private static createDerivedStreamsInternal(activity: ActivityInterface): ActivityInterface {
     if (
       activity.parseOptions?.streams?.smooth?.altitudeSmooth &&
       this.canGenerateDerivedStream(activity, DataAltitudeSmooth.type) &&

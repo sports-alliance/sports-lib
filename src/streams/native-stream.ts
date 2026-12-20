@@ -66,6 +66,8 @@ export interface NativeTimingEvidence {
     readonly periodDenominator: number;
   };
   readonly nominalFrequencyHz?: number;
+  /** Precise source activity bounds relative to its millisecond Date origin. */
+  readonly activityBounds?: Readonly<{ start: number; end: number }>;
   /** Separately supplied counters with no associated measurement in the source record. */
   readonly counterObservations?: readonly { readonly time: number; readonly value: number }[];
   /** Separately supplied horizontal coordinate accuracy observations. */
@@ -200,15 +202,18 @@ function protectRecordingSegments(recordingSegments?: NativeTimingEvidence['reco
 export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | undefined {
   if (!timing) return undefined;
 
-  const { acquisitionClock, discontinuities, counterObservations, coordinateAccuracy, fractionalCadence, compressedPowerCounters, recordingSegments } = timing;
+  const { acquisitionClock, discontinuities, counterObservations, coordinateAccuracy, fractionalCadence, compressedPowerCounters, recordingSegments, activityBounds } = timing;
 
   const clock = acquisitionClock && Object.freeze(copyFields(acquisitionClock, ['verified', 'startOffsetMs', 'periodNumeratorMs', 'periodDenominator']));
 
   const segments = protectRecordingSegments(recordingSegments);
 
+  if (activityBounds && (!Number.isFinite(activityBounds.start) || !Number.isFinite(activityBounds.end) || activityBounds.end < activityBounds.start)) throw new RangeError('Invalid source activity bounds');
+
   const owned = {
     ...copyFields(timing, ['sourceId', 'sensorId', 'timestampPrecisionMs', 'nominalFrequencyHz']),
     acquisitionClock: clock,
+    activityBounds: activityBounds && Object.freeze(copyFields(activityBounds, ['start', 'end'])),
     counterObservations: protectTimedValues(counterObservations),
     coordinateAccuracy: protectTimedValues(coordinateAccuracy),
     fractionalCadence: protectTimedValues(fractionalCadence),

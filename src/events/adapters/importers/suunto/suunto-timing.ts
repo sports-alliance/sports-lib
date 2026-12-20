@@ -1,8 +1,11 @@
+import { parseXMLPointTime } from '../xml-native-records';
+import { isNumberOrString } from '../../../utilities/helpers';
+
 /** Private source evidence for Suunto JSON/SML timing; never serialized. */
 export interface SuuntoTimingSource {
   firstActivity: number;
   lastSample: number;
-  pauses: { time: number; paused: boolean }[];
+  pauses: { time: number; fraction: number; paused: boolean }[];
   conflictingPauses: boolean;
 }
 export interface SuuntoTiming {
@@ -15,6 +18,8 @@ const nonnegative = (value: unknown): number | undefined => {
   const n = Number(value);
   return Number.isFinite(n) && n >= 0 ? n : undefined;
 };
+
+
 const timestamp = (value: unknown): number =>
   typeof value === 'string' && value.trim() ? new Date(value).getTime() : NaN;
 
@@ -24,7 +29,9 @@ export function readSuuntoTimingSource(samples: any[]): SuuntoTimingSource {
   const pauses: SuuntoTimingSource['pauses'] = [];
   let conflictingPauses = false;
   for (const sample of samples) {
-    const time = timestamp(sample.TimeISO8601);
+    const timing = parseXMLPointTime(isNumberOrString(sample.TimeISO8601) && String(sample.TimeISO8601) === sample.TimeISO8601 && String(sample.TimeISO8601).trim() ? String(sample.TimeISO8601) : undefined);
+    const time = timing?.timestamp ?? NaN;
+
     if (Number.isFinite(time)) lastSample = Math.max(lastSample, time);
     for (const event of Array.isArray(sample.Events) ? sample.Events : []) {
       if (event?.Activity && Number.isFinite(time)) firstActivity = Math.min(firstActivity, time);
@@ -33,11 +40,14 @@ export function readSuuntoTimingSource(samples: any[]): SuuntoTimingSource {
         conflictingPauses = true;
         continue;
       }
-      pauses.push({ time, paused: event.Pause.State });
+
+      pauses.push({ time, fraction: timing?.fraction ?? 0, paused: event.Pause.State });
     }
   }
-  pauses.sort((a, b) => a.time - b.time);
-  if (pauses.some((p, i) => i > 0 && p.time === pauses[i - 1].time && p.paused !== pauses[i - 1].paused)) {
+
+  pauses.sort((a, b) => a.time - b.time || a.fraction - b.fraction);
+
+  if (pauses.some((p, i) => i > 0 && p.time === pauses[i - 1].time && p.fraction === pauses[i - 1].fraction && p.paused !== pauses[i - 1].paused)) {
     conflictingPauses = true;
   }
   return { firstActivity, lastSample, pauses, conflictingPauses };
@@ -56,20 +66,26 @@ function recordedActiveTime(start: number, end: number, source: SuuntoTimingSour
   )
     return undefined;
   let paused = false;
-  let cursor = start;
+  let cursor = 0;
   let active = 0;
   for (const p of source.pauses) {
     if (p.time < source.firstActivity) continue;
-    if (p.time > end) break;
-    if (p.time < start) {
+    const time = p.time - start + p.fraction;
+
+    if (time > end - start) break;
+
+    if (time < 0) {
       paused = p.paused;
       continue;
     }
-    if (!paused) active += p.time - cursor;
-    cursor = p.time;
+
+    if (!paused) active += time - cursor;
+    cursor = time;
     paused = p.paused;
   }
-  if (!paused) active += end - cursor;
+
+  if (!paused) active += end - start - cursor;
+
   return active / 1000;
 }
 

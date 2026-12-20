@@ -37,6 +37,7 @@ export class Stream implements StreamInterface {
   private compatibilityFill: (number | null)[] | undefined = undefined;
   private boundaryDisplay?: Readonly<{ index: number; value: number | null }>;
   private boundaryDisplayGrid?: (number | null)[];
+  private boundaryOwner?: symbol;
   private defaultRead: (number | null)[] | undefined = undefined;
   private dataProtected = false;
   private customViews: Map<string, (number | null)[]> | undefined = undefined;
@@ -103,7 +104,10 @@ export class Stream implements StreamInterface {
 
     if (this.compatibilityTransform) result.setCompatibilityTransform(this.compatibilityTransform);
 
-    if (type === this.type) result.boundaryDisplay = this.boundaryDisplay;
+    if (type === this.type) {
+      result.boundaryDisplay = this.boundaryDisplay;
+      result.boundaryOwner = this.boundaryOwner;
+    }
 
     return result;
   }
@@ -266,6 +270,25 @@ export class Stream implements StreamInterface {
   /** @internal Whether public display includes an adjacent activity's point. */
   hasBoundaryDisplay(): boolean {
     return this.boundaryDisplay !== undefined;
+  }
+
+  /** @internal A display-only stream supplies no original measurement dependency. */
+  isBoundaryDisplayOnly(): boolean {
+    return this.boundaryDisplay !== undefined && this.native?.values.length === 0;
+  }
+
+  /** @internal Retain a closing display cell on a subsequently derived recording. */
+  transferBoundaryDisplay(target: Stream): void {
+    if (this.boundaryDisplay) target.setBoundaryDisplay(this.boundaryDisplay.index, this.boundaryDisplay.value);
+  }
+
+  /** @internal Adjacent display values belong to the importing activity, not independent attachments. */
+  claimBoundaryOwner(owner: symbol): void {
+    if (this.boundaryOwner && this.boundaryOwner !== owner) {
+      this.boundaryDisplay = this.boundaryDisplayGrid = this.defaultRead = undefined;
+    }
+
+    this.boundaryOwner = owner;
   }
 
   /** @internal A shared point belongs to the adjacent recording; display it without supplying measurement support. */

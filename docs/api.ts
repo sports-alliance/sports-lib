@@ -83,7 +83,7 @@ export { EventImporterSuuntoSML } from '../src/events/adapters/importers/suunto/
 /** DeviceLog JSON import and synchronously accessible source field mappings.
  * @category Import and export
  */
-export { EventImporterSuuntoJSON, SuuntoSampleMapper } from '../src/events/adapters/importers/suunto/suunto-json-facade';
+export { EventImporterSuuntoJSON, SuuntoSampleMapper } from '../src/events/adapters/importers/suunto/importer.suunto.json';
 /** Positional activity GPX uses TrackPointExtension/v2, preserving finite nonnegative speed including zero.
  * @category Import and export
  */

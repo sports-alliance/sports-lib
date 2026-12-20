@@ -171,6 +171,7 @@ export function ownStream(stream: StreamInterface, owner: symbol): StreamInterfa
     if (isInternalStream(stream)) stream.clearCompatibilityFill();
   }
 
+  if (isInternalStream(stream)) stream.claimBoundaryOwner?.(owner);
   owners.set(stream, owner);
 
   return stream;

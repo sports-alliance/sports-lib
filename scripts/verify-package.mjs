@@ -170,8 +170,8 @@ async function verifyModuleFormats() {
   const fitSemanticProfilePath = path.join(path.dirname(fitParserEntryPath), 'profile.js');
   const fitRawEntryPath = require.resolve('fit-file-parser/raw');
   const cjsExports = require(packageJson.name);
-  const suuntoImplementationPath = require.resolve(path.join(packageRoot, 'lib/cjs/events/adapters/importers/suunto/importer.suunto.json.js'));
-  assert.equal(require.cache[suuntoImplementationPath], undefined, 'Loading the package root must defer Suunto JSON processing');
+  const suuntoImplementationPath = require.resolve(path.join(packageRoot, 'lib/cjs/events/adapters/importers/suunto/suunto-native-records.js'));
+  assert.equal(require.cache[suuntoImplementationPath], undefined, 'Loading the package root must defer Suunto native collection');
   const esmMetrics = await import(`${packageJson.name}/metrics`);
   const cjsMetrics = require(`${packageJson.name}/metrics`);
   assert.deepEqual(Object.keys(esmMetrics).sort(), Object.keys(cjsMetrics).sort(), 'Metrics module formats differ');
@@ -1256,7 +1256,7 @@ async function verifySportsLibFacadeStartup(temporaryDirectory) {
 
   const streamGrowth = Math.max(0, streamBytes - 2_617);
   assertInputsExcluded(initialOutputs, [
-    '/events/adapters/importers/suunto/importer.suunto.json.js',
+    '/events/adapters/importers/suunto/suunto-summary.js',
     '/events/adapters/importers/suunto/suunto-native-records.js'
   ]);
   assertActivityMetadataBudget(initialOutputs);

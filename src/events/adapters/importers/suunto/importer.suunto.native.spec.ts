@@ -523,3 +523,73 @@ it('keeps the existing qualifying-beat override when a header-only activity star
     expect(stream.getSamples()[10].time).toBe(8481.75);
   }
 });
+
+it.each([false,true])('keeps boundary-only fields out of derived measurement dependencies (coordinates=%s)', async (coords) => {
+  const fields = (second: number): SuuntoJSONRecord => coords ? { Distance: second * 2 } : { Latitude: 0, Longitude: second * 0.000001 };
+  const boundary: SuuntoJSONRecord = coords ? { Latitude: 0, Longitude: 0.002 } : { Distance: 100 };
+
+  const fixture = (includeBoundary: boolean) => source([activityStart(0), record(0,fields(0)),record(1000,fields(1)),record(2000,fields(2)),
+    activityStart(3000,2), record(3000,includeBoundary?boundary:{}),record(4000,{Power:100}),stop(5000)],5);
+
+  for(const include of [undefined,['Distance','Speed','Latitude','Longitude']]) {
+    const [leg]=(await parse(fixture(true),include)).getActivities(), [twin]=(await parse(fixture(false),include)).getActivities();
+
+    for (const type of ['Speed','GNSS Distance']) {
+      expect(leg.hasStreamData(type)).toBe(twin.hasStreamData(type));
+
+      if(twin.hasStreamData(type)) expect(leg.getStreamData(type)).toEqual(twin.getStreamData(type));
+    }
+
+    expect(leg.getStat('Distance')?.getValue()).toBe(twin.getStat('Distance')?.getValue());
+    const type=coords?DataLongitudeDegrees.type:'Distance';
+    expect(leg.getStreamData(type)[3]).toBe(coords?0.002*(180/Math.PI):100);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(leg);
+    expect(leg.getStat('Distance')?.getValue()).toBe(twin.getStat('Distance')?.getValue());
+  }
+});
+
+it('analyzes RR with the same precise fractional leg boundaries used for derived HR', async()=>{
+  const start='2026-01-01T10:00:00.000750Z', end='2026-01-01T10:00:08.481750Z';
+  const data=source([record(0,{TimeISO8601:start,Events:[{Activity:{ActivityType:3}}]}),record(8481,{TimeISO8601:end,Events:[{Lap:{Type:'Stop'}}]})],8.481,{Data:Array(11).fill(771)});
+  data.DeviceLog.Header.DateTime=start;
+
+  for(const include of [undefined,[DataIBI.type],[DataHeartRate.type,DataIBI.type]]){
+    const activity=(await parse(data,include)).getFirstActivity();
+    expect(analyzeActivityRR(activity)?.summary.intervalCount).toBe(11);
+    expect(analyzeActivityRR(activity)?.summary.coveragePercentage).toBe(100);
+
+    if(activity.hasStreamData(DataHeartRate.type))expect(native(activity,DataHeartRate.type).getSamples()).toHaveLength(11);
+  }
+});
+
+it.each([false,true])('distinguishes fractional pause timestamps from genuine same-time conflicts (conflicting=%s)', async conflicting=>{
+  const data=source([activityStart(0),record(1000,{TimeISO8601:'2026-01-01T10:00:01.000100Z',Events:[{Pause:{State:true}}]}),
+    record(1000,{TimeISO8601:conflicting?'2026-01-01T10:00:01.000100Z':'2026-01-01T10:00:01.000600Z',Events:[{Pause:{State:false}}]}),
+    record(2000,{Events:[{Pause:{State:true}}]}),record(3000,{Events:[{Pause:{State:false}}]}),stop(4000)],4,{Data:[500,3000]});
+
+  for(const include of [undefined,[DataIBI.type]]){
+    const ibi=native((await parse(data,include)).getFirstActivity(),DataIBI.type);
+    expect(ibi.getNativeTimingEvidence()?.discontinuities).toEqual(conflicting?undefined:[{start:1000.1,end:1000.6},{start:2000,end:3000}]);
+
+    if(!conflicting)for(const fill of ['previous','linear'] as const)expect(ibi.getSampledData({resolution:1000,fill})).toEqual([500,null,null,3000]);
+  }
+});
+
+it('clears a closing display overlay on independent attachment but preserves standalone clones', async()=>{
+  const data=source([activityStart(0),record(0,{HR:2}),record(1000,{HR:2.1}),activityStart(2000,2),record(2000,{HR:3}),stop(4000)],4);
+
+  for(const include of [undefined,[DataHeartRate.type]]){
+    const [leg]=(await parse(data,include)).getActivities(), hr=native(leg,DataHeartRate.type), clone=hr.clone();
+    expect(hr.getData()).toEqual([120,126,180]);
+    expect(clone.getData()).toEqual([120,126,180]);
+
+    for(const sourceStream of [hr,clone]){
+      const target=(await parse(source([activityStart(0),record(0,{Power:100}),stop(2000)],2))).getFirstActivity();
+      target.addStream(sourceStream);
+      expect(target.getStreamData(DataHeartRate.type)).toEqual([120,126,null]);
+      expect(native(target,DataHeartRate.type).getSamples()).toEqual(hr.getSamples());
+    }
+
+    expect(hr.getData()).toEqual([120,126,180]);
+  }
+});

@@ -20,8 +20,7 @@ import { isNumber, isNumberOrString } from '../../../utilities/helpers';
 import { filterRRHeartRate } from '../../../utilities/rr-heart-rate';
 import { collectRRIntervals, isRRIntervalInBounds } from '../../../utilities/rr-timing';
 import type { RRIntervalSample } from '../../../utilities/rr-analysis';
-import { Stream } from '../../../../streams/stream';
-import { ActivityUtilities } from '../../../utilities/activity.utilities';
+import type { Stream } from '../../../../streams/stream';
 import type { addImportedObservations, addImportedRecordedColumns } from '../import-observations';
 import { parseXMLPointTime, XMLPointTime } from '../xml-native-records';
 import type { SuuntoSampleMapper } from './importer.suunto.json';
@@ -78,7 +77,7 @@ function compareTime(a: XMLPointTime, b: XMLPointTime): number {
 }
 
 /** Compare the complete supplied non-clock payload, regardless of selected metrics or object key order. */
-function isJSONRecord(value: SuuntoJSONValue | undefined): value is SuuntoJSONRecord {
+export function isJSONRecord(value: SuuntoJSONValue | undefined): value is SuuntoJSONRecord {
   return value !== null && value !== undefined && Object(value) === value && !Array.isArray(value);
 }
 
@@ -169,7 +168,7 @@ export function selectSuuntoRR(recorded: readonly RRIntervalSample[] | undefined
   const sampleTimes = selected.map(sample => sample.time - dateOffset);
   const derived = derive ? deriveSuuntoHeartRate(end - start, ibiData, selected.map(sample => sample.time - start), start - dateOffset) : [];
 
-  return { ibiData, sampleTimes, derived };
+  return { ibiData, sampleTimes, derived, activityBounds: { start: start - dateOffset, end: end - dateOffset } };
 }
 
 /** Explicit pause evidence only, without inference from totals or recording gaps. */
@@ -480,7 +479,6 @@ export function addSuuntoNativeStreams(
     else if (eligible) eligibleTimes.push(new Date(timing.timestamp));
   }
 
-  const length = ActivityUtilities.getDataLength(activity.startDate, activity.endDate);
   const terminalTime = terminal[0]?.timing;
   const terminalIndex = terminalTime ? Math.round((terminalTime.timestamp - start + terminalTime.fraction) / 1000) : -1;
 
@@ -499,17 +497,15 @@ export function addSuuntoNativeStreams(
 
     const type = dataType === DataCadence.type && ActivityTypesHelper.usesStrokeRate(activity.type) ? DataStrokeRate.type : dataType;
 
-    if (overrideHR && type === DataHeartRate.type || !recording?.hasValid && !recording?.hasZero && !displayAvailable) {
-      if (recording) retain(activity, type, recording, timing);
-      continue;
-    }
+    const owned = recording?.hasValid || recording?.hasZero ? recording : undefined;
 
-    const stream = recording ? attach(activity, type, recording, timing, undefined, false, projectionEnd)
-      : Stream.fromImportedSamples(type, [], timing, length, undefined, undefined, projectionEnd);
+    if (recording && (overrideHR && type === DataHeartRate.type || !owned)) retain(activity, type, recording, timing);
+
+    if (overrideHR && type === DataHeartRate.type || !owned && !displayAvailable) continue;
+
+    const stream = attach(activity, type, owned ?? { times: [], values: [] }, timing, undefined, false, projectionEnd, displayAvailable);
 
     if (!stream) continue;
-
-    if (!recording) activity.addStream(stream);
 
     if (recording?.hasZero) {
       const projection = stream.getUnfilteredData().slice();
@@ -550,3 +546,9 @@ export function addSuuntoNativeStreams(
 
   captureFillTimes(activity, eligibleTimes);
 }
+
+export { getStats, setIntensityZones, getSettings } from './suunto-summary';
+
+export { readSuuntoTimingSource, resolveSuuntoTiming } from './suunto-timing';
+
+export { resolveSuuntoMultisportLaps } from './suunto-laps';

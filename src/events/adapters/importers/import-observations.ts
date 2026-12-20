@@ -27,8 +27,8 @@ export function addImportedObservations(
 /** Attach an ordered recorded stream directly from normalized columns. Rare
  * out-of-order input follows the stable identity-preserving sample path. */
 export function addImportedRecordedColumns(activity: ActivityInterface, type: string, columns: NativeObservationColumns,
-  timing: NativeTimingEvidence, projectionDecimals?: number, mergeExisting = false, projectionEnd?: number): Stream | undefined {
-  if (!columns.values.length) return undefined;
+  timing: NativeTimingEvidence, projectionDecimals?: number, mergeExisting = false, projectionEnd?: number, displayOnly = false): Stream | undefined {
+  if (!columns.values.length && !displayOnly) return undefined;
 
   if (mergeExisting && activity.hasStreamData(type)) {
     const existing = activity.getStream(type);

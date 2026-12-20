@@ -16,7 +16,7 @@ import {
   validateSampleRange
 } from './native-stream';
 import { sampleBuckets, samplingRequest } from './stream-sampling';
-import { copyGrid, sameGrid, streamRead, StreamReadKind } from './stream-internal';
+import { copyGrid, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 
 /** The concrete built-in native factory result, including independently cloned recordings. */
 export type NativeStream = { clone(type?: string): NativeStream } & NativeStreamInterface & Stream;
@@ -441,36 +441,4 @@ export interface StreamJSONInterface {
 export interface StreamIntervalSupport {
   direction: 'starting' | 'ending';
   durations: (number | null)[];
-}
-
-function validateIntervalSupport(
-  data: (number | null)[],
-  evidence?: StreamIntervalSupport
-): StreamIntervalSupport | undefined {
-  if (!evidence) return undefined;
-  const { direction, durations } = evidence;
-  const starting = direction === 'starting';
-  const length = data.length;
-
-  if ((!starting && direction !== 'ending') || !Array.isArray(durations) || durations.length !== length)
-    return undefined;
-  let previousEnd = 0;
-
-  for (let i = 0; i < length; i++) {
-    const duration = durations[i];
-
-    if (duration === null) continue;
-
-    if (!Number.isInteger(duration) || duration <= 0 || !Number.isFinite(data[i])) return undefined;
-    const start = starting ? i : i - duration;
-    const end = start + duration;
-
-    if (start < previousEnd || end >= length) return undefined;
-    previousEnd = end;
-  }
-
-  const owned = copyGrid(durations);
-  Object.freeze(owned);
-
-  return Object.freeze({ direction, durations: owned });
 }

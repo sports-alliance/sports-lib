@@ -1,7 +1,7 @@
 import { Stream, StreamIntervalSupport, StreamJSONInterface } from './stream';
 import { IBIStream } from './ibi-stream';
 import type { NativeStreamInterface, StreamInterface } from './stream.interface';
-import { copyGrid, sameGrid, streamRead, StreamReadKind } from './stream-internal';
+import { copyGrid, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 
 interface InternalReader {
   [streamRead](kind: StreamReadKind): readonly (number | null)[];
@@ -60,11 +60,17 @@ const legacyFillKey = Symbol.for('@sports-alliance/sports-lib/legacy-fill');
 interface LegacyFill {
   original: StreamJSONInterface;
   prepared: readonly (number | null)[];
+  direction?: StreamIntervalSupport['direction'];
+  durations?: readonly (number | null)[];
 }
 // SAFETY: Both module formats own this key and use the same weak recording association.
 
 const legacyScope = globalThis as typeof globalThis & { [legacyFillKey]?: WeakMap<StreamInterface, LegacyFill> };
 const legacyFill = (legacyScope[legacyFillKey] ??= new WeakMap());
+
+function observedIntervals(stream: StreamInterface, json = stream.toJSON()): StreamIntervalSupport | undefined {
+  return json.intervalSupport ?? stream.getIntervalSupport?.();
+}
 
 /** Read original positions; legacy calculations can opt into deliberate unfiltered shaping.
  * Structural stream implementations without a recording revision use the fill witness. */
@@ -90,8 +96,14 @@ export function writeLegacyGrid(stream: StreamInterface, values: (number | null)
 
   stream.setData(values);
 
-  if (original) legacyFill.set(stream, { original, prepared: copyGrid(stream.toJSON().data) });
-  else legacyFill.delete(stream);
+  if (original) {
+    const json = stream.toJSON();
+    const intervals = observedIntervals(stream, json);
+    legacyFill.set(stream, {
+      original, prepared: copyGrid(json.data), direction: intervals?.direction,
+      durations: intervals || !stream.hasFilter() ? copyGrid(intervals?.durations ?? []) : undefined
+    });
+  } else legacyFill.delete(stream);
 }
 
 export function unfilledGrid(stream: StreamInterface): readonly (number | null)[] {
@@ -115,8 +127,21 @@ export function legacyIntervalSupport(stream: StreamInterface): StreamIntervalSu
   // Reading the original grid also invalidates a stale fill witness after a recording edit.
   recordedGrid(stream);
   const fill = legacyFill.get(stream);
+  const intervals = observedIntervals(stream);
 
-  return fill ? fill.original.intervalSupport : stream.toJSON().intervalSupport ?? stream.getIntervalSupport?.();
+  if (!fill) return intervals;
+  const direction = intervals?.direction, durations = intervals?.durations ?? [];
+
+  // If a filter hid the post-write evidence, the next observable state establishes the comparison basis.
+  if ((intervals || !stream.hasFilter()) && (!fill.durations || direction !== fill.direction || !sameGrid(durations, fill.durations))) {
+    if (fill.durations || !fill.original.intervalSupport)
+      fill.original.intervalSupport = validateIntervalSupport(fill.original.data, intervals);
+
+    fill.direction = direction;
+    fill.durations = copyGrid(durations);
+  }
+
+  return fill.original.intervalSupport;
 }
 
 export function cloneRecording(stream: StreamInterface, type = stream.type): StreamInterface {

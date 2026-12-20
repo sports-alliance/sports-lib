@@ -351,7 +351,7 @@ export { RouteFileUtilities } from '../src/routes/route-file.utilities';
 export { RouteUtilities } from '../src/routes/route.utilities';
 
 /** Timestamped native observations and protected compatibility views.
- * Recording clones and library-owned display preparation retain available legacy interval weights. Explicit replacement invalidates them.
+ * Recording clones and library-owned display preparation retain available legacy interval weights. Observable interval corrections update retained weights; explicit replacement invalidates them.
  * @category Streams, stats, and data
  */
 /** Legacy-compatible stream class; native factory streams and explicit sampled reads retain original timing. */

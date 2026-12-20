@@ -2,7 +2,7 @@ import { Activity } from '../../activities/activity';
 import { ActivityTypes } from '../../activities/activity.types';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { Creator } from '../../creators/creator';
-import { Stream } from '../../streams/stream';
+import { Stream, StreamIntervalSupport } from '../../streams/stream';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { DataDuration } from '../../data/data.duration';
 import { DataTimerTime } from '../../data/data.timer-time';
@@ -241,6 +241,133 @@ describe('distance interval evidence', () => {
     ActivityUtilities.cloneStream(activity, 'Cadence', 'Altitude');
     expect(activity.getStream('Altitude').getIntervalSupport?.()?.durations).toEqual([null, 1, null, 2]);
     expect(activity.getStream('Altitude').getData()).toEqual(raw);
+  });
+
+  it.each(['getter', 'json', 'both'] as const)('recognizes observable structural interval-only edits after preparation (%s)', exposure => {
+    const raw = [null, 10, null, 20];
+    const originalWeights = { direction: 'ending' as const, durations: [null, 1, null, 2] };
+    delete raw[2];
+    const backing = new Stream('Cadence', raw);
+    const provider = structuralProvider(backing, false);
+    const evidence: StreamIntervalSupport = { direction: 'ending', durations: [...originalWeights.durations] };
+    let visible = true;
+    provider.getIntervalSupport = () => visible && exposure !== 'json' && !provider.hasFilter() ? evidence : undefined;
+    provider.toJSON = () => ({ ...backing.toJSON(), intervalSupport: visible && exposure !== 'getter' ? evidence : undefined });
+    const setData = provider.setData.bind(provider);
+    provider.setData = data => {
+      evidence.durations.fill(null);
+
+      return setData(data);
+    };
+
+    const makeActivity = () => new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const activity = makeActivity();
+    activity.addStreams([provider, new Stream('Power', [200, 200, 200, 200])]);
+    const early = makeActivity();
+    early.addStream(provider);
+    ActivityUtilities.addMissingDataToStreams(activity);
+    expect(provider.getData()).toEqual([10, 10, 10, 20]);
+    expect(intervalAverage(provider)).toBeCloseTo(50 / 3);
+    activity.removeStream('Power');
+    ActivityUtilities.addMissingDataToStreams(activity);
+    expect(intervalAverage(provider)).toBeCloseTo(50 / 3);
+    expect(evidence.durations).toEqual([null, null, null, null]);
+
+    if (exposure === 'getter') {
+      provider.useFilter({ filterData: values => values });
+      activity.addStream(new Stream('Power', [200, 200, 200, 200]));
+      ActivityUtilities.addMissingDataToStreams(activity);
+      activity.removeStream('Power');
+      ActivityUtilities.addMissingDataToStreams(activity);
+      provider.clearFilters();
+      expect(intervalAverage(provider)).toBeCloseTo(50 / 3);
+    }
+
+    // Correct only the publicly exposed weights in place, keeping the prepared grid identical.
+    evidence.durations[1] = 1;
+    evidence.durations[3] = 1;
+    const corrected = { direction: 'ending', durations: [null, 1, null, 1] };
+    expect(intervalAverage(provider)).toBe(15);
+    expect(intervalAverage(new Stream('Cadence', raw, { direction: 'ending', durations: [null, 1, null, 1] }))).toBe(15);
+    const late = makeActivity();
+    late.addStream(provider);
+    const lateCopy = late.getStream('Cadence');
+    expect(lateCopy.getData()).toStrictEqual(raw);
+    expect(lateCopy.getIntervalSupport?.()).toEqual(corrected);
+    expect(intervalAverage(lateCopy)).toBe(15);
+    ActivityUtilities.cloneStream(activity, 'Cadence', 'Altitude');
+    expect(activity.getStream('Altitude').getIntervalSupport?.()).toEqual(corrected);
+    expect(activity.getStream('Altitude').getData()).toStrictEqual(raw);
+    expect(intervalAverage(early.getStream('Cadence'))).toBeCloseTo(50 / 3);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    expect(value(activity, 'Average Cadence')).toBe(15);
+
+    provider.useFilter({ filterData: data => data.map(item => item === null ? null : item * 10) });
+    expect(intervalAverage(provider)).toBeUndefined();
+    const filteredAttachment = makeActivity();
+    filteredAttachment.addStream(provider);
+    expect(filteredAttachment.getStream('Cadence').getIntervalSupport?.()).toEqual(corrected);
+    provider.clearFilters();
+    expect(intervalAverage(provider)).toBe(15);
+
+    // A direction-only edit is valid after withdrawing the final ending interval.
+    evidence.durations[3] = null;
+    expect(intervalAverage(provider)).toBe(10);
+    evidence.direction = 'starting';
+    const starting = { direction: 'starting', durations: [null, 1, null, null] };
+    expect(intervalAverage(provider)).toBe(10);
+    activity.addStream(new Stream('Power', [200, 200, 200, 200]));
+    ActivityUtilities.addMissingDataToStreams(activity);
+    expect(intervalAverage(provider)).toBe(10);
+    expect(provider.getData()).toEqual([10, 10, 10, 20]);
+    const filledAttachment = makeActivity();
+    filledAttachment.addStream(provider);
+    expect(filledAttachment.getStream('Cadence').getData()).toStrictEqual(raw);
+    expect(filledAttachment.getStream('Cadence').getIntervalSupport?.()).toEqual(starting);
+
+    // A published correction during a true fill must preserve original sparse occupancy as well.
+    evidence.direction = 'ending';
+    evidence.durations[1] = 1;
+    evidence.durations[3] = 1;
+    expect(intervalAverage(provider)).toBe(15);
+    const correctedDuringFill = makeActivity();
+    correctedDuringFill.addStream(provider);
+    expect(correctedDuringFill.getStream('Cadence').getData()).toStrictEqual(raw);
+    expect(correctedDuringFill.getStream('Cadence').getIntervalSupport?.()).toEqual(corrected);
+    activity.removeStream('Power');
+    ActivityUtilities.addMissingDataToStreams(activity);
+    expect(intervalAverage(provider)).toBe(15);
+    expect(intervalAverage(lateCopy)).toBe(15);
+
+    // Republish the same correction after the setter clears it again; then explicitly withdraw it.
+    evidence.durations[1] = 1;
+    evidence.durations[3] = 1;
+    expect(intervalAverage(provider)).toBe(15);
+    visible = false;
+    expect(intervalAverage(provider)).toBeUndefined();
+    const afterRemoval = makeActivity();
+    afterRemoval.addStream(provider);
+    expect(afterRemoval.getStream('Cadence').getIntervalSupport?.()).toBeUndefined();
+    expect(afterRemoval.getStream('Cadence').getData()).toStrictEqual(raw);
+  });
+
+  it('uses evidence first published after a filtered preparation when no weights were retained', () => {
+    const raw = [null, 10, null, 20];
+    const backing = new Stream('Cadence', raw);
+    const provider = structuralProvider(backing, false);
+    const evidence = { direction: 'ending' as const, durations: [null, 1, null, 1] };
+    provider.getIntervalSupport = () => provider.hasFilter() ? undefined : evidence;
+    provider.useFilter({ filterData: values => values });
+    const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStreams([provider, new Stream('Power', [200, 200, 200, 200])]);
+    ActivityUtilities.addMissingDataToStreams(activity);
+    expect(provider.getData()).toEqual([10, 10, 10, 20]);
+    expect(intervalAverage(provider)).toBeUndefined();
+    provider.clearFilters();
+    expect(intervalAverage(provider)).toBe(15);
+    ActivityUtilities.cloneStream(activity, 'Cadence', 'Altitude');
+    expect(activity.getStream('Altitude').getData()).toEqual(raw);
+    expect(activity.getStream('Altitude').getIntervalSupport?.()).toEqual(evidence);
   });
 
   it('uses supported terrain between slower altitude observations without crossing a real gap', () => {

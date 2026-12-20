@@ -556,6 +556,92 @@ async function verifyModuleFormats() {
       }
     }
 
+    for (const providerExports of [activityExports, streamExports]) {
+      for (const exposure of ['getter', 'json', 'both']) {
+        const original = createActivity(activityExports, 3000);
+        const early = createActivity(providerExports, 3000);
+        const values = [null, 10, null, 20];
+        const backing = new providerExports.Stream('Cadence', values);
+        const provider = structuralProvider(backing, false);
+        const evidence = { direction: 'ending', durations: [null, 1, null, 2] };
+        let visible = true;
+        provider.getIntervalSupport = () =>
+          visible && exposure !== 'json' && !provider.hasFilter() ? evidence : undefined;
+        provider.toJSON = () => ({
+          ...backing.toJSON(),
+          intervalSupport: visible && exposure !== 'getter' ? evidence : undefined
+        });
+        const setData = provider.setData.bind(provider);
+        provider.setData = data => {
+          evidence.durations.fill(null);
+
+          return setData(data);
+        };
+
+        original.addStreams([provider, new activityExports.Stream('Power', [200, 200, 200, 200])]);
+        early.addStream(provider);
+        providerExports.ActivityUtilities.addMissingDataToStreams(original);
+        assert.deepEqual(provider.getData(), [10, 10, 10, 20]);
+        original.removeStream('Power');
+        activityExports.ActivityUtilities.addMissingDataToStreams(original);
+        assert.deepEqual(provider.getData(), values);
+        evidence.durations[1] = 1;
+        evidence.durations[3] = 1;
+        const corrected = { direction: 'ending', durations: [null, 1, null, 1] };
+        const late = createActivity(providerExports, 3000);
+        late.addStreams([provider]);
+        const lateCopy = late.getStream('Cadence');
+        assert.deepEqual(lateCopy.getData(), values);
+        assert.deepEqual(lateCopy.getIntervalSupport(), corrected);
+        activityExports.ActivityUtilities.cloneStream(original, 'Cadence', 'Altitude');
+        assert.deepEqual(original.getStream('Altitude').getIntervalSupport(), corrected);
+        activityExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(original);
+        providerExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(late);
+        providerExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(early);
+        assert.equal(original.getStat('Average Cadence').getValue(), 15);
+        assert.equal(late.getStat('Average Cadence').getValue(), 15);
+        assert.equal(early.getStat('Average Cadence').getValue(), 17);
+        provider.useFilter({ filterData: data => data.map(value => (value === null ? null : value * 10)) });
+        const filteredAttachment = createActivity(providerExports, 3000);
+        filteredAttachment.addStream(provider);
+        assert.deepEqual(filteredAttachment.getStream('Cadence').getIntervalSupport(), corrected);
+        provider.clearFilters();
+        evidence.durations[3] = null;
+        const endingAttachment = createActivity(providerExports, 3000);
+        endingAttachment.addStream(provider);
+        assert.deepEqual(endingAttachment.getStream('Cadence').getIntervalSupport(), {
+          direction: 'ending',
+          durations: [null, 1, null, null]
+        });
+        evidence.direction = 'starting';
+        original.addStream(new activityExports.Stream('Power', [200, 200, 200, 200]));
+        providerExports.ActivityUtilities.addMissingDataToStreams(original);
+        const changed = createActivity(providerExports, 3000);
+        changed.addStream(provider);
+        assert.deepEqual(changed.getStream('Cadence').getData(), values);
+        assert.deepEqual(changed.getStream('Cadence').getIntervalSupport(), {
+          direction: 'starting',
+          durations: [null, 1, null, null]
+        });
+        providerExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(changed);
+        assert.equal(changed.getStat('Average Cadence').getValue(), 10);
+        assert.deepEqual(lateCopy.getIntervalSupport(), corrected);
+        original.removeStream('Power');
+        activityExports.ActivityUtilities.addMissingDataToStreams(original);
+        evidence.direction = 'ending';
+        evidence.durations[1] = 1;
+        evidence.durations[3] = 1;
+        const repeated = createActivity(providerExports, 3000);
+        repeated.addStream(provider);
+        assert.deepEqual(repeated.getStream('Cadence').getIntervalSupport(), corrected);
+        visible = false;
+        const withoutEvidence = createActivity(providerExports, 3000);
+        withoutEvidence.addStream(provider);
+        assert.equal(withoutEvidence.getStream('Cadence').getIntervalSupport(), undefined);
+        assert.deepEqual(withoutEvidence.getStream('Cadence').getData(), values);
+      }
+    }
+
     for (const validity of ['missing', 'invalid']) {
       for (const evidence of [{ discontinuityBefore: true }, { segmentId: 'new' }]) {
         const start = { time: 0, value: 10, evidence: { segmentId: 'old' } };

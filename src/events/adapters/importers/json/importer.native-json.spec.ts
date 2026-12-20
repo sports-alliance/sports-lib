@@ -440,3 +440,29 @@ it.each([false, true])('preserves wholly retained terminal lap and length owners
   expect(retainedLength.sourceLength?.distance).toBe(partial ? 25 : undefined);
   expect(native(restored, 'Heart Rate').getSamples().map(sample => sample.id)).toEqual(partial ? [] : ['terminal']);
 });
+
+it.each([undefined, 1234000])('preserves an undated historical summary across repeated native and legacy wire reopening (start=%s)', startDate => {
+  const historical = event(child()).toJSON({ format: 'legacy' });
+  // Historical analytics and summary exports may omit both dates or only endDate.
+  const summary = { ...historical, startDate, endDate: undefined, activities: [], stats: { 'Average Power': 123 } };
+  let restored = SportsLib.importFromJSON(JSON.parse(JSON.stringify(summary)));
+  expect(restored.getActivities()).toHaveLength(0);
+  expect(restored.getStat(DataPowerAvg.type)?.getValue()).toBe(123);
+
+  for (const format of ['native', 'legacy', 'native'] as const) {
+    const wire = JSON.parse(JSON.stringify(restored.toJSON({ format })));
+    expect(wire.startDate).toBe(startDate ?? null);
+    expect(wire.endDate).toBeNull();
+    restored = SportsLib.importFromJSON(wire);
+    expect(+restored.startDate).toBe(startDate ?? NaN);
+    expect(+restored.endDate).toBeNaN();
+    expect(restored.getStat(DataPowerAvg.type)?.getValue()).toBe(123);
+  }
+
+  const valid = restored.toJSON();
+  expect(() => EventImporterJSON.getEventFromJSON({ ...valid, startDate: Infinity })).toThrow('Invalid native JSON dates');
+  expect(() => EventImporterJSON.getEventFromJSON({ ...valid, startDate: 1000, endDate: 0 })).toThrow('Invalid native JSON dates');
+  const recording = event(child()).toJSON();
+  const malformed = JSON.parse(JSON.stringify({ ...recording, endDate: NaN }));
+  expect(() => EventImporterJSON.getEventFromJSON(malformed)).toThrow('Invalid native JSON dates');
+});

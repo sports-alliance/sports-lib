@@ -150,14 +150,24 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 }
 
 export function validateNativeEventJSON(json: EventJSONInterface): void {
-  validateNativeDates(json);
+  const activities = json.activities ?? [];
+  requireJSONArray(activities, 10000);
+
+  if (activities.length) validateNativeDates(json);
+  else {
+    // Historical summary-only records may omit either Date. NaN is the direct
+    // event representation and JSON encodes it as null. No recording clock can
+    // be inferred from that missing evidence.
+    const validDate = (value: number | null | undefined) => value == null || Number.isNaN(value) || Number.isFinite(value) && +new Date(value) === value;
+
+    if (!validDate(json.startDate) || !validDate(json.endDate) || Number.isFinite(json.startDate) && Number.isFinite(json.endDate) && json.endDate < json.startDate)
+      throw new RangeError('Invalid native JSON dates');
+  }
 
   if (json.generatedStatTypes !== undefined) validateNativeTypeList(json.generatedStatTypes);
 
   if (json.staleCalculations !== undefined && json.staleCalculations !== true || json.powerCurveShared !== undefined && json.powerCurveShared !== true)
     throw new RangeError('Invalid native event marker');
-  const activities = json.activities ?? [];
-  requireJSONArray(activities, 10000);
   let count = 0;
 
   for (const activity of activities) {

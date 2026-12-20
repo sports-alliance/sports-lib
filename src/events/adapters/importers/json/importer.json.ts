@@ -78,10 +78,12 @@ export class EventImporterJSON {
     if (native) validateNativeEventJSON(json);
     else if (json.activities?.some(activity => activity.schemaVersion !== undefined || activity.recording !== undefined)) throw new RangeError('Mixed native and historical JSON envelopes');
 
+    const summaryOnly = !json.activities?.length;
+
     const event = new Event(
       json.name,
-      new Date(json.startDate),
-      new Date(json.endDate),
+      new Date(summaryOnly && json.startDate == null ? NaN : json.startDate),
+      new Date(summaryOnly && json.endDate == null ? NaN : json.endDate),
       json.srcFileType,
       json.privacy,
       json.description || undefined,

@@ -516,3 +516,37 @@ it.each([['power', 'Power', 'RP_Power'], ['RP_Power', 'Power', 'power']])('order
     ]);
   }
 });
+
+it.each([false, true])('associates a recovered cadence owner with its separate fraction (pool=%s)', async pool => {
+  const header = new FitEncoder();
+  writeDescriptor(header, 'cadence', B.Uint8);
+  const fraction = new FitEncoder();
+  fraction.writeMessage(20, [field(253, start + 5, B.Uint32), field(53, 64)], 1);
+  const tail = pool ? poolTail(1, false, 45) : new FitEncoder();
+
+  if (!pool) summary(tail, 10);
+  const bytes = framed([...payload(header), ...rawDeveloperRecord(5, [field(4, 80)], [{ index: 0, bytes: [90, 100] }]), ...payload(fraction), ...payload(tail)]);
+  const type = pool ? DataStrokeRate.type : DataCadence.type;
+
+  for (const selection of [undefined, [type]]) {
+    const stream = native(await importActivity(bytes, selection), type);
+    expect(stream.getSamples().map(sample => [sample.value, sample.origin])).toEqual([[80.5, 'recorded']]);
+    expect(stream.getData()[5]).toBe(80.5);
+    expect(stream.getNativeTimingEvidence()?.fractionalCadence).toEqual([{ time: 5000, value: 0.5 }]);
+  }
+});
+
+it('retains the wire order of suppressed aliases with an authoritative power stream', async () => {
+  const bytes = aliasRecord(['RP_Power', 'Power'], [[250], [210]], 200);
+
+  for (const selection of [undefined, [DataPower.type]]) {
+    const result = await importActivity(bytes, selection);
+    const power = native(result, DataPower.type);
+    const detached = ActivityUtilities.getImportedSourceEvidence(result, DataPower.type)!;
+
+    expect(power.getSamples().map(sample => sample.value)).toEqual([200]);
+    expect(detached.samples.map(sample => [sample.id, sample.value, sample.evidence?.sourceId ?? detached.timing?.sourceId])).toEqual([
+      [0, 250, 'fit:developer:0:5:RP_Power'], [1, 210, 'fit:developer:1:5:Power']
+    ]);
+  }
+});

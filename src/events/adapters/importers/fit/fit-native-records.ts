@@ -170,7 +170,7 @@ export function addFitRecordedStreams(
 
     if (fields?.compressedCounter !== undefined) compressedPowerCounters.push({ time: times[index], value: fields.compressedCounter });
 
-    if (fields?.fraction !== undefined && record.cadence === undefined) {
+    if (fields?.fraction !== undefined && !usableField(record, 'cadence', fields, false)) {
       const time = times[index], { fraction, sensorId } = fields;
       fractionalCadence.push(sensorId === undefined ? { time, value: fraction } : { time, value: fraction, sensorId });
       const sensors = supplementalCadence.get(time) ?? new Map();
@@ -185,7 +185,9 @@ export function addFitRecordedStreams(
     for (let index = 0; index < records.length; index++) {
       const supplemental = supplementalCadence.get(times[index])?.get(presence[index]?.sensorId);
 
-      if (supplemental && (Number.isFinite(records[index].cadence) || presence[index]?.invalid?.includes('cadence'))) supplemental.owners++;
+      if (!supplemental) continue;
+      const recovered = presence[index]?.collisions?.get('cadence');
+      supplemental.owners += recovered?.length ?? (Number.isFinite(records[index].cadence) || presence[index]?.invalid?.includes('cadence') ? 1 : 0);
     }
   }
 
@@ -239,6 +241,8 @@ export function addFitRecordedStreams(
       // Alternative compatible source fields are retained even when the established alias wins projection.
 
       if (alternativeFields) {
+        let alternatives: readonly { value: number | null; source: string; ordinal: number }[] | undefined;
+
         for (const alias of alternativeFields) {
           if (alias === field) continue;
           const recovered = fieldPresence?.collisions?.get(alias);
@@ -249,19 +253,21 @@ export function addFitRecordedStreams(
           const observations = recovered ?? [{ value: (isNumber(value) || Number.isNaN(value)) ? value : null,
             source: fieldPresence?.sources?.get(alias) ?? `fit:record:${alias}`, ordinal: fieldPresence?.ordinals?.get(alias) ?? alternativeFields.indexOf(alias) }];
 
-          for (const observation of observations) {
-            otherSource ??= observation.source;
+          alternatives = alternatives ? [...alternatives, ...observations].sort((left, right) => left.ordinal - right.ordinal) : observations;
+        }
 
-            if (!Number.isFinite(observation.value) || power && observation.value! < 0) otherInvalid[otherTimes.length] = true;
+        for (const observation of alternatives ?? []) {
+          otherSource ??= observation.source;
 
-            if (observation.source !== otherSource || fieldPresence?.sensorId !== undefined || fieldPresence?.time128 !== undefined) {
-              otherEvidence[otherTimes.length] = { sourceId: observation.source !== otherSource ? observation.source : undefined,
-                sensorId: fieldPresence?.sensorId, sourceTime128: fieldPresence?.time128 };
-            }
+          if (!Number.isFinite(observation.value) || power && observation.value! < 0) otherInvalid[otherTimes.length] = true;
 
-            detachedOrder?.push({ record: index, ordinal: observation.ordinal, index: otherTimes.length, alternative: true });
-            otherTimes.push(times[index]); otherValues.push(observation.value);
+          if (observation.source !== otherSource || fieldPresence?.sensorId !== undefined || fieldPresence?.time128 !== undefined) {
+            otherEvidence[otherTimes.length] = { sourceId: observation.source !== otherSource ? observation.source : undefined,
+              sensorId: fieldPresence?.sensorId, sourceTime128: fieldPresence?.time128 };
           }
+
+          detachedOrder?.push({ record: index, ordinal: observation.ordinal, index: otherTimes.length, alternative: true });
+          otherTimes.push(times[index]); otherValues.push(observation.value);
         }
       }
 

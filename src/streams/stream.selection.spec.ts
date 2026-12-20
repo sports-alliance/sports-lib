@@ -102,7 +102,7 @@ describe('stream.selection', () => {
     expect(selection?.importAllowSet.has(DataAltitude.type)).toBe(true);
   });
 
-  it('should expand unit-only speed requests to raw speed for import without widening output', () => {
+  it('should expand unit-only speed requests to raw speed and recorded distance for import without widening output', () => {
     const selection = getStreamSelectionFromOptions(
       new ActivityParsingOptions({ streams: { includeTypes: [DataSpeedKilometersPerHour.type] } })
     );
@@ -110,7 +110,10 @@ describe('stream.selection', () => {
     expect(selection?.outputAllowSet).toEqual(new Set([DataSpeedKilometersPerHour.type]));
     expect(selection?.importAllowSet.has(DataSpeedKilometersPerHour.type)).toBe(true);
     expect(selection?.importAllowSet.has(DataSpeed.type)).toBe(true);
-    expect(selection?.importAllowSet.has(DataDistance.type)).toBe(false);
+    expect(selection?.importAllowSet.has(DataDistance.type)).toBe(true);
+    expect(selection?.importAllowSet.has(DataLatitudeDegrees.type)).toBe(true);
+    expect(selection?.importAllowSet.has(DataLongitudeDegrees.type)).toBe(true);
+    expect(selection?.importAllowSet.has(DataHeartRate.type)).toBe(false);
   });
 
   it('should expand grade-adjusted speed unit requests through the full dependency chain', () => {

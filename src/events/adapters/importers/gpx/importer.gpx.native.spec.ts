@@ -5,7 +5,7 @@ import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataPower } from '../../../../data/data.power';
-import { DataSpeed } from '../../../../data/data.speed';
+import { DataSpeed, DataSpeedKilometersPerHour } from '../../../../data/data.speed';
 import { DataCadence } from '../../../../data/data.cadence';
 import { hasNativeRecording, isInternalStream } from '../../../../streams/stream-views';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
@@ -274,6 +274,16 @@ it('prefers recorded distance for derived speed regardless of stream selection',
   expect(selected.getAllStreams().map(stream => stream.type)).toEqual([DataSpeed.type]);
   expect(selected.getStreamData(DataSpeed.type)).toEqual(full.getStreamData(DataSpeed.type));
   expect(selected.getStream(DataSpeed.type).getData(true, true)).toEqual([4, 4, 4]);
+});
+
+it('uses the same recorded distance precedence for unit-only Speed output', async () => {
+  const xml = gpx([0, 1, 2, 3].map(second => point(`0${second}`, 'lat="1" lon="2"', '', `<distance>${second * 4}</distance><heartrate>120</heartrate>`)));
+  const options = (selected: boolean) => new ActivityParsingOptions({ generateUnitStreams: true, streams: selected ? { includeTypes: [DataSpeedKilometersPerHour.type] } : undefined });
+  const full = (await EventImporterGPX.getFromString(xml, DOMParser, options(false))).getFirstActivity();
+  const selected = (await EventImporterGPX.getFromString(xml, DOMParser, options(true))).getFirstActivity();
+  expect(selected.getAllStreams().map(stream => stream.type)).toEqual([DataSpeedKilometersPerHour.type]);
+  expect(selected.getStreamData(DataSpeedKilometersPerHour.type)).toEqual(full.getStreamData(DataSpeedKilometersPerHour.type));
+  expect(selected.getStream(DataSpeedKilometersPerHour.type).getData(true, true)).toEqual([14.4, 14.4, 14.4]);
 });
 
 it.each([false, true])('captures eligible fields in separate Garmin blocks and preserves qualified direct power alternatives (reversed=%s)', async reversed => {

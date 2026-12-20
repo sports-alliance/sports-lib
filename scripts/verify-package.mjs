@@ -494,6 +494,27 @@ async function verifyModuleFormats() {
     assert.equal(edited.hasStaleCalculations(), false);
     assert.equal(edited.getStat('Minimum Power').getValue(), 0);
 
+    const rrStart = Date.parse('2026-01-01T10:00:00Z');
+    const rrTime = offset => new Date(rrStart + offset).toISOString();
+
+    const rrEvent = await streamExports.SportsLib.importFromSuunto(JSON.stringify({ DeviceLog: {
+      Device: { Name: 'Synthetic RR', Info: { HW: '1', SW: '1' } },
+      Header: { DateTime: rrTime(0), Duration: 8.481 }, Windows: [],
+      Samples: [
+        { TimeISO8601: rrTime(0), Events: [{ Activity: { ActivityType: 3 } }] },
+        { TimeISO8601: rrTime(0), HR: 2 },
+        { TimeISO8601: rrTime(8481), HR: 2.1, Events: [{ Lap: { Type: 'Stop' } }] }
+      ],
+      'R-R': { Data: Array(11).fill(771) }
+    } }), new streamExports.ActivityParsingOptions({ streams: { includeTypes: ['IBI', 'Heart Rate'] } }));
+
+    const rrActivity = rrEvent.getFirstActivity();
+    const rr = rrActivity.getStream('IBI');
+    assert.equal(rrActivity.getStream('Heart Rate').getSamples().length, 11);
+    rr.removeSample(rr.getSamples()[10].id);
+    activityExports.ActivityUtilities.generateMissingStreamsAndStatsForActivity(rrActivity);
+    assert.deepEqual(rrActivity.getStream('Heart Rate').getSamples().map(sample => sample.value), [120, 126]);
+
     const structuralProvider = (backing, jsonEvidence) => {
       return {
         type: backing.type,

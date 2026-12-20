@@ -18,9 +18,12 @@ import type { captureImportedSensorFillTimes } from '../../../utilities/imported
 import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import { isNumber, isNumberOrString } from '../../../utilities/helpers';
 import { deriveSuuntoHeartRate } from '../../../utilities/rr-heart-rate';
+import { importedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
+import { isInternalStream } from '../../../../streams/stream-views';
+import { DataIBI } from '../../../../data/data.ibi';
 import { collectRRIntervals, isRRIntervalInBounds } from '../../../utilities/rr-timing';
 import type { RRIntervalSample } from '../../../utilities/rr-analysis';
-import type { Stream } from '../../../../streams/stream';
+import { Stream } from '../../../../streams/stream';
 import type { addImportedObservations, addImportedRecordedColumns } from '../import-observations';
 import { parseXMLPointTime, XMLPointTime } from '../xml-native-records';
 import type { SuuntoSampleMapper } from './importer.suunto.json';
@@ -496,3 +499,42 @@ export { getStats, setIntensityZones, getSettings } from './suunto-summary';
 export { readSuuntoTimingSource, resolveSuuntoTiming, readSuuntoTimerWindow, suuntoActivityBounds } from './suunto-timing';
 
 export { resolveSuuntoMultisportLaps } from './suunto-laps';
+
+/** Reuse the importer's existing causal filter and source-selection threshold. */
+export function refreshSuuntoHeartRate(activity: ActivityInterface): void {
+  const heart = activity.getAllStreams().find(stream => stream.type === DataHeartRate.type);
+  const beats = activity.getAllStreams().find(stream => stream.type === DataIBI.type);
+  const source = beats && isInternalStream(beats) ? beats.getNativeTimingEvidence() : undefined;
+  const bounds = source?.activityBounds ?? { start: 0, end: +activity.endDate - +activity.startDate };
+  const samples = beats && isInternalStream(beats) ? beats.getSamples() : [];
+
+  const derived = deriveSuuntoHeartRate(bounds.end - bounds.start, samples.map(sample => sample.validity === 'valid' ? sample.value ?? NaN : NaN),
+    samples.map(sample => sample.time - bounds.start), bounds.start);
+
+  const length = Math.ceil((+activity.endDate - +activity.startDate) / 1000) + 1;
+  const projectionEnd = +activity.endDate - +activity.startDate + 1;
+
+  if (derived.length) {
+    if (heart && isInternalStream(heart)) {
+      retainImportedNativeSamples(activity, DataHeartRate.type, heart.getSamples(), heart.getNativeTimingEvidence());
+      activity.removeStream(heart);
+    }
+
+    activity.addStream(Stream.fromImportedSamples(DataHeartRate.type, derived, { sourceId: 'suunto:RR:heart-rate', discontinuities: source?.discontinuities }, length, undefined, undefined, projectionEnd));
+  } else if (!heart) {
+    const prior = importedSourceEvidence(activity, DataHeartRate.type);
+
+    if (!prior || !prior.samples.some(sample => sample.validity === 'valid' || sample.value === 0)) return;
+    const stream = Stream.fromImportedSamples(DataHeartRate.type, prior.samples, prior.timing ?? { sourceId: 'suunto:HR' }, length, undefined, undefined, projectionEnd);
+
+    if (prior.samples.some(sample => sample.value === 0)) {
+      const grid = stream.getUnfilteredData().slice();
+
+      for (const sample of prior.samples) if (sample.validity !== 'missing' && sample.time >= 0 && sample.time < projectionEnd)
+        grid[Math.round(sample.time / 1000)] = sample.validity === 'valid' || sample.value === 0 ? sample.value : null;
+      stream.setCompatibilityTransform(grid);
+    }
+
+    activity.addStream(stream);
+  }
+}

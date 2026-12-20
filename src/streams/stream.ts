@@ -340,9 +340,21 @@ export class Stream implements StreamInterface {
   }
 
   /** @internal Discard activity-specific filling before attaching an independent recording. */
-  clearCompatibilityFill(): void {
+  clearCompatibilityFill(preservePadding = false): void {
+    const length = preservePadding && this.native ? this.compatibilityFill?.length : undefined;
     this.compatibilityFill = undefined;
     this.boundaryDisplayGrid = this.defaultRead = undefined;
+
+    if (length !== undefined) {
+      const original = this.compatibilityTransform ?? this.getOriginalGrid();
+
+      if (original.length < length) {
+        const padded = copyGrid(original);
+        padded.length = length;
+        padded.fill(null, original.length);
+        this.setCompatibilityFill(padded);
+      }
+    }
   }
 
   /** @internal Apply activity-derived display filling independently of the recording. */

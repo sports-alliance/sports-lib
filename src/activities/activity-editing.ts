@@ -9,9 +9,7 @@ import { currentEdit, setEditJournal, journalWeakMap, sharedWeakMap, streamSnaps
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, calculatedNormalizedPower, calculatedIntensityFactor } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
-import { snapshotImportedSourceEvidence, importedSourceEvidence, retainImportedNativeSamples } from '../events/utilities/imported-source-evidence';
-import { Stream } from '../streams/stream';
-import { deriveSuuntoHeartRate } from '../events/utilities/rr-heart-rate';
+import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
 import { DataIBI } from '../data/data.ibi';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
@@ -35,6 +33,7 @@ interface ActivityState {
   changed: Set<string>;
   generatedStreams: Map<string, StreamInterface>;
   rrHeartRateSelected?: boolean;
+  refreshSuuntoHeartRate?: (activity: ActivityInterface) => void;
 }
 
 interface OwnerRef<T extends object> { deref(): T | undefined }
@@ -203,7 +202,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
       owner.generatedStreams.delete(type);
     }
 
-    for (const stream of activity.getAllStreams()) if ((clearSharedFill || affected.types.has(stream.type)) && isInternalStream(stream)) stream.clearCompatibilityFill();
+    for (const stream of activity.getAllStreams()) if ((clearSharedFill || affected.types.has(stream.type)) && isInternalStream(stream)) stream.clearCompatibilityFill(true);
     invalidateSuuntoHeartRate(activity, owner, changes);
     const calibratedFtp = activity.getStat(DataFTP.type);
 
@@ -243,46 +242,15 @@ function invalidateSuuntoHeartRate(activity: ActivityInterface, owner: ActivityS
   if (source === 'suunto:RR:heart-rate') activity.removeStream(heart);
 }
 
-/** Reuse the importer's existing causal filter and source-selection threshold. */
+/** Install the source-specific HR refresh only when the Suunto decoder has been loaded. */
+export function registerSuuntoHeartRateRefresh(activity: ActivityInterface, refresh: (activity: ActivityInterface) => void): void {
+  state(activity).refreshSuuntoHeartRate = refresh;
+}
+
 export function refreshEditedSuuntoHeartRate(activity: ActivityInterface): void {
   const owner = states.get(activity);
 
-  if (!owner?.rrHeartRateSelected || !owner.changed.has(DataIBI.type)) return;
-  const heart = activity.getAllStreams().find(stream => stream.type === DataHeartRate.type);
-  const beats = activity.getAllStreams().find(stream => stream.type === DataIBI.type);
-  const source = beats && isInternalStream(beats) ? beats.getNativeTimingEvidence() : undefined;
-  const bounds = source?.activityBounds ?? { start: 0, end: +activity.endDate - +activity.startDate };
-  const samples = beats && isInternalStream(beats) ? beats.getSamples() : [];
-
-  const derived = deriveSuuntoHeartRate(bounds.end - bounds.start, samples.map(sample => sample.validity === 'valid' ? sample.value ?? NaN : NaN),
-    samples.map(sample => sample.time - bounds.start), bounds.start);
-
-  const length = Math.ceil((+activity.endDate - +activity.startDate) / 1000) + 1;
-  const projectionEnd = +activity.endDate - +activity.startDate + 1;
-
-  if (derived.length) {
-    if (heart && isInternalStream(heart)) {
-      retainImportedNativeSamples(activity, DataHeartRate.type, heart.getSamples(), heart.getNativeTimingEvidence());
-      activity.removeStream(heart);
-    }
-
-    activity.addStream(Stream.fromImportedSamples(DataHeartRate.type, derived, { sourceId: 'suunto:RR:heart-rate', discontinuities: source?.discontinuities }, length, undefined, undefined, projectionEnd));
-  } else if (!heart) {
-    const prior = importedSourceEvidence(activity, DataHeartRate.type);
-
-    if (!prior || !prior.samples.some(sample => sample.validity === 'valid' || sample.value === 0)) return;
-    const stream = Stream.fromImportedSamples(DataHeartRate.type, prior.samples, prior.timing ?? { sourceId: 'suunto:HR' }, length, undefined, undefined, projectionEnd);
-
-    if (prior.samples.some(sample => sample.value === 0)) {
-      const grid = stream.getUnfilteredData().slice();
-
-      for (const sample of prior.samples) if (sample.validity !== 'missing' && sample.time >= 0 && sample.time < projectionEnd)
-        grid[Math.round(sample.time / 1000)] = sample.validity === 'valid' || sample.value === 0 ? sample.value : null;
-      stream.setCompatibilityTransform(grid);
-    }
-
-    activity.addStream(stream);
-  }
+  if (owner?.rrHeartRateSelected && owner.changed.has(DataIBI.type)) owner.refreshSuuntoHeartRate?.(activity);
 }
 
 function recordingEdited(activity: ActivityInterface, type: string, recording = true): void {

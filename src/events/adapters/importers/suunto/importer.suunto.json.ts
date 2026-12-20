@@ -1,3 +1,4 @@
+import { registerSuuntoHeartRateRefresh } from '../../../../activities/activity-editing';
 import { Event } from '../../../event';
 import { Activity } from '../../../../activities/activity';
 import { removeExcludedTerrainSummaryMetricsForStats } from '../../../../activities/activity.metric-semantics';
@@ -80,7 +81,7 @@ class SuuntoJSONReader {
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
     sourceRecords?: readonly SuuntoSourceRecord[]
   ): Promise<EventInterface> {
-    return import('./suunto-native-records').then(({ readSuuntoRecords, selectSuuntoRecords, readSuuntoTimerWindow, suuntoActivityBounds, readSuuntoRRIntervals, selectSuuntoRR, addSuuntoNativeStreams, getStats, setIntensityZones, getSettings, readSuuntoTimingSource, resolveSuuntoTiming, resolveSuuntoMultisportLaps }) => {
+    return import('./suunto-native-records').then(({ readSuuntoRecords, selectSuuntoRecords, readSuuntoTimerWindow, suuntoActivityBounds, readSuuntoRRIntervals, selectSuuntoRR, refreshSuuntoHeartRate, addSuuntoNativeStreams, getStats, setIntensityZones, getSettings, readSuuntoTimingSource, resolveSuuntoTiming, resolveSuuntoMultisportLaps }) => {
       const eventJSONObject = JSON.parse(jsonString);
       const streamSelection = getStreamSelectionFromOptions(options);
       // debugger;
@@ -360,6 +361,8 @@ class SuuntoJSONReader {
 
         addSuuntoNativeStreams(activity, owned, terminal, pauses, derived, streamSelection?.importAllowSet, SuuntoSampleMapper, addImportedRecordedColumns,
           addImportedObservations, retainImportedSourceEvidence, captureImportedSensorFillTimes);
+
+        registerSuuntoHeartRateRefresh(activity, refreshSuuntoHeartRate);
 
         if (wantsIBI && recorded) activity.addStream(new IBIStream(ibiData.map(value => Number.isFinite(value) ? value : null), sampleTimes, true,
           { sourceId: 'suunto:RR', discontinuities: pauses, activityBounds }));

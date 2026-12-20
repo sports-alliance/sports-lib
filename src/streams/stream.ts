@@ -92,6 +92,26 @@ export class Stream implements StreamInterface {
     return result;
   }
 
+  /** @internal @hidden Construct an independently rebased or clipped recording. */
+  createLifecycleRecording(samples: readonly NativeSample[], timing: NativeTimingEvidence, length: number,
+    projection?: readonly (number | null)[], intervalSupport?: StreamIntervalSupport, projectionEnd?: number): NativeStream {
+    const result = Stream.fromImportedSamples(this.type, samples, timing, length, projection, this.importedProjectionDecimals, projectionEnd);
+    result.intervalSupport = validateIntervalSupport(result.getOriginalGrid(), intervalSupport);
+    result.boundaryOnly = this.boundaryOnly && samples.length === 0;
+    result.copyLifecycleIdentity(this);
+
+    return result;
+  }
+
+  /** A crop must not reissue an identity that referred to an excluded original observation. */
+  protected copyLifecycleIdentity(source: Stream): void {
+    const issued = new Set(source.issuedIds);
+    source.forEachSample((_value, _time, id) => issued.add(id));
+    this.issuedIds = issued;
+    this.nextEditId = source.nextEditId;
+    this.revision = source.revision + 1;
+  }
+
   /** Independently owned original recording with the same sample identities and timing.
    * A custom display subclass must implement its own same-type clone. A renamed
    * recording is a plain stream suitable for deriving another metric. */
@@ -285,6 +305,11 @@ export class Stream implements StreamInterface {
     return this.protect(this.publicDisplayGrid());
   }
 
+  /** @internal Copy only prepared display fill between identical activity timelines. */
+  copyPreparedDisplayTo(target: Stream): void {
+    if (this.compatibilityFill) target.setCompatibilityFill(this.compatibilityFill);
+  }
+
   /** @internal Whether public display includes an adjacent activity's point. */
   hasBoundaryDisplay(): boolean {
     return this.boundaryDisplay !== undefined;
@@ -296,8 +321,8 @@ export class Stream implements StreamInterface {
   }
 
   /** @internal Retain a closing display cell on a subsequently derived recording. */
-  transferBoundaryDisplay(target: Stream): void {
-    if (this.boundaryDisplay) target.setBoundaryDisplay(this.boundaryDisplay.index, this.boundaryDisplay.value);
+  transferBoundaryDisplay(target: Stream, index?: number): void {
+    if (this.boundaryDisplay) target.setBoundaryDisplay(index ?? this.boundaryDisplay.index, this.boundaryDisplay.value);
   }
 
   /** @internal Adjacent display values belong to the importing activity, not independent attachments. */
@@ -600,7 +625,16 @@ export class Stream implements StreamInterface {
 
         if (interval && interval.direction !== direction) return undefined;
 
-        if (interval) durations[index] = interval.durationMs / 1000;
+        if (interval) {
+          const support = interval.support;
+
+          if (!support) durations[index] = interval.durationMs / 1000;
+          else if (direction === 'ending' ? support.endOffsetMs === 0 : support.startOffsetMs === 0) {
+            const duration = (support.endOffsetMs - support.startOffsetMs) / 1000;
+
+            if (Number.isInteger(duration) && duration > 0) durations[index] = duration;
+          }
+        }
       }
     }
 

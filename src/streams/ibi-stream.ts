@@ -64,6 +64,15 @@ export class IBIStream extends Stream {
     return result;
   }
 
+  /** @internal @hidden Source beat endings and overlaps retain their original identities. */
+  static fromRetainedBeats(source: Stream, samples: readonly NativeSample[], timing: NativeTimingEvidence): IBIStream {
+    const result = new IBIStream();
+    result.installEditedRecording(new NativeObservations(samples, timing));
+    result.copyLifecycleIdentity(source);
+
+    return result;
+  }
+
   override getNativeTimingEvidence(): NativeTimingEvidence | undefined {
     return this.native?.timing ?? this.timing;
   }
@@ -119,7 +128,9 @@ export class IBIStream extends Stream {
         throw new RangeError('Invalid or overlapping edited R-R interval');
 
       if (valid) lastEnd = time;
-      const evidence = { ...sample.evidence, interval: valid && value !== null ? { direction: 'ending' as const, durationMs: value } : undefined };
+      const original = sample.evidence?.interval;
+      const interval = valid && value !== null ? original?.durationMs === value ? original : { direction: 'ending' as const, durationMs: value } : undefined;
+      const evidence = { ...sample.evidence, interval };
 
       return { ...sample, evidence };
     });

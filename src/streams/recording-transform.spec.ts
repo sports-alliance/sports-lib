@@ -1,0 +1,37 @@
+import { Stream } from './stream';
+import { IBIStream } from './ibi-stream';
+import { transformRecording } from './recording-transform';
+import { isNativeStream } from './stream-views';
+
+it('retains original interval endpoints and clips support across repeated fractional crops', () => {
+  const source = Stream.fromSamples('Speed', [{ id: 'excluded', time: 0, value: 1 },
+    { id: 'rate', time: 4000, value: 3, origin: 'calculated', evidence: { interval: { direction: 'ending', durationMs: 4000 } } }],
+    { acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 }, discontinuities: [{ start: 1500, end: 2500 }] });
+
+  const first = transformRecording(source, { window: { start: 1000.125, end: 3500.25 }, shift: -1000.125 }, 4, 2500.126);
+
+  if (!isNativeStream(first)) throw new Error('Expected native recording');
+  const twice = transformRecording(first, { window: { start: 500.125, end: 2000.125 }, shift: -500.125 }, 3, 1500.001);
+
+  if (!isNativeStream(twice)) throw new Error('Expected native recording');
+  expect(twice.getSamples()).toEqual([expect.objectContaining({ id: 'rate', time: 2499.75, value: 3, origin: 'calculated',
+    evidence: expect.objectContaining({ interval: { direction: 'ending', durationMs: 4000, support: { startOffsetMs: -2499.75, endOffsetMs: -999.75 } } }) })]);
+  expect(twice.getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 999.75 }]);
+  expect(twice.getNativeTimingEvidence()?.acquisitionClock?.startOffsetMs).toBe(-1500.25);
+  expect(Object.isFrozen(twice.getSamples()[0].evidence?.interval?.support)).toBe(true);
+  expect(twice.getData()).toEqual([null, null, null]);
+  expect(() => twice.insertSample?.({ id: 'excluded', time: 100, value: 3 })).toThrow();
+  expect(source.getSamples()[1].evidence?.interval).toEqual({ direction: 'ending', durationMs: 4000 });
+});
+
+it('retains beat-ending identities, validity and overlapping boundary intervals without fabricating beats', () => {
+  const source = new IBIStream([800, null, 800], [800, 900, 1800], true, { activityBounds: { start: 0, end: 2200 } });
+  const cropped = transformRecording(source, { window: { start: 500.25, end: 1500.5 }, shift: -500.25 }, 3, 1000.251);
+
+  if (!isNativeStream(cropped)) throw new Error('Expected raw native IBI');
+  expect(cropped.getSamples().map(({ id, time, value, validity }) => [id, time, value, validity])).toEqual([[0, 299.75, 800, 'valid'],
+    [1, 399.75, null, 'invalid'], [2, 1299.75, 800, 'valid']]);
+  expect(cropped.getData()).toEqual([800, null, 800]);
+  expect(cropped.getSamples()[2].evidence?.interval?.support).toEqual({ startOffsetMs: -800, endOffsetMs: -299.5 });
+  expect(cropped.getNativeTimingEvidence()?.activityBounds).toEqual({ start: 0, end: 1000.25 });
+});

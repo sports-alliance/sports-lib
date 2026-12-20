@@ -25,7 +25,14 @@ export interface SampleEvidence {
   readonly sourceCounter?: number;
   /** Original FIT time128 ticks, retained without interpreting them as a timestamp offset. */
   readonly sourceTime128?: number;
-  readonly interval?: { readonly direction: 'starting' | 'ending'; readonly durationMs: number };
+  /** Original value when a cumulative measurement has been rebased. */
+  readonly sourceValue?: number;
+  readonly interval?: {
+    readonly direction: 'starting' | 'ending';
+    readonly durationMs: number;
+    /** Effective retained support, relative to the original measurement timestamp. */
+    readonly support?: Readonly<{ startOffsetMs: number; endOffsetMs: number }>;
+  };
   readonly coordinateQuality?: {
     readonly horizontalAccuracy?: number;
     readonly verticalAccuracy?: number;
@@ -142,10 +149,13 @@ function copyFields<T, K extends keyof T>(source: T, keys: readonly K[]): Pick<T
 
 function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   const { interval, coordinateQuality } = evidence;
+  const intervalFields = interval && copyFields(interval, ['direction', 'durationMs']);
+  const intervalSupport = interval?.support && Object.freeze(copyFields(interval.support, ['startOffsetMs', 'endOffsetMs']));
+  const ownedInterval: SampleEvidence['interval'] = intervalFields && Object.freeze(intervalSupport ? { ...intervalFields, support: intervalSupport } : intervalFields);
 
   const owned = {
-    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'acquisitionPosition', 'sourceCounter', 'sourceTime128']),
-    interval: interval && Object.freeze(copyFields(interval, ['direction', 'durationMs'])),
+    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue']),
+    interval: ownedInterval,
     coordinateQuality: coordinateQuality && Object.freeze(copyFields(coordinateQuality, ['horizontalAccuracy', 'verticalAccuracy', 'hdop', 'vdop', 'pdop', 'satellites', 'fix']))
   };
 
@@ -154,6 +164,19 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
     (!['starting', 'ending'].includes(owned.interval.direction) || !positiveFinite(owned.interval.durationMs))
   )
     throw new RangeError('Invalid native interval');
+
+  const support = owned.interval?.support;
+
+  if (support && owned.interval) {
+    const { startOffsetMs, endOffsetMs } = support;
+    const lower = owned.interval.direction === 'ending' ? -owned.interval.durationMs : 0;
+    const upper = lower + owned.interval.durationMs;
+
+    if (!Number.isFinite(startOffsetMs) || !Number.isFinite(endOffsetMs) || startOffsetMs < lower || endOffsetMs > upper || startOffsetMs > endOffsetMs)
+      throw new RangeError('Invalid retained interval support');
+  }
+
+  if (owned.sourceValue !== undefined && !Number.isFinite(owned.sourceValue)) throw new RangeError('Invalid original source value');
 
   if (owned.precisionMs !== undefined && !positiveFinite(owned.precisionMs))
     throw new RangeError('Invalid sample precision');
@@ -279,7 +302,7 @@ class ScalarSampleEvidence {
       (segmentId === undefined || Number.isInteger(segmentId) && Number(segmentId) >= 0 && Number(segmentId) <= 0x7fffffff) &&
       sourceRecordId === undefined && sourceSnapshotId === undefined && sourceClockTimeMs === undefined &&
       evidence.sourceId === undefined && evidence.discontinuityBefore === undefined && evidence.precisionMs === undefined &&
-      evidence.acquisitionPosition === undefined && !evidence.interval && sourceCounter === undefined && sourceTime128 === undefined && !coordinateQuality && sensorId === undefined) {
+      evidence.acquisitionPosition === undefined && evidence.sourceValue === undefined && !evidence.interval && sourceCounter === undefined && sourceTime128 === undefined && !coordinateQuality && sensorId === undefined) {
       (this.tracks ??= new Int32Array(this.length).fill(-1))[index] = sourceTrackId;
       (this.laps ??= new Int32Array(this.length).fill(-1))[index] = sourceLapId;
 
@@ -292,7 +315,7 @@ class ScalarSampleEvidence {
       sourceRecordId >= 0 && sourceRecordId <= 0x7fffffff && sourceSnapshotId >= 0 && sourceSnapshotId <= 0x7fffffff &&
       sourceTrackId === undefined && sourceLapId === undefined && segmentId === undefined && evidence.sourceId === undefined &&
       evidence.discontinuityBefore === undefined && evidence.precisionMs === undefined && evidence.acquisitionPosition === undefined &&
-      !evidence.interval && sourceCounter === undefined && sourceTime128 === undefined && !coordinateQuality && sensorId === undefined) {
+      evidence.sourceValue === undefined && !evidence.interval && sourceCounter === undefined && sourceTime128 === undefined && !coordinateQuality && sensorId === undefined) {
       (this.records ??= new Int32Array(this.length).fill(-1))[index] = sourceRecordId;
       (this.snapshots ??= new Int32Array(this.length).fill(-1))[index] = sourceSnapshotId;
 
@@ -305,7 +328,7 @@ class ScalarSampleEvidence {
     }
 
     if (evidence.sourceId !== undefined || evidence.segmentId !== undefined || evidence.sourceTrackId !== undefined || evidence.sourceLapId !== undefined || sourceRecordId !== undefined || sourceSnapshotId !== undefined || sourceClockTimeMs !== undefined || evidence.discontinuityBefore !== undefined ||
-      evidence.precisionMs !== undefined || evidence.acquisitionPosition !== undefined || evidence.interval ||
+      evidence.precisionMs !== undefined || evidence.acquisitionPosition !== undefined || evidence.sourceValue !== undefined || evidence.interval ||
       coordinateQuality && (!Number.isFinite(coordinateQuality.horizontalAccuracy) || coordinateQuality.verticalAccuracy !== undefined ||
         coordinateQuality.hdop !== undefined || coordinateQuality.vdop !== undefined || coordinateQuality.pdop !== undefined || coordinateQuality.satellites !== undefined || coordinateQuality.fix !== undefined) ||
       sourceCounter === undefined && sourceTime128 === undefined && !coordinateQuality && sensorId === undefined) return false;

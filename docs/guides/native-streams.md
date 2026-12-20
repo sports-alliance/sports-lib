@@ -108,6 +108,9 @@ Recognizable async callbacks are rejected before invocation. Returned promises a
 Do not schedule work that changes the activity beyond the callback’s synchronous lifetime. Nested coordinated operations and editing a different activity inside a callback are rejected. Standalone edits can be followed
 by an explicit `recalculate()`. Legacy standalone stream disposal retains the last cached file-only training stress evaluation for summary-only callers. Explicit replacement and recalculation use the actual current inputs. Recalculation uses the existing compatibility calculations and preserves applicable raw timing.
 Suunto edits to raw IBI re-evaluate the existing qualifying-beat HR source rule using the original recorded HR where available.
+A held attached stream retains its activity, and an attached activity retains its parent events so subsequent edits can invalidate
+their calculations. Removing a recording or activity ends that ownership association. Unreferenced activity/stream/event cycles
+are collectable, including during repeated imports in a single asynchronous job.
 The native calculation engine, transfer and versioned persistence are subsequent milestones.
 
 

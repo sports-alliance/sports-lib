@@ -71,6 +71,22 @@ it('invalidates generated power and lap/event summaries and refreshes the 200→
   } finally { generation.mockRestore(); }
 });
 
+it('refreshes only currently attached events and ignores edits to removed recordings', () => {
+  const { activity, event, power } = workout(30);
+  const retained = event.getStat(DataPowerAvg.type);
+  const other = new Event('Other', new Date(0), new Date(30000), FileType.FIT);
+  other.addActivity(activity);
+  EventUtilities.generateStatsForAll(other);
+  event.removeActivity(activity);
+  activity.editAndRecalculate(() => power.replaceSamples(power.getSamples().map(sample => ({ ...sample, value: 300 }))));
+  expect(other.getStat(DataPowerAvg.type)?.getValue()).toBe(300);
+  expect(event.getStat(DataPowerAvg.type)).toBe(retained);
+  activity.removeStream(power);
+  activity.recalculate();
+  power.updateSample(0, 100);
+  expect(activity.hasStaleCalculations()).toBe(false);
+});
+
 it('direct edits invalidate generated results while a same-valued caller replacement remains authoritative',()=>{
   const {activity,power,lap,event}=workout(30);
   const authority=new DataPowerAvg(200);

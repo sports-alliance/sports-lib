@@ -1,4 +1,3 @@
-/// <reference lib="es2021.weakref" />
 import type { ActivityInterface } from './activity.interface';
 import type { EventInterface } from '../events/event.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
@@ -35,10 +34,8 @@ interface ActivityState {
   refreshSuuntoHeartRate?: (activity: ActivityInterface) => void;
 }
 
-interface OwnerRef<T extends object> { deref(): T | undefined }
-
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
-const eventParents = sharedWeakMap<ActivityInterface, readonly OwnerRef<EventInterface>[]>('activity-event-ownership');
+const eventParents = sharedWeakMap<ActivityInterface, readonly EventInterface[]>('activity-event-ownership');
 const eventStale = sharedWeakMap<EventInterface, boolean>('event-calculation-state');
 const ownerRefs = sharedWeakMap<ActivityInterface, { activity(): object | undefined; changed(type: string): void }>('recording-owner-refs');
 
@@ -53,33 +50,21 @@ function state(activity: ActivityInterface): ActivityState {
   return value;
 }
 
-function weakOwner<T extends object>(owner: T): OwnerRef<T> {
-  return 'WeakRef' in globalThis ? new WeakRef(owner) : { deref: () => owner };
-}
-
-function parents(activity: ActivityInterface): EventInterface[] {
-  const result: EventInterface[] = [];
-
-  for (const reference of eventParents.get(activity) ?? []) {
-    const event = reference.deref();
-
-    if (event) result.push(event);
-  }
-
-  return result;
+/** Explicit membership owns its back-reference until removal. Weak-map keys
+ * let unreachable object cycles be collected without pinning WeakRef targets
+ * for the whole JavaScript job during repeated asynchronous imports. */
+function parents(activity: ActivityInterface): readonly EventInterface[] {
+  return eventParents.get(activity) ?? [];
 }
 
 export function setEventMembership(activity: ActivityInterface, event: EventInterface, attached: boolean): void {
   journalWeakMap(eventParents, activity);
+  const previous = parents(activity).filter(current => current !== event);
 
-  const previous = (eventParents.get(activity) ?? []).filter(reference => {
-    const current = reference.deref();
+  if (attached) previous.push(event);
 
-    return current && current !== event;
-  });
-
-  if (attached) previous.push(weakOwner(event));
-  eventParents.set(activity, previous);
+  if (previous.length) eventParents.set(activity, previous);
+  else eventParents.delete(activity);
 }
 
 export function hasStaleCalculations(activity: ActivityInterface): boolean {
@@ -259,12 +244,7 @@ export function attachEditingOwner(activity: ActivityInterface, stream: StreamIn
   let reference = ownerRefs.get(activity);
 
   if (!reference) {
-    const owner = weakOwner(activity);
-    reference = { activity: () => owner.deref(), changed: type => {
-      const current = owner.deref();
-
-      if (current) recordingEdited(current, type);
-    } };
+    reference = { activity: () => activity, changed: type => recordingEdited(activity, type) };
     ownerRefs.set(activity, reference);
   }
 

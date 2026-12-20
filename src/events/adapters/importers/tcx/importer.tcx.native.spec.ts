@@ -358,3 +358,26 @@ it.each([[false,false],[false,true],[true,false],[true,true]])('continues the pr
   expect(native(selected,DataHeartRate.type).getSamples()).toEqual(heart.getSamples());
   expect(heart.getSampledData({resolution:1000,fill:'linear'})).toEqual([100,102,104,106,null,null,absentEndpoint?null:112,114,116]);
 });
+
+it.each([[false,false],[false,true],[true,false],[true,true]])('continues a tied chronological endpoint from each winning field (reversed=%s, complementary=%s)', async (reversed, complementary) => {
+  const p = (second: string, meter: number, rate: number) => point(second, coordinates(1,2) + distance(meter) + hr(rate));
+  const long = track(p('00',0,100),p('01',2,102),point('06',coordinates(1,2) + hr(112) + (complementary ? '' : distance(12))));
+  const nested = track(p('02',4,104),p('03',6,106),point('06',coordinates(1,2) + distance(12) + (complementary ? '' : hr(113))));
+  const laps = [lap('00', ...(reversed ? [nested,long] : [long,nested])),lap('07',track(p('07',14,114),p('08',16,116)))];
+  const full = await activity(laps), selected = await activity(laps,[DataSpeed.type,DataHeartRate.type,DataDistance.type]);
+
+  for (const type of [DataDistance.type,DataHeartRate.type]) {
+    const stream = native(full,type), narrow = native(selected,type);
+    expect(narrow.getSamples()).toEqual(stream.getSamples());
+    expect(narrow.getNativeTimingEvidence()).toEqual(stream.getNativeTimingEvidence());
+    const samples = stream.getSamples();
+    const endpoint = samples.filter(sample => sample.time === 6000).slice(-1)[0]!;
+    const continued = samples.find(sample => sample.time === 7000)!;
+    expect(continued.evidence?.segmentId).toBe(endpoint.evidence?.segmentId);
+    expect(continued.evidence?.sourceTrackId).toBe(2);
+    expect(endpoint.evidence?.sourceTrackId).toBe(complementary ? (type === DataDistance.type ? (reversed ? 0 : 1) : (reversed ? 1 : 0)) : 1);
+  }
+
+  expect(full.getStreamData(DataSpeed.type)[7]).toBe(2);
+  expect(selected.getStreamData(DataSpeed.type)).toEqual(full.getStreamData(DataSpeed.type));
+});

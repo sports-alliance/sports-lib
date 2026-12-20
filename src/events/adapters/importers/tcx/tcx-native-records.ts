@@ -27,6 +27,7 @@ interface TCXPoint {
   sourceTrackId: number;
   sourceLapId: number;
   segmentId: number;
+  continuationTarget?: number;
 }
 
 interface TimedTrack {
@@ -43,6 +44,7 @@ function compareTime(left: XMLPointTime, right: XMLPointTime): number {
 export function readTCXTracks(laps: readonly Element[]) {
   const points: TCXPoint[] = [];
   let sourceTrackId = 0, hasGpsData = false, nextSegmentId = 0, continuation = 0;
+  let terminalTracks: TimedTrack[] = [];
 
   for (let sourceLapId = 0; sourceLapId < laps.length; sourceLapId++) {
     const timedTracks: TimedTrack[] = [];
@@ -71,8 +73,20 @@ export function readTCXTracks(laps: readonly Element[]) {
       sourceTrackId++;
     }
 
+    if (!timedTracks.length) continue;
     timedTracks.sort((a, b) => compareTime(a.first, b.first) || compareTime(a.last, b.last));
-    let terminal: XMLPointTime | undefined;
+
+    if (terminalTracks.length > 1) {
+      continuation = ++nextSegmentId;
+
+      for (const track of terminalTracks) {
+        for (const point of track.points) {
+          if (point.timing && compareTime(point.timing, track.last) === 0) point.continuationTarget = continuation;
+        }
+      }
+    }
+
+    terminalTracks = [];
 
     for (let trackIndex = 0; trackIndex < timedTracks.length; trackIndex++) {
       const track = timedTracks[trackIndex];
@@ -82,14 +96,34 @@ export function readTCXTracks(laps: readonly Element[]) {
 
       // The next ordinary lap continues the Track with the latest endpoint, even
       // when a later-starting Track is nested inside that recording.
-      if (!terminal || compareTime(track.last, terminal) >= 0) {
-        terminal = track.last;
+      const order = terminalTracks.length ? compareTime(track.last, terminalTracks[0].last) : 1;
+
+      if (order > 0) {
+        terminalTracks = [track];
         continuation = group;
-      }
+      } else if (order === 0) terminalTracks.push(track);
     }
   }
 
   return { points, hasGpsData, hasBreaks: nextSegmentId > 0 };
+}
+
+type ContinuationOwners = Map<number, Map<string, number>>;
+
+function segmentExtents(segments: Map<number, { start: number; end: number }>, continuationOwners: ContinuationOwners, type: string) {
+  const merged = new Map<number, { start: number; end: number }>();
+
+  for (const [source, extent] of segments) {
+    const group = continuationOwners.get(source)?.get(type) ?? source;
+    const bounds = merged.get(group);
+
+    if (bounds) {
+      bounds.start = Math.min(bounds.start, extent.start);
+      bounds.end = Math.max(bounds.end, extent.end);
+    } else merged.set(group, { ...extent });
+  }
+
+  return Array.from(merged, ([id, extent]) => ({ id, ...extent })).sort((a, b) => a.id - b.id);
 }
 
 /** Retain recorded observations before projection. Only requested fields receive columns. */
@@ -101,6 +135,7 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
   const suppressed = new Map<string, XMLRecording>();
   const untimed = new Set<string>();
   const segments = new Map<number, { start: number; end: number }>();
+  const continuationOwners: ContinuationOwners = new Map();
   const times: Date[] = [], eligibleTimes: Date[] = [];
   const precision = points.find(point => point.timing)?.timing?.precisionMs;
   const commonPrecision = points.every(point => !point.timing || point.timing.precisionMs === precision) ? precision : undefined;
@@ -108,7 +143,7 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
   let hasPower = false, hasDirectCadence = false;
 
   for (let pointIndex = 0; pointIndex < points.length; pointIndex++) {
-    const { element, timing, sourceTrackId, sourceLapId, segmentId } = points[pointIndex];
+    const { element, timing, sourceTrackId, sourceLapId, segmentId, continuationTarget } = points[pointIndex];
     const { fields, quality, directCadence } = readTCXPoint(element, corosDirectSpeed);
     hasDirectCadence ||= directCadence;
     const time = timing ? timing.timestamp - +activity.startDate + timing.fraction : NaN;
@@ -140,9 +175,20 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
     for (const [type, { primary, alternatives }] of fields) {
       eligible ||= primary?.validity === 'valid' || type === DataHeartRate.type && primary?.value === 0;
       hasPower ||= inBounds && type === DataPower.type && primary?.validity === 'valid';
+      const group = continuationOwners.get(segmentId)?.get(type) ?? segmentId;
+
+      // Only an explicitly supplied field at the shared terminal timestamp owns
+      // continuation. Source order resolves ties independently for each metric.
+      if (continuationTarget !== undefined && primary && primary.validity !== 'missing') {
+        let owners = continuationOwners.get(continuationTarget);
+
+        if (!owners) continuationOwners.set(continuationTarget, owners = new Map());
+        owners.set(type, group);
+      }
 
       if (allowed && !allowed.has(type)) continue;
-      const sampleEvidence = quality && (type === DataLatitudeDegrees.type || type === DataLongitudeDegrees.type) ? { ...evidence, coordinateQuality: quality } : evidence;
+      const fieldEvidence = group === segmentId ? evidence : { ...evidence, segmentId: group };
+      const sampleEvidence = quality && (type === DataLatitudeDegrees.type || type === DataLongitudeDegrees.type) ? { ...fieldEvidence, coordinateQuality: quality } : fieldEvidence;
 
       if (primary) appendXMLObservation(recordings, type, primary, time, sampleEvidence, pointIndex);
 
@@ -151,8 +197,6 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
 
     if (eligible && inBounds) eligibleTimes.push(timestamp);
   }
-
-  const recordingSegments = hasBreaks ? Array.from(segments, ([id, extent]) => ({ id, ...extent })).sort((a, b) => a.id - b.id) : undefined;
 
   const order = [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataDistance.type, DataAltitude.type,
     ...(hasDirectCadence ? [DataCadence.type, DataHeartRate.type] : [DataHeartRate.type, DataCadence.type]), DataSpeed.type, DataPace.type, DataPower.type];
@@ -173,7 +217,9 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
 
     const recording = recordings.get(type), alternative = suppressed.get(type);
     const evidenceType = type === DataCadence.type && ActivityTypesHelper.usesStrokeRate(activity.type) ? DataStrokeRate.type : type;
-    const timing: NativeTimingEvidence = { sourceId: recording?.sourceId ?? alternative?.sourceId, timestampPrecisionMs: commonPrecision, recordingSegments };
+
+    const timing: NativeTimingEvidence = { sourceId: recording?.sourceId ?? alternative?.sourceId, timestampPrecisionMs: commonPrecision,
+      recordingSegments: hasBreaks ? segmentExtents(segments, continuationOwners, type) : undefined };
 
     if (!recording?.hasValid && !recording?.hasHeartRateZero) {
       if (recording) retain(activity, evidenceType, alternative ? mergeDetachedXMLRecordings(recording, alternative) : recording, timing);

@@ -1,6 +1,6 @@
 # Sports Lib documentation
 
-[Native timestamped activity streams](guides/native-streams.md) describes the 24.0 stream foundation, original observations, custom sampling, typed recording clones, interval evidence, protected compatibility reads, subclass compatibility and FIT source observations.
+[Native timestamped activity streams](guides/native-streams.md) describes the 24.0 stream foundation, original observations, custom sampling, typed recording clones, interval evidence, protected compatibility reads, subclass compatibility, FIT and GPX source observations.
 
 [Google Health import metadata](guides/importing-activities.md#google-health-import-metadata) preserves the source of a recorded exercise separately from its device.
 
@@ -310,7 +310,9 @@ refreshes for affected activities; existing non-activity imports need separate c
 Native activity JSON restores child names independently of event titles. GPX activity and route imports retain the
 exporter name without assigning the schema version as a manufacturer; unknown TCX sports use `Unknown Sport`.
 GPX activity imports also accept 13-digit Unix-millisecond point times and reject invalid times before allocating
-streams. Re-upload previously rejected files after upgrading; successful imports and saved routes need no migration.
+streams. Re-upload previously rejected files after upgrading. GPX activity native reads preserve fractional timestamps,
+atomic coordinates, original track segments and source extension evidence. Original-file reparse recovers native evidence
+from earlier projected activity JSON. Saved routes retain their existing contract.
 GPX activity imports retain recorded m/s speed from standard TrackPointExtension/v2 and evidenced legacy v1
 exporters, preserving zero, gaps and canonical Speed/Pace identities. Activity exports use v2 and keep zero speeds.
 Historical recovery requires original-file reparse and dependent-summary refresh; see the

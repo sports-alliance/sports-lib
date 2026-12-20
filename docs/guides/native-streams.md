@@ -1,7 +1,7 @@
 # Native timestamped activity streams (24.0 foundation)
 
 The native stream foundation introduces activity-relative milliseconds and preserves supplied observations before
-projection. FIT activity imports now retain native Record observations and source evidence. Other import adapters,
+projection. FIT and GPX activity imports now retain native observations and source evidence. Other import adapters,
 editing, transfer and versioned native JSON are continuing data-preservation work. Existing calculations still use
 their established compatibility representations pending the native calculation migration.
 
@@ -119,6 +119,27 @@ and the established compatibility precedence is retained. Pool occupancy for fil
 and of independent HR and power timestamps. Native persistence, broader acquisition evidence
 and downstream calculation migration are outstanding. Original source files are required to recover observations from
 older projected JSON.
+
+## GPX observations
+
+GPX activity imports retain fractional point timestamps and the source order of duplicates. Activity start/end dates
+remain JavaScript dates at millisecond resolution. Native elapsed times retain available fractional milliseconds relative
+to the activity start, and mixed source timestamp precision is recorded per observation. Trackpoint latitude and longitude
+are handled as an atomic pair with genuine zero and stationary positions. Supplied malformed or out-of-range pairs and
+an explicit `none` fix remain identifiable as invalid evidence. Horizontal and vertical accuracy, HDOP, VDOP, PDOP,
+satellite count and the supplied fix quality are retained when available. Named accuracy extensions support metres with
+an omitted unit or an explicit `m` unit. Dilution of precision remains distinct from accuracy in metres.
+
+Each original recording preserves its source extension path. Valid zero power, cadence and speed observations remain
+available, while an explicit invalid scalar creates an invalid observation and an omitted field supplies no observation.
+A recorded HR zero remains a visible compatibility dropout marker and invalid for native HR coverage. Eligible direct,
+Garmin and ClueTrust extensions retain their documented precedence. Eligible alternate extension fields remain accessible in detached source evidence in XML field order. Segment identity and discontinuity ranges are available
+through native measurement evidence in full and selective reads. Custom sampling respects those breaks. Legacy display
+filling and existing projected derived calculations remain subject to the calculation migration. Native GPS coordinates
+remain the original source for that migration. Invalid-only and quality-only source evidence is accessible through
+`ActivityUtilities.getImportedSourceEvidence(activity, type)` without creating a usable stream. Original GPX files are
+required to recover this information from saved compatibility JSON. GPX route parsing and export retain their existing
+contracts.
 
 ## Checkpoint comparisons
 

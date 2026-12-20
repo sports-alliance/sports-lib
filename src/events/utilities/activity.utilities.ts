@@ -3775,7 +3775,9 @@ export class ActivityUtilities {
 
       // The historical legacy shaping path moved the stream to the end of the activity.
       // Retain that ordering while keeping the same recording and attachment reference.
-      if (!hasNativeRecording(sourceStream) || sourceStream.getNativeTimingEvidence()?.sourceId?.startsWith('fit:')) {
+      const sourceId = sourceStream.getNativeTimingEvidence()?.sourceId;
+
+      if (!hasNativeRecording(sourceStream) || sourceId?.startsWith('fit:') || sourceId?.startsWith('gpx:')) {
         activity.removeStream(sourceStream);
         activity.addStream(sourceStream);
       }
@@ -3950,33 +3952,31 @@ export class ActivityUtilities {
      * that reports better this can help with pace and other things. Even for GAP
      */
 
-    // Fix activity having broken start lat/lng
-    // Case: "fixtures/others/broken-start-latlng.fit"
-    if (activity.hasStreamData(DataLongitudeDegrees.type)) {
-      this.shapeStream(DataLongitudeDegrees.type, activity, (squashedData: number[]) => {
-        const firstKnownCoord = (squashedData as number[]).find(l => l != 0);
-        if (firstKnownCoord != null) {
-          let index = 0;
-          while (squashedData[index] === 0) {
-            squashedData[index] = firstKnownCoord;
-            index++;
-          }
-        }
-        return squashedData;
-      });
-    }
+    // Existing FIT and legacy recordings can contain a broken initial position. GPX trackpoints
+    // explicitly supply coordinates, including genuine equatorial and prime-meridian zeroes.
+    for (const type of [DataLongitudeDegrees.type, DataLatitudeDegrees.type]) {
+      if (!activity.hasStreamData(type)) continue;
+      const stream = activity.getStream(type);
 
-    if (activity.hasStreamData(DataLatitudeDegrees.type)) {
-      this.shapeStream(DataLatitudeDegrees.type, activity, (squashedData: number[]) => {
-        const firstKnownCoord = (squashedData as number[]).find(l => l != 0);
+      if (isNativeStream(stream) && stream.getNativeTimingEvidence()?.sourceId?.startsWith('gpx:')) {
+        activity.removeStream(stream);
+        activity.addStream(stream);
+        continue;
+      }
+
+      this.shapeStream(type, activity, (values: number[]) => {
+        const firstKnownCoord = values.find(value => value !== 0);
+
         if (firstKnownCoord != null) {
           let index = 0;
-          while (squashedData[index] === 0) {
-            squashedData[index] = firstKnownCoord;
+
+          while (values[index] === 0) {
+            values[index] = firstKnownCoord;
             index++;
           }
         }
-        return squashedData;
+
+        return values;
       });
     }
   }

@@ -10,148 +10,102 @@ import { DataVerticalSpeed } from '../../../../data/data.vertical-speed';
 import { DataPower } from '../../../../data/data.power';
 import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { isNumberOrString } from '../../../utilities/helpers';
-import { SampleInfo } from '../sample-info.interface';
-import { CLUETRUST_HEART_RATE, GPX_RECORDED_SPEED } from './gx-parser';
+import type { SampleInfo } from '../sample-info.interface';
+import { CLUETRUST_HEART_RATE, GPX_POINT_EVIDENCE, GPX_RECORDED_SPEED } from './gx-parser';
+import type { GPXPointEvidence } from './gpx-point-evidence';
 
-export const GPXSampleMapper: {
+export interface GPXObservation {
+  value: number | null;
+  validity: 'valid' | 'invalid' | 'missing';
+  sourceId: string;
+  ordinal?: number;
+}
+
+interface GPXMapping {
   dataType: string;
+  hasAliases: boolean;
+  getObservations(sample: any): GPXObservation | GPXObservation[] | undefined;
   getSampleValue(sample: any, sampleInfo?: SampleInfo): number | null;
-}[] = [
-  {
-    dataType: DataLatitudeDegrees.type,
-    getSampleValue: sample => Number(sample.lat)
-  },
-  {
-    dataType: DataLongitudeDegrees.type,
-    getSampleValue: sample => Number(sample.lon)
-  },
-  {
-    dataType: DataAltitude.type,
-    getSampleValue: sample => (sample.ele ? Number(sample.ele[0]) : null)
-  },
-  {
-    dataType: DataHeartRate.type,
-    getSampleValue: sample => {
-      // debugger;
-      if (!sample.extensions || !sample.extensions.length) {
-        return null;
-      }
-      if (sample.extensions[0].heartrate && isNumberOrString(sample.extensions[0].heartrate[0])) {
-        return Number(sample.extensions[0].heartrate[0]);
-      }
-      if (
-        sample.extensions[0].TrackPointExtension &&
-        sample.extensions[0].TrackPointExtension[0] &&
-        sample.extensions[0].TrackPointExtension[0].hr
-      ) {
-        return Number(sample.extensions[0].TrackPointExtension[0].hr[0]);
-      }
-      const values = sample.extensions[0][CLUETRUST_HEART_RATE];
-      if (values?.length === 1 && isNumberOrString(values[0]) && String(values[0]).trim() !== '') {
-        const heartRate = Number(values[0]);
-        return Number.isFinite(heartRate) ? heartRate : null;
-      }
-      return null;
-    }
-  },
-  {
-    dataType: DataCadence.type,
-    getSampleValue: sample => {
-      // debugger;
-      if (!sample.extensions || !sample.extensions.length) {
-        return null;
-      }
-      if (sample.extensions[0].cadence && isNumberOrString(sample.extensions[0].cadence[0])) {
-        return Number(sample.extensions[0].cadence[0]);
-      }
-      if (
-        sample.extensions[0].TrackPointExtension &&
-        sample.extensions[0].TrackPointExtension[0] &&
-        sample.extensions[0].TrackPointExtension[0].cad
-      ) {
-        return Number(sample.extensions[0].TrackPointExtension[0].cad[0]);
-      }
-      return null;
-    }
-  },
-  {
-    dataType: DataTemperature.type,
-    getSampleValue: sample => {
-      // debugger;
-      if (!sample.extensions || !sample.extensions.length) {
-        return null;
-      }
-      if (sample.extensions[0].temp && isNumberOrString(sample.extensions[0].temp[0])) {
-        return Number(sample.extensions[0].temp[0]);
-      }
-      if (
-        sample.extensions[0].TrackPointExtension &&
-        sample.extensions[0].TrackPointExtension[0] &&
-        sample.extensions[0].TrackPointExtension[0].atemp
-      ) {
-        return Number(sample.extensions[0].TrackPointExtension[0].atemp[0]);
-      }
-      return null;
-    }
-  },
-  {
-    dataType: DataDistance.type,
-    getSampleValue: sample => {
-      // TODO(sports-lib): verify/normalize GPX extension distance units per vendor namespace so
-      // Distance remains canonical and does not compete with later-derived unit streams.
-      if (!sample.extensions || !sample.extensions.length) {
-        return null;
-      }
-      if (sample.extensions[0].distance && isNumberOrString(sample.extensions[0].distance[0])) {
-        return Number(sample.extensions[0].distance[0]);
-      }
-      return null;
-    }
-  },
-  {
-    dataType: DataSeaLevelPressure.type,
-    getSampleValue: sample => {
-      if (!sample.extensions || !sample.extensions.length) {
-        return null;
-      }
-      if (sample.extensions[0].seaLevelPressure && isNumberOrString(sample.extensions[0].seaLevelPressure[0])) {
-        return Number(sample.extensions[0].seaLevelPressure[0]);
-      }
-      return null;
-    }
-  },
-  {
-    dataType: DataSpeed.type,
-    getSampleValue: sample => {
-      // TODO(sports-lib): verify/normalize GPX extension speed units per vendor namespace so
-      // Speed remains canonical and unit-variant generation stays deterministic.
-      if (!sample.extensions || !sample.extensions.length) {
-        return null;
-      }
-      if (sample.extensions[0].speed && isNumberOrString(sample.extensions[0].speed[0])) {
-        return Number(sample.extensions[0].speed[0]);
-      }
-      return sample[GPX_RECORDED_SPEED] ?? null;
-    }
-  },
-  {
-    dataType: DataVerticalSpeed.type,
-    getSampleValue: sample => {
-      if (!sample.extensions || !sample.extensions.length) {
-        return null;
-      }
-      if (sample.extensions[0].verticalSpeed && isNumberOrString(sample.extensions[0].verticalSpeed[0])) {
-        return Number(sample.extensions[0].verticalSpeed[0]);
-      }
-      return null;
-    }
-  },
-  {
-    dataType: DataPower.type,
-    getSampleValue: (sample: any, sampleInfo?: SampleInfo) => {
-      const raw = sample.extensions?.[0]?.power?.[0];
-      const watts = isNumberOrString(raw) && String(raw).trim() !== '' ? Number(raw) : NaN;
-      return sampleInfo?.hasPowerMeter && Number.isFinite(watts) && watts >= 0 ? watts : null;
-    }
-  }
+}
+
+function numberObservation(raw: string | number | null | undefined, sourceId: string, minimum = -Infinity, ordinal?: number): GPXObservation | undefined {
+  if (!isNumberOrString(raw)) return undefined;
+  const value = String(raw).trim() ? Number(raw) : NaN;
+
+  return { value: Number.isFinite(value) ? value : null,
+    validity: Number.isFinite(value) && value >= minimum ? 'valid' : 'invalid', sourceId, ordinal };
+}
+
+function evidence(sample: any): GPXPointEvidence | undefined {
+  return sample[GPX_POINT_EVIDENCE];
+}
+
+function extension(sample: any, name: string, minimum = -Infinity): GPXObservation | undefined {
+  const parsed = evidence(sample);
+  const field = parsed?.fields.get(name);
+
+  if (parsed) return field ? numberObservation(field.raw, field.sourceId, minimum, field.ordinal) : undefined;
+  const ext = sample.extensions?.[0];
+
+  const raw = name === 'cluetrust:hr' ? ext?.[CLUETRUST_HEART_RATE]?.length === 1 ? ext[CLUETRUST_HEART_RATE][0] : undefined :
+    name.startsWith('TrackPointExtension/') ? ext?.TrackPointExtension?.[0]?.[name.split('/')[1]]?.[0] : ext?.[name]?.[0];
+
+  const source = name === 'cluetrust:hr' ? CLUETRUST_HEART_RATE : name;
+
+  return numberObservation(raw, `gpx:extensions:${source}`, minimum);
+}
+
+/** Both coordinate fields are one source point. Preserve the supplied scalar and classify the pair together. */
+export function coordinates(sample: any): { latitude: GPXObservation; longitude: GPXObservation } | undefined {
+  const original = evidence(sample);
+  const latitude = numberObservation(original ? original.latitude : sample.lat, 'gpx:trkpt/lat');
+  const longitude = numberObservation(original ? original.longitude : sample.lon, 'gpx:trkpt/lon');
+  const quality = original?.quality;
+
+  if (!latitude && !longitude && !quality) return undefined;
+
+  const validity = !latitude && !longitude ? 'missing' : latitude?.validity === 'valid' && longitude?.validity === 'valid' &&
+    Math.abs(latitude.value!) <= 90 && Math.abs(longitude.value!) <= 180 && quality?.fix !== 'none' ? 'valid' : 'invalid';
+
+  return {
+    latitude: { value: latitude?.value ?? null, sourceId: 'gpx:trkpt/lat', validity },
+    longitude: { value: longitude?.value ?? null, sourceId: 'gpx:trkpt/lon', validity }
+  };
+}
+
+function alternatives(...observations: (GPXObservation | undefined)[]): GPXObservation | GPXObservation[] | undefined {
+  const supplied = observations.filter((item): item is GPXObservation => item !== undefined);
+
+  return supplied.length > 1 ? supplied : supplied[0];
+}
+
+function heartRate(reading: GPXObservation | undefined): GPXObservation | undefined {
+  if (reading?.value !== null && reading?.value !== undefined && reading.value <= 0) reading.validity = 'invalid';
+
+  return reading;
+}
+
+function mapping(dataType: string, getObservations: GPXMapping['getObservations'], hasAliases = false): GPXMapping {
+  return { dataType, getObservations, hasAliases, getSampleValue(sample, info) {
+    if (dataType === DataPower.type && !info?.hasPowerMeter) return null;
+    const supplied = getObservations(sample);
+    const observation = Array.isArray(supplied) ? supplied[0] : supplied;
+
+    return observation?.validity === 'valid' || dataType === DataHeartRate.type && observation?.value === 0 ? observation.value : null;
+  } };
+}
+
+export const GPXSampleMapper: GPXMapping[] = [
+  mapping(DataLatitudeDegrees.type, sample => coordinates(sample)?.latitude),
+  mapping(DataLongitudeDegrees.type, sample => coordinates(sample)?.longitude),
+  mapping(DataAltitude.type, sample => numberObservation(sample.ele?.[0], 'gpx:trkpt/ele')),
+  mapping(DataHeartRate.type, sample => alternatives(heartRate(extension(sample, 'heartrate')), heartRate(extension(sample, 'TrackPointExtension/hr')), heartRate(extension(sample, 'cluetrust:hr'))), true),
+  mapping(DataCadence.type, sample => alternatives(extension(sample, 'cadence', 0), extension(sample, 'TrackPointExtension/cad', 0)), true),
+  mapping(DataTemperature.type, sample => alternatives(extension(sample, 'temp'), extension(sample, 'TrackPointExtension/atemp')), true),
+  // Vendor-specific distance and direct speed units keep their established compatibility convention.
+  mapping(DataDistance.type, sample => extension(sample, 'distance', 0)),
+  mapping(DataSeaLevelPressure.type, sample => extension(sample, 'seaLevelPressure')),
+  mapping(DataSpeed.type, sample => alternatives(extension(sample, 'speed', 0), evidence(sample)?.speed ?? numberObservation(sample[GPX_RECORDED_SPEED], 'gpx:extensions:TrackPointExtension/speed', 0)), true),
+  mapping(DataVerticalSpeed.type, sample => extension(sample, 'verticalSpeed')),
+  mapping(DataPower.type, sample => extension(sample, 'power', 0))
 ];

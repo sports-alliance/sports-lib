@@ -30,7 +30,7 @@ export type {
  */
 export class SportsLib {
   /**
-   * Parses and returns an event using GPX format, including namespace-qualified ClueTrust GPXDATA heart rate.
+   * Parses timed GPX activities, retaining original fractional observations, coordinate pairs, segment breaks and eligible sensor evidence.
    * @param gpxString
    * @param options
    * @param domParser custom DOMParser (case of NodeJs usage)

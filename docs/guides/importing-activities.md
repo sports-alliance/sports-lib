@@ -1145,7 +1145,10 @@ Recorded track points normally use GPX date-time text. For compatibility, the ac
 their absolute instants and subsecond precision before sorting. Invalid, empty or structured point times fail with
 `ParsingEventLibError` before stream allocation instead of an array-length error. Existing duration limits still apply.
 Tracks without point times remain route-only inputs. Saved-route parsing is unchanged. Previously rejected files can
-be imported again after upgrading; already successful imports need no reparse, summary regeneration or data migration.
+be imported again after upgrading. GPX activity native reads preserve source timestamps, duplicate ownership, atomic
+coordinates, fix-quality evidence and original track segments. Existing saved activity JSON remains readable. Reparse
+the original GPX to recover native observations and segment evidence from older projected arrays. See
+[native GPX observations](native-streams.md#gpx-observations).
 
 The GPX `creator` attribute supplies the exporter name. Its `version` attribute is the GPX schema version,
 not the manufacturer or device software version; neither is inferred from the exporter name. Reparse original GPX
@@ -1154,16 +1157,17 @@ to correct manufacturer values persisted by older importers.
 Heart-rate observations include direct `heartrate`, Garmin track-point extensions and direct ClueTrust GPXDATA `hr`
 elements in `http://www.cluetrust.com/XML/GPXDATA/1/0`, as used by COROS. The namespace URI establishes this alias;
 an arbitrary XML prefix or unrelated `hr` element does not. Original-file reparsing recovers previously missed samples
-and related summaries. HR observations alone do not provide the calibration required for HR TSS.
+and related summaries. Eligible alternative source paths at a common trackpoint retain their native evidence separately from the preferred compatibility value. HR observations alone do not provide the calibration required for HR TSS.
 
 Recorded `trkpt/extensions/TrackPointExtension/speed` uses canonical `Speed` in m/s when the block and field
 belong to Garmin's `http://www.garmin.com/xmlschemas/TrackPointExtension/v2` namespace. The v1 schema never
 defined speed; compatibility is limited to the evidenced Amazfit/Zepp (`Amazfit ` creator prefix or `Zepp App`),
 `Intervals.icu`, and explicitly allowlisted legacy exports identified by their direct GPX metadata link.
 An unknown v1 exporter does not inherit a unit assumption. Prefix spelling is irrelevant; namespace and direct
-ownership are required. One extension, one recognized block and one finite nonnegative scalar speed are required.
-Zero is retained; blank, non-finite, negative, nested, attributed or duplicate/conflicting fallback values are ignored
-(namespace declarations are allowed). Existing direct `extensions/speed` retains precedence and behavior.
+ownership are required. One extension and one recognized direct block establish an eligible source. Finite nonnegative scalar speed, including
+zero, is retained. Blank, non-finite or negative scalar values from that source are preserved as invalid native evidence.
+Nested, attributed or duplicate/conflicting fallback fields lack scalar ownership (namespace declarations are allowed).
+Direct `extensions/speed` retains precedence.
 
 Recovery supplies the existing Speed stream, without adding a metric or blending missing samples with GPS speed.
 When no usable speed stream exists, the established distance/GPS fallback remains. Speed-dependent pace, moving time,

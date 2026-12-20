@@ -23,6 +23,8 @@ export interface SampleEvidence {
     readonly verticalAccuracy?: number;
     readonly hdop?: number;
     readonly vdop?: number;
+    readonly pdop?: number;
+    readonly satellites?: number;
     readonly fix?: string | number;
   };
 }
@@ -132,7 +134,7 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   const owned = {
     ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'discontinuityBefore', 'precisionMs', 'acquisitionPosition', 'sourceCounter', 'sourceTime128']),
     interval: interval && Object.freeze(copyFields(interval, ['direction', 'durationMs'])),
-    coordinateQuality: coordinateQuality && Object.freeze(copyFields(coordinateQuality, ['horizontalAccuracy', 'verticalAccuracy', 'hdop', 'vdop', 'fix']))
+    coordinateQuality: coordinateQuality && Object.freeze(copyFields(coordinateQuality, ['horizontalAccuracy', 'verticalAccuracy', 'hdop', 'vdop', 'pdop', 'satellites', 'fix']))
   };
 
   if (
@@ -225,7 +227,7 @@ class ScalarSampleEvidence {
     if (evidence.sourceId !== undefined || evidence.segmentId !== undefined || evidence.discontinuityBefore !== undefined ||
       evidence.precisionMs !== undefined || evidence.acquisitionPosition !== undefined || evidence.interval ||
       coordinateQuality && (!Number.isFinite(coordinateQuality.horizontalAccuracy) || coordinateQuality.verticalAccuracy !== undefined ||
-        coordinateQuality.hdop !== undefined || coordinateQuality.vdop !== undefined || coordinateQuality.fix !== undefined) ||
+        coordinateQuality.hdop !== undefined || coordinateQuality.vdop !== undefined || coordinateQuality.pdop !== undefined || coordinateQuality.satellites !== undefined || coordinateQuality.fix !== undefined) ||
       sourceCounter === undefined && sourceTime128 === undefined && !coordinateQuality && sensorId === undefined) return false;
 
     if (sourceCounter !== undefined) {

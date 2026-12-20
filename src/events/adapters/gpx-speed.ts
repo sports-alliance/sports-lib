@@ -8,8 +8,16 @@ function children(node: Element, name: string, namespace: string): Element[] {
     .filter(child => child.localName === name && child.namespaceURI === namespace);
 }
 
+/** Scalar speed from an eligible, independently established TrackPointExtension source. */
+export interface GPXSpeedObservation {
+  value: number | null;
+  validity: 'valid' | 'invalid';
+  sourceId: string;
+  ordinal?: number;
+}
+
 /** V1 never specified speed. These exporter conventions are corroborated by native FIT or our exporter. */
-export function createGPXRecordedSpeedReader(root: Element): (point: Element) => number | null {
+export function createGPXRecordedSpeedObservationReader(root: Element): (point: Element) => GPXSpeedObservation | undefined {
   const creator = root.getAttribute('creator') || '';
   const knownLegacy =
     /^Amazfit(?: |$)/.test(creator) ||
@@ -26,28 +34,46 @@ export function createGPXRecordedSpeedReader(root: Element): (point: Element) =>
       point.localName !== 'trkpt' ||
       point.namespaceURI !== GPX
     ) {
-      return null;
+      return undefined;
     }
     const extensions = children(point, 'extensions', GPX);
-    if (extensions.length !== 1) return null;
+
+    if (extensions.length !== 1) return undefined;
+
     const blocks = [
       ...children(extensions[0], 'TrackPointExtension', TRACK_POINT_V1),
       ...children(extensions[0], 'TrackPointExtension', TRACK_POINT_V2)
     ];
-    if (blocks.length !== 1 || (blocks[0].namespaceURI === TRACK_POINT_V1 && !knownLegacy)) return null;
+
+    if (blocks.length !== 1 || (blocks[0].namespaceURI === TRACK_POINT_V1 && !knownLegacy)) return undefined;
     const values = children(blocks[0], 'speed', blocks[0].namespaceURI!);
-    if (values.length !== 1) return null;
+
+    if (values.length !== 1) return undefined;
     const field = values[0];
     if (
       Array.from(field.childNodes).some(node => node.nodeType === 1) ||
       Array.from(field.attributes).some(attr => attr.namespaceURI !== 'http://www.w3.org/2000/xmlns/')
     ) {
-      return null;
+      return undefined;
     }
     const text = field.textContent?.trim() || '';
-    if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text)) return null;
-    const speed = Number(text);
-    return Number.isFinite(speed) && speed >= 0 ? speed : null;
+    const speed = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text) ? Number(text) : NaN;
+
+    return { value: Number.isFinite(speed) ? speed : null,
+      validity: Number.isFinite(speed) && speed >= 0 ? 'valid' : 'invalid',
+      sourceId: `gpx:extensions:{${blocks[0].namespaceURI}}TrackPointExtension/speed`,
+      ordinal: Array.from(extensions[0].childNodes).filter(node => node.nodeType === 1).indexOf(blocks[0]) };
+  };
+}
+
+/** Legacy scalar reader for consumers using the validated GPX speed adapter. */
+export function createGPXRecordedSpeedReader(root: Element): (point: Element) => number | null {
+  const read = createGPXRecordedSpeedObservationReader(root);
+
+  return point => {
+    const observation = read(point);
+
+    return observation?.validity === 'valid' ? observation.value : null;
   };
 }
 

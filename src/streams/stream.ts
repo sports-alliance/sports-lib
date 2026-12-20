@@ -105,6 +105,8 @@ export class Stream implements StreamInterface {
     // NativeObservations is immutable after construction. A recording replacement
     // assigns new storage to its owner, so clones can share original columns safely.
     result.native = this.native ?? result.native;
+
+    if (this.native) result.intervalSupport = this.intervalSupport;
     result.revision = this.revision;
     result.nextEditId = this.nextEditId;
     result.issuedIds = this.issuedIds;
@@ -565,8 +567,9 @@ export class Stream implements StreamInterface {
 
     if (!direction) return undefined;
 
-    const length = Math.max(this.importedGridLength ?? 0, this.intervalSupport?.durations.length ?? 0,
-      this.data.length, Math.round((samples[samples.length - 1]?.time ?? -1000) / 1000) + 1);
+    const length = this.importedProjectionEnd === undefined
+      ? Math.max(this.importedGridLength ?? this.data.length, Math.round((samples[samples.length - 1]?.time ?? -1000) / 1000) + 1)
+      : this.importedGridLength!;
 
     if (length > 10000000) return undefined;
     const values: (number | null)[] = Array(length).fill(null);

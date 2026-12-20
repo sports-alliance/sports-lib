@@ -27,7 +27,7 @@ const field = (number: number, value: number, baseType = B.Uint8) => ({
   number, value, baseType, size: baseType === B.Uint32 || baseType === B.Sint32 ? 4 : baseType === B.Uint16 ? 2 : 1
 });
 
-async function activity(includeTypes?: string[]) {
+async function activity(includeTypes?: string[], sharedOptions?: ActivityParsingOptions) {
   const encoder = new FitEncoder();
   const start = FitEncoder.toFitTimestamp(new Date('2026-01-01T10:00:00Z'));
   encoder.writeMessage(0, [field(0, 4, B.Enum), field(1, 1, B.Uint16), field(4, start, B.Uint32)]);
@@ -56,7 +56,7 @@ async function activity(includeTypes?: string[]) {
   }
 
   return (await EventImporterFIT.getFromArrayBuffer(new Uint8Array(encoder.close()).buffer,
-    new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes } }))).getFirstActivity();
+    sharedOptions ?? new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes } }))).getFirstActivity();
 }
 
 describe('FIT native observations', () => {
@@ -549,4 +549,20 @@ it('retains the wire order of suppressed aliases with an authoritative power str
       [0, 250, 'fit:developer:0:5:RP_Power'], [1, 210, 'fit:developer:1:5:Power']
     ]);
   }
+});
+
+
+it('captures FIT selection before the asynchronous parser boundary', async () => {
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes: [DataPower.type] } });
+  const power = activity(undefined, options);
+  options.streams.includeTypes = [DataHeartRate.type];
+  const heart = activity(undefined, options);
+  options.streams.includeTypes = ['not-a-stream'];
+  const invalid = expect(activity(undefined, options)).rejects.toThrow('Unknown stream includeTypes');
+  options.streams.includeTypes = [DataPower.type];
+
+  const [powerOnly, heartOnly] = await Promise.all([power, heart]);
+  await invalid;
+  expect(powerOnly.getAllStreams().map(stream => stream.type)).toEqual([DataPower.type]);
+  expect(heartOnly.getAllStreams().map(stream => stream.type)).toEqual([DataHeartRate.type]);
 });

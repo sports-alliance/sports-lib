@@ -308,6 +308,8 @@ export class EventImporterFIT {
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
     name = 'New Event'
   ): Promise<EventInterface> {
+    const streamSelection = getStreamSelectionFromOptions(options);
+
     // @ts-ignore
     const { default: FitFileParser, getFitBaseTypeId } = await import('fit-file-parser');
     const { getMissingFinalSession } = await import('./fit-missing-session');
@@ -352,9 +354,8 @@ export class EventImporterFIT {
       EventUtilities,
       addImportedObservations,
       addImportedRecordedColumns,
-      getStreamSelectionFromOptions,
       pruneActivityStreamsBySelection,
-    }, arrayBuffer, options, name);
+    }, arrayBuffer, options, name, streamSelection);
   }
 
   /**

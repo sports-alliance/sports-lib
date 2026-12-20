@@ -189,4 +189,15 @@ it.each(['insert', 'replace'])('extends ending interval support with a new final
   expect(stream.getData()).toEqual([null, 10, null, 20, 50]);
   expect(stream.getIntervalSupport()?.durations).toEqual([null, 1, null, 2, 1]);
   expect(intervalAverage(stream)).toBe(25);
+  const clone = stream.clone();
+  expect(clone.getIntervalSupport()?.durations).toEqual([null, 1, null, 2, 1]);
+  expect(intervalAverage(clone)).toBe(25);
+  const last = stream.getSamples()[2].id;
+  stream.removeSample(last);
+  expect(stream.getData()).toEqual([null, 10, null, 20]);
+  expect(stream.getIntervalSupport()?.durations).toEqual([null, 1, null, 2]);
+  expect(intervalAverage(stream)).toBeCloseTo(50 / 3);
+  const json = stream.toJSON();
+  expect(intervalAverage(new Stream(json.type, json.data, json.intervalSupport))).toBeCloseTo(50 / 3);
+  expect(intervalAverage(clone)).toBe(25);
 });

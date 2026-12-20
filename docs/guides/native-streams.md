@@ -2,10 +2,10 @@
 
 The native stream foundation introduces activity-relative milliseconds and preserves supplied observations before
 projection. FIT, GPX, TCX, Suunto DeviceLog JSON and Suunto SML activity imports now retain native observations and source evidence. Other import adapters,
-editing, transfer and versioned native JSON are continuing data-preservation work. Existing calculations still use
-their established compatibility representations pending the native calculation migration. Promise-based facade
-GPX, TCX, Suunto and route adapter operations load on demand. Direct named adapters and synchronous JSON readers retain
-their established public signatures.
+transfer and versioned native JSON are continuing data-preservation work. Existing calculations still use
+their established compatibility representations pending the native calculation migration. Async FIT import loads
+its parsing implementation on demand. Facade and direct named adapters preserve their established invocation contracts,
+including synchronous JSON reads and route export capture.
 
 ## Creating and reading a native stream
 

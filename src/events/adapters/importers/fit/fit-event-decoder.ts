@@ -51,6 +51,7 @@ import { DataBatteryLifeEstimation } from '../../../../data/data.battery-life-es
 import { Buffer } from 'buffer';
 import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-rate';
 import type { EventImporterFIT, FITFileActivityEvent } from './importer.fit';
+import type { StreamSelection } from '../../../../streams/stream.selection';
 
 const INVALID_DATES_ELAPSED_TIME_RATIO_THRESHOLD = 1.15;
 
@@ -99,14 +100,11 @@ interface FitDecodeContext {
   EventUtilities: typeof import('../../../utilities/event.utilities').EventUtilities;
   addImportedObservations: typeof import('../import-observations').addImportedObservations;
   addImportedRecordedColumns: typeof import('../import-observations').addImportedRecordedColumns;
-  getStreamSelectionFromOptions: typeof import('../../../../streams/stream.selection').getStreamSelectionFromOptions;
   pruneActivityStreamsBySelection: typeof import('../../../../streams/stream.selection').pruneActivityStreamsBySelection;
 }
 
 /** Decode and assemble one FIT activity file using the importer's existing synchronous helpers. */
-export async function decodeFitEvent(context: FitDecodeContext, arrayBuffer: ArrayBuffer | Buffer<ArrayBuffer>, options: ActivityParsingOptions, name: string): Promise<EventInterface> {
-  const streamSelection = context.getStreamSelectionFromOptions(options);
-
+export function decodeFitEvent(context: FitDecodeContext, arrayBuffer: ArrayBuffer | Buffer<ArrayBuffer>, options: ActivityParsingOptions, name: string, streamSelection: StreamSelection | null): Promise<EventInterface> {
   const { FitFileParser, getFitBaseTypeId, getMissingFinalSession, getPoolLengthEvidence, fitFieldPresence,
     addFitRecordedStreams, fitInvalidFields, fitPauseEvidence, hasFitRecordedPower, hasFitRecordedHeartRate, fitRecordHasMappingValue } = context;
 

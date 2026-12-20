@@ -172,6 +172,13 @@ export type {
  * @category Activities and events
  */
 export type { ActivityInterface } from '../src/activities/activity.interface';
+
+/** @category Activities and events */
+export type { ActivityRecordingTimeline } from '../src/activities/activity-recording-timeline';
+
+/** @category Activities and events */
+export type { PreciseCropOptions, StreamTransferOptions } from '../src/activities/activity-lifecycle';
+
 export type { ActivityJSONInterface } from '../src/activities/activity.json.interface';
 /**
  * Structured FIT gas and tank records are native activity JSON data, not

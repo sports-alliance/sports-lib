@@ -569,7 +569,7 @@ it.each([false,true])('distinguishes fractional pause timestamps from genuine sa
 
   for(const include of [undefined,[DataIBI.type]]){
     const ibi=native((await parse(data,include)).getFirstActivity(),DataIBI.type);
-    expect(ibi.getNativeTimingEvidence()?.discontinuities).toEqual(conflicting?undefined:[{start:1000.1,end:1000.6},{start:2000,end:3000}]);
+    expect(ibi.getNativeTimingEvidence()?.discontinuities).toEqual(conflicting?[{start:2000,end:3000}]:[{start:1000.1,end:1000.6},{start:2000,end:3000}]);
 
     if(!conflicting)for(const fill of ['previous','linear'] as const)expect(ibi.getSampledData({resolution:1000,fill})).toEqual([500,null,null,3000]);
   }

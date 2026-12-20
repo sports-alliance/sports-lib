@@ -18,6 +18,13 @@ describe('R-R batch timing', () => {
     expect(collectRRIntervals([...later, ...earlier]).map(sample => sample.time)).toEqual(expected);
   });
 
+  it('orders precisely touching reversed groups without a rounding-induced overlap', () => {
+    const a = { time: 0.003, intervals: [771, 771] };
+    const b = { time: 1542.003, intervals: Array(9).fill(771) };
+    expect(collectRRIntervals([b, a])).toEqual(collectRRIntervals([a, b]));
+    expect(collectRRIntervals([b, a]).length).toBe(11);
+  });
+
   it('leaves reversed overlaps and repeated anchors on the existing source cursor', () => {
     expect(collectRRIntervals([{ time: 1000, intervals: [800] }, { time: 0, intervals: [1200] }]).map(sample => sample.time)).toEqual([1800, 3000]);
     expect(collectRRIntervals([{ time: 5000, intervals: [800] }, { time: 0, intervals: [800] }, { time: 0, intervals: [1000] }]).map(sample => sample.time)).toEqual([5800, 6600, 7600]);

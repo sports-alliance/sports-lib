@@ -6,9 +6,8 @@ export interface SuuntoTimingSource {
   firstActivity: number;
   lastSample: number;
   lastSampleTime?: string;
-  pauses: { time: number; fraction: number; paused: boolean }[];
-  conflictingPauses: boolean;
-  contradictoryPauseStates: boolean;
+  pauses: { time: number; fraction: number; paused: boolean | null }[];
+  malformedPauses: boolean;
 }
 export interface SuuntoTiming {
   elapsed: number;
@@ -31,7 +30,8 @@ export function readSuuntoTimingSource(samples: any[]): SuuntoTimingSource {
   let lastSampleFraction = -Infinity;
   let lastSampleTime: string | undefined;
   const pauses: SuuntoTimingSource['pauses'] = [];
-  let conflictingPauses = false;
+  let malformedPauses = false;
+
   for (const sample of samples) {
     const timing = parseXMLPointTime(isNumberOrString(sample.TimeISO8601) && String(sample.TimeISO8601) === sample.TimeISO8601 && String(sample.TimeISO8601).trim() ? String(sample.TimeISO8601) : undefined);
     const time = timing?.timestamp ?? NaN;
@@ -48,7 +48,7 @@ export function readSuuntoTimingSource(samples: any[]): SuuntoTimingSource {
       if (!event || !Object.prototype.hasOwnProperty.call(event, 'Pause')) continue;
 
       if (!Number.isFinite(time) || (event.Pause?.State !== true && event.Pause?.State !== false)) {
-        conflictingPauses = true;
+        malformedPauses = true;
         continue;
       }
 
@@ -58,45 +58,82 @@ export function readSuuntoTimingSource(samples: any[]): SuuntoTimingSource {
 
   pauses.sort((a, b) => a.time - b.time || a.fraction - b.fraction);
 
-  const contradictoryPauseStates = pauses.some((p, i) => i > 0 && p.time === pauses[i - 1].time && p.fraction === pauses[i - 1].fraction && p.paused !== pauses[i - 1].paused);
+  const states: SuuntoTimingSource['pauses'] = [];
 
-  return { firstActivity, lastSample, lastSampleTime, pauses, conflictingPauses: conflictingPauses || contradictoryPauseStates, contradictoryPauseStates };
+  for (let index = 0; index < pauses.length;) {
+    const first = pauses[index];
+    let next = index + 1, contradictory = false;
+
+    while (next < pauses.length && pauses[next].time === first.time && pauses[next].fraction === first.fraction) {
+      contradictory ||= pauses[next].paused !== first.paused;
+      next++;
+    }
+
+    if (contradictory) states.push({ ...first, paused: null });
+    else for (let position = index; position < next; position++) states.push(pauses[position]);
+    index = next;
+  }
+
+  return { firstActivity, lastSample, lastSampleTime, pauses: states, malformedPauses };
 }
 
-/** An explicit Activity start supplies the initial running state. Pause.State is
- * a state observation (repeated equal states are idempotent), not a toggle.
- * The complete recording's timer timeline can establish an earlier leg's state
- * even when its first pause occurs in a later leg. Integration stays leg-local. */
-function recordedActiveTime(start: number, end: number, source: SuuntoTimingSource): number | undefined {
-  if (
-    source.conflictingPauses ||
-    source.firstActivity > start ||
-    end > source.lastSample ||
-    !source.pauses.some(p => p.time >= source.firstActivity && p.time <= source.lastSample)
-  )
-    return undefined;
-  let paused = false;
-  let cursor = 0;
-  let active = 0;
-  for (const p of source.pauses) {
-    if (p.time < source.firstActivity) continue;
-    const time = p.time - start + p.fraction;
+interface TimerBounds { start: number; end: number }
 
-    if (time > end - start) break;
+/** A contradictory simultaneous state ends the known timer segment until the
+ * next unambiguous observation. Preserve confirmed pauses on both sides, and
+ * expose the unknown interval to the source-duration resolver. */
+export function readSuuntoTimerWindow(source: SuuntoTimingSource, origin: number, bounds: TimerBounds, final = true) {
+  const events: { time: number; paused: boolean }[] = [];
+  const ranges: TimerBounds[] = [];
+  let state: boolean | null = false, started = false, uncertain = false;
+  let cursor = bounds.start, pausedAt = bounds.start;
 
-    if (time < 0) {
-      paused = p.paused;
+  for (const event of source.pauses) {
+    const time = event.time - origin + event.fraction;
+
+    if (time < bounds.start) {
+      state = event.paused;
       continue;
     }
 
-    if (!paused) active += time - cursor;
+    if (!started) {
+      if (state === true && time > bounds.start) events.push({ time: 0, paused: true });
+      started = true;
+    }
+
+    if (time > bounds.end || !final && time === bounds.end) break;
+    uncertain ||= state === null && time > cursor;
+
+    if (state === true && event.paused !== true && time > pausedAt) {
+      ranges.push({ start: pausedAt, end: time });
+      // A conflicting state ends the confirmed pause in the compatibility
+      // timeline without asserting a validated active-time summary.
+
+      if (event.paused === null) events.push({ time, paused: false });
+    }
+
+    if (event.paused !== null) events.push({ time, paused: event.paused });
+
+    if (event.paused === true && state !== true) pausedAt = time;
+    state = event.paused;
     cursor = time;
-    paused = p.paused;
   }
 
-  if (!paused) active += end - start - cursor;
+  if (!started && state === true) events.push({ time: 0, paused: true });
 
-  return active / 1000;
+  if (state === true && bounds.end > pausedAt) ranges.push({ start: pausedAt, end: bounds.end });
+  uncertain ||= state === null && bounds.end > cursor;
+
+  return { events, ranges: source.malformedPauses ? undefined : ranges.length ? ranges : undefined, uncertain };
+}
+
+export function suuntoActivityBounds(origin: number, end: number, rawStart?: string, rawEnd?: string, fallbackDuration?: number): TimerBounds {
+  const start = parseXMLPointTime(rawStart);
+  const stop = parseXMLPointTime(rawEnd);
+  const localStart = start ? start.timestamp - origin + start.fraction : 0;
+  const localEnd = Number.isFinite(fallbackDuration) ? localStart + Number(fallbackDuration) : stop ? stop.timestamp - origin + stop.fraction : end - origin;
+
+  return { start: localStart, end: localEnd };
 }
 
 /** Resolve one owned window. Activity/lap windows without PauseDuration report
@@ -108,7 +145,8 @@ export function resolveSuuntoTiming(
   window: any,
   source: SuuntoTimingSource,
   header?: any,
-  ambiguousWindow = false
+  ambiguousWindow = false,
+  bounds: TimerBounds = { start: 0, end: end - start }
 ): SuuntoTiming {
   const span = (end - start) / 1000;
   const unavailable = { elapsed: span, active: null, pause: null };
@@ -146,10 +184,18 @@ export function resolveSuuntoTiming(
     // physiological/time cutoff. Retain active precision instead of a negative pause.
     return { elapsed: active, active, pause: 0 };
   }
-  const recorded = recordedActiveTime(start, end, source);
-  if (recorded !== undefined) return { elapsed: span, active: recorded, pause: span - recorded };
 
-  if (!ambiguousWindow && !source.conflictingPauses && window?.Duration === undefined && !hasPause) {
+  const timer = readSuuntoTimerWindow(source, start, bounds);
+
+  if (!source.malformedPauses && !timer.uncertain && source.firstActivity <= start && end <= source.lastSample &&
+    source.pauses.some(p => p.paused !== null && p.time >= source.firstActivity && p.time <= source.lastSample)) {
+    const elapsed = (bounds.end - bounds.start) / 1000;
+    const pause = (timer.ranges ?? []).reduce((total, range) => total + range.end - range.start, 0) / 1000;
+
+    return { elapsed, active: elapsed - pause, pause };
+  }
+
+  if (!ambiguousWindow && !source.malformedPauses && !timer.uncertain && window?.Duration === undefined && !hasPause) {
     // Preserve the existing samples-only compatibility fallback. A present but
     // invalid/conflicting summary must not enter this missing-input branch.
     return { elapsed: span, active: span, pause: 0 };

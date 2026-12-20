@@ -185,9 +185,12 @@ The XML adapter retains the supplied UTC timestamp text or combines a supplied e
 UTC anchor (or a valid header timestamp when UTC is absent). The XML numeric clock's decimal precision is retained,
 independently of the anchor precision. XML `Pause.State` values `True` and `False` are normalized only within the
 supported SML pause field. Other malformed state representations and exact conflicting timestamps retain the existing
-invalid timing protections. Repeated state representations are idempotent. Contradictory simultaneous states cannot
-supply activity timer events or an inferred active duration. Malformed states leave inferred timing unresolved;
-independently valid compatibility timer events and validated summary timing retain their established behavior. XML continues to use its existing header
+invalid timing protections. Repeated state representations are idempotent. Contradictory simultaneous states leave
+the timer state unknown until the next unambiguous observation. Confirmed intervals before and after the conflict
+retain their pause ranges and compatibility events. An affected window cannot infer its active duration from the
+unknown interval; a conflict after its endpoint cannot invalidate its established timing. Malformed states leave
+inferred timing unresolved; independently valid compatibility timer events and validated summary timing retain
+their established behavior. XML continues to use its existing header
 sport authority, and its synthetic activity marker has no sensor observations.
 
 The SML JSON envelope accepts independently encoded string and object `Attributes`. An envelope row can contain a

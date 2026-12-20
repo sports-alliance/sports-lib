@@ -37,7 +37,7 @@ import { DataStamina } from '../../../../data/data.stamina';
 import { FileType } from '../../file-type.enum';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
-import type { SuuntoTiming, SuuntoTimingSource } from './suunto-timing';
+import type { SuuntoTiming } from './suunto-timing';
 import { DurationClassInterface } from '../../../../duration/duration.class.interface';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import {
@@ -80,7 +80,7 @@ class SuuntoJSONReader {
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
     sourceRecords?: readonly SuuntoSourceRecord[]
   ): Promise<EventInterface> {
-    return import('./suunto-native-records').then(({ readSuuntoRecords, selectSuuntoRecords, suuntoPauseRanges, readSuuntoRRIntervals, selectSuuntoRR, addSuuntoNativeStreams, getStats, setIntensityZones, getSettings, readSuuntoTimingSource, resolveSuuntoTiming, resolveSuuntoMultisportLaps }) => {
+    return import('./suunto-native-records').then(({ readSuuntoRecords, selectSuuntoRecords, readSuuntoTimerWindow, suuntoActivityBounds, readSuuntoRRIntervals, selectSuuntoRR, addSuuntoNativeStreams, getStats, setIntensityZones, getSettings, readSuuntoTimingSource, resolveSuuntoTiming, resolveSuuntoMultisportLaps }) => {
       const eventJSONObject = JSON.parse(jsonString);
       const streamSelection = getStreamSelectionFromOptions(options);
       // debugger;
@@ -169,7 +169,9 @@ class SuuntoJSONReader {
               (activityWindows[index]?.ActivityId !== undefined &&
                 ActivityTypes[
                   <keyof typeof ActivityTypes>ImporterSuuntoActivityIds[activityWindows[index].ActivityId]
-                ] !== activity.type)
+                ] !== activity.type),
+            suuntoActivityBounds(+activity.startDate, +activity.endDate, activityStartEventSample.TimeISO8601,
+              activityStartEventSamples[index + 1]?.TimeISO8601 ?? fallbackEndTime)
           );
           this.applyTiming(activity, timing);
           fileActiveDuration.set(activity, timing.active);
@@ -349,8 +351,13 @@ class SuuntoJSONReader {
 
         activity.addStat(new DataFusedLocation(owned.some(({ sample }) => this.hasFusedLocData(sample)) || terminal.some(({ sample }) => this.hasFusedLocData(sample))));
         const { ibiData, sampleTimes, derived, activityBounds } = selectSuuntoRR(recorded, activity, clockOrigin, rawStart, rawNext ?? rawStop, final, wantsHeartRateClock, fallbackDuration);
-        this.addTimerEvents(activity, timingSource, activityBounds, final);
-        const pauses = suuntoPauseRanges(timingSource, activity, activityBounds);
+        const { events, ranges: pauses } = readSuuntoTimerWindow(timingSource, +activity.startDate, activityBounds, final);
+
+        for (const timer of events) {
+          const seconds = timer.time / 1000;
+          activity.addEvent(timer.paused ? new DataStopEvent(seconds) : new DataStartEvent(seconds));
+        }
+
         addSuuntoNativeStreams(activity, owned, terminal, pauses, derived, streamSelection?.importAllowSet, SuuntoSampleMapper, addImportedRecordedColumns,
           addImportedObservations, retainImportedSourceEvidence, captureImportedSensorFillTimes);
 
@@ -427,36 +434,6 @@ class SuuntoJSONReader {
       target.setTimer(new DataTimerTime(timing.active));
       target.setPause(new DataPause(timing.pause!));
     }
-  }
-
-  private static addTimerEvents(activity: ActivityInterface, source: SuuntoTimingSource, bounds: { start: number; end: number }, final: boolean): void {
-    // Independent valid events remain visible when other states are malformed.
-    // Contradictory states at one instant cannot establish a timer transition.
-    if (source.contradictoryPauseStates) return;
-
-    const origin = +activity.startDate;
-    let inheritedPause = false;
-    let started = false;
-
-    for (const event of source.pauses) {
-      const time = event.time - origin + event.fraction;
-
-      if (time < bounds.start) {
-        inheritedPause = event.paused;
-        continue;
-      }
-
-      if (!started) {
-        if (inheritedPause && time > bounds.start) activity.addEvent(new DataStopEvent(0));
-        started = true;
-      }
-
-      if (time > bounds.end || !final && time === bounds.end) break;
-      const seconds = time / 1000;
-      activity.addEvent(event.paused ? new DataStopEvent(seconds) : new DataStartEvent(seconds));
-    }
-
-    if (!started && inheritedPause) activity.addEvent(new DataStopEvent(0));
   }
 
   private static hasFusedLocData(sample: any): boolean {

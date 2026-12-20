@@ -24,7 +24,7 @@ import type { Stream } from '../../../../streams/stream';
 import type { addImportedObservations, addImportedRecordedColumns } from '../import-observations';
 import { parseXMLPointTime, XMLPointTime } from '../xml-native-records';
 import type { SuuntoSampleMapper } from './importer.suunto.json';
-import type { SuuntoTimingSource } from './suunto-timing';
+import { suuntoActivityBounds } from './suunto-timing';
 
 import { isJSONRecord } from './suunto-source-values';
 import type { SuuntoJSONValue, SuuntoJSONRecord, SuuntoSourceRecord } from './suunto-source-values';
@@ -177,8 +177,7 @@ export function selectSuuntoRR(recorded: readonly RRIntervalSample[] | undefined
   rawStart: string | undefined, rawEnd: string | undefined, final: boolean, derive: boolean, fallbackDuration?: number) {
   const activityOrigin = +activity.startDate;
   const dateOffset = activityOrigin - origin;
-  const localStart = relativeTime(rawStart, activityOrigin, activityOrigin);
-  const localEnd = Number.isFinite(fallbackDuration) ? localStart + fallbackDuration! : relativeTime(rawEnd, activityOrigin, +activity.endDate);
+  const { start: localStart, end: localEnd } = suuntoActivityBounds(activityOrigin, +activity.endDate, rawStart, rawEnd, fallbackDuration);
   const start = dateOffset + localStart, end = dateOffset + localEnd;
   const selected = recorded?.filter(sample => isRRIntervalInBounds(sample, start, end, final)) ?? [];
   const ibiData = selected.map(sample => sample.interval);
@@ -186,30 +185,6 @@ export function selectSuuntoRR(recorded: readonly RRIntervalSample[] | undefined
   const derived = derive ? deriveSuuntoHeartRate(localEnd - localStart, ibiData, selected.map(sample => sample.time - start), localStart) : [];
 
   return { ibiData, sampleTimes, derived, activityBounds: { start: localStart, end: localEnd } };
-}
-
-/** Explicit pause evidence only, from the same ordered source state used for timer events. */
-export function suuntoPauseRanges(source: SuuntoTimingSource, activity: ActivityInterface, bounds: { start: number; end: number }): NativeTimingEvidence['discontinuities'] {
-  if (source.conflictingPauses) return undefined;
-  const origin = +activity.startDate;
-  const pauses: { start: number; end: number }[] = [];
-  let pausedAt: number | undefined;
-
-  for (const event of source.pauses) {
-    const time = event.time - origin + event.fraction;
-
-    if (time > bounds.end) break;
-
-    if (event.paused) pausedAt ??= Math.max(bounds.start, time);
-    else if (pausedAt !== undefined) {
-      if (time >= pausedAt) pauses.push({ start: pausedAt, end: time });
-      pausedAt = undefined;
-    }
-  }
-
-  if (pausedAt !== undefined) pauses.push({ start: pausedAt, end: bounds.end });
-
-  return pauses.length ? pauses : undefined;
 }
 
 /** The existing causal filter and >10 plausible interval threshold establish the compatibility HR source. */
@@ -542,6 +517,6 @@ export function addSuuntoNativeStreams(
 
 export { getStats, setIntensityZones, getSettings } from './suunto-summary';
 
-export { readSuuntoTimingSource, resolveSuuntoTiming } from './suunto-timing';
+export { readSuuntoTimingSource, resolveSuuntoTiming, readSuuntoTimerWindow, suuntoActivityBounds } from './suunto-timing';
 
 export { resolveSuuntoMultisportLaps } from './suunto-laps';

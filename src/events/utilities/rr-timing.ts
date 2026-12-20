@@ -10,13 +10,13 @@ interface RRBatch {
  * original advancing-cursor interpretation because their ownership is ambiguous. */
 function orderIndependentRRBatches(batches: readonly RRBatch[]): readonly RRBatch[] {
   if (batches.length < 2) return batches;
-  const groups: { start: number; end: number; batches: RRBatch[] }[] = [];
+  const groups: { start: number; duration: number; batches: RRBatch[] }[] = [];
   let reversed = false;
 
   for (const batch of batches) {
     if (batch.time !== null && Number.isFinite(batch.time)) {
       reversed ||= groups.length > 0 && batch.time < groups[groups.length - 1].start;
-      groups.push({ start: batch.time, end: batch.time, batches: [] });
+      groups.push({ start: batch.time, duration: 0, batches: [] });
     }
 
     const group = groups[groups.length - 1];
@@ -25,14 +25,14 @@ function orderIndependentRRBatches(batches: readonly RRBatch[]): readonly RRBatc
     group.batches.push(batch);
 
     for (const interval of batch.intervals) {
-      if (Number.isFinite(interval) && Number(interval) > 0) group.end += Number(interval);
+      if (Number.isFinite(interval) && Number(interval) > 0) group.duration += Number(interval);
     }
   }
 
   if (!reversed) return batches;
   groups.sort((a, b) => a.start - b.start);
 
-  if (groups.some((group, index) => index > 0 && (group.start === groups[index - 1].start || group.start < groups[index - 1].end))) return batches;
+  if (groups.some((group, index) => index > 0 && (group.start === groups[index - 1].start || group.start - groups[index - 1].start < groups[index - 1].duration))) return batches;
 
   return groups.flatMap(group => group.batches);
 }

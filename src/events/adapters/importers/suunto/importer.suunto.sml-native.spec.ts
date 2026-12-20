@@ -1,4 +1,5 @@
 import type { SuuntoJSONRecord } from './suunto-source-values';
+import { EventImporterSuuntoJSON } from './importer.suunto.json';
 import { EventImporterSuuntoSML } from './importer.suunto.sml';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import type { ActivityInterface } from '../../../../activities/activity.interface';
@@ -260,5 +261,58 @@ it.each([false,true])('orders independently anchored non-overlapping RR batches 
     expect(hr.every(sample=>sample.origin==='ibi-derived')).toBe(true);
 
     if(activity.hasStreamData(DataIBI.type))expect(native(activity,DataIBI.type).getSamples().map(sample=>sample.time)).toEqual(expected);
+  }
+});
+
+it.each([false,true])('keeps independently located pauses when contradictory states are after Stop (reverse=%s)',async reverse=>{
+  const states=reverse?[false,true]:[true,false];
+
+  const samples=[{TimeISO8601:start,Events:[{Activity:{ActivityType:3}}],Power:200},
+    ...Array.from({length:6},(_,index)=>({TimeISO8601:time(`0${index+1}.000125`),Power:200})),
+    {TimeISO8601:time('01.000125'),Events:[{Pause:{State:true}}]}, {TimeISO8601:time('03.000125'),Events:[{Pause:{State:false}}]},
+    {TimeISO8601:time('06.000125'),Events:[{Lap:{Type:'Stop'}}]},...states.map(State=>({TimeISO8601:time('07.000125'),Events:[{Pause:{State}}]}))];
+
+  const wrapped={Samples:samples.map(Sample=>({Attributes:{'suunto/sml':{Sample}}}))};
+
+  const xml=xmlFixture([xmlSample(`<UTC>${start}</UTC>`,'<Power>200</Power>'),...Array.from({length:6},(_,index)=>xmlSample(`<Time>${index+1}</Time>`,'<Power>200</Power>')),
+    xmlSample('<Time>1</Time>','<Events><Pause><State>True</State></Pause></Events>'),xmlSample('<Time>3</Time>','<Events><Pause><State>False</State></Pause></Events>'),
+    xmlSample('<Time>6</Time>','<Events><Lap><Type>Stop</Type></Lap></Events>'),...states.map(state=>xmlSample('<Time>7</Time>',`<Events><Pause><State>${state?'True':'False'}</State></Pause></Events>`))],'',6).replace('</Duration>','</Duration><PauseDuration>2</PauseDuration>');
+
+  const direct={DeviceLog:{Device:{Name:'Synthetic',Info:{HW:1,SW:1}},Header:{DateTime:start,Duration:7},Windows:[],Samples:samples}};
+
+  for(const selection of [undefined,[DataPower.type]]){
+    const events=await Promise.all([EventImporterSuuntoSML.getFromXML(xml,options(selection)),EventImporterSuuntoSML.getFromJSONString(JSON.stringify(wrapped),options(selection)),EventImporterSuuntoJSON.getFromJSONString(JSON.stringify(direct),options(selection))]);
+
+    for(const event of events){
+      const activity=event.getFirstActivity();
+      expect(activity.getAllEvents().map(value=>[value.timestamp,value.getType()])).toEqual([[1.000125,DataStopEvent.type],[3.000125,DataStartEvent.type]]);
+      expect(native(activity,DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual([{start:1000.125,end:3000.125}]);
+      expect(activity.getTimer()?.getValue()).toBeCloseTo(4);
+      expect(ActivityUtilities.getPowerCoverage(activity).observedWorkKilojoules).toBeCloseTo(0.8);
+    }
+  }
+});
+
+it.each([false,true])('keeps known pause intervals before and after a conflicting later-leg state (reverse=%s)',async reverse=>{
+  const states=reverse?[false,true]:[true,false];
+
+  const rows=[{TimeISO8601:start,Events:[{Activity:{ActivityType:3}}],Power:200},
+    ...Array.from({length:9},(_,i)=>({TimeISO8601:time(`0${i+1}.000125`),Power:200})),
+    {TimeISO8601:time('01.000125'),Events:[{Pause:{State:true}}]},
+    {TimeISO8601:time('03.000125'),Events:[{Activity:{ActivityType:2}}]},
+    ...states.map(State=>({TimeISO8601:time('04.000125'),Events:[{Pause:{State}}]})),
+    {TimeISO8601:time('05.000125'),Events:[{Pause:{State:true}}]}, {TimeISO8601:time('06.000125'),Events:[{Pause:{State:false}}]},
+    {TimeISO8601:time('07.000125'),Events:[{Activity:{ActivityType:3}}]}, {TimeISO8601:time('09.000125'),Events:[{Lap:{Type:'Stop'}}]}];
+
+  const data={Samples:rows.map(Sample=>({Attributes:{'suunto/sml':{Sample}}}))};
+
+  for(const selection of [undefined,[DataPower.type]]){
+    const activities=(await EventImporterSuuntoSML.getFromJSONString(JSON.stringify(data),options(selection))).getActivities();
+    expect(activities).toHaveLength(3);
+    expect(activities.map(activity=>activity.getTimer()?.getValue())).toEqual([1,undefined,2]);
+    expect(activities.map(activity=>native(activity,DataPower.type).getNativeTimingEvidence()?.discontinuities)).toEqual([[{start:1000.125,end:3000.125}],[{start:0.125,end:1000.125},{start:2000.125,end:3000.125}],undefined]);
+    expect(activities[0].getAllEvents().map(value=>[value.timestamp,value.getType()])).toEqual([[1.000125,DataStopEvent.type]]);
+    expect(activities[1].getAllEvents().map(value=>[value.timestamp,value.getType()])).toEqual([[0,DataStopEvent.type],[1.000125,DataStartEvent.type],[2.000125,DataStopEvent.type],[3.000125,DataStartEvent.type]]);
+    expect(activities[2].getAllEvents()).toEqual([]);
   }
 });

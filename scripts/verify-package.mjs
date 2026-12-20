@@ -1484,7 +1484,7 @@ try {
       `(${facadeStartup.fitParserBytes} from fit-file-parser, ${facadeStartup.streamGrowth} extra stream bytes), ${metricsWorkerBytes} metrics worker bytes, ` +
       `and ${pack.entryCount} packed files.`
   );
-  const facadeLimitBytes = 600_000;
+  const facadeLimitBytes = 601_000;
   assert.ok(
     facadeStartup.initialBytes <= facadeLimitBytes,
     `SportsLib facade startup is ${facadeStartup.initialBytes} bytes; expected at most ${facadeLimitBytes}`

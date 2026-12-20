@@ -427,7 +427,7 @@ function alignedShift(source: ActivityInterface, target: ActivityInterface, from
   const relative = shiftRecordingTime(to.start, -from.start);
 
   if (alignment === undefined) {
-    if (from.start + absolute !== to.start || from.end + absolute !== to.end) throw new RangeError('Different recording timelines require explicit alignment');
+    if (shiftRecordingTime(from.start, absolute) !== to.start || shiftRecordingTime(from.end, absolute) !== to.end) throw new RangeError('Different recording timelines require explicit alignment');
 
     return absolute;
   }

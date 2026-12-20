@@ -1,3 +1,6 @@
+import { DOMParser } from '@xmldom/xmldom';
+import { EventImporterGPX } from '../events/adapters/importers/gpx/importer.gpx';
+import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
 import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
 import { RiderPosition } from '../data/data.cycling-position';
 import { Activity } from './activity';
@@ -326,4 +329,37 @@ it('honors and validates the public exact timeline of a delegating activity', ()
   expect(target.getStream('Power')).toBe(previous);
   target.transferStreamsFrom(proxy, { alignment: 'absolute' });
   expect(native(target, 'Power').getSamples()[0].time).toBe(1000.25);
+});
+
+it.each([false, true])('transfers equivalent rebased decimal clocks and rejects adjacent incompatible endpoints (selective=%s)', async selective => {
+  const xml = '<gpx version="1.1" creator="Synthetic" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg><trkpt lat="1" lon="2"><time>2020-01-01T00:00:00.000100Z</time></trkpt><trkpt lat="2" lon="3"><time>2020-01-01T00:00:01.000300Z</time></trkpt></trkseg></trk></gpx>';
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes: selective ? ['Latitude', 'Longitude'] : undefined } });
+  const original = await EventImporterGPX.getFromString(xml, DOMParser, options);
+  const a = original.getFirstActivity(), clock = a.getRecordingTimeline!();
+  const cropped = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(original)), options).getFirstActivity();
+  cropped.cropPrecise!({ start: 0, end: clock.end - clock.start });
+  const source = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(cropped)), options);
+  const zeroShift = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(cropped)), options);
+  zeroShift.transferStreamsFrom!(source);
+  expect(native(zeroShift, 'Latitude').getSamples()).toEqual(native(source, 'Latitude').getSamples());
+  expect(zeroShift.getRecordingTimeline!()).toEqual(source.getRecordingTimeline!());
+
+  for (const end of [1000.2999999999998, 1000.3000000000001]) {
+    const target = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(original)), options).getFirstActivity();
+    const prior = target.getStream('Latitude'), membership = target.getAllStreams().slice();
+    setRecordingTimeline(target, { ...clock, end });
+    expect(() => target.transferStreamsFrom!(source)).toThrow('alignment');
+    expect(target.getStream('Latitude')).toBe(prior);
+    expect(target.getAllStreams()).toEqual(membership);
+
+    if (end < clock.end) expect(() => target.transferStreamsFrom!(source, { alignment: 'absolute' })).toThrow('alignment');
+    else {
+      target.transferStreamsFrom!(source, { alignment: 'absolute' });
+      expect(native(target, 'Latitude').getSamples().map(sample => sample.time)).toEqual([0.1, 1000.3]);
+    }
+  }
+
+  a.transferStreamsFrom!(source);
+  expect(native(a, 'Latitude').getSamples().map(sample => sample.time)).toEqual([0.1, 1000.3]);
+  expect(a.getRecordingTimeline!()).toEqual(clock);
 });

@@ -17,9 +17,15 @@ export function nativeJSONVersion(version: number | undefined): boolean {
   return true;
 }
 
-export function validateNativeDates(json: Pick<ActivityJSONInterface, 'startDate' | 'endDate'>): void {
-  if (!Number.isFinite(json.startDate) || !Number.isFinite(json.endDate) || json.endDate < json.startDate ||
-    +new Date(json.startDate) !== json.startDate || +new Date(json.endDate) !== json.endDate) throw new RangeError('Invalid native JSON dates');
+export function validateNativeDates(json: Pick<ActivityJSONInterface, 'startDate' | 'endDate'>, summaryOnly = false): void {
+  // Historical summary-only records may omit either Date. NaN is the direct
+  // event representation and JSON encodes it as null. No recording clock can
+  // be inferred from that missing evidence.
+  const validDate = (value: number | null | undefined) => summaryOnly && (value == null || Number.isNaN(value)) ||
+    value != null && Number.isFinite(value) && +new Date(value) === value;
+
+  if (!validDate(json.startDate) || !validDate(json.endDate) || Number.isFinite(json.startDate) && Number.isFinite(json.endDate) && json.endDate < json.startDate)
+    throw new RangeError('Invalid native JSON dates');
 }
 
 export function validateNativeSourceRow(row: { startDate: number; endDate: number; sourceDateOffsets?: { start: number; end: number } }): void {
@@ -153,16 +159,8 @@ export function validateNativeEventJSON(json: EventJSONInterface): void {
   const activities = json.activities ?? [];
   requireJSONArray(activities, 10000);
 
-  if (activities.length) validateNativeDates(json);
-  else {
-    // Historical summary-only records may omit either Date. NaN is the direct
-    // event representation and JSON encodes it as null. No recording clock can
-    // be inferred from that missing evidence.
-    const validDate = (value: number | null | undefined) => value == null || Number.isNaN(value) || Number.isFinite(value) && +new Date(value) === value;
-
-    if (!validDate(json.startDate) || !validDate(json.endDate) || Number.isFinite(json.startDate) && Number.isFinite(json.endDate) && json.endDate < json.startDate)
-      throw new RangeError('Invalid native JSON dates');
-  }
+  const summaryOnly = activities.length === 0;
+  validateNativeDates(json, summaryOnly);
 
   if (json.generatedStatTypes !== undefined) validateNativeTypeList(json.generatedStatTypes);
 

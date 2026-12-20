@@ -441,7 +441,7 @@ it.each([false, true])('preserves wholly retained terminal lap and length owners
   expect(native(restored, 'Heart Rate').getSamples().map(sample => sample.id)).toEqual(partial ? [] : ['terminal']);
 });
 
-it.each([undefined, 1234000])('preserves an undated historical summary across repeated native and legacy wire reopening (start=%s)', startDate => {
+it.each([undefined, 0, 1234000])('preserves an undated historical summary across repeated native and legacy wire reopening (start=%s)', startDate => {
   const historical = event(child()).toJSON({ format: 'legacy' });
   // Historical analytics and summary exports may omit both dates or only endDate.
   const summary = { ...historical, startDate, endDate: undefined, activities: [], stats: { 'Average Power': 123 } };

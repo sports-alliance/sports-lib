@@ -178,6 +178,11 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   return Object.freeze(owned);
 }
 
+/** @internal Compare declared source evidence without depending on property order. */
+export function sameSampleEvidence(left?: SampleEvidence, right?: SampleEvidence): boolean {
+  return JSON.stringify(protectEvidence(left ?? {})) === JSON.stringify(protectEvidence(right ?? {}));
+}
+
 function protectTimedValues(values?: NativeTimingEvidence['fractionalCadence']): NativeTimingEvidence['fractionalCadence'] {
   return values && Object.freeze(Array.from(values, ({ time, value, sensorId }) => {
     if (!Number.isFinite(time) || !Number.isFinite(value)) throw new RangeError('Invalid source observation');

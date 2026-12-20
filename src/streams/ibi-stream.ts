@@ -40,12 +40,14 @@ export class IBIStream extends Stream {
 
   /** Replacing data invalidates previous explicit timing. */
   override setData(data: (number | null)[]): this {
-    super.setData(data);
+    return super.setData(data);
+  }
+
+  /** @internal @hidden */
+  protected override clearLegacyTiming(): void {
     this.sampleTimes = undefined;
     this.nullIsInvalid = false;
     this.timing = undefined;
-
-    return this;
   }
 
   override clone(type = this.type): Stream {
@@ -57,6 +59,7 @@ export class IBIStream extends Stream {
     result.revision = this.revision;
     result.native = this.native;
     result.nextEditId = this.nextEditId;
+    result.issuedIds = this.issuedIds;
 
     return result;
   }
@@ -122,6 +125,11 @@ export class IBIStream extends Stream {
     });
 
     return new NativeObservations(beats, timing);
+  }
+
+  /** @internal @hidden */
+  protected override editIntervalSupport(_samples: readonly NativeSample[]): undefined {
+    return undefined;
   }
 
   /** @internal @hidden */

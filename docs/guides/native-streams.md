@@ -72,10 +72,13 @@ throws in strict JavaScript. `setData(values)` is the explicit replacement opera
 streams with explicitly timestamped observations. Built-in native streams expose identity-based `updateSample(id, value, validity?)`,
 `insertSample({ time, value, validity?, evidence? })`, `removeSample(id)` and `replaceSamples(samples)`. An insertion returns its
 stable identity and follows any existing equal-time observations. Replacement inputs must be ordered; unknown or duplicate IDs,
-invalid times and inconsistent validity reject the whole operation before the recording changes. An intentional correction retains
+invalid times and inconsistent validity reject the whole operation before the recording changes. Explicit insertion IDs must be unused;
+replacement IDs must identify an existing observation. Omit an ID to create a new identity. A native recording reserves issued IDs
+through removals, replacements and clones. Legacy `setData()` starts a new regular recording with its historical grid identities. An intentional correction retains
 applicable source evidence and marks its origin `edited`. Zero remains distinct from explicit invalid or missing values. Use the
 optional validity argument to represent a supplied invalid null. Unchanged identified observations in a replacement retain their
-original identity and origin. Structural providers can opt into these methods; legacy callers retain their existing contract.
+original identity and origin. Existing source evidence cannot be replaced under an existing identity. Moving an identified
+observation retains source provenance but invalidates its previous interval support. Structural providers can opt into these methods; legacy callers retain their existing contract.
 
 Raw `IBIStream` edits operate on beat-ending times, retain the raw beat array and validate new supported intervals. Its historical
 `setData()` replacement uses cumulative beat timing. A regular `Stream` with the IBI type remains the separate one-second

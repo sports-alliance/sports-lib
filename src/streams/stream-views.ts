@@ -2,6 +2,7 @@ import { Stream, StreamIntervalSupport, StreamJSONInterface } from './stream';
 import { IBIStream } from './ibi-stream';
 import type { NativeStreamInterface, StreamInterface } from './stream.interface';
 import { copyGrid, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
+import { journalWeakMap } from './recording-edits';
 
 interface InternalReader {
   [streamRead](kind: StreamReadKind): readonly (number | null)[];
@@ -172,6 +173,7 @@ export function ownStream(stream: StreamInterface, owner: symbol): StreamInterfa
   }
 
   if (isInternalStream(stream)) stream.claimBoundaryOwner?.(owner);
+  journalWeakMap(owners, stream);
   owners.set(stream, owner);
 
   return stream;

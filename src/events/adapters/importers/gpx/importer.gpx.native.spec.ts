@@ -352,3 +352,28 @@ it.each([undefined, [DataHeartRate.type]])('keeps continuous fractional GPX timi
   expect(child.getTimer()?.getValue()).toBe(1);
   expect(child.getPause()?.getValue()).toBe(0);
 });
+
+
+it.each([undefined, [DataHeartRate.type]])('retains continuous GPX timing through legacy then precise crops (%p)', async selection => {
+  const sensor = (value: number) => `<gpxtpx:TrackPointExtension><gpxtpx:hr>${value}</gpxtpx:hr></gpxtpx:TrackPointExtension>`;
+
+  for (const [first, middle, last] of [['00.000250', '01.000500', '02.000750'], ['00', '01', '02']]) {
+    const xml = gpx([point(first, undefined, '', sensor(120)), point(middle, undefined, '', sensor(130)), point(last, undefined, '', sensor(140))]);
+    const original = await activity(xml, selection);
+    const direct = original.clone!();
+    direct.cropPrecise!({ start: 1000 - original.getRecordingTimeline!().start, end: 1500 - original.getRecordingTimeline!().start });
+
+    for (const regenerate of [false, true]) {
+      const mixed = original.clone!();
+      ActivityUtilities.cropTime(mixed, new Date(+mixed.startDate + 1000));
+
+      if (regenerate) mixed.recalculate!();
+      mixed.cropPrecise!({ start: 0, end: 500 });
+      expect(mixed.getDuration()?.getValue()).toBe(0.5);
+      expect(mixed.getTimer()?.getValue()).toBe(0.5);
+      expect(mixed.getPause()?.getValue()).toBe(0);
+      expect(mixed.getRecordingTimeline!()).toEqual(direct.getRecordingTimeline!());
+      expect(native(mixed, DataHeartRate.type).getSamples()).toEqual(native(direct, DataHeartRate.type).getSamples());
+    }
+  }
+});

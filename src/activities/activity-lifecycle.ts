@@ -388,6 +388,11 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     if (precise && !whole) {
       setCroppedTiming(activity, duration, active, clock.end - clock.start, hadTimers);
       requalifyCroppedHeartRate(activity);
+    } else if (!whole && !hadTimers && active === (clock.end - clock.start) / 1000) {
+      // Legacy cropping preserves its historical summaries. Retain the known
+      // continuous timer separately so a later precise crop uses the new bounds.
+      const retained = recordingTimeline(activity);
+      fileActiveDuration.set(activity, (retained.end - retained.start) / 1000);
     }
 
     recalculate?.();

@@ -1,3 +1,4 @@
+import { recordingRowBounds } from '../../../../activities/activity-recording-timeline';
 import { DataEnergy } from '../../../../data/data.energy';
 import { DataTimerTime } from '../../../../data/data.timer-time';
 import { DOMParser } from '@xmldom/xmldom';
@@ -434,4 +435,46 @@ it.each([undefined, [DataHeartRate.type]])('keeps authoritative TCX lap statisti
   expect(child.getLaps()).toHaveLength(1);
   expect([DataEnergy.type, DataTimerTime.type, DataDistance.type].map(type => child.getLaps()[0].getStat(type)?.getValue())).toEqual(values);
   expect(child.getLaps()[0].sourceLap).toBeUndefined();
+});
+
+
+it.each([undefined, [DataHeartRate.type]])('preserves both authoritative elapsed TCX endpoints and actual trackpoint bounds (%p)', async selection => {
+  const cases = [
+    { start: '00', timer: 5, endPoint: '02', startMs: 0, endMs: 5000 },
+    { start: '00.000250', timer: 5, endPoint: '02.000750', startMs: 0.25, endMs: 5000.25 },
+    { start: '00.000250', timer: 5.0005, endPoint: undefined, startMs: 0.25, endMs: 5000.75 },
+    { start: '00.000250', timer: 1, endPoint: '02.000750', startMs: 0.25, endMs: 2000.75 },
+    { start: '00.000250', timer: undefined, endPoint: '02.000750', startMs: 0.25, endMs: 2000.75 }
+  ];
+
+  for (const { start, timer, endPoint, startMs, endMs } of cases) {
+    const summary = `${timer === undefined ? '' : `<TotalTimeSeconds>${timer}</TotalTimeSeconds>`}<DistanceMeters>17</DistanceMeters><Calories>31</Calories>`;
+    const tracks = endPoint === undefined ? '' : track(point(start, hr(120) + distance(0)), point(endPoint, hr(140) + distance(17)));
+    const child = await activity([lap(start, summary, tracks)], selection);
+    expect(child.getRecordingTimeline!()).toEqual({ originFractionMs: 0, start: startMs, end: endMs });
+    expect(recordingRowBounds(child, child.getLaps()[0])).toEqual({ start: startMs, end: endMs });
+    const original = child.getLaps()[0].toJSON();
+    const whole = child.clone!();
+    whole.cropPrecise!({ start: 0, end: endMs - startMs });
+    expect(whole.getLaps()[0].sourceLap).toBeUndefined();
+    expect(whole.getLaps()[0].toJSON().stats).toEqual(original.stats);
+
+    if (endMs > 4000) {
+      for (const window of [{ start: 0, end: 2000 }, { start: 3000, end: 4000 }]) {
+        const partial = child.clone!();
+        partial.cropPrecise!(window);
+        expect(partial.getLaps()).toHaveLength(1);
+        const retained = partial.getLaps()[0];
+        expect(retained.sourceLap).toEqual(original);
+        expect(retained.getStat(DataEnergy.type)).toBeUndefined();
+        expect(retained.getStat(DataTimerTime.type)?.getValue()).not.toBe(timer);
+        expect(recordingRowBounds(partial, retained)).toEqual({ start: 0, end: window.end - window.start });
+
+        if (window.start === 3000 && endPoint !== undefined) {
+          expect(native(partial, DataHeartRate.type).getSamples()).toEqual([]);
+          expect(partial.getStreamData(DataHeartRate.type).every(value => value === null)).toBe(true);
+        }
+      }
+    }
+  }
 });

@@ -1,4 +1,4 @@
-import { setRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
+import { recordingRowBounds, setRecordingTimeline, setRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
 import { parseXMLPointTime } from '../xml-native-records';
 import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.error';
 import { ParsingEventLibError } from '../../../../errors/parsing-event-lib.error';
@@ -135,6 +135,13 @@ export class EventImporterTCX {
         this.getCreator(activityElement.getElementsByTagName('Creator')[0]),
         options
       );
+
+      // The lap clock includes both the supplied elapsed endpoint and the last
+      // actual trackpoint, even when a lap contains no Track.
+      const start = recordingRowBounds(activity, laps[0]).start;
+      const end = recordingRowBounds(activity, laps[laps.length - 1]).end;
+
+      if (start !== 0 || end !== +endDate - +startDate) setRecordingTimeline(activity, { originFractionMs: 0, start, end });
 
       // Extract activity stats from laps retrieved
       activity = this.extractAndAssignActivityStatsFromLaps(laps, activity);
@@ -362,9 +369,12 @@ export class EventImporterTCX {
       const speedThreshold = ActivityTypesMoving.getSpeedThreshold(activityType);
       let movingTime = 0;
       let elapsedTime = 0;
-      let timerTime = lapElement.getElementsByTagName('TotalTimeSeconds').length
+
+      const sourceTimerTime = lapElement.getElementsByTagName('TotalTimeSeconds').length
         ? Number(<string>lapElement.getElementsByTagName('TotalTimeSeconds')[0].textContent)
         : 0;
+
+      let timerTime = sourceTimerTime;
 
       const trackPointTime = (point: Element): number => {
         const value = uniqueChild(point, 'Time', [point.namespaceURI || ''])?.textContent;
@@ -469,7 +479,8 @@ export class EventImporterTCX {
       const endDate = new Date(+startDate + elapsedTime * 1000);
       const lap = new Lap(startDate, endDate, lapIndex + 1, LapTypes.AutoLap);
       const lastOffset = Number.isFinite(lastTime) ? lastTime - +startDate + lastFraction : 0;
-      const endOffset = Math.max(startFraction, lastOffset) - (+endDate - +startDate);
+      const suppliedEnd = Number.isFinite(sourceTimerTime) && sourceTimerTime > 0 ? startFraction + sourceTimerTime * 1000 : startFraction;
+      const endOffset = Math.max(lastOffset, suppliedEnd) - (+endDate - +startDate);
 
       if (startFraction !== 0 || endOffset !== 0) setRowRecordingBounds(lap, startFraction, endOffset);
 

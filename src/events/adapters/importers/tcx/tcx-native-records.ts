@@ -1,4 +1,3 @@
-import { setRecordingTimeline } from '../../../../activities/activity-recording-timeline';
 import type { ActivityInterface } from '../../../../activities/activity.interface';
 import { ActivityTypesHelper } from '../../../../activities/activity.types';
 import { DataAltitude } from '../../../../data/data.altitude';
@@ -46,7 +45,6 @@ export function readTCXTracks(laps: readonly Element[]) {
   const points: TCXPoint[] = [];
   let sourceTrackId = 0, hasGpsData = false, nextSegmentId = 0, continuation = 0;
   let terminalTracks: TimedTrack[] = [];
-  let firstPoint: XMLPointTime | undefined, lastPoint: XMLPointTime | undefined;
 
   for (let sourceLapId = 0; sourceLapId < laps.length; sourceLapId++) {
     const timedTracks: TimedTrack[] = [];
@@ -68,10 +66,6 @@ export function readTCXTracks(laps: readonly Element[]) {
           if (!first || compareTime(timing, first) < 0) first = timing;
 
           if (!last || compareTime(timing, last) > 0) last = timing;
-
-          if (sourceLapId === 0 && (!firstPoint || compareTime(timing, firstPoint) < 0)) firstPoint = timing;
-
-          if (sourceLapId === laps.length - 1 && (!lastPoint || compareTime(timing, lastPoint) > 0)) lastPoint = timing;
         }
       }
 
@@ -111,10 +105,7 @@ export function readTCXTracks(laps: readonly Element[]) {
     }
   }
 
-  const firstLapStart = parseXMLPointTime(laps[0]?.getAttribute('StartTime') ?? undefined) ?? firstPoint;
-  const lastLapEnd = lastPoint ?? parseXMLPointTime(laps[laps.length - 1]?.getAttribute('StartTime') ?? undefined);
-
-  return { points, hasGpsData, hasBreaks: nextSegmentId > 0, firstLapStart, lastLapEnd };
+  return { points, hasGpsData, hasBreaks: nextSegmentId > 0 };
 }
 
 type ContinuationOwners = Map<number, Map<string, number>>;
@@ -149,12 +140,7 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
   const times: Date[] = [], eligibleTimes: Date[] = [];
   const precision = points.find(point => point.timing)?.timing?.precisionMs;
   const commonPrecision = points.every(point => !point.timing || point.timing.precisionMs === precision) ? precision : undefined;
-  const dateOrigin = +activity.startDate, duration = +activity.endDate - dateOrigin;
-  const start = source.firstLapStart?.timestamp === dateOrigin ? source.firstLapStart.fraction : 0;
-  const end = source.lastLapEnd ? Math.max(start, duration, source.lastLapEnd.timestamp - dateOrigin + source.lastLapEnd.fraction) : duration;
-
-  if (start !== 0 || end !== duration) setRecordingTimeline(activity, { originFractionMs: 0, start, end });
-  const projectionEnd = duration + 1;
+  const projectionEnd = +activity.endDate - +activity.startDate + 1;
   let hasPower = false, hasDirectCadence = false;
 
   for (let pointIndex = 0; pointIndex < points.length; pointIndex++) {

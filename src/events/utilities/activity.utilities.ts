@@ -2,6 +2,7 @@ import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import { getImportedSensorFillTimes, hasExclusiveImportedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { activityTimeGrid } from '../../activities/activity-time-grid';
+import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
 import { powerIntervals, meanMaxPower } from './power-intervals';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import { DataEvent } from '../../data/data.event';
@@ -3635,6 +3636,8 @@ export class ActivityUtilities {
           return position;
         }, null);
 
+      const recordedDistance = activity.hasStreamData(DataDistance.type) ? activity.getStream(DataDistance.type) : undefined;
+
       if (!activity.hasStreamData(DataDistance.type)) {
         activity.addStream(new Stream(DataDistance.type, streamData));
       }
@@ -3644,7 +3647,9 @@ export class ActivityUtilities {
       }
 
       if (!activity.hasStreamData(DataSpeed.type)) {
-        activity.addStream(speedFromDistance(activity, filteredGrid(activity.getStream(DataDistance.type))));
+        const distance = filteredGrid(activity.getStream(DataDistance.type));
+        const owners = (recordedDistance && tcxSegmentOwners(recordedDistance, distance.length)) ?? tcxSegmentOwners(activity.getStream(DataLatitudeDegrees.type), distance.length);
+        activity.addStream(speedFromDistance(activity, distance, owners));
       }
     }
 
@@ -3914,6 +3919,14 @@ export class ActivityUtilities {
       .forEach(stream => {
         // Recompute from original evidence; neither a previous fill nor a filter supplies occupancy.
         const source = unfilledGrid(stream);
+        const segmented = fillTCXRecordingSegments(stream, source, fillGrid);
+
+        if (segmented && isNativeStream(stream)) {
+          stream.setCompatibilityFill?.(segmented);
+
+          return;
+        }
+
         const native = hasNativeRecording(stream);
         const missing = native ? null : undefined;
         let currentValue = source.find(value => Number.isFinite(value)) ?? missing;
@@ -3958,7 +3971,9 @@ export class ActivityUtilities {
       if (!activity.hasStreamData(type)) continue;
       const stream = activity.getStream(type);
 
-      if (isNativeStream(stream) && stream.getNativeTimingEvidence()?.sourceId?.startsWith('gpx:')) {
+      const sourceId = isNativeStream(stream) ? stream.getNativeTimingEvidence()?.sourceId : undefined;
+
+      if (sourceId?.startsWith('gpx:') || sourceId?.startsWith('tcx:')) {
         activity.removeStream(stream);
         activity.addStream(stream);
         continue;

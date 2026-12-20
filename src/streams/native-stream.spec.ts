@@ -88,6 +88,22 @@ describe('Native stream observations (A70)', () => {
     expect(() => Stream.fromSamples('Power', [], { recordingSegments: [{ id: 0, start: 10, end: 0 }] })).toThrow(RangeError);
   });
 
+  it('owns compact Track/lap identities and preserves independently copied exceptional source evidence', () => {
+    const source = [{ sourceTrackId: 0, sourceLapId: 0, segmentId: 0 }, { sourceTrackId: 2, sourceLapId: 1, segmentId: 1 },
+      { sourceTrackId: 2, sourceLapId: 1, segmentId: 1, sourceId: 'other', coordinateQuality: { hdop: 2 } }];
+
+    const stream = Stream.fromImportedSamples('Latitude', { times: [0, 1000, 2000], values: [0, 1, 2], evidence: source }, { sourceId: 'tcx:Trackpoint/Position/LatitudeDegrees' }, 3);
+    const before = stream.getSamples();
+    expect(before.map(sample => [sample.evidence?.sourceTrackId, sample.evidence?.sourceLapId, sample.evidence?.segmentId])).toEqual([[0, 0, 0], [2, 1, 1], [2, 1, 1]]);
+    expect(before[2].evidence?.coordinateQuality).toEqual({ hdop: 2 });
+    expect(Object.isFrozen(before[0].evidence)).toBe(true);
+    expect(Object.isFrozen(before[2].evidence?.coordinateQuality)).toBe(true);
+    source[0].sourceTrackId = 99;
+    source[2].coordinateQuality!.hdop = 99;
+    expect(stream.clone().getSamples()).toEqual(before);
+    expect(() => Stream.fromSamples('Latitude', [{ time: 0, value: 1, evidence: { sourceTrackId: -1 } }])).toThrow(RangeError);
+  });
+
   it('uses exact uniform timing, even for an acquisition period independent of storage cadence', () => {
     const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 6 };
     const timing: NativeTimingEvidence = { acquisitionClock: clock, nominalFrequencyHz: 6, timestampPrecisionMs: 1 };

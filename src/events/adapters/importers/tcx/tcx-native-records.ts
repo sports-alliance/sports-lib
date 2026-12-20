@@ -1,0 +1,158 @@
+import type { ActivityInterface } from '../../../../activities/activity.interface';
+import { ActivityTypesHelper } from '../../../../activities/activity.types';
+import { DataAltitude } from '../../../../data/data.altitude';
+import { DataCadence } from '../../../../data/data.cadence';
+import { DataDistance } from '../../../../data/data.distance';
+import { DataHeartRate } from '../../../../data/data.heart-rate';
+import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
+import { DataPace } from '../../../../data/data.pace';
+import { DataPower } from '../../../../data/data.power';
+import { DataSpeed } from '../../../../data/data.speed';
+import { DataStrokeRate } from '../../../../data/data.stroke-rate';
+import type { NativeTimingEvidence, SampleEvidence } from '../../../../streams/native-stream';
+import { convertSpeedToPace } from '../../../utilities/helpers';
+import type { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
+import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
+import type { addImportedRecordedColumns } from '../import-observations';
+import { appendXMLObservation, mergeDetachedXMLRecordings, parseXMLPointTime, XMLPointTime, XMLRecording } from '../xml-native-records';
+import { getTCXTrackPoints, getTCXTracks, uniqueChild } from './tcx.compatibility';
+import { readTCXPoint } from './importer.tcx.mapper';
+
+interface TCXPoint {
+  element: Element;
+  timing?: XMLPointTime;
+  sourceTrackId: number;
+  sourceLapId: number;
+  segmentId: number;
+}
+
+/** A new Track in the same lap is a recording break. The first Track in a
+ * subsequent lap continues the preceding recording group. */
+export function readTCXTracks(laps: readonly Element[]) {
+  const points: TCXPoint[] = [];
+  let segmentId = 0, sourceTrackId = 0, hasGpsData = false;
+
+  for (let sourceLapId = 0; sourceLapId < laps.length; sourceLapId++) {
+    const tracks = getTCXTracks(laps[sourceLapId]);
+
+    for (let trackIndex = 0; trackIndex < tracks.length; trackIndex++, sourceTrackId++) {
+      if (trackIndex > 0) segmentId++;
+
+      for (const element of getTCXTrackPoints(tracks[trackIndex])) {
+        const namespace = element.namespaceURI || '';
+        const time = uniqueChild(element, 'Time', [namespace]);
+        hasGpsData ||= !!uniqueChild(element, 'Position', [namespace]);
+        points.push({ element, timing: parseXMLPointTime(time?.textContent ?? undefined), segmentId, sourceLapId, sourceTrackId });
+      }
+    }
+  }
+
+  return { points, hasGpsData, hasBreaks: segmentId > 0 };
+}
+
+/** Retain recorded observations before projection. Only requested fields receive columns. */
+export function addTCXRecordedStreams(activity: ActivityInterface, source: ReturnType<typeof readTCXTracks>, corosDirectSpeed: boolean,
+  allowed: ReadonlySet<string> | undefined, attach: typeof addImportedRecordedColumns, retain: typeof retainImportedSourceEvidence,
+  captureFillTimes: typeof captureImportedSensorFillTimes): void {
+  const { points, hasBreaks } = source;
+  const recordings = new Map<string, XMLRecording>();
+  const suppressed = new Map<string, XMLRecording>();
+  const untimed = new Set<string>();
+  const segments = new Map<number, { start: number; end: number }>();
+  const times: Date[] = [], eligibleTimes: Date[] = [];
+  const precision = points.find(point => point.timing)?.timing?.precisionMs;
+  const commonPrecision = points.every(point => !point.timing || point.timing.precisionMs === precision) ? precision : undefined;
+  let hasPower = false, hasDirectCadence = false;
+
+  for (let pointIndex = 0; pointIndex < points.length; pointIndex++) {
+    const { element, timing, sourceTrackId, sourceLapId, segmentId } = points[pointIndex];
+    const { fields, quality, directCadence } = readTCXPoint(element, corosDirectSpeed);
+    hasDirectCadence ||= directCadence;
+    const time = timing ? timing.timestamp - +activity.startDate + timing.fraction : NaN;
+    const index = Math.round(time / 1000);
+    const usableTime = !!timing && Number.isSafeInteger(index) && index >= 0 && index < 0xffffffff;
+
+    if (!usableTime) {
+      for (const [type, { primary }] of fields) {
+        if ((!allowed || allowed.has(type)) && primary?.validity === 'valid') untimed.add(type);
+      }
+
+      continue;
+    }
+
+    const bounds = segments.get(segmentId);
+
+    if (bounds) {
+      bounds.start = Math.min(bounds.start, time);
+      bounds.end = Math.max(bounds.end, time);
+    } else segments.set(segmentId, { start: time, end: time });
+
+    const evidence: SampleEvidence = { sourceTrackId, sourceLapId, segmentId: hasBreaks ? segmentId : undefined,
+      precisionMs: commonPrecision === undefined ? timing.precisionMs : undefined };
+
+    const timestamp = new Date(timing.timestamp);
+    times.push(timestamp);
+    let eligible = false;
+
+    for (const [type, { primary, alternatives }] of fields) {
+      eligible ||= primary?.validity === 'valid' || type === DataHeartRate.type && primary?.value === 0;
+      hasPower ||= type === DataPower.type && primary?.validity === 'valid';
+
+      if (allowed && !allowed.has(type)) continue;
+      const sampleEvidence = quality && (type === DataLatitudeDegrees.type || type === DataLongitudeDegrees.type) ? { ...evidence, coordinateQuality: quality } : evidence;
+
+      if (primary) appendXMLObservation(recordings, type, primary, time, sampleEvidence, pointIndex);
+
+      for (const alternative of alternatives) appendXMLObservation(suppressed, type, alternative, time, sampleEvidence, pointIndex, true);
+    }
+
+    if (eligible) eligibleTimes.push(timestamp);
+  }
+
+  const recordingSegments = hasBreaks ? Array.from(segments, ([id, extent]) => ({ id, ...extent })) : undefined;
+
+  const order = [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataDistance.type, DataAltitude.type,
+    ...(hasDirectCadence ? [DataCadence.type, DataHeartRate.type] : [DataHeartRate.type, DataCadence.type]), DataSpeed.type, DataPace.type, DataPower.type];
+
+  for (const type of order) {
+    if (allowed && !allowed.has(type)) continue;
+
+    if (type === DataPace.type) {
+      // Pace is a compatibility calculation from the actual recorded Speed stream.
+      if (activity.hasStreamData(DataSpeed.type)) {
+        const pace = activity.createStream(type);
+        pace.setData(activity.getStreamData(DataSpeed.type).map(value => value === null ? null : convertSpeedToPace(value)));
+        activity.addStream(pace);
+      }
+
+      continue;
+    }
+
+    const recording = recordings.get(type), alternative = suppressed.get(type);
+    const evidenceType = type === DataCadence.type && ActivityTypesHelper.usesStrokeRate(activity.type) ? DataStrokeRate.type : type;
+    const timing: NativeTimingEvidence = { sourceId: recording?.sourceId ?? alternative?.sourceId, timestampPrecisionMs: commonPrecision, recordingSegments };
+
+    if (!recording?.hasValid && !recording?.hasHeartRateZero) {
+      if (recording) retain(activity, evidenceType, alternative ? mergeDetachedXMLRecordings(recording, alternative) : recording, timing);
+      else if (alternative) retain(activity, evidenceType, alternative, timing);
+      // Existing valid untimed fields established an empty compatibility stream.
+
+      if (untimed.has(type)) activity.addStream(activity.createStream(type));
+      continue;
+    }
+
+    if (alternative) retain(activity, evidenceType, alternative, { ...timing, sourceId: alternative.sourceId });
+    const stream = attach(activity, type, recording, timing);
+
+    if (stream && recording.hasHeartRateZero) {
+      const projection = stream.getUnfilteredData().slice();
+      stream.forEachSample((value, time, _id, validity) => {
+        if (validity !== 'missing') projection[Math.round(time / 1000)] = validity === 'valid' || value === 0 ? value : null;
+      });
+      stream.setCompatibilityTransform(projection);
+    }
+  }
+
+  captureFillTimes(activity, hasPower ? times : eligibleTimes);
+}

@@ -1225,7 +1225,7 @@ refresh dependent summaries.
 TCX also recovers recorded speed when a trackpoint directly contains a single `TPX` in the
 `http://www.garmin.com/xmlschemas/ActivityExtension/v2` namespace but omits the `Extensions` wrapper.
 Its directly owned `Speed` must be a finite, nonnegative number; zero is retained, and ambiguous or invalid
-values stay missing. Normal wrapped extensions retain precedence. This compatibility path applies only to speed,
+values stay absent from the valid compatibility stream. Supplied invalid scalars remain identifiable as native evidence. Normal wrapped extensions retain precedence. This compatibility path applies only to speed,
 using the existing canonical `Speed` (m/s), derived `Pace`, and summary calculations; it does not recover unwrapped
 power or cadence or supply missing TSS calibration. Canonical names, units, and native JSON schemas are unchanged.
 Previously omitted observations require reparsing the original TCX and refreshing consuming summaries; restoring
@@ -1233,7 +1233,7 @@ saved activity JSON cannot recover them.
 
 Compatibility scalars must contain only numeric text and optional XML namespace declarations. Attributes such as
 `unit="km/h"` cannot silently become m/s, and competing `TPX` or `Speed` elements in other namespaces prevent
-unwrapped recovery. Existing standard wrapped-field handling is unchanged.
+unwrapped recovery. Recognized standard wrapped fields retain their existing precedence and units.
 
 Two further TCX layouts are supported with standard fields retaining precedence:
 
@@ -1255,6 +1255,8 @@ distance remain independent; recovered speed can change moving time and speed su
 can change terrain-derived metrics. No TSS calibration is invented. Canonical metric tokens, units and JSON
 schemas remain unchanged. Reparse original
 TCX files and refresh dependent summaries to recover historical omissions; no token migration is required.
+
+TCX imports preserve native fractional point times, ordered duplicates, atomic original positions, recorded cumulative distances and eligible sensor fields. Original Track and lap identities are retained; separate Tracks inside the same lap interrupt native sampling and compatibility sensor filling or distance-derived speed across the break. An ordinary lap boundary alone does not interrupt the recording. Explicit invalid scalar readings remain available as native evidence and omitted fields retain previously supplied complementary readings. Eligible suppressed source fields are accessible separately, with the established compatibility precedence. See [native TCX observations](native-streams.md#tcx-observations). Reparse source TCX files to recover this evidence from older compatibility JSON.
 
 ### TCX source laps
 

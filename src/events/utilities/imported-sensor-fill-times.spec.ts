@@ -68,14 +68,12 @@ describe.each([['TCX', tcxActivity], ['GPX', gpxActivity], ['FIT', fitActivity]]
 
     for (let repeat = 0; repeat < 3; repeat++) {
       expect(activity.getStreamData(DataHeartRate.type)).toEqual(filledHeartRate);
-      expect(activity.generateTimeStream().getData()).toEqual(format === 'FIT' || format === 'GPX' && selective ? [0, null, null, null, 4, null, null] : filledTime);
+      expect(activity.generateTimeStream().getData()).toEqual(format === 'GPX' && !selective ? filledTime : [0, null, null, null, 4, null, null]);
       const heartRate = activity.getStream(DataHeartRate.type);
       expect(recordedGrid(heartRate)).toEqual(rawHeartRate);
 
-      if (format !== 'TCX') {
-        if (!isInternalStream(heartRate) || !hasNativeRecording(heartRate)) throw new Error('Expected native HR recording');
-        expect(heartRate.getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 100], [4000, 110]]);
-      }
+      if (!isInternalStream(heartRate) || !hasNativeRecording(heartRate)) throw new Error('Expected native HR recording');
+      expect(heartRate.getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 100], [4000, 110]]);
 
       expect(activity.getStreamData(DataPower.type)).toEqual(rawPower);
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);

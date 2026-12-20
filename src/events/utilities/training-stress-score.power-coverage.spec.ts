@@ -69,11 +69,8 @@ const clearDerivedPower = (activity: Awaited<ReturnType<typeof parse>>) => {
 };
 
 describe.each(['FIT', 'TCX', 'GPX'] as const)('%s recorded positive-power coverage', format => {
-  const duplicateMissing: Coverage[] = ['duplicate-missing'];
-
-  // FIT and GPX retain observations through complementary same-timestamp records.
-  // TCX still uses its existing last-record behavior.
-  it.each(['single', 'short', 'gappy', ...(format === 'TCX' ? duplicateMissing : [])] satisfies Coverage[])(
+  // All three importers retain observations through complementary same-timestamp records.
+  it.each(['single', 'short', 'gappy'] satisfies Coverage[])(
     'does not promote missing power fields into complete NP windows: %s', async coverage => {
       const activity = await parse(format, coverage);
       const displayPower = activity.getStreamData(DataPower.type).slice();
@@ -88,7 +85,7 @@ describe.each(['FIT', 'TCX', 'GPX'] as const)('%s recorded positive-power covera
       }
     });
 
-  it.each(['complete', 'thirty', 'one-gap', 'zero', ...(format === 'TCX' ? [] : duplicateMissing)] satisfies Coverage[])(
+  it.each(['complete', 'thirty', 'one-gap', 'zero', 'duplicate-missing'] satisfies Coverage[])(
     'calculates NP only from complete recorded windows: %s', async coverage => {
       const activity = await parse(format, coverage);
       for (let repeat = 0; repeat < 2; repeat++) {

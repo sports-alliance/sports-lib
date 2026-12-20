@@ -1,7 +1,7 @@
 # Native timestamped activity streams (24.0 foundation)
 
 The native stream foundation introduces activity-relative milliseconds and preserves supplied observations before
-projection. FIT and GPX activity imports now retain native observations and source evidence. Other import adapters,
+projection. FIT, GPX and TCX activity imports now retain native observations and source evidence. Other import adapters,
 editing, transfer and versioned native JSON are continuing data-preservation work. Existing calculations still use
 their established compatibility representations pending the native calculation migration.
 
@@ -139,6 +139,14 @@ remain the original source for that migration. Invalid-only and quality-only sou
 `ActivityUtilities.getImportedSourceEvidence(activity, type)` without creating a usable stream. Original GPX files are
 required to recover this information from saved compatibility JSON. GPX route parsing and export retain their existing
 contracts.
+
+## TCX observations
+
+TCX activity imports retain source timestamps, including available fractional milliseconds, and original ordered duplicate fields. Activity and lap dates retain their millisecond compatibility contract. A supplied cumulative distance is recorded in metres. Latitude and longitude are an atomic position pair, including stationary zero coordinates, with supplied malformed or incomplete pairs retained as invalid evidence. For directly owned Position quality fields the importer retains numeric `HorizontalAccuracy` and `VerticalAccuracy` (metres), `HDOP`, `VDOP`, `PDOP`, `Satellites` and scalar `Fix` when available. It does not infer a fix or accuracy from the coordinates.
+
+Each timed observation retains its zero-based `sourceTrackId` within the activity and `sourceLapId`. For activity recordings with multiple Tracks inside a lap, `segmentId` and `getNativeTimingEvidence().recordingSegments` identify structural continuity groups and bounds. An ordinary lap boundary alone continues the group. Native custom sampling respects the original Track breaks. Compatibility sensor filling is local to the same group, and existing distance-derived speed intervals do not bridge Track breaks or explicit invalid distance observations. The precise native distance calculation and geographic movement engine remain scheduled for calculation migration.
+
+Direct valid cadence retains precedence over the wrapped RunCadence alternative. Recorded TPX speed retains precedence over eligible exporter-specific speed layouts, including the recognized COROS km/h conversion. Native source observations preserve genuine zero power, cadence and speed, explicit invalid readings and field omission separately. Eligible suppressed alternatives and invalid-only fields are readable through `ActivityUtilities.getImportedSourceEvidence(activity, type)`. The activity's existing cadence-to-stroke-rate semantics apply to native recordings and detached evidence. Saved projected activity JSON remains readable. Reparse original TCX to recover native evidence and refresh dependent summaries.
 
 ## Checkpoint comparisons
 

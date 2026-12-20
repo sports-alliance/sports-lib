@@ -14,12 +14,9 @@ import type { SampleInfo } from '../sample-info.interface';
 import { CLUETRUST_HEART_RATE, GPX_POINT_EVIDENCE, GPX_RECORDED_SPEED } from './gx-parser';
 import type { GPXPointEvidence } from './gpx-point-evidence';
 
-export interface GPXObservation {
-  value: number | null;
-  validity: 'valid' | 'invalid' | 'missing';
-  sourceId: string;
-  ordinal?: number;
-}
+import type { XMLObservation } from '../xml-native-records';
+
+type GPXObservation = XMLObservation;
 
 type GPXReadings = GPXObservation | GPXObservation[] | undefined;
 

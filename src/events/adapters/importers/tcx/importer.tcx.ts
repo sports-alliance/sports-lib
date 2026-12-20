@@ -1,4 +1,3 @@
-import { DataPower } from '../../../../data/data.power';
 import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.error';
 import { ParsingEventLibError } from '../../../../errors/parsing-event-lib.error';
 import { Event } from '../../../event';
@@ -21,14 +20,15 @@ import { DataSpeedAvg } from '../../../../data/data.speed-avg';
 import { LapTypes } from '../../../../laps/lap.types';
 import { ImporterSuuntoDeviceNames } from '../suunto/importer.suunto.device.names';
 import { ActivityInterface } from '../../../../activities/activity.interface';
-import { getTCXSampleMapper } from './importer.tcx.mapper';
-import { findTCXDirectCadence, findTCXSpeed, getTCXActivitySource, hasCorosDirectSpeed } from './tcx.compatibility';
+import { findTCXDirectCadence, findTCXSpeed, getTCXActivitySource, getTCXTrackPoints, getTCXTracks, hasCorosDirectSpeed, uniqueChild } from './tcx.compatibility';
 import { EventUtilities } from '../../../utilities/event.utilities';
-import { convertSpeedToPace, convertSpeedToSwimPace, isNumber } from '../../../utilities/helpers';
+import { convertSpeedToPace, convertSpeedToSwimPace } from '../../../utilities/helpers';
 import { DataMovingTime } from '../../../../data/data.moving-time';
 import { DataTimerTime } from '../../../../data/data.timer-time';
-import { findLapExtensionValue, findTrackPointExtensionValue } from './utils.tcx';
+import { findLapExtensionValue } from './utils.tcx';
 import { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
+import { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
+import { addImportedRecordedColumns } from '../import-observations';
 import { DataTotalCycles } from '../../../../data/data-total-cycles';
 import { DataPaceAvg } from '../../../../data/data.pace-avg';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
@@ -44,7 +44,6 @@ import { DataCadence } from '../../../../data/data.cadence';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import {
   getStreamSelectionFromOptions,
-  isStreamTypeAllowedForImport,
   pruneActivityStreamsBySelection
 } from '../../../../streams/stream.selection';
 
@@ -69,7 +68,8 @@ export class EventImporterTCX {
   }
 
   /** Import TCX using whole-lap track bounds for elapsed time and the recorded
-   * timer for active duration, retaining a valid explicit lap start. Resolve known sport aliases
+   * timer for active duration, retaining a valid explicit lap start. Preserve original point
+   * observations, Track/lap identities and fractional timestamps before projection. Resolve known sport aliases
    * to their canonical type and preserve unrecognized or absent sports as Unknown Sport.
    * By default, infer indoor sports from missing positions per activity before filtering streams.
    * Set `tcx.inferIndoorWithoutPosition` to false to keep the resolved sport.
@@ -85,155 +85,89 @@ export class EventImporterTCX {
    * A source lap belongs directly to its activity in the same TCX namespace and needs no track.
    * With activities present, reject with `EVENT_EMPTY_ERROR` if all lack source laps or
    * `PARSING_LIB_ERROR` if only some do. Neither case returns a partial event. */
-  static getFromXML(
+  static async getFromXML(
     xml: Document,
     options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
     name = 'New Event'
   ): Promise<EventInterface> {
-    return new Promise(resolve => {
-      const streamSelection = getStreamSelectionFromOptions(options);
-      const sources = Array.from(
-        xml.getElementsByTagName('TrainingCenterDatabase')[0].getElementsByTagName('Activity'),
-        getTCXActivitySource
-      );
+    const { addTCXRecordedStreams, readTCXTracks } = await import('./tcx-native-records');
+    const streamSelection = getStreamSelectionFromOptions(options);
 
-      // Check source laps before aggregation can omit zero-duration laps.
-      const laplessCount = sources.filter(source => source.lapElements.length === 0).length;
-      if (laplessCount > 0) {
-        if (laplessCount === sources.length) {
-          throw new EmptyEventLibError('No laps found in TCX activities');
-        }
-        throw new ParsingEventLibError('Incomplete TCX file with missing laps in some activities');
+    const sources = Array.from(
+      xml.getElementsByTagName('TrainingCenterDatabase')[0].getElementsByTagName('Activity'),
+      getTCXActivitySource
+    );
+
+    // Check source laps before aggregation can omit zero-duration laps.
+    const laplessCount = sources.filter(source => source.lapElements.length === 0).length;
+
+    if (laplessCount > 0) {
+      if (laplessCount === sources.length) {
+        throw new EmptyEventLibError('No laps found in TCX activities');
       }
 
-      const activities: ActivityInterface[] = sources.map(({ activityElement, lapElements }) => {
-        // Getting activity type
-        const resolvedActivityType = ActivityTypesHelper.resolveActivityType(activityElement.getAttribute('Sport'));
-        const activityType = resolvedActivityType && Object.values(ActivityTypes).includes(resolvedActivityType)
-          ? resolvedActivityType
-          : ActivityTypes.unknown;
+      throw new ParsingEventLibError('Incomplete TCX file with missing laps in some activities');
+    }
 
-        // TCX begins with laps, get them
-        const corosDirectSpeed = hasCorosDirectSpeed(activityElement);
-        const laps = this.getLaps(lapElements, activityType, corosDirectSpeed);
+    const activities: ActivityInterface[] = sources.map(({ activityElement, lapElements }) => {
+      // Getting activity type
+      const resolvedActivityType = ActivityTypesHelper.resolveActivityType(activityElement.getAttribute('Sport'));
 
-        // Create activity
-        const startDate = laps[0].startDate;
-        const endDate = laps[laps.length - 1].endDate;
+      const activityType = resolvedActivityType && Object.values(ActivityTypes).includes(resolvedActivityType)
+        ? resolvedActivityType
+        : ActivityTypes.unknown;
 
-        let activity = new Activity(
-          startDate,
-          endDate,
-          activityType,
-          this.getCreator(<any>activityElement.getElementsByTagName('Creator')[0]),
-          options
-        );
+      // TCX begins with laps, get them
+      const corosDirectSpeed = hasCorosDirectSpeed(activityElement);
+      const laps = this.getLaps(lapElements, activityType, corosDirectSpeed);
 
-        // Extract activity stats from laps retrieved
-        activity = this.extractAndAssignActivityStatsFromLaps(laps, activity);
+      // Create activity
+      const startDate = laps[0].startDate;
+      const endDate = laps[laps.length - 1].endDate;
 
-        // Extract activity stats provided by the root tcx file
-        activity = this.extractAndAssignActivityStatsFromTcxRootDef(activityElement, activity);
+      let activity = new Activity(
+        startDate,
+        endDate,
+        activityType,
+        this.getCreator(activityElement.getElementsByTagName('Creator')[0]),
+        options
+      );
 
-        // Creates a array of track points elements
-        let hasGpsData = false;
-        const trackPointElements = lapElements.reduce(
-          (trackPointElementArray: Element[], lapElement) => {
-            Array.from(lapElement.getElementsByTagName('Trackpoint')).forEach(trackPointElement => {
-              trackPointElementArray.push(trackPointElement);
-              if (!hasGpsData) {
-                hasGpsData = !!trackPointElement.getElementsByTagName('Position')[0];
-              }
-            });
-            return trackPointElementArray;
-          },
-          []
-        );
+      // Extract activity stats from laps retrieved
+      activity = this.extractAndAssignActivityStatsFromLaps(laps, activity);
 
-        if (options.tcx?.inferIndoorWithoutPosition !== false) {
-          activity = this.updateActivityTypeCaseIndoor(hasGpsData, activity);
-        }
+      // Extract activity stats provided by the root tcx file
+      activity = this.extractAndAssignActivityStatsFromTcxRootDef(activityElement, activity);
 
-        if (
-          !activity.getDistance()?.getValue() &&
-          trackPointElements.length &&
-          trackPointElements[trackPointElements.length - 1].getElementsByTagName('DistanceMeters')[0]
-        ) {
-          // If the distance from laps is 0 and there is a last track-point with distance use that
-          activity.setDistance(
-            new DataDistance(
-              Number(
-                trackPointElements[trackPointElements.length - 1].getElementsByTagName('DistanceMeters')[0].textContent
-              )
-            )
-          );
-        }
+      const source = readTCXTracks(lapElements);
 
-        // Setup sample info which could be use when getting sample values
-        const hasPowerMeter =
-          trackPointElements.findIndex(trackPointElement =>
-            Number.isFinite(findTrackPointExtensionValue(trackPointElement.childNodes, 'Watts'))
-          ) !== -1;
-        const samplesInfo = { hasPowerMeter, corosDirectSpeed };
+      if (options.tcx?.inferIndoorWithoutPosition !== false) {
+        activity = this.updateActivityTypeCaseIndoor(source.hasGpsData, activity);
+      }
 
-        // The original mapper created streams before checking sample times.
-        // Preserve that order even when no direct reading can be placed on the timeline.
-        const hasDirectCadence =
-          isStreamTypeAllowedForImport(DataCadence.type, streamSelection) &&
-          trackPointElements.some(point => findTCXDirectCadence(point) !== null);
+      const lastPoint = source.points[source.points.length - 1]?.element;
+      const lastDistance = lastPoint && uniqueChild(lastPoint, 'DistanceMeters', [lastPoint.namespaceURI || '']);
 
-        const mappings = getTCXSampleMapper(hasDirectCadence).filter(mapping =>
-          isStreamTypeAllowedForImport(mapping.dataType, streamSelection)
-        );
-        mappings.forEach(sampleMapping => {
-          const subjectTrackPointElements = trackPointElements.filter(element => {
-            return (
-              (sampleMapping.dataType === DataPower.type && hasPowerMeter) ||
-              isNumber(sampleMapping.getSampleValue(element, samplesInfo))
-            );
-          });
-          if (subjectTrackPointElements.length) {
-            if (activity.hasStreamData(sampleMapping.dataType)) {
-              return;
-            }
-            activity.addStream(activity.createStream(sampleMapping.dataType));
-            subjectTrackPointElements.forEach((subjectTrackPointElement: any) => {
-              if (!subjectTrackPointElement.getElementsByTagName('Time')[0]) {
-                return;
-              }
+      if (!activity.getDistance()?.getValue() && lastDistance) {
+        activity.setDistance(new DataDistance(Number(lastDistance.textContent)));
+      }
 
-              const time = new Date(subjectTrackPointElement.getElementsByTagName('Time')[0].textContent);
-              const index = activity.getDateIndex(time);
-              // Unusable timestamps never contributed an indexed reading to the legacy grid.
+      addTCXRecordedStreams(activity, source, corosDirectSpeed, streamSelection?.importAllowSet, addImportedRecordedColumns,
+        retainImportedSourceEvidence, captureImportedSensorFillTimes);
 
-              if (!Number.isSafeInteger(index) || index < 0 || index >= 0xffffffff) return;
-              activity.addDataToStream(
-                sampleMapping.dataType,
-                time,
-                <number>sampleMapping.getSampleValue(subjectTrackPointElement, samplesInfo)
-              );
-            });
-          }
-        });
-        if (activity.hasStreamData(DataPower.type) && activity.getStreamData(DataPower.type).some(isNumber)) {
-          captureImportedSensorFillTimes(activity, trackPointElements.flatMap(point => {
-            const time = point.getElementsByTagName('Time')[0];
-            return time ? [new Date(time.textContent || '')] : [];
-          }));
-        }
-        return activity;
-      });
-
-      // Init the event
-      const event = new Event(name, activities[0].startDate, activities[activities.length - 1].endDate, FileType.TCX);
-      activities.forEach(activity => event.addActivity(activity));
-
-      EventUtilities.generateStatsForAll(event);
-      event.getActivities().forEach(activity => {
-        pruneActivityStreamsBySelection(activity, streamSelection);
-      });
-      resolve(event);
+      return activity;
     });
+
+    // Init the event
+    const event = new Event(name, activities[0].startDate, activities[activities.length - 1].endDate, FileType.TCX);
+    activities.forEach(activity => event.addActivity(activity));
+
+    EventUtilities.generateStatsForAll(event);
+    event.getActivities().forEach(activity => {
+      pruneActivityStreamsBySelection(activity, streamSelection);
+    });
+
+    return event;
   }
 
   private static updateActivityTypeCaseIndoor(hasGpsData: boolean, activity: Activity): Activity {
@@ -400,7 +334,7 @@ export class EventImporterTCX {
     return activity;
   }
 
-  private static getCreator(creatorElement?: HTMLElement): CreatorInterface {
+  private static getCreator(creatorElement?: Element): CreatorInterface {
     const creator: CreatorInterface = new Creator('Unknown Device');
     if (!creatorElement) {
       return creator;
@@ -430,12 +364,15 @@ export class EventImporterTCX {
         : 0;
 
       const trackPointTime = (point: Element): number => {
-        const value = point.getElementsByTagName('Time')[0]?.textContent;
+        const value = uniqueChild(point, 'Time', [point.namespaceURI || ''])?.textContent;
+
         return value ? new Date(value).getTime() : NaN;
       };
-      const trackElements = Array.from(lapElement.getElementsByTagName('Track'));
+
+      const trackElements = getTCXTracks(lapElement);
       let firstTime = Infinity, lastTime = -Infinity;
-      for (const track of trackElements) for (const point of Array.from(track.getElementsByTagName('Trackpoint'))) {
+
+      for (const track of trackElements) for (const point of getTCXTrackPoints(track)) {
         const time = trackPointTime(point);
         if (Number.isFinite(time)) {
           firstTime = Math.min(firstTime, time);
@@ -458,7 +395,7 @@ export class EventImporterTCX {
       // Moving-time intervals remain local to each Track; never bridge a pause.
       const trackSpeeds: number[] = [];
       trackElements.forEach(trackElement => {
-        const trackPointsElements = Array.from(trackElement.getElementsByTagName('Trackpoint'));
+        const trackPointsElements = getTCXTrackPoints(trackElement);
 
         // Parsing each track points to determine moving speed
         trackPointsElements.forEach((trackPointElement: Element, index: number) => {

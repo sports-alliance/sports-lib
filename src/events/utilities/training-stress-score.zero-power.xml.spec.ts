@@ -87,9 +87,7 @@ async function parse(format: 'TCX' | 'GPX', coverage: Coverage) {
 }
 
 describe.each(['TCX', 'GPX'] as const)('%s zero-power source evidence', format => {
-  const duplicateMissing: Coverage[] = ['duplicate-missing'];
-
-  it.each(['complete', 'thirty', 'delayed', 'positive', ...(format === 'GPX' ? duplicateMissing : [])] satisfies Coverage[])(
+  it.each(['complete', 'thirty', 'delayed', 'positive', 'duplicate-missing'] satisfies Coverage[])(
     'uses complete recorded windows, including shifted grids and positive power: %s',
     async coverage => {
       const activity = await parse(format, coverage);
@@ -115,7 +113,7 @@ describe.each(['TCX', 'GPX'] as const)('%s zero-power source evidence', format =
     }
   );
 
-  it.each(['short', 'single', 'gappy', 'missing', 'invalid', 'blank', ...(format === 'TCX' ? duplicateMissing : [])] satisfies Coverage[])(
+  it.each(['short', 'single', 'gappy', 'missing', 'invalid', 'blank'] satisfies Coverage[])(
     'never treats padding as a complete recorded zero window: %s',
     async coverage => {
       const activity = await parse(format, coverage);

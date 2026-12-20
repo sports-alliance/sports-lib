@@ -11,6 +11,9 @@ export interface SampleEvidence {
   readonly sourceId?: string;
   readonly sensorId?: string;
   readonly segmentId?: string | number;
+  /** Original TCX Track and lap ordinals, independent of recording continuity groups. */
+  readonly sourceTrackId?: number;
+  readonly sourceLapId?: number;
   readonly discontinuityBefore?: boolean;
   readonly precisionMs?: number;
   readonly acquisitionPosition?: number;
@@ -134,7 +137,7 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   const { interval, coordinateQuality } = evidence;
 
   const owned = {
-    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'discontinuityBefore', 'precisionMs', 'acquisitionPosition', 'sourceCounter', 'sourceTime128']),
+    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'discontinuityBefore', 'precisionMs', 'acquisitionPosition', 'sourceCounter', 'sourceTime128']),
     interval: interval && Object.freeze(copyFields(interval, ['direction', 'durationMs'])),
     coordinateQuality: coordinateQuality && Object.freeze(copyFields(coordinateQuality, ['horizontalAccuracy', 'verticalAccuracy', 'hdop', 'vdop', 'pdop', 'satellites', 'fix']))
   };
@@ -147,6 +150,10 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
 
   if (owned.precisionMs !== undefined && !positiveFinite(owned.precisionMs))
     throw new RangeError('Invalid sample precision');
+
+  if (owned.sourceTrackId !== undefined && (!Number.isSafeInteger(owned.sourceTrackId) || owned.sourceTrackId < 0) ||
+      owned.sourceLapId !== undefined && (!Number.isSafeInteger(owned.sourceLapId) || owned.sourceLapId < 0))
+    throw new RangeError('Invalid source track or lap identity');
 
   if (owned.acquisitionPosition !== undefined && !Number.isSafeInteger(owned.acquisitionPosition))
     throw new RangeError('Invalid acquisition position');
@@ -236,13 +243,30 @@ class ScalarSampleEvidence {
   private time128?: Uint8Array;
   private accuracy?: Float64Array;
   private sensors?: (string | undefined)[];
+  private tracks?: Int32Array;
+  private laps?: Int32Array;
+  private segments?: Int32Array;
 
   constructor(private readonly length: number) {}
 
   add(index: number, evidence: SampleEvidence): boolean {
-    const { sourceCounter, sourceTime128, coordinateQuality, sensorId } = evidence;
+    const { sourceCounter, sourceTime128, coordinateQuality, sensorId, sourceTrackId, sourceLapId, segmentId } = evidence;
 
-    if (evidence.sourceId !== undefined || evidence.segmentId !== undefined || evidence.discontinuityBefore !== undefined ||
+    // Ordinary TCX track ownership is dense. Retain the identifiers without a per-observation object.
+    if (sourceTrackId !== undefined && sourceLapId !== undefined && Number.isInteger(sourceTrackId) && Number.isInteger(sourceLapId) &&
+      sourceTrackId >= 0 && sourceTrackId <= 0x7fffffff && sourceLapId >= 0 && sourceLapId <= 0x7fffffff &&
+      (segmentId === undefined || Number.isInteger(segmentId) && Number(segmentId) >= 0 && Number(segmentId) <= 0x7fffffff) &&
+      evidence.sourceId === undefined && evidence.discontinuityBefore === undefined && evidence.precisionMs === undefined &&
+      evidence.acquisitionPosition === undefined && !evidence.interval && sourceCounter === undefined && sourceTime128 === undefined && !coordinateQuality && sensorId === undefined) {
+      (this.tracks ??= new Int32Array(this.length).fill(-1))[index] = sourceTrackId;
+      (this.laps ??= new Int32Array(this.length).fill(-1))[index] = sourceLapId;
+
+      if (segmentId !== undefined) (this.segments ??= new Int32Array(this.length).fill(-1))[index] = Number(segmentId);
+
+      return true;
+    }
+
+    if (evidence.sourceId !== undefined || evidence.segmentId !== undefined || evidence.sourceTrackId !== undefined || evidence.sourceLapId !== undefined || evidence.discontinuityBefore !== undefined ||
       evidence.precisionMs !== undefined || evidence.acquisitionPosition !== undefined || evidence.interval ||
       coordinateQuality && (!Number.isFinite(coordinateQuality.horizontalAccuracy) || coordinateQuality.verticalAccuracy !== undefined ||
         coordinateQuality.hdop !== undefined || coordinateQuality.vdop !== undefined || coordinateQuality.pdop !== undefined || coordinateQuality.satellites !== undefined || coordinateQuality.fix !== undefined) ||
@@ -268,6 +292,14 @@ class ScalarSampleEvidence {
   }
 
   get(index: number): SampleEvidence | undefined {
+    const track = this.tracks?.[index];
+
+    if (track !== undefined && track >= 0) {
+      const segment = this.segments?.[index];
+
+      return Object.freeze({ sourceTrackId: track, sourceLapId: this.laps![index], segmentId: segment === -1 ? undefined : segment });
+    }
+
     const counter = this.counters?.[index];
     const tick = this.time128?.[index];
     const accuracy = this.accuracy?.[index];

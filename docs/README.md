@@ -1,6 +1,6 @@
 # Sports Lib documentation
 
-[Native timestamped activity streams](guides/native-streams.md) describes the 24.0 stream foundation, original observations, custom sampling, typed recording clones, interval evidence, protected compatibility reads, subclass compatibility, FIT and GPX source observations.
+[Native timestamped activity streams](guides/native-streams.md) describes the 24.0 stream foundation, original observations, custom sampling, typed recording clones, interval evidence, protected compatibility reads, subclass compatibility, FIT, GPX and TCX source observations.
 
 [Google Health import metadata](guides/importing-activities.md#google-health-import-metadata) preserves the source of a recorded exercise separately from its device.
 
@@ -318,7 +318,7 @@ exporters, preserving zero, gaps and canonical Speed/Pace identities. Activity e
 Historical recovery requires original-file reparse and dependent-summary refresh; see the
 [GPX compatibility guide](guides/importing-activities.md#gpx). Saved-route parsing is unchanged.
 
-[TCX imports](guides/importing-activities.md#tcx-and-fit) infer indoor running, cycling and rowing by default
+[TCX imports](guides/importing-activities.md#tcx-and-fit) retain fractional samples, source conflict evidence, original Track and lap identities and atomic coordinate pairs. Recording breaks between Tracks within a lap limit custom sampling, legacy sensor fill and derived speed. Original-file reparse recovers native evidence. TCX imports infer indoor running, cycling and rowing by default
 when an activity has no positions. For files with omitted or redacted coordinates, set
 `tcx.inferIndoorWithoutPosition` to `false` to keep the resolved sport.
 

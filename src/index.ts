@@ -44,7 +44,9 @@ export class SportsLib {
   }
 
   /**
-   * Imports a TCX event. Each trackpoint prefers valid direct Cadence, including zero,
+   * Imports a TCX event with native fractional timestamps, original Track ownership,
+   * and supplied field evidence. Separate Tracks within a lap break recording continuity.
+   * Each trackpoint prefers valid direct Cadence, including zero,
    * and falls back to its own wrapped Extensions/TPX/RunCadence without scaling.
    * Set `options.tcx.inferIndoorWithoutPosition` to false to keep the resolved sport
    * when an activity has no recorded positions.

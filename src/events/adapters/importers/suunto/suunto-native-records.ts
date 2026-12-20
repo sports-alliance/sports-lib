@@ -311,15 +311,6 @@ function boundaryDisplay(stream: Stream, type: string, index: number, eligible: 
   }
 }
 
-function projectInvalidZero(stream: Stream, projectionEnd: number): void {
-  const projection = stream.getUnfilteredData().slice();
-  stream.forEachSample((value, time, _id, validity) => {
-    if (validity !== 'missing' && time >= 0 && time < projectionEnd)
-      projection[Math.round(time / 1000)] = validity === 'valid' || value === 0 ? value : null;
-  });
-  stream.setCompatibilityTransform(projection);
-}
-
 /** Capture each independently supplied field before projection. Only requested types receive native columns. */
 export function addSuuntoNativeStreams(
   activity: ActivityInterface,
@@ -332,7 +323,8 @@ export function addSuuntoNativeStreams(
   attach: typeof addImportedRecordedColumns,
   attachDerived: typeof addImportedObservations,
   retain: typeof retainImportedSourceEvidence,
-  captureFillTimes: typeof captureImportedSensorFillTimes
+  captureFillTimes: typeof captureImportedSensorFillTimes,
+  activityBounds: NonNullable<NativeTimingEvidence['activityBounds']>
 ): ImportedHeartRateBoundary {
   const mappings = new Map(sampleMappings.map(mapping => [mapping.sampleField, mapping]));
   const recordings = new Map<string, Recording>();
@@ -474,7 +466,7 @@ export function addSuuntoNativeStreams(
 
     if (!stream) continue;
 
-    if (recording?.hasZero) projectInvalidZero(stream, projectionEnd);
+    if (recording?.hasZero) stream.applyHeartRateZeroProjection();
 
     if (terminalIndex >= 0) boundaryDisplay(stream, type, terminalIndex, terminalEligible, closing);
   }
@@ -492,7 +484,7 @@ export function addSuuntoNativeStreams(
         activity,
         DataHeartRate.type,
         [...derivedHR],
-        { sourceId: 'suunto:RR:heart-rate', discontinuities: pauses },
+        { sourceId: 'suunto:RR:heart-rate', discontinuities: pauses, activityBounds },
         undefined,
         undefined,
         projectionEnd
@@ -540,7 +532,7 @@ export function refreshSuuntoHeartRate(activity: ActivityInterface, boundary: Im
       activity.removeStream(selected);
     }
 
-    selected = Stream.fromImportedSamples(DataHeartRate.type, derived, { sourceId: 'suunto:RR:heart-rate', discontinuities: source?.discontinuities }, length, undefined, undefined, projectionEnd);
+    selected = Stream.fromImportedSamples(DataHeartRate.type, derived, { sourceId: 'suunto:RR:heart-rate', discontinuities: source?.discontinuities, activityBounds: source?.activityBounds }, length, undefined, undefined, projectionEnd);
 
     if (boundary.index >= 0) boundaryDisplay(selected, DataHeartRate.type, boundary.index, boundary.independentEligible);
     activity.addStream(selected);
@@ -552,7 +544,7 @@ export function refreshSuuntoHeartRate(activity: ActivityInterface, boundary: Im
     if (recorded.length || closingAvailable) {
       selected = Stream.fromImportedSamples(DataHeartRate.type, recorded, prior?.timing ?? { sourceId: 'suunto:HR', discontinuities: source?.discontinuities }, length, undefined, undefined, projectionEnd);
 
-      if (recorded.some(sample => sample.value === 0)) projectInvalidZero(selected, projectionEnd);
+      if (recorded.some(sample => sample.value === 0)) selected.applyHeartRateZeroProjection();
 
       if (boundary.index >= 0) boundaryDisplay(selected, DataHeartRate.type, boundary.index, boundary.independentEligible || closingAvailable, boundary.closing);
       activity.addStream(selected);

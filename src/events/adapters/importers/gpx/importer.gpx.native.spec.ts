@@ -319,3 +319,15 @@ it('supports ClueTrust scalar metadata and leaves foreign, nested and ambiguous 
     expect(ActivityUtilities.getImportedSourceEvidence(a, DataHeartRate.type)).toBeUndefined();
   }
 });
+
+it.each([undefined, [DataHeartRate.type]])('keeps exact GPX chronology through full-window crop and alignment (%p)', async selection => {
+  const xml = (end: string) => gpx([point('00.000125', 'lat="1" lon="2"', '', '<gpxtpx:TrackPointExtension><gpxtpx:hr>120</gpxtpx:hr></gpxtpx:TrackPointExtension>'),
+    point(end, 'lat="1" lon="2"', '', '<gpxtpx:TrackPointExtension><gpxtpx:hr>140</gpxtpx:hr></gpxtpx:TrackPointExtension>')]);
+
+  const full = await activity(xml('02.000750'), selection), other = await activity(xml('02.000500'), selection);
+  expect(full.getRecordingTimeline!()).toEqual({ originFractionMs: 0, start: 0.125, end: 2000.75 });
+  expect(() => other.transferStreamsFrom!(full)).toThrow('alignment');
+  full.cropPrecise!({ start: 0, end: 2000.625 });
+  expect(native(full, DataHeartRate.type).getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 120], [2000.625, 140]]);
+  expect(full.getRecordingTimeline!().originFractionMs).toBe(0.125);
+});

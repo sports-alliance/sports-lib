@@ -373,15 +373,6 @@ export function addFitRecordedStreams(
     const stream = attach(activity, mapping.dataType, columns, timing, position ? GNSS_DEGREES_PRECISION_NUMBER_OF_DECIMAL_PLACES : undefined, preserveGenerated);
     // HR zero is a historical visible dropout marker; it remains invalid native evidence.
 
-    if (stream && hasHeartRateZero && !preserveGenerated) {
-      const projection = stream.getUnfilteredData().slice();
-
-      for (let index = 0; index < values.length; index++) {
-        const slot = Math.round(sampleTimes[index] / 1000);
-        projection[slot] = invalidSamples[index] && values[index] !== 0 ? null : values[index];
-      }
-
-      stream.setCompatibilityTransform(projection);
-    }
+    if (stream && hasHeartRateZero && !preserveGenerated) stream.applyHeartRateZeroProjection();
   }
 }

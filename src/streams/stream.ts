@@ -20,7 +20,7 @@ import {
   validateSampleRange
 } from './native-stream';
 import { sampleBuckets, samplingRequest } from './stream-sampling';
-import { copyGrid, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
+import { compatibilityCell, copyGrid, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 import { afterRecordingEdit, beforeRecordingEdit, streamSnapshot } from './recording-edits';
 
 /** The concrete built-in native factory result, including independently cloned recordings. */
@@ -48,6 +48,7 @@ export class Stream implements StreamInterface {
   private boundaryDisplayGrid?: (number | null)[];
   private boundaryOwner?: symbol;
   private boundaryOnly = false;
+  private heartRateZeroProjection = false;
   private defaultRead: (number | null)[] | undefined = undefined;
   private dataProtected = false;
   private customViews: Map<string, (number | null)[]> | undefined = undefined;
@@ -98,6 +99,7 @@ export class Stream implements StreamInterface {
     const result = Stream.fromImportedSamples(this.type, samples, timing, length, projection, this.importedProjectionDecimals, projectionEnd);
     result.intervalSupport = validateIntervalSupport(result.getOriginalGrid(), intervalSupport);
     result.boundaryOnly = this.boundaryOnly && samples.length === 0;
+    result.heartRateZeroProjection = this.heartRateZeroProjection;
     result.copyLifecycleIdentity(this);
 
     return result;
@@ -139,6 +141,7 @@ export class Stream implements StreamInterface {
     if (this.compatibilityTransform) result.setCompatibilityTransform(this.compatibilityTransform);
 
     result.boundaryOnly = this.boundaryOnly;
+    result.heartRateZeroProjection = type === this.type && this.heartRateZeroProjection;
 
     if (type === this.type) {
       result.boundaryDisplay = this.boundaryDisplay;
@@ -256,12 +259,10 @@ export class Stream implements StreamInterface {
       const values: (number | null)[] = Array(length).fill(null);
       const scale = this.importedProjectionDecimals === undefined ? undefined : 10 ** this.importedProjectionDecimals;
       this.native.forEachValue((value, time, validity) => {
-        const index = Math.round(time / 1000);
+        const index = compatibilityCell(time, validity, this.importedProjectionEnd, this.importedGridLength !== undefined);
 
-        if (index < 0 || this.importedProjectionEnd !== undefined && (time < 0 || time >= this.importedProjectionEnd)) return;
-
-        if (validity === 'valid') values[index] = scale === undefined ? value : Math.round(value! * scale) / scale;
-        else if (this.importedGridLength !== undefined && validity === 'invalid') values[index] = null;
+        if (index === undefined || index >= length) return;
+        values[index] = validity === 'valid' ? scale === undefined ? value : Math.round(value! * scale) / scale : null;
       });
       this.compatibility = values;
     }
@@ -303,6 +304,25 @@ export class Stream implements StreamInterface {
   /** Unfiltered display compatibility grid, including a prepared activity fill. */
   getUnfilteredCompatibilityData(): readonly (number | null)[] {
     return this.protect(this.publicDisplayGrid());
+  }
+
+  /** @internal Preserve the historical HR-zero display marker using the same final cell owner as ordinary projection. */
+  applyHeartRateZeroProjection(): void {
+    if (!this.native) return;
+    const projection = copyGrid(this.getOriginalGrid());
+
+    this.native.forEachValue((value, time, validity) => {
+      const index = compatibilityCell(time, validity, this.importedProjectionEnd);
+
+      if (index !== undefined && index < projection.length) projection[index] = validity === 'valid' || value === 0 ? value : null;
+    });
+    this.heartRateZeroProjection = true;
+    this.setCompatibilityTransform(projection);
+  }
+
+  /** @internal Replay an opted-in source projection after changing the recording clock. */
+  reprojectHeartRateZero(): void {
+    if (this.heartRateZeroProjection) this.applyHeartRateZeroProjection();
   }
 
   /** @internal Copy only prepared display fill between identical activity timelines. */
@@ -600,45 +620,11 @@ export class Stream implements StreamInterface {
 
   /** @internal @hidden */
   protected editIntervalSupport(samples: readonly NativeSample[]): StreamIntervalSupport | undefined {
-    const direction = this.intervalSupport?.direction ?? samples.find(sample => sample.evidence?.interval)?.evidence?.interval?.direction;
-
-    if (!direction) return undefined;
-
     const length = this.importedProjectionEnd === undefined
       ? Math.max(this.importedGridLength ?? this.data.length, Math.round((samples[samples.length - 1]?.time ?? -1000) / 1000) + 1)
       : this.importedGridLength!;
 
-    if (length > 10000000) return undefined;
-    const values: (number | null)[] = Array(length).fill(null);
-    const durations: (number | null)[] = Array(length).fill(null);
-    let previousIndex = -1;
-
-    for (const sample of samples) {
-      const index = sample.time / 1000;
-
-      if (!Number.isSafeInteger(index) || index <= previousIndex || index >= length) return undefined;
-      previousIndex = index;
-      const interval = sample.evidence?.interval;
-
-      if (sample.validity === 'valid') {
-        values[index] = sample.value;
-
-        if (interval && interval.direction !== direction) return undefined;
-
-        if (interval) {
-          const support = interval.support;
-
-          if (!support) durations[index] = interval.durationMs / 1000;
-          else if (direction === 'ending' ? support.endOffsetMs === 0 : support.startOffsetMs === 0) {
-            const duration = (support.endOffsetMs - support.startOffsetMs) / 1000;
-
-            if (Number.isInteger(duration) && duration > 0) durations[index] = duration;
-          }
-        }
-      }
-    }
-
-    return validateIntervalSupport(values, { direction, durations });
+    return projectIntervalSupport(samples, length, this.importedProjectionEnd, this.intervalSupport?.direction);
   }
 
   /** Explicitly replace the recording with legacy one-second data. */
@@ -654,6 +640,7 @@ export class Stream implements StreamInterface {
       this.nextEditId = undefined;
       this.issuedIds = undefined;
       this.importedGridLength = undefined;
+      this.heartRateZeroProjection = false;
       this.importedProjectionDecimals = undefined;
       this.importedProjectionEnd = undefined;
       this.importedProjection = undefined;
@@ -706,16 +693,7 @@ export class Stream implements StreamInterface {
     this.boundaryOnly = this.boundaryOnly && !(this.native?.values ?? this.data).some(Number.isFinite);
     this.clearViewCaches();
 
-    if (restoreHRZero && this.native) {
-      const projection = copyGrid(this.getOriginalGrid());
-      this.native.forEachValue((value, time, validity) => {
-        const index = Math.round(time / 1000);
-
-        if (validity !== 'missing' && index >= 0 && index < projection.length && (this.importedProjectionEnd === undefined || time >= 0 && time < this.importedProjectionEnd))
-          projection[index] = validity === 'valid' || value === 0 ? value : null;
-      });
-      this.compatibilityTransform = this.ownDisplay(projection, this.getOriginalGrid());
-    }
+    if (restoreHRZero && this.native) this.applyHeartRateZeroProjection();
 
     afterRecordingEdit(this);
   }

@@ -35,3 +35,34 @@ it('retains beat-ending identities, validity and overlapping boundary intervals 
   expect(cropped.getSamples()[2].evidence?.interval?.support).toEqual({ startOffsetMs: -800, endOffsetMs: -299.5 });
   expect(cropped.getNativeTimingEvidence()?.activityBounds).toEqual({ start: 0, end: 1000.25 });
 });
+
+it('does not donate an interval weight to a different projected cell owner', () => {
+  const source = Stream.fromSamples('Speed', [{ time: 1000, value: 10, evidence: { interval: { direction: 'ending', durationMs: 1000 } } },
+    { time: 1100, value: 90 }, { time: 4000, value: 20, evidence: { interval: { direction: 'ending', durationMs: 2000 } } }]);
+
+  const cropped = transformRecording(source, { window: { start: 0, end: 5000 }, shift: 0 }, 6, 5000.001);
+  const aligned = transformRecording(source, { shift: 1000 }, 7, 6000.001);
+
+  for (const item of [cropped, aligned]) {
+    expect(item.getIntervalSupport?.()).toBeUndefined();
+    expect(item.getData(true)).toEqual([90, 20]);
+    const sample = isNativeStream(item) ? item.getSamples()[0] : undefined;
+
+    if (!sample) throw new Error('Expected native support');
+    item.updateSample?.(sample.id, sample.value);
+    expect(item.getIntervalSupport?.()).toBeUndefined();
+    expect(item.getData(true)).toEqual([90, 20]);
+  }
+});
+
+it('normalizes inserted beat intervals to ending orientation before clipping', () => {
+  const source = new IBIStream([800], [800]);
+  const id = source.insertSample({ time: 1550, value: 750, evidence: { interval: { direction: 'starting', durationMs: 750 } } });
+  expect(source.getSamples()[1].evidence?.interval).toEqual({ direction: 'ending', durationMs: 750 });
+  const cropped = transformRecording(source, { window: { start: 900, end: 1400 }, shift: -900 }, 2, 500.001);
+
+  if (!isNativeStream(cropped)) throw new Error('Expected native beat');
+  expect(cropped.getSamples()).toEqual([expect.objectContaining({ id, time: 650, value: 750, evidence: expect.objectContaining({
+    interval: { direction: 'ending', durationMs: 750, support: { startOffsetMs: -650, endOffsetMs: -150 } }
+  }) })]);
+});

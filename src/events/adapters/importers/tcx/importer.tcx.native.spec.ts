@@ -403,3 +403,12 @@ it.each([[false, false], [true, false], [false, true], [true, true]])('samples a
     expect(stream.getSampledData({resolution: 1000, start: 6000, end: 10000, fill: 'linear'})).toEqual([86, shouldFill ? 87 : null, shouldFill ? 88 : null, 89]);
   }
 });
+
+it.each([undefined, [DataHeartRate.type]])('keeps the explicit fractional TCX start and terminal observation through precise crop (%p)', async selection => {
+  const laps = (end: string) => [lap('00.000125', track(point('00.000125', hr(120)), point(end, hr(140))))];
+  const full = await activity(laps('02.000750'), selection), other = await activity(laps('02.000500'), selection);
+  expect(full.getRecordingTimeline!()).toEqual({ originFractionMs: 0, start: 0.125, end: 2000.75 });
+  expect(() => other.transferStreamsFrom!(full)).toThrow('alignment');
+  full.cropPrecise!({ start: 0, end: 2000.625 });
+  expect(native(full, DataHeartRate.type).getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 120], [2000.625, 140]]);
+});

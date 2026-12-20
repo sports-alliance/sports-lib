@@ -765,3 +765,29 @@ it('requalifies recorded HR after precise cropping in full, HR-only and HR-plus-
   expect(results[0]).toEqual(results[1]);
   expect(results[0]).toEqual(results[2]);
 });
+
+it.each([undefined, [DataHeartRate.type]])('projects the final HR cell owner after fractional crop (%p)', async selection => {
+  const data = source([activityStart(0), record(400, { HR: 0 }), record(610, { HR: 2.4 }), stop(2000)], 2);
+  const child = (await parse(data, selection)).getFirstActivity();
+  child.cropPrecise!({ start: 300, end: 2000 });
+  const heart = native(child, DataHeartRate.type);
+  expect(heart.getSamples().map(sample => [sample.value, sample.validity])).toEqual([[0, 'invalid'], [144, 'valid']]);
+  expect(heart.getData()[0]).toBe(144);
+  expect(child.getStat('Average Heart Rate')?.getValue()).toBe(144);
+});
+
+it('retains the same transformed RR-derived HR timing across full and selective transfer', async () => {
+  const data = source([activityStart(0), record(0, { HR: 2 }), stop(10000)], 10, { Data: Array(11).fill(771) });
+  const shifted = [];
+
+  for (const selection of [undefined, [DataHeartRate.type], [DataHeartRate.type, DataIBI.type]]) {
+    const child = (await parse(data, selection)).getFirstActivity();
+    const target = (await parse(source([activityStart(0), stop(15000)], 15))).getFirstActivity();
+    target.transferStreamsFrom!(child, { alignment: { offsetMs: 1250.125 } });
+    shifted.push(native(target, DataHeartRate.type).getNativeTimingEvidence());
+  }
+
+  expect(shifted[0]?.activityBounds).toEqual({ start: 1250.125, end: 11250.125 });
+  expect(shifted[0]).toEqual(shifted[1]);
+  expect(shifted[0]).toEqual(shifted[2]);
+});

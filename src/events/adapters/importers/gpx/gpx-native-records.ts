@@ -1,3 +1,4 @@
+import { setRecordingTimeline } from '../../../../activities/activity-recording-timeline';
 import type { ActivityInterface } from '../../../../activities/activity.interface';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
@@ -42,30 +43,44 @@ interface GPXTrack {
   points: GPXPoint[];
   first: number;
   last: number;
+  firstFraction: number;
+  lastFraction: number;
   multipleSegments: boolean;
 }
 
 export function readGPXTrack(track: any): GPXTrack | undefined {
   const points: GPXPoint[] = [];
-  let first = Infinity, last = -Infinity;
+  let first = Infinity, last = -Infinity, firstFraction = 0, lastFraction = 0;
 
   for (let segment = 0; segment < (track.trkseg?.length ?? 0); segment++) {
     for (const sample of track.trkseg[segment].trkpt ?? []) {
       if (!sample.time) continue;
       const point = pointTime(sample, segment);
-      first = Math.min(first, point.timestamp);
-      last = Math.max(last, point.timestamp);
+
+      if (point.timestamp < first || point.timestamp === first && point.fraction < firstFraction) {
+        first = point.timestamp;
+        firstFraction = point.fraction;
+      }
+
+      if (point.timestamp > last || point.timestamp === last && point.fraction > lastFraction) {
+        last = point.timestamp;
+        lastFraction = point.fraction;
+      }
+
       points.push(point);
     }
   }
 
-  return points.length ? { points, first, last, multipleSegments: track.trkseg.length > 1 } : undefined;
+  return points.length ? { points, first, last, firstFraction, lastFraction, multipleSegments: track.trkseg.length > 1 } : undefined;
 }
 
 /** Attach selected native recordings without pulling the activity/calculation runtime into other lazy consumers. */
 export function addGPXRecordedStreams(activity: ActivityInterface, source: GPXTrack, allowedTypes: ReadonlySet<string> | undefined,
   attach: typeof addImportedRecordedColumns, retain: typeof retainImportedSourceEvidence, captureFillTimes: typeof captureImportedSensorFillTimes): void {
   const { points, first, multipleSegments } = source;
+
+  if (source.firstFraction !== 0 || source.lastFraction !== 0)
+    setRecordingTimeline(activity, { originFractionMs: 0, start: source.firstFraction, end: source.last - first + source.lastFraction });
   const segments = new Map<number, { start: number; end: number }>();
   const recordings = new Map<string, XMLRecording>();
   const suppressed = new Map<string, XMLRecording>();
@@ -141,13 +156,7 @@ export function addGPXRecordedStreams(activity: ActivityInterface, source: GPXTr
     const stream = attach(activity, dataType, recording, timing);
     // HR zero remains a visible compatibility dropout marker and an invalid native observation.
 
-    if (stream && recording.hasHeartRateZero) {
-      const projection = stream.getUnfilteredData().slice();
-      stream.forEachSample((value, time, _id, validity) => {
-        if (validity !== 'missing') projection[Math.round(time / 1000)] = validity === 'valid' || value === 0 ? value : null;
-      });
-      stream.setCompatibilityTransform(projection);
-    }
+    if (stream && recording.hasHeartRateZero) stream.applyHeartRateZeroProjection();
   }
 
   captureFillTimes(activity, hasPower ? points.map(point => new Date(point.timestamp)) : eligibleTimes);

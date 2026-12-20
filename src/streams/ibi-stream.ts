@@ -129,7 +129,7 @@ export class IBIStream extends Stream {
 
       if (valid) lastEnd = time;
       const original = sample.evidence?.interval;
-      const interval = valid && value !== null ? original?.durationMs === value ? original : { direction: 'ending' as const, durationMs: value } : undefined;
+      const interval = valid && value !== null ? original?.direction === 'ending' && original.durationMs === value ? original : { direction: 'ending' as const, durationMs: value } : undefined;
       const evidence = { ...sample.evidence, interval };
 
       return { ...sample, evidence };

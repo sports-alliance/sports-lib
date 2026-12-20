@@ -369,7 +369,7 @@ class SuuntoJSONReader {
         }
 
         const heartRateBoundary = addSuuntoNativeStreams(activity, owned, terminal, pauses, derived, streamSelection?.importAllowSet, SuuntoSampleMapper, addImportedRecordedColumns,
-          addImportedObservations, retainImportedSourceEvidence, captureImportedSensorFillTimes);
+          addImportedObservations, retainImportedSourceEvidence, captureImportedSensorFillTimes, activityBounds);
 
         registerSuuntoHeartRateRefresh(activity, refreshSuuntoHeartRate, !streamSelection || streamSelection.outputAllowSet.has(DataHeartRate.type), heartRateBoundary);
 

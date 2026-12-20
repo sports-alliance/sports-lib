@@ -1,3 +1,4 @@
+import type { NativeSample, SampleValidity } from './native-stream';
 import type { StreamIntervalSupport } from './stream';
 
 // A package-internal capability shared by the two public module formats. The
@@ -61,4 +62,53 @@ export function validateIntervalSupport(
   Object.freeze(owned);
 
   return Object.freeze({ direction, durations: owned });
+}
+
+/** The one-second compatibility cell is owned by the last supplied eligible observation. */
+export function compatibilityCell(time: number, validity: SampleValidity, projectionEnd?: number, includeInvalid = true): number | undefined {
+  const index = Math.round(time / 1000);
+
+  if (index < 0 || projectionEnd !== undefined && (time < 0 || time >= projectionEnd) || validity === 'missing' || !includeInvalid && validity === 'invalid') return undefined;
+
+  return index;
+}
+
+/** A parallel legacy weight vector is eligible only when its native positions are
+ * unambiguous exact grid cells. Fractional or tied cells retain their native support. */
+export function projectIntervalSupport(samples: readonly NativeSample[], length: number, projectionEnd?: number,
+  preferredDirection?: StreamIntervalSupport['direction']): StreamIntervalSupport | undefined {
+  const direction = preferredDirection ?? samples.find(sample => sample.evidence?.interval)?.evidence?.interval?.direction;
+
+  if (!direction || length > 10000000) return undefined;
+  const values: (number | null)[] = Array(length).fill(null), durations: (number | null)[] = Array(length).fill(null);
+  let previousIndex = -1;
+
+  for (const sample of samples) {
+    if (projectionEnd !== undefined && (sample.time < 0 || sample.time >= projectionEnd)) continue;
+    const index = Math.round(sample.time / 1000);
+
+    if (sample.time !== index * 1000 || index <= previousIndex || index >= length) return undefined;
+    previousIndex = index;
+    const interval = sample.evidence?.interval;
+
+    if (sample.validity !== 'valid') continue;
+    values[index] = sample.value;
+
+    if (!interval) continue;
+
+    if (interval.direction !== direction) return undefined;
+    const support = interval.support;
+    const duration = support ? (support.endOffsetMs - support.startOffsetMs) / 1000 : interval.durationMs / 1000;
+    const anchored = !support || (direction === 'ending' ? support.endOffsetMs === 0 : support.startOffsetMs === 0);
+
+    if (!support && !Number.isInteger(duration)) return undefined;
+
+    if (anchored && Number.isInteger(duration) && duration > 0) {
+      const left = direction === 'ending' ? index - duration : index;
+
+      if (left >= 0 && left + duration < length) durations[index] = duration;
+    }
+  }
+
+  return validateIntervalSupport(values, { direction, durations });
 }

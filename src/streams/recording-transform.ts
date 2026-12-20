@@ -1,9 +1,9 @@
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
-import { DataHeartRate } from '../data/data.heart-rate';
 import { IBIStream } from './ibi-stream';
 import type { NativeSample, NativeTimingEvidence, SampleEvidence } from './native-stream';
 import { Stream, StreamIntervalSupport } from './stream';
+import { projectIntervalSupport } from './stream-internal';
 import type { StreamInterface } from './stream.interface';
 import { cloneRecording, isInternalStream, isNativeStream, isRawIBI, nativeIBI, recordedGrid, legacyIntervalSupport } from './stream-views';
 
@@ -117,30 +117,6 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
   return retained;
 }
 
-/** Legacy weights represent complete one-second grid intervals only. More precise
- * support remains attached to its native observation for the native engine. */
-function projectedSupport(samples: readonly NativeSample[], length: number): StreamIntervalSupport | undefined {
-  const direction = samples.find(sample => sample.evidence?.interval)?.evidence?.interval?.direction;
-
-  if (!direction) return undefined;
-  const durations: (number | null)[] = Array(length).fill(null);
-
-  for (const sample of samples) {
-    const index = sample.time / 1000, interval = sample.evidence?.interval;
-
-    if (sample.validity !== 'valid' || !interval || index < 0 || index >= length || !Number.isInteger(index)) continue;
-
-    if (interval.direction !== direction) return undefined;
-    const duration = interval.support ? (interval.support.endOffsetMs - interval.support.startOffsetMs) / 1000 : interval.durationMs / 1000;
-    const anchored = !interval.support || (direction === 'ending' ? interval.support.endOffsetMs === 0 : interval.support.startOffsetMs === 0);
-    const left = direction === 'ending' ? index - duration : index;
-
-    if (anchored && Number.isInteger(duration) && duration > 0 && left >= 0 && left + duration < length) durations[index] = duration;
-  }
-
-  return { direction, durations };
-}
-
 /** Produce independent recordings before making any activity membership changes. */
 export function transformRecording(stream: StreamInterface, transform: RecordingTransform, length: number, projectionEnd: number,
   legacy?: { values: readonly (number | null)[]; support?: StreamIntervalSupport }): StreamInterface {
@@ -163,21 +139,9 @@ export function transformRecording(stream: StreamInterface, transform: Recording
     projection = values;
   }
 
-  const result = factory.createLifecycleRecording(samples, timing, length, projection, legacy?.support ?? projectedSupport(samples, length), projectionEnd);
+  const result = factory.createLifecycleRecording(samples, timing, length, projection, legacy?.support ?? projectIntervalSupport(samples, length, projectionEnd), projectionEnd);
 
-  if (!projection && stream.type === DataHeartRate.type && samples.some(sample => sample.value === 0 && sample.validity === 'invalid')) {
-    const values = result.getUnfilteredData().slice();
-    const original = source.getUnfilledCompatibilityData?.() ?? source.getUnfilteredData();
-
-    for (const sample of samples) {
-      const index = Math.round(sample.time / 1000);
-
-      if (sample.value === 0 && sample.validity === 'invalid' && sample.time >= 0 && sample.time < projectionEnd && original[Math.round((sample.time - transform.shift) / 1000)] === 0)
-        values[index] = 0;
-    }
-
-    result.setCompatibilityTransform(values);
-  }
+  if (!legacy) result.reprojectHeartRateZero();
 
   return result;
 }

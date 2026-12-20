@@ -25,6 +25,26 @@ describe('R-R batch timing', () => {
     expect(collectRRIntervals([b, a]).length).toBe(11);
   });
 
+  it.each([[1000.008,2542.008],[2345.000125,3887.000125],[0.001,1542.001]])('distinguishes touching, adjacent and genuinely overlapping fractional anchors (%s, %s)', (start, end) => {
+    const earlier = { time: start, intervals: [771, 771] };
+
+    for (const laterTime of [end, end + 0.000001]) {
+      const later = { time: laterTime, intervals: [771] };
+      expect(collectRRIntervals([later, earlier])).toEqual(collectRRIntervals([earlier, later]));
+    }
+
+    const overlapping = { time: end - 0.000001, intervals: [771] };
+    expect(collectRRIntervals([overlapping, earlier])[0].time).toBe(overlapping.time + 771);
+  });
+
+  it('uses the supplied decimal clock to distinguish overlaps below numeric anchor precision', () => {
+    const first = { time: 1000.008, sourceClock: { milliseconds: 1000, fractionDigits: '008000000000001' }, intervals: [771, 771] };
+    const touching = { time: 2542.008, sourceClock: { milliseconds: 2542, fractionDigits: '008000000000001' }, intervals: [771] };
+    const overlapping = { ...touching, sourceClock: { ...touching.sourceClock, fractionDigits: '008000000000000' } };
+    expect(collectRRIntervals([touching, first])).toEqual(collectRRIntervals([first, touching]));
+    expect(collectRRIntervals([overlapping, first])[0].time).toBe(overlapping.time + 771);
+  });
+
   it('leaves reversed overlaps and repeated anchors on the existing source cursor', () => {
     expect(collectRRIntervals([{ time: 1000, intervals: [800] }, { time: 0, intervals: [1200] }]).map(sample => sample.time)).toEqual([1800, 3000]);
     expect(collectRRIntervals([{ time: 5000, intervals: [800] }, { time: 0, intervals: [800] }, { time: 0, intervals: [1000] }]).map(sample => sample.time)).toEqual([5800, 6600, 7600]);

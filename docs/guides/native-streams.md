@@ -190,7 +190,8 @@ the timer state unknown until the next unambiguous observation. Confirmed interv
 retain their pause ranges and compatibility events. An affected window cannot infer its active duration from the
 unknown interval; a conflict after its endpoint cannot invalidate its established timing. Malformed states leave
 inferred timing unresolved; independently valid compatibility timer events and validated summary timing retain
-their established behavior. XML continues to use its existing header
+their established behavior. Timed states before the first actual activity and timed malformed states after the
+owned interval cannot invalidate that interval; legitimate inter-leg inheritance is retained. XML continues to use its existing header
 sport authority, and its synthetic activity marker has no sensor observations.
 
 The SML JSON envelope accepts independently encoded string and object `Attributes`. An envelope row can contain a
@@ -199,7 +200,8 @@ or subsequent batches. Original source row ordinals, including positions separat
 on native sensor observations. A separately supplied UTC clock remains independent. Missing inner clock values can
 use a valid envelope clock. Without an explicit final stop the latest valid sample supplies the endpoint, independent
 of source row order. Timed beat batches retain their fractional source anchor. Independent non-overlapping anchored
-batches are processed chronologically and carry their untimed continuations. Repeated or overlapping anchors retain
+batches are processed chronologically and carry their untimed continuations. Independence uses exact source-decimal
+anchor and interval arithmetic, with no overlap tolerance. Repeated or overlapping anchors retain
 the existing cumulative interpretation. An absent or empty RR container does not establish a raw IBI stream.
 Direct/derived HR selection and
 raw IBI eligibility continue to use the shared DeviceLog path. Full and selective reads retain the same requested

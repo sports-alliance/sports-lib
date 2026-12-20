@@ -166,7 +166,10 @@ export function readSuuntoRRIntervals(data: readonly SuuntoJSONValue[], batches:
     const source = pointTime(batch.sourceTimeISO8601);
     const time = source ? source.timestamp - origin + source.fraction : batch.time !== null && Number.isFinite(batch.time) ? batch.time - origin : null;
 
-    return { time, intervals: batch.intervals };
+    const fraction = batch.sourceTimeISO8601 && /[T ]\d{2}:\d{2}:\d{2}\.(\d+)(?:Z|[+-]\d{2}:?\d{2})?$/i.exec(batch.sourceTimeISO8601)?.[1];
+    const sourceClock = source ? { milliseconds: source.timestamp - origin, fractionDigits: fraction?.slice(3) ?? '' } : undefined;
+
+    return { time, intervals: batch.intervals, sourceClock };
   });
 
   return collectRRIntervals(relative ?? [{ time: anchor, intervals: data }], anchor);

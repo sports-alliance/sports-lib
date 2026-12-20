@@ -3,20 +3,56 @@ import { RRIntervalSample } from './rr-analysis';
 interface RRBatch {
   time: number | null;
   intervals: readonly unknown[];
+  sourceClock?: { milliseconds: number; fractionDigits: string };
+}
+
+interface ExactDecimal {
+  coefficient: bigint;
+  scale: number;
+}
+
+/** Decimal source arithmetic is used only to establish batch independence.
+ * The ordinary beat cursor retains the existing numeric representation. */
+function exactDecimal(value: number): ExactDecimal {
+  const [mantissa, exponent = '0'] = String(value).split(/[eE]/);
+  const position = mantissa.indexOf('.');
+
+  return { coefficient: BigInt(mantissa.replace('.', '')), scale: (position < 0 ? 0 : mantissa.length - position - 1) - Number(exponent) };
+}
+
+function addExact(left: ExactDecimal, right: ExactDecimal): ExactDecimal {
+  const scale = Math.max(left.scale, right.scale);
+  const coefficient = left.coefficient * BigInt(`1${'0'.repeat(scale - left.scale)}`) + right.coefficient * BigInt(`1${'0'.repeat(scale - right.scale)}`);
+
+  return { coefficient, scale };
+}
+
+function compareExact(left: ExactDecimal, right: ExactDecimal): number {
+  const { coefficient } = addExact(left, { coefficient: -right.coefficient, scale: right.scale });
+
+  return coefficient < BigInt(0) ? -1 : coefficient > BigInt(0) ? 1 : 0;
 }
 
 /** Independent timed groups may arrive out of order. An untimed continuation
  * stays with its preceding anchor. Repeated or overlapping anchors retain the
  * original advancing-cursor interpretation because their ownership is ambiguous. */
 function orderIndependentRRBatches(batches: readonly RRBatch[]): readonly RRBatch[] {
-  if (batches.length < 2) return batches;
-  const groups: { start: number; duration: number; batches: RRBatch[] }[] = [];
-  let reversed = false;
+  let previousTime = -Infinity, reversed = false;
+
+  for (const batch of batches) {
+    if (batch.time === null || !Number.isFinite(batch.time)) continue;
+    reversed ||= batch.time < previousTime;
+    previousTime = batch.time;
+  }
+
+  if (!reversed) return batches;
+  const groups: { start: ExactDecimal; duration: ExactDecimal; batches: RRBatch[] }[] = [];
 
   for (const batch of batches) {
     if (batch.time !== null && Number.isFinite(batch.time)) {
-      reversed ||= groups.length > 0 && batch.time < groups[groups.length - 1].start;
-      groups.push({ start: batch.time, duration: 0, batches: [] });
+      const clock = batch.sourceClock;
+      const start = clock ? addExact(exactDecimal(clock.milliseconds), { coefficient: BigInt(clock.fractionDigits || '0'), scale: clock.fractionDigits.length }) : exactDecimal(batch.time);
+      groups.push({ start, duration: exactDecimal(0), batches: [] });
     }
 
     const group = groups[groups.length - 1];
@@ -25,14 +61,18 @@ function orderIndependentRRBatches(batches: readonly RRBatch[]): readonly RRBatc
     group.batches.push(batch);
 
     for (const interval of batch.intervals) {
-      if (Number.isFinite(interval) && Number(interval) > 0) group.duration += Number(interval);
+      if (Number.isFinite(interval) && Number(interval) > 0) group.duration = addExact(group.duration, exactDecimal(Number(interval)));
     }
   }
 
-  if (!reversed) return batches;
-  groups.sort((a, b) => a.start - b.start);
+  groups.sort((a, b) => compareExact(a.start, b.start));
 
-  if (groups.some((group, index) => index > 0 && (group.start === groups[index - 1].start || group.start - groups[index - 1].start < groups[index - 1].duration))) return batches;
+  if (groups.some((group, index) => {
+    if (!index) return false;
+    const previous = groups[index - 1];
+
+    return compareExact(group.start, previous.start) === 0 || compareExact(group.start, addExact(previous.start, previous.duration)) < 0;
+  })) return batches;
 
   return groups.flatMap(group => group.batches);
 }

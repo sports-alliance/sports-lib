@@ -4,10 +4,12 @@ import { isNumberOrString } from '../../../utilities/helpers';
 /** Private source evidence for Suunto JSON/SML timing; never serialized. */
 export interface SuuntoTimingSource {
   firstActivity: number;
+  firstActivityFraction: number;
   lastSample: number;
   lastSampleTime?: string;
   pauses: { time: number; fraction: number; paused: boolean | null }[];
   malformedPauses: boolean;
+  malformedPauseTimes: { time: number; fraction: number }[];
 }
 export interface SuuntoTiming {
   elapsed: number;
@@ -26,11 +28,13 @@ const timestamp = (value: unknown): number =>
 
 export function readSuuntoTimingSource(samples: any[]): SuuntoTimingSource {
   let firstActivity = Infinity;
+  let firstActivityFraction = Infinity;
   let lastSample = -Infinity;
   let lastSampleFraction = -Infinity;
   let lastSampleTime: string | undefined;
   const pauses: SuuntoTimingSource['pauses'] = [];
   let malformedPauses = false;
+  const malformedPauseTimes: SuuntoTimingSource['malformedPauseTimes'] = [];
 
   for (const sample of samples) {
     const timing = parseXMLPointTime(isNumberOrString(sample.TimeISO8601) && String(sample.TimeISO8601) === sample.TimeISO8601 && String(sample.TimeISO8601).trim() ? String(sample.TimeISO8601) : undefined);
@@ -43,12 +47,16 @@ export function readSuuntoTimingSource(samples: any[]): SuuntoTimingSource {
     }
 
     for (const event of Array.isArray(sample.Events) ? sample.Events : []) {
-      if (event?.Activity && Number.isFinite(time)) firstActivity = Math.min(firstActivity, time);
+      if (event?.Activity && timing && (time < firstActivity || time === firstActivity && timing.fraction < firstActivityFraction)) {
+        firstActivity = time;
+        firstActivityFraction = timing.fraction;
+      }
 
       if (!event || !Object.prototype.hasOwnProperty.call(event, 'Pause')) continue;
 
       if (!Number.isFinite(time) || (event.Pause?.State !== true && event.Pause?.State !== false)) {
-        malformedPauses = true;
+        if (timing) malformedPauseTimes.push({ time, fraction: timing.fraction });
+        else malformedPauses = true;
         continue;
       }
 
@@ -74,7 +82,7 @@ export function readSuuntoTimingSource(samples: any[]): SuuntoTimingSource {
     index = next;
   }
 
-  return { firstActivity, lastSample, lastSampleTime, pauses: states, malformedPauses };
+  return { firstActivity, firstActivityFraction, lastSample, lastSampleTime, pauses: states, malformedPauses, malformedPauseTimes };
 }
 
 interface TimerBounds { start: number; end: number }
@@ -87,9 +95,18 @@ export function readSuuntoTimerWindow(source: SuuntoTimingSource, origin: number
   const ranges: TimerBounds[] = [];
   let state: boolean | null = false, started = false, uncertain = false;
   let cursor = bounds.start, pausedAt = bounds.start;
+  const first = Number.isFinite(source.firstActivity) ? source.firstActivity - origin + source.firstActivityFraction : bounds.start;
+
+  const malformed = source.malformedPauses || source.malformedPauseTimes.some(event => {
+    const time = event.time - origin + event.fraction;
+
+    return time >= first && time < bounds.end;
+  });
 
   for (const event of source.pauses) {
     const time = event.time - origin + event.fraction;
+
+    if (time < first) continue;
 
     if (time < bounds.start) {
       state = event.paused;
@@ -124,7 +141,7 @@ export function readSuuntoTimerWindow(source: SuuntoTimingSource, origin: number
   if (state === true && bounds.end > pausedAt) ranges.push({ start: pausedAt, end: bounds.end });
   uncertain ||= state === null && bounds.end > cursor;
 
-  return { events, ranges: source.malformedPauses ? undefined : ranges.length ? ranges : undefined, uncertain };
+  return { events, ranges: malformed ? undefined : ranges.length ? ranges : undefined, uncertain, malformed };
 }
 
 export function suuntoActivityBounds(origin: number, end: number, rawStart?: string, rawEnd?: string, fallbackDuration?: number): TimerBounds {
@@ -187,15 +204,15 @@ export function resolveSuuntoTiming(
 
   const timer = readSuuntoTimerWindow(source, start, bounds);
 
-  if (!source.malformedPauses && !timer.uncertain && source.firstActivity <= start && end <= source.lastSample &&
-    source.pauses.some(p => p.paused !== null && p.time >= source.firstActivity && p.time <= source.lastSample)) {
+  if (!timer.malformed && !timer.uncertain && source.firstActivity <= start && end <= source.lastSample &&
+    source.pauses.some(p => p.paused !== null && (p.time > source.firstActivity || p.time === source.firstActivity && p.fraction >= source.firstActivityFraction) && p.time <= source.lastSample)) {
     const elapsed = (bounds.end - bounds.start) / 1000;
     const pause = (timer.ranges ?? []).reduce((total, range) => total + range.end - range.start, 0) / 1000;
 
     return { elapsed, active: elapsed - pause, pause };
   }
 
-  if (!ambiguousWindow && !source.malformedPauses && !timer.uncertain && window?.Duration === undefined && !hasPause) {
+  if (!ambiguousWindow && !timer.malformed && !timer.uncertain && window?.Duration === undefined && !hasPause) {
     // Preserve the existing samples-only compatibility fallback. A present but
     // invalid/conflicting summary must not enter this missing-input branch.
     return { elapsed: span, active: span, pause: 0 };

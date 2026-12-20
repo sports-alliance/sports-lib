@@ -316,3 +316,60 @@ it.each([false,true])('keeps known pause intervals before and after a conflictin
     expect(activities[2].getAllEvents()).toEqual([]);
   }
 });
+
+it.each(['2026-01-01T09:59:59.000125Z',time('00.000100')])('ignores a pause before the first actual fractional activity (%s)',async preStart=>{
+  const rows=[{TimeISO8601:start,Events:[{Activity:{ActivityType:3}}],Power:200},
+    {TimeISO8601:preStart,Events:[{Pause:{State:true}}]},...Array.from({length:6},(_,index)=>({TimeISO8601:time(`0${index+1}.000125`),Power:200})),
+    {TimeISO8601:time('02.000125'),Events:[{Pause:{State:true}}]}, {TimeISO8601:time('03.000125'),Events:[{Pause:{State:false}}]},
+    {TimeISO8601:time('06.000125'),Events:[{Lap:{Type:'Stop'}}]}];
+
+  const wrapper={Samples:rows.map(Sample=>({Attributes:{'suunto/sml':{Sample}}}))};
+  const direct={DeviceLog:{Device:{Name:'Synthetic',Info:{HW:1,SW:1}},Header:{DateTime:start,Duration:7},Windows:[],Samples:rows}};
+
+  const xml=xmlFixture([xmlSample(`<UTC>${start}</UTC>`,'<Power>200</Power>'),xmlSample(`<UTC>${preStart}</UTC>`,'<Events><Pause><State>True</State></Pause></Events>'),
+    ...Array.from({length:6},(_,index)=>xmlSample(`<Time>${index+1}</Time>`,'<Power>200</Power>')),
+    xmlSample('<Time>2</Time>','<Events><Pause><State>True</State></Pause></Events>'),xmlSample('<Time>3</Time>','<Events><Pause><State>False</State></Pause></Events>'),
+    xmlSample('<Time>6</Time>','<Events><Lap><Type>Stop</Type></Lap></Events>')],'',7);
+
+  for(const selection of [undefined,[DataPower.type]]){
+    const events=await Promise.all([EventImporterSuuntoSML.getFromXML(xml,options(selection)),EventImporterSuuntoSML.getFromJSONString(JSON.stringify(wrapper),options(selection)),EventImporterSuuntoJSON.getFromJSONString(JSON.stringify(direct),options(selection))]);
+
+    for(const event of events){
+      const activity=event.getFirstActivity();
+      expect(activity.getTimer()?.getValue()).toBe(5);
+      expect(activity.getAllEvents().map(value=>[value.timestamp,value.getType()])).toEqual([[2.000125,DataStopEvent.type],[3.000125,DataStartEvent.type]]);
+      expect(native(activity,DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual([{start:2000.125,end:3000.125}]);
+      expect(ActivityUtilities.getPowerCoverage(activity).observedWorkKilojoules).toBeCloseTo(1);
+    }
+  }
+});
+
+it('ignores a confidently timestamped malformed pause after an explicit Stop',async()=>{
+  const rows=[{TimeISO8601:start,Events:[{Activity:{ActivityType:3}}],Power:200}, {TimeISO8601:time('01.000125'),Events:[{Pause:{State:true}}]},
+    {TimeISO8601:time('02.000125'),Events:[{Pause:{State:false}}]}, {TimeISO8601:time('03.000125'),Events:[{Lap:{Type:'Stop'}}]},
+    {TimeISO8601:time('04.000125'),Events:[{Pause:false}]}];
+
+  const wrapper={Samples:rows.map(Sample=>({Attributes:{'suunto/sml':{Sample}}}))};
+
+  for(const selection of [undefined,[DataPower.type]]){
+    const activity=(await EventImporterSuuntoSML.getFromJSONString(JSON.stringify(wrapper),options(selection))).getFirstActivity();
+    expect(activity.getTimer()?.getValue()).toBe(2);
+    expect(native(activity,DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual([{start:1000.125,end:2000.125}]);
+  }
+});
+
+it.each([['01.000008','02.542008'],['02.345125','03.887125'],['00.000003','01.542003']])('qualifies touching RR batches at distinct fractional offsets (%s, %s)',async (first,second)=>{
+  const wrap=(timestamp:string,fields:SuuntoJSONRecord)=>({TimeISO8601:timestamp,Attributes:{'suunto/sml':fields}});
+  const earlier=wrap(time(first),{'R-R':{IBI:[771,771]}}), later=wrap(time(second),{'R-R':{IBI:Array(9).fill(771)}});
+
+  const reads=(reverse:boolean)=>({Samples:[wrap(time('00.000000'),{Sample:{HR:2,Events:[{Activity:{ActivityType:3}}]}}),...(reverse?[later,earlier]:[earlier,later]),
+    wrap(time('12.000125'),{Sample:{Events:[{Lap:{Type:'Stop'}}]}})]});
+
+  for(const selection of [undefined,[DataHeartRate.type]]){
+    const [forward,reversed]=await Promise.all([false,true].map(reverse=>EventImporterSuuntoSML.getFromJSONString(JSON.stringify(reads(reverse)),options(selection))));
+    const hr=native(forward.getFirstActivity(),DataHeartRate.type).getSamples();
+    expect(hr).toHaveLength(11);
+    expect(hr.every(sample=>sample.origin==='ibi-derived')).toBe(true);
+    expect(native(reversed.getFirstActivity(),DataHeartRate.type).getSamples()).toEqual(hr);
+  }
+});

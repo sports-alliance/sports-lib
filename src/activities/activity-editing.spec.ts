@@ -34,6 +34,7 @@ import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { fileFunctionalThresholdPower } from '../events/utilities/tss/tss-evaluation';
 import { isGeneratedStat } from '../stats/generated-stat-ownership';
+import { retainTimerTime, timerEventTime } from './timer-event-clock';
 
 function workout(seconds=1201) {
   const start=new Date(0),end=new Date(seconds*1000), creator=new Creator('Synthetic');
@@ -634,4 +635,57 @@ it('restores activity, lap and event results when standalone timer insertion fai
   expect(lap.getStat(DataPowerMax.type)).toBe(maximum);
   expect(activity.hasStaleCalculations()).toBe(false);
   expect(event.hasStaleCalculations()).toBe(false);
+});
+
+
+it('detaches incoming timer arrays and objects and refreshes an out-of-band edit on explicit recalculation', () => {
+  const first = workout(90), second = workout(90);
+
+  for (const { activity, power } of [first, second]) activity.editAndRecalculate(() => power.replaceSamples(power.getSamples().map(sample => ({ ...sample, value: sample.time >= 30000 && sample.time < 60000 ? 450 : 200 }))));
+  const a = first.activity, b = second.activity;
+
+  b.setAllEvents(a.getAllEvents()).recalculate();
+  expect(b.getAllEvents()).not.toBe(a.getAllEvents());
+  a.addEvent(new DataStopEvent(30)).recalculate();
+  expect(b.getAllEvents()).toEqual([]);
+  expect(b.powerCurve?.getValue()[0].power.getValue()).toBe(450);
+  expect(b.getStat(DataPowerAvg.type)?.getValue()).toBeCloseTo(283.3333333333333);
+  const precise = 40000.00000000001, stop = new DataStopEvent(precise / 1000);
+
+  retainTimerTime(stop, precise);
+  a.setAllEvents([stop, new DataStartEvent(59)]).recalculate();
+  b.setAllEvents(a.getAllEvents()).recalculate();
+  expect(a.getStopEvents()[0]).not.toBe(stop);
+  expect(b.getStopEvents()[0]).not.toBe(a.getStopEvents()[0]);
+  expect(timerEventTime(b.getStopEvents()[0], 0)).toBe(precise);
+  a.getStopEvents()[0].setValue(30);
+  a.getStartEvents()[0].setValue(60);
+  a.recalculate();
+  expect(a.powerCurve?.getValue()[0].power.getValue()).toBe(200);
+  expect(first.event.powerCurve).toBe(a.powerCurve);
+  expect(b.powerCurve?.getValue()[0].power.getValue()).toBe(450);
+  expect(timerEventTime(b.getStopEvents()[0], 0)).toBe(precise);
+  expect(second.event.hasStaleCalculations()).toBe(false);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(b.toJSON())));
+
+  expect(restored.powerCurve?.getValue()[0].power.getValue()).toBe(450);
+  expect(timerEventTime(restored.getStopEvents()[0], 0)).toBe(precise);
+});
+
+it('copies a precise timer object on each standalone addition', () => {
+  const first = workout(90).activity, second = workout(90).activity;
+  const precise = 30000.000000000004, stop = new DataStopEvent(precise / 1000);
+
+  retainTimerTime(stop, precise);
+  first.addEvent(stop);
+  second.addEvent(stop);
+  expect(first.getStopEvents()[0]).not.toBe(stop);
+  expect(second.getStopEvents()[0]).not.toBe(first.getStopEvents()[0]);
+  expect(timerEventTime(first.getStopEvents()[0], 0)).toBe(precise);
+  expect(timerEventTime(second.getStopEvents()[0], 0)).toBe(precise);
+  stop.setValue(50);
+  first.editAndRecalculate(() => first.getStopEvents()[0].setValue(20));
+  expect(timerEventTime(second.getStopEvents()[0], 0)).toBe(precise);
+  second.recalculate();
+  expect(timerEventTime(second.getStopEvents()[0], 0)).toBe(precise);
 });

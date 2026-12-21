@@ -25,7 +25,7 @@ import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
-import { activeRecordingSegments } from './active-recording-timeline';
+import { activeRecordingSegments, recordingSupportKey } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
@@ -47,6 +47,7 @@ interface ActivityState {
   generatedStreams: Set<string>;
   rrHeartRateSelected?: boolean;
   heartRateBoundary?: ImportedHeartRateBoundary;
+  lastTimerSupport?: string;
 }
 
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
@@ -265,6 +266,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     });
 
     if (clone) {
+      owner.lastTimerSupport = prior?.lastTimerSupport;
       owner.initialized = initialized;
       owner.stale = stale;
       owner.changed = new Set(changed);
@@ -529,7 +531,8 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
     const occupancy = activityTimeGrid(activity, 0, [], true);
     // Snapshot effective timer support before any in-place event edits. An
     // uncalculated import has no generated results to invalidate.
-    const timerSupport = hasCalculatedState(activity) ? activeRecordingSegments(activity) : undefined;
+    const previous = states.get(activity);
+    const timerSupport = previous?.lastTimerSupport ?? (hasCalculatedState(activity, previous) ? recordingSupportKey(activeRecordingSegments(activity)) : undefined);
     const result = work();
 
     if (result && 'then' in Object(result)) {
@@ -539,12 +542,7 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
 
     const occupancyChanged = journal.changes.size > 0 && !sameGrid(occupancy, activityTimeGrid(activity, 0, [], true));
 
-    if (timerSupport) {
-      const current = activeRecordingSegments(activity);
-
-      if (current.length !== timerSupport.length || current.some((segment, index) => segment.start !== timerSupport[index].start || segment.end !== timerSupport[index].end))
-        journal.changes.add(DataTimerTime.type);
-    }
+    if (timerSupport !== undefined && timerSupport !== recordingSupportKey(activeRecordingSegments(activity))) journal.changes.add(DataTimerTime.type);
 
 
     invalidate(activity, journal.changes, journal.recordingChanged || occupancyChanged);
@@ -618,6 +616,7 @@ export function finishActivityCalculation(activity: ActivityInterface): void {
   const owner = state(activity);
   owner.stale = false;
   owner.changed.clear();
+  owner.lastTimerSupport = recordingSupportKey(activeRecordingSegments(activity));
 }
 
 /** Whole-event summary authority has the former activity window as its scope. */
@@ -686,6 +685,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   owner.initialized = json.initialized;
   owner.stale = json.stale;
   owner.changed = new Set(json.changed);
+  owner.lastTimerSupport = json.initialized ? recordingSupportKey(activeRecordingSegments(activity)) : undefined;
   const available = new Set(activity.getAllStreams().map(stream => stream.type));
 
   if (!summaryOnly && json.generatedStreams.some(type => !available.has(type))) throw new RangeError('Native generated stream has no corresponding recording');

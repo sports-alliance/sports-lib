@@ -109,7 +109,7 @@ function clipRow(bounds: RecordingWindow, window: RecordingWindow): RecordingWin
   return end > start ? { start, end } : undefined;
 }
 
-function copyEvent(event: DataEvent, time = event.timestamp, timerTime = preciseTimerTime(event)): DataEvent {
+export function copyEvent(event: DataEvent, time = event.timestamp, timerTime = preciseTimerTime(event)): DataEvent {
   if (event.getType() === DataRiderPositionChangeEvent.type && 'positionChange' in event) {
     const position = event.positionChange;
 
@@ -246,7 +246,7 @@ export function cloneActivity(source: ActivityInterface): Activity {
 
     return clone;
   }));
-  withCalculationPreparation(target, () => target.setAllEvents(source.getAllEvents().map(event => copyEvent(event))));
+  withCalculationPreparation(target, () => target.setAllEvents(source.getAllEvents().map(event => isTimerEventType(event.getType()) ? event : copyEvent(event))));
   target.setDiveSourceRecords(source.getDiveSourceRecords());
   setRecordingTimeline(target, clock);
   withCalculationPreparation(target, () => target.addStreams(streams));

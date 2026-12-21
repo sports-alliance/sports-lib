@@ -55,3 +55,9 @@ function timerSegments(events: readonly DataEvent[], bounds: RecordingWindow, co
 export function activeRecordingDurationMs(segments: readonly RecordingWindow[]): number {
   return segments.reduce((sum, segment) => shiftRecordingTime(sum, shiftRecordingTime(segment.end, -segment.start)), 0);
 }
+
+/** Compact, exact comparison of effective located support, including adjacent
+ * stop/restart boundaries and the all-paused empty timeline. */
+export function recordingSupportKey(segments: readonly RecordingWindow[]): string {
+  return segments.map(segment => `${segment.start},${segment.end}`).join(';');
+}

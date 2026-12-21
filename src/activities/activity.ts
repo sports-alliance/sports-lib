@@ -3,7 +3,7 @@ import { activityEventToNativeJSON, copySerializableMetadata } from './activity-
 import { rebuildableActivityStreams } from './activity-json-derived';
 import { calculationEvidence, confirmedPaceExclusions, nativePowerCapacityCurve, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { reportLegacyActivityLosses } from './activity-json-warnings';
-import { cloneActivity, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
+import { cloneActivity, copyEvent, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
 import { localRecordingTimeline, recordingRowBounds, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { StatsUtilities } from '../stats/stats.utilities';
 import { nativeStatMetadata } from '../stats/native-stat-metadata';
@@ -43,7 +43,7 @@ import { DataTime } from '../data/data.time';
 import { DataIBI } from '../data/data.ibi';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents } from './activity-editing';
 import { currentEdit, assertActivityEditOwner, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -321,7 +321,6 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
   private recalculateEditedActivity(): void {
     ActivityUtilities.generateMissingStreamsAndStatsForActivity(this);
-    finishActivityCalculation(this);
     refreshParentEvents(this, event => EventUtilities.reGenerateStatsForEvent(event));
   }
 
@@ -528,7 +527,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   addEvent(event: DataEvent): this {
     assertActivityEditOwner(this);
 
-    if (isTimerEventType(event.getType())) editActivityTimerEvents(this, () => { this.events.push(event); });
+    if (isTimerEventType(event.getType())) editActivityTimerEvents(this, () => { this.events.push(copyEvent(event)); });
     else this.events.push(event);
 
     return this;
@@ -538,8 +537,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     assertActivityEditOwner(this);
 
     if (this.events.some(event => isTimerEventType(event.getType())) || events.some(event => isTimerEventType(event.getType())))
-      editActivityTimerEvents(this, () => { this.events = events; });
-    else this.events = events;
+      editActivityTimerEvents(this, () => { this.events = events.map(event => isTimerEventType(event.getType()) ? copyEvent(event) : event); });
+    else this.events = events.slice();
 
     return this;
   }

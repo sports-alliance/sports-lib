@@ -756,7 +756,7 @@ NormalizedPower (NP):
 - Raise each mean to the 4th power
 NP = 4th_root(average(mean30s^4))
 
-PowerCurve(duration d): max rolling mean power over window d
+PowerCurve(duration d): highest complete supported mean power over an exact native window of duration d
 Estimated FTP stat = round(0.95 * best_20min_power)
 IF = NP / independently supplied FTP
 ```
@@ -778,8 +778,11 @@ window may shift backward by at most 5 ms, strictly less than half its credible 
 original observation counts corroborate the endpoint and no explicit timer stop prevents the shift. The shift does
 not extend support, and the first window always requires 30 actual seconds. Unavailable calculations are omitted from
 serialized statistics.
-The existing curve-only rule for a solitary positive spike bounded by **recorded** zeroes applies within each active
-segment; missing neighbors or readings across a timer boundary do not qualify as its two neighbors.
+The curve-only safeguard suppresses one original positive observation bounded by **recorded** zeroes in a contiguous,
+supported run with a local period of at most one second. Multiple independent positive observations retain their power,
+even in a burst shorter than one second. Duplicated or subdivided representations retain their original identity.
+Exact fractional curve placement finds complete efforts at measurement boundaries and shifted boundaries. Estimated
+FTP uses the native 20-minute effort; it remains separate from independent TSS calibration.
 
 ### Power coverage and observed work
 

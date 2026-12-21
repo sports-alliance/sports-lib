@@ -8,7 +8,7 @@ import { withImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { activitySensorFillGrid } from '../../activities/activity-time-grid';
 import { measurementValues, measurementPositions, measurementSamplesByDuration, withOwnedBoundaryStreams } from '../../activities/activity-stream-data';
 import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
-import { powerIntervals, powerCoverageWithin, powerExtremaWithin, legacyCurveWatts, meanMaxPower, type PowerIntervals } from './power-intervals';
+import { powerIntervals, powerCoverageWithin, powerExtremaWithin, type PowerIntervals } from './power-intervals';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import { DataEvent } from '../../data/data.event';
 import { DataStartEvent } from '../../data/data.start-event';
@@ -16,6 +16,7 @@ import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, getHeartRateSamplesWithCoverage } from './tss/hr-observation-coverage';
 import { normalizeIntervals } from './normalized-intervals';
+import { nativeCurveEfforts } from './native-power-curve';
 import { resolvedScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { getHeartRateSamplesWithoutPauses } from './tss/hr-tss-samples';
@@ -332,7 +333,6 @@ import {
 } from '../../data/data.training-stress-score-method';
 import { DataPowerWork } from '../../data/data.power-work';
 import {
-  activeDistanceSegments,
   speedFromDistance,
   gradeFromDistance,
   gradeSamplesForSpeed,
@@ -2350,16 +2350,18 @@ export class ActivityUtilities {
   }
 
   /**
-   * Calculate Mean Max Power for specified durations within individual active timer segments.
-   * Stop/resume boundaries split efforts even when their timestamps are equal.
+   * Calculate mean maximal power at exact positions within uninterrupted supported native intervals.
+   * The original-observation curve safeguard and active boundaries apply before selecting efforts.
    * @param activity The activity to analyze
    * @param durations Array of durations in seconds. If not provided, a "Best-in-Class" high-granularity set is used.
    */
   public static calculateMeanMaxPower(activity: ActivityInterface, durations?: number[]): DataPowerCurve {
-    if (!activity.hasStreamData(DataPower.type)) {
-      return new DataPowerCurve([]);
-    }
+    if (!activity.hasStreamData(DataPower.type)) return new DataPowerCurve([]);
 
+    return this.powerCurveFromIntervals(activity, powerIntervals(activity), durations);
+  }
+
+  private static powerCurveFromIntervals(activity: ActivityInterface, analysis: PowerIntervals, durations?: number[]): DataPowerCurve {
     // Default "Best-in-Class" granularity if no durations provided
     if (!durations || durations.length === 0) {
       durations = [
@@ -2376,14 +2378,6 @@ export class ActivityUtilities {
       ];
     }
 
-    const supportedPower = legacyCurveWatts(activity);
-    // A stop/resume can share a timestamp and leave no missing bin. Keep the
-    // existing timer segments separate so rolling efforts never join across it.
-    const powerRuns = activeDistanceSegments(activity)
-      .map(({ start, end }) => supportedPower.slice(Math.ceil(start), Math.floor(end)))
-      .map(values => values.map((value, index) =>
-        value > 0 && index > 0 && index < values.length - 1 &&
-        values[index - 1] === 0 && values[index + 1] === 0 ? 0 : value));
     const curvePoints: DataPowerCurvePoint[] = [];
 
     // Get user weight for W/kg calculation
@@ -2393,13 +2387,8 @@ export class ActivityUtilities {
     // Sort durations to ensure consistent processing order, though not strictly necessary
     const sortedDurations = [...durations].sort((a, b) => a - b);
 
-    for (const duration of sortedDurations) {
-      let maxAvgPower: number | null = null;
-      for (const powerData of powerRuns) {
-        const candidate = meanMaxPower(powerData, duration);
-        if (candidate !== null) maxAvgPower = Math.max(maxAvgPower ?? 0, candidate);
-      }
-      if (maxAvgPower === null) continue;
+    for (const effort of nativeCurveEfforts(analysis.timing, sortedDurations)) {
+      const duration = effort.durationSeconds, maxAvgPower = effort.powerWatts;
 
       const point: DataPowerCurvePoint = {
         duration: new DataDuration(duration),
@@ -2418,7 +2407,7 @@ export class ActivityUtilities {
     return new DataPowerCurve(curvePoints);
   }
 
-  private static calculateFTP(activity: ActivityInterface): DataFTP | null {
+  private static calculateFTP(activity: ActivityInterface, power: PowerIntervals | null): DataFTP | null {
     let twentyMinutePower: number | undefined;
     const isValidPower = (value: number | undefined): value is number =>
       typeof value === 'number' && Number.isFinite(value) && value > 0;
@@ -2432,12 +2421,8 @@ export class ActivityUtilities {
       }
     }
 
-    if (!isValidPower(twentyMinutePower) && activity.hasStreamData(DataPower.type)) {
-      const curve = this.calculateMeanMaxPower(activity, [this.FTP_DURATION_SECONDS]);
-      const points = <DataPowerCurvePoint[]>(<unknown>curve.getValue());
-      if (points.length > 0) {
-        twentyMinutePower = points[0].power.getValue();
-      }
+    if (!isValidPower(twentyMinutePower) && power) {
+      twentyMinutePower = nativeCurveEfforts(power.timing, [this.FTP_DURATION_SECONDS])[0]?.powerWatts;
     }
 
     if (!isValidPower(twentyMinutePower)) {
@@ -4083,8 +4068,11 @@ export class ActivityUtilities {
     if (!activity.getStat(DataPowerNormalized.type)) this.resolveNormalizedPower(activity, true, power);
 
     // Power Curve
-    if (!activity.getStat(DataPowerCurve.type) && activity.hasStreamData(DataPower.type)) {
-      const powerCurve = this.calculateMeanMaxPower(activity);
+    const existingPowerCurve = activity.getStat(DataPowerCurve.type);
+
+    if (!existingPowerCurve && power) {
+      const powerCurve = this.powerCurveFromIntervals(activity, power);
+
       if (powerCurve) {
         activity.addStat(<any>powerCurve);
         activity.powerCurve = powerCurve;
@@ -4094,7 +4082,8 @@ export class ActivityUtilities {
     // FTP (0.95 * best 20 minute power)
     if (!activity.getStat(DataFTP.type)) {
       const calibratedFtp = this.resolveFunctionalThresholdPower(activity);
-      const ftp = calibratedFtp === null ? this.calculateFTP(activity) : new DataFTP(calibratedFtp);
+      const ftp = calibratedFtp === null ? this.calculateFTP(activity, existingPowerCurve ? power : null) : new DataFTP(calibratedFtp);
+
       if (ftp) {
         activity.addStat(ftp);
       }

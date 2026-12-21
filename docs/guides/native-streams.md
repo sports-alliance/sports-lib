@@ -3,7 +3,7 @@
 The native stream foundation introduces activity-relative milliseconds and preserves supplied observations before
 projection. FIT, GPX, TCX, Suunto DeviceLog JSON and Suunto SML activity imports now retain native observations and source evidence. Other import adapters,
 lifecycle operations and versioned native JSON are available on built-in activities. Power coverage, observed work,
-weighted average power and normalized power use supported native intervals. Other calculations are migrating
+weighted average power, normalized power and mean maximal power curves use supported native intervals. Other calculations are migrating
 in stages. Async FIT import loads
 its parser and source-specific helpers on demand. Facade and direct named adapters preserve their established invocation contracts,
 including synchronous JSON reads and route export capture.

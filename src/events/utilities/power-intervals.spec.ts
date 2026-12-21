@@ -17,7 +17,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { DataFTP } from '../../data/data.ftp';
 import { ActivityUtilities } from './activity.utilities';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
-import { powerIntervals, legacyCurveWatts, meanMaxPower } from './power-intervals';
+import { powerIntervals } from './power-intervals';
 import { fileFunctionalThresholdPower } from './tss/tss-evaluation';
 
 const create = (watts: (number | null)[], duration = watts.length) => {
@@ -72,8 +72,7 @@ describe('observed power support', () => {
       observedWorkKilojoules: 7.9,
       coverageRatio: 39.5 / 40
     });
-    expect(meanMaxPower(legacyCurveWatts(a), 21)).toBeNull();
-    expect(meanMaxPower(legacyCurveWatts(a), 20)).toBe(200);
+    expect(ActivityUtilities.calculateMeanMaxPower(a, [20, 21]).toJSON()).toEqual({ PowerCurve: [{ duration: 20, power: 200 }] });
     expect(a.getStreamData(DataPower.type)).toEqual(Array(61).fill(200));
   });
 
@@ -207,8 +206,7 @@ it('keeps pauses, missing readings and coasting distinct after repeated JSON res
   for (let repeat = 0; repeat < 2; repeat++) {
     a = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON()))) as Activity;
     expect(coverage(a)).toEqual(expected);
-    expect(meanMaxPower(legacyCurveWatts(a), 3)).toBeNull();
-    expect(meanMaxPower(legacyCurveWatts(a), 2)).toBe(300);
+    expect(ActivityUtilities.calculateMeanMaxPower(a, [2, 3]).toJSON()).toEqual({ PowerCurve: [{ duration: 2, power: 300 }] });
   }
   // Coverage always uses current streams, including caller edits after restoration.
   a.getStream(DataPower.type).setData([200, 200, 0, 900, 900, 300, 300, 300]);
@@ -236,11 +234,11 @@ it.each([
   const a = create([200, null, 0, 300], 4);
   const stream = a.getStream(DataPower.type);
   const expected = coverage(a);
-  const expectedWindows = legacyCurveWatts(a);
+  const expectedWindows = ActivityUtilities.calculateMeanMaxPower(a, [1, 2]).toJSON();
   const before = JSON.stringify(stream.toJSON());
   stream.useFilter({ filterData });
   expect(coverage(a)).toEqual(expected);
-  expect(legacyCurveWatts(a)).toEqual(expectedWindows);
+  expect(ActivityUtilities.calculateMeanMaxPower(a, [1, 2]).toJSON()).toEqual(expectedWindows);
   expect(JSON.stringify(stream.toJSON())).toBe(before);
   expect(stream.hasFilter()).toBe(true);
   expect(stream.getData()).toEqual(filterData([200, null, 0, 300]));

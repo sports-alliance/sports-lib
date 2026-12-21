@@ -1,0 +1,255 @@
+import { exactDecimal, shiftRecordingTime, type ExactDecimal } from '../../streams/recording-clock';
+import type { NativeSample } from '../../streams/native-stream';
+import type { NativeMeasurementTiming } from './native-measurement-timing';
+import { ordinaryDurationOwners } from './native-measurement-support';
+
+/** An original identity can occupy several calculation pieces, but those pieces
+ * never establish additional independent observations. */
+function sameOriginal(left: NativeSample, right: NativeSample): boolean {
+  const record = left.evidence?.sourceRecordId;
+
+  return left.id === right.id || record !== undefined && record === right.evidence?.sourceRecordId;
+}
+
+function originalReading(sample: NativeSample): boolean {
+  return (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && !sample.evidence?.timestampEdited;
+}
+
+/** Curve-only safeguard B. Group the original positive island before checking
+ * its neighbouring eligible zero observations. Subdivisions are not readings. */
+export function curvePowerValues(timing: NativeMeasurementTiming): number[] {
+  const intervals = timing.intervals;
+  const watts = intervals.map(interval => interval.sample.value!);
+
+  const uncertain = timing.issues.filter(issue => ['missing', 'invalid', 'unresolved-timing', 'source-conflict', 'overlap', 'insufficient-context', 'discontinuity'].includes(issue.kind))
+    .sort((left, right) => left.start - right.start);
+
+  let ownerIndexes: Map<NativeSample['id'], number> | undefined;
+  let issueIndex = 0;
+
+  for (let first = 0; first < intervals.length;) {
+    if (watts[first] <= 0) {
+      first++;
+      continue;
+    }
+
+    const entry = intervals[first];
+    let last = first + 1;
+
+    while (last < intervals.length && intervals[last].run === entry.run && watts[last] > 0) last++;
+    const left = intervals[first - 1], right = intervals[last];
+
+    if (!left || !right || left.run !== entry.run || right.run !== entry.run || watts[first - 1] !== 0 || watts[last] !== 0 ||
+      left.periodMs > 1000 || right.periodMs > 1000 || entry.periodMs > 1000 || !originalReading(entry.sample) ||
+      !originalReading(left.sample) || !originalReading(right.sample) || sameOriginal(left.sample, entry.sample) ||
+      sameOriginal(right.sample, entry.sample) || sameOriginal(left.sample, right.sample)) {
+      first = last;
+      continue;
+    }
+
+    let singleOriginal = true;
+
+    for (let member = first; member < last; member++) {
+      const interval = intervals[member];
+
+      if (!sameOriginal(entry.sample, interval.sample) || !originalReading(interval.sample) || watts[member] !== watts[first] || interval.periodMs > 1000) singleOriginal = false;
+    }
+
+    while (issueIndex < uncertain.length && uncertain[issueIndex].end < left.start) issueIndex++;
+    ownerIndexes ??= new Map(ordinaryDurationOwners(timing.observations, point => point.sample.validity).map((point, index) => [point.sample.id, index]));
+    const firstOwner = ownerIndexes.get(entry.sample.id), lastOwner = ownerIndexes.get(intervals[last - 1].sample.id);
+
+    if (singleOriginal && firstOwner !== undefined && lastOwner !== undefined && ownerIndexes.get(left.sample.id) === firstOwner - 1 &&
+      ownerIndexes.get(right.sample.id) === lastOwner + 1 && !(uncertain[issueIndex] && uncertain[issueIndex].start < right.end))
+      watts.fill(0, first, last);
+    first = last;
+  }
+
+  return watts;
+}
+
+interface RawRun {
+  times: number[];
+  watts: number[];
+}
+
+/** Coalesce equal adjacent values for the ordinary curve only. Original timing
+ * intervals remain intact for independent-observation corroboration. */
+function curveRuns(timing: NativeMeasurementTiming, watts: readonly number[]): RawRun[] {
+  const runs: RawRun[] = [];
+  let previousRun = -1;
+
+  for (const [index, interval] of timing.intervals.entries()) {
+    const value = watts[index];
+    let run = runs[runs.length - 1];
+
+    if (!run || previousRun !== interval.run || run.times[run.times.length - 1] !== interval.start) {
+      run = { times: [interval.start, interval.end], watts: [value] };
+      runs.push(run);
+    } else if (run.watts[run.watts.length - 1] === value) run.times[run.times.length - 1] = interval.end;
+    else {
+      run.times.push(interval.end);
+      run.watts.push(value);
+    }
+
+    previousRun = interval.run;
+  }
+
+  return runs;
+}
+
+type ExactNumber = number | bigint;
+
+interface Arithmetic<T extends ExactNumber> {
+  zero: T;
+  add: (left: T, right: T) => T;
+  subtract: (left: T, right: T) => T;
+  multiply: (left: T, right: T) => T;
+  integer: (value: number) => T;
+}
+
+const numbers: Arithmetic<number> = { zero: 0, add: (a, b) => a + b, subtract: (a, b) => a - b, multiply: (a, b) => a * b, integer: value => value };
+const integers: Arithmetic<bigint> = { zero: BigInt(0), add: (a, b) => a + b, subtract: (a, b) => a - b, multiply: (a, b) => a * b, integer: value => BigInt(value) };
+
+interface ExactRun<T extends ExactNumber> {
+  times: readonly T[];
+  watts: readonly T[];
+  cumulative: readonly T[];
+}
+
+function cumulativeRun<T extends ExactNumber>(times: readonly T[], watts: readonly T[], math: Arithmetic<T>): ExactRun<T> {
+  const cumulative = [math.zero];
+
+  for (let index = 0; index < watts.length; index++) cumulative.push(math.add(cumulative[index], math.multiply(watts[index], math.subtract(times[index + 1], times[index]))));
+
+  return { times, watts, cumulative };
+}
+
+function integralAt<T extends ExactNumber>(run: ExactRun<T>, index: number, time: T, math: Arithmetic<T>): T {
+  return index === run.watts.length ? run.cumulative[index] : math.add(run.cumulative[index], math.multiply(run.watts[index], math.subtract(time, run.times[index])));
+}
+
+/** Moving-window energy is linear between a left-edge or right-edge boundary.
+ * Merge both ordered boundary sequences and advance the two integral cursors. */
+function scanRun<T extends ExactNumber>(run: ExactRun<T>, duration: T, math: Arithmetic<T>, visit: (start: T, energy: T) => void): void {
+  const { times } = run;
+  const start = times[0], last = math.subtract(times[times.length - 1], duration);
+
+  if (last < start) return;
+  let leftBoundary = 0, rightBoundary = 0, left = 0, right = 0;
+
+  while (rightBoundary < times.length && math.subtract(times[rightBoundary], duration) < start) rightBoundary++;
+
+  while (leftBoundary < times.length || rightBoundary < times.length) {
+    const a = times[leftBoundary];
+    const b = rightBoundary < times.length ? math.subtract(times[rightBoundary], duration) : undefined;
+    const candidate = a === undefined || b !== undefined && b < a ? b! : a;
+
+    if (candidate > last) break;
+    const end = math.add(candidate, duration);
+
+    while (left + 1 < times.length && times[left + 1] <= candidate) left++;
+
+    while (right + 1 < times.length && times[right + 1] <= end) right++;
+    visit(candidate, math.subtract(integralAt(run, right, end, math), integralAt(run, left, candidate, math)));
+
+    if (a === candidate) leftBoundary++;
+
+    if (b === candidate) rightBoundary++;
+  }
+}
+
+interface ExactWinner<T extends ExactNumber> { best?: { start: T; energy: T } }
+
+export interface NativeCurveEffort {
+  durationSeconds: number;
+  start: number;
+  powerWatts: number;
+}
+
+function scaled(decimal: ExactDecimal, scale: number): bigint {
+  return decimal.coefficient * BigInt(`1${'0'.repeat(scale - decimal.scale)}`);
+}
+
+function decimalNumber(value: ExactNumber, scale: number): number {
+  return scale === 0 ? Number(value) : Number(`${value}e${-scale}`);
+}
+
+/** All effort comparisons use exact integer energy in a common time/power
+ * scale. Ordinary integer clocks stay on the safe Number fast path. */
+function efforts<T extends ExactNumber>(runs: readonly ExactRun<T>[], durations: readonly number[], math: Arithmetic<T>, timeFactor: T,
+  timeScale: number, powerScale: number, timeDenominator = 1): NativeCurveEffort[] {
+  const result: NativeCurveEffort[] = [];
+
+  for (const durationSeconds of durations) {
+    if (!Number.isSafeInteger(durationSeconds) || durationSeconds <= 0) continue;
+    const duration = math.multiply(math.multiply(math.integer(durationSeconds), math.integer(1000)), timeFactor);
+    const winner: ExactWinner<T> = {};
+
+    for (const run of runs) scanRun(run, duration, math, (start, energy) => {
+      if (!winner.best || energy > winner.best.energy) winner.best = { start, energy };
+    });
+
+    const best = winner.best;
+
+    if (best) result.push({ durationSeconds, start: decimalNumber(best.start, timeScale) / timeDenominator,
+      powerWatts: decimalNumber(best.energy, timeScale + powerScale + 3) / timeDenominator / durationSeconds });
+  }
+
+  return result;
+}
+
+export function nativeCurveEfforts(timing: NativeMeasurementTiming, durations: readonly number[]): NativeCurveEffort[] {
+  const runs = curveRuns(timing, curvePowerValues(timing));
+
+  if (runs.every(run => run.times.every(Number.isSafeInteger) && run.watts.every(Number.isSafeInteger))) {
+    const regular = runs.map(run => cumulativeRun(run.times, run.watts, numbers));
+
+    if (regular.every(run => Number.isSafeInteger(run.cumulative[run.cumulative.length - 1]))) return efforts(regular, durations, numbers, 1, 0, 0);
+  }
+
+  const clock = timing.sourceTiming?.acquisitionClock;
+  const verified = clock?.verified ? clock : undefined;
+  const denominator = verified?.periodDenominator ?? 1;
+  const denominatorTicks = BigInt(denominator);
+  const offset = verified && exactDecimal(verified.startOffsetMs), numerator = verified && exactDecimal(verified.periodNumeratorMs);
+
+  const positionAt = (time: number): number | undefined => {
+    if (!verified) return undefined;
+    const position = Math.round((time - verified.startOffsetMs) * denominator / verified.periodNumeratorMs);
+
+    return Number.isSafeInteger(position) && shiftRecordingTime(verified.startOffsetMs, position * verified.periodNumeratorMs / denominator) === time ? position : undefined;
+  };
+
+  const decimals = runs.map(run => ({ times: run.times.map(time => ({ decimal: exactDecimal(time), position: positionAt(time) })), watts: run.watts.map(exactDecimal) }));
+  let timeScale = Math.max(0, offset?.scale ?? 0, numerator?.scale ?? 0), powerScale = 0;
+
+  for (const run of decimals) {
+    for (const time of run.times) if (time.position === undefined) timeScale = Math.max(timeScale, time.decimal.scale);
+
+    for (const watt of run.watts) powerScale = Math.max(powerScale, watt.scale);
+  }
+
+  // A verified rational acquisition position keeps its actual rational time.
+  // Other boundaries (including located pauses and explicit intervals) retain
+  // their decimal recording-clock positions in the same integer unit.
+  const clockStart = offset && scaled(offset, timeScale) * denominatorTicks;
+  const clockStep = numerator && scaled(numerator, timeScale);
+
+  const exact = decimals.map(run => cumulativeRun(run.times.map(time => time.position !== undefined && clockStart !== undefined && clockStep !== undefined ?
+    clockStart + clockStep * BigInt(time.position) : scaled(time.decimal, timeScale) * denominatorTicks),
+  run.watts.map(watt => scaled(watt, powerScale)), integers));
+
+  const timeFactor = BigInt(`1${'0'.repeat(timeScale)}`) * denominatorTicks;
+  const safe = BigInt(Number.MAX_SAFE_INTEGER);
+
+  // Rational clocks such as 6 Hz usually have small exact integer ticks after
+  // scaling. Use the same safe Number scan when the entire integral fits.
+  if (timeFactor <= safe && exact.every(run => run.times.every(time => time >= -safe && time <= safe) && run.watts.every(watt => watt <= safe) && run.cumulative[run.cumulative.length - 1] <= safe)) {
+    const compact = exact.map(run => ({ times: run.times.map(Number), watts: run.watts.map(Number), cumulative: run.cumulative.map(Number) }));
+
+    return efforts(compact, durations, numbers, Number(timeFactor), timeScale, powerScale, denominator);
+  }
+
+  return efforts(exact, durations, integers, timeFactor, timeScale, powerScale, denominator);
+}

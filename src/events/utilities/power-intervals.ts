@@ -9,7 +9,6 @@ import { Stream } from '../../streams/stream';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
-import { activeDistanceSegments } from './distance-intervals';
 import { nativeExtremaWithin, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
 import { firstOverlappingSegment } from './native-measurement-support';
 import { resolvedScoringDuration } from './tss/scoring-duration';
@@ -96,43 +95,4 @@ export function powerCoverageWithin(power: PowerIntervals, range: RecordingWindo
  * timeline and clipped support. Explicit measurements retain supported overlap. */
 export function powerExtremaWithin(power: PowerIntervals, range = power.bounds): readonly number[] {
   return nativeExtremaWithin(power.timing, power.bounds, range, value => value >= 0);
-}
-
-/** Historical whole-second curve input remains isolated until exact curve
- * placement and the curve-specific safeguard migrate to native intervals. */
-export function legacyCurveWatts(activity: ActivityInterface): number[] {
-  const stream = activity.getAllStreams().find(item => item.type === DataPower.type);
-  const raw = stream ? recordedGrid(stream, true) : [];
-  const length = Math.min(raw.length, Math.max(0, Math.ceil((+activity.endDate - +activity.startDate) / 1000)));
-  const watts = Array(length).fill(NaN);
-
-  for (const segment of activeDistanceSegments(activity)) {
-    for (let index = Math.max(0, Math.floor(segment.start)); index < Math.min(length, Math.ceil(segment.end)); index++) {
-      const value = raw[index];
-      const support = Math.min(index + 1, segment.end) - Math.max(index, segment.start);
-
-      if (value !== null && Number.isFinite(value) && value >= 0 && support >= 1 - 1e-9) watts[index] = value;
-    }
-  }
-
-  return watts;
-}
-
-/** Complete contiguous windows, retaining real zeroes. A missing bin invalidates its whole window. */
-export function meanMaxPower(watts: number[], duration: number): number | null {
-  if (!Number.isSafeInteger(duration) || duration <= 0 || duration > watts.length) return null;
-  let sum = 0,
-    count = 0,
-    best: number | null = null;
-  for (let i = 0; i < watts.length; i++) {
-    if (!Number.isFinite(watts[i]) || watts[i] < 0) {
-      sum = 0;
-      count = 0;
-      continue;
-    }
-    sum += watts[i];
-    if (++count > duration) sum -= watts[i - duration];
-    if (count >= duration) best = Math.max(best ?? 0, Math.max(0, sum) / duration);
-  }
-  return best;
 }

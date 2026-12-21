@@ -111,19 +111,27 @@ function staleCalculationState(activity: ActivityInterface, owner?: ActivityStat
     !!owner?.movement?.policy && geographicFamilies(owner.movement).length > 0 && requested !== undefined && requested !== owner.movement.policy;
 }
 
-/** Only calculations with timing-dependent movement need this explicit check
- * for historical mutable-event-list callers. The last successful baseline
- * survives persistence until a pending change is recomputed or reversed. */
-function pendingMovementTimerSupport(activity: ActivityInterface, owner?: ActivityState): string | undefined {
-  if (owner?.lastTimerSupport === undefined || owner.lastTimerSupport === activityTimerSupportKey(activity)) return undefined;
+/** Duration support and zero-duration observed HR boundaries have different
+ * dependencies even though their last calculation shares one saved key. */
+function timerSupportChange(previous: string | undefined, current: string | undefined): 'duration' | 'heart-rate' | undefined {
+  if (previous === undefined || current === undefined || previous === current) return undefined;
 
-  return movementSourceDecisions(activity, owner).dependent ? owner.lastTimerSupport : undefined;
+  return previous.split('|', 1)[0] === current.split('|', 1)[0] ? 'heart-rate' : 'duration';
+}
+
+/** The last calculation association survives a pending change to movement
+ * duration or retained HR point eligibility until it is recomputed. */
+function pendingTimerSupport(activity: ActivityInterface, owner?: ActivityState): string | undefined {
+  if (owner?.lastTimerSupport === undefined) return undefined;
+  const change = timerSupportChange(owner.lastTimerSupport, activityTimerSupportKey(activity));
+
+  return change === 'heart-rate' || change === 'duration' && movementSourceDecisions(activity, owner).dependent ? owner.lastTimerSupport : undefined;
 }
 
 export function hasStaleCalculations(activity: ActivityInterface): boolean {
   const owner = states.get(activity);
 
-  return staleCalculationState(activity, owner) || pendingMovementTimerSupport(activity, owner) !== undefined;
+  return staleCalculationState(activity, owner) || pendingTimerSupport(activity, owner) !== undefined;
 }
 
 export function hasStaleEventCalculations(event: EventInterface): boolean {
@@ -499,6 +507,25 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   });
 }
 
+/** A retained zero-duration endpoint can affect HR statistics and scoring,
+ * without changing any recording or the active duration for other families. */
+function invalidateObservedHeartRateEndpoints(activity: ActivityInterface): void {
+  const owner = state(activity), inputs = new Set([DataHeartRate.type]);
+  const affected = affectedStreamAndStatTypes(inputs).types;
+  const events = parents(activity);
+
+  invalidateCalculationEvidence(activity, inputs, false);
+
+  for (const target of [activity, ...activity.getLaps(), ...events]) for (const type of affected) {
+    if (removeGeneratedStat(target, type) && target === activity) owner.changed.add(type);
+  }
+
+  if (trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
+  owner.stale = true;
+
+  for (const event of events) eventStale.set(event, true);
+}
+
 /** Recorded and derived HR are independent source authorities. Requalify derived HR only when the raw source is edited. */
 function invalidateSuuntoHeartRate(activity: ActivityInterface, owner: ActivityState, changes: ReadonlySet<string>): void {
   if (changes.has(DataHeartRate.type)) {
@@ -554,7 +581,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const movement = prior?.movement && { ...prior.movement, counter: prior.movement.counter && { ...prior.movement.counter, retained: clipped ? true as const : prior.movement.counter.retained } };
   const summaryOnlySpeed = prior?.summaryOnlySpeed;
   const unavailable = prior && unavailableMovementSource(source, prior);
-  const pending = unavailable && prior?.lastTimerSupport !== undefined && prior.lastTimerSupport !== activityTimerSupportKey(source) ? unavailable : undefined;
+  const pending = unavailable && timerSupportChange(prior?.lastTimerSupport, activityTimerSupportKey(source)) === 'duration' ? unavailable : undefined;
 
   return (target, terminal, clone) => {
     if (!clone && pending) throw new RangeError(pending);
@@ -862,14 +889,16 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
     const occupancyChanged = journal.changes.size > 0 && !sameGrid(occupancy, activityTimeGrid(activity, 0, [], true));
 
     const currentTimerSupport = timerSupport === undefined ? undefined : activityTimerSupportKey(activity);
-    const timingChanged = timerSupport !== undefined && currentTimerSupport !== timerSupport;
+    const timingChange = timerSupportChange(timerSupport, currentTimerSupport);
 
-    if (timingChanged) journal.changes.add(DataTimerTime.type);
+    if (timingChange === 'duration') journal.changes.add(DataTimerTime.type);
 
     if (movementBefore) movementBefore.cleared = journal.clearedStreams;
     invalidate(activity, journal.changes, { clearSharedFill: journal.recordingChanged || occupancyChanged, before: movementBefore });
 
-    if (timingChanged) state(activity).lastTimerSupport = currentTimerSupport;
+    if (timingChange === 'heart-rate') invalidateObservedHeartRateEndpoints(activity);
+
+    if (timingChange) state(activity).lastTimerSupport = currentTimerSupport;
     journal.changes.clear();
     journal.recalculating = true;
     recalculate?.();
@@ -942,9 +971,12 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
   assertActivityEditOwner(activity);
   const owner = state(activity), segments = activeRecordingSegments(activity), support = activityTimerSupportKey(activity, segments);
 
-  if (owner.lastTimerSupport !== undefined && owner.lastTimerSupport !== support) {
+  const change = timerSupportChange(owner.lastTimerSupport, support);
+
+  if (change) {
     if (currentEdit()) {
-      invalidate(activity, new Set([DataTimerTime.type]));
+      if (change === 'duration') invalidate(activity, new Set([DataTimerTime.type]));
+      else invalidateObservedHeartRateEndpoints(activity);
       owner.lastTimerSupport = support;
     } else atomicActivityEdit(activity, () => undefined, undefined, false);
   }
@@ -1033,7 +1065,7 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
 
   if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && owner.lastTimerSupport === undefined) return undefined;
 
-  const pending = pendingMovementTimerSupport(activity, owner);
+  const pending = pendingTimerSupport(activity, owner);
 
   const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: staleCalculationState(activity, owner) || pending !== undefined,
     changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };

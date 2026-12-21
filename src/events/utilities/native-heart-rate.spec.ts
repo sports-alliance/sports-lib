@@ -7,6 +7,12 @@ import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
 import { DataHeartRateMin } from '../../data/data.heart-rate-min';
 import { DataHeartRateMax } from '../../data/data.heart-rate-max';
+import { DataPower } from '../../data/data.power';
+import { DataTimerTime } from '../../data/data.timer-time';
+import { DataPowerWork } from '../../data/data.power-work';
+import { DataPowerMax } from '../../data/data.power-max';
+import { DataDistance } from '../../data/data.distance';
+import { retainedTimerBoundary } from '../../activities/timer-event-clock';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { Lap } from '../../laps/lap';
@@ -511,4 +517,67 @@ it('recalculates HR when an observed crop edge is replaced by an ordinary initia
   opened.editAndRecalculate(() => opened.setAllEvents([new DataStopEvent(0), new DataStartEvent(2)]));
   expect(opened.getStat(DataHeartRateAvg.type)?.getValue()).toBe(125);
   expect(opened.getStat(DataHeartRateMax.type)?.getValue()).toBe(125);
+});
+
+it.each([false, true].flatMap(resume => [false, true].map(legacy => ({ resume, legacy }))))('invalidates only HR-dependent summaries when an observed boundary loses its status (resume=$resume, legacy=$legacy)', ({ resume, legacy }) => {
+  const readings = [{ time: 1000, value: resume ? 125 : 190 }, { time: 2000, value: 210 }, { time: 3000, value: resume ? 190 : 125 }];
+  const a = activity(4000, readings);
+
+  if (legacy) {
+    a.removeStream(DataHeartRate.type);
+    a.addStream(new Stream(DataHeartRate.type, [null, ...readings.map(point => point.value), null]));
+  }
+
+  a.addStream(Stream.fromSamples(DataPower.type, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 4000 } } }]));
+  a.addStat(new DataTimerTime(2));
+  a.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: 2 * i }))));
+  a.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  generate(a);
+  a.cropPrecise(resume ? { start: 0, end: 3000 } : { start: 1000, end: 4000 });
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  expect(selected.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+  const previous = [DataPowerWork.type, DataPowerMax.type, DataDistance.type].map(type => selected.getStat(type)?.getValue());
+
+  expect(previous).toEqual([0.25, 250, 2]);
+  selected.editAndRecalculate(() => selected.setAllEvents(resume ? [new DataStopEvent(1), new DataStartEvent(3)] : [new DataStopEvent(0), new DataStartEvent(2)]));
+  expect(selected.getStat(DataHeartRateMax.type)?.getValue()).toBe(125);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+  for (const candidate of [selected, reopened]) {
+    expect([DataPowerWork.type, DataPowerMax.type, DataDistance.type].map(type => candidate.getStat(type)?.getValue())).toEqual(previous);
+    expect(candidate.getStat(DataHeartRateMax.type)?.getValue()).toBe(125);
+  }
+});
+
+it.each([false, true])('retires observed endpoint provenance after a resolved retime and preserves it on rollback (resume=%s)', resume => {
+  const a = activity(4000, [{ time: 1000, value: resume ? 125 : 190 }, { time: 2000, value: 210 }, { time: 3000, value: resume ? 190 : 125 }]);
+
+  a.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  generate(a);
+  a.cropPrecise(resume ? { start: 0, end: 3000 } : { start: 1000, end: 4000 });
+  const initial = resume ? 3 : 0, moved = resume ? 2.5 : .5;
+  const type = resume ? DataStartEvent.type : DataStopEvent.type;
+  const marker = a.getAllEvents().find(event => event.getType() === type)!;
+  const before = a.toJSON();
+
+  expect(() => a.editAndRecalculate(() => {
+    marker.setValue(moved);
+    expect(retainedTimerBoundary(marker)).toBe(false);
+    throw new Error('Synthetic rollback');
+  })).toThrow('Synthetic rollback');
+  expect(a.toJSON()).toEqual(before);
+  expect(retainedTimerBoundary(marker)).toBe(true);
+  a.editAndRecalculate(() => marker.setValue(moved));
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const variant of [a, a.clone(), restored]) {
+    if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+    const event = variant.getAllEvents().find(item => item.getType() === type)!;
+
+    variant.editAndRecalculate(() => event.setValue(initial));
+    expect(variant.getStat(DataHeartRateMax.type)?.getValue()).toBe(125);
+    expect(retainedTimerBoundary(event)).toBe(false);
+  }
 });

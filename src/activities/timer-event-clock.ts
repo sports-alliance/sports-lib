@@ -12,19 +12,29 @@ export function isTimerEventType(type: string): boolean {
   return type === DataStartEvent.type || type === DataStopEvent.type || type === DataStopAllEvent.type;
 }
 
-/** An edited public event value supersedes the retained source precision. */
-export function preciseTimerTime(event: DataEvent): number | undefined {
+/** A resolved timestamp edit retires the former source association. The
+ * edit journal restores it if the surrounding calculation rolls back. */
+function currentTimerMetadata(event: DataEvent) {
   const retained = preciseTimes.get(event);
 
-  return retained?.seconds === event.timestamp ? retained.timeMs : undefined;
+  if (retained && retained.seconds !== event.timestamp) {
+    journalWeakMap(preciseTimes, event);
+    preciseTimes.delete(event);
+
+    return undefined;
+  }
+
+  return retained;
+}
+
+export function preciseTimerTime(event: DataEvent): number | undefined {
+  return currentTimerMetadata(event)?.timeMs;
 }
 
 /** A clipped timer endpoint is observed if the original active interval
  * met it, even when that interval no longer has duration in the retained leg. */
 export function retainedTimerBoundary(event: DataEvent): boolean {
-  const retained = preciseTimes.get(event);
-
-  return retained?.seconds === event.timestamp && retained.observedBoundary === true;
+  return currentTimerMetadata(event)?.observedBoundary === true;
 }
 
 /** Keep an exact source offset only when needed for precision or a clipped

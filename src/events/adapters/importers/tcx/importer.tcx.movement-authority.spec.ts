@@ -314,3 +314,79 @@ it('does not attach a summary-only speed fallback to a selective recording with 
   restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(1)]));
   expect(restored.getStat(DataSpeedAvg.type)).toBeUndefined();
 });
+
+it('retains millisecond computed activity pause through movement attachment, editing and native JSON', async () => {
+  const a = await importActivity([lap(.25, [point(0, 0), point(.251, 5)])]);
+
+  for (const row of [a, ...a.getLaps()]) {
+    expect(row.getStat(DataElapsedTime.type)?.getValue()).toBe(.251);
+    expect(row.getStat(DataPause.type)?.getValue()).toBe(.001);
+    expect(isGeneratedStat(row, DataPause.type)).toBe(true);
+  }
+
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(.2), new DataStartEvent(.23)]));
+  expect(restored.getStat(DataPause.type)?.getValue()).toBe(.001);
+  expect(restored.getLaps()[0].getStat(DataPause.type)?.getValue()).toBe(.001);
+});
+
+it.each([.016999999999999998, .017, .017000000000000005])('retains the original supplied elapsed limit at a neighboring representable timer value (%s)', async seconds => {
+  const xml = `<TrainingCenterDatabase><Activities><Activity Sport="Running"><Lap StartTime="2026-01-01T00:00:00Z"><TotalTimeSeconds>${seconds}</TotalTimeSeconds><Track><Trackpoint><Time>2026-01-01T00:00:00Z</Time><DistanceMeters>0</DistanceMeters></Trackpoint></Track></Lap></Activity></Activities></TrainingCenterDatabase>`;
+  const a = (await EventImporterTCX.getFromXML(new DOMParser().parseFromString(xml, 'application/xml'))).getFirstActivity();
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const activity of [a, restored]) for (const row of [activity, ...activity.getLaps()]) {
+    expect(row.getStat(DataTimerTime.type)?.getValue()).toBe(seconds);
+    expect(row.getStat(DataElapsedTime.type)?.getValue()).toBe(seconds);
+    expect(row.getStat(DataPause.type)?.getValue()).toBe(0);
+  }
+});
+
+it('refreshes cycle-derived stroke rate and SWOLF when a formerly stationary lap becomes active', async () => {
+  const cycleSummary = (cycles: number) => `<Extensions><ae:LX><ae:Steps>${cycles}</ae:Steps></ae:LX></Extensions>`;
+  const first = lap(10, [point(0, 0), point(10, 10)], cycleSummary(5));
+  const second = lap(10, [point(10, 10), point(20, 10)], cycleSummary(10), 10);
+  const a = await importActivity([first, second], '', undefined, 'Swimming');
+
+  expect(a.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(30);
+  expect(a.getLaps()[1].getStat(DataActiveLap.type)?.getValue()).toBe(false);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  const counter = restored.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  const terminal = counter.getSamples().find(sample => sample.time === 20000)!;
+
+  restored.editAndRecalculate(() => counter.updateSample?.(terminal.id, 20));
+  expect(restored.getLaps()[1].getStat(DataActiveLap.type)?.getValue()).toBe(true);
+  expect(restored.getLaps()[1].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(60);
+  expect(restored.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(45);
+  expect(restored.getStat(DataSWOLF25m.type)?.getValue()).toBe(43.8);
+});
+
+it('regenerates independently computed pause on a lap starting before the activity', async () => {
+  const a = await importActivity([lap(.5, [point(1, 0), point(1.5, 5)], '', 1), lap(1, [point(.5, 0), point(1.751, 5)], '', .5)]);
+  const row = a.getLaps()[1];
+
+  expect(+row.startDate).toBeLessThan(+a.startDate);
+  expect(row.getStat(DataPause.type)?.getValue()).toBe(.251);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(restored.getLaps()[1].getStat(DataPause.type)?.getValue()).toBe(.251);
+});
+
+it('uses precise prior lap endpoints when deciding whether a later stated start overlaps', async () => {
+  const xml = `<TrainingCenterDatabase><Activities><Activity Sport="Running">
+    <Lap StartTime="2026-01-01T00:00:00Z"><TotalTimeSeconds>1.0009</TotalTimeSeconds><Track><Trackpoint><Time>2026-01-01T00:00:00Z</Time></Trackpoint><Trackpoint><Time>2026-01-01T00:00:01.000900Z</Time></Trackpoint></Track></Lap>
+    <Lap StartTime="2026-01-01T00:00:01.000100Z"><TotalTimeSeconds>1</TotalTimeSeconds><Track><Trackpoint><Time>2026-01-01T00:00:02Z</Time></Trackpoint><Trackpoint><Time>2026-01-01T00:00:03Z</Time></Trackpoint></Track></Lap>
+    </Activity></Activities></TrainingCenterDatabase>`;
+
+  const a = (await EventImporterTCX.getFromXML(new DOMParser().parseFromString(xml, 'application/xml'))).getFirstActivity();
+
+  expect(+a.getLaps()[1].startDate).toBe(start + 2000);
+  expect(a.getLaps()[1].getStat(DataElapsedTime.type)?.getValue()).toBe(1);
+  expect(a.getLaps()[1].getStat(DataPause.type)?.getValue()).toBe(0);
+});

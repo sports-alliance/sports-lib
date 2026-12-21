@@ -16,7 +16,7 @@ import type { captureImportedSensorFillTimes } from '../../../utilities/imported
 import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import type { addImportedRecordedColumns } from '../import-observations';
 import { omittedMeasurements, scopedOmittedMeasurements } from '../omitted-measurement-times';
-import { appendXMLObservation, mergeDetachedXMLRecordings, parseXMLPointTime, XMLPointTime, XMLRecording } from '../xml-native-records';
+import { appendXMLObservation, compareXMLPointTime, mergeDetachedXMLRecordings, parseXMLPointTime, XMLPointTime, XMLRecording } from '../xml-native-records';
 import { getTCXTrackPoints, getTCXTracks, uniqueChild } from './tcx.compatibility';
 import { readTCXPoint } from './importer.tcx.mapper';
 
@@ -35,10 +35,6 @@ interface TimedTrack {
   first: XMLPointTime;
   last: XMLPointTime;
   points: TCXPoint[];
-}
-
-function compareTime(left: XMLPointTime, right: XMLPointTime): number {
-  return left.timestamp - right.timestamp || left.fraction - right.fraction;
 }
 
 /** Assign chronological continuity groups without changing original Track and observation identities. */
@@ -64,9 +60,9 @@ export function readTCXTracks(laps: readonly Element[]) {
         trackPoints.push(point);
 
         if (timing) {
-          if (!first || compareTime(timing, first) < 0) first = timing;
+          if (!first || compareXMLPointTime(timing, first) < 0) first = timing;
 
-          if (!last || compareTime(timing, last) > 0) last = timing;
+          if (!last || compareXMLPointTime(timing, last) > 0) last = timing;
         }
       }
 
@@ -75,14 +71,14 @@ export function readTCXTracks(laps: readonly Element[]) {
     }
 
     if (!timedTracks.length) continue;
-    timedTracks.sort((a, b) => compareTime(a.first, b.first) || compareTime(a.last, b.last));
+    timedTracks.sort((a, b) => compareXMLPointTime(a.first, b.first) || compareXMLPointTime(a.last, b.last));
 
     if (terminalTracks.length > 1) {
       continuation = ++nextSegmentId;
 
       for (const track of terminalTracks) {
         for (const point of track.points) {
-          if (point.timing && compareTime(point.timing, track.last) === 0) point.continuationTarget = continuation;
+          if (point.timing && compareXMLPointTime(point.timing, track.last) === 0) point.continuationTarget = continuation;
         }
       }
     }
@@ -97,7 +93,7 @@ export function readTCXTracks(laps: readonly Element[]) {
 
       // The next ordinary lap continues the Track with the latest endpoint, even
       // when a later-starting Track is nested inside that recording.
-      const order = terminalTracks.length ? compareTime(track.last, terminalTracks[0].last) : 1;
+      const order = terminalTracks.length ? compareXMLPointTime(track.last, terminalTracks[0].last) : 1;
 
       if (order > 0) {
         terminalTracks = [track];

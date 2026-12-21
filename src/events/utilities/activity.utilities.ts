@@ -1066,6 +1066,14 @@ export class ActivityUtilities {
       const activityEnd = activity.endDate.getTime();
       const lapStart = lap.startDate.getTime();
       const lapEnd = lap.endDate.getTime();
+
+      if (!lap.getStat(DataPause.type)) {
+        const elapsed = lap.getStat<number>(DataElapsedTime.type)?.getValue(), timer = lap.getTimer()?.getValue();
+
+        if (elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) && timer >= 0 && elapsed >= timer)
+          lap.addStat(new DataPause(shiftRecordingTime(elapsed, -timer)));
+      }
+
       // A lap beginning before its ending leg may span sports. This leg's
       // streams cannot supply a whole-lap average. Keep terminal clipping
       // unchanged for laps that start locally but have a later source end.
@@ -1117,13 +1125,6 @@ export class ActivityUtilities {
             ?? filteredGrid(stream).slice(startIndex, endIndex);
         }
       });
-
-      if (!lap.getStat(DataPause.type)) {
-        const elapsed = lap.getStat<number>(DataElapsedTime.type)?.getValue(), timer = lap.getTimer()?.getValue();
-
-        if (elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) && timer >= 0 && elapsed >= timer)
-          lap.addStat(new DataPause(shiftRecordingTime(elapsed, -timer)));
-      }
 
       if (!lap.getStat(DataDistance.type) && distance) {
         const value = nativeDistanceWithin(distance, nativeRange);
@@ -4986,28 +4987,20 @@ export class ActivityUtilities {
 
     // If there is no pause defined, derive it from explicit paused time semantics: elapsed - timer.
     if (!activity.getStat(DataPause.type)) {
-      const elapsedTimeStat = <DataElapsedTime>activity.getStat(DataElapsedTime.type);
-      const timerTimeStat = <DataTimerTime>activity.getStat(DataTimerTime.type);
-
-      let pauseTime = 0;
-      if (
-        elapsedTimeStat &&
-        isNumber(elapsedTimeStat.getValue()) &&
-        timerTimeStat &&
-        isNumber(timerTimeStat.getValue())
-      ) {
-        pauseTime = elapsedTimeStat.getValue() - timerTimeStat.getValue();
-      } else {
-        const movingTimeStat = <DataMovingTime>activity.getStat(DataMovingTime.type);
-        pauseTime =
-          movingTimeStat && movingTimeStat.getValue()
-            ? durationStat.getValue() - movingTimeStat.getValue()
-            : 0;
-      }
-
+      const elapsed = activity.getStat<number>(DataElapsedTime.type)?.getValue();
+      const timer = activity.getStat<number>(DataTimerTime.type)?.getValue();
+      const sourcePause = elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) ? shiftRecordingTime(elapsed, -timer) : undefined;
       const clock = recordingTimeline(activity);
-      const exactPause = reconstructed === undefined ? undefined : shiftRecordingTime(secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start)), -reconstructed);
-      activity.addStat(new DataPause(exactPause === undefined ? this.round(Math.max(pauseTime, 0), 2) : Math.max(exactPause, 0)));
+      const reconstructedPause = reconstructed === undefined ? undefined : shiftRecordingTime(secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start)), -reconstructed);
+      const exactPause = reconstructedPause ?? sourcePause;
+
+      if (exactPause !== undefined) activity.addStat(new DataPause(Math.max(exactPause, 0)));
+      else {
+        const moving = activity.getStat<number>(DataMovingTime.type)?.getValue();
+        const pause = moving ? durationStat.getValue() - moving : 0;
+
+        activity.addStat(new DataPause(this.round(Math.max(pause, 0), 2)));
+      }
     }
   }
 }

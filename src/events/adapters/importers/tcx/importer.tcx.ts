@@ -1,7 +1,7 @@
 import { millisecondsFromSeconds, secondsFromMilliseconds, shiftRecordingTime } from '../../../../streams/recording-clock';
 import { recordSummaryOnlySpeedSource } from '../../../../activities/activity-editing';
 import { recordingRowBounds, setRecordingTimeline, setRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
-import { parseXMLPointTime } from '../xml-native-records';
+import { compareXMLPointTime, parseXMLPointTime, type XMLPointTime } from '../xml-native-records';
 import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.error';
 import { ParsingEventLibError } from '../../../../errors/parsing-event-lib.error';
 import { Event } from '../../../event';
@@ -363,6 +363,8 @@ export class EventImporterTCX {
   }
 
   private static getLaps(lapElements: HTMLElement[], activityType: ActivityTypes): LapInterface[] {
+    let previousEnd: XMLPointTime | undefined;
+
     return lapElements.reduce((lapArray: LapInterface[], lapElement: HTMLElement, lapIndex: number) => {
       const sourceTimerTime = ownedNonnegative(lapElement, 'TotalTimeSeconds') ?? 0;
 
@@ -390,18 +392,23 @@ export class EventImporterTCX {
 
       const rawStart = parseXMLPointTime(lapElement.getAttribute('StartTime') ?? undefined);
       const lapStart = rawStart?.timestamp ?? NaN;
-      const previousEnd = lapArray.length ? +lapArray[lapArray.length - 1].endDate : NaN;
       // Some exporters leave later lap starts on a timer clock after a pause.
       // Prefer their own recorded start when the stated start overlaps a prior
       // lap but all their points unambiguously follow that lap's end.
-      const overlapsPreviousLap = Number.isFinite(firstTime) && lapStart < previousEnd && firstTime >= previousEnd;
+
+      const overlapsPreviousLap = previousEnd && rawStart && Number.isFinite(firstTime) && compareXMLPointTime(rawStart, previousEnd) < 0 &&
+        compareXMLPointTime({ timestamp: firstTime, fraction: firstFraction }, previousEnd) >= 0;
+
       const useExplicitStart = Number.isFinite(lapStart) && !overlapsPreviousLap;
       const startDate = new Date(useExplicitStart ? lapStart : Number.isFinite(firstTime) ? firstTime : 0);
       const startFraction = useExplicitStart ? rawStart!.fraction : firstFraction;
 
       const lastOffset = Number.isFinite(lastTime) ? shiftRecordingTime(lastTime - +startDate, lastFraction) : startFraction;
-      const elapsedMs = Math.max(0, shiftRecordingTime(lastOffset, -startFraction), millisecondsFromSeconds(sourceTimerTime));
-      const elapsedTime = secondsFromMilliseconds(elapsedMs);
+      const trackElapsedMs = Math.max(0, shiftRecordingTime(lastOffset, -startFraction));
+      const trackElapsed = secondsFromMilliseconds(trackElapsedMs);
+      const timerDefinesElapsed = sourceTimerTime >= trackElapsed;
+      const elapsedMs = timerDefinesElapsed ? millisecondsFromSeconds(sourceTimerTime) : trackElapsedMs;
+      const elapsedTime = timerDefinesElapsed ? sourceTimerTime : trackElapsed;
       const timerTime = sourceTimerTime || elapsedTime;
 
       // Active or rest lap?
@@ -417,6 +424,8 @@ export class EventImporterTCX {
       const endDate = new Date(+startDate + Math.floor(endPosition));
       const lap = new Lap(startDate, endDate, lapIndex + 1, LapTypes.AutoLap);
       const endOffset = shiftRecordingTime(endPosition, -(+endDate - +startDate));
+
+      previousEnd = { timestamp: +endDate, fraction: endOffset };
 
       if (startFraction !== 0 || endOffset !== 0) setRowRecordingBounds(lap, startFraction, endOffset);
 

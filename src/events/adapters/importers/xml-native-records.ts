@@ -14,6 +14,11 @@ export interface XMLPointTime {
   precisionMs?: number;
 }
 
+/** Compare precise source timestamps without adding fractions to epoch Dates. */
+export function compareXMLPointTime(left: XMLPointTime, right: XMLPointTime): number {
+  return left.timestamp - right.timestamp || left.fraction - right.fraction;
+}
+
 /** Keep the remaining decimal fraction separately from epoch-sized Date milliseconds. */
 export function parseXMLPointTime(value: string | undefined, acceptUnixMilliseconds = false): XMLPointTime | undefined {
   const unixMilliseconds = acceptUnixMilliseconds && value !== undefined && /^\d{13}$/.test(value);

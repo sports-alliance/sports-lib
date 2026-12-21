@@ -1,3 +1,4 @@
+import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPace } from '../../data/data.pace';
 import { Lap } from '../../laps/lap';
 import { LapTypes } from '../../laps/lap.types';
@@ -889,4 +890,33 @@ it('reassesses independently edited geographic evidence instead of reusing an ol
   if (!isNativeStream(longitude)) throw new Error('Expected native coordinates');
   a.editAndRecalculate(() => longitude.replaceSamples?.(longitude.getSamples().map(sample => ({ ...sample, value: 0 }))));
   expect(a.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(10790 / .276, 6);
+});
+
+it.each([6, 14])('does not round separate fractional moving runs before combining them (%s Hz)', hz => {
+  for (const geographic of [false, true]) {
+    const a = activity(6000);
+    const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: hz }, recordingSegments: [{ id: 1, start: 0, end: 6000 }] };
+    const points = Array.from({ length: 6 * hz + 1 }, (_, index) => ({ time: Math.round(index / hz) * 1000, value: 193 + 2 * index / hz, evidence: { acquisitionPosition: index, segmentId: 1 } }));
+
+    if (geographic) coordinates(a, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })), timing);
+    else a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+    generate(a);
+    a.cropPrecise({ start: 125.001, end: 5874.999 });
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+    reopened.editAndRecalculate(() => reopened.setAllEvents([new DataStopEvent(1.874999), new DataStartEvent(2.874999)]));
+    reopened.editAndRecalculate(() => reopened.setAllEvents([]));
+    expect(reopened.getStat(DataMovingTime.type)?.getValue()).toBe(5.749998);
+    expect(reopened.getTimer()?.getValue()).toBe(5.749998);
+  }
+});
+
+it('still rejects moving time genuinely longer than a supplied positive timer', () => {
+  const a = activity(1000);
+
+  a.addStream(Stream.fromSamples(DataSpeed.type, [{ time: 0, value: 2 }, { time: 1000, value: 2 }]));
+  a.setTimer(new DataTimerTime(.9999999999999999));
+  generate(a);
+  expect(a.getStat(DataMovingTime.type)).toBeUndefined();
 });

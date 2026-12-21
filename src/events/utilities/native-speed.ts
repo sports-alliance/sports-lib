@@ -12,7 +12,7 @@ import { DataSpeed } from '../../data/data.speed';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { hasNativeRecording, isNativeStream } from '../../streams/stream-views';
 import { firstOverlappingSegment } from './native-measurement-support';
-import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
+import { addExact, exactDecimal, secondsFromMilliseconds, shiftRecordingTime, type ExactDecimal } from '../../streams/recording-clock';
 import { nativeExtremaWithin, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
 
 export interface NativeSpeedRecording {
@@ -41,7 +41,18 @@ export function nativeSpeedSummary(speed: NativeSpeedRecording, range = speed.bo
 export function nativeMovingSeconds(speed: NativeSpeedRecording, threshold: number, range = speed.bounds): number | null {
   const intervals = speed.timing.intervals;
   let moving = 0, observed = false;
-  let run: RecordingWindow | undefined;
+  let run: RecordingWindow | undefined, exact: ExactDecimal | undefined;
+
+  const addRun = ({ start, end }: RecordingWindow) => {
+    const duration = end - start;
+
+    if (!exact && Number.isSafeInteger(start) && Number.isSafeInteger(end) && Number.isSafeInteger(duration) && Number.isSafeInteger(moving + duration)) moving += duration;
+    else {
+      const left = exactDecimal(start), right = exactDecimal(end);
+
+      exact = addExact(exact ?? exactDecimal(moving), addExact(right, { coefficient: -left.coefficient, scale: left.scale }));
+    }
+  };
 
   for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
     const interval = intervals[index];
@@ -54,14 +65,16 @@ export function nativeMovingSeconds(speed: NativeSpeedRecording, threshold: numb
 
     if (run && start <= run.end) run.end = Math.max(run.end, end);
     else {
-      if (run) moving = shiftRecordingTime(moving, shiftRecordingTime(run.end, -run.start));
+      if (run) addRun(run);
       run = { start, end };
     }
   }
 
-  if (run) moving = shiftRecordingTime(moving, shiftRecordingTime(run.end, -run.start));
+  if (run) addRun(run);
 
-  return observed ? secondsFromMilliseconds(moving) : null;
+  if (!observed) return null;
+
+  return exact ? Number(`${exact.coefficient}e${-exact.scale - 3}`) : secondsFromMilliseconds(moving);
 }
 
 /** The TCX summary-only fallback has no sample clock to infer. Weight complete

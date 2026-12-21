@@ -1,4 +1,4 @@
-import { acquisitionProjection } from './recording-clock';
+import { acquisitionProjection, addExact, exactDecimal } from './recording-clock';
 import { cumulativeContinuity, cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeTimingEvidence, type SampleId } from './native-stream';
 
 interface CounterSource {
@@ -31,7 +31,22 @@ interface RelativeCounterBasis {
   offset: number;
 }
 
-function rebasedCounter(sample: NativeSample, offset: number | undefined, rebased: boolean, resetBefore = false, previousBasis?: RelativeCounterBasis): NativeSample {
+/** Subtract the selected counter anchor in its original frame. Same-frame
+ * values subtract directly; different frames apply one exact net adjustment. */
+function counterValueInBasis(value: number, anchor: number, frame?: RelativeCounterBasis, anchorFrame?: RelativeCounterBasis): number {
+  if (!frame && !anchorFrame) return value - anchor;
+  const sample = frame ?? { value, offset: 0 }, basis = anchorFrame ?? { value: anchor, offset: 0 };
+
+  if (sample.offset === basis.offset) return sample.value - basis.value;
+  const adjustment = addExact(addExact(exactDecimal(sample.offset), exactDecimal(-basis.offset)), exactDecimal(-basis.value));
+
+  if (adjustment.coefficient === BigInt(0)) return sample.value;
+  const result = addExact(exactDecimal(sample.value), adjustment);
+
+  return Number(`${result.coefficient}e${-result.scale}`);
+}
+
+function rebasedCounter(sample: NativeSample, offset: number | undefined, rebased: boolean, resetBefore = false, previousBasis?: RelativeCounterBasis, anchorBasis?: RelativeCounterBasis): NativeSample {
   if (offset === undefined && !resetBefore && !sample.evidence?.counterResetBefore) return sample;
 
   const sourceValue = sample.evidence?.cropBoundary ? undefined : sample.evidence?.sourceValue ?? (!rebased && Number.isFinite(sample.value) ? sample.value! : undefined);
@@ -41,12 +56,7 @@ function rebasedCounter(sample: NativeSample, offset: number | undefined, rebase
 
   const evidence = { ...sample.evidence, sourceValue, relativeCounterValue, counterResetBefore: resetBefore ? true as const : undefined };
 
-  let value = sample.value;
-
-  if (offset !== undefined) {
-    if (!previousBasis) value = sample.value! - offset;
-    else value = previousBasis.offset === offset ? previousBasis.value : previousBasis.value + (previousBasis.offset - offset);
-  }
+  const value = offset === undefined ? sample.value : counterValueInBasis(sample.value!, offset, previousBasis, anchorBasis);
 
   return { ...sample, value, evidence };
 }
@@ -70,6 +80,7 @@ export function rebaseCounterSections(retained: readonly NativeSample[], source:
 
   const rebased = new Map<SampleId, NativeSample>();
   let previous: NativeSample & { value: number } | undefined, offset = 0;
+  let anchorBasis: RelativeCounterBasis | undefined;
 
   for (const { first, next, owner } of counterGroups(ordered, source, position)) {
     let basis = owner;
@@ -81,16 +92,24 @@ export function rebaseCounterSections(retained: readonly NativeSample[], source:
     if (eligible(basis)) {
       const same = previous && sameCounterSource(previous, basis, source);
       const originalA = previous?.evidence?.sourceValue, originalB = basis.evidence?.sourceValue;
-      const reset = !!same && (originalA !== undefined && originalB !== undefined ? originalB < originalA : basis.value < previous!.value || !!ordered[first].evidence?.counterResetBefore);
+      const previousFrame = previous && relativeBases?.get(previous.id), currentFrame = relativeBases?.get(basis.id);
+
+      const reset = !!same && (originalA !== undefined && originalB !== undefined ? originalB < originalA :
+        counterValueInBasis(basis.value, previous!.value, currentFrame, previousFrame) < 0 || !!ordered[first].evidence?.counterResetBefore);
+
       const declaredBreak = !!ordered[first].evidence?.discontinuityBefore;
 
-      if (!same || declaredBreak || reset) offset = basis.value;
+      if (!same || declaredBreak || reset) {
+        offset = basis.value;
+        anchorBasis = currentFrame;
+      }
+
       let markReset = reset && !declaredBreak;
 
       for (let index = first; index < next; index++) {
         const sample = ordered[index], supplied = sample.validity !== 'missing';
 
-        rebased.set(sample.id, rebasedCounter(sample, eligible(sample) ? offset : undefined, previouslyRebased, supplied && markReset, relativeBases?.get(sample.id)));
+        rebased.set(sample.id, rebasedCounter(sample, eligible(sample) ? offset : undefined, previouslyRebased, supplied && markReset, relativeBases?.get(sample.id), anchorBasis));
 
         if (supplied) markReset = false;
       }

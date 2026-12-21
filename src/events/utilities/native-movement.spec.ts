@@ -3316,3 +3316,39 @@ it.each([DataDistance.type, DataGNSSDistance.type])('replaces generated distance
     }
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('rebases an edited first survivor exactly in its own counter frame (%s)', type => {
+  for (const bulk of [false, true]) {
+    const a = activity(4000);
+    const values = [100, 102, 105, 107, 109], times = [0, 1000, 2440, 3000, 4000];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, id) => ({ id, time: times[id], value }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end: 4000 });
+    const stream = a.getStream(type);
+
+    if (!isNativeStream(stream)) throw new Error('Expected native counter');
+    a.editAndRecalculate(() => bulk ? stream.replaceSamples?.(stream.getSamples().map(sample => sample.id === 1 ? { ...sample, value: .6 } : sample)) : stream.updateSample?.(1, .6));
+    a.editAndRecalculate(() => bulk ? stream.replaceSamples?.(stream.getSamples().filter(sample => sample.id !== 0)) : stream.removeSample?.(0));
+    expect(samples(a, type)[0]).toMatchObject({ id: 1, value: 0 });
+    const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    for (const candidate of [a, opened]) {
+      if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+      const counter = candidate.getStream(type);
+
+      if (!isNativeStream(counter)) throw new Error('Expected native counter');
+      const adjusted = 0.6000000000000001;
+
+      candidate.editAndRecalculate(() => bulk ? counter.replaceSamples?.(counter.getSamples().map(sample => sample.id === 2 ? { ...sample, value: adjusted } : sample)) : counter.updateSample?.(2, adjusted));
+      expect(samples(candidate, type)[0].value).toBe(0);
+      expect(samples(candidate, type)[1].value).toBe(adjusted);
+
+      if (type === DataDistance.type) expect(candidate.getStat(DataMovingTime.type)?.getValue()).toBe(3);
+      const roundTrip = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+      expect(samples(roundTrip, type)[0].value).toBe(0);
+      expect(samples(roundTrip, type)[1].value).toBe(adjusted);
+    }
+  }
+});

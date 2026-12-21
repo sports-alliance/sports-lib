@@ -61,6 +61,13 @@ export function cumulativeSampleOwner(previous: NativeSample | undefined, candid
   return candidate;
 }
 
+/** A relative counter value may be negative after rebasing a tied alternative.
+ * Its current original nonnegative source value still establishes eligibility. */
+export function eligibleCumulativeSample(sample?: NativeSample): sample is NativeSample & { value: number } {
+  return !!sample && sample.validity === 'valid' && sample.origin !== 'repaired' && sample.value !== null && Number.isFinite(sample.value) &&
+    (sample.evidence?.sourceValue ?? sample.value) >= 0;
+}
+
 /** An input observation. Equal elapsed times retain input order. */
 export interface NativeSampleInput {
   readonly id?: SampleId;
@@ -88,7 +95,7 @@ export interface NativeTimingEvidence {
     readonly startOffsetMs: number;
     readonly periodNumeratorMs: number;
     readonly periodDenominator: number;
-    /** Original clock offset and exact sequential lifecycle shifts. */
+    /** Original clock offset and exact sequential lifecycle shifts, including retained source-segment admission evidence after verification is revoked. */
     readonly rebase?: Readonly<{ startOffsetMs: number; shifts: readonly number[] }>;
   };
   readonly nominalFrequencyHz?: number;
@@ -275,7 +282,7 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
 
   const rebase = acquisitionClock?.rebase;
 
-  if (rebase && (acquisitionClock?.verified !== true || !Number.isFinite(rebase.startOffsetMs) || !Array.isArray(rebase.shifts) || !rebase.shifts.length || !rebase.shifts.every(Number.isFinite) ||
+  if (rebase && (!Number.isFinite(rebase.startOffsetMs) || !Array.isArray(rebase.shifts) || !rebase.shifts.length || !rebase.shifts.every(shift => Number.isFinite(shift) && Number.isSafeInteger(Math.trunc(shift))) ||
     replayRecordingShifts(rebase.startOffsetMs, rebase.shifts) !== acquisitionClock!.startOffsetMs)) throw new RangeError('Invalid native acquisition rebasing');
 
   const clock = acquisitionClock && Object.freeze({ ...copyFields(acquisitionClock, ['verified', 'startOffsetMs', 'periodNumeratorMs', 'periodDenominator']),
@@ -454,7 +461,7 @@ function validateSegmentOwnership(segments: ReadonlyMap<string | number, { start
   const from = time + (interval?.support?.startOffsetMs ?? offset), to = time + (interval?.support?.endOffsetMs ?? offset + (interval?.durationMs ?? 0));
 
   if (segment && (time >= segment.start && time <= segment.end || interval && from < segment.end && to > segment.start)) return;
-  const projection = !evidence?.cropBoundary && acquisitionProjection({ time, evidence }, timing);
+  const projection = !evidence?.cropBoundary && acquisitionProjection({ time, evidence }, timing, true);
 
   if (segment && projection && projection.agrees && projection.expected >= segment.start && projection.expected <= segment.end) return;
   throw new RangeError('Invalid native recording segment ownership');
@@ -603,8 +610,8 @@ export class NativeObservations {
 
       if (inputEvidence?.cropBoundary && origin !== 'calculated' && origin !== 'edited') throw new RangeError('Invalid movement crop boundary origin');
 
-      if (inputEvidence?.acquisitionSourceTimeMs !== undefined && (!this.timing?.acquisitionClock?.rebase || inputEvidence.cropBoundary) ||
-        this.timing?.acquisitionClock?.rebase && !inputEvidence?.cropBoundary && acquisitionSourceTime({ time, evidence: inputEvidence }, this.timing.acquisitionClock) === undefined)
+      if (inputEvidence?.acquisitionSourceTimeMs !== undefined && (!this.timing?.acquisitionClock?.rebase || inputEvidence.cropBoundary || inputEvidence.timestampEdited) ||
+        this.timing?.acquisitionClock?.rebase && !inputEvidence?.cropBoundary && !inputEvidence?.timestampEdited && acquisitionSourceTime({ time, evidence: inputEvidence }, this.timing.acquisitionClock) === undefined)
         throw new RangeError('Invalid retained acquisition association');
 
       if (segments) validateSegmentOwnership(segments, time, inputEvidence, this.timing);

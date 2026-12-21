@@ -1,8 +1,8 @@
-import { acquisitionSourceTime, shiftRecordingTime } from './recording-clock';
+import { acquisitionProjection, acquisitionSourceTime, shiftRecordingTime } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { IBIStream } from './ibi-stream';
-import { cumulativeSampleOwner, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
+import { cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
 import { Stream, StreamIntervalSupport } from './stream';
 import { projectIntervalSupport } from './stream-internal';
 import type { StreamInterface } from './stream.interface';
@@ -24,6 +24,8 @@ export interface RecordingTransform {
 export interface MovementCrop {
   boundarySamples: NativeSample[];
   resolvedTimes?: ReadonlyMap<SampleId, number>;
+  /** Original discontinuities identified before a conflicting group can be clipped. */
+  discontinuities?: RecordingWindow[];
   /** Original counter streams rebase each independent monotonic section. */
   counterSource?: { sourceId?: string; sensorId?: string };
   /** Rejected counters retain their authentic readings without interpolation or rebasing. */
@@ -57,9 +59,16 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
 
   const discontinuities = timing?.discontinuities?.flatMap(range => transformRange(range, transform)) ?? [];
 
-  for (const pause of transform.sourceDiscontinuities ?? []) {
-    for (const range of transformRange(pause, transform)) {
-      if (!discontinuities.some(previous => previous.start === range.start && previous.end === range.end)) discontinuities.push(range);
+  if (transform.sourceDiscontinuities?.length) {
+    const keys = new Set(discontinuities.map(range => `${range.start}:${range.end}`));
+
+    for (const pause of transform.sourceDiscontinuities) for (const range of transformRange(pause, transform)) {
+      const key = `${range.start}:${range.end}`;
+
+      if (!keys.has(key)) {
+        keys.add(key);
+        discontinuities.push(range);
+      }
     }
   }
 
@@ -78,7 +87,7 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
     ...timing,
     activityBounds: bounds && { start: shiftRecordingTime(bounds.start, shift), end: shiftRecordingTime(Math.max(bounds.start, bounds.end), shift) },
     acquisitionClock: clock && { ...clock, startOffsetMs: shiftRecordingTime(clock.startOffsetMs, shift),
-      rebase: clock.verified && shift !== 0 ? { startOffsetMs: clock.rebase?.startOffsetMs ?? clock.startOffsetMs, shifts: [...clock.rebase?.shifts ?? [], shift] } : clock.rebase },
+      rebase: (clock.verified || clock.rebase) && shift !== 0 ? { startOffsetMs: clock.rebase?.startOffsetMs ?? clock.startOffsetMs, shifts: [...clock.rebase?.shifts ?? [], shift] } : clock.rebase },
     omittedMeasurements: timing?.omittedMeasurements?.flatMap(group => {
       const times = group.times.flatMap(time => contains(time, window) ? [shiftRecordingTime(time, shift)] : []);
 
@@ -106,23 +115,19 @@ function retainedInterval(sample: NativeSample, window: RecordingWindow): Sample
   return left === start && right === end ? interval : { ...interval, support: { startOffsetMs: left, endOffsetMs: right } };
 }
 
-function eligibleCounter(sample?: NativeSample): sample is NativeSample & { value: number } {
-  return !!sample && sample.validity === 'valid' && sample.origin !== 'repaired' && sample.value !== null && Number.isFinite(sample.value) && sample.value >= 0;
-}
-
 function rebasedCounter(sample: NativeSample, offset: number, boundary = false): NativeSample {
-  if (!eligibleCounter(sample) && !boundary) return sample;
+  if (!eligibleCumulativeSample(sample) && !boundary) return sample;
   const evidence = { ...sample.evidence, sourceValue: sample.evidence?.cropBoundary ? undefined : sample.evidence?.sourceValue ?? sample.value ?? undefined };
 
   if (boundary) evidence.discontinuityBefore = true;
 
-  return { ...sample, value: eligibleCounter(sample) ? sample.value - offset : sample.value, evidence };
+  return { ...sample, value: eligibleCumulativeSample(sample) ? sample.value - offset : sample.value, evidence };
 }
 
 /** Retaining raw distance does not turn a reset into a negative counter or
  * connect the last point before a reset to its newly rebased start. */
-function rebaseCounterSections(retained: readonly NativeSample[], source: NonNullable<MovementCrop['counterSource']>, position: (sample: NativeSample) => number): NativeSample[] {
-  const ordered = [...retained].sort((a, b) => position(a) - position(b));
+function rebaseCounterSections(retained: readonly NativeSample[], source: NonNullable<MovementCrop['counterSource']>, position: (sample: NativeSample) => number, resolved?: ReadonlyMap<SampleId, number>): NativeSample[] {
+  const ordered = retained.filter(sample => !resolved || resolved.has(sample.id) || sample.evidence?.cropBoundary).sort((a, b) => position(a) - position(b));
   const rebased = new Map<SampleId, NativeSample>();
 
   const sameSource = (a: NativeSample, b: NativeSample) => a.evidence?.segmentId === b.evidence?.segmentId &&
@@ -137,7 +142,7 @@ function rebaseCounterSections(retained: readonly NativeSample[], source: NonNul
     while (next < ordered.length && position(ordered[next]) === position(ordered[first]) && sameSource(ordered[first], ordered[next]) && !ordered[next].evidence?.discontinuityBefore)
       owner = cumulativeSampleOwner(owner, ordered[next++]);
 
-    if (eligibleCounter(owner)) {
+    if (eligibleCumulativeSample(owner)) {
       const same = previous && sameSource(previous, owner);
       const reset = !!same && owner.value < previous!.value;
       const boundary = reset || !!ordered[first].evidence?.discontinuityBefore;
@@ -172,7 +177,7 @@ interface SampleTransformOptions {
 function retainShiftedAcquisition(sample: NativeSample, shifted: NativeSample, options: SampleTransformOptions): NativeSample {
   const clock = options.sourceTiming?.acquisitionClock, targetClock = options.targetTiming?.acquisitionClock;
 
-  if (!clock?.verified || !targetClock?.verified || !targetClock.rebase || sample.evidence?.cropBoundary) return shifted;
+  if (!clock || !clock.verified && !clock.rebase || !targetClock?.rebase || sample.evidence?.cropBoundary || sample.evidence?.timestampEdited) return shifted;
   const original = acquisitionSourceTime(sample, clock);
   const evidence = { ...shifted.evidence, acquisitionSourceTimeMs: undefined };
 
@@ -193,7 +198,11 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
   for (const sample of samples) {
     const interval = window ? retainedInterval(sample, window) : sample.evidence?.interval;
 
-    if (window && (sample.evidence?.interval && sample.validity === 'valid' ? !interval : !contains(resolvedTimes?.get(sample.id) ?? sample.time, window))) continue;
+    const originalPosition = resolvedTimes?.get(sample.id);
+    const projection = window && originalPosition === undefined && !sample.evidence?.cropBoundary ? acquisitionProjection(sample, options.sourceTiming, sample.evidence?.segmentId !== undefined) : undefined;
+    const position = originalPosition ?? (projection?.agrees ? projection.expected : sample.time);
+
+    if (window && (sample.evidence?.interval && sample.validity === 'valid' ? !interval : !contains(position, window))) continue;
     const evidence = sample.evidence && { ...sample.evidence, interval };
 
     const shifted = { ...sample, time: shiftRecordingTime(sample.time, shift), evidence: evidence && {
@@ -210,10 +219,10 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
       return resolved === undefined ? sample.time : shiftRecordingTime(resolved, shift);
     };
 
-    if (movementCrop?.counterSource) return rebaseCounterSections(retained, movementCrop.counterSource, position);
+    if (movementCrop?.counterSource) return rebaseCounterSections(retained, movementCrop.counterSource, position, resolvedTimes);
     let first: NativeSample & { value: number } | undefined;
 
-    for (const sample of retained) if (eligibleCounter(sample) && (!first || position(sample) < position(first))) first = sample;
+    for (const sample of retained) if (eligibleCumulativeSample(sample) && (!first || position(sample) < position(first))) first = sample;
 
     if (first) return retained.map(sample => rebasedCounter(sample, first!.value));
   }
@@ -227,7 +236,8 @@ export function transformRecording(stream: StreamInterface, transform: Recording
   if (!transform.window && !transform.targetBounds && transform.shift === 0 && !legacy) return cloneRecording(stream);
   const source = isRawIBI(stream) ? nativeIBI(stream) : isNativeStream(stream) ? stream : new Stream(stream.type, recordedGrid(stream), legacyIntervalSupport(stream));
   const factory = isInternalStream(source) ? source : new Stream(stream.type);
-  const timing = transformTiming(source.getNativeTimingEvidence(), transform);
+  const effective = movementCrop?.discontinuities?.length ? { ...transform, sourceDiscontinuities: [...transform.sourceDiscontinuities ?? [], ...movementCrop.discontinuities] } : transform;
+  const timing = transformTiming(source.getNativeTimingEvidence(), effective);
   const originals = source.getSamples();
   const movement = movementCrop?.boundarySamples.length ? [...originals, ...movementCrop.boundarySamples].sort((a, b) => a.time - b.time) : originals;
   const samples = transformSamples(stream.type, movement, intersectRecordingWindow(source.getNativeTimingEvidence(), transform), { movement: movementCrop, sourceTiming: source.getNativeTimingEvidence(), targetTiming: timing });

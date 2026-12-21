@@ -11,7 +11,7 @@ import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import type { DataPositionInterface } from '../../data/data.position.interface';
 import { DataSpeed } from '../../data/data.speed';
 import { GeoLibAdapter } from '../../geodesy/adapters/geolib.adapter';
-import { cumulativeSampleOwner, type NativeSample, type NativeSampleInput, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
+import { cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeSampleInput, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { projectIntervalSupport } from '../../streams/stream-internal';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
@@ -478,7 +478,7 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
   for (const point of points) {
     const sample = point.sample;
 
-    if (sample.validity !== 'valid' || sample.origin === 'repaired' || sample.value === null || !Number.isFinite(sample.value) || sample.value < 0 || !withinSource(sample.time, sample, timing, extents)) {
+    if (!eligibleCumulativeSample(sample) || !withinSource(sample.time, sample, timing, extents)) {
       previous = undefined;
       continuousRecord = false;
       previousConnected = false;
@@ -558,8 +558,17 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
   };
 
   const resolve = (stream: NonNullable<ReturnType<typeof nativeStream>>, samples: readonly MovementSample[]) => {
-    if (stream.getNativeTimingEvidence()?.acquisitionClock?.verified)
-      crop(stream.type).resolvedTimes = new Map(samples.map(sample => [sample.id, sample.time]));
+    if (!stream.getNativeTimingEvidence()?.acquisitionClock?.verified) return;
+    const result = crop(stream.type);
+
+    result.resolvedTimes = new Map(samples.map(sample => [sample.id, sample.time]));
+    let previous: MovementSample | undefined;
+
+    for (const sample of samples) {
+      if (sample.evidence?.discontinuityBefore || previous && previous.evidence?.segmentId === sample.evidence?.segmentId && previous.clockSection !== sample.clockSection)
+        (result.discontinuities ??= []).push({ start: sample.time, end: sample.time });
+      previous = sample;
+    }
   };
 
   const append = (type: string, time: number, value: number, sample: NativeSample) => {

@@ -120,12 +120,27 @@ export function acquisitionTimeAt(clock: NonNullable<NativeTimingEvidence['acqui
   return ticks < BigInt(0) ? -exactRatioAsNumber(-ticks, units) : exactRatioAsNumber(ticks, units);
 }
 
+/** The declared precision is an inclusive bound on the represented original
+ * source clock. Compare the decimal difference before it rounds to Number. */
+function withinTimestampPrecision(time: number, expected: number, precision: number): boolean {
+  const delta = time - expected;
+
+  if (Number.isSafeInteger(time) && Number.isSafeInteger(expected) && Number.isSafeInteger(delta) && Number.isSafeInteger(precision)) return Math.abs(delta) <= precision / 2;
+  const a = exactDecimal(time), b = exactDecimal(expected), bound = exactDecimal(precision);
+  const scale = Math.max(a.scale, b.scale, bound.scale);
+  const difference = scaledExactDecimal(a, scale) - scaledExactDecimal(b, scale);
+
+  return (difference < BigInt(0) ? -difference : difference) * BigInt(2) <= scaledExactDecimal(bound, scale);
+}
+
 /** Resolve a declared acquisition position using its original stated precision.
  * Both native admission and calculation use this same agreement decision. */
-export function acquisitionProjection(sample: Pick<NativeSample, 'time' | 'evidence'>, timing?: NativeTimingEvidence) {
+export function acquisitionProjection(sample: Pick<NativeSample, 'time' | 'evidence'>, timing?: NativeTimingEvidence, retainedSource = false) {
   const clock = timing?.acquisitionClock;
 
-  if (!clock?.verified) return undefined;
+  // Revoked clocks cannot infer measurement support. An intact observation
+  // can still establish its original source-segment admission after a crop.
+  if (!clock || !clock.verified && !(retainedSource && clock.rebase)) return undefined;
   const period = clock.periodNumeratorMs / clock.periodDenominator;
   const explicit = sample.evidence?.acquisitionPosition;
   const sourceTime = acquisitionSourceTime(sample, clock);
@@ -137,7 +152,7 @@ export function acquisitionProjection(sample: Pick<NativeSample, 'time' | 'evide
 
   const agrees = Number.isFinite(period) && period > 0 && Number.isSafeInteger(position) && Number.isFinite(expected) && !sample.evidence?.timestampEdited && sourceTime !== undefined &&
     (explicit !== undefined || precision === undefined || precision < period) &&
-    (sourceTime === original || precision !== undefined && Math.abs(shiftRecordingTime(sourceTime, -original)) <= precision / 2);
+    (sourceTime === original || precision !== undefined && withinTimestampPrecision(sourceTime, original, precision));
 
   return { period, expected, position, agrees };
 }

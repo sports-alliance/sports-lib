@@ -20,6 +20,7 @@ import {
   validateSampleRange
 } from './native-stream';
 import { matchesPoolLengthProjection } from './pool-length-projection';
+import { acquisitionProjection } from './recording-clock';
 import { sampleBuckets, samplingRequest } from './stream-sampling';
 import { compatibilityCell, copyGrid, matchesProjectedIntervalSupport, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
@@ -640,11 +641,21 @@ export class Stream implements StreamInterface {
     const timing = this.getNativeTimingEvidence();
 
     const revokeClock = changesClock && timing?.acquisitionClock;
+    const segments = revokeClock && timing.recordingSegments?.length ? new Map(timing.recordingSegments.map(segment => [segment.id, segment])) : undefined;
 
-    const retained = revokeClock ? samples.map(sample => sample.evidence?.acquisitionSourceTimeMs === undefined ? sample :
+    const preserveSourceClock = !!segments && samples.some(sample => {
+      if (sample.evidence?.timestampEdited || sample.evidence?.segmentId === undefined) return false;
+      const segment = segments.get(sample.evidence.segmentId);
+
+      return !!segment && (sample.time < segment.start || sample.time > segment.end) && !!acquisitionProjection(sample, timing, true)?.agrees;
+    });
+
+    const retained = revokeClock ? samples.map(sample => sample.evidence?.acquisitionSourceTimeMs === undefined || preserveSourceClock && !sample.evidence.timestampEdited ? sample :
       { ...sample, evidence: { ...sample.evidence, acquisitionSourceTimeMs: undefined } }) : samples;
 
-    const recording = this.createEditedRecording(retained, revokeClock ? { ...timing, acquisitionClock: { ...revokeClock, verified: false, rebase: undefined } } : timing);
+    const rebase = revokeClock && preserveSourceClock ? revokeClock.rebase ?? { startOffsetMs: revokeClock.startOffsetMs, shifts: [0] } : undefined;
+
+    const recording = this.createEditedRecording(retained, revokeClock ? { ...timing, acquisitionClock: { ...revokeClock, verified: false, rebase } } : timing);
 
     const support = this.editIntervalSupport(samples);
     beforeRecordingEdit(this);

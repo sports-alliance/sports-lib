@@ -1,6 +1,9 @@
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPace } from '../../data/data.pace';
 import { DataHeartRate } from '../../data/data.heart-rate';
+import { DataHeartRateMax } from '../../data/data.heart-rate-max';
+import { DataPower } from '../../data/data.power';
+import { DataPowerWork } from '../../data/data.power-work';
 import { Lap } from '../../laps/lap';
 import { LapTypes } from '../../laps/lap.types';
 import { Activity } from '../../activities/activity';
@@ -1521,4 +1524,97 @@ it.each([[2, .3], [10, 1]] as const)('compares exact independent lap moving time
   generate(shorter);
   expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(timer);
   expect(shorter.getStat(DataMovingTime.type)).toBeUndefined();
+});
+
+it('rebases only resolved original counter owners despite a repaired tied alternative', () => {
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 100, periodNumeratorMs: 500, periodDenominator: 1 } };
+  const original: NativeSampleInput[] = [0, 1000, 1000, 2000, 2000].map((time, index) => ({ time, value: 100 + index, evidence: { acquisitionPosition: index } }));
+
+  original.splice(3, 0, { time: 1000, value: 999, origin: 'repaired' });
+  const a = activity(2200);
+
+  a.addStream(Stream.fromSamples(DataDistance.type, original, timing));
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
+  const clipped = a.clone();
+
+  a.cropPrecise({ start: 0, end: 2200 });
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
+  clipped.cropPrecise({ start: 200.5, end: 2000.5 });
+  expect(clipped.getStat(DataDistance.type)?.getValue()).toBeCloseTo(3.6, 12);
+  expect(samples(clipped, DataDistance.type).some(sample => sample.origin === 'repaired')).toBe(true);
+});
+
+it('retains a real alternate cumulative baseline after deleting the former tied owner', () => {
+  const a = activity(2000);
+
+  a.addStream(Stream.fromSamples(DataDistance.type, [100, 102, 105, 107].map((value, index) => ({ time: Math.max(0, index - 1) * 1000, value }))));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 2000 });
+  expect(samples(a, DataDistance.type).map(sample => sample.value)).toEqual([-2, 0, 3, 5]);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  const counter = opened.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  opened.editAndRecalculate(() => counter.removeSample?.(counter.getSamples()[1].id));
+  expect(opened.getStat(DataDistance.type)?.getValue()).toBe(7);
+});
+
+it.each([false, true])('preserves a conflicting acquisition interruption after clipping away one member (geography=%s)', geographic => {
+  const a = activity(4000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
+  const points = [0, 700, 1000, 2000, 3000, 4000].map((time, index) => ({ time, value: Math.max(0, index - 1) * 2, evidence: { acquisitionPosition: index === 1 ? 1 : Math.max(0, index - 1) } }));
+
+  if (geographic) coordinates(a, points.map(sample => ({ ...sample, value: 0 })), points.map(sample => ({ ...sample, value: longitudeForMeters(sample.value) })), timing);
+  else a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
+  a.cropPrecise({ start: 800, end: 4000 });
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  opened.editAndRecalculate(() => opened.setAllEvents([new DataStopEvent(1.2), new DataStartEvent(2.2)]));
+  opened.editAndRecalculate(() => opened.setAllEvents([]));
+  expect(opened.getStat(DataDistance.type)?.getValue()).toBe(4);
+});
+
+
+it('crops measured speed, power and HR on verified acquisition positions and preserves intact source segment admission', () => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 500, periodDenominator: 1 }, recordingSegments: [{ id: 1, start: 0, end: 6000 }] };
+  const points = Array.from({ length: 13 }, (_, index) => ({ id: index, time: Math.round(index / 2) * 1000, evidence: { acquisitionPosition: index, segmentId: 1 } }));
+
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map((sample, index) => ({ ...sample, value: index === 11 ? 4 : 2 })), timing));
+  a.addStream(Stream.fromSamples(DataPower.type, points.map(sample => ({ ...sample, value: 250 })), timing));
+  a.addStream(Stream.fromSamples(DataHeartRate.type, points.map((sample, index) => ({ ...sample, value: index === 11 ? 160 : 120 })), timing));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 5999.7 });
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(5.9997);
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBe(4);
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(1.499925, 10);
+  const types = [DataSpeed.type, DataPower.type, DataHeartRate.type];
+
+  for (const type of types) {
+    expect(samples(a, type).map(sample => sample.id)).toEqual(Array.from({ length: 12 }, (_, index) => index));
+  }
+
+  a.editAndRecalculate(() => {
+    for (const type of types) {
+      const stream = a.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native measurement');
+      stream.removeSample?.(4);
+      expect(stream.getNativeTimingEvidence()?.acquisitionClock?.verified).toBe(false);
+      expect(stream.getSamples().map(sample => sample.id)).toContain(11);
+    }
+  });
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+
+  for (const type of types) expect(samples(opened, type).map(sample => sample.id)).toEqual(samples(a, type).map(sample => sample.id));
 });

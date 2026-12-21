@@ -129,6 +129,9 @@ export function validateTimingJSON(timing?: NativeTimingEvidence): void {
     if (timing.acquisitionClock.rebase !== undefined) {
       requireJSONRecord(timing.acquisitionClock.rebase);
       requireJSONArray(timing.acquisitionClock.rebase.shifts);
+
+      if (timing.acquisitionClock.rebase.shifts.some(shift => !Number.isFinite(shift) || Math.abs(shift) > MAX_JSON_STREAM_VALUES * 1000))
+        throw new RangeError('Invalid native acquisition rebasing');
     }
 
     if (timing.acquisitionClock.verified !== true && timing.acquisitionClock.verified !== false) throw new TypeError('Invalid acquisition verification');

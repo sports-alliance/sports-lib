@@ -122,3 +122,28 @@ it('rejects forged clock rebasing and revokes source-clock carries when timestam
   expect(shifted.getNativeTimingEvidence()?.acquisitionClock?.rebase).toBeUndefined();
   expect(shifted.getSamples()[0].evidence?.acquisitionSourceTimeMs).toBeUndefined();
 });
+
+it.each([
+  [1.0000000000000002, 1.0500000000000003, .1, false],
+  [.10000000000000002, .15000000000000002, .1, true],
+  [.49999999999999994, 1, 1, false],
+  [.5, 1, 1, true]
+] as const)('compares exact original decimal timestamp precision (%s, %s, %s)', (time, expected, precision, agrees) => {
+  const timing = { timestampPrecisionMs: precision, acquisitionClock: { verified: true, startOffsetMs: expected, periodNumeratorMs: 1000, periodDenominator: 1 } };
+  const sample = Stream.fromSamples('Power', [{ time, value: 250, evidence: { acquisitionPosition: 0 } }], timing).getSamples()[0];
+
+  expect(acquisitionProjection(sample, timing)?.agrees).toBe(agrees);
+});
+
+it('rejects original acquisition rebasing shifts beyond supported recording offsets', () => {
+  const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 1040, periodDenominator: 1 };
+  const sample = { time: 1000, value: 250, evidence: { acquisitionPosition: 1 } };
+  const a = Stream.fromSamples('Power', [sample], { timestampPrecisionMs: 100, acquisitionClock: clock });
+  const wire = JSON.parse(JSON.stringify(a.toJSON({ format: 'native' })));
+
+  wire.recording.timing.acquisitionClock.rebase = { startOffsetMs: 0, shifts: [1e19, -1e19] };
+  expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('acquisition rebasing');
+  wire.recording.timing.acquisitionClock.rebase = { startOffsetMs: 0, shifts: [1e12, -1e12] };
+  expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('acquisition rebasing');
+  expect(() => Stream.fromSamples('Power', [sample], { timestampPrecisionMs: 100, acquisitionClock: { ...clock, rebase: { startOffsetMs: 0, shifts: [1e19, -1e19] } } })).toThrow('acquisition rebasing');
+});

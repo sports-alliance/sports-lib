@@ -1,7 +1,8 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { isGeneratedStat } from '../../stats/generated-stat-ownership';
-import { addExact, exactDecimal, scaledExactDecimal, type ExactDecimal } from '../../streams/recording-clock';
+import { addExact, compareProducts, exactDecimal, scaledExactDecimal, shiftRecordingTime, type ExactDecimal } from '../../streams/recording-clock';
+import { recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
 import { reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
 
 /** Retain the established timer limit for moving time, including the native
@@ -15,16 +16,17 @@ export function movingTimeLimit(activity: ActivityInterface, activeMs?: number):
 /** Whole, nonoverlapping lap summaries can supply moving time independently
  * of the speed recording. Track whether every contributing value was supplied. */
 export function lapMovingSummary(activity: ActivityInterface, timerSeconds: number): { seconds: number; independent: boolean } | null {
-  const laps = activity.getLaps().slice().sort((left, right) => +left.startDate - +right.startDate);
+  const clock = recordingTimeline(activity);
+  const laps = activity.getLaps().map(lap => ({ lap, bounds: recordingRowBounds(activity, lap, clock) })).sort((left, right) => left.bounds.start - right.bounds.start);
 
-  if (!laps.length || +laps[0].startDate !== +activity.startDate || +laps[laps.length - 1].endDate !== +activity.endDate) return null;
+  if (!laps.length || laps[0].bounds.start !== clock.start || laps[laps.length - 1].bounds.end !== clock.end) return null;
   let seconds = 0, independent = true, exact: ExactDecimal | undefined;
 
-  for (const [index, lap] of laps.entries()) {
+  for (const [index, { lap, bounds }] of laps.entries()) {
     const value = lap.getStat<number>(DataMovingTime.type)?.getValue();
 
-    if (value === undefined || !Number.isFinite(value) || value < 0 || value > (+lap.endDate - +lap.startDate) / 1000 ||
-      index > 0 && +lap.startDate !== +laps[index - 1].endDate) return null;
+    if (value === undefined || !Number.isFinite(value) || value < 0 || compareProducts(value, 1000, shiftRecordingTime(bounds.end, -bounds.start), 1) > 0 ||
+      index > 0 && bounds.start !== laps[index - 1].bounds.end) return null;
 
     if (!exact && Number.isSafeInteger(value) && Number.isSafeInteger(seconds + value)) seconds += value;
     else exact = addExact(exact ?? exactDecimal(seconds), exactDecimal(value));

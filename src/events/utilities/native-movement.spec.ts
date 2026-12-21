@@ -8,6 +8,7 @@ import { Lap } from '../../laps/lap';
 import { LapTypes } from '../../laps/lap.types';
 import { Activity } from '../../activities/activity';
 import { activeRecordingDurationMs } from '../../activities/active-recording-timeline';
+import { setRowBoundsOnClock } from '../../activities/activity-recording-timeline';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
 import { Creator } from '../../creators/creator';
@@ -1617,4 +1618,104 @@ it('crops measured speed, power and HR on verified acquisition positions and pre
   if (!(opened instanceof Activity)) throw new Error('Expected native activity');
 
   for (const type of types) expect(samples(opened, type).map(sample => sample.id)).toEqual(samples(a, type).map(sample => sample.id));
+});
+
+
+it('retires the omitted measured speed requirement after a partial crop regenerates from the retained counter', () => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2 }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map(sample => ({ ...sample, value: 4 }))));
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.cropPrecise({ start: 500, end: 3500 });
+  expect(selected.getStat(DataDistance.type)?.getValue()).toBe(6);
+  expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  reopened.cropPrecise({ start: 0, end: 3000 });
+  reopened.editAndRecalculate(() => reopened.setAllEvents([new DataStopEvent(.5), new DataStartEvent(1.5)]));
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(4);
+  expect(reopened.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+});
+
+it('retains independent measured speed requirements in summary reconstruction and unrelated source reattachment', () => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2 }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map((sample, index) => ({ ...sample, value: index === 2 ? 10 : 4, evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } } }))));
+  a.addLap(new Lap(new Date(0), new Date(4000), 1, LapTypes.Manual));
+  generate(a);
+  const saved = JSON.parse(JSON.stringify(a.toJSON()));
+
+  delete saved.streams;
+  const summary = EventImporterJSON.getActivityFromJSON(saved);
+
+  if (!(summary instanceof Activity)) throw new Error('Expected native activity');
+  const pause = [new DataStopEvent(1), new DataStartEvent(3)];
+  const before = JSON.parse(JSON.stringify(summary.toJSON()));
+
+  expect(() => summary.editAndRecalculate(() => summary.setAllEvents(pause))).toThrow('requires the original native');
+  expect(JSON.parse(JSON.stringify(summary.toJSON()))).toEqual(before);
+  summary.editAndRecalculate(() => summary.addStream(cloneRecording(a.getStream(DataDistance.type))));
+  expect(summary.getStat(DataSpeedAvg.type)?.getValue()).toBe(a.getStat(DataSpeedAvg.type)?.getValue());
+  expect(() => summary.editAndRecalculate(() => summary.setAllEvents(pause))).toThrow('requires the original native speed');
+  summary.editAndRecalculate(() => {
+    summary.addStream(cloneRecording(a.getStream(DataSpeed.type)));
+    summary.setAllEvents(pause);
+  });
+  expect(summary.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+  expect(summary.getLaps()[0].getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+});
+
+it.each([false, true])('retains generated speed requirements when a selected derived pace is removed separately (geography=%s)', geographic => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2 }));
+
+  if (geographic) coordinates(a, points.map(sample => ({ ...sample, value: 0 })), points.map(sample => ({ ...sample, value: longitudeForMeters(sample.value) })));
+  else a.addStream(Stream.fromSamples(DataDistance.type, points));
+  a.addStream(Stream.fromSamples(DataHeartRate.type, points.map(sample => ({ ...sample, value: 120 }))));
+  const lap = new Lap(new Date(0), new Date(4000), 1, LapTypes.Manual);
+
+  a.addLap(lap);
+  a.setDistance(new DataDistance(8));
+  lap.addStat(new DataDistance(8));
+  generate(a);
+  const summary = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type, DataPace.type] } }));
+
+  if (!(summary instanceof Activity)) throw new Error('Expected native activity');
+  const pace = cloneRecording(summary.getStream(DataPace.type));
+
+  summary.editAndRecalculate(() => summary.removeStream(DataPace.type));
+  expect(summary.getStat(DataSpeedAvg.type)?.getValue()).toBe(a.getStat(DataSpeedAvg.type)?.getValue());
+  expect(summary.getLaps()[0].getStat(DataSpeedAvg.type)?.getValue()).toBe(a.getLaps()[0].getStat(DataSpeedAvg.type)?.getValue());
+  expect(() => summary.editAndRecalculate(() => summary.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]))).toThrow('requires the original native');
+  summary.editAndRecalculate(() => summary.addStream(pace));
+  expect(() => summary.editAndRecalculate(() => summary.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]))).toThrow('requires the original native');
+});
+
+it.each([-.0008, 0, .0008])('uses the exact native lap boundaries to establish complete moving summary support (%s s gap)', offset => {
+  const a = activity(300);
+  const first = new Lap(new Date(0), new Date(100), 1, LapTypes.Manual);
+  const second = new Lap(new Date(100), new Date(300), 2, LapTypes.Manual);
+  const clock = a.getRecordingTimeline();
+
+  first.addStat(new DataMovingTime(.1005));
+  second.addStat(new DataMovingTime(offset > 0 ? .1987 : .1995));
+  setRowBoundsOnClock(0, clock, first, { start: 0, end: 100.5 });
+  // Both public Dates are 100ms, but a real fractional gap/overlap is visible natively.
+  const start = 100.5 + offset * 1000;
+
+  second.startDate = new Date(Math.floor(start));
+  setRowBoundsOnClock(0, clock, second, { start, end: 300 });
+  a.addLap(first);
+  a.addLap(second);
+  a.setTimer(new DataTimerTime(.3));
+  generate(a);
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(offset === 0 ? .3 : undefined);
 });

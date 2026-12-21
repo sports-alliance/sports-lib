@@ -109,7 +109,7 @@ function clockDisplacement(times: readonly number[], left: number, right: number
  * catch-up endpoint and its following observation to return to the original
  * clock, independently confirmed on both sides. Long bursts increase the
  * required context without imposing a maximum recoverable delay. */
-export function deliveryBlock(times: readonly number[], start: number, period: number): DeliveryBlock {
+export function deliveryBlock(times: readonly number[], start: number, period: number, stopBefore?: (index: number) => boolean): DeliveryBlock {
   const beginsWithDelay = periodCount(shiftRecordingTime(times[start + 1], -times[start]), period) > 1;
   let context = CLOCK_CONTEXT, precedingSettled = false;
   let lastIrregular = start, following = 0, apparentMissing = 0;
@@ -119,6 +119,9 @@ export function deliveryBlock(times: readonly number[], start: number, period: n
     const count = periodCount(shiftRecordingTime(times[index + 1], -times[index]), period);
 
     if (count !== 1) {
+      // A settled slower clock independently bounds an unresolved delivery
+      // search. In particular, do not repeatedly scan later recording sections.
+      if (index > start && count > 1 && stopBefore?.(index)) return { end: index, recovered: false };
       lastIrregular = index;
       following = 0;
       displacement = undefined;
@@ -139,6 +142,8 @@ export function deliveryBlock(times: readonly number[], start: number, period: n
       const missing = clockDisplacement(times, start, lastIrregular + 1, CLOCK_CONTEXT, period);
 
       if (missing > 0 && missing <= apparentMissing) return { end: lastIrregular + 1, recovered: false, missingCount: missing };
+
+      if (missing < 0) return { end: lastIrregular + 1, recovered: false };
     }
 
     // Settle the post-anomaly phase using the representative clock on both
@@ -150,6 +155,10 @@ export function deliveryBlock(times: readonly number[], start: number, period: n
 
       if (representativeSettled && displacement > 0 && displacement <= apparentMissing)
         return { end: lastIrregular + 1, recovered: false, missingCount: displacement };
+
+      // An independently settled clock ahead of the acquisition count cannot
+      // be the catch-up endpoint of a delayed delivery from this old clock.
+      if (representativeSettled && displacement < 0) return { end: lastIrregular + 1, recovered: false };
     }
 
     // Test a closing candidate only after its complete following clock is

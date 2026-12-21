@@ -8,8 +8,10 @@ import { DataStopEvent } from '../../data/data.stop-event';
 import { DataTimerTime } from '../../data/data.timer-time';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { retainImportedNativeSamples } from './imported-source-evidence';
 import { nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
+import * as continuity from './native-continuity';
 
 const sequence = (count: number, period: number, start = 0) => Array.from({ length: count }, (_, index) => start + index * period);
 const points = (times: readonly number[], value = 250): NativeSampleInput[] => times.map(time => ({ time, value }));
@@ -384,4 +386,108 @@ it('preserves confirmed loss during a partially missing long compressed delivery
   expect(timing.issues.filter(issue => issue.kind === 'rate-transition')).toEqual([]);
   expect(timing.issues.filter(issue => issue.kind === 'missing').map(issue => issue.missingCount)).toEqual([1]);
   expect(duration(timing)).toBeLessThan(600000);
+});
+
+
+it.each([false, true])('separates a source-confirmed missing position and later independent clock (sparse positions=%s)', sparse => {
+  const times = [...sequence(41, 250), 10500, 10750, ...sequence(61, 1000, 11000)];
+  const samples = times.map((time, index) => ({ time, value: 250, evidence: { acquisitionPosition: !sparse || index === 40 || index === 41 ? index + (index > 40 ? 1 : 0) : undefined } }));
+  const { leg, stream } = activity(71000, samples);
+  const timing = calculate(leg, stream);
+
+  expect(duration(timing)).toBe(70000);
+  expect(timing.issues.filter(issue => issue.kind === 'missing').map(issue => issue.missingCount)).toEqual([1]);
+  expect(timing.issues.filter(issue => issue.kind === 'rate-transition')).toEqual([{ kind: 'rate-transition', start: 11000, end: 12000, periodMs: 250, nextPeriodMs: 1000 }]);
+});
+
+it.each([4, 5, 3])('reconciles sparse known acquisition positions across the whole recovered candidate: %s positions', count => {
+  const times = [...sequence(11, 1000), 13100, 13101, 13102, ...sequence(15, 1000, 14000)];
+  const samples = times.map((time, index) => ({ time, value: 250, evidence: { acquisitionPosition: index === 10 ? 10 : index === 14 ? 10 + count : undefined } }));
+  const { leg } = activity(28000, samples, { nominalFrequencyHz: 1 });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(leg.toJSON())));
+
+  for (const item of [leg, reopened]) {
+    const stream = item.getStream('Power');
+
+    if (!(stream instanceof Stream)) throw new Error('Expected native stream');
+    const timing = nativeMeasurementTiming(item, stream);
+
+    expect(timing.issues.some(issue => issue.kind === 'recovered-delivery')).toBe(count === 4);
+    expect(duration(timing) === 28000).toBe(count === 4);
+    expect(timing.issues.filter(issue => issue.kind === 'missing').map(issue => issue.missingCount)).toEqual(count === 5 ? [1] : []);
+    expect(timing.issues.some(issue => issue.kind === 'source-conflict')).toBe(count === 3);
+  }
+});
+
+it('does not reallocate a recovery across loss evidence spanning its unlabelled endpoints', () => {
+  const times = [...sequence(11, 1000), 13100, 13101, 13102, ...sequence(15, 1000, 14000)];
+  const samples = times.map((time, index) => ({ time, value: 250, evidence: { acquisitionPosition: index === 9 ? 9 : index === 15 ? 16 : undefined } }));
+  const { leg, stream } = activity(28000, samples, { nominalFrequencyHz: 1 });
+  const timing = calculate(leg, stream);
+
+  expect(timing.issues.some(issue => issue.kind === 'recovered-delivery')).toBe(false);
+  expect(timing.issues.filter(issue => issue.kind === 'missing').map(issue => issue.missingCount)).toEqual([1]);
+  expect(duration(timing)).toBeLessThan(28000);
+});
+
+function repeatedTransitionTimes(repeats: number): number[] {
+  const times = sequence(41, 1000);
+
+  for (let block = 0; block < repeats; block++) {
+    times.push(times[times.length - 1] + 2000);
+
+    for (let fast = 0; fast < 12; fast++) times.push(times[times.length - 1] + 250);
+
+    for (let slow = 0; slow < 12; slow++) times.push(times[times.length - 1] + 1000);
+  }
+
+  return times;
+}
+
+it.each([20, 40])('keeps independently supported clocks in repeated gaps and transitions (%s blocks)', repeats => {
+  const times = repeatedTransitionTimes(repeats);
+  const { leg, stream } = activity(times[times.length - 1] + 1000, points(times));
+  const timing = calculate(leg, stream);
+
+  expect(timing.issues.filter(issue => issue.kind === 'rate-transition')).toHaveLength(repeats * 2);
+  expect(duration(timing)).toBe(41000 + repeats * 14500);
+});
+
+
+it('bounds delivery searches when a recording repeatedly changes between two independently supported rates', () => {
+  const original = continuity.deliveryBlock;
+  let reads = 0;
+
+  const spy = jest.spyOn(continuity, 'deliveryBlock').mockImplementation((times, start, period, stopBefore) => {
+    const observed = Array.from(times);
+
+    for (let index = 0; index < times.length; index++) {
+      Object.defineProperty(observed, index, { get: () => {
+        reads++;
+
+        return times[index];
+      } });
+    }
+
+    return original(observed, start, period, stopBefore);
+  });
+
+  const measure = (repeats: number) => {
+    reads = 0;
+    const times = repeatedTransitionTimes(repeats);
+    const { leg, stream } = activity(times[times.length - 1] + 1000, points(times));
+
+    calculate(leg, stream);
+
+    return reads;
+  };
+
+  try {
+    const small = measure(32), large = measure(64);
+
+    expect(small).toBeGreaterThan(0);
+    expect(large).toBeLessThan(small * 2.2);
+  } finally {
+    spy.mockRestore();
+  }
 });

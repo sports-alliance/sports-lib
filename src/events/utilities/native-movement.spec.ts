@@ -1719,3 +1719,117 @@ it.each([-.0008, 0, .0008])('uses the exact native lap boundaries to establish c
   generate(a);
   expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(offset === 0 ? .3 : undefined);
 });
+
+it('retires accepted counter ownership when selected coordinates establish a new cropped result', () => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 3 }));
+
+  coordinates(a, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })));
+  a.addStream(Stream.fromSamples(DataDistance.type, points.map((point, i) => ({ ...point, value: i * 2 }))));
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataLatitudeDegrees.type, DataLongitudeDegrees.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.cropPrecise({ start: 500, end: 3500 });
+  expect(selected.getStat(DataDistance.type)?.getValue()).toBe(9);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  reopened.cropPrecise({ start: 0, end: 3000 });
+  reopened.editAndRecalculate(() => reopened.setAllEvents([new DataStopEvent(.5), new DataStartEvent(1.5)]));
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(6);
+  expect(reopened.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(3, 10);
+});
+
+it.each([false, true])('preserves established geographic fallback after coordinate-only selection (laps=%s)', withLaps => {
+  const original = frontLoadedCounter(false, withLaps);
+
+  generate(original);
+  const selected = EventImporterJSON.getActivityFromJSON(original.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataLatitudeDegrees.type, DataLongitudeDegrees.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.cropPrecise({ start: 0, end: 120000 });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+
+  for (const scope of [reopened, ...reopened.getLaps()]) {
+    expect(scope.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(10790.3 / 120, 8);
+    expect(scope.getStat(DataMovingTime.type)?.getValue()).toBe(scope === reopened ? 120 : 60);
+  }
+
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(10790.3);
+});
+
+it.each([false, true])('retains measured pace across an unrelated geography edit (supplied=%s)', supplied => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+
+  coordinates(a, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })));
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map(point => ({ ...point, value: 4, evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } } }))));
+
+  if (supplied) {
+    a.addStat(new DataSpeedAvg(4));
+    a.addStat(new DataSpeedMin(4));
+    a.addStat(new DataSpeedMax(4));
+    a.addStat(new DataMovingTime(4));
+  }
+
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type, DataPace.type, DataLatitudeDegrees.type, DataLongitudeDegrees.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const pace = samples(selected, DataPace.type);
+  const longitude = selected.getStream(DataLongitudeDegrees.type);
+
+  if (!isNativeStream(longitude)) throw new Error('Expected native longitude');
+  selected.editAndRecalculate(() => longitude.updateSample?.(longitude.getSamples()[2].id, longitudeForMeters(5)));
+  expect(samples(selected, DataPace.type)).toEqual(pace);
+  expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  expect(samples(reopened, DataPace.type)).toEqual(pace);
+  expect(() => reopened.editAndRecalculate(() => reopened.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]))).toThrow('requires the original native speed');
+});
+
+it('permits deliberate measured speed disposal and a timer change in one batch', () => {
+  const a = activity(4000);
+
+  a.addStream(Stream.fromSamples(DataSpeed.type, Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: 4 }))));
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.editAndRecalculate(() => selected.clearStreams().setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]));
+  expect(selected.getAllStreams()).toHaveLength(0);
+  expect(selected.getStat(DataSpeedAvg.type)).toBeUndefined();
+  expect(selected.hasStaleCalculations()).toBe(false);
+});
+
+it('accepts a canonical fractional lap duration and rejects the next represented value', () => {
+  const a = activity(43000);
+
+  a.addLap(new Lap(new Date(0), new Date(43000), 1, LapTypes.Manual));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 550000 / 13 });
+  const timer = 42.30769230769231;
+
+  expect(a.getTimer()?.getValue()).toBe(timer);
+  const b = a.clone(), shorter = a.clone();
+
+  a.getLaps()[0].addStat(new DataMovingTime(timer));
+  generate(a);
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(timer);
+  const longer = 42.307692307692314;
+
+  b.setTimer(new DataTimerTime(longer));
+  b.getLaps()[0].addStat(new DataMovingTime(longer));
+  b.recalculate();
+  expect(b.getStat(DataMovingTime.type)).toBeUndefined();
+  shorter.setTimer(new DataTimerTime(42.3076923076923));
+  shorter.getLaps()[0].addStat(new DataMovingTime(timer));
+  shorter.recalculate();
+  expect(shorter.getStat(DataMovingTime.type)).toBeUndefined();
+});

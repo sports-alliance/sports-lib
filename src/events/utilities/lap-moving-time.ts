@@ -1,7 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { isGeneratedStat } from '../../stats/generated-stat-ownership';
-import { addExact, compareProducts, exactDecimal, scaledExactDecimal, shiftRecordingTime, type ExactDecimal } from '../../streams/recording-clock';
+import { addExact, exactDecimal, scaledExactDecimal, secondsFromMilliseconds, shiftRecordingTime, type ExactDecimal } from '../../streams/recording-clock';
 import { recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
 import { reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
 
@@ -25,7 +25,7 @@ export function lapMovingSummary(activity: ActivityInterface, timerSeconds: numb
   for (const [index, { lap, bounds }] of laps.entries()) {
     const value = lap.getStat<number>(DataMovingTime.type)?.getValue();
 
-    if (value === undefined || !Number.isFinite(value) || value < 0 || compareProducts(value, 1000, shiftRecordingTime(bounds.end, -bounds.start), 1) > 0 ||
+    if (value === undefined || !Number.isFinite(value) || value < 0 || value > secondsFromMilliseconds(shiftRecordingTime(bounds.end, -bounds.start)) ||
       index > 0 && bounds.start !== laps[index - 1].bounds.end) return null;
 
     if (!exact && Number.isSafeInteger(value) && Number.isSafeInteger(seconds + value)) seconds += value;

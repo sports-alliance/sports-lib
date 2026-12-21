@@ -177,7 +177,7 @@ const independentMovementTypes = [DataDistance.type, DataGNSSDistance.type, Data
  * their recording columns are detached. */
 export function recordIndependentMovementSources(activity: ActivityInterface, omitted: readonly string[]): void {
   const owner = state(activity);
-  const types = omitted.filter(type => independentMovementTypes.includes(type) && !owner.generatedStreams.has(type));
+  const types = omitted.filter(type => independentMovementTypes.includes(type) && !owner.generatedStreams.has(type) && independentMovementSource(owner, type));
 
   if (types.length) owner.movementSources = Array.from(new Set([...(owner.movementSources ?? []), ...types]));
 }
@@ -263,7 +263,8 @@ export function recordGeographicCalculation(activity: ActivityInterface, policy:
 
   owner.geographic = { policy, outputs: [...new Set([...(current?.policy === policy ? current.outputs : []), ...outputs])] };
 
-  if (outputs.includes(DataSpeed.type) && owner.counterMovement?.kind === 'counter-speed') owner.counterMovement = { ...owner.counterMovement, kind: 'counter' };
+  if (outputs.includes(DataDistance.type) && owner.counterMovement?.kind !== 'geographic') owner.counterMovement = undefined;
+  else if (outputs.includes(DataSpeed.type) && owner.counterMovement?.kind === 'counter-speed') owner.counterMovement = { ...owner.counterMovement, kind: 'counter' };
 }
 
 /** Preparation may add derived values but never reports those writes as consumer edits. */
@@ -292,7 +293,7 @@ export function trackActivityGeneration<T>(activity: ActivityInterface, work: ()
       prepare?.();
       const streams = new Map(activity.getAllStreams().map(stream => [stream.type, stream]));
       const previouslyGenerated = new Set(owner.generatedStreams);
-      const previousSources = new Map((owner.movementSources ?? []).map(type => [type, generatedMovementSummaries(activity, type)]));
+      const previousSources = new Map((owner.movementSources ?? []).map(type => [type, generatedMovementOutputs(activity, owner, type)]));
       const targets = [activity, ...activity.getLaps()];
       const result = withGeneratedStats(targets, work);
       const currentStreams = activity.getAllStreams();
@@ -302,16 +303,14 @@ export function trackActivityGeneration<T>(activity: ActivityInterface, work: ()
       }
 
       const sources = independentMovementTypes.filter(type => {
-        const rawSource = currentStreams.some(stream => stream.type === type && !owner.generatedStreams.has(type)) && (type !== DataDistance.type || owner.counterMovement?.kind !== 'geographic');
+        if (!independentMovementSource(owner, type)) return false;
+        const rawSource = currentStreams.some(stream => stream.type === type && !owner.generatedStreams.has(type));
         const prior = previousSources.get(type);
 
         if (!rawSource && !prior) return false;
-        const summaries = generatedMovementSummaries(activity, type);
-        const derived = currentStreams.filter(stream => owner.generatedStreams.has(stream.type) && dependentMovementStream(type, stream.type));
+        const outputs = generatedMovementOutputs(activity, owner, type);
 
-        if (rawSource && (summaries.size || derived.length)) return true;
-
-        return !!prior && ([...summaries].some(stat => prior.has(stat)) || derived.some(stream => previouslyGenerated.has(stream.type) && streams.get(stream.type) === stream));
+        return rawSource ? outputs.size > 0 : !!prior && [...outputs].some(output => prior.has(output));
       });
 
       owner.movementSources = sources.length ? sources : undefined;
@@ -366,8 +365,18 @@ const speedSummaryTypes = [DataSpeedAvg.type, DataSpeedMin.type, DataSpeedMax.ty
 
 const movementSummaryFields = (source: string): readonly string[] => source === DataSpeed.type ? [...speedSummaryTypes, DataMovingTime.type] : [source];
 
-function generatedMovementSummaries(activity: ActivityInterface, source: string): ReadonlySet<DataInterface<unknown>> {
-  const results = new Set<DataInterface<unknown>>();
+/** A rejected original cumulative counter has no authority over generated geographic movement. */
+function independentMovementSource(owner: ActivityState, type: string): boolean {
+  return type !== DataDistance.type || owner.counterMovement?.kind !== 'geographic';
+}
+
+function generatedMovementOutputs(activity: ActivityInterface, owner: ActivityState, source: string): ReadonlySet<DataInterface<unknown> | StreamInterface> {
+  const results = new Set<DataInterface<unknown> | StreamInterface>();
+
+  for (const stream of activity.getAllStreams()) {
+    if (owner.generatedStreams.has(stream.type) && dependentMovementStream(source, stream.type)) results.add(stream);
+  }
+
   const fields = movementSummaryFields(source);
 
   for (const target of [activity, ...activity.getLaps()]) for (const type of fields) {
@@ -384,13 +393,14 @@ function dependentMovementStream(source: string, type: string): boolean {
   return source === DataSpeed.type ? speedDependentStreams.has(type) : source === type;
 }
 
-/** An omitted independent source keeps authority while a generated summary
- * still depends on it. Do not build a competing movement stream by accident. */
-export function retainsIndependentMovementSummary(activity: ActivityInterface, source: string): boolean {
+/** An omitted independent source keeps authority while a generated output or
+ * summary still depends on it. Do not build a competing movement stream. */
+export function retainsIndependentMovementOutput(activity: ActivityInterface, source: string): boolean {
   const owner = states.get(activity);
 
-  return !!owner?.movementSources?.includes(source) && !activity.getAllStreams().some(stream => stream.type === source && !owner.generatedStreams.has(source)) &&
-    generatedMovementSummaries(activity, source).size > 0;
+  return !!owner?.movementSources?.includes(source) && independentMovementSource(owner, source) &&
+    !activity.getAllStreams().some(stream => stream.type === source && !owner.generatedStreams.has(source)) &&
+    generatedMovementOutputs(activity, owner, source).size > 0;
 }
 
 /** Resolve retained movement dependencies from their actual source ownership.
@@ -398,16 +408,14 @@ export function retainsIndependentMovementSummary(activity: ActivityInterface, s
  * source, even if the corresponding calculated stream was excluded. */
 function movementSourceDecision(activity: ActivityInterface, owner: ActivityState, changes: ReadonlySet<string> = new Set(), originalGenerated?: ReadonlySet<string>) {
   const streams = activity.getAllStreams(), attached = new Set(streams.map(stream => stream.type));
-  const generated = (type: string) => attached.has(type) && owner.generatedStreams.has(type);
-  const movementStream = (type: string) => GEOGRAPHIC_OUTPUT_TYPES.includes(type) || speedDependentStreams.has(type);
 
-  if (!attached.size && disposedGeneratedOutputs(owner, streams, changes, originalGenerated, movementStream)) return { dependent: false };
+  if (disposedMovement(owner, streams, changes, originalGenerated)) return { dependent: false };
   const coordinates = attached.has(DataLatitudeDegrees.type) && attached.has(DataLongitudeDegrees.type);
   const geo = owner.geographic?.outputs ?? [], counter = owner.counterMovement?.kind;
   const independent = owner.movementSources ?? [];
-  const distanceNeeded = generated(DataDistance.type) || generatedMovementSummaries(activity, DataDistance.type).size > 0;
-  const gnssNeeded = generated(DataGNSSDistance.type) || generatedMovementSummaries(activity, DataGNSSDistance.type).size > 0;
-  const speedNeeded = streams.some(stream => speedDependentStreams.has(stream.type) && owner.generatedStreams.has(stream.type)) || generatedMovementSummaries(activity, DataSpeed.type).size > 0;
+  const distanceNeeded = generatedMovementOutputs(activity, owner, DataDistance.type).size > 0;
+  const gnssNeeded = generatedMovementOutputs(activity, owner, DataGNSSDistance.type).size > 0;
+  const speedNeeded = generatedMovementOutputs(activity, owner, DataSpeed.type).size > 0;
 
   const requiresCoordinates = (type: string) => geo.includes(type) && !changes.has(type);
   const rawAttached = (type: string) => attached.has(type) && (!owner.generatedStreams.has(type) || changes.has(type));
@@ -438,6 +446,12 @@ function movementSourceDecision(activity: ActivityInterface, owner: ActivityStat
   return { dependent };
 }
 
+/** Only actually disposed original movement inputs or calculated output streams retire movement wholesale. */
+function disposedMovement(owner: ActivityState, streams: readonly StreamInterface[], changes: ReadonlySet<string>, originalGenerated?: ReadonlySet<string>): boolean {
+  return !streams.length && (GEOGRAPHIC_OUTPUT_TYPES.some(type => changes.has(type)) ||
+    disposedGeneratedOutputs(owner, streams, changes, originalGenerated, type => speedDependentStreams.has(type)));
+}
+
 function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState, changed?: ReadonlySet<string>, originalGenerated?: ReadonlySet<string>): string | undefined {
   return movementSourceDecision(activity, owner, changed, originalGenerated).missing;
 }
@@ -461,9 +475,9 @@ function retireMovementOwnership(activity: ActivityInterface, owner: ActivitySta
   const speedTypes = needsSpeedAssociation ? speedDependentStreams : undefined;
 
   const speedDisposed = !!speedTypes && disposedGeneratedOutputs(owner, attached, changes, originalGenerated, type => speedTypes.has(type)) &&
-    (!attached.length || !generatedMovementSummaries(activity, DataSpeed.type).size);
+    (!attached.length || !generatedMovementOutputs(activity, owner, DataSpeed.type).size);
 
-  const cleared = !attached.length && (GEOGRAPHIC_OUTPUT_TYPES.some(type => changes.has(type)) || speedDisposed);
+  const cleared = disposedMovement(owner, attached, changes, originalGenerated);
 
   if (cleared) owner.movementSources = undefined;
 
@@ -497,11 +511,14 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
     const timingChanged = changes.has(DataTimerTime.type);
     invalidateCalculationEvidence(activity, canonicalTypes, timingChanged);
     const reconstructed = timingChanged && refreshReconstructedTiming(activity);
+    const retainMovement = timingChanged ? [] : (owner.movementSources ?? []).filter(type => !changes.has(type) && retainsIndependentMovementOutput(activity, type));
 
     for (const stream of activity.getAllStreams()) {
       const type = stream.type;
 
       if (!owner.generatedStreams.has(type) || !affected.types.has(type) && !isAffectedGeneratedStat(type, affected)) continue;
+
+      if (!changes.has(type) && retainMovement.some(source => dependentMovementStream(source, type))) continue;
 
       if (!changes.has(type)) activity.removeStream(stream);
       owner.generatedStreams.delete(type);
@@ -518,8 +535,6 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
     const swim = activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming;
     const strokeSources = [DataCadence.type, DataStrokeRate.type];
     const retainSensorStrokeRate = swim && !strokeSources.some(type => changes.has(type) || activity.getAllStreams().some(stream => stream.type === type));
-
-    const retainMovement = timingChanged ? [] : (owner.movementSources ?? []).filter(type => !changes.has(type) && retainsIndependentMovementSummary(activity, type));
 
     removeGeneratedStats(activity, affected, { removed: owner.changed, retainSensorStrokeRate, retainMovement });
 

@@ -17,10 +17,10 @@ import { snapshotImportedSourceEvidence } from '../events/utilities/imported-sou
 import { DataIBI } from '../data/data.ibi';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
-import { DataPower } from '../data/data.power';
+import { DataTimerTime } from '../data/data.timer-time';
 import { DataTrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
-import { calculationEvidence, confirmedPaceExclusions, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
@@ -168,14 +168,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
   withCalculationPreparation(activity, () => {
     for (const type of changes) owner.changed.add(type);
 
-    const evidence = calculationEvidence(activity);
-
-    if (evidence) {
-      const canonicalTypes = new Set(Array.from(affected.types, canonicalRecordingType));
-      const aggregations = evidence.aggregations?.filter(item => (item.provenance !== 'calculated' || item.recordings.length > 0) && !item.recordings.some(source => canonicalTypes.has(source.type)));
-      const witness = affected.types.has(DataPower.type) ? undefined : evidence.powerCapacityWitness;
-      storeCalculationEvidence(activity, aggregations?.length || witness ? { aggregations, powerCapacityWitness: witness } : undefined);
-    }
+    const canonicalTypes = new Set(Array.from(affected.types, canonicalRecordingType));
+    invalidateCalculationEvidence(activity, canonicalTypes, changes.has(DataTimerTime.type));
 
     for (const stream of activity.getAllStreams()) {
       const type = stream.type;
@@ -193,7 +187,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
     if (calibratedFtp && calibratedFtp.getValue() === fileFunctionalThresholdPower.get(activity)) forgetGeneratedStat(activity, DataFTP.type);
     removeGeneratedStats(activity, affected, owner.changed);
 
-    if (affected.types.has(DataPower.type)) activity.removeStat(DataThreeDimensionalStrainEvidence.type);
+    if (affected.types.has(DataThreeDimensionalStrainEvidence.type)) activity.removeStat(DataThreeDimensionalStrainEvidence.type);
 
     if (affected.types.has(DataDurabilityEvidence.type)) activity.removeStat(DataDurabilityEvidence.type);
     activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected));
@@ -588,24 +582,9 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
   else atomicActivityEdit(activity, apply, undefined, false);
 }
 
-/** Timer edits invalidate the affected compact evidence independent of display occupancy. */
+/** Located timer edits use the same dependency and transaction path as recording edits. */
 export function invalidateTimingCalculationEvidence(activity: ActivityInterface): void {
-  const evidence = calculationEvidence(activity);
-
-  if (!evidence) return;
-  const aggregations = evidence.aggregations?.filter(item => item.provenance !== 'calculated' && !item.support?.length && item.weighting !== 'active-timer-estimate');
-  storeCalculationEvidence(activity, aggregations?.length ? { aggregations } : undefined);
-  const owner = state(activity);
-  owner.stale = true;
-  owner.changed.add(DataTrainingStressScore.type);
-  removeGeneratedStat(activity, DataTrainingStressScore.type);
-  removeGeneratedStat(activity, DataTrainingStressScoreMethod.type);
-
-  for (const event of parents(activity)) {
-    removeGeneratedStat(event, DataTrainingStressScore.type);
-    removeGeneratedStat(event, DataTrainingStressScoreMethod.type);
-    eventStale.set(event, true);
-  }
+  recordingEdited(activity, DataTimerTime.type, false);
 }
 
 export function pendingRecordingChanges(activity: ActivityInterface): ReadonlySet<string> {

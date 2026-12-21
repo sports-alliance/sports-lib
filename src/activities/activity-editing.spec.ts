@@ -18,6 +18,11 @@ import { DataFTP } from '../data/data.ftp';
 import { DataPowerCurve } from '../data/data.power-curve';
 import { DataHeartRateAvg } from '../data/data.heart-rate-avg';
 import { DataPower } from '../data/data.power';
+import { DataPowerWork } from '../data/data.power-work';
+import { DataStartEvent } from '../data/data.start-event';
+import { DataStopEvent } from '../data/data.stop-event';
+import { DataTimerTime } from '../data/data.timer-time';
+import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
 import { DataDuration } from '../data/data.duration';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
@@ -436,4 +441,105 @@ it('restores held mutable TSS and durability evidence after a late event recalcu
     expect(event.getStat(DataPowerAvg.type)).toBe(eventAverage);
     expect(activity.hasStaleCalculations()).toBe(false);
   } finally { regenerate.mockRestore(); }
+});
+
+
+function burstWorkout() {
+  const start = new Date(0), end = new Date(12000), activity = new Activity(start, end, ActivityTypes.Cycling, new Creator('Synthetic'));
+  const watts = [...Array(8).fill(0), 800, 900, 950, 850, ...Array(36).fill(0)];
+  const power = Stream.fromSamples(DataPower.type, watts.map((value, id) => ({ id, time: id * 250, value })));
+  const lap = new Lap(start, end, 1, LapTypes.Manual), event = new Event('Synthetic', start, end, FileType.FIT);
+
+  activity.addStream(power);
+  activity.addLap(lap);
+  event.addActivity(activity);
+  EventUtilities.generateStatsForAll(event);
+
+  return { activity, event, lap, power };
+}
+
+it('invalidates and regenerates the power curve, work, extrema and qualifying witness across timer-only edits', () => {
+  const { activity, event, lap, power } = burstWorkout();
+  const original = power.toJSON(), originalWitness = activity.getCalculationEvidence()?.powerCapacityWitness;
+
+  expect(originalWitness?.curve[0]).toBe(875);
+  expect(activity.getStat(DataPowerWork.type)?.getValue()).toBe(0.875);
+  activity.setAllEvents([new DataStopEvent(2.25), new DataStartEvent(2.75)]);
+  expect(activity.hasStaleCalculations()).toBe(true);
+  expect(event.hasStaleCalculations()).toBe(true);
+  expect(activity.powerCurve).toBeUndefined();
+  expect(event.powerCurve).toBeUndefined();
+  expect(lap.getStat(DataPowerMax.type)).toBeUndefined();
+  expect(activity.getCalculationEvidence()?.powerCapacityWitness).toBeUndefined();
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())));
+
+  reopened.recalculate!();
+  expect(reopened.powerCurve?.getValue()[0].power.getValue()).toBe(212.5);
+  activity.recalculate();
+  expect(activity.powerCurve?.getValue()[0].power.getValue()).toBe(212.5);
+  expect(event.powerCurve).toBe(activity.powerCurve);
+  expect(ActivityUtilities.getPowerCoverage(activity).observedWorkKilojoules).toBe(0.4125);
+  expect(activity.getStat(DataPowerWork.type)).toBeUndefined();
+  expect(lap.getStat(DataPowerMax.type)?.getValue()).toBe(850);
+  expect(activity.getCalculationEvidence()?.powerCapacityWitness).toBeUndefined();
+  activity.editAndRecalculate(() => activity.setAllEvents([new DataStopEvent(9), new DataStartEvent(10)]));
+  expect(activity.getCalculationEvidence()?.powerCapacityWitness?.curve[0]).toBe(875);
+  activity.editAndRecalculate(() => activity.setAllEvents([]));
+  expect(activity.getCalculationEvidence()?.powerCapacityWitness).toEqual(originalWitness);
+  expect(activity.getStat(DataPowerWork.type)?.getValue()).toBe(0.875);
+  expect(power.toJSON()).toEqual(original);
+  expect(activity.hasStaleCalculations()).toBe(false);
+  expect(event.hasStaleCalculations()).toBe(false);
+});
+
+it('invalidates timing-dependent generated results without a witness and preserves independent device fields', () => {
+  const { activity, lap, event } = workout(60);
+  const supplied = [new DataPowerAvg(220), new DataPowerWork(12.4), new DataPowerNormalized(230), new DataTimerTime(60), new DataTrainingStressScore(42)];
+
+  fileFunctionalThresholdPower.set(activity, 250);
+  supplied.forEach(stat => activity.addStat(stat));
+  expect(activity.getCalculationEvidence()?.powerCapacityWitness).toBeUndefined();
+  activity.addEvent(new DataStopEvent(20));
+  activity.addEvent(new DataStartEvent(40));
+  expect(activity.hasStaleCalculations()).toBe(true);
+  expect(event.hasStaleCalculations()).toBe(true);
+  expect(activity.getStat(DataPowerCurve.type)).toBeUndefined();
+  expect(lap.getStat(DataPowerAvg.type)).toBeUndefined();
+  supplied.forEach(stat => expect(activity.getStat(stat.getType())).toBe(stat));
+  activity.recalculate();
+  supplied.forEach(stat => expect(activity.getStat(stat.getType())).toBe(stat));
+  expect(ActivityUtilities.getPowerCoverage(activity).coveredDurationSeconds).toBe(40);
+  expect(activity.powerCurve?.getValue().some(point => point.duration.getValue() === 30)).toBe(false);
+  expect(lap.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
+  expect(event.hasStaleCalculations()).toBe(false);
+});
+
+it('rolls back timer edits and recalculation failures with their original witness and parent results', () => {
+  const { activity, event } = burstWorkout();
+  const before = JSON.stringify(activity.toJSON()), parent = JSON.stringify(event.toJSON());
+  const witness = activity.getCalculationEvidence()?.powerCapacityWitness;
+  const curve = activity.powerCurve;
+
+  expect(() => activity.editAndRecalculate(() => {
+    activity.addEvent(new DataStopEvent(2.25));
+    throw new Error('timer edit failed');
+  })).toThrow('timer edit failed');
+  expect(activity.getCalculationEvidence()?.powerCapacityWitness).toBe(witness);
+  expect(activity.powerCurve).toBe(curve);
+  expect(JSON.stringify(activity.toJSON())).toBe(before);
+  expect(JSON.stringify(event.toJSON())).toBe(parent);
+  const original = ActivityUtilities.generateMissingStreamsAndStatsForActivity;
+
+  const spy = jest.spyOn(ActivityUtilities, 'generateMissingStreamsAndStatsForActivity').mockImplementation(value => {
+    original.call(ActivityUtilities, value);
+    throw new Error('regeneration failed');
+  });
+
+  try {
+    expect(() => activity.editAndRecalculate(() => activity.setAllEvents([new DataStopEvent(2.25), new DataStartEvent(2.75)]))).toThrow('regeneration failed');
+    expect(activity.getCalculationEvidence()?.powerCapacityWitness).toBe(witness);
+    expect(activity.powerCurve).toBe(curve);
+    expect(JSON.stringify(activity.toJSON())).toBe(before);
+    expect(JSON.stringify(event.toJSON())).toBe(parent);
+  } finally { spy.mockRestore(); }
 });

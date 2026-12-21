@@ -365,6 +365,20 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
   replace(activity, { ...instructions.get(activity), calculationEvidence: Object.freeze({ aggregations, powerCapacityWitness }) });
 }
 
+/** Invalidate affected evidence even if the new recording or timer already
+ * makes the previous proof unobservable through its public accessor. */
+export function invalidateCalculationEvidence(activity: ActivityInterface, affectedTypes: ReadonlySet<string>, timingChanged: boolean): void {
+  const evidence = instructions.get(activity)?.calculationEvidence;
+
+  if (!evidence) return;
+
+  const aggregations = evidence.aggregations?.filter(item => (item.provenance !== 'calculated' || item.recordings.length > 0) &&
+    !item.recordings.some(source => affectedTypes.has(source.type)) && (!timingChanged || item.provenance !== 'calculated' && !item.support?.length && item.weighting !== 'active-timer-estimate'));
+
+  const witness = timingChanged || affectedTypes.has(DataPower.type) ? undefined : calculationEvidence(activity)?.powerCapacityWitness;
+  storeCalculationEvidence(activity, aggregations?.length || witness ? { aggregations, powerCapacityWitness: witness } : undefined);
+}
+
 /** Capture the immutable inputs before replacing a target recording. Crops and shifts require new calculation evidence. */
 export function prepareCalculationInstructions(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface) => void {
   const prior = instructions.get(source);

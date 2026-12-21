@@ -528,7 +528,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   addEvent(event: DataEvent): this {
     assertActivityEditOwner(this);
 
-    if ([DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type].includes(event.getType())) invalidateTimingCalculationEvidence(this);
+    if (isTimerEventType(event.getType())) invalidateTimingCalculationEvidence(this);
     this.events.push(event);
     return this;
   }
@@ -536,11 +536,9 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   setAllEvents(events: DataEvent[]): this {
     assertActivityEditOwner(this);
 
-    if (calculationEvidence(this)) {
-      const timing = (items: DataEvent[]) => items.flatMap(event => isTimerEventType(event.getType()) ? [[event.getType(), event.timestamp, preciseTimerTime(event)]] : []);
+    const timing = (items: DataEvent[]) => items.flatMap(event => isTimerEventType(event.getType()) ? [[event.getType(), event.timestamp, preciseTimerTime(event)]] : []);
 
-      if (JSON.stringify(timing(this.events)) !== JSON.stringify(timing(events))) invalidateTimingCalculationEvidence(this);
-    }
+    if (JSON.stringify(timing(this.events)) !== JSON.stringify(timing(events))) invalidateTimingCalculationEvidence(this);
 
     this.events = events;
     return this;

@@ -1038,7 +1038,7 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
-    if (!isEditingRecalculation(activity) || pendingRecordingChanges(activity).has(DataPower.type)) this.invalidateCalculatedPower(activity);
+    if (!isEditingRecalculation(activity) || pendingRecordingChanges(activity).has(DataPower.type) || pendingRecordingChanges(activity).has(DataTimerTime.type)) this.invalidateCalculatedPower(activity);
     this.generateMissingStreams(activity);
     this.fixAbnormalStreamData(activity);
     const power = activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null;

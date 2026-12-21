@@ -37,11 +37,15 @@ import { DataTrainingStressScoreMethod } from '../data/data.training-stress-scor
 import { DataDurabilityEvidence } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence } from '../data/data.three-dimensional-strain-evidence';
 
+const powerDerivedStats = [DataPowerCurve.type, DataPowerWork.type, DataPowerNormalized.type, DataFTP.type, DataPowerIntensityFactor.type, DataPowerWattsPerKg.type, DataThreeDimensionalStrainEvidence.type];
+const scoringStats = [DataTrainingStressScore.type, DataTrainingStressScoreMethod.type, DataDurabilityEvidence.type];
+
 // Track established summary, unit and stream derivations. More complex calculated
 // evidence is conservatively invalidated until the native calculation engine owns it.
 const extraRules = [
-  { sources: [DataPower.type], targets: [DataPowerCurve.type, DataPowerWork.type, DataPowerNormalized.type, DataFTP.type, DataPowerIntensityFactor.type, DataPowerWattsPerKg.type, DataThreeDimensionalStrainEvidence.type] },
-  { sources: [DataPower.type, DataHeartRate.type, DataSpeed.type, DataAltitude.type, DataDistance.type], targets: [DataTrainingStressScore.type, DataTrainingStressScoreMethod.type, DataDurabilityEvidence.type] },
+  { sources: [DataPower.type], targets: powerDerivedStats },
+  { sources: [DataPower.type, DataHeartRate.type, DataSpeed.type, DataAltitude.type, DataDistance.type], targets: scoringStats },
+  { sources: [DataTimerTime.type], targets: [...powerDerivedStats, ...scoringStats, DataMovingTime.type, DataPause.type] },
   { sources: [DataSpeed.type], targets: [DataMovingTime.type, DataPause.type] },
   { sources: [DataAltitude.type, DataAltitudeSmooth.type], targets: [DataAscent.type, DataDescent.type, DataStartAltitude.type, DataEndAltitude.type] },
   { sources: [DataLatitudeDegrees.type, DataLongitudeDegrees.type], targets: [DataStartPosition.type, DataEndPosition.type] },
@@ -51,7 +55,7 @@ const extraRules = [
 
 const standardRules = [
     ...getStreamDerivationRules().map(rule => ({ sources: [...rule.requiresAll ?? [], ...rule.requiresOneOf ?? [], ...rule.importDependencies ?? []], targets: [rule.provides] })),
-    ...STREAM_SUMMARY_FAMILY_POLICIES.map(family => ({ sources: family.sourceTypes, targets: [family.min, family.max, family.avg].flatMap(policy => policy ? [policy.target.type] : []) })),
+    ...STREAM_SUMMARY_FAMILY_POLICIES.map(family => ({ sources: [...family.sourceTypes, DataTimerTime.type], targets: [family.min, family.max, family.avg].flatMap(policy => policy ? [policy.target.type] : []) })),
     ...extraRules
   ];
 

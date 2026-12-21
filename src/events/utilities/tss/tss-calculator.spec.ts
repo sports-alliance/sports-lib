@@ -47,6 +47,24 @@ describe('TssCalculator', () => {
       functionalThresholdPower: 250, normalizedPower: 0, samples: [] })).toBeNull();
   });
 
+  it.each([9, 45, 81, 117, 225])('rounds constant calibrated HR consistently across sample partitions at %s seconds', seconds => {
+    for (const count of [1, 9, 45, 90, 200, 1000]) {
+      for (const delta of [-0.000001, 0, 0.000001]) {
+        const duration = seconds + delta;
+
+        const input = { totalDurationWithoutPauses: duration, lactateThresholdHR: 160, restingHeartRate: 50, maxHeartRate: 190,
+          samples: Array.from({ length: count + 1 }, (_, index) => ({ duration: index === count ? duration : duration * index / count, hr: 160 })) };
+
+        const expected = (Math.round(seconds * 1000 / 3600) - Number(delta < 0)) / 10;
+        const threshold = TssCalculator.calculateThresholdHrTss(input)!;
+        const banister = TssCalculator.calculateHrTss(input)!;
+
+        expect(Math.round(threshold.trainingStressScore * 10) / 10).toBe(expected);
+        expect(Math.round(banister.trainingStressScore * 10) / 10).toBe(expected);
+      }
+    }
+  });
+
   it('requires positive eligible activity duration even when HR samples are present', () => {
     expect(TssCalculator.calculateHrTss({ totalDurationWithoutPauses: 0,
       maxHeartRate: 190, restingHeartRate: 55, lactateThresholdHR: 165,

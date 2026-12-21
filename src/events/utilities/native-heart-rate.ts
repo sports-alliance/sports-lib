@@ -7,12 +7,13 @@ import { Stream } from '../../streams/stream';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import type { SampleEvidence, SampleId, SampleOrigin, SampleValidity } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
+import { compareProducts, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
-import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows } from './native-measurement-support';
+import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, legacyClosingValue } from './native-measurement-support';
 import { guardedPeriod, PERIOD_CONTEXT } from './native-continuity';
 import { acquisitionPoint } from './native-point-timing';
 import { nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval } from './native-measurement-timing';
+import { WeightedMean } from './compensated-sum';
 
 interface HeartRatePoint {
   time: number;
@@ -36,6 +37,7 @@ export interface HeartRateRecording {
   bounds: RecordingWindow;
   omissions: ReadonlyMap<SampleId | undefined, readonly number[]>;
   lengthIntervals?: readonly NativeMeasurementInterval[];
+  closingValue?: number;
 }
 
 /** Recorded native HR and explicit length-derived HR retain their own clocks. */
@@ -67,13 +69,22 @@ function structuralBreaks(active: readonly RecordingWindow[], ranges: readonly R
   }));
 }
 
+function atLeastGuardedGap(elapsed: number, period: number): boolean {
+  if (elapsed <= period) return false;
+
+  if (Number.isSafeInteger(elapsed) && Number.isSafeInteger(period) && Number.isSafeInteger(elapsed * 2) && Number.isSafeInteger(period * 3))
+    return elapsed * 2 >= period * 3;
+
+  return compareProducts(elapsed, 2, period, 3) >= 0;
+}
+
 function periodForPair(times: readonly number[], index: number, verified?: number): number {
   if (verified !== undefined) return verified;
   const elapsed = shiftRecordingTime(times[index], -times[index - 1]);
   const before = index > 1 ? shiftRecordingTime(times[index - 1], -times[index - 2]) : undefined;
   const after = index + 1 < times.length ? shiftRecordingTime(times[index + 1], -times[index]) : undefined;
 
-  if (elapsed <= 1000 && (before ?? elapsed) * 1.5 > elapsed && (after ?? elapsed) * 1.5 > elapsed) return 1000;
+  if (elapsed <= 1000 && !atLeastGuardedGap(elapsed, before ?? elapsed) && !atLeastGuardedGap(elapsed, after ?? elapsed)) return 1000;
   const left = guardedPeriod(times, Math.max(0, index - 1 - PERIOD_CONTEXT), index - 1);
   const right = guardedPeriod(times, index, Math.min(times.length - 1, index + PERIOD_CONTEXT));
 
@@ -93,17 +104,25 @@ function weighPairs(points: HeartRatePoint[], verified?: number): void {
     let beyond = first + 1;
 
     while (beyond < points.length && !points[beyond].breakBefore && !points[beyond].invalid && points[beyond].value !== undefined) beyond++;
-    const times = points.slice(first, beyond).map(point => point.time);
+    const times: number[] = [];
+
+    for (let index = first; index < beyond; index++) {
+      const time = points[index].activeTime;
+
+      if (times[times.length - 1] !== time) times.push(time);
+    }
+
+    let timeIndex = 0;
 
     for (let index = first + 1; index < beyond; index++) {
       const previous = points[index - 1], point = points[index];
       const elapsed = shiftRecordingTime(point.activeTime, -previous.activeTime);
 
       if (elapsed <= 0) continue;
-      const period = periodForPair(times, index - first, verified);
+      const period = periodForPair(times, ++timeIndex, verified);
 
       point.pairStart = previous.activeTime;
-      point.pairWeight = elapsed >= 1.5 * period ? period : elapsed;
+      point.pairWeight = atLeastGuardedGap(elapsed, period) ? period : elapsed;
       point.pairMean = (previous.value! + point.value!) / 2;
     }
 
@@ -162,13 +181,14 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
 
     let point = points[points.length - 1];
 
-    if (point?.time !== time) {
+    if (point?.time !== time || point.section !== section || pendingBreak) {
       const crossing = point && breaks[firstOverlappingSegment(breaks, point.time)];
       const crossed = !!crossing && (crossing.start < time || crossing.start === crossing.end && crossing.start === time);
       point = { time, activeTime, minimum: Infinity, maximum: -Infinity, invalid: false,
         breakBefore: pendingBreak || crossed || !!point && point.section !== section, section };
       points.push(point);
-    } else point.breakBefore ||= pendingBreak || point.section !== section;
+    }
+
     pendingBreak = false;
 
     if (validity !== 'valid' || value === null || !Number.isFinite(value) || value <= 0) point.invalid = true;
@@ -198,16 +218,25 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
 
   for (const [section, rows] of missing) omissions.set(section, [...new Set([...(omissions.get(section) ?? []), ...rows])].sort((a, b) => a - b));
 
-  if (summaryWeights) weighPairs(points, verifiedPeriod);
+  if (summaryWeights) {
+    // A verified acquisition period is a wall-clock declaration. Once pauses
+    // compress that clock, estimate the representative active cadence instead.
+    const continuous = prefix[prefix.length - 1] === shiftRecordingTime(bounds.end, -bounds.start);
 
-  return { native: !!native, points, active, prefix, bounds, omissions };
+    weighPairs(points, continuous ? verifiedPeriod : undefined);
+  }
+
+  const closingValue = native ? undefined : legacyClosingValue(activity, stream, bounds, active, value => value > 0);
+
+  return { native: !!native, points, active, prefix, bounds, omissions, closingValue };
 }
 
 /** Lap summaries clip the established symmetric pair weights on the active
  * clock and retain half-open original extrema, including the terminal point. */
 export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds) {
   if (heart.lengthIntervals) return nativeIntervalSummary(heart.lengthIntervals, range);
-  let minimum = Infinity, maximum = -Infinity, total = 0, count = 0, weighted = 0, weight = 0;
+  let minimum = Infinity, maximum = -Infinity;
+  const observed = new WeightedMean(), weighted = new WeightedMean();
   const { points, active, prefix } = heart;
   const start = activePosition(active, prefix, range.start, true)!, end = activePosition(active, prefix, range.end, true)!;
   const terminal = range.end === heart.bounds.end;
@@ -221,8 +250,7 @@ export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds
       if (point.value !== undefined) {
         minimum = Math.min(minimum, point.minimum);
         maximum = Math.max(maximum, point.maximum);
-        total += point.value;
-        count++;
+        observed.add(point.value, 1);
       }
     }
 
@@ -231,15 +259,19 @@ export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds
 
       if (overlap > 0) {
         const local = point.pairWeight * (overlap / shiftRecordingTime(point.activeTime, -point.pairStart));
-        weighted += local * point.pairMean;
-        weight += local;
+        weighted.add(point.pairMean, local);
       }
     }
 
-    if (point.time >= range.end) break;
+    if (point.time > range.end || !terminal && point.time === range.end) break;
   }
 
-  return { extrema: count ? [minimum, maximum] : [], average: weight > 0 ? weighted / weight : count ? total / count : null };
+  if (terminal && heart.closingValue !== undefined) {
+    minimum = Math.min(minimum, heart.closingValue);
+    maximum = Math.max(maximum, heart.closingValue);
+  }
+
+  return { extrema: minimum <= maximum ? [minimum, maximum] : [], average: weighted.value ?? observed.value };
 }
 
 /** Preserve previous-value interior fill only at actual omitted source rows.

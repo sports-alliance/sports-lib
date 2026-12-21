@@ -16,6 +16,7 @@ import { DataSpeed } from '../../../../data/data.speed';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
 import { hasNativeRecording, isInternalStream } from '../../../../streams/stream-views';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
+import { fileHeartRateCalibration } from '../../../utilities/tss/tss-evaluation';
 import { heartRateScoringSamples, heartRateRecording } from '../../../utilities/native-heart-rate';
 import { EventImporterTCX } from './importer.tcx';
 
@@ -502,4 +503,27 @@ it('retains the synthetic independent sparse TCX peak across exact one-, two- an
 
     expect(curve.map(item => item.power)).toEqual([748, 734, 687]);
   }
+});
+
+it.each([false, true])('closes HR track endpoints before the next TCX segment (fractional separation=%s)', async fractional => {
+  const start = Date.UTC(2026, 0, 1, 10, 0, 0);
+  const at = (second: number, value: number, fraction = '.000Z') => `<Trackpoint><Time>${new Date(start + second * 1000).toISOString().replace('.000Z', fraction)}</Time>${hr(value)}</Trackpoint>`;
+  const laps = [lap('00', track(at(0, 100), at(60, 160)), track(at(60, 160, fractional ? '.000001Z' : '.000Z'), at(120, 160)))];
+
+  for (const selection of [undefined, [DataHeartRate.type]]) {
+    const a = await activity(laps, selection);
+
+    expect(a.getStat('Average Heart Rate')?.getValue()).toBe(145);
+    fileHeartRateCalibration.set(a, { lactateThresholdHR: 160 });
+    expect(ActivityUtilities.evaluateTrainingStressScore(a).hr).toMatchObject({ method: 'HR', score: 3.3 });
+    fileHeartRateCalibration.set(a, { lactateThresholdHR: 160, restingHeartRate: 50, maxHeartRate: 190 });
+    expect(ActivityUtilities.evaluateTrainingStressScore(a).hr).toMatchObject({ method: 'HR', score: 3.3 });
+  }
+});
+
+it.each([-1, 0, 1])('uses the exact guarded HR averaging cutoff for fractional TCX time (delta=%s µs)', async delta => {
+  const readings = ['00.000000', '01.000200', '02.000400', '03.000600', '04.000800', `05.${String(501100 + delta).padStart(6, '0')}`];
+  const laps = [lap('00', track(...readings.map((second, index) => point(second, hr(index < 5 ? 120 : 200)))))];
+
+  expect((await activity(laps, [DataHeartRate.type])).getStat('Average Heart Rate')?.getValue()).toBe(delta < 0 ? 131 : 128);
 });

@@ -9,6 +9,7 @@ import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
 import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, ordinaryDurationOwners } from './native-measurement-support';
 import { acquisitionPoint, pointIntervalBounds, pointRunSupport, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
+import { WeightedMean } from './compensated-sum';
 import { nextOmittedRow, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
 
 export interface NativeMeasurementInterval extends RecordingWindow {
@@ -350,7 +351,8 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 /** Summarize actual supported intervals, clipping their duration to a native
  * activity or lap window. Values already passed the family's eligibility rule. */
 export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow) {
-  let minimum = Infinity, maximum = -Infinity, weighted = 0, duration = 0;
+  let minimum = Infinity, maximum = -Infinity;
+  const weighted = new WeightedMean();
 
   for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
     const interval = intervals[index], value = interval.sample.value!;
@@ -359,11 +361,10 @@ export function nativeIntervalSummary(intervals: readonly NativeMeasurementInter
     if (overlap <= 0) continue;
     minimum = Math.min(minimum, value);
     maximum = Math.max(maximum, value);
-    weighted += value * overlap;
-    duration = shiftRecordingTime(duration, overlap);
+    weighted.add(value, overlap);
   }
 
-  return { extrema: duration > 0 ? [minimum, maximum] : [], average: duration > 0 ? weighted / duration : null };
+  return { extrema: minimum <= maximum ? [minimum, maximum] : [], average: weighted.value };
 }
 
 /** Eligible original point extrema and actual interval overlap share the

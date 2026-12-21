@@ -1,3 +1,6 @@
+import type { ActivityInterface } from '../../activities/activity.interface';
+import type { NativeStreamInterface } from '../../streams/stream.interface';
+import type { Stream } from '../../streams/stream';
 import type { NativeSample, SampleValidity } from '../../streams/native-stream';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import type { RecordingWindow } from '../../streams/recording-transform';
@@ -106,6 +109,22 @@ export function activeObservation(time: number, segments: readonly RecordingWind
   const segment = segments[index];
 
   return !!segment && time >= segment.start || time === terminal && index > 0 && segments[index - 1].end === terminal;
+}
+
+/** Legacy rounded closing slots remain extrema only. Explicit calculated
+ * intervals require their actual overlap and cannot use this exception. */
+export function legacyClosingValue(activity: ActivityInterface, source: NativeStreamInterface | Stream, bounds: RecordingWindow,
+  active: readonly RecordingWindow[], eligible: (value: number) => boolean): number | undefined {
+  const projectedEnd = activity.getDateIndex(activity.endDate) * 1000;
+
+  if (projectedEnd <= bounds.end || !activeObservation(bounds.end, active, bounds.end)) return undefined;
+  let closing: number | undefined;
+
+  source.forEachSample((value, time, _id, validity, origin) => {
+    if (time === projectedEnd && origin === 'unknown' && validity === 'valid' && value !== null && Number.isFinite(value) && eligible(value)) closing = value;
+  }, { start: projectedEnd, end: projectedEnd + 1 });
+
+  return closing;
 }
 
 /** First observation with a time at or beyond this half-open boundary. */

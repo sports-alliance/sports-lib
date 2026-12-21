@@ -1,6 +1,7 @@
 import { Activity } from '../../activities/activity';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
+import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
@@ -207,4 +208,74 @@ it('leaves all-invalid original HR summaries and isolated HR scoring unavailable
   expect(evaluate(invalid).automatic.score).toBeNull();
   expect(isolated.getStat(DataHeartRateAvg.type)?.getValue()).toBe(117);
   expect(evaluate(isolated).automatic.score).toBeNull();
+});
+
+it.each([false, true])('preserves both same-time HR section endpoints through transfer and reopening (explicit break=%s)', explicit => {
+  const a = activity(120000, [{ time: 0, value: 100, evidence: { segmentId: 1 } }, { time: 60000, value: 160, evidence: { segmentId: 1 } },
+    { time: 60000, value: 160, evidence: explicit ? { segmentId: 1, discontinuityBefore: true } : { segmentId: 2 } },
+    { time: 120000, value: 160, evidence: { segmentId: explicit ? 1 : 2 } }]);
+
+  generate(a);
+  const transferred = activity(120000, []);
+
+  setRecordingTimeline(transferred, { originFractionMs: 0, start: 0.125, end: 120000.125 });
+  transferred.transferStreamsFrom(a, { alignment: 'relative' });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(transferred.toJSON())));
+
+  for (const candidate of [a, transferred, reopened]) {
+    expect(heartRateScoringSamples(heartRateRecording(candidate)!)).toEqual([{ duration: 0, hr: 100 },
+      { duration: 60, hr: 160 }, { duration: 60, hr: NaN }, { duration: 60, hr: 160 }, { duration: 120, hr: 160 }]);
+    expect(candidate.getStat(DataHeartRateAvg.type)?.getValue()).toBe(145);
+    fileHeartRateCalibration.set(candidate, { lactateThresholdHR: 160 });
+    expect(evaluate(candidate).automatic.score).toBe(3.3);
+    fileHeartRateCalibration.set(candidate, { lactateThresholdHR: 160, restingHeartRate: 50, maxHeartRate: 190 });
+    expect(evaluate(candidate).automatic.score).toBe(3.3);
+  }
+});
+
+it('estimates HR summary cadence on the active clock rather than across pauses', () => {
+  const a = activity(140000, [0, 10000, 20000, 30000, 40000, 140000].map((time, index) => ({ time, value: index < 5 ? 120 : 200 })));
+  const compressed = activity(104000, [0, 1000, 2000, 3000, 4000, 104000].map((time, index) => ({ time, value: index < 5 ? 120 : 200 })));
+
+  a.setAllEvents(Array.from({ length: 4 }, (_, index) => [new DataStopEvent(index * 10 + 0.5), new DataStartEvent(index * 10 + 9.5)]).flat());
+  generate(a);
+  generate(compressed);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(128);
+  expect(compressed.getStat(DataHeartRateAvg.type)?.getValue()).toBe(128);
+  expect(evaluate(a).automatic.score).toBe(evaluate(compressed).automatic.score);
+});
+
+it.each([[1000200, 4], [10300, 10], [250200, 4]])('uses the exact inclusive 1.5-period summary cap at %s microseconds', (periodUs, count) => {
+  for (const delta of [-1, 0, 1]) {
+    const end = (count * periodUs + periodUs * 1.5 + delta) / 1000;
+    const a = activity(Math.floor(end), [...Array.from({ length: count + 1 }, (_, index) => ({ time: index * periodUs / 1000, value: 120 })), { time: end, value: 200 }]);
+
+    setRecordingTimeline(a, { originFractionMs: 0, start: 0, end });
+    generate(a);
+    const weight = delta < 0 ? 1.5 - 1 / periodUs : 1;
+
+    expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(Math.round((120 * count + 160 * weight) / (count + weight)));
+  }
+});
+
+it('preserves an exact half-bpm weighted mean at a fractional recording cadence', () => {
+  const a = activity(90018, Array.from({ length: 91 }, (_, index) => ({ time: index * 10002 / 10, value: 120 + index % 2 })));
+
+  generate(a);
+  expect(heartRateSummary(heartRateRecording(a)!).average).toBe(120.5);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(121);
+});
+
+it.each([false, true])('retains the ordinary legacy HR closing slot only when the endpoint is active (paused=%s)', paused => {
+  const a = new Activity(new Date(0), new Date(4500), ActivityTypes.Cycling, new Creator('Synthetic'));
+  const lap = new Lap(new Date(2000), a.endDate, 1, LapTypes.Manual);
+
+  a.addLap(lap);
+  a.addStream(new Stream(DataHeartRate.type, [100, 110, 120, 130, 140, 210]));
+
+  if (paused) a.addEvent(new DataStopEvent(4.25));
+  generate(a);
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(paused ? 140 : 210);
+  expect(lap.getStat(DataHeartRateMax.type)?.getValue()).toBe(paused ? 140 : 210);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
 });

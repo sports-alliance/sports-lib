@@ -799,3 +799,15 @@ it('retains the same transformed RR-derived HR timing across full and selective 
   expect(shifted[0]).toEqual(shifted[1]);
   expect(shifted[0]).toEqual(shifted[2]);
 });
+
+it.each([-1, 0, 1])('uses the exact guarded HR averaging cutoff for fractional Suunto time (delta=%s µs)', async delta => {
+  const readings = ['00.000000', '01.000200', '02.000400', '03.000600', '04.000800', `05.${String(501100 + delta).padStart(6, '0')}`];
+  const timestamps = readings.map(second => `2026-01-01T10:00:${second}Z`);
+
+  const data = source([activityStart(0), ...timestamps.map((TimeISO8601, index) => record(index * 1000, { TimeISO8601, HR: index < 5 ? 2 : 200 / 60 })),
+    record(5501, { TimeISO8601: timestamps[5], Events: [{ Lap: { Type: 'Stop' } }] })], 5.5011 + delta / 1000000);
+
+  const a = (await parse(data, [DataHeartRate.type])).getFirstActivity();
+
+  expect(a.getStat('Average Heart Rate')?.getValue()).toBe(delta < 0 ? 131 : 128);
+});

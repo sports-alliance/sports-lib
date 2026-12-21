@@ -497,3 +497,29 @@ it('preserves displayed 117 bpm as an omission rather than another original obse
   expect(hr.getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 117], [2000, 121]]);
   expect(hr.getNativeTimingEvidence()?.omittedMeasurements).toEqual([{ times: [1000] }]);
 });
+
+it.each([false, true])('closes HR track endpoints before the next GPX segment (fractional separation=%s)', async fractional => {
+  const start = Date.UTC(2026, 0, 1, 10, 0, 0);
+
+  const at = (second: number, hr: number, fraction = '.000Z') => point(new Date(start + second * 1000).toISOString().replace('.000Z', fraction),
+    'lat="1" lon="2"', '', `<heartrate>${hr}</heartrate>`);
+
+  const xml = gpx([at(0, 100), at(60, 160)], [at(60, 160, fractional ? '.000001Z' : '.000Z'), at(120, 160)]);
+
+  for (const selection of [undefined, [DataHeartRate.type]]) {
+    const a = await activity(xml, selection);
+
+    expect(a.getStat('Average Heart Rate')?.getValue()).toBe(145);
+    fileHeartRateCalibration.set(a, { lactateThresholdHR: 160 });
+    expect(ActivityUtilities.evaluateTrainingStressScore(a).hr).toMatchObject({ method: 'HR', score: 3.3 });
+    fileHeartRateCalibration.set(a, { lactateThresholdHR: 160, restingHeartRate: 50, maxHeartRate: 190 });
+    expect(ActivityUtilities.evaluateTrainingStressScore(a).hr).toMatchObject({ method: 'HR', score: 3.3 });
+  }
+});
+
+it.each([-1, 0, 1])('uses the exact guarded HR averaging cutoff for fractional GPX time (delta=%s µs)', async delta => {
+  const readings = ['00.000000', '01.000200', '02.000400', '03.000600', '04.000800', `05.${String(501100 + delta).padStart(6, '0')}`];
+  const xml = gpx(readings.map((time, index) => point(time, 'lat="1" lon="2"', '', `<heartrate>${index < 5 ? 120 : 200}</heartrate>`)));
+
+  expect((await activity(xml, [DataHeartRate.type])).getStat('Average Heart Rate')?.getValue()).toBe(delta < 0 ? 131 : 128);
+});

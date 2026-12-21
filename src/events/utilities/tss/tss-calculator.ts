@@ -1,4 +1,5 @@
 import { shiftRecordingTime } from '../../../streams/recording-clock';
+import { CompensatedSum } from '../compensated-sum';
 import { TrainingStressScoreMethod } from '../../../data/data.training-stress-score-method';
 import type { DataEvent } from '../../../data/data.event';
 import { calculateNormalizedPower } from '../normalized-power';
@@ -172,16 +173,18 @@ export class TssCalculator {
     const rates = [20, 30, 40, 50, 60, 70, 80, 100, 120, 140];
     const samples = input.samples.filter(sample => Number.isFinite(sample.duration) && sample.duration >= 0)
       .sort((left, right) => left.duration - right.duration);
-    const score = this.accumulateSampleLoad(samples, sample => {
+
+    const weightedSeconds = this.accumulateHeartRateSeconds(samples, sample => {
       let band = 0;
       const hr = sample.hr as number;
       for (let index = 1; index < limits.length; index++) {
         if (hr > limits[index] * threshold || (limits[index] === 1 && hr === threshold)) band = index;
       }
-      return rates[band] / 60;
+
+      return rates[band];
     });
     return this.applyRangeCheck({ calculationMethod: TrainingStressScoreMethod.HR,
-      trainingStressScore: score, hrAlgorithm: 'THRESHOLD' });
+      trainingStressScore: weightedSeconds / 3600, hrAlgorithm: 'THRESHOLD' });
   }
 
   public static calculateMetTss(input: TssInput): TssCalculationResult | null {
@@ -210,7 +213,7 @@ export class TssCalculator {
     samples: TssSample[],
     maxHeartRate: number,
     restingHeartRate: number | null,
-    lactateThresholdHR?: number,
+    lactateThresholdHR: number,
     gender?: string
   ): TssCalculationResult | null {
     if (restingHeartRate === null || maxHeartRate <= restingHeartRate) {
@@ -218,49 +221,71 @@ export class TssCalculator {
     }
 
     const k = this.isFemale(gender) ? BANISTER_K_FEMALE : BANISTER_K_MALE_OR_UNKNOWN;
-    const sessionLoad = this.accumulateSampleLoad(samples, sample => {
+    const thresholdDhr = (lactateThresholdHR - restingHeartRate) / (maxHeartRate - restingHeartRate);
+    const thresholdLoad = thresholdDhr * BANISTER_A * Math.exp(k * thresholdDhr);
+
+    if (!Number.isFinite(thresholdLoad) || thresholdLoad <= 0) return null;
+
+    // Normalize the existing per-minute Banister load before summing seconds.
+    // Equal threshold loads cancel exactly regardless of how time is partitioned.
+    const weightedSeconds = this.accumulateHeartRateSeconds(samples, sample => {
       const hr = sample.hr as number;
       const dHrr = this.clamp((hr - restingHeartRate) / (maxHeartRate - restingHeartRate), 0, 1);
-      return dHrr * BANISTER_A * Math.exp(k * dHrr);
-    });
 
-    const thresholdDhr = ((lactateThresholdHR as number) - restingHeartRate) / (maxHeartRate - restingHeartRate);
-    const thresholdHourLoad = 60 * thresholdDhr * BANISTER_A * Math.exp(k * thresholdDhr);
-    if (!Number.isFinite(sessionLoad) || !Number.isFinite(thresholdHourLoad) || thresholdHourLoad <= 0) {
-      return null;
-    }
+      return (dHrr * BANISTER_A * Math.exp(k * dHrr)) / thresholdLoad;
+    });
 
     return this.applyRangeCheck({
       calculationMethod: TrainingStressScoreMethod.HR,
       hrAlgorithm: 'BANISTER',
-      trainingStressScore: (100 * sessionLoad) / thresholdHourLoad
+      trainingStressScore: weightedSeconds * 100 / 3600
     });
   }
 
-  private static accumulateSampleLoad(samples: TssSample[], loadPerMinuteForSample: (sample: TssSample) => number): number {
+  /** Integrate the existing load weights over supported seconds. Adjacent
+   * equal weights share one exact elapsed span, independent of sample rate. */
+  private static accumulateHeartRateSeconds(samples: TssSample[], weightForSample: (sample: TssSample) => number): number {
     let previousDuration: number | null = null;
-    let sum = 0, coveredSeconds = 0;
+    let start = 0, end = 0, weight: number | undefined;
+    let covered = false;
+    const sum = new CompensatedSum();
 
-    samples.forEach(sample => {
-      // An invalid observation is a boundary, not a zero workload or a gap to
-      // bridge. The first valid reading starts coverage without extrapolation.
+    const flush = () => {
+      if (weight !== undefined) sum.add(weight * shiftRecordingTime(end, -start));
+      weight = undefined;
+    };
+
+    for (const sample of samples) {
+      // Explicit invalidity interrupts both interval ownership and accumulation.
       if (!Number.isFinite(sample.hr) || (sample.hr as number) <= 0) {
+        flush();
         previousDuration = null;
-        return;
+
+        continue;
       }
 
-      const dtSeconds = previousDuration === null ? 0 : shiftRecordingTime(sample.duration, -previousDuration);
+      const left = previousDuration;
       previousDuration = sample.duration;
-      if (!Number.isFinite(dtSeconds) || dtSeconds <= 0) return;
-      const loadPerMinute = loadPerMinuteForSample(sample);
-      if (!Number.isFinite(loadPerMinute) || loadPerMinute < 0) return;
-      sum += loadPerMinute * (dtSeconds / 60);
-      coveredSeconds += dtSeconds;
-    });
 
-    // Fully observed resting-HR intervals legitimately sum to zero; absent
-    // positive-duration coverage is unavailable instead.
-    return coveredSeconds > 0 ? sum : NaN;
+      if (left === null || sample.duration <= left) continue;
+      const next = weightForSample(sample);
+
+      if (!Number.isFinite(next) || next < 0) continue;
+
+      if (weight !== next || left !== end) {
+        flush();
+        start = left;
+        weight = next;
+      }
+
+      end = sample.duration;
+      covered = true;
+    }
+
+    flush();
+
+    // Fully observed resting-HR intervals legitimately sum to zero.
+    return covered ? sum.value : NaN;
   }
 
   private static resolveSampleGrade(sample: TssSample, speed: number): number | null {

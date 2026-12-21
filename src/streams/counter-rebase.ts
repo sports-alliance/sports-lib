@@ -207,7 +207,7 @@ function retainDeclaredCounterBreaks(samples: readonly NativeSample[], original:
 
     if (!survivor.evidence?.discontinuityBefore) replacements.set(survivor.id, { ...survivor, evidence: { ...survivor.evidence, discontinuityBefore: true, counterResetBefore: undefined } });
 
-    if (carrierIndex !== undefined && samples[carrierIndex].time === carrier.time) {
+    if (carrierIndex !== undefined) {
       const previousCarrier = samples[carrierIndex];
       replacements.set(carrier.id, { ...previousCarrier, evidence: { ...previousCarrier.evidence, discontinuityBefore: undefined } });
     }

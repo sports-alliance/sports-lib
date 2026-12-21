@@ -3072,3 +3072,31 @@ it.each([DataDistance.type, DataGNSSDistance.type])('keeps a single declared bre
     expect(samples(variant, type).filter(sample => sample.evidence?.discontinuityBefore).map(sample => sample.id)).toEqual([1]);
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('keeps the original source break on tied survivors when a missing carrier is retimed (%s)', type => {
+  for (const reversed of [false, true]) {
+    const a = activity(3000);
+    const values = [100, 105, null, 107, 109], times = [0, 1000, 1000, 2000, 3000];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, id) => ({ id, time: times[id], value, evidence: id === 1 ? { discontinuityBefore: true } : undefined }))));
+    generate(a);
+    const stream = a.getStream(type);
+
+    if (!isNativeStream(stream)) throw new Error('Expected native counter');
+
+    if (reversed) {
+      const rows = stream.getSamples();
+      a.editAndRecalculate(() => stream.replaceSamples?.([rows[0], rows[2], rows[1], rows[3], rows[4]]));
+    }
+
+    a.editAndRecalculate(() => stream.replaceSamples?.(stream.getSamples().map(sample => sample.id === 2 ? { ...sample, time: 1500 } : sample).sort((a, b) => a.time - b.time)));
+    expect(a.getStat(type)?.getValue()).toBe(4);
+    expect(stream.getSamples().filter(sample => sample.evidence?.discontinuityBefore).map(sample => sample.id)).toEqual([1]);
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+    reopened.cropPrecise({ start: 0, end: 3000 });
+    expect(reopened.getStat(type)?.getValue()).toBe(4);
+    expect(samples(reopened, type).filter(sample => sample.evidence?.discontinuityBefore).map(sample => sample.id)).toEqual([1]);
+  }
+});

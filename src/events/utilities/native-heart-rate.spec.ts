@@ -9,6 +9,8 @@ import { DataHeartRateMin } from '../../data/data.heart-rate-min';
 import { DataHeartRateMax } from '../../data/data.heart-rate-max';
 import { DataPower } from '../../data/data.power';
 import { DataTimerTime } from '../../data/data.timer-time';
+import { DataTrainingStressScore } from '../../data/data.training-stress-score';
+import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../../data/data.training-stress-score-method';
 import { DataPowerWork } from '../../data/data.power-work';
 import { DataPowerMax } from '../../data/data.power-max';
 import { DataDistance } from '../../data/data.distance';
@@ -26,7 +28,7 @@ import { EventUtilities } from './event.utilities';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
 import { heartRateScoringSamples, heartRateSummary, heartRateRecording } from './native-heart-rate';
-import { fileHeartRateCalibration } from './tss/tss-evaluation';
+import { fileHeartRateCalibration, trainingStressScoreEvaluations } from './tss/tss-evaluation';
 
 const generate = ActivityUtilities.generateMissingStreamsAndStatsForActivity.bind(ActivityUtilities);
 const evaluate = ActivityUtilities.evaluateTrainingStressScore.bind(ActivityUtilities);
@@ -605,4 +607,44 @@ it.each([false, true].flatMap(resume => ['none', 'stale', 'json'].map(read => ({
 
   expect(reopened.getStat(DataHeartRateAvg.type)?.getValue()).toBe(158);
   expect(reopened.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+});
+
+it.each([false, true].flatMap(resume => [false, true].map(imported => ({ resume, imported }))))('does not commit an uncached score read during unfinished timer edits (resume=$resume, imported=$imported)', ({ resume, imported }) => {
+  const a = activity(4000, [{ time: 1000, value: resume ? 125 : 190 }, { time: 2000, value: 210 }, { time: 3000, value: resume ? 190 : 125 }]);
+
+  a.addStat(new DataTimerTime(2));
+  a.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  generate(a);
+  a.cropPrecise(resume ? { start: 0, end: 3000 } : { start: 1000, end: 4000 });
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+
+  if (imported) {
+    opened.addStat(new DataTrainingStressScore(7));
+    opened.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.IMPORTED));
+  }
+
+  trainingStressScoreEvaluations.delete(opened);
+  const marker = opened.getAllEvents().find(event => event.getType() === (resume ? DataStartEvent.type : DataStopEvent.type))!;
+  const initial = marker.timestamp;
+
+  opened.editAndRecalculate(() => {
+    marker.setValue(resume ? 2.5 : .5);
+    const evaluation = ActivityUtilities.getTrainingStressScoreEvaluations(opened);
+
+    expect(evaluation.automatic.score).toBe(imported ? 7 : null);
+    expect(trainingStressScoreEvaluations.get(opened)).toBeUndefined();
+    marker.setValue(initial);
+  });
+  expect(retainedTimerBoundary(marker)).toBe(true);
+  expect(opened.getStat(DataTimerTime.type)?.getValue()).toBe(1);
+  expect(opened.getStat(DataHeartRateAvg.type)?.getValue()).toBe(158);
+  expect(opened.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+  const roundTrip = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(opened.toJSON())));
+
+  expect(roundTrip.getStat(DataTimerTime.type)?.getValue()).toBe(1);
+  expect(roundTrip.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+
+  if (imported) expect(ActivityUtilities.getTrainingStressScoreEvaluations(roundTrip).automatic.score).toBe(7);
 });

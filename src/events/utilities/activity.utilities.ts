@@ -326,7 +326,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -2953,20 +2953,13 @@ export class ActivityUtilities {
       ActivityTypes.Hiking,
       ActivityTypes.Trekking
     ].includes(activity.type);
-    const existingScore = this.getFiniteStatValue(activity, DataTrainingStressScore.type);
-    const existingMethod = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
-    const imported = existingScore !== null && existingScore >= 0 &&
-      (existingMethod === undefined || existingMethod === TrainingStressScoreMethod.IMPORTED);
+
+    const imported = this.importedTrainingStressScoreEvaluations(activity);
+
     if (imported) {
-      const importedResult = (preference: TrainingStressScorePreference): TrainingStressScoreEvaluation => ({
-        preference, score: existingScore, method: TrainingStressScoreMethod.IMPORTED,
-        estimated: false, provenance: 'imported', reasons: ['imported-score']
-      });
-      const result: TrainingStressScoreEvaluations = { version: 1, automatic: importedResult('AUTOMATIC'),
-        hr: importedResult('HR'), met: importedResult('MET'), swimPace: importedResult('SWIM_PACE'),
-        runningPace: importedResult('RUNNING_PACE') };
-      if (!calibration) trainingStressScoreEvaluations.set(activity, result);
-      return result;
+      if (!calibration) trainingStressScoreEvaluations.set(activity, imported);
+
+      return imported;
     }
     if (refreshCalculatedPower) {
       const invalidated = this.invalidateCalculatedPower(activity);
@@ -3106,6 +3099,20 @@ export class ActivityUtilities {
     return result;
   }
 
+  /** Independent imported scores can be read without committing any calculation state. */
+  private static importedTrainingStressScoreEvaluations(activity: ActivityInterface): TrainingStressScoreEvaluations | undefined {
+    const score = this.getFiniteStatValue(activity, DataTrainingStressScore.type);
+    const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
+
+    if (score === null || score < 0 || method !== undefined && method !== TrainingStressScoreMethod.IMPORTED) return undefined;
+
+    const imported = (preference: TrainingStressScorePreference): TrainingStressScoreEvaluation => ({
+      preference, score, method: TrainingStressScoreMethod.IMPORTED, estimated: false, provenance: 'imported', reasons: ['imported-score']
+    });
+
+    return { version: 1, automatic: imported('AUTOMATIC'), hr: imported('HR'), met: imported('MET'), swimPace: imported('SWIM_PACE'), runningPace: imported('RUNNING_PACE') };
+  }
+
   /** Read cached parse-time evaluations. Power requires independent file FTP or an explicit override;
    * per-activity FTP estimates and JSON-restored FTP stats are not calibration. */
   public static getTrainingStressScoreEvaluations(activity: ActivityInterface): TrainingStressScoreEvaluations {
@@ -3113,7 +3120,10 @@ export class ActivityUtilities {
 
     if (cached) return cached;
 
-    if (hasStaleCalculations(activity)) {
+    if (isActivityEditPending(activity) || hasStaleCalculations(activity)) {
+      const imported = this.importedTrainingStressScoreEvaluations(activity);
+
+      if (imported) return imported;
       const unavailable = (preference: TrainingStressScorePreference): TrainingStressScoreEvaluation => ({ preference, score: null, method: null, estimated: false, provenance: null, reasons: ['calculation-unavailable'] });
 
       return { version: 1, automatic: unavailable('AUTOMATIC'), hr: unavailable('HR'), met: unavailable('MET'), swimPace: unavailable('SWIM_PACE'), runningPace: unavailable('RUNNING_PACE') };

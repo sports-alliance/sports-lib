@@ -981,6 +981,14 @@ export function pendingRecordingChanges(activity: ActivityInterface): ReadonlySe
   return state(activity).changed;
 }
 
+/** Reads during the consumer callback must not commit calculations from its
+ * unfinished inputs. The later recalculation phase can generate normally. */
+export function isActivityEditPending(activity: ActivityInterface): boolean {
+  const journal = currentEdit();
+
+  return journal?.activity === activity && !journal.recalculating;
+}
+
 export function isEditingRecalculation(activity: ActivityInterface): boolean {
   const journal = currentEdit();
 

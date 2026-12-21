@@ -436,3 +436,79 @@ it.each([0, 2000.375].flatMap(offset => [0, 2000].flatMap(start => [false, true]
     expect(roundTrip.getStat(DataHeartRateMax.type)?.getValue()).toBe(125);
   }
 });
+
+it('restricts original gap-interior eligibility to the retained recording range', () => {
+  const a = activity(4000, [{ time: 1000, value: 125 }, { time: 2000, value: 200 }, { time: 3000, value: 190 }],
+    { discontinuities: [{ start: 1000, end: 2000, originalBounds: { start: 1000, end: 4000 } }] });
+
+  generate(a);
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+  expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON()))).getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+});
+
+it.each([0, 2000.375])('retains the exclusion of a clipped-away pause at its remaining point (%s ms)', offset => {
+  const source = activity(4000, [{ time: 1000, value: 125 }, { time: 2000, value: 190 }, { time: 3000, value: 125 }]);
+
+  source.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  generate(source);
+  source.cropPrecise({ start: 0, end: 2000 });
+  const target = activity(10000, []);
+
+  target.transferStreamsFrom(source, { alignment: { offsetMs: offset } });
+  target.cropPrecise({ start: offset + 2000, end: offset + 4000 });
+  expect(target.getStat(DataHeartRateAvg.type)).toBeUndefined();
+  expect(target.getStat(DataHeartRateMax.type)).toBeUndefined();
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+  expect(reopened.getStat(DataHeartRateMax.type)).toBeUndefined();
+  expect(heartRateRecording(reopened)?.points).toEqual([]);
+});
+
+it.each([false, true].flatMap(resume => [0, 2000.375].map(offset => ({ resume, offset }))))('preserves a real zero-duration timer-edge HR observation across crop and transfer (resume=$resume, offset=$offset)', ({ resume, offset }) => {
+  const source = activity(4000, [{ time: 1000, value: resume ? 125 : 190 }, { time: 2000, value: 210 }, { time: 3000, value: resume ? 190 : 125 }]);
+  const start = resume ? 0 : 1000, end = resume ? 3000 : 4000;
+
+  source.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  generate(source);
+  const reopen = (value: Activity) => EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(value.toJSON())));
+
+  for (const cropFirst of [false, true]) {
+    const variant = source.clone();
+
+    if (cropFirst) variant.cropPrecise({ start, end });
+    const before = reopen(variant);
+
+    if (!(before instanceof Activity)) throw new Error('Expected native activity');
+
+    if (cropFirst) {
+      expect(before.getStat(DataHeartRateAvg.type)?.getValue()).toBe(158);
+      expect(before.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+    }
+
+    const target = activity(10000, []);
+
+    target.transferStreamsFrom(before, { alignment: { offsetMs: offset } });
+    target.cropPrecise({ start: cropFirst ? offset : offset + start, end: cropFirst ? offset + end - start : offset + end });
+    const after = reopen(target);
+
+    for (const a of [target, after, target.clone()]) {
+      expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(158);
+      expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+    }
+  }
+});
+
+it('recalculates HR when an observed crop edge is replaced by an ordinary initial pause', () => {
+  const a = activity(4000, [{ time: 1000, value: 190 }, { time: 2000, value: 210 }, { time: 3000, value: 125 }]);
+
+  a.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  generate(a);
+  a.cropPrecise({ start: 1000, end: 4000 });
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  opened.editAndRecalculate(() => opened.setAllEvents([new DataStopEvent(0), new DataStartEvent(2)]));
+  expect(opened.getStat(DataHeartRateAvg.type)?.getValue()).toBe(125);
+  expect(opened.getStat(DataHeartRateMax.type)?.getValue()).toBe(125);
+});

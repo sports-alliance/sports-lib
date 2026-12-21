@@ -11,7 +11,7 @@ import type { DataJSONInterface } from '../data/data.json.interface';
 import type { DataEvent } from '../data/data.event';
 import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
 import { RiderPosition } from '../data/data.cycling-position';
-import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, retainTimerTime } from './timer-event-clock';
+import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, retainTimerTime, retainedTimerBoundary } from './timer-event-clock';
 import { requireJSONRecord } from '../streams/recording-json';
 import type { RecordingWindow } from '../streams/recording-transform';
 
@@ -150,16 +150,18 @@ export function activityEventFromJSON(json: DataJSONInterface, clock?: Recording
   if (isTimerEventType(type) && value instanceof Object) {
     requireJSONRecord(value);
 
-    if (!('index' in value) || !('recordingTimeMs' in value) || !Number.isFinite(value.index) || !Number.isFinite(value.recordingTimeMs))
+    if (!('index' in value) || !('recordingTimeMs' in value) || !Number.isFinite(value.index) || !Number.isFinite(value.recordingTimeMs) ||
+      'observedBoundary' in value && value.observedBoundary !== true)
       throw new RangeError('Invalid native timer event');
 
     const seconds = Number(value.index), timeMs = Number(value.recordingTimeMs);
+    const observedBoundary = 'observedBoundary' in value && value.observedBoundary === true;
 
-    if (clock) requireTimerOffsetOnClock(seconds, timeMs, clock);
+    if (clock) requireTimerOffsetOnClock(seconds, timeMs, clock, observedBoundary ? type : undefined);
 
     // SAFETY: The registered timer types construct DataEvent instances.
     const event = DynamicDataLoader.getDataInstanceFromDataType(type, seconds) as DataEvent;
-    retainTimerTime(event, timeMs);
+    retainTimerTime(event, timeMs, observedBoundary);
 
     return event;
   }
@@ -172,7 +174,11 @@ export function activityEventToNativeJSON(event: DataEvent): DataJSONInterface {
   const type = event.getType();
   const timerTime = preciseTimerTime(event);
 
-  if (timerTime !== undefined) return { [type]: { index: event.timestamp, recordingTimeMs: timerTime } };
+  if (timerTime !== undefined) {
+    const value = { index: event.timestamp, recordingTimeMs: timerTime };
+
+    return { [type]: retainedTimerBoundary(event) ? { ...value, observedBoundary: true } : value };
+  }
 
   if (type === DataRiderPositionChangeEvent.type && 'positionChange' in event) {
     const positionChange = event.positionChange;

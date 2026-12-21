@@ -152,6 +152,7 @@ export function sampleBuckets(
   const pauses: { start: number; end: number }[] = [];
 
   for (const range of timing?.discontinuities ?? []) {
+    if (range.start === range.end && range.originalBounds) continue;
     const previous = pauses[pauses.length - 1];
 
     if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);

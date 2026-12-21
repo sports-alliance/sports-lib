@@ -138,7 +138,8 @@ export interface NativeTimingEvidence {
     readonly start: number;
     readonly end: number;
     /** Original positive gap extent when clipped. A null endpoint means the
-     * recording began or ended while unavailable, without an active boundary. */
+     * recording began or ended while unavailable, without an active boundary.
+     * A collapsed retained gap excludes that point without declaring a break. */
     readonly originalBounds?: Readonly<{ start: number | null; end: number | null }>;
   }[];
 }
@@ -340,7 +341,7 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
       if (!Number.isFinite(start) || !Number.isFinite(end) || start > end)
         throw new RangeError('Invalid discontinuity');
 
-      if (originalBounds !== undefined && (!originalBounds || start === end ||
+      if (originalBounds !== undefined && (!originalBounds || start === end && (originalBounds.start === start || originalBounds.end === end) ||
         originalBounds.start !== null && (!Number.isFinite(originalBounds.start) || originalBounds.start > start) ||
         originalBounds.end !== null && (!Number.isFinite(originalBounds.end) || originalBounds.end < end)))
         throw new RangeError('Invalid original discontinuity bounds');

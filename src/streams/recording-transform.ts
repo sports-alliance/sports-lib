@@ -48,14 +48,17 @@ function transformRange<T extends RecordingWindow>(range: T, { window, shift }: 
   return start <= end ? [{ ...range, start: shiftRecordingTime(start, shift), end: shiftRecordingTime(end, shift) }] : [];
 }
 
-/** Retain genuine point breaks, but do not turn a clipped-away gap into one. */
+/** Retain genuine point breaks and unavailable observations at clipped gap edges. */
 function transformDiscontinuity(range: NativeRecordingBreak, transform: RecordingTransform): NativeRecordingBreak[] {
   const [retained] = transformRange(range, transform);
 
-  if (!retained || range.start < range.end && retained.start === retained.end) return [];
+  if (!retained) return [];
   const original = range.originalBounds ?? range;
   const start = original.start === null ? null : shiftRecordingTime(original.start, transform.shift);
   const end = original.end === null ? null : shiftRecordingTime(original.end, transform.shift);
+
+  if (retained.start === retained.end && (range.start < range.end || range.originalBounds) &&
+    !((start === null || start < retained.start) && (end === null || end > retained.end))) return [];
 
   return [{ start: retained.start, end: retained.end, originalBounds: start === retained.start && end === retained.end ? undefined : { start, end } }];
 }

@@ -3,13 +3,28 @@ import { recordingTimeline } from './activity-recording-timeline';
 import { addExact, exactDecimal, type ExactDecimal } from '../streams/recording-clock';
 import type { DataEvent } from '../data/data.event';
 import { DataStartEvent } from '../data/data.start-event';
-import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, timerEventTime } from './timer-event-clock';
+import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
 import type { RecordingWindow } from '../streams/recording-transform';
 
 /** Active recording intervals on the native millisecond clock. Only located,
  * leg-owned timer events establish pauses; stream gaps and timer totals do not. */
 export function activeRecordingSegments(activity: ActivityInterface): RecordingWindow[] {
   return timerSegments(activity.getAllEvents(), recordingTimeline(activity), false);
+}
+
+/** Crop-retained real stops at the initial boundary and real resumes at
+ * the terminal boundary can remain HR observations with zero duration. */
+export function retainedTimerEndpoints(activity: ActivityInterface, bounds = recordingTimeline(activity)): Set<number> {
+  const endpoints = new Set<number>();
+
+  for (const event of activity.getAllEvents()) {
+    if (!retainedTimerBoundary(event)) continue;
+    const time = timerEventTime(event, bounds.start);
+
+    if (time === (event.getType() === DataStartEvent.type ? bounds.end : bounds.start)) endpoints.add(time);
+  }
+
+  return endpoints;
 }
 
 /** Existing grid calculations retain their seconds clock and out-of-bounds timer clamping during migration. */
@@ -27,7 +42,7 @@ function timerSegments(events: readonly DataEvent[], bounds: RecordingWindow, co
     if (!isTimerEventType(type) || !Number.isFinite(event.timestamp)) return [];
     const retained = compatibility ? undefined : preciseTimerTime(event);
 
-    if (retained !== undefined) requireTimerOffsetOnClock(event.timestamp, retained, bounds);
+    if (retained !== undefined) requireTimerOffsetOnClock(event.timestamp, retained, bounds, retainedTimerBoundary(event) ? type : undefined);
     const time = compatibility ? event.timestamp : retained ?? timerEventTime(event, bounds.start);
 
     return compatibility || (time >= bounds.start && time <= bounds.end) ? [{ time, starts }] : [];
@@ -76,4 +91,12 @@ export function activeRecordingDurationMs(segments: readonly RecordingWindow[]):
  * stop/restart boundaries and the all-paused empty timeline. */
 export function recordingSupportKey(segments: readonly RecordingWindow[]): string {
   return segments.map(segment => `${segment.start},${segment.end}`).join(';');
+}
+
+/** Effective timer-dependent calculation state, including remaining original
+ * observed endpoints which have no positive-duration neighbor. */
+export function activityTimerSupportKey(activity: ActivityInterface, segments = activeRecordingSegments(activity)): string {
+  const durationKey = recordingSupportKey(segments), endpoints = retainedTimerEndpoints(activity);
+
+  return endpoints.size ? `${durationKey}|${[...endpoints].sort((a, b) => a - b).join(',')}` : durationKey;
 }

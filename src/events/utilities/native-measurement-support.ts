@@ -47,7 +47,7 @@ function positiveGapUnion(sorted: readonly RecordingWindow[], joinTouching: bool
     const previous = gaps[gaps.length - 1];
 
     if (previous && (range.start < previous.end || joinTouching && range.start === previous.end)) previous.end = Math.max(previous.end, range.end);
-    else gaps.push({ ...range });
+    else gaps.push({ start: range.start, end: range.end });
   }
 
   return gaps;
@@ -56,11 +56,11 @@ function positiveGapUnion(sorted: readonly RecordingWindow[], joinTouching: bool
 /** Union positive gaps without creating apparent endpoints inside an
  * unavailable range. A declared point at an outer gap boundary still has
  * independent arrival semantics. The original source evidence keeps all points. */
-export function mergeRecordingWindows(windows: RecordingWindow[]): RecordingWindow[] {
+export function mergeRecordingWindows(windows: NativeRecordingBreak[]): RecordingWindow[] {
   windows.sort((left, right) => left.start - right.start || left.end - right.end);
   const gaps = positiveGapUnion(windows, true), points: number[] = [];
 
-  for (const range of windows) if (range.start === range.end && points[points.length - 1] !== range.start) points.push(range.start);
+  for (const range of windows) if (range.start === range.end && !range.originalBounds && points[points.length - 1] !== range.start) points.push(range.start);
 
   if (!points.length) return gaps;
   const merged: RecordingWindow[] = [];
@@ -82,14 +82,27 @@ export function mergeRecordingWindows(windows: RecordingWindow[]): RecordingWind
   return merged;
 }
 
-/** Original positive-gap interiors establish eligible recorded point positions
- * independently of the duration union. Clipping cannot create an original
- * endpoint, and touching positive ranges preserve their shared endpoint. */
-export function recordingGapInteriors(windows: readonly NativeRecordingBreak[]): RecordingWindow[] {
-  const original = windows.map(range => range.originalBounds ? { start: range.originalBounds.start ?? -Infinity, end: range.originalBounds.end ?? Infinity } : range)
-    .sort((left, right) => left.start - right.start || left.end - right.end);
+/** Retained unavailable positions. Open positive interiors retain genuine
+ * endpoints; clipping excludes only endpoints strictly within the source gap. */
+export function recordingGapInteriors(windows: readonly NativeRecordingBreak[]) {
+  const sorted = [...windows].sort((a, b) => a.start - b.start || a.end - b.end);
+  const excludedEndpoints = new Set<number>();
 
-  return positiveGapUnion(original, false);
+  for (const { start, end, originalBounds } of sorted) {
+    if (!originalBounds) continue;
+
+    if (originalBounds.start === null || originalBounds.start < start) excludedEndpoints.add(start);
+
+    if (originalBounds.end === null || originalBounds.end > end) excludedEndpoints.add(end);
+  }
+
+  return { ranges: positiveGapUnion(sorted, false), excludedEndpoints };
+}
+
+export function inRecordingGapInterior({ ranges, excludedEndpoints }: ReturnType<typeof recordingGapInteriors>, time: number): boolean {
+  const gap = ranges[firstOverlappingSegment(ranges, time)];
+
+  return excludedEndpoints.has(time) || !!gap && gap.start < time && time < gap.end;
 }
 
 /** Clip supported measurements to ordered active recording segments. The caller

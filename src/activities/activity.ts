@@ -1,4 +1,4 @@
-import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock } from './timer-event-clock';
+import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, retainedTimerBoundary } from './timer-event-clock';
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
 import { rebuildableActivityStreams } from './activity-json-derived';
 import { calculationEvidence, confirmedPaceExclusions, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
@@ -529,7 +529,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   private copyAttachedTimer(event: DataEvent, clock: ActivityRecordingTimeline): DataEvent {
     const offset = preciseTimerTime(event);
 
-    if (offset !== undefined) requireTimerOffsetOnClock(event.timestamp, offset, clock);
+    if (offset !== undefined) requireTimerOffsetOnClock(event.timestamp, offset, clock, retainedTimerBoundary(event) ? event.getType() : undefined);
 
     return copyEvent(event);
   }

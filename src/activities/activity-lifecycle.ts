@@ -13,9 +13,9 @@ import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fi
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
 import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
-import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoints } from './active-recording-timeline';
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
-import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime } from './timer-event-clock';
+import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
 import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
 import { transformRecording, type RecordingTransform, type RecordingWindow } from '../streams/recording-transform';
@@ -111,7 +111,7 @@ function clipRow(bounds: RecordingWindow, window: RecordingWindow): RecordingWin
   return end > start ? { start, end } : undefined;
 }
 
-export function copyEvent(event: DataEvent, time = event.timestamp, timerTime = preciseTimerTime(event)): DataEvent {
+export function copyEvent(event: DataEvent, time = event.timestamp, timerTime = preciseTimerTime(event), observedBoundary = retainedTimerBoundary(event)): DataEvent {
   if (event.getType() === DataRiderPositionChangeEvent.type && 'positionChange' in event) {
     const position = event.positionChange;
 
@@ -121,7 +121,7 @@ export function copyEvent(event: DataEvent, time = event.timestamp, timerTime = 
 
   const copy = activityEventFromJSON(copySerializableMetadata(event.toJSON())).setValue(time);
 
-  if (timerTime !== undefined) retainTimerTime(copy, timerTime);
+  if (timerTime !== undefined) retainTimerTime(copy, timerTime, observedBoundary);
 
   return copy;
 }
@@ -130,13 +130,13 @@ function eventTime(event: DataEvent, clock: ActivityRecordingTimeline): number {
   return isTimerEventType(event.getType()) ? timerEventTime(event, clock.start) : event.timestamp * 1000;
 }
 
-function shiftEvent(event: DataEvent, time: number, shift: number, targetStart: number): DataEvent {
+function shiftEvent(event: DataEvent, time: number, shift: number, targetStart: number, observedBoundary = retainedTimerBoundary(event)): DataEvent {
   const shifted = shiftRecordingTime(time, shift);
 
   if (!isTimerEventType(event.getType()) || !Number.isFinite(shifted)) return copyEvent(event, shifted / 1000);
   const seconds = event.timestamp === 0 && shifted === targetStart ? 0 : shift === 0 ? event.timestamp : shifted / 1000;
 
-  return copyEvent(event, seconds, shifted);
+  return copyEvent(event, seconds, shifted, observedBoundary);
 }
 
 function ownedEvents(activity: ActivityInterface, clock: ActivityRecordingTimeline): Array<{ event: DataEvent; time: number }> {
@@ -151,13 +151,22 @@ function cropEvents(activity: ActivityInterface, window: RecordingWindow, clock:
 
   const targetStart = shiftRecordingTime(Math.max(start, clock.start), -start);
 
+  const active = activeRecordingSegments(activity);
+  const stopAtStart = active.some(segment => segment.end === start);
+  const resumeAtEnd = active.some(segment => segment.start === end);
+
   const retained = events.filter(({ time }) => time >= start && time <= end)
-    .map(({ event, time }) => shiftEvent(event, time, -start, targetStart));
+    .map(({ event, time }) => {
+      const observedBoundary = isTimerEventType(event.getType()) && (retainedTimerBoundary(event) ||
+        (event.getType() === DataStartEvent.type ? time === end && resumeAtEnd : time === start && stopAtStart));
+
+      return shiftEvent(event, time, -start, targetStart, observedBoundary);
+    });
 
   const previous = events.filter(({ event, time }) => time < start && isTimerEventType(event.getType())).pop()?.event;
 
   if (previous && previous.getType() !== DataStartEvent.type && !retained.some(event => isTimerEventType(event.getType()) && timerEventTime(event, targetStart) === targetStart))
-    retained.unshift(copyEvent(previous, 0, targetStart));
+    retained.unshift(copyEvent(previous, 0, targetStart, false));
 
   return retained;
 }
@@ -505,18 +514,18 @@ function alignedShift(source: ActivityInterface, target: ActivityInterface, from
 
 function explicitSourcePauses(source: ActivityInterface, from: ActivityRecordingTimeline): NativeRecordingBreak[] | undefined {
   if (!source.getAllEvents().some(event => isTimerEventType(event.getType()))) return undefined;
-  const segments = activeRecordingSegments(source);
+  const segments = activeRecordingSegments(source), endpoints = retainedTimerEndpoints(source, from);
   const pauses: NativeRecordingBreak[] = [];
   let cursor = from.start;
 
   for (const [index, segment] of segments.entries()) {
     // Equal adjacent active endpoints still describe a stop/restart boundary.
     if (segment.start > cursor || index > 0) pauses.push({ start: cursor, end: segment.start,
-      originalBounds: index === 0 ? { start: null, end: segment.start } : undefined });
+      originalBounds: index === 0 && !endpoints.has(cursor) ? { start: null, end: segment.start } : undefined });
     cursor = segment.end;
   }
 
-  if (cursor < from.end) pauses.push({ start: cursor, end: from.end, originalBounds: { start: segments.length ? cursor : null, end: null } });
+  if (cursor < from.end) pauses.push({ start: cursor, end: from.end, originalBounds: { start: segments.length || endpoints.has(cursor) ? cursor : null, end: endpoints.has(from.end) ? from.end : null } });
 
   return pauses;
 }

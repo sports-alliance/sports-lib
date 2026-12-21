@@ -1,5 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { activeRecordingSegments, retainedTimerEndpoints } from '../../activities/active-recording-timeline';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import type { NativeStreamInterface } from '../../streams/stream.interface';
@@ -10,7 +10,7 @@ import type { SampleEvidence, SampleId, SampleOrigin, SampleValidity } from '../
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { compareProducts, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
-import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, recordingGapInteriors, legacyClosingValue } from './native-measurement-support';
+import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, recordingGapInteriors, inRecordingGapInterior, legacyClosingValue } from './native-measurement-support';
 import { guardedPeriod, PERIOD_CONTEXT } from './native-continuity';
 import { acquisitionPoint } from './native-point-timing';
 import { nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval } from './native-measurement-timing';
@@ -162,7 +162,7 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
   }
 
   const breaks = structuralBreaks(active, timing?.discontinuities ?? []);
-  const interiors = recordingGapInteriors(timing?.discontinuities ?? []);
+  const interiors = recordingGapInteriors(timing?.discontinuities ?? []), timerEndpoints = retainedTimerEndpoints(activity, bounds);
   const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
   const pool = recordedPoolHeartRate.has(activity);
   const omissions = new Map(pool ? undefined : timing?.omittedMeasurements?.map(group => [group.segmentId, group.times]));
@@ -180,12 +180,11 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
     if (origin === 'calculated' || origin === 'repaired') return;
     pendingBreak ||= !!evidence?.discontinuityBefore;
     const segmentIndex = firstOverlappingSegment(active, time);
-    const activeTime = activePosition(active, prefix, time, false, segmentIndex);
+    const activeTime = activePosition(active, prefix, time, timerEndpoints.has(time), segmentIndex);
     const section = evidence?.segmentId, extent = section === undefined ? undefined : extents.get(section);
-    const gap = interiors[firstOverlappingSegment(interiors, time)];
 
     if (activeTime === undefined || time < (timing?.activityBounds?.start ?? bounds.start) || time > (timing?.activityBounds?.end ?? bounds.end) ||
-      extent && (time < extent.start || time > extent.end) || gap && gap.start < time && time < gap.end) return;
+      extent && (time < extent.start || time > extent.end) || inRecordingGapInterior(interiors, time)) return;
 
     if (validity === 'missing') {
       if (pool) return;
@@ -203,7 +202,7 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
       const crossing = point && breaks[firstOverlappingSegment(breaks, point.time)];
       const crossed = !!crossing && (crossing.start < time || crossing.start === crossing.end && crossing.start === time);
       const run = clockRuns[active[segmentIndex] && time >= active[segmentIndex].start ? segmentIndex : segmentIndex - 1];
-      point = { time, activeTime, clockRun: run, minimum: Infinity, maximum: -Infinity, invalid: false,
+      point = { time, activeTime, clockRun: run ?? -1, minimum: Infinity, maximum: -Infinity, invalid: false,
         breakBefore: pendingBreak || crossed || !!point && point.section !== section, section };
       points.push(point);
     }

@@ -240,7 +240,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
     }
   }
 
-  for (const range of timing?.discontinuities ?? []) issues.push({ kind: 'discontinuity', ...range });
+  for (const range of timing?.discontinuities ?? []) if (range.start < range.end || !range.originalBounds) issues.push({ kind: 'discontinuity', ...range });
   const rowClocks = lengthDerived ? undefined : sourceRowClocks(resolved, timing);
 
   for (const clock of rowClocks?.values() ?? []) {

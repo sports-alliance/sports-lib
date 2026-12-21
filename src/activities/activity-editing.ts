@@ -44,7 +44,7 @@ import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
-import { activeRecordingDurationMs, activeRecordingSegments, recordingSupportKey } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
@@ -115,7 +115,7 @@ function staleCalculationState(activity: ActivityInterface, owner?: ActivityStat
  * for historical mutable-event-list callers. The last successful baseline
  * survives persistence until a pending change is recomputed or reversed. */
 function pendingMovementTimerSupport(activity: ActivityInterface, owner?: ActivityState): string | undefined {
-  if (owner?.lastTimerSupport === undefined || owner.lastTimerSupport === recordingSupportKey(activeRecordingSegments(activity))) return undefined;
+  if (owner?.lastTimerSupport === undefined || owner.lastTimerSupport === activityTimerSupportKey(activity)) return undefined;
 
   return movementSourceDecisions(activity, owner).dependent ? owner.lastTimerSupport : undefined;
 }
@@ -554,7 +554,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const movement = prior?.movement && { ...prior.movement, counter: prior.movement.counter && { ...prior.movement.counter, retained: clipped ? true as const : prior.movement.counter.retained } };
   const summaryOnlySpeed = prior?.summaryOnlySpeed;
   const unavailable = prior && unavailableMovementSource(source, prior);
-  const pending = unavailable && prior?.lastTimerSupport !== undefined && prior.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(source)) ? unavailable : undefined;
+  const pending = unavailable && prior?.lastTimerSupport !== undefined && prior.lastTimerSupport !== activityTimerSupportKey(source) ? unavailable : undefined;
 
   return (target, terminal, clone) => {
     if (!clone && pending) throw new RangeError(pending);
@@ -851,7 +851,7 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
       attached: new Set(activity.getAllStreams().map(stream => stream.type)), generated: new Set(previous.generatedStreams)
     } : undefined;
 
-    const timerSupport = previous?.lastTimerSupport ?? (hasCalculatedState(activity, previous) ? recordingSupportKey(activeRecordingSegments(activity)) : undefined);
+    const timerSupport = previous?.lastTimerSupport ?? (hasCalculatedState(activity, previous) ? activityTimerSupportKey(activity) : undefined);
     const result = work();
 
     if (result && 'then' in Object(result)) {
@@ -861,7 +861,7 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
 
     const occupancyChanged = journal.changes.size > 0 && !sameGrid(occupancy, activityTimeGrid(activity, 0, [], true));
 
-    const currentTimerSupport = timerSupport === undefined ? undefined : recordingSupportKey(activeRecordingSegments(activity));
+    const currentTimerSupport = timerSupport === undefined ? undefined : activityTimerSupportKey(activity);
     const timingChanged = timerSupport !== undefined && currentTimerSupport !== timerSupport;
 
     if (timingChanged) journal.changes.add(DataTimerTime.type);
@@ -940,7 +940,7 @@ export function isEditingRecalculation(activity: ActivityInterface): boolean {
  * effective support association. Normal generation reuses this single key. */
 export function prepareTimerCalculation(activity: ActivityInterface): string {
   assertActivityEditOwner(activity);
-  const owner = state(activity), segments = activeRecordingSegments(activity), support = recordingSupportKey(segments);
+  const owner = state(activity), segments = activeRecordingSegments(activity), support = activityTimerSupportKey(activity, segments);
 
   if (owner.lastTimerSupport !== undefined && owner.lastTimerSupport !== support) {
     if (currentEdit()) {
@@ -963,7 +963,7 @@ export function finishActivityCalculation(activity: ActivityInterface, support?:
   const owner = state(activity);
   owner.stale = false;
   owner.changed.clear();
-  recordTimerCalculation(activity, support ?? recordingSupportKey(activeRecordingSegments(activity)));
+  recordTimerCalculation(activity, support ?? activityTimerSupportKey(activity));
 }
 
 /** Whole-event summary authority has the former activity window as its scope. */
@@ -1077,7 +1077,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   if (!json) {
     if (summaryOnly && streams) recordIndependentMovementSources(activity, streams.filter(stream => stream.role === undefined && !activity.getAllStreams().some(item => item.type === stream.type)).map(stream => stream.type));
 
-    if (hasCalculatedState(activity)) recordTimerCalculation(activity, recordingSupportKey(activeRecordingSegments(activity)));
+    if (hasCalculatedState(activity)) recordTimerCalculation(activity, activityTimerSupportKey(activity));
 
     return;
   }
@@ -1086,7 +1086,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   owner.initialized = json.initialized;
   owner.stale = json.stale;
   owner.changed = new Set(json.changed);
-  recordTimerCalculation(activity, json.pendingTimerSupport ?? recordingSupportKey(activeRecordingSegments(activity)));
+  recordTimerCalculation(activity, json.pendingTimerSupport ?? activityTimerSupportKey(activity));
   const available = new Set(activity.getAllStreams().map(stream => stream.type));
 
   if (!summaryOnly && json.generatedStreams.some(type => !available.has(type))) throw new RangeError('Native generated stream has no corresponding recording');

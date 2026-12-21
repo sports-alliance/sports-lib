@@ -49,7 +49,7 @@ layout is regular only if the stored timestamps can be exactly reconstructed fro
 the stream retains a compact timestamp array. Recording frequency alone does not establish acquisition frequency.
 
 The shared native calculation foundation uses exact activity bounds and the located timer events to identify active
-segments. A leg-start timer marker uses the precise activity start. A timer event retains an exact recording-time override when its public seconds value cannot reproduce the source offset.
+segments. A leg-start timer marker uses the precise activity start. A timer event retains an exact recording-time override when its public seconds value cannot reproduce the source offset. A clipped original stop or restart can retain its observed boundary for HR even when the adjacent active interval was removed. An inherited paused state created by cropping does not establish an observed stop. HR point eligibility uses the retained unavailable range and its original endpoint inclusion. A collapsed clipped gap can exclude its retained point without introducing a structural break or any duration.
 Native JSON, cloning, cropping and transfer preserve that precision independently of the selected streams. Aggregate timer totals and recording breaks do not locate pauses. Ordinary duration ownership uses the last
 supplied field at an identical native timestamp, including zero and explicit invalidity. A missing field cannot replace a
 supplied observation. HR and raw beat calculations retain their separate ownership policies. FIT, TCX and GPX

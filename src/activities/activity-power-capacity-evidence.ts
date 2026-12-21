@@ -283,7 +283,7 @@ export function copyWitness(activity: ActivityInterface, witness: NativePowerCap
   });
   const timing = power && isNativeStream(power) ? power.getNativeTimingEvidence() : undefined;
 
-  if (timing?.discontinuities?.some(range => range.start < start + durationMs && range.end > start || range.start === range.end && range.start > start && range.start < start + durationMs)) throw new RangeError('Power witness crosses a recording break');
+  if (timing?.discontinuities?.some(range => range.start === range.end ? !range.originalBounds && range.start > start && range.start < start + durationMs : range.start < start + durationMs && range.end > start)) throw new RangeError('Power witness crosses a recording break');
   const seen = new Set<SampleId>();
   let cursor = start;
 

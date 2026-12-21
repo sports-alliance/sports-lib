@@ -13,7 +13,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { Stream } from '../../streams/stream';
 import { transformRecording, type RecordingWindow } from '../../streams/recording-transform';
 import { isNativeStream } from '../../streams/stream-views';
-import { firstOverlappingSegment, measurementSupport, mergeRecordingWindows, ordinaryDurationOwners, recordingGapInteriors } from './native-measurement-support';
+import { firstOverlappingSegment, measurementSupport, mergeRecordingWindows, ordinaryDurationOwners, recordingGapInteriors, inRecordingGapInterior } from './native-measurement-support';
 
 const activity = (durationMs: number, startMs = 0) => new Activity(new Date(startMs), new Date(startMs + durationMs), ActivityTypes.Cycling, new Creator('Synthetic'));
 const duration = (segments: readonly RecordingWindow[]) => segments.reduce((sum, segment) => sum + segment.end - segment.start, 0);
@@ -216,8 +216,18 @@ it('separates strict original gap interiors from a touching duration union', () 
   const ranges = [{ start: 0, end: 1000, originalBounds: { start: -250, end: 1000 } }, { start: 1000, end: 2000 }, { start: 1000, end: 1000 }];
   const interiors = recordingGapInteriors(ranges);
 
-  expect(interiors).toEqual([{ start: -250, end: 1000 }, { start: 1000, end: 2000 }]);
-  expect(interiors[firstOverlappingSegment(interiors, 0)]).toEqual({ start: -250, end: 1000 });
-  expect(interiors[firstOverlappingSegment(interiors, 1000)]).toEqual({ start: 1000, end: 2000 });
-  expect(recordingGapInteriors([...ranges, { start: 950, end: 1050 }])).toEqual([{ start: -250, end: 2000 }]);
+  expect(interiors.ranges).toEqual([{ start: 0, end: 1000 }, { start: 1000, end: 2000 }]);
+  expect(inRecordingGapInterior(interiors, -100)).toBe(false);
+  expect(inRecordingGapInterior(interiors, 0)).toBe(true);
+  expect(inRecordingGapInterior(interiors, 999)).toBe(true);
+  expect(inRecordingGapInterior(interiors, 1000)).toBe(false);
+  expect(recordingGapInteriors([...ranges, { start: 950, end: 1050 }]).ranges).toEqual([{ start: 0, end: 2000 }]);
+
+  const clipped = { start: 2500, end: 2500, originalBounds: { start: 2000, end: 3000 } };
+  const retained = recordingGapInteriors([clipped, { start: 1, end: 2000, originalBounds: { start: 1, end: 4000 } }]);
+
+  expect(inRecordingGapInterior(retained, 2000)).toBe(true);
+  expect(inRecordingGapInterior(retained, 2500)).toBe(true);
+  expect(inRecordingGapInterior(retained, 3000)).toBe(false);
+  expect(mergeRecordingWindows([clipped, { start: 0, end: 0 }])).toEqual([{ start: 0, end: 0 }]);
 });

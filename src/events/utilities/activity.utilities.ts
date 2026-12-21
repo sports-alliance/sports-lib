@@ -4104,8 +4104,10 @@ export class ActivityUtilities {
     // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.
     if (!activity.getStat(DataDistance.type)) {
       let distance = 0;
-      if (activity.hasStreamData(DataDistance.type)) {
-        const native = distanceSupport && !distanceSupport.lengthDerived ? nativeDistanceWithin(distanceSupport) ?? 0 : nativeCumulativeDistance(activity, DataDistance.type);
+
+      if (distanceSupport && !distanceSupport.lengthDerived) distance = nativeDistanceWithin(distanceSupport) ?? 0;
+      else if (activity.hasStreamData(DataDistance.type)) {
+        const native = nativeCumulativeDistance(activity, DataDistance.type);
 
         if (native !== undefined) distance = native;
         else {

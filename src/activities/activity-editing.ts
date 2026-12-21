@@ -157,8 +157,8 @@ export function counterMovementSource(activity: ActivityInterface): CounterMovem
   return states.get(activity)?.counterMovement?.kind;
 }
 
-export function recordCounterAssessment(activity: ActivityInterface, rejected: boolean): void {
-  state(activity).counterMovement = { kind: rejected ? 'geographic' : 'counter' };
+export function recordCounterAssessment(activity: ActivityInterface, rejected: boolean, retained?: true): void {
+  state(activity).counterMovement = { kind: rejected ? 'geographic' : 'counter', retained };
 }
 
 /** An import with no original movement can derive an activity speed from
@@ -364,7 +364,7 @@ function retireMovementOwnership(activity: ActivityInterface, owner: ActivitySta
     owner.geographic = { ...owner.geographic, outputs };
   }
 
-  if (counterChanged || cleared || coordinatesChanged && (owner.counterMovement?.kind !== 'geographic' ||
+  if (counterChanged || cleared || coordinatesChanged && (owner.counterMovement?.kind !== 'geographic' || !owner.counterMovement.retained &&
     attached.some(stream => stream.type === DataLatitudeDegrees.type) && attached.some(stream => stream.type === DataLongitudeDegrees.type))) owner.counterMovement = undefined;
   else if ((speedChanged || speedDisposed) && owner.counterMovement?.kind === 'counter-speed') owner.counterMovement = { ...owner.counterMovement, kind: 'counter' };
 }

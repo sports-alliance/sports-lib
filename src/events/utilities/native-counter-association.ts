@@ -22,7 +22,7 @@ const sourceTypes = [DataDistance.type, DataLatitudeDegrees.type, DataLongitudeD
 
 /** Fingerprint native observations only at the serialization boundary. The
  * original counter decision is independent of timers and selected chart data. */
-function sourceFingerprints(activity: ActivityInterface, generated: ReadonlySet<string>): CounterMovementAssociation['inputs'] {
+function sourceFingerprints(activity: ActivityInterface, generated: ReadonlySet<string>, state: CounterMovementState): CounterMovementAssociation['inputs'] {
   const inputs: CounterMovementAssociation['inputs'] = [];
 
   for (const type of sourceTypes) {
@@ -34,7 +34,10 @@ function sourceFingerprints(activity: ActivityInterface, generated: ReadonlySet<
 
     hash.add('clock', JSON.stringify([timing?.sourceId, timing?.sensorId, timing?.timestampPrecisionMs, timing?.acquisitionClock,
       timing?.activityBounds, timing?.recordingSegments, timing?.discontinuities]));
-    stream.forEachSample((value, time, id, validity, origin, evidence) => {
+    // Complete ordinary originals are independently reassessed on admission.
+    // Only an exceptional or retained verdict needs the per-observation proof.
+
+    if (state.kind === 'geographic' || state.retained) stream.forEachSample((value, time, id, validity, origin, evidence) => {
       hash.add('sample', JSON.stringify([time, String(value), id, validity, origin, evidence?.sourceId, evidence?.sensorId, evidence?.segmentId,
         evidence?.sourceRecordId, evidence?.acquisitionPosition, evidence?.acquisitionSourceTimeMs, evidence?.timestampEdited, evidence?.precisionMs,
         evidence?.discontinuityBefore, evidence?.cropBoundary, evidence?.sourceValue, evidence?.coordinateQuality?.fix]));
@@ -57,7 +60,7 @@ function associationFingerprint(state: CounterMovementState, inputs: CounterMove
 }
 
 export function counterMovementAssociation(activity: ActivityInterface, state: CounterMovementState, generated: ReadonlySet<string>): CounterMovementAssociation {
-  const inputs = sourceFingerprints(activity, generated);
+  const inputs = sourceFingerprints(activity, generated, state);
 
   return { ...state, inputs, fingerprint: associationFingerprint(state, inputs) };
 }
@@ -66,7 +69,7 @@ export function counterMovementAssociation(activity: ActivityInterface, state: C
  * any excluded original columns. The decision remains bound to its fingerprint. */
 export function validateCounterMovementAssociation(activity: ActivityInterface, association: CounterMovementAssociation, generated: ReadonlySet<string>, selective: boolean): CounterMovementState {
   const { kind, retained, inputs, fingerprint } = association;
-  const actual = sourceFingerprints(activity, generated);
+  const actual = sourceFingerprints(activity, generated, association);
 
   if (!['counter', 'counter-speed', 'geographic'].includes(kind) || retained !== undefined && retained !== true || inputs.length > sourceTypes.length ||
     inputs.some((source, index) => !sourceTypes.includes(source.type) || inputs.slice(0, index).some(previous => previous.type === source.type) ||

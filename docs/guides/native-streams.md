@@ -181,7 +181,11 @@ for this new in-memory source evidence is part of the upcoming versioned native 
 For native movement, tied coordinate components retain atomic row ownership even when an extra missing or repaired field
 is present. An explicit source break still interrupts support when its field is missing. A timer edit affecting retained
 generated movement requires complete movement evidence or explicit disposal of those outputs. Pending edits to the
-mutable timer event list remain marked stale across native serialization until successfully recalculated.
+mutable timer event list remain marked stale across native serialization until successfully recalculated. A corroborated counter defect is
+assessed from the complete independent originals before cropping. Retained generated GNSS movement can preserve the selected
+distance when coordinates are excluded; an independently edited speed cannot substitute for that evidence. Editing a generated
+distance stream makes its new values an independent counter. Ordinary complete counter assessments are rechecked on reopening;
+exceptional or cropped assessments retain the source-observation association.
 
 Cloning preserves independently applicable source statistics, calibration, original recordings, recorded intervals, laps,
 lengths and timer events. A merged event independently owns its cloned activities. Each keeps its native timeline and original

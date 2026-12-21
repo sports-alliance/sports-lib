@@ -4,7 +4,7 @@ import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -13,7 +13,7 @@ import { prepareSourceEvidence } from '../events/utilities/imported-source-evide
 import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
 import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
-import { nativeMovementCropBoundaries } from '../events/utilities/native-movement';
+import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime } from './timer-event-clock';
 import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
@@ -278,10 +278,10 @@ function timeProjectionEnd(duration: number): number {
   return duration + Math.max(Number.EPSILON, Math.abs(duration) * Number.EPSILON);
 }
 
-function cropStreams(activity: ActivityInterface, transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean): StreamInterface[] {
+function cropStreams(activity: ActivityInterface, transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean, rejected?: boolean): StreamInterface[] {
   const duration = shiftRecordingTime(transform.window!.end, transform.shift);
   const size = Math.ceil(duration / 1000) + 1;
-  const boundaries = precise ? nativeMovementCropBoundaries(activity, transform.window!) : undefined;
+  const boundaries = precise ? nativeMovementCropBoundaries(activity, transform.window!, rejected) : undefined;
 
   return activity.getAllStreams().map(stream => {
     if (precise || isRawIBI(stream)) return transformRecording(stream, transform, size, timeProjectionEnd(duration), undefined, boundaries?.get(stream.type));
@@ -335,7 +335,8 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || !Number.isFinite(+startDate) || !Number.isFinite(+endDate))
     throw new RangeError('Crop must retain a finite activity interval');
   const transform = { window, shift: -start, rebaseDistance: precise };
-  const streams = cropStreams(activity, transform, startDate, endDate, precise);
+  const assessment = precise ? assessCounterBeforeCrop(activity) : undefined;
+  const streams = cropStreams(activity, transform, startDate, endDate, precise, assessment);
   const sourceStreams = activity.getAllStreams();
   validateReplacements(sourceStreams, streams);
   const events = cropEvents(activity, window, clock);
@@ -429,6 +430,8 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
 
   const finish = (): void => {
     evidence(activity, duration, false, whole);
+
+    if (assessment !== undefined) recordCounterAssessment(activity, assessment, whole ? undefined : true);
 
     if (end === clock.end) preserveClosingDisplay(sourceStreams, activity, Math.round(duration / 1000));
 

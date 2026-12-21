@@ -1003,3 +1003,83 @@ it('preserves a pending full-source timer edit across native JSON before recalcu
   expect(opened.getStat(DataMovingTime.type)?.getValue()).toBe(2);
   expect(opened.hasStaleCalculations()).toBe(false);
 });
+
+
+it.each([false, true])('assesses an original rejected counter before its first precise crop (generated=%s)', generated => {
+  const a = frontLoadedCounter(false, true);
+
+  if (generated) {
+    generate(a);
+    const longitude = a.getStream(DataLongitudeDegrees.type);
+
+    if (!isNativeStream(longitude)) throw new Error('Expected native coordinates');
+    const point = longitude.getSamples().find(sample => sample.time === 20000)!;
+
+    longitude.updateSample?.(point.id, point.value! + longitudeForMeters(1));
+  }
+
+  a.cropPrecise({ start: 100, end: 60200 });
+  expect(a.getStat(DataDistance.type)?.getValue()).toBeCloseTo(5404.14, 2);
+  expect(samples(a, DataDistance.type).every(sample => sample.value === 10790)).toBe(true);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBeCloseTo(5404.14, 2);
+  const longitude = reopened.getStream(DataLongitudeDegrees.type);
+
+  if (!isNativeStream(longitude)) throw new Error('Expected native coordinates');
+  const point = longitude.getSamples().find(sample => sample.time === 19900)!;
+
+  reopened.editAndRecalculate(() => longitude.updateSample?.(point.id, point.value! + longitudeForMeters(1)));
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBeCloseTo(5404.14, 2);
+  expect(reopened.getStat(DataSpeedMax.type)?.getValue()).toBeLessThan(100);
+});
+
+it.each([false, true])('treats a consumer-edited generated distance as an independent counter (laps=%s)', laps => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2) }));
+
+  coordinates(a, points.map(sample => ({ ...sample, value: 0 })), points);
+
+  if (laps) a.addLap(new Lap(new Date(0), new Date(4000), 1, LapTypes.Manual));
+  generate(a);
+  const distance = a.getStream(DataDistance.type);
+
+  if (!isNativeStream(distance)) throw new Error('Expected native distance');
+  const rows = distance.getSamples(), last = rows[rows.length - 1];
+
+  a.editAndRecalculate(() => distance.updateSample?.(last.id, 8.125));
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(8.125);
+  expect(a.getStat(DataGNSSDistance.type)?.getValue()).toBe(8);
+
+  if (laps) expect(a.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(8.125);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  reopened.recalculate();
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(8.125);
+});
+
+it('uses retained generated geographic distance for selective cropping and rejects an edited fallback speed', () => {
+  const a = frontLoadedCounter(false, true);
+
+  generate(a);
+  const json = JSON.parse(JSON.stringify(a.toJSON()));
+  const gnss = EventImporterJSON.getActivityFromJSON(json, new ActivityParsingOptions({ streams: { includeTypes: [DataGNSSDistance.type] } }));
+  const selective = EventImporterJSON.getActivityFromJSON(json, new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type, DataSpeed.type] } }));
+
+  if (!(gnss instanceof Activity) || !(selective instanceof Activity)) throw new Error('Expected native activity');
+  gnss.cropPrecise({ start: 100, end: 60200 });
+  expect(gnss.getStat(DataDistance.type)?.getValue()).toBeCloseTo(5404.14, 2);
+  const speed = selective.getStream(DataSpeed.type);
+
+  if (!isNativeStream(speed)) throw new Error('Expected native speed');
+  selective.editAndRecalculate(() => speed.updateSample?.(speed.getSamples()[15].id, 1));
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selective.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  const before = JSON.parse(JSON.stringify(reopened.toJSON()));
+
+  expect(() => reopened.cropPrecise({ start: 100, end: 60200 })).toThrow('requires the original native coordinates');
+  expect(JSON.parse(JSON.stringify(reopened.toJSON()))).toEqual(before);
+});

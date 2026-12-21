@@ -130,7 +130,8 @@ describe('TCX lap bounds across Tracks', () => {
     const activity = await parseTracks([[0.25, 1800.582]], 1200, time(0.25));
     expect(+activity.startDate).toBe(+start + 250);
     expect(+activity.endDate).toBe(+start + 1800582);
-    expect(activity.getStat(DataElapsedTime.type)?.getValue()).toBe(1800.3);
+    // The elapsed duration retains the exact 1800.332 s source span.
+    expect(activity.getStat(DataElapsedTime.type)?.getValue()).toBe(1800.332);
   });
 
   it.each([300, 600])('does not double-count a prior lap when the next stated start is %s', async nextStart => {

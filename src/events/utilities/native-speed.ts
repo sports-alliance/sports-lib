@@ -1,3 +1,11 @@
+import { hasSummaryOnlySpeedSource } from '../../activities/activity-editing';
+import { DataDistance } from '../../data/data.distance';
+import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
+import { DataSpeedAvg } from '../../data/data.speed-avg';
+import { DataSpeedMax } from '../../data/data.speed-max';
+import { addGeneratedStat, isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { CompensatedSum } from './compensated-sum';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { DataSpeed } from '../../data/data.speed';
@@ -45,4 +53,29 @@ export function nativeMovingSeconds(speed: NativeSpeedRecording, threshold: numb
   }
 
   return observed ? secondsFromMilliseconds(moving) : null;
+}
+
+/** The TCX summary-only fallback has no sample clock to infer. Weight complete
+ * independent lap averages by their exact supplied timers. Selective recordings
+ * with original movement never acquire this source association. */
+export function hydrateSummaryOnlySpeed(activity: ActivityInterface): void {
+  if (!hasSummaryOnlySpeedSource(activity)) return;
+  const types = new Set(activity.getAllStreams().map(stream => stream.type));
+
+  if (types.has(DataSpeed.type) || types.has(DataDistance.type) || types.has(DataLatitudeDegrees.type) && types.has(DataLongitudeDegrees.type)) return;
+  const laps = activity.getLaps();
+  const supplied = (type: string) => laps.map(lap => !isGeneratedStat(lap, type) ? lap.getStat<number>(type)?.getValue() : undefined);
+  const averages = supplied(DataSpeedAvg.type), maxima = supplied(DataSpeedMax.type);
+  const durations = laps.map(lap => lap.getTimer()?.getValue());
+
+  if (!activity.getStat(DataSpeedAvg.type) && averages.length && averages.every(value => value !== undefined) && durations.every(value => value !== undefined && value > 0)) {
+    const total = durations.reduce<number>((sum, value) => shiftRecordingTime(sum, value!), 0);
+    const weighted = new CompensatedSum();
+
+    averages.forEach((value, index) => weighted.add(value! * durations[index]!));
+    addGeneratedStat(activity, new DataSpeedAvg(weighted.value / total));
+  }
+
+  if (!activity.getStat(DataSpeedMax.type) && maxima.length && maxima.every(value => value !== undefined))
+    addGeneratedStat(activity, new DataSpeedMax(maxima.reduce<number>((maximum, value) => Math.max(maximum, value!), 0)));
 }

@@ -1,3 +1,8 @@
+import { DataStrokeRateAvg } from '../../../../data/data.stroke-rate-avg';
+import { DataTimerTime } from '../../../../data/data.timer-time';
+import { DataElapsedTime } from '../../../../data/data.elapsed-time';
+import { DataDuration } from '../../../../data/data.duration';
+import { DataPause } from '../../../../data/data.pause';
 import { DataPace } from '../../../../data/data.pace';
 import { DOMParser } from '@xmldom/xmldom';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
@@ -205,4 +210,107 @@ it('retains the selected counter-derived Pace when timer changes cannot be recon
   expect(a.hasStreamData(DataPace.type)).toBe(true);
   expect(() => a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(1)]))).toThrow('original native distance');
   expect(JSON.parse(JSON.stringify(a.toJSON()))).toEqual(prior);
+});
+
+it('uses supplied cycles only after native swim movement qualifies and preserves explicit zero cadence', async () => {
+  const points = [point(0, 100), point(1, 102), point(5, 106)];
+  const cycles = '<Extensions><ae:LX><ae:Steps>3</ae:Steps></ae:LX></Extensions>';
+  const withZero = '<Extensions><ae:LX><ae:Steps>3</ae:Steps><ae:AvgRunCadence>0</ae:AvgRunCadence></ae:LX></Extensions>';
+  const a = await importActivity([lap(5, points, cycles)], '', undefined, 'Swimming');
+  const row = a.getLaps()[0];
+
+  expect(row.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(36);
+  expect(isGeneratedStat(row, DataStrokeRateAvg.type)).toBe(true);
+  expect(row.getStat(DataSWOLF25m.type)?.getValue()).toBe(33.3);
+  expect(row.getStat(DataSWOLF50m.type)?.getValue()).toBe(66.7);
+  expect(a.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(36);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(restored.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(36);
+  expect(isGeneratedStat(restored.getLaps()[0], DataStrokeRateAvg.type)).toBe(true);
+
+  for (const summary of [withZero, `<DistanceMeters>6</DistanceMeters>${withZero}`]) {
+    const zero = await importActivity([lap(5, points, summary)], '', undefined, 'Swimming');
+
+    expect(zero.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(0);
+    expect(zero.getLaps()[0].getStat(DataSWOLF25m.type)).toBeUndefined();
+  }
+});
+
+it('regenerates verified summary-only lap speed fallbacks after timer and stream edits', async () => {
+  const a = await importActivity([lap(10, [], `<MaximumSpeed>0</MaximumSpeed>${average(0)}`), lap(30, [], `<MaximumSpeed>4</MaximumSpeed>${average(4)}`, 10)]);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(a instanceof Activity) || !(restored instanceof Activity)) throw new Error('Expected native activity');
+
+  for (const variant of [a, restored, a.clone()]) {
+    expect(variant.getStat(DataSpeedAvg.type)?.getValue()).toBe(3);
+    expect(variant.getStat(DataSpeedMax.type)?.getValue()).toBe(4);
+    variant.editAndRecalculate(() => variant.setAllEvents([new DataStopEvent(5), new DataStartEvent(10)]));
+    variant.editAndRecalculate(() => variant.setAllEvents([]));
+    expect(variant.getStat(DataSpeedAvg.type)?.getValue()).toBe(3);
+    expect(variant.getStat(DataSpeedMax.type)?.getValue()).toBe(4);
+    variant.editAndRecalculate(() => variant.addStream(Stream.fromSamples(DataSpeed.type, Array.from({ length: 41 }, (_, index) => ({ time: index * 1000, value: 2 })))));
+    expect(variant.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+    variant.editAndRecalculate(() => variant.removeStream(DataSpeed.type));
+    expect(variant.getStat(DataSpeedAvg.type)?.getValue()).toBe(3);
+    expect(variant.getStat(DataSpeedMax.type)?.getValue()).toBe(4);
+  }
+});
+
+it('preserves sub-50ms positive lap timers, elapsed time and computed pause through subdivisions and JSON', async () => {
+  const original = await importActivity([lap(.04, [], average(2)), lap(.06, [], average(4), .04)]);
+  const split = await importActivity([lap(.04, [], average(2)), lap(.03, [], average(4), .04), lap(.03, [], average(4), .07)]);
+
+  for (const a of [original, split]) {
+    expect(a.getTimer()?.getValue()).toBe(.1);
+    expect(a.getDuration()?.getValue()).toBe(.1);
+    expect(a.getStat(DataElapsedTime.type)?.getValue()).toBe(.1);
+    expect(a.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(3.2, 12);
+
+    for (const row of a.getLaps()) {
+      expect(row.getStat(DataElapsedTime.type)?.getValue()).toBe(row.getTimer()?.getValue());
+      expect(row.getPause()?.getValue()).toBe(0);
+      expect(isGeneratedStat(row, DataElapsedTime.type)).toBe(true);
+      expect(isGeneratedStat(row, DataPause.type)).toBe(true);
+    }
+
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    expect(restored.getStat(DataElapsedTime.type)?.getValue()).toBe(.1);
+    expect(restored.getTimer()?.getValue()).toBe(.1);
+  }
+
+  expect(split.getLaps()).toHaveLength(3);
+});
+
+it('computes exact elapsed and missing or supplied timer durations from fractional source endpoints', async () => {
+  const xml = (summary: string) => `<TrainingCenterDatabase><Activities><Activity Sport="Running"><Lap StartTime="2026-01-01T00:00:00.000250Z">${summary}<Track><Trackpoint><Time>2026-01-01T00:00:00.000250Z</Time></Trackpoint><Trackpoint><Time>2026-01-01T00:00:02.000750Z</Time></Trackpoint></Track></Lap></Activity></Activities></TrainingCenterDatabase>`;
+
+  for (const supplied of [false, true]) {
+    const a = (await EventImporterTCX.getFromXML(new DOMParser().parseFromString(xml(supplied ? '<TotalTimeSeconds>2.0001</TotalTimeSeconds>' : ''), 'application/xml'))).getFirstActivity();
+
+    const timer = supplied ? 2.0001 : 2.0005;
+
+    for (const row of [a, ...a.getLaps()]) {
+      expect(row.getStat(DataElapsedTime.type)?.getValue()).toBe(2.0005);
+      expect(row.getStat(DataTimerTime.type)?.getValue()).toBe(timer);
+      expect(row.getStat(DataDuration.type)?.getValue()).toBe(timer);
+      expect(row.getStat(DataPause.type)?.getValue() ?? 0).toBe(supplied ? .0004 : 0);
+      expect(isGeneratedStat(row, DataTimerTime.type)).toBe(!supplied);
+    }
+  }
+});
+
+it('does not attach a summary-only speed fallback to a selective recording with original movement', async () => {
+  const points = [0, 1, 2].map(seconds => point(seconds, 2 * seconds, '<HeartRateBpm><Value>120</Value></HeartRateBpm>'));
+
+  const a = await importActivity([lap(2, points, `<MaximumSpeed>4</MaximumSpeed>${average(4)}`)], '', [DataHeartRate.type]);
+
+  expect(a.getStat(DataSpeedAvg.type)).toBeUndefined();
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(1)]));
+  expect(restored.getStat(DataSpeedAvg.type)).toBeUndefined();
 });

@@ -62,6 +62,7 @@ interface ActivityState {
   lastTimerSupport?: string;
   geographic?: ActivityCalculationStateJSON['geographic'];
   counterSpeed?: true;
+  summaryOnlySpeed?: true;
 }
 
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
@@ -136,6 +137,16 @@ export function recordCounterSpeedCalculation(activity: ActivityInterface): void
 
     owner.geographic = { ...owner.geographic, outputs };
   }
+}
+
+/** An import with no original movement can derive an activity speed from
+ * its independent supplied lap summaries across later regenerations. */
+export function recordSummaryOnlySpeedSource(activity: ActivityInterface): void {
+  state(activity).summaryOnlySpeed = true;
+}
+
+export function hasSummaryOnlySpeedSource(activity: ActivityInterface): boolean {
+  return states.get(activity)?.summaryOnlySpeed === true;
 }
 
 /** An absent override retains the applied path of an imported or transferred recording. */
@@ -432,6 +443,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const boundary = prior?.heartRateBoundary;
   const geographic = prior?.geographic && { policy: prior.geographic.policy, outputs: prior.geographic.outputs.slice() };
   const counterSpeed = prior?.counterSpeed;
+  const summaryOnlySpeed = prior?.summaryOnlySpeed;
   const unavailable = prior && unavailableMovementSource(source, prior);
   const pending = unavailable && prior?.lastTimerSupport !== undefined && prior.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(source)) ? unavailable : undefined;
 
@@ -442,6 +454,8 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     owner.generatedStreams = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.geographic = geographic && { policy: geographic.policy, outputs: geographic.outputs.slice() };
     owner.counterSpeed = counterSpeed;
+
+    if (clone || source === target) owner.summaryOnlySpeed = summaryOnlySpeed;
     owner.rrHeartRateSelected = selected;
     const time = boundary?.time === undefined ? undefined : shiftRecordingTime(boundary.time, transform?.shift ?? 0);
     owner.heartRateBoundary = boundary && (time === terminal || !transform ? { ...boundary, time, index: time === undefined ? boundary.index : Math.round(time / 1000) } : {
@@ -879,6 +893,8 @@ export interface ActivityCalculationStateJSON {
   counterSpeed?: true;
   /** Prior support is retained only when an unsupported direct timer mutation is pending. */
   pendingTimerSupport?: string;
+  /** Original file had independent lap speed summaries and no movement stream. */
+  summaryOnlySpeed?: true;
 }
 
 export interface SuuntoHeartRateSelectionJSON {
@@ -894,6 +910,8 @@ export function activityCalculationStateToJSON(activity: ActivityInterface): Act
   const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: hasStaleCalculations(activity), changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
 
   if (owner.counterSpeed) json.counterSpeed = true;
+
+  if (owner.summaryOnlySpeed) json.summaryOnlySpeed = true;
 
   if (owner.lastTimerSupport !== undefined && unavailableMovementSource(activity, owner) && owner.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(activity)))
     json.pendingTimerSupport = owner.lastTimerSupport;
@@ -944,6 +962,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
 
   if (json.counterSpeed && speed && !counterSpeed) throw new RangeError('Invalid native counter speed association');
   owner.counterSpeed = json.counterSpeed || counterSpeed ? true : undefined;
+  owner.summaryOnlySpeed = json.summaryOnlySpeed;
 }
 
 export function restoreEventStaleState(event: EventInterface, stale: boolean): void {

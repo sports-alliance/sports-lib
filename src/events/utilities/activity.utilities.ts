@@ -20,7 +20,7 @@ import { normalizeIntervals } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
+import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording, nativeDistanceWithin, type NativeDistanceRecording } from './native-movement';
 import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
@@ -322,6 +322,7 @@ import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
+import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
 import { trackActivityGeneration, finishActivityCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity.metric-semantics';
@@ -1115,6 +1116,13 @@ export class ActivityUtilities {
         }
       });
 
+      if (!lap.getStat(DataPause.type)) {
+        const elapsed = lap.getStat<number>(DataElapsedTime.type)?.getValue(), timer = lap.getTimer()?.getValue();
+
+        if (elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) && timer >= 0 && elapsed >= timer)
+          lap.addStat(new DataPause(shiftRecordingTime(elapsed, -timer)));
+      }
+
       if (!lap.getStat(DataDistance.type) && distance) {
         const value = nativeDistanceWithin(distance, nativeRange);
 
@@ -1137,17 +1145,32 @@ export class ActivityUtilities {
         if (!lap.getStat(DataActiveLap.type) && [distance, average, maximum].some(value => value !== undefined))
           lap.addStat(new DataActiveLap((distance ?? 0) > 0 || (average ?? 0) > 0 || (maximum ?? 0) > 0));
 
-        const cadence = lap.getStat<number>(DataCadenceAvg.type)?.getValue() ?? lap.getStat<number>(DataStrokeRateAvg.type)?.getValue();
+        if (lap.getStat(DataActiveLap.type)?.getValue()) {
+          let cadence = lap.getStat<number>(DataStrokeRateAvg.type) ?? lap.getStat<number>(DataCadenceAvg.type) ??
+            lap.getStat<number>(DataStrokeRate.type) ?? lap.getStat<number>(DataCadence.type);
 
-        if (lap.getStat(DataActiveLap.type)?.getValue() && cadence && cadence > 0 && average && average > 0) {
-          const pace = convertSpeedToSwimPace(average);
+          const cycles = lap.getStat<number>(DataTotalCycles.type)?.getValue(), timer = lap.getTimer()?.getValue();
 
-          if (!lap.getStat(DataSWOLF25m.type)) lap.addStat(new DataSWOLF25m(this.computeSwimSwolf(pace, cadence, 25)));
+          if (!cadence && cycles && cycles > 0 && timer && timer > 0) {
+            cadence = new DataStrokeRateAvg(Math.round(cycles / timer * 60));
+            lap.addStat(cadence);
+          }
 
-          if (!lap.getStat(DataSWOLF50m.type)) lap.addStat(new DataSWOLF50m(this.computeSwimSwolf(pace, cadence, 50)));
+          this.hydrateMissingSwolf(lap, average, cadence?.getValue());
         }
       }
     });
+
+    if ((activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming) && !activity.getStat(DataStrokeRateAvg.type)) {
+      const rates = activity.getLaps().map(lap => lap.getStat<number>(DataStrokeRateAvg.type)?.getValue()).filter((value): value is number => value !== undefined && value > 0);
+
+      if (rates.length) {
+        const rate = Math.round(this.getAverage(rates));
+        activity.addStat(new DataStrokeRateAvg(rate));
+        this.hydrateMissingSwolf(activity, activity.getStat<number>(DataSpeedAvg.type)?.getValue(), rate);
+      }
+    }
+
     const existingDurability = activity.getStat<DurabilityEvidenceValue>(DataDurabilityEvidence.type)?.getValue();
     const canonicalExistingDurability = normalizeDurabilityEvidenceValue(existingDurability);
     const hasSourceData = canonicalExistingDurability ? hasActivityDurabilitySourceData(activity) : false;
@@ -3972,6 +3995,15 @@ export class ActivityUtilities {
     return this.round((secondsPerMeter + strokesPerMeter) * poolLength, 1);
   }
 
+  private static hydrateMissingSwolf(target: StatsClassInterface, speed?: number, cadence?: number): void {
+    if (!speed || speed <= 0 || !cadence || cadence <= 0 || target.getStat(DataSWOLF25m.type) && target.getStat(DataSWOLF50m.type)) return;
+    const pace = convertSpeedToSwimPace(speed);
+
+    if (!target.getStat(DataSWOLF25m.type)) target.addStat(new DataSWOLF25m(this.computeSwimSwolf(pace, cadence, 25)));
+
+    if (!target.getStat(DataSWOLF50m.type)) target.addStat(new DataSWOLF50m(this.computeSwimSwolf(pace, cadence, 50)));
+  }
+
   private static getActivityDataTypeGainOrLoss(
     activity: ActivityInterface,
     streamType: string,
@@ -4033,6 +4065,7 @@ export class ActivityUtilities {
       }
     }
     addMissingRRStats(activity);
+    hydrateSummaryOnlySpeed(activity);
     const hrSummary = heart ? heartRateSummary(heart) : null;
     const speedSummary = speed ? nativeSpeedSummary(speed) : null;
 
@@ -4885,26 +4918,8 @@ export class ActivityUtilities {
       }
     }
 
-    // Test SWOLF existence for swimming activities
-    if (
-      (activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming) &&
-      (!activity.getStat(DataSWOLF25m.type) || !activity.getStat(DataSWOLF50m.type)) &&
-      (<DataSpeedAvg>activity.getStat(DataSpeedAvg.type))?.getValue() &&
-      (<DataStrokeRateAvg>activity.getStat(DataStrokeRateAvg.type))?.getValue()
-    ) {
-      const avgPace100m = convertSpeedToSwimPace((<DataSpeedAvg>activity.getStat(DataSpeedAvg.type)).getValue());
-      const avgStrokeRate = (<DataStrokeRateAvg>activity.getStat(DataStrokeRateAvg.type)).getValue();
-
-      if (!activity.getStat(DataSWOLF25m.type)) {
-        const swolf25m = ActivityUtilities.computeSwimSwolf(avgPace100m, avgStrokeRate, 25);
-        activity.addStat(new DataSWOLF25m(swolf25m));
-      }
-
-      if (!activity.getStat(DataSWOLF50m.type)) {
-        const swolf50m = ActivityUtilities.computeSwimSwolf(avgPace100m, avgStrokeRate, 50);
-        activity.addStat(new DataSWOLF50m(swolf50m));
-      }
-    }
+    if (activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming)
+      this.hydrateMissingSwolf(activity, activity.getStat<number>(DataSpeedAvg.type)?.getValue(), activity.getStat<number>(DataStrokeRateAvg.type)?.getValue());
 
     if (fileActiveDuration.get(activity) === null) {
       // Contradictory file timing is unavailable, not zero or elapsed time. This

@@ -1,4 +1,5 @@
-import { shiftRecordingTime } from '../../../../streams/recording-clock';
+import { millisecondsFromSeconds, secondsFromMilliseconds, shiftRecordingTime } from '../../../../streams/recording-clock';
+import { recordSummaryOnlySpeedSource } from '../../../../activities/activity-editing';
 import { recordingRowBounds, setRecordingTimeline, setRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
 import { parseXMLPointTime } from '../xml-native-records';
 import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.error';
@@ -33,7 +34,7 @@ import { retainImportedSourceEvidence } from '../../../utilities/imported-source
 import { addImportedRecordedColumns } from '../import-observations';
 import { DataTotalCycles } from '../../../../data/data-total-cycles';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
-import { addGeneratedStat } from '../../../../stats/generated-stat-ownership';
+import { addGeneratedStat, isGeneratedStat, markGeneratedStat } from '../../../../stats/generated-stat-ownership';
 import { DataSpeed } from '../../../../data/data.speed';
 import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
@@ -41,7 +42,6 @@ import { DataPowerAvg } from '../../../../data/data.power-avg';
 import { DataPowerMax } from '../../../../data/data.power-max';
 import { DataCadenceAvg } from '../../../../data/data.cadence-avg';
 import { DataActiveLap } from '../../../../data/data-active-lap';
-import { DataInterface } from '../../../../data/data.interface';
 import { FileType } from '../../file-type.enum';
 import { DataCadence } from '../../../../data/data.cadence';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
@@ -162,7 +162,7 @@ export class EventImporterTCX {
 
       addTCXRecordedStreams(activity, source, corosDirectSpeed, streamSelection?.importAllowSet, addImportedRecordedColumns,
         retainImportedSourceEvidence, captureImportedSensorFillTimes);
-      this.addSummaryOnlySpeed(activity, () => source.hasGpsData || source.points.some(({ element, timing }) => !!timing &&
+      this.retainSummaryOnlySpeedSource(activity, () => source.hasGpsData || source.points.some(({ element, timing }) => !!timing &&
         (ownedNonnegative(element, 'DistanceMeters') !== null || findTCXSpeed(element, corosDirectSpeed) !== null)));
 
       return activity;
@@ -224,15 +224,12 @@ export class EventImporterTCX {
         activity.setTimer(timer);
       }
 
-      // Append elapsed time to whole activity
-      const lapElapsed = <DataElapsedTime>lap.getStat(DataElapsedTime.type);
-      if (lapElapsed?.getValue() > 0) {
-        if (!activity.getStat(DataElapsedTime.type)) {
-          activity.addStat(new DataElapsedTime(0));
-        }
-        (<DataElapsedTime>activity.getStat(DataElapsedTime.type)).setValue(
-          (<DataElapsedTime>activity.getStat(DataElapsedTime.type)).getValue() + lapElapsed.getValue()
-        );
+      // Append exact elapsed duration from each source lap.
+      const lapElapsed = lap.getStat<number>(DataElapsedTime.type)?.getValue();
+
+      if (lapElapsed !== undefined && lapElapsed > 0) {
+        const previous = activity.getStat<number>(DataElapsedTime.type)?.getValue() ?? 0;
+        activity.addStat(new DataElapsedTime(shiftRecordingTime(previous, lapElapsed)));
       }
 
       // Independently supplied lap movement remains authoritative.
@@ -247,7 +244,7 @@ export class EventImporterTCX {
       const lapPause = lap.getPause();
       if (lapPause && lapPause.getValue() > 0) {
         const pause = activity.getPause() ?? new DataPause(0);
-        pause.setValue(pause.getValue() + lapPause.getValue());
+        pause.setValue(shiftRecordingTime(pause.getValue(), lapPause.getValue()));
         activity.setPause(pause);
       }
 
@@ -270,6 +267,14 @@ export class EventImporterTCX {
     // Looping on laps to assign stats to activity
     if (laps?.length) {
       const attachedLaps = activity.getLaps();
+
+      for (const type of [DataElapsedTime.type, DataPause.type, DataTimerTime.type, DataDuration.type]) {
+        const stat = activity.getStat(type);
+        const contributors = attachedLaps.filter(lap => (lap.getStat<number>(type)?.getValue() ?? 0) > 0);
+
+        if (stat && contributors.length && contributors.every(lap => isGeneratedStat(lap, type))) markGeneratedStat(activity, type, stat);
+      }
+
       const distances = attachedLaps.map(lap => lap.getStat<number>(DataDistance.type)?.getValue());
 
       if (distances.length && distances.every(distance => distance !== undefined))
@@ -290,7 +295,8 @@ export class EventImporterTCX {
       const lapDataCadenceAverages = laps
         .map(lap => (<DataEnergy>lap.getStat(DataCadenceAvg.type))?.getValue() || 0)
         .filter(cad => cad > 0);
-      if (lapDataCadenceAverages.length) {
+
+      if (lapDataCadenceAverages.length && activity.type !== ActivityTypes.Swimming && activity.type !== ActivityTypes.OpenWaterSwimming) {
         const dataCadenceAvg = ActivityUtilities.getAverage(lapDataCadenceAverages);
         if (dataCadenceAvg > 0) {
           activity.addStat(new DataCadenceAvg(Math.round(dataCadenceAvg)));
@@ -301,28 +307,13 @@ export class EventImporterTCX {
     return activity;
   }
 
-  /** Summary-only laps can provide an activity fallback. Native speed or
-   * cumulative endpoints own generated activity and lap rates when available. */
-  private static addSummaryOnlySpeed(activity: Activity, hasSourceMovement: () => boolean): void {
+  /** Only the original source can establish the absence of movement. */
+  private static retainSummaryOnlySpeedSource(activity: Activity, hasSourceMovement: () => boolean): void {
     const types = new Set(activity.getAllStreams().map(stream => stream.type));
 
     if (types.has(DataSpeed.type) || types.has(DataDistance.type) || types.has(DataLatitudeDegrees.type) && types.has(DataLongitudeDegrees.type)) return;
-    const laps = activity.getLaps();
-    const averages = laps.map(lap => lap.getStat<number>(DataSpeedAvg.type)?.getValue());
-    const maxima = laps.map(lap => lap.getStat<number>(DataSpeedMax.type)?.getValue());
 
-    if (!averages.some(value => value !== undefined) && !maxima.some(value => value !== undefined) || hasSourceMovement()) return;
-    const durations = laps.map(lap => lap.getTimer()?.getValue());
-
-    if (!activity.getStat(DataSpeedAvg.type) && averages.length && averages.every(value => value !== undefined) && durations.every(value => value !== undefined && value > 0)) {
-      const total = durations.reduce<number>((sum, value) => sum + value!, 0);
-      const average = averages.reduce<number>((sum, value, index) => sum + value! * durations[index]!, 0) / total;
-
-      addGeneratedStat(activity, new DataSpeedAvg(average));
-    }
-
-    if (!activity.getStat(DataSpeedMax.type) && maxima.length && maxima.every(value => value !== undefined))
-      addGeneratedStat(activity, new DataSpeedMax(Math.max(...maxima.map(value => value!))));
+    if (activity.getLaps().some(lap => lap.getStat(DataSpeedAvg.type) || lap.getStat(DataSpeedMax.type)) && !hasSourceMovement()) recordSummaryOnlySpeedSource(activity);
   }
 
   /**
@@ -373,12 +364,7 @@ export class EventImporterTCX {
 
   private static getLaps(lapElements: HTMLElement[], activityType: ActivityTypes): LapInterface[] {
     return lapElements.reduce((lapArray: LapInterface[], lapElement: HTMLElement, lapIndex: number) => {
-      // Calculating lap time data (moving time, timer time, elapsed time...)
-      let elapsedTime = 0;
-
       const sourceTimerTime = ownedNonnegative(lapElement, 'TotalTimeSeconds') ?? 0;
-
-      let timerTime = sourceTimerTime;
 
       const trackElements = getTCXTracks(lapElement);
       let firstTime = Infinity, lastTime = -Infinity, firstFraction = 0, lastFraction = 0;
@@ -413,7 +399,10 @@ export class EventImporterTCX {
       const startDate = new Date(useExplicitStart ? lapStart : Number.isFinite(firstTime) ? firstTime : 0);
       const startFraction = useExplicitStart ? rawStart!.fraction : firstFraction;
 
-      if (Number.isFinite(lastTime)) elapsedTime = Math.max(0, (lastTime - +startDate) / 1000);
+      const lastOffset = Number.isFinite(lastTime) ? shiftRecordingTime(lastTime - +startDate, lastFraction) : startFraction;
+      const elapsedMs = Math.max(0, shiftRecordingTime(lastOffset, -startFraction), millisecondsFromSeconds(sourceTimerTime));
+      const elapsedTime = secondsFromMilliseconds(elapsedMs);
+      const timerTime = sourceTimerTime || elapsedTime;
 
       // Active or rest lap?
       const distance = ownedNonnegative(lapElement, 'DistanceMeters');
@@ -424,33 +413,21 @@ export class EventImporterTCX {
       const inferredPoolMovement = (activityType === ActivityTypes.Swimming || activityType === ActivityTypes.OpenWaterSwimming) &&
         distance === null && maximumSpeed === null && lapAvgSpeed === null;
 
-      // If elapsed time not defined or lower than timer time then use timer time as elapsed time
-      if (!elapsedTime || timerTime > elapsedTime) {
-        elapsedTime = timerTime;
-      }
-
-      // If timer time is missing, use elapsed time fallback for active duration.
-      if (!timerTime && elapsedTime > 0) {
-        timerTime = elapsedTime;
-      }
-
-      const endDate = new Date(+startDate + elapsedTime * 1000);
+      const endPosition = shiftRecordingTime(startFraction, elapsedMs);
+      const endDate = new Date(+startDate + Math.floor(endPosition));
       const lap = new Lap(startDate, endDate, lapIndex + 1, LapTypes.AutoLap);
-      const lastOffset = Number.isFinite(lastTime) ? lastTime - +startDate + lastFraction : 0;
-      const suppliedEnd = Number.isFinite(sourceTimerTime) && sourceTimerTime > 0 ? startFraction + sourceTimerTime * 1000 : startFraction;
-      const endOffset = Math.max(lastOffset, suppliedEnd) - (+endDate - +startDate);
+      const endOffset = shiftRecordingTime(endPosition, -(+endDate - +startDate));
 
       if (startFraction !== 0 || endOffset !== 0) setRowRecordingBounds(lap, startFraction, endOffset);
 
-      // Add elapsed, active duration and timer stats to lap
-      const roundedElapsedTime = Math.round(elapsedTime * 10) / 10;
-      lap.addStat(new DataElapsedTime(roundedElapsedTime));
-      lap.addStat(new DataDuration(timerTime));
-      lap.addStat(new DataTimerTime(timerTime));
+      addGeneratedStat(lap, new DataElapsedTime(elapsedTime));
 
-      // Pause TIME on Object (activity, lap...)
-      const pause = elapsedTime > timerTime ? Math.round((elapsedTime - timerTime) * 100) / 100 : 0;
-      lap.setPause(new DataPause(pause));
+      for (const stat of [new DataDuration(timerTime), new DataTimerTime(timerTime)]) {
+        if (sourceTimerTime > 0) lap.addStat(stat);
+        else addGeneratedStat(lap, stat);
+      }
+
+      addGeneratedStat(lap, new DataPause(shiftRecordingTime(elapsedTime, -timerTime)));
 
       // Assign is active lap status
       if (!inferredPoolMovement) lap.addStat(new DataActiveLap(isActiveLap));
@@ -516,18 +493,6 @@ export class EventImporterTCX {
       const lapAvgRunCadence = findLapExtensionValue(lapElement.childNodes, 'AvgRunCadence');
       if (lapAvgRunCadence !== null) {
         lap.addStat(new DataCadenceAvg(lapAvgRunCadence));
-      }
-
-      // Try to set avg cadence from total cycle if not set on swimming activities only
-      if (
-        isActiveLap &&
-        (activityType === ActivityTypes.Swimming || activityType === ActivityTypes.OpenWaterSwimming) &&
-        !(lap.getStat(DataCadenceAvg.type) as DataInterface)?.getValue() &&
-        timerTime &&
-        lapTotalCycle
-      ) {
-        const lapAvgCadence = Math.round((lapTotalCycle / timerTime) * 60);
-        lap.addStat(new DataCadenceAvg(lapAvgCadence));
       }
 
       lapArray.push(lap);

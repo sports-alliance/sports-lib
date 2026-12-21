@@ -35,6 +35,8 @@ import { DataSWOLF25m } from '../data/data.swolf-25m';
 import { DataSWOLF50m } from '../data/data.swolf-50m';
 import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
+import { DataTotalCycles } from '../data/data-total-cycles';
+import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataActivityTypes } from '../data/data.activity-types';
 import { DataDeviceNames } from '../data/data.device-names';
@@ -54,7 +56,8 @@ const extraRules = [
   { sources: [DataTimerTime.type], targets: [...powerDerivedStats, ...scoringStats, DataMovingTime.type, DataPause.type, DataDistance.type, DataGNSSDistance.type, DataSpeed.type] },
   { sources: [DataSpeed.type], targets: [DataMovingTime.type, DataPause.type] },
   { sources: [DataSpeed.type, DataDistance.type], targets: [DataActiveLap.type, DataSWOLF25m.type, DataSWOLF50m.type] },
-  { sources: [DataCadence.type, DataStrokeRate.type], targets: [DataSWOLF25m.type, DataSWOLF50m.type] },
+  { sources: [DataCadence.type, DataStrokeRate.type, DataStrokeRateAvg.type], targets: [DataSWOLF25m.type, DataSWOLF50m.type] },
+  { sources: [DataTotalCycles.type, DataTimerTime.type], targets: [DataStrokeRateAvg.type] },
   { sources: [DataAltitude.type, DataAltitudeSmooth.type], targets: [DataAscent.type, DataDescent.type, DataStartAltitude.type, DataEndAltitude.type] },
   { sources: [DataLatitudeDegrees.type, DataLongitudeDegrees.type], targets: [DataStartPosition.type, DataEndPosition.type] },
   { sources: [DataBatteryCharge.type], targets: [DataBatteryConsumption.type, DataBatteryLifeEstimation.type] },

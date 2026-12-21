@@ -3,9 +3,14 @@ import { DataDuration } from '../../../data/data.duration';
 import { DataMovingTime } from '../../../data/data.moving-time';
 import { DataPause } from '../../../data/data.pause';
 import { DataTimerTime } from '../../../data/data.timer-time';
+import { recordingTimeline } from '../../../activities/activity-recording-timeline';
+import { shiftRecordingTime } from '../../../streams/recording-clock';
+import { isGeneratedStat } from '../../../stats/generated-stat-ownership';
+import { secondsFromMilliseconds } from './coverage-comparison';
 import { fileActiveDuration } from './tss-evaluation';
 
 function finiteStat(activity: ActivityInterface, type: string): number | null {
+  if (isGeneratedStat(activity, type)) return null;
   const value = activity.getStat<number>(type)?.getValue();
 
   return value !== undefined && Number.isFinite(value) ? value : null;
@@ -19,7 +24,7 @@ export function resolvedScoringDuration(activity: ActivityInterface): number {
 
   if (timer !== null && timer > 0) return timer;
 
-  if (timer === 0 && fileActiveDuration.get(activity) === 0) return 0;
+  if (activity.getStat<number>(DataTimerTime.type)?.getValue() === 0 && fileActiveDuration.get(activity) === 0) return 0;
 
   const moving = finiteStat(activity, DataMovingTime.type);
 
@@ -29,10 +34,13 @@ export function resolvedScoringDuration(activity: ActivityInterface): number {
   if (duration !== null && duration > 0) {
     const pause = finiteStat(activity, DataPause.type);
 
-    return pause !== null && pause >= 0 && duration - pause > 0 ? duration - pause : duration;
+    const unpaused = pause !== null && pause >= 0 ? shiftRecordingTime(duration, -pause) : duration;
+
+    return unpaused > 0 ? unpaused : duration;
   }
 
-  const elapsed = (+activity.endDate - +activity.startDate) / 1000;
+  if (!Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate) return 0;
+  const clock = recordingTimeline(activity);
 
-  return Number.isFinite(elapsed) && elapsed > 0 ? elapsed : 0;
+  return secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start));
 }

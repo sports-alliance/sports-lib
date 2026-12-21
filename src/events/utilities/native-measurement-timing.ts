@@ -9,7 +9,7 @@ import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
 import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, ordinaryDurationOwners } from './native-measurement-support';
 import { acquisitionPoint, pointIntervalBounds, pointRunSupport, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
-import { sourceRowBounds, sourceRowClock, sourceRowPeriod } from './native-source-row-timing';
+import { nextOmittedRow, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
 
 export interface NativeMeasurementInterval extends RecordingWindow {
   /** Original observation identity and provenance, even for recovered delivery. */
@@ -24,6 +24,8 @@ export interface NativeMeasurementTiming {
   observations: readonly TimingPoint[];
   /** Located support segments, independent of the presence of measurements. */
   supportSegments: readonly RecordingWindow[];
+  sourceExtents: ReadonlyMap<string | number, RecordingWindow>;
+  maximumExplicitDurationMs: number;
   intervals: NativeMeasurementInterval[];
   issues: NativeTimingIssue[];
   activeDurationMs: number;
@@ -208,12 +210,15 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   if (resolved.some((point, index) => index > 0 && point.time < resolved[index - 1].time)) resolved.sort((left, right) => left.time - right.time);
   const owners = ordinaryDurationOwners(resolved, point => point.sample.validity);
   const breaks: RecordingWindow[] = Array.from(timing?.discontinuities ?? []);
+  const invalidity: RecordingWindow[] = [];
   const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
-  let latestExtentEnd = -Infinity;
+  let latestExtentEnd = -Infinity, maximumExplicitDurationMs = 0;
 
   for (const extent of extents.values()) latestExtentEnd = Math.max(latestExtentEnd, extent.end);
 
   for (const point of resolved) {
+    maximumExplicitDurationMs = Math.max(maximumExplicitDurationMs, point.sample.evidence?.interval?.durationMs ?? 0);
+
     if (point.sample.evidence?.discontinuityBefore) breaks.push({ start: point.time, end: point.time });
   }
 
@@ -228,21 +233,20 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 
     if (!validValue(sample, eligible)) {
       const bounds = pointIntervalBounds(point, timing) ?? { start: point.time, end: point.time };
-      breaks.push(bounds);
+      invalidity.push(bounds);
       issues.push({ kind: sample.validity === 'missing' ? 'missing' : 'invalid', ...bounds });
     }
   }
 
   for (const range of timing?.discontinuities ?? []) issues.push({ kind: 'discontinuity', ...range });
-  const rows = sourceRowClock(owners, timing?.omittedMeasurementTimes);
-  const rowSegments = rows ? recordingSupportSegments(active, breaks, timing?.activityBounds) : [];
+  const rowClocks = sourceRowClocks(resolved, timing);
 
-  for (const time of rows?.missing ?? []) {
-    breaks.push({ start: time, end: time });
-    issues.push({ kind: 'missing', start: time, end: time });
+  for (const clock of rowClocks?.values() ?? []) {
+    for (const time of clock.missing) issues.push({ kind: 'missing', start: time, end: time });
   }
 
-  const segments = recordingSupportSegments(active, breaks, timing?.activityBounds);
+  const observationSegments = recordingSupportSegments(active, breaks, timing?.activityBounds);
+  const segments = invalidity.length ? recordingSupportSegments(active, [...breaks, ...invalidity], timing?.activityBounds) : observationSegments;
   const candidates: Candidate[] = [];
   const closingTimes = new Set(active.map(segment => segment.end));
 
@@ -250,18 +254,19 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   const legacyPeriod = hasNativeRecording(stream) ? undefined : 1000;
   let points: TimingPoint[] = [];
   let segmentIndex = -1, pointSegment: string | number | undefined;
-  let finalBound = Infinity;
+  let finalBound = Infinity, omission: number | undefined;
   const records = new Set<number>();
 
-  const flush = (boundary: number) => {
+  const flush = (boundary: number, laterInSection = false) => {
     if (points.length) {
-      const limit = Math.min(boundary, finalBound);
+      const limit = Math.min(boundary, finalBound, omission ?? Infinity);
+      const rows = rowClocks?.get(pointSegment);
 
       const sourceExtent = pointSegment === undefined ? undefined : extents.get(pointSegment);
-      const rowBounds = rows && sourceRowBounds(rowSegments, points[0].time, sourceExtent);
+      const rowBounds = rows && sourceRowBounds(segments, points[0].time, sourceExtent);
 
       const rowContext = rows && rowBounds && { initialPeriod: sourceRowPeriod(rows, rowBounds, points[0].time),
-        terminalPeriod: sourceRowPeriod(rows, rowBounds, points[points.length - 1].time), endsAtOmission: limit < rowBounds.end && rows.missing.has(limit) };
+        terminalPeriod: sourceRowPeriod(rows, rowBounds, points[points.length - 1].time), endsAtOmission: laterInSection && limit === omission && limit < rowBounds.end };
 
       pointRunSupport(points, limit, timing, legacyPeriod, issues, (sample, start, end, periodMs) => {
         const right = Math.min(end, limit);
@@ -271,6 +276,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
     }
 
     points = [];
+    omission = undefined;
     records.clear();
   };
 
@@ -278,6 +284,15 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
     const sample = point.sample;
     const id = sample.evidence?.segmentId, extent = id === undefined ? undefined : extents.get(id);
     const valid = validValue(sample, eligible);
+    const index = firstOverlappingSegment(segments, point.time);
+    const segment = segments[index];
+
+    if (points.length && omission !== undefined && point.time >= omission) {
+      const sameSection = id === pointSegment && point.time <= finalBound && valid && (eligiblePoint(sample) || !!sample.evidence?.interval) && !sample.evidence?.discontinuityBefore &&
+        (segmentIndex === index && !!segment && point.time >= segment.start || point.time === finalBound && closingTimes.has(point.time));
+
+      flush(point.time, sameSection);
+    }
 
     if (!valid || sample.evidence?.interval || !eligiblePoint(sample)) {
       flush(point.time);
@@ -296,8 +311,6 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
       continue;
     }
 
-    const index = firstOverlappingSegment(segments, point.time);
-    const segment = segments[index];
     const previous = points[points.length - 1];
     const record = sample.evidence?.sourceRecordId;
 
@@ -331,13 +344,15 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
     }
 
     if (record !== undefined) records.add(record);
+
+    if (!points.length) omission = nextOmittedRow(rowClocks?.get(id), point.time);
     points.push(point);
   }
 
   flush(finalBound);
   corroborateSnapshots(activity, issues);
 
-  return { observations: resolved, supportSegments: segments, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: active.reduce((sum, segment) => shiftRecordingTime(sum, shiftRecordingTime(segment.end, -segment.start)), 0), sourceTiming: timing };
+  return { observations: resolved, supportSegments: observationSegments, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: active.reduce((sum, segment) => shiftRecordingTime(sum, shiftRecordingTime(segment.end, -segment.start)), 0), sourceTiming: timing };
 }
 
 
@@ -356,14 +371,26 @@ export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: Rec
 
   if (range.end <= range.start) return [];
   const points = timing.observations;
+  const earliest = shiftRecordingTime(range.start, -timing.maximumExplicitDurationMs);
+  const latest = shiftRecordingTime(range.end, timing.maximumExplicitDurationMs);
 
-  for (let index = firstObservationAtOrAfter(points, range.start); index < points.length; index++) {
-    const { sample, time } = points[index];
+  for (let index = firstObservationAtOrAfter(points, earliest); index < points.length; index++) {
+    const point = points[index];
+    const { sample, time } = point;
 
-    if (time > range.end || time === range.end && !terminal) break;
+    if (time > latest) break;
 
-    if (!sample.evidence?.interval && (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') &&
-      activeObservation(time, timing.supportSegments, bounds.end)) include(sample);
+    if (sample.evidence?.interval) {
+      const explicit = pointIntervalBounds(point, timing.sourceTiming);
+      const extent = sample.evidence.segmentId === undefined ? undefined : timing.sourceExtents.get(sample.evidence.segmentId);
+
+      if (!explicit) continue;
+      const start = Math.max(range.start, explicit.start, extent?.start ?? -Infinity), end = Math.min(range.end, explicit.end, extent?.end ?? Infinity);
+      const segment = timing.supportSegments[firstOverlappingSegment(timing.supportSegments, start)];
+
+      if (end > start && segment && segment.start < end) include(sample);
+    } else if (time >= range.start && (time < range.end || terminal && time === range.end) &&
+      (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && activeObservation(time, timing.supportSegments, bounds.end)) include(sample);
   }
 
   const intervals = timing.intervals;

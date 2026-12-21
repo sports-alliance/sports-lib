@@ -53,7 +53,7 @@ segments. A leg-start timer marker uses the precise activity start. A timer even
 Native JSON, cloning, cropping and transfer preserve that precision independently of the selected streams. Aggregate timer totals and recording breaks do not locate pauses. Ordinary duration ownership uses the last
 supplied field at an identical native timestamp, including zero and explicit invalidity. A missing field cannot replace a
 supplied observation. HR and raw beat calculations retain their separate ownership policies. FIT, TCX and GPX
-power streams retain distinct source rows with absent power fields in `omittedMeasurementTimes` timing evidence. These
+power streams retain distinct source rows with absent power fields in `omittedMeasurements` timing evidence, grouped by original recording segment. These
 timestamps can corroborate the source row clock and break power support without creating observations or changing
 other sensor selections. A genuinely sparse source recording with power on every original row is evaluated on its
 own recording clock.

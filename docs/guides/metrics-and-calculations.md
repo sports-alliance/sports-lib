@@ -800,7 +800,8 @@ Paused point observations cannot supply power extrema; explicit intervals retain
 Supplied lap summaries keep priority; other sensors retain their existing sample-boundary rules.
 
 Computed power TSS uses the larger of the located active span and the resolved scoring duration as its coverage
-denominator. At least 80% coverage is required before rounding. The TSS formula retains the resolved scoring duration.
+denominator. At least 80% coverage is required before rounding. The TSS formula retains the resolved scoring duration. A synthesized timer, moving time or duration statistic does not
+replace an independently supplied duration fallback or the precise native elapsed clock.
 
 The coverage result contains:
 

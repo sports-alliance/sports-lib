@@ -1,24 +1,50 @@
 import type { RecordingWindow } from '../../streams/recording-transform';
+import type { NativeTimingEvidence, SampleId } from '../../streams/native-stream';
 import { guardedPeriod, PERIOD_CONTEXT } from './native-continuity';
 import { firstOverlappingSegment } from './native-measurement-support';
 import type { TimingPoint } from './native-point-timing';
 
-/** An omitted field is a clock position without a measurement. Reconcile
- * native positions with these original row timestamps, respecting any later
- * supplied observation at the same time. No synthetic observations are added. */
-export function sourceRowClock(points: readonly TimingPoint[], omitted?: readonly number[]) {
-  if (!omitted?.length) return undefined;
-  const supplied = new Set<number>();
+interface SourceRowClock {
+  missing: readonly number[];
+  missingSet: ReadonlySet<number>;
+  times: readonly number[];
+}
+
+type SourceSection = SampleId | undefined;
+
+function addTime(groups: Map<SourceSection, number[]>, section: SourceSection, time: number): void {
+  let group = groups.get(section);
+
+  if (!group) groups.set(section, group = []);
+  group.push(time);
+}
+
+/** An omitted field is a clock position without a measurement. Keep evidence
+ * local to its original source recording segment, including overlapping tracks.
+ * A supplied observation in that segment supersedes an omitted field. */
+export function sourceRowClocks(points: readonly TimingPoint[], timing?: NativeTimingEvidence): Map<SourceSection, SourceRowClock> | undefined {
+  if (!timing?.omittedMeasurements?.length) return undefined;
+  const omitted = new Map(timing.omittedMeasurements.map(group => [group.segmentId, group.times]));
+  const supplied = new Map<SourceSection, number[]>();
 
   for (const { sample, time } of points) {
-    if ((sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && !sample.evidence?.timestampEdited) supplied.add(time);
+    const section = sample.evidence?.segmentId;
+
+    if (omitted.has(section) && (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && !sample.evidence?.timestampEdited)
+      addTime(supplied, section, time);
   }
 
-  const missing = new Set(omitted.filter(time => !supplied.has(time)));
+  const clocks = new Map<SourceSection, SourceRowClock>();
 
-  if (!missing.size) return undefined;
+  for (const [section, missing] of omitted) {
+    const measured = new Set(supplied.get(section));
+    const missingSet = new Set(missing.filter(time => !measured.has(time)));
 
-  return { missing, times: [...supplied, ...missing].sort((left, right) => left - right) };
+    if (!measured.size || !missingSet.size) continue;
+    clocks.set(section, { missing: Array.from(missingSet).sort((a, b) => a - b), missingSet, times: [...measured, ...missingSet].sort((a, b) => a - b) });
+  }
+
+  return clocks;
 }
 
 function rowIndex(times: readonly number[], time: number): number {
@@ -34,8 +60,11 @@ function rowIndex(times: readonly number[], time: number): number {
   return left;
 }
 
-/** Independent original row timing can corroborate a sparse field's local
- * measurement period. Bound the evidence by the uninterrupted recording clock. */
+export function nextOmittedRow(clock: SourceRowClock | undefined, time: number): number | undefined {
+  return clock?.missing[rowIndex(clock.missing, time)];
+}
+
+/** Bound the evidence by the uninterrupted recording clock and source extent. */
 export function sourceRowBounds(segments: readonly RecordingWindow[], time: number, extent?: RecordingWindow): RecordingWindow | undefined {
   const segment = segments[firstOverlappingSegment(segments, time)];
 
@@ -45,8 +74,9 @@ export function sourceRowBounds(segments: readonly RecordingWindow[], time: numb
   return start <= time && time <= end ? { start, end } : undefined;
 }
 
-export function sourceRowPeriod(clock: NonNullable<ReturnType<typeof sourceRowClock>>, segment: RecordingWindow, time: number): number | undefined {
-  const { times, missing } = clock;
+/** Independent original row timing can corroborate a sparse field's local measurement period. */
+export function sourceRowPeriod(clock: SourceRowClock, segment: RecordingWindow, time: number): number | undefined {
+  const { times, missingSet } = clock;
 
   if (time < segment.start || time > segment.end) return undefined;
   const index = rowIndex(times, time);
@@ -55,7 +85,7 @@ export function sourceRowPeriod(clock: NonNullable<ReturnType<typeof sourceRowCl
   const last = Math.min(times.length - 1, beyond < times.length && times[beyond] === segment.end ? beyond : beyond - 1, index + PERIOD_CONTEXT);
   let adjacentOmission = false;
 
-  for (let row = first; row <= last; row++) adjacentOmission ||= missing.has(times[row]);
+  for (let row = first; row <= last; row++) adjacentOmission ||= missingSet.has(times[row]);
 
   if (!adjacentOmission) return undefined;
   const before = guardedPeriod(times, first, index), after = guardedPeriod(times, index, last);

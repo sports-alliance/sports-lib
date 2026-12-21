@@ -10,6 +10,9 @@ import { DataPowerWork } from '../../data/data.power-work';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataTimerTime } from '../../data/data.timer-time';
+import { DataDuration } from '../../data/data.duration';
+import { DataMovingTime } from '../../data/data.moving-time';
+import { DataPause } from '../../data/data.pause';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
@@ -201,7 +204,7 @@ it('requires independent original observation counts for the guarded adjustment'
 });
 
 it('retains original omitted row evidence through native JSON, clone, precise crop and relative transfer', () => {
-  const source = activity(6000, points([0, 2000, 4000, 6000]), { omittedMeasurementTimes: [1000, 3000, 5000] });
+  const source = activity(6000, points([0, 2000, 4000, 6000]), { omittedMeasurements: [{ times: [1000, 3000, 5000] }] });
   const cropped = source.clone();
 
   cropped.cropPrecise({ start: 1000, end: 5000 });
@@ -214,7 +217,7 @@ it('retains original omitted row evidence through native JSON, clone, precise cr
     const stream = item.getStream(DataPower.type);
 
     if (!(stream instanceof Stream)) throw new Error('Expected native power stream');
-    expect(stream.getNativeTimingEvidence()?.omittedMeasurementTimes).toEqual([0, 2000, 4000]);
+    expect(stream.getNativeTimingEvidence()?.omittedMeasurements).toEqual([{ times: [0, 2000, 4000] }]);
     expect(stream.getSamples().map(sample => sample.time)).toEqual([1000, 3000]);
     expect(ActivityUtilities.getPowerCoverage(item)).toMatchObject({ coveredDurationSeconds: 2, observedWorkKilojoules: 0.5 });
   }
@@ -290,5 +293,73 @@ it('retains supplied intensity factor independently of generated native power TS
     expect(evaluate(item).automatic).toMatchObject({ method: 'POWER', score: 1.7 });
     expect(item.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(0.84);
     expect(isGeneratedStat(item, DataPowerIntensityFactor.type)).toBe(false);
+  }
+});
+
+
+it.each([47.84, 59.8])('preserves decimal duration-minus-pause fallback for %s covered seconds', covered => {
+  const a = activity(60100, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: covered * 1000 } } }], undefined, 0);
+
+  a.addStat(new DataDuration(60.1));
+  a.addStat(new DataPause(0.3));
+  a.addEvent(new DataStopEvent(59.8));
+  generate(a);
+  expect(coverage(a).durationSeconds).toBe(59.8);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'POWER', score: 1.7, estimated: covered !== 59.8 });
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(covered === 59.8 ? 14.95 : undefined);
+});
+
+it.each([{ endpoint: 51006, supported: 40804.8, scoring: 51.006, complete: false }, { endpoint: 51006.125, supported: 40804.9, scoring: 51.006125, complete: false },
+  { endpoint: 51006.125, supported: 51006.125, scoring: 51.006125, complete: true }])('preserves native elapsed fallback and coverage across generation and reopen ($endpoint ms)', ({ endpoint, supported, scoring, complete }) => {
+  const a = activity(endpoint, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: supported } } }]);
+
+  a.removeStat(DataTimerTime.type);
+  expect(coverage(a).durationSeconds).toBe(scoring);
+  generate(a);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  fileFunctionalThresholdPower.set(restored, 250);
+
+  for (const item of [a, restored]) {
+    expect(isGeneratedStat(item, DataTimerTime.type)).toBe(true);
+    expect(coverage(item).durationSeconds).toBe(scoring);
+    expect(ActivityUtilities.evaluateTrainingStressScore(item).automatic).toMatchObject({ method: 'POWER', estimated: !complete, score: 1.4 });
+    generate(item);
+    expect(evaluate(item).automatic).toMatchObject({ method: 'POWER', estimated: !complete, score: 1.4 });
+    expect(item.getStat(DataPowerWork.type)?.getValue()).toBe(complete ? 12.75153125 : undefined);
+  }
+});
+
+it('keeps an independent moving-time fallback through synthesized timer generation', () => {
+  const a = activity(60000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 40800 } } }]);
+
+  a.addEvent(new DataStopEvent(51));
+  a.removeStat(DataTimerTime.type);
+  a.addStat(new DataMovingTime(51));
+  generate(a);
+  expect(coverage(a).durationSeconds).toBe(51);
+  expect(ActivityUtilities.evaluateTrainingStressScore(a).automatic).toMatchObject({ method: 'POWER', score: 1.4, estimated: true });
+});
+
+it('keeps scoped omitted rows local and intact through crop, transfer and native reopen', () => {
+  const samples = [0, 2000, 4000, 6000, 8000, 10000].map(time => ({ time, value: 250, evidence: { segmentId: time <= 4000 ? 1 : 2 } }));
+
+  const source = activity(10000, samples, { recordingSegments: [{ id: 1, start: 0, end: 4000 }, { id: 2, start: 6000, end: 10000 }],
+    omittedMeasurements: [{ segmentId: 1, times: [1000, 3000] }, { segmentId: 2, times: [7000, 9000] }] });
+
+  const cropped = source.clone();
+
+  cropped.cropPrecise({ start: 1000, end: 9000 });
+  const target = activity(8000, []);
+
+  target.transferStreamsFrom(cropped, { alignment: 'relative' });
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+  for (const item of [cropped, target, restored]) {
+    const stream = item.getStream(DataPower.type);
+
+    if (!(stream instanceof Stream)) throw new Error('Expected native power stream');
+    expect(stream.getNativeTimingEvidence()?.omittedMeasurements).toEqual([{ segmentId: 1, times: [0, 2000] }, { segmentId: 2, times: [6000, 8000] }]);
+    expect(ActivityUtilities.getPowerCoverage(item)).toEqual(ActivityUtilities.getPowerCoverage(cropped));
   }
 });

@@ -471,3 +471,18 @@ it('keeps the original 197 W duplicate for extrema and uses the final 192 W owne
   expect(a.getLaps()[0].getStat(DataPowerMax.type)?.getValue()).toBe(197);
   expect(a.getLaps()[0].getStat(DataPowerAvg.type)?.getValue()).toBe(192);
 });
+
+
+it('preserves explicit original interval duplicates for active extrema without double-counting their support', () => {
+  const a = create([], 3);
+
+  a.removeStream(DataPower.type);
+  a.addStream(Stream.fromSamples(DataPower.type, [{ time: 0, value: 100 }, { time: 1000, value: 197 }, { time: 1000, value: 192 },
+    { time: 2000, value: 100 }].map(sample => ({ ...sample, evidence: { interval: { direction: 'starting', durationMs: 1000 } } }))));
+  a.addLap(new Lap(new Date(1500), new Date(2000), 1, LapTypes.Manual));
+  generate(a);
+  expect(a.getStat(DataPowerMax.type)?.getValue()).toBe(197);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(0.392);
+  expect(a.getLaps()[0].getStat(DataPowerMax.type)?.getValue()).toBe(197);
+  expect(a.getLaps()[0].getStat(DataPowerAvg.type)?.getValue()).toBe(192);
+});

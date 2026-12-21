@@ -15,7 +15,7 @@ import { convertSpeedToPace } from '../../../utilities/helpers';
 import type { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import type { addImportedRecordedColumns } from '../import-observations';
-import { omittedMeasurementTimes } from '../omitted-measurement-times';
+import { omittedMeasurements, scopedOmittedMeasurements } from '../omitted-measurement-times';
 import { appendXMLObservation, mergeDetachedXMLRecordings, parseXMLPointTime, XMLPointTime, XMLRecording } from '../xml-native-records';
 import { getTCXTrackPoints, getTCXTracks, uniqueChild } from './tcx.compatibility';
 import { readTCXPoint } from './importer.tcx.mapper';
@@ -138,6 +138,7 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
   const segments = new Map<number, { start: number; end: number }>();
   const continuationOwners: ContinuationOwners = new Map();
   const sourcePowerTimes: number[] = [];
+  const sourcePowerSegments = new Map<number, number[]>();
   const missingEndpoints: { type: string; recording: XMLRecording; index: number; target: number }[] = [];
   const times: Date[] = [], eligibleTimes: Date[] = [];
   const precision = points.find(point => point.timing)?.timing?.precisionMs;
@@ -159,7 +160,15 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
       continue;
     }
 
-    if (!allowed || allowed.has(DataPower.type)) sourcePowerTimes.push(time);
+    if (!allowed || allowed.has(DataPower.type)) {
+      if (hasBreaks) {
+        let rows = sourcePowerSegments.get(segmentId);
+
+        if (!rows) sourcePowerSegments.set(segmentId, rows = []);
+        rows.push(time);
+      } else sourcePowerTimes.push(time);
+    }
+
     const bounds = segments.get(segmentId);
 
     if (bounds) {
@@ -219,6 +228,17 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
     if (owner !== undefined && evidence?.segmentId !== owner) recording.evidence[index] = { ...evidence, segmentId: undefined };
   }
 
+  const powerRowsByGroup = new Map<number, number[]>();
+
+  for (const [segment, rows] of sourcePowerSegments) {
+    const group = continuationOwners.get(segment)?.get(DataPower.type) ?? segment;
+    let grouped = powerRowsByGroup.get(group);
+
+    if (!grouped) powerRowsByGroup.set(group, grouped = []);
+
+    for (const time of rows) grouped.push(time);
+  }
+
   const order = [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataDistance.type, DataAltitude.type,
     ...(hasDirectCadence ? [DataCadence.type, DataHeartRate.type] : [DataHeartRate.type, DataCadence.type]), DataSpeed.type, DataPace.type, DataPower.type];
 
@@ -241,7 +261,8 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
 
     const timing: NativeTimingEvidence = { sourceId: recording?.sourceId ?? alternative?.sourceId, timestampPrecisionMs: commonPrecision,
       recordingSegments: hasBreaks ? segmentExtents(segments, continuationOwners, type) : undefined,
-      omittedMeasurementTimes: type === DataPower.type && recording?.hasValid ? omittedMeasurementTimes(sourcePowerTimes, recording.times) : undefined };
+      omittedMeasurements: type === DataPower.type && recording?.hasValid ? hasBreaks ?
+        scopedOmittedMeasurements(powerRowsByGroup, recording.times, recording.evidence) : omittedMeasurements(sourcePowerTimes, recording.times) : undefined };
 
     if (!recording?.hasValid && !recording?.hasHeartRateZero) {
       if (recording) retain(activity, evidenceType, alternative ? mergeDetachedXMLRecordings(recording, alternative) : recording, timing);

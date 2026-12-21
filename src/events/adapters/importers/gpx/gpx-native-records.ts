@@ -10,7 +10,7 @@ import { isNumberOrString } from '../../../utilities/helpers';
 import type { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import type { addImportedRecordedColumns } from '../import-observations';
-import { omittedMeasurementTimes } from '../omitted-measurement-times';
+import { omittedMeasurements, scopedOmittedMeasurements } from '../omitted-measurement-times';
 import { coordinates, GPXSampleMapper } from './importer.gpx.mapper';
 import { GPX_POINT_EVIDENCE } from './gx-parser';
 import type { GPXPointEvidence } from './gpx-point-evidence';
@@ -136,6 +136,17 @@ export function addGPXRecordedStreams(activity: ActivityInterface, source: GPXTr
     if (eligible) eligibleTimes.push(new Date(timestamp));
   }
 
+  const powerRowsByGroup = new Map<number, number[]>();
+
+  if (multipleSegments && recordings.get(DataPower.type)?.hasValid) {
+    for (const point of points) {
+      let rows = powerRowsByGroup.get(point.segment);
+
+      if (!rows) powerRowsByGroup.set(point.segment, rows = []);
+      rows.push(point.timestamp - first + point.fraction);
+    }
+  }
+
   const recordingSegments = multipleSegments ? Array.from(segments, ([id, extent]) => ({ id, ...extent })) : undefined;
 
   for (const { dataType } of GPXSampleMapper) {
@@ -144,8 +155,8 @@ export function addGPXRecordedStreams(activity: ActivityInterface, source: GPXTr
     if (!recording) continue;
 
     const timing: NativeTimingEvidence = { sourceId: recording.sourceId, timestampPrecisionMs: commonPrecision,
-      recordingSegments, omittedMeasurementTimes: dataType === DataPower.type && recording.hasValid ?
-        omittedMeasurementTimes(points.map(point => point.timestamp - first + point.fraction), recording.times) : undefined };
+      recordingSegments, omittedMeasurements: dataType === DataPower.type && recording.hasValid ? multipleSegments ?
+        scopedOmittedMeasurements(powerRowsByGroup, recording.times, recording.evidence) : omittedMeasurements(points.map(point => point.timestamp - first + point.fraction), recording.times) : undefined };
 
     const alternative = suppressed.get(dataType);
 

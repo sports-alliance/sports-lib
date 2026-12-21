@@ -131,7 +131,18 @@ export function validateTimingJSON(timing?: NativeTimingEvidence): void {
 
   if (timing.activityBounds !== undefined) requireJSONRecord(timing.activityBounds);
 
-  if (timing.omittedMeasurementTimes !== undefined) requireJSONArray(timing.omittedMeasurementTimes);
+  if (timing.omittedMeasurements !== undefined) {
+    requireJSONArray(timing.omittedMeasurements);
+    let count = 0;
+
+    for (const group of timing.omittedMeasurements) {
+      requireJSONRecord(group);
+      requireJSONArray(group.times);
+      count += group.times.length;
+    }
+
+    if (count > MAX_JSON_STREAM_VALUES) throw new RangeError('Oversized omitted source evidence');
+  }
 
   for (const observations of [timing.counterObservations, timing.coordinateAccuracy, timing.fractionalCadence, timing.compressedPowerCounters]) {
     if (observations === undefined) continue;

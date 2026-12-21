@@ -1,9 +1,41 @@
-/** Source rows without a selected field provide missing-measurement evidence.
- * Equal-time complementary rows still belong to the supplied observation. */
-export function omittedMeasurementTimes(rows: readonly number[], observations?: readonly number[]): number[] | undefined {
+import type { NativeTimingEvidence, SampleEvidence } from '../../../streams/native-stream';
+
+/** Equal-time complementary rows still belong to the supplied observation. */
+function omittedTimes(rows: readonly number[], observations?: readonly number[]): number[] | undefined {
   if (!observations?.length || rows === observations || rows.length === observations.length && rows.every((time, index) => time === observations[index])) return undefined;
   const supplied = new Set(observations);
   const omitted = Array.from(new Set(rows.filter(time => !supplied.has(time)))).sort((left, right) => left - right);
+
+  return omitted.length ? omitted : undefined;
+}
+
+/** Source rows without the selected field, before any compatibility projection. */
+export function omittedMeasurements(rows: readonly number[], observations?: readonly number[]): NativeTimingEvidence['omittedMeasurements'] {
+  const times = omittedTimes(rows, observations);
+
+  return times ? [{ times }] : undefined;
+}
+
+/** Retain the original recording group when independent source tracks overlap. */
+export function scopedOmittedMeasurements(rows: ReadonlyMap<number, readonly number[]>, observations: readonly number[], evidence: readonly (SampleEvidence | undefined)[]): NativeTimingEvidence['omittedMeasurements'] {
+  const supplied = new Map<number, number[]>();
+
+  for (const [index, time] of observations.entries()) {
+    const segment = evidence[index]?.segmentId;
+
+    if (!Number.isSafeInteger(segment)) continue;
+    const id = Number(segment);
+    let positions = supplied.get(id);
+
+    if (!positions) supplied.set(id, positions = []);
+    positions.push(time);
+  }
+
+  const omitted = Array.from(rows).flatMap(([segmentId, positions]) => {
+    const times = omittedTimes(positions, supplied.get(segmentId));
+
+    return times ? [{ segmentId, times }] : [];
+  });
 
   return omitted.length ? omitted : undefined;
 }

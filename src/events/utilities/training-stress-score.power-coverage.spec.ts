@@ -6,6 +6,8 @@ import { EventImporterGPX } from '../adapters/importers/gpx/importer.gpx';
 import { EventImporterTCX } from '../adapters/importers/tcx/importer.tcx';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityUtilities } from './activity.utilities';
+import { powerIntervals } from './power-intervals';
+import { normalizeIntervals } from './normalized-intervals';
 import { DataPower } from '../../data/data.power';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
@@ -13,24 +15,24 @@ import { hasNativeRecording, isInternalStream } from '../../streams/stream-views
 
 type Format = 'FIT' | 'TCX' | 'GPX';
 
-type Coverage = 'complete' | 'single' | 'short' | 'thirty' | 'gappy' | 'sparse-source' | 'sparse-terminal-omitted' | 'one-gap' | 'coasting' | 'zero' | 'duplicate-missing';
+type Coverage = 'complete' | 'single' | 'short' | 'thirty' | 'gappy' | 'sparse-source' | 'sparse-terminal-omitted' | 'trailing-omissions' | 'one-gap' | 'coasting' | 'zero' | 'duplicate-missing';
 
 const field = (number: number, value: number, baseType = FitBaseType.Uint8) => ({ number, value, baseType,
   size: baseType === FitBaseType.Uint32 ? 4 : baseType === FitBaseType.Uint16 ? 2 : 1 });
 
 async function parse(format: Format, coverage: Coverage, extras: { np?: number; imported?: number; powerOnly?: boolean } = {}) {
-  const duration = coverage === 'single' ? 3600 : coverage === 'sparse-terminal-omitted' ? 30 : 60;
+  const duration = coverage === 'single' ? 3600 : coverage === 'sparse-terminal-omitted' ? 30 : coverage === 'trailing-omissions' ? 32 : 60;
   const origin = new Date('2026-01-01T10:00:00Z');
   const time = (second: number) => new Date(+origin + second * 1000).toISOString();
   const samples: { second: number; power?: number }[] = Array.from({ length: duration + 1 }, (_, second) => ({ second,
     power: coverage === 'zero' ? 0 : coverage === 'coasting' ? second < 30 ? 250 : 0 :
       coverage === 'complete' || coverage === 'single' && second === 0 || coverage === 'short' && second < 29 ||
       (coverage === 'thirty' || coverage === 'duplicate-missing') && second < 30 ||
-      (coverage === 'gappy' || coverage === 'sparse-source') && second % 2 === 0 || coverage === 'sparse-terminal-omitted' && second < duration && second % 2 === 0 || coverage === 'one-gap' && second !== 30 ? 250 : undefined }));
+      (coverage === 'gappy' || coverage === 'sparse-source') && second % 2 === 0 || (coverage === 'sparse-terminal-omitted' || coverage === 'trailing-omissions') && second < 30 && second % 2 === 0 || coverage === 'one-gap' && second !== 30 ? 250 : undefined }));
 
   if (coverage === 'duplicate-missing') samples.splice(16, 0, { second: 15 });
 
-  if (coverage === 'sparse-source' || coverage === 'sparse-terminal-omitted') {
+  if (coverage === 'sparse-source' || coverage === 'sparse-terminal-omitted' || coverage === 'trailing-omissions') {
     for (let index = samples.length - 2; index > 0; index -= 2) samples.splice(index, 1);
   }
 
@@ -107,7 +109,7 @@ describe.each(['FIT', 'TCX', 'GPX'] as const)('%s recorded positive-power covera
 
           if (!isInternalStream(stream) || !hasNativeRecording(stream)) throw new Error('Expected native power recording');
           expect(stream.getSamples({ start: 15000, end: 15001 }).map(sample => [sample.value, sample.validity])).toEqual([[250, 'valid']]);
-          expect(stream.getNativeTimingEvidence()?.omittedMeasurementTimes).not.toContain(15000);
+          expect(stream.getNativeTimingEvidence()?.omittedMeasurements?.[0]?.times).not.toContain(15000);
         }
 
         clearDerivedPower(activity);
@@ -143,16 +145,17 @@ describe.each(['FIT', 'TCX', 'GPX'] as const)('%s recorded positive-power covera
 
         if (!isInternalStream(stream) || !hasNativeRecording(stream)) throw new Error('Expected native power recording');
         expect(stream.getSamples()).toHaveLength(31);
-        expect(stream.getNativeTimingEvidence()?.omittedMeasurementTimes).toEqual(expected === 30 ?
-          Array.from({ length: 30 }, (_, index) => (index * 2 + 1) * 1000) : undefined);
+        expect(stream.getNativeTimingEvidence()?.omittedMeasurements).toEqual(expected === 30 ?
+          [{ times: Array.from({ length: 30 }, (_, index) => (index * 2 + 1) * 1000) }] : undefined);
         expect(ActivityUtilities.getPowerCoverage(item)).toMatchObject({ coveredDurationSeconds: expected, observedAveragePowerWatts: 250,
           observedWorkKilojoules: expected * 0.25 });
         expect(item.getStat(DataPowerNormalized.type)?.getValue()).toBe(expected === 60 ? 250 : undefined);
       }
     }
   });
-  it.each([false, true])('keeps the one-second terminal cap at an omitted endpoint (power only=%s)', async powerOnly => {
-    const source = await parse(format, 'sparse-terminal-omitted', { powerOnly });
+  it.each([{ powerOnly: false, kind: 'sparse-terminal-omitted' as const }, { powerOnly: true, kind: 'sparse-terminal-omitted' as const },
+    { powerOnly: false, kind: 'trailing-omissions' as const }, { powerOnly: true, kind: 'trailing-omissions' as const }])('keeps the one-second terminal cap at $kind (power only=$powerOnly)', async ({ powerOnly, kind }) => {
+    const source = await parse(format, kind, { powerOnly });
     const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())));
 
     for (const item of [source, restored]) {
@@ -214,6 +217,41 @@ it.each(['GPX', 'TCX'] as const)('does not borrow omitted row clock context acro
     for (const item of [source, restored]) {
       expect(ActivityUtilities.getPowerCoverage(item)).toMatchObject({ coveredDurationSeconds: 60, observedWorkKilojoules: 6 });
       expect(item.getStat(DataPowerNormalized.type)?.getValue()).toBe(100);
+    }
+  }
+});
+
+
+it.each(['GPX', 'TCX'] as const)('does not apply an overlapping HR-only %s track to the original power clock', async format => {
+  const origin = Date.UTC(2026, 0, 1);
+  const time = (second: number) => new Date(origin + second * 1000).toISOString();
+  const powerRows = Array.from({ length: 31 }, (_, index) => index * 2);
+  const heartRateRows = Array.from({ length: 15 }, (_, index) => index * 2 + 15);
+
+  for (const powerOnly of [false, true]) {
+    const options = new ActivityParsingOptions({ generateUnitStreams: false, streams: powerOnly ? { includeTypes: [DataPower.type] } : undefined });
+    let source;
+
+    if (format === 'GPX') {
+      const power = powerRows.map(second => `<trkpt lat="60" lon="24"><time>${time(second)}</time><extensions><power>250</power></extensions></trkpt>`).join('');
+      const heartRate = heartRateRows.map(second => `<trkpt lat="60" lon="24"><time>${time(second)}</time><extensions><gpxtpx:TrackPointExtension><gpxtpx:hr>120</gpxtpx:hr></gpxtpx:TrackPointExtension></extensions></trkpt>`).join('');
+      const xml = `<gpx version="1.1" creator="Synthetic" xmlns="http://www.topografix.com/GPX/1/1" xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1"><trk><type>cycling</type><trkseg>${power}</trkseg><trkseg>${heartRate}</trkseg></trk></gpx>`;
+      source = (await EventImporterGPX.getFromString(xml, xmldom.DOMParser, options)).getFirstActivity();
+    } else {
+      const power = powerRows.map(second => `<Trackpoint><Time>${time(second)}</Time><Extensions><TPX xmlns="http://www.garmin.com/xmlschemas/ActivityExtension/v2"><Watts>250</Watts></TPX></Extensions></Trackpoint>`).join('');
+      const heartRate = heartRateRows.map(second => `<Trackpoint><Time>${time(second)}</Time><HeartRateBpm><Value>120</Value></HeartRateBpm></Trackpoint>`).join('');
+      const xml = `<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities><Activity Sport="Biking"><Id>${time(0)}</Id><Lap StartTime="${time(0)}"><TotalTimeSeconds>60</TotalTimeSeconds><DistanceMeters>1000</DistanceMeters><Calories>7</Calories><Intensity>Active</Intensity><TriggerMethod>Manual</TriggerMethod><Track>${power}</Track><Track>${heartRate}</Track></Lap></Activity></Activities></TrainingCenterDatabase>`;
+      source = (await EventImporterTCX.getFromXML(new xmldom.DOMParser().parseFromString(xml, 'application/xml'), options)).getFirstActivity();
+    }
+
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())));
+
+    for (const item of [source, restored]) {
+      expect(ActivityUtilities.getPowerCoverage(item)).toMatchObject({ coveredDurationSeconds: 60, observedWorkKilojoules: 15 });
+      const power = powerIntervals(item);
+
+      expect(normalizeIntervals(power.timing.intervals, power.timerStops).windowCount).toBe(31);
+      expect(item.getStat(DataPowerNormalized.type)?.getValue()).toBe(250);
     }
   }
 });

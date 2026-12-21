@@ -3,7 +3,7 @@ import { recordingTimeline } from './activity-recording-timeline';
 import { shiftRecordingTime } from '../streams/recording-clock';
 import type { DataEvent } from '../data/data.event';
 import { DataStartEvent } from '../data/data.start-event';
-import { isTimerEventType, timerEventTime } from './timer-event-clock';
+import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, timerEventTime } from './timer-event-clock';
 import type { RecordingWindow } from '../streams/recording-transform';
 
 /** Active recording intervals on the native millisecond clock. Only located,
@@ -25,7 +25,10 @@ function timerSegments(events: readonly DataEvent[], bounds: RecordingWindow, co
     const starts = type === DataStartEvent.type;
 
     if (!isTimerEventType(type) || !Number.isFinite(event.timestamp)) return [];
-    const time = compatibility ? event.timestamp : timerEventTime(event, bounds.start);
+    const retained = compatibility ? undefined : preciseTimerTime(event);
+
+    if (retained !== undefined) requireTimerOffsetOnClock(event.timestamp, retained, bounds);
+    const time = compatibility ? event.timestamp : retained ?? timerEventTime(event, bounds.start);
 
     return compatibility || (time >= bounds.start && time <= bounds.end) ? [{ time, starts }] : [];
   }).sort((left, right) => left.time - right.time);

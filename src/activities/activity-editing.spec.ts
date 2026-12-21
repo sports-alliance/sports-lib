@@ -750,3 +750,45 @@ it('rejects incompatible precise timer offsets on both setters without invalidat
     expect(activity.hasStaleCalculations()).toBe(false);
   }
 });
+
+it.each(['push', 'splice', 'unshift', 'replace'] as const)('rolls back incompatible precise timer offsets inserted through held list %s', operation => {
+  const { activity, event, lap } = workout(60);
+
+  activity.setAllEvents([new DataStartEvent(0)]).recalculate();
+  const held = activity.getAllEvents(), original = held[0];
+  const curve = activity.powerCurve, maximum = lap.getStat(DataPowerMax.type);
+  const inherited = new DataStopEvent(0), foreign = new DataStartEvent(60000.000000000095 / 1000);
+
+  retainTimerTime(inherited, 0.125);
+  retainTimerTime(foreign, 60000.000000000095);
+  const before = JSON.stringify(activity.toJSON()), parent = JSON.stringify(event.toJSON());
+
+  for (const invalid of [inherited, foreign]) {
+    expect(() => activity.editAndRecalculate(() => {
+      if (operation === 'push') held.push(invalid);
+      else if (operation === 'splice') held.splice(0, 0, invalid);
+      else if (operation === 'unshift') held.unshift(invalid);
+      else held[0] = invalid;
+    })).toThrow('Invalid native timer offset');
+    expect(activity.getAllEvents()).toBe(held);
+    expect(held).toEqual([original]);
+    expect(held[0]).toBe(original);
+    expect(activity.powerCurve).toBe(curve);
+    expect(lap.getStat(DataPowerMax.type)).toBe(maximum);
+    expect(JSON.stringify(activity.toJSON())).toBe(before);
+    expect(JSON.stringify(event.toJSON())).toBe(parent);
+    expect(activity.hasStaleCalculations()).toBe(false);
+    expect(event.hasStaleCalculations()).toBe(false);
+  }
+
+  const stop = new DataStopEvent(30000.000000000073 / 1000);
+
+  retainTimerTime(stop, 30000.000000000073);
+  activity.editAndRecalculate(() => held.push(stop, new DataStartEvent(45), new DataStopEvent(90)));
+  expect(timerEventTime(activity.getStopEvents()[0], 0)).toBe(30000.000000000073);
+  expect(ActivityUtilities.getPowerCoverage(activity).coveredDurationSeconds).toBeCloseTo(45, 10);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())));
+
+  expect(timerEventTime(reopened.getStopEvents()[0], 0)).toBe(30000.000000000073);
+  expect(ActivityUtilities.getPowerCoverage(reopened)).toEqual(ActivityUtilities.getPowerCoverage(activity));
+});

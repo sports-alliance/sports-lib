@@ -1994,3 +1994,107 @@ it.each([3, 6, 19, 30])('retains explicit fractional support at verified %s Hz t
     expect(reopened.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(timer! * .25, 12);
   }
 });
+
+it.each([DataSpeed.type, DataPace.type])('replaces an omitted counter-derived %s consistently after a changed coordinate crop', speedType => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 3 }));
+
+  coordinates(a, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })));
+  a.addStream(Stream.fromSamples(DataDistance.type, points.map((point, i) => ({ ...point, value: i * 2 }))));
+  a.addLap(new Lap(new Date(0), new Date(4000), 1, LapTypes.Manual));
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataLatitudeDegrees.type, DataLongitudeDegrees.type, speedType] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.cropPrecise({ start: 500, end: 3500 });
+  expect(selected.getStat(DataDistance.type)?.getValue()).toBe(9);
+  expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(3, 10);
+  expect(samples(selected, DataPace.type).filter(point => point.validity === 'valid').map(point => point.value).every(value => Math.abs(value! - 1000 / 3) < 1e-8)).toBe(true);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+
+  for (const variant of [selected, reopened]) {
+    variant.editAndRecalculate(() => variant.setAllEvents([new DataStopEvent(.5), new DataStartEvent(1.5)]));
+    expect(variant.getStat(DataDistance.type)?.getValue()).toBe(6);
+    expect(variant.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(3, 10);
+    expect(variant.getLaps()[0].getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(3, 10);
+  }
+});
+
+it.each([false, true])('preserves counter-derived summaries after attaching an unrelated coordinate to a partial recording (summary=%s)', summary => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  a.addLap(new Lap(new Date(0), new Date(4000), 1, LapTypes.Manual));
+  generate(a);
+  const wire = JSON.parse(JSON.stringify(a.toJSON()));
+
+  if (summary) delete wire.streams;
+  const selected = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: [DataPace.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const pace = summary ? undefined : samples(selected, DataPace.type);
+
+  selected.editAndRecalculate(() => selected.addStream(Stream.fromSamples(DataLatitudeDegrees.type, points.map(point => ({ ...point, value: 0 })))));
+  expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+  expect(selected.getStat(DataMovingTime.type)?.getValue()).toBe(4);
+  expect(selected.getLaps()[0].getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+
+  if (pace) expect(samples(selected, DataPace.type)).toEqual(pace);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  expect(() => reopened.editAndRecalculate(() => reopened.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]))).toThrow('requires the original native distance');
+});
+
+it.each([DataSpeed.type, DataPace.type])('keeps independently counter-derived %s when retained coordinates change without the counter', speedType => {
+  const a = activity(4000);
+  const points = Array.from({ length: 17 }, (_, i) => ({ time: i * 250, value: i * .75 }));
+
+  coordinates(a, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })));
+  a.addStream(Stream.fromSamples(DataDistance.type, points.map((point, i) => ({ ...point, value: i * .5 }))));
+  a.addLap(new Lap(new Date(0), new Date(4000), 1, LapTypes.Manual));
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataLatitudeDegrees.type, DataLongitudeDegrees.type, speedType] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const previous = samples(selected, speedType);
+  const latitude = selected.getStream(DataLatitudeDegrees.type);
+
+  if (!isNativeStream(latitude)) throw new Error('Expected native latitude');
+  selected.editAndRecalculate(() => latitude.updateSample?.(latitude.getSamples()[7].id, longitudeForMeters(.05)));
+  expect(samples(selected, speedType)).toEqual(previous);
+  expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+  expect(selected.getLaps()[0].getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+  expect(() => EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())))).not.toThrow();
+});
+
+it('permits a deliberate measured speed removal during an effective timer edit with a retained counter', () => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map(point => ({ ...point, value: 4 }))));
+  generate(a);
+  a.editAndRecalculate(() => a.removeStream(DataSpeed.type).setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]));
+  expect(a.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
+  expect(a.hasStaleCalculations()).toBe(false);
+});
+
+it('permits clearing a coordinate-only selection and changing timer support in one batch', () => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: longitudeForMeters(i * 2) }));
+
+  coordinates(a, points.map(point => ({ ...point, value: 0 })), points);
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataLatitudeDegrees.type, DataLongitudeDegrees.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.editAndRecalculate(() => selected.clearStreams().setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]));
+  expect(selected.getAllStreams()).toHaveLength(0);
+  expect(selected.getStat(DataSpeedAvg.type)).toBeUndefined();
+  expect(selected.hasStaleCalculations()).toBe(false);
+});

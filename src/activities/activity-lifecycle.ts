@@ -4,7 +4,7 @@ import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, croppedSpeedOutputsToReplace } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -278,12 +278,12 @@ function timeProjectionEnd(duration: number): number {
   return duration + Math.max(Number.EPSILON, Math.abs(duration) * Number.EPSILON);
 }
 
-function cropStreams(activity: ActivityInterface, transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean, rejected?: boolean): StreamInterface[] {
+function cropStreams(activity: ActivityInterface, originals: readonly StreamInterface[], transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean, rejected?: boolean): StreamInterface[] {
   const duration = shiftRecordingTime(transform.window!.end, transform.shift);
   const size = Math.ceil(duration / 1000) + 1;
   const boundaries = precise ? nativeMovementCropBoundaries(activity, transform.window!, rejected) : undefined;
 
-  return activity.getAllStreams().map(stream => {
+  return originals.map(stream => {
     if (precise || isRawIBI(stream)) return transformRecording(stream, transform, size, timeProjectionEnd(duration), undefined, boundaries?.get(stream.type));
     const values = measurementGrid(activity, stream, startDate, endDate);
     const evidence = stream.getIntervalSupport?.();
@@ -339,9 +339,12 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   if (precise && whole) requireWholeMovementCropSources(activity);
   const transform = { window, shift: -start, rebaseDistance: precise };
   const assessment = precise ? assessCounterBeforeCrop(activity) : undefined;
-  const streams = cropStreams(activity, transform, startDate, endDate, precise, assessment);
   const sourceStreams = activity.getAllStreams();
-  validateReplacements(sourceStreams, streams);
+  const replacedSpeed = precise && !whole ? croppedSpeedOutputsToReplace(activity) : undefined;
+  const retainedStreams = replacedSpeed?.size ? sourceStreams.filter(stream => !replacedSpeed.has(stream.type)) : sourceStreams;
+  const streams = cropStreams(activity, retainedStreams, transform, startDate, endDate, precise, assessment);
+
+  validateReplacements(retainedStreams, streams);
   const events = cropEvents(activity, window, clock);
   const evidence = prepareEvidence(activity, transform);
 

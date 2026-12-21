@@ -2,9 +2,7 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { Stream, StreamIntervalSupport } from '../../streams/stream';
 import { filteredGrid, isNativeStream, legacyIntervalSupport } from '../../streams/stream-views';
-import { DataStartEvent } from '../../data/data.start-event';
-import { DataStopEvent } from '../../data/data.stop-event';
-import { DataStopAllEvent } from '../../data/data.stop-all-event';
+import { compatibilityTimerSegments } from '../../activities/active-recording-timeline';
 import { DataSpeed } from '../../data/data.speed';
 import { DataGrade } from '../../data/data.grade';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
@@ -75,34 +73,9 @@ function getSupport(stream: StreamInterface): Support | undefined {
   return restored;
 }
 
-/** Active elapsed-clock segments. A stop may close an interval, but never bridge a pause. */
+/** Compatibility-grid active seconds. Native calculations use the exact recording bounds. */
 export function activeDistanceSegments(activity: ActivityInterface, duration = (+activity.endDate - +activity.startDate) / 1000): Segment[] {
-  const end = Math.max(0, duration);
-
-  const events = activity
-    .getAllEvents()
-    .filter(
-      event =>
-        Number.isFinite(event.timestamp) &&
-        [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type].includes(event.getType())
-    )
-    .slice()
-    .sort((a, b) => a.timestamp - b.timestamp);
-  const segments: Segment[] = [];
-  let running = true,
-    start = 0;
-  for (const event of events) {
-    const time = Math.max(0, Math.min(end, event.timestamp));
-    if (event.getType() === DataStartEvent.type) {
-      if (!running) start = time;
-      running = true;
-    } else {
-      if (running && time > start) segments.push({ start, end: time });
-      running = false;
-    }
-  }
-  if (running && end > start) segments.push({ start, end });
-  return segments;
+  return compatibilityTimerSegments(activity.getAllEvents(), { start: 0, end: Math.max(0, duration) });
 }
 
 /** Endpoint-supported interval speeds. Missing readings never become stationary seconds. */

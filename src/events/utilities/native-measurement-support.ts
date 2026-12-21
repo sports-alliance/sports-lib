@@ -1,0 +1,69 @@
+import type { NativeSample } from '../../streams/native-stream';
+import { shiftRecordingTime } from '../../streams/recording-clock';
+import type { RecordingWindow } from '../../streams/recording-transform';
+
+/** Ordinary point/interval duration ownership on exact native timestamps.
+ * A missing-only position retains its timing evidence, but an omitted field
+ * cannot replace a supplied field at the same timestamp. HR and raw beats
+ * have their own duplicate and integration rules and must keep their observations. */
+export function ordinaryDurationOwners(samples: readonly NativeSample[]): NativeSample[] {
+  const owners: NativeSample[] = [];
+
+  for (const sample of samples) {
+    const previous = owners[owners.length - 1];
+
+    if (previous?.time !== sample.time) owners.push(sample);
+    else if (sample.validity !== 'missing' || previous.validity === 'missing') owners[owners.length - 1] = sample;
+  }
+
+  return owners;
+}
+
+/** Find the first active segment with positive possible overlap. A point at a
+ * shared stop/restart belongs to the new segment for forward ownership. */
+function firstOverlappingSegment(segments: readonly RecordingWindow[], time: number): number {
+  let left = 0, right = segments.length;
+
+  while (left < right) {
+    const middle = Math.floor((left + right) / 2);
+
+    if (segments[middle].end <= time) left = middle + 1;
+    else right = middle;
+  }
+
+  return left;
+}
+
+/** Clip supported measurements to ordered active recording segments. The caller
+ * supplies any inferred forward endpoint for an ordinary point; explicit
+ * measurement intervals (including retained crop support) own their own bounds.
+ * Family-specific numerical eligibility remains the caller's responsibility. */
+export function measurementSupport(sample: NativeSample, segments: readonly RecordingWindow[], pointEnd = sample.time): RecordingWindow[] {
+  if (sample.validity !== 'valid' || sample.value === null || !Number.isFinite(sample.value)) return [];
+
+  const interval = sample.evidence?.interval;
+
+  if (!interval) {
+    const segment = segments[firstOverlappingSegment(segments, sample.time)];
+
+    // A paused or foreign point cannot acquire duration at the next resume or leg.
+    if (!segment || sample.time < segment.start || !Number.isFinite(pointEnd)) return [];
+    const end = Math.min(pointEnd, segment.end);
+
+    return end > sample.time ? [{ start: sample.time, end }] : [];
+  }
+
+  const offset = interval.direction === 'ending' ? -interval.durationMs : 0;
+  const start = shiftRecordingTime(sample.time, interval.support?.startOffsetMs ?? offset);
+  const end = shiftRecordingTime(sample.time, interval.support?.endOffsetMs ?? offset + interval.durationMs);
+  const supported: RecordingWindow[] = [];
+
+  for (let index = firstOverlappingSegment(segments, start); index < segments.length && segments[index].start < end; index++) {
+    const segment = segments[index];
+    const left = Math.max(start, segment.start), right = Math.min(end, segment.end);
+
+    if (right > left) supported.push({ start: left, end: right });
+  }
+
+  return supported;
+}

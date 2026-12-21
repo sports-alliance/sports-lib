@@ -3,6 +3,8 @@ import { EventImporterSuuntoJSON } from './importer.suunto.json';
 import { EventImporterSuuntoSML } from './importer.suunto.sml';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import type { ActivityInterface } from '../../../../activities/activity.interface';
+import { activeRecordingSegments } from '../../../../activities/active-recording-timeline';
+import { measurementSupport } from '../../../utilities/native-measurement-support';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataIBI } from '../../../../data/data.ibi';
 import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
@@ -290,6 +292,30 @@ it.each([false,true])('keeps independently located pauses when contradictory sta
       expect(activity.getTimer()?.getValue()).toBeCloseTo(4);
       expect(ActivityUtilities.getPowerCoverage(activity).observedWorkKilojoules).toBeCloseTo(0.8);
     }
+  }
+});
+
+it('retains the exact inherited pause and fresh resume ownership on a fractional native leg', async () => {
+  const rows = [
+    { TimeISO8601: start, Events: [{ Activity: { ActivityType: 3 } }], Power: 200 },
+    { TimeISO8601: time('01.000125'), Events: [{ Pause: { State: true } }] },
+    { TimeISO8601: time('03.000125'), Events: [{ Activity: { ActivityType: 2 } }], Power: 200 },
+    { TimeISO8601: time('05.000125'), Power: 200 },
+    { TimeISO8601: time('07.000175'), Events: [{ Pause: { State: false } }], Power: 200 },
+    { TimeISO8601: time('09.000125'), Events: [{ Lap: { Type: 'Stop' } }], Power: 200 }
+  ];
+
+  const data = { Samples: rows.map(Sample => ({ Attributes: { 'suunto/sml': { Sample } } })) };
+
+  for (const selection of [undefined, [DataPower.type]]) {
+    const [first, second] = (await EventImporterSuuntoSML.getFromJSONString(JSON.stringify(data), options(selection))).getActivities();
+    const segments = activeRecordingSegments(second);
+    const power = native(second, DataPower.type).getSamples();
+
+    expect(activeRecordingSegments(first)).toEqual([{ start: 0.125, end: 1000.125 }]);
+    expect(segments).toEqual([{ start: 4000.175, end: 6000.125 }]);
+    expect(second.getAllEvents().map(event => event.timestamp)).toEqual([0, 4000.175 / 1000]);
+    expect(power.map(sample => measurementSupport(sample, segments, 5000.175))).toEqual([[], [], [{ start: 4000.175, end: 5000.175 }], []]);
   }
 });
 

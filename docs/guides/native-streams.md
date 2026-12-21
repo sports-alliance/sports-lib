@@ -47,6 +47,17 @@ can hold a verified or nominal acquisition declaration and explicit discontinuit
 layout is regular only if the stored timestamps can be exactly reconstructed from the start and period. Otherwise,
 the stream retains a compact timestamp array. Recording frequency alone does not establish acquisition frequency.
 
+The shared native calculation foundation uses exact activity bounds and the located timer events to identify active
+segments. A leg-start timer marker uses the precise activity start. Confirmed source pause endpoints can recover the precision
+of a matching timer event. Aggregate timer totals and recording breaks do not locate pauses. Ordinary duration ownership uses the last
+supplied field at an identical native timestamp, including zero and explicit invalidity. A missing field cannot replace a
+supplied observation. HR and raw beat calculations retain their separate ownership policies.
+
+An ordinary point can support forward duration only within the active segment containing its timestamp. A reading obtained
+during a pause cannot supply duration after resume, and a point at the activity endpoint has no forward duration. Explicit
+starting or ending intervals use their recorded support, including retained crop bounds, clipped to their actual active
+and activity-leg overlap. The original observation and its evidence remain independent of these calculation bounds.
+
 ## Compatibility and custom views
 
 Existing `getData()` and `activity.getStreamData(type)` keep the legacy nearest-second grid. The boolean filtering

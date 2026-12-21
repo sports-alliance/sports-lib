@@ -11,7 +11,7 @@ import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import type { DataPositionInterface } from '../../data/data.position.interface';
 import { DataSpeed } from '../../data/data.speed';
 import { GeoLibAdapter } from '../../geodesy/adapters/geolib.adapter';
-import { cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeSampleInput, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
+import { cumulativeContinuity, cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeSampleInput, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { projectIntervalSupport } from '../../streams/stream-internal';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
@@ -479,7 +479,7 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
     const point = { time: sample.time, sample, source: sample.evidence?.sourceId ?? timing?.sourceId,
       sensor: sample.evidence?.sensorId ?? timing?.sensorId, breakBefore: sample.evidence?.discontinuityBefore };
 
-    if (sample.validity === 'missing') {
+    if (cumulativeContinuity(sample) === 'omitted') {
       if (point.breakBefore) pendingBreak = point;
       continue;
     }

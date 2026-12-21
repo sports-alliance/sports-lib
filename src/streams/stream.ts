@@ -518,8 +518,8 @@ export class Stream implements StreamInterface {
     if (index < 0) throw new RangeError('Unknown sample identity');
     const prior = samples[index];
 
-    const evidence = prior.evidence?.sourceValue === undefined && prior.evidence?.movementCropRole !== 'non-owner' ? prior.evidence :
-      { ...prior.evidence, sourceValue: undefined, movementCropRole: prior.evidence?.movementCropRole === 'non-owner' ? undefined : prior.evidence?.movementCropRole };
+    const evidence = prior.evidence?.sourceValue === undefined && prior.evidence?.relativeCounterValue === undefined && prior.evidence?.movementCropRole !== 'non-owner' ? prior.evidence :
+      { ...prior.evidence, sourceValue: undefined, relativeCounterValue: undefined, movementCropRole: prior.evidence?.movementCropRole === 'non-owner' ? undefined : prior.evidence?.movementCropRole };
 
     samples[index] = { ...prior, value, validity, origin: 'edited', evidence };
     this.commitSampleEdit(samples, this.nextEditId, false);
@@ -601,8 +601,8 @@ export class Stream implements StreamInterface {
       const changedValue = prior && (!Object.is(prior.value, input.value) || validity !== prior.validity);
 
       return { ...input, id, validity, origin: sameValue && validity === prior?.validity ? prior.origin : 'edited' as const,
-        evidence: changedValue && (evidence?.sourceValue !== undefined || evidence?.movementCropRole === 'non-owner') ?
-          { ...evidence, sourceValue: undefined, movementCropRole: evidence?.movementCropRole === 'non-owner' ? undefined : evidence?.movementCropRole } : evidence };
+        evidence: changedValue && (evidence?.sourceValue !== undefined || evidence?.relativeCounterValue !== undefined || evidence?.movementCropRole === 'non-owner') ?
+          { ...evidence, sourceValue: undefined, relativeCounterValue: undefined, movementCropRole: evidence?.movementCropRole === 'non-owner' ? undefined : evidence?.movementCropRole } : evidence };
     });
 
     const changesClock = samples.length !== priorSamples.length || samples.some((sample, index) => sample.id !== priorSamples[index]?.id || sample.time !== priorSamples[index]?.time);

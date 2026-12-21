@@ -2655,3 +2655,66 @@ it.each([null, NaN])('restores explicit interval support equally before or after
     expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON()))).getStat(DataPowerWork.type)?.getValue()).toBe(1);
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('promotes an edited tied alternate after a later rebase without losing its actual edited basis (%s)', type => {
+  for (const bulk of [false, true]) {
+    const a = activity(3000);
+    const values = [100, 102, 105, 107, 109], times = [0, 1000, 1000, 2000, 3000];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, index) => ({ id: index, time: times[index], value }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end: 3000 });
+    const counter = a.getStream(type);
+
+    if (!isNativeStream(counter)) throw new Error('Expected native counter');
+    a.editAndRecalculate(() => bulk ? counter.replaceSamples?.(counter.getSamples().map(sample => sample.id === 1 ? { ...sample, value: 3 } : sample)) : counter.updateSample?.(1, 3));
+    a.cropPrecise({ start: 1000, end: 3000 });
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    for (const variant of [a, reopened]) {
+      if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+      const stream = variant.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native counter');
+      const alternate = stream.getSamples().find(sample => sample.id === 1)!;
+      expect(alternate).toMatchObject({ value: -2, origin: 'edited', evidence: { relativeCounterValue: 3 } });
+      expect(alternate.evidence?.sourceValue).toBeUndefined();
+      variant.editAndRecalculate(() => bulk ? stream.replaceSamples?.(stream.getSamples().filter(sample => sample.id !== 2)) : stream.removeSample?.(2));
+      expect(variant.getStat(type)?.getValue()).toBe(6);
+      variant.cropPrecise({ start: 0, end: 2000 });
+      expect(variant.getStat(type)?.getValue()).toBe(6);
+      const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON())));
+
+      if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+      const current = restored.getStream(type);
+
+      if (!isNativeStream(current)) throw new Error('Expected native counter');
+      restored.editAndRecalculate(() => bulk ? current.replaceSamples?.(current.getSamples().map(sample => sample.id === 1 ? { ...sample, value: -2 } : sample)) : current.updateSample?.(1, -2));
+      expect(current.getSamples().find(sample => sample.id === 1)?.evidence?.relativeCounterValue).toBeUndefined();
+      expect(restored.getStat(type)?.getValue()).toBe(2);
+    }
+  }
+});
+
+it.each([DataDistance.type, DataGNSSDistance.type])('reconciles separated counter bases when an invalid field becomes an omission (%s)', type => {
+  for (const bulk of [false, true]) {
+    const a = activity(3000);
+
+    a.addStream(Stream.fromSamples(type, [100, -2, 105, 107].map((value, index) => ({ id: index, time: index * 1000, value }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end: 3000 });
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    for (const variant of [a, reopened]) {
+      if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+      const counter = variant.getStream(type);
+
+      if (!isNativeStream(counter)) throw new Error('Expected native counter');
+      expect(variant.getStat(type)?.getValue()).toBe(2);
+      variant.editAndRecalculate(() => bulk ? counter.replaceSamples?.(counter.getSamples().map(sample => sample.id === 1 ? { ...sample, value: null, validity: 'missing' } : sample)) : counter.updateSample?.(1, null));
+      expect(variant.getStat(type)?.getValue()).toBe(7);
+      expect(counter.getSamples().find(sample => sample.id === 1)?.validity).toBe('missing');
+      expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON()))).getStat(type)?.getValue()).toBe(7);
+    }
+  }
+});

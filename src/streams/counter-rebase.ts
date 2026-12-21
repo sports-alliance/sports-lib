@@ -1,5 +1,5 @@
 import { acquisitionProjection } from './recording-clock';
-import { cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeTimingEvidence, type SampleId } from './native-stream';
+import { cumulativeContinuity, cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeTimingEvidence, type SampleId } from './native-stream';
 
 interface CounterSource {
   sourceId?: string;
@@ -29,8 +29,12 @@ function* counterGroups(ordered: readonly NativeSample[], source: CounterSource,
 function rebasedCounter(sample: NativeSample, offset: number | undefined, rebased: boolean, boundary?: 'source' | 'reset'): NativeSample {
   if (offset === undefined && !boundary && !sample.evidence?.counterResetBefore) return sample;
 
-  const evidence = { ...sample.evidence, sourceValue: sample.evidence?.cropBoundary ? undefined : sample.evidence?.sourceValue ?? (rebased ? undefined : sample.value ?? undefined),
-    counterResetBefore: boundary === 'reset' ? true as const : undefined };
+  const sourceValue = sample.evidence?.cropBoundary ? undefined : sample.evidence?.sourceValue ?? (rebased ? undefined : sample.value ?? undefined);
+
+  const relativeCounterValue = rebased && sample.origin === 'edited' && sourceValue === undefined && !sample.evidence?.cropBoundary && eligibleCumulativeSample(sample) ?
+    sample.evidence?.relativeCounterValue ?? sample.value : undefined;
+
+  const evidence = { ...sample.evidence, sourceValue, relativeCounterValue, counterResetBefore: boundary === 'reset' ? true as const : undefined };
 
   if (boundary === 'source') evidence.discontinuityBefore = true;
 
@@ -115,7 +119,7 @@ function* counterSections(ordered: readonly NativeSample[], source: CounterSourc
     for (let index = first; index < next; index++) section.push(ordered[index]);
     previous = row;
 
-    if (previousBasis && owner && !eligibleCumulativeSample(owner)) {
+    if (previousBasis && cumulativeContinuity(owner) === 'interruption') {
       yield section;
       section = [];
     }
@@ -170,7 +174,10 @@ function restoredCounterSection(section: readonly NativeSample[], offsets: Reado
       value = sample.value + basis;
     }
 
-    restored.push({ ...sample, value, evidence: sample.evidence && { ...sample.evidence, counterResetBefore: undefined } });
+    const relativeCounterValue = sample.origin === 'edited' && originalValue === undefined && !sample.evidence?.cropBoundary && eligibleCumulativeSample(sample) ?
+      sample.evidence?.relativeCounterValue ?? sample.value : undefined;
+
+    restored.push({ ...sample, value, evidence: sample.evidence || relativeCounterValue !== undefined ? { ...sample.evidence, relativeCounterValue, counterResetBefore: undefined } : undefined });
   }
 
   return restored;
@@ -181,7 +188,7 @@ function restoredCounterSection(section: readonly NativeSample[], offsets: Reado
  * preserved, and an unresolved section cannot block other safe sections. */
 export function reconcileCounterResets(samples: readonly NativeSample[], original: readonly NativeSample[], timing: NativeTimingEvidence | undefined, clockChanged: boolean): readonly NativeSample[] {
   if (!original.some(sample => sample.evidence?.sourceValue !== undefined) || !original.some(sample => sample.evidence?.counterResetBefore ||
-    sample.validity !== 'missing' && !eligibleCumulativeSample(sample))) return samples;
+    cumulativeContinuity(sample) === 'interruption')) return samples;
 
   const source = timing ?? {};
 
@@ -204,7 +211,7 @@ export function reconcileCounterResets(samples: readonly NativeSample[], origina
     const rebased = rebaseCounterSections(restored, source, position, { rebased: true, boundarySamples: restored.filter(sample => sample.evidence?.cropBoundary) });
 
     const changedBoundary = rebased.some((sample, index) => sample.evidence?.counterResetBefore !== section[index].evidence?.counterResetBefore ||
-      eligibleCumulativeSample(section[index]) !== eligibleCumulativeSample(previous.get(sample.id)));
+      cumulativeContinuity(section[index]) !== cumulativeContinuity(previous.get(sample.id)));
 
     if (clockChanged || changedBoundary) for (const sample of rebased) replacements.set(sample.id, sample);
   }

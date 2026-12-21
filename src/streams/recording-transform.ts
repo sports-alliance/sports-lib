@@ -230,7 +230,7 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
       return resolved === undefined ? sample.time : shiftRecordingTime(resolved, shift);
     };
 
-    const rebased = samples.some(sample => sample.evidence?.sourceValue !== undefined || sample.evidence?.counterResetBefore ||
+    const rebased = samples.some(sample => sample.evidence?.sourceValue !== undefined || sample.evidence?.relativeCounterValue !== undefined || sample.evidence?.counterResetBefore ||
       sample.evidence?.cropBoundary && !movementCrop?.boundarySamples.some(boundary => boundary.id === sample.id));
 
     if (movementCrop?.counterSource) return rebaseCounterSections(retained, movementCrop.counterSource, position,

@@ -38,6 +38,9 @@ export interface SampleEvidence {
   readonly sourceTime128?: number;
   /** Original value when a cumulative measurement has been rebased. */
   readonly sourceValue?: number;
+  /** Independently edited relative counter value before a subsequent rebase.
+   * This value has its own relative basis and is not an original raw counter. */
+  readonly relativeCounterValue?: number;
   /** Calculated endpoint of a credible movement interval retained by a precise crop. */
   readonly cropBoundary?: true;
   /** Original movement ownership retained when another source-row member is clipped away. */
@@ -66,16 +69,23 @@ export interface SampleEvidence {
 /** Last supplied cumulative field wins; a repair cannot replace an original
  * supplied observation at the same resolved position. */
 export function cumulativeSampleOwner(previous: NativeSample | undefined, candidate: NativeSample): NativeSample | undefined {
-  if (candidate.validity === 'missing' || candidate.origin === 'repaired' && previous && previous.origin !== 'repaired') return previous;
+  if (cumulativeContinuity(candidate) === 'omitted' || candidate.origin === 'repaired' && previous && previous.origin !== 'repaired') return previous;
 
   return candidate;
 }
 
-/** A relative counter value may be negative after rebasing a tied alternative.
- * Its current original nonnegative source value still establishes eligibility. */
+/** Missing fields are omitted, independently supplied invalid readings break
+ * continuity, and a rebased alternate keeps its independently supplied value's
+ * eligibility. Explicit source breaks remain independent of field validity. */
+export function cumulativeContinuity(sample?: NativeSample): 'omitted' | 'interruption' | 'measurement' {
+  if (!sample || sample.validity === 'missing' || sample.evidence?.movementCropRole === 'non-owner') return 'omitted';
+
+  return sample.validity === 'valid' && sample.origin !== 'repaired' && sample.value !== null && Number.isFinite(sample.value) &&
+    (sample.evidence?.sourceValue ?? sample.evidence?.relativeCounterValue ?? sample.value) >= 0 ? 'measurement' : 'interruption';
+}
+
 export function eligibleCumulativeSample(sample?: NativeSample): sample is NativeSample & { value: number } {
-  return !!sample && sample.validity === 'valid' && sample.origin !== 'repaired' && sample.value !== null && Number.isFinite(sample.value) &&
-    (sample.evidence?.sourceValue ?? sample.value) >= 0;
+  return cumulativeContinuity(sample) === 'measurement';
 }
 
 /** An input observation. Equal elapsed times retain input order. */
@@ -194,7 +204,7 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   const ownedInterval: SampleEvidence['interval'] = intervalFields && Object.freeze(intervalSupport ? { ...intervalFields, support: intervalSupport } : intervalFields);
 
   const owned = {
-    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'timestampEdited', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue', 'cropBoundary', 'acquisitionSourceTimeMs', 'movementCropRole', 'counterResetBefore']),
+    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'timestampEdited', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue', 'relativeCounterValue', 'cropBoundary', 'acquisitionSourceTimeMs', 'movementCropRole', 'counterResetBefore']),
     interval: ownedInterval,
     coordinateQuality: coordinateQuality && Object.freeze(copyFields(coordinateQuality, ['horizontalAccuracy', 'verticalAccuracy', 'hdop', 'vdop', 'pdop', 'satellites', 'fix']))
   };
@@ -215,6 +225,8 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   }
 
   if (owned.sourceValue !== undefined && !Number.isFinite(owned.sourceValue)) throw new RangeError('Invalid original source value');
+
+  if (owned.relativeCounterValue !== undefined && (!Number.isFinite(owned.relativeCounterValue) || owned.sourceValue !== undefined || owned.cropBoundary)) throw new RangeError('Invalid rebased relative counter measurement');
 
   if (owned.timestampEdited !== undefined && owned.timestampEdited !== true) throw new RangeError('Invalid timestamp edit evidence');
 
@@ -363,7 +375,7 @@ class ScalarSampleEvidence {
   constructor(private readonly length: number) {}
 
   add(index: number, evidence: SampleEvidence): boolean {
-    if (evidence.timestampEdited !== undefined || evidence.cropBoundary !== undefined || evidence.acquisitionSourceTimeMs !== undefined || evidence.movementCropRole !== undefined || evidence.counterResetBefore !== undefined) return false;
+    if (evidence.timestampEdited !== undefined || evidence.cropBoundary !== undefined || evidence.acquisitionSourceTimeMs !== undefined || evidence.movementCropRole !== undefined || evidence.counterResetBefore !== undefined || evidence.relativeCounterValue !== undefined) return false;
     const { sourceCounter, sourceTime128, coordinateQuality, sensorId, sourceTrackId, sourceLapId, segmentId, sourceRecordId, sourceSnapshotId, sourceClockTimeMs } = evidence;
 
     // Ordinary TCX track ownership is dense. Retain the identifiers without a per-observation object.
@@ -555,7 +567,7 @@ export class NativeObservations {
 
         if (evidence?.timestampEdited !== undefined) throw new RangeError('Invalid timestamp edit evidence');
 
-        if (evidence?.cropBoundary !== undefined || evidence?.movementCropRole !== undefined || evidence?.counterResetBefore !== undefined) throw new RangeError('Invalid movement crop boundary origin');
+        if (evidence?.cropBoundary !== undefined || evidence?.movementCropRole !== undefined || evidence?.counterResetBefore !== undefined || evidence?.relativeCounterValue !== undefined) throw new RangeError('Invalid movement crop boundary origin');
 
         if (evidence?.acquisitionSourceTimeMs !== undefined && !this.timing?.acquisitionClock?.rebase || this.timing?.acquisitionClock?.rebase && acquisitionSourceTime({ time, evidence }, this.timing.acquisitionClock) === undefined)
           throw new RangeError('Invalid retained acquisition association');
@@ -652,6 +664,8 @@ export class NativeObservations {
       if (inputEvidence?.cropBoundary && origin !== 'calculated' && origin !== 'edited') throw new RangeError('Invalid movement crop boundary origin');
 
       if (inputEvidence?.counterResetBefore !== undefined && (recordingType !== DataDistance.type && recordingType !== DataGNSSDistance.type || !this.timing?.activityBounds)) throw new RangeError('Invalid inferred counter reset');
+
+      if (inputEvidence?.relativeCounterValue !== undefined && (origin !== 'edited' || recordingType !== DataDistance.type && recordingType !== DataGNSSDistance.type || !this.timing?.activityBounds || validity !== 'valid')) throw new RangeError('Invalid rebased relative counter measurement');
 
       if (inputEvidence?.movementCropRole !== undefined) {
         const coordinate = recordingType === DataLatitudeDegrees.type || recordingType === DataLongitudeDegrees.type;

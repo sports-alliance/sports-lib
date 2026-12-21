@@ -238,3 +238,13 @@ it.each(['starting', 'ending'] as const)('retains a clipped %s interval independ
   reopened.updateSample?.('interval', 250);
   expect(reopened.getSamples()[0].evidence?.interval).toEqual(sample.evidence?.interval);
 });
+
+it('rejects relative counter evidence outside an actual edited counter recording', () => {
+  const timing = { activityBounds: { start: 0, end: 1000 } };
+  const sample = { time: 0, value: -2, origin: 'edited' as const, evidence: { relativeCounterValue: 3 } };
+
+  expect(() => Stream.fromSamples('Power', [sample], timing)).toThrow('relative counter measurement');
+  expect(() => Stream.fromSamples('Distance', [sample])).toThrow('relative counter measurement');
+  expect(() => Stream.fromSamples('Distance', [{ ...sample, origin: 'recorded' }], timing)).toThrow('relative counter measurement');
+  expect(() => Stream.fromSamples('Distance', [{ ...sample, evidence: { ...sample.evidence, sourceValue: 103 } }], timing)).toThrow('relative counter measurement');
+});

@@ -56,7 +56,11 @@ export * from './events/adapters/exporters/exporter.gpx';
 export * from './events/adapters/exporters/exporter.interface';
 export * from './events/adapters/exporters/exporter.json';
 export * from './events/adapters/file-type.enum';
-export * from './events/adapters/importers/fit/importer.fit';
+
+export { EventImporterFIT } from './events/adapters/importers/fit/fit-importer';
+
+export type { FITFileActivityEvent } from './events/adapters/importers/fit/fit-importer';
+
 export * from './events/adapters/importers/gpx/importer.gpx';
 export * from './events/adapters/importers/json/importer.json';
 
@@ -68,7 +72,10 @@ export * from './events/event.interface';
 export * from './events/event.json.interface';
 export { EventSummary } from './events/event-summary';
 export type { EventSummaryJSONInterface } from './events/event-summary';
-export * from './events/utilities/activity.utilities';
+
+// Named exports keep shared lazy FIT dependencies out of unrelated browser bundles.
+export { ActivityUtilities } from './events/utilities/activity.utilities';
+
 export { analyzeActivityRR } from './events/utilities/activity-rr';
 export * from './events/utilities/rr-analysis';
 export { RRHeartRateFilter, filterRRHeartRate } from './events/utilities/rr-heart-rate';
@@ -80,7 +87,9 @@ export * from './events/utilities/three-dimensional-capacity';
 export * from './events/utilities/three-dimensional-impulse-response';
 export * from './events/utilities/three-dimensional-impulse-response-calibration';
 export * from './events/utilities/helpers';
-export * from './geodesy/adapters/geolib.adapter';
+
+export { GeoLibAdapter } from './geodesy/adapters/geolib.adapter';
+
 export * from './id/id.class.interface';
 export * from './intensity-zones/intensity-zones.interface';
 export * from './intensity-zones/intensity-zones.json.interface';
@@ -99,7 +108,11 @@ export * from './stats/stats.class.interface';
 export * from './stats/stats.utilities';
 export * from './streams/compressed.stream.interface';
 export * from './streams/stream.filter.interface';
-export * from './streams/stream';
+
+export { Stream } from './streams/stream';
+
+export type { NativeStream, StreamJSONInterface, StreamIntervalSupport } from './streams/stream';
+
 export { IBIStream } from './streams/ibi-stream';
 export * from './streams/stream.interface';
 

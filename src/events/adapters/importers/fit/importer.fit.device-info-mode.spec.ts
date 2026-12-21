@@ -3,7 +3,8 @@ import * as path from 'path';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { Device } from '../../../../activities/devices/device';
 import { DeviceInterface } from '../../../../activities/devices/device.interface';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
+import { FITActivityReader } from './fit-activity-reader';
 
 const signatureWithoutTimestamp = (device: DeviceInterface): string => {
   return JSON.stringify([
@@ -93,7 +94,7 @@ describe('EventImporterFIT Device Info Mode', () => {
       createDevice('heart rate', 'HRM', 1, '2024-01-01T10:00:06.000Z')
     ];
 
-    const compacted = (EventImporterFIT as any).compactDeviceInfosByRuns(devices) as DeviceInterface[];
+    const compacted = FITActivityReader['compactDeviceInfosByRuns'](devices);
 
     expect(compacted.map(device => device.timestamp?.toISOString())).toEqual([
       '2024-01-01T10:00:00.000Z',
@@ -125,7 +126,7 @@ describe('EventImporterFIT Device Info Mode', () => {
     }
     const originalJSON = devices.map(device => device.toJSON());
 
-    const compacted = (EventImporterFIT as any).compactDeviceInfosByRuns(devices) as DeviceInterface[];
+    const compacted = FITActivityReader['compactDeviceInfosByRuns'](devices);
 
     expect(compacted).toEqual([0, 1, 2, 4, 6, 8, 10, 11].map(index => devices[index]));
     expect(devices.map(device => device.toJSON())).toEqual(originalJSON);
@@ -153,7 +154,7 @@ describe('EventImporterFIT Device Info Mode', () => {
       timestamp: '2024-01-02T10:30:00.000Z'
     };
 
-    const selection = (EventImporterFIT as any).selectActivityDeviceInfos(
+    const selection = FITActivityReader['selectActivityDeviceInfos'](
       [untimestampedCreator, untimestampedAccessory, timedAccessory, outOfRangeDevice],
       new Date('2024-01-01T10:00:00.000Z'),
       new Date('2024-01-01T11:00:00.000Z')

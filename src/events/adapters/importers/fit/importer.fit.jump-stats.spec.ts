@@ -1,4 +1,4 @@
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { Activity } from '../../../../activities/activity';
 import { ActivityTypes } from '../../../../activities/activity.types';
 import { Creator } from '../../../../creators/creator';

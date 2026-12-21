@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { DataBatteryConsumption } from '../../../../data/data.battery-consumption';
 import { DataBatteryLifeEstimation } from '../../../../data/data.battery-life-estimation';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';

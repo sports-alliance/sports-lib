@@ -1,7 +1,7 @@
 import { EventImporterGPX } from './events/adapters/importers/gpx/importer.gpx';
 import { EventInterface } from './events/event.interface';
 import { EventImporterTCX } from './events/adapters/importers/tcx/importer.tcx';
-import { EventImporterFIT } from './events/adapters/importers/fit/importer.fit';
+import { EventImporterFIT } from './events/adapters/importers/fit/fit-importer';
 import { EventImporterSuuntoJSON } from './events/adapters/importers/suunto/importer.suunto.json';
 import { EventImporterJSON } from './events/adapters/importers/json/importer.json';
 import { EventJSONInterface } from './events/event.json.interface';

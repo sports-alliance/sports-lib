@@ -8,7 +8,7 @@ import { DataPowerCurve } from '../../data/data.power-curve';
 // @ts-ignore
 import { ActivityTypes } from '../../activities/activity.types';
 import { ActivityUtilities } from './activity.utilities';
-import { EventImporterFIT } from '../adapters/importers/fit/importer.fit';
+import { EventImporterFIT } from '../adapters/importers/fit/fit-importer';
 import { DataAirPowerAvg } from '../../data/data.air-power-avg';
 import { DataAirPowerMin } from '../../data/data.air-power-min';
 import { DataAirPowerMax } from '../../data/data.air-power-max';

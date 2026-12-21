@@ -1,5 +1,6 @@
 import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
+import { FITActivityReader } from './fit-activity-reader';
 import { EventImporterJSON } from '../json/importer.json';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { ActivityInterface } from '../../../../activities/activity.interface';
@@ -104,12 +105,10 @@ describe('FIT session bounds without duration summaries', () => {
 });
 
 describe('FIT session record-bound recovery', () => {
-  const internals = EventImporterFIT as unknown as { getActivityFromSessionObject(
-    session: any, file: any, options: ActivityParsingOptions, index: number): ActivityInterface };
   const records = (seconds: number[]) => seconds.map(second => ({ timestamp: at(second) }));
   const session = (fields: Record<string, unknown> = {}) => ({ sport: 'walking', laps: [], ...fields });
   const resolve = (leg: any, otherLegs: any[] = [], fileRecords = records([0, 120])) =>
-    internals.getActivityFromSessionObject(leg, { sessions: [leg, ...otherLegs], records: fileRecords },
+    FITActivityReader['getActivityFromSessionObject'](leg, { sessions: [leg, ...otherLegs], records: fileRecords },
       new ActivityParsingOptions({ generateUnitStreams: false }), 0);
 
   it('preserves valid quiet time before and after a single session recording', () => {
@@ -178,7 +177,8 @@ describe('FIT session record-bound recovery', () => {
 
   it('honors a caller-supplied duration limit when validating explicit bounds', () => {
     const leg = session({ start_time: at(0), timestamp: at(30 * 86400) });
-    const activity = internals.getActivityFromSessionObject(leg, { sessions: [leg], records: [] },
+
+    const activity = FITActivityReader['getActivityFromSessionObject'](leg, { sessions: [leg], records: [] },
       new ActivityParsingOptions({ maxActivityDurationDays: 31 }), 0);
     expect([activity.startDate, activity.endDate]).toEqual([at(0), at(30 * 86400)]);
   });

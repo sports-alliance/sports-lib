@@ -1,7 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { DataPower } from '../../data/data.power';
-import { EventImporterFIT } from '../adapters/importers/fit/importer.fit';
+import { EventImporterFIT } from '../adapters/importers/fit/fit-importer';
 import {
   calculateThreeDimensionalImpulseResponse,
   calculateThreeDimensionalStrain,

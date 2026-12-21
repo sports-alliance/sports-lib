@@ -25,7 +25,7 @@ import {
   DataStaminaMax,
   DataStaminaMin
 } from '../../../../data/data.stamina';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 
 const finiteNumbers = (values: unknown[]): number[] =>
   values.filter((value): value is number => Number.isFinite(value));

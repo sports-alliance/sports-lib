@@ -1,5 +1,5 @@
 import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { EventImporterJSON } from '../json/importer.json';
 import { ActivityParsingOptions, ActivityParsingOptionsInput } from '../../../../activities/activity-parsing-options';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';

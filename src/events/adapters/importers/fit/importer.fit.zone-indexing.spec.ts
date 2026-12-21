@@ -1,4 +1,4 @@
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { DataHeartRateZoneOneDuration } from '../../../../data/data.heart-rate-zone-one-duration';
 import { DataHeartRateZoneTwoDuration } from '../../../../data/data.heart-rate-zone-two-duration';
 import { DataPowerZoneOneDuration } from '../../../../data/data.power-zone-one-duration';

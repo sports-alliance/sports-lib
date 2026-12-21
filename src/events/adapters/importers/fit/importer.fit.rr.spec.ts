@@ -1,4 +1,5 @@
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
+import { FITActivityReader } from './fit-activity-reader';
 import { Activity } from '../../../../activities/activity';
 import { ActivityTypes } from '../../../../activities/activity.types';
 import { Creator } from '../../../../creators/creator';
@@ -11,14 +12,11 @@ import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { EventImporterJSON } from '../json/importer.json';
 import { filterRRHeartRate } from '../../../utilities/rr-heart-rate';
 
-const importer = EventImporterFIT as unknown as {
-  getIBIStreamForActivity(records: { time: number[] }[], start: Date, activity: Activity): IBIStream;
-};
 
 describe('FIT R-R timing', () => {
   it('retains end-crossing intervals for clipped leg coverage, excluding partial beats', () => {
     const activity = new Activity(new Date(100), new Date(2000), ActivityTypes.Running, new Creator('Synthetic'));
-    activity.addStream(importer.getIBIStreamForActivity([{ time: [0.8, 0.8, 0.8] }], new Date(0), activity));
+    activity.addStream(FITActivityReader['getIBIStreamForActivity']([{ time: [0.8, 0.8, 0.8] }], new Date(0), activity));
     expect(analyzeActivityRR(activity)!.summary).toMatchObject({ intervalCount: 1, coveragePercentage: 100 });
     expect(activity.getStreamDataByDuration('IBI').map(sample => sample.time)).toEqual([700, 1500, 2300]);
   });
@@ -91,7 +89,7 @@ describe('FIT R-R timing', () => {
 
   it('preserves multisport leg offsets without advancing the clock for padding', () => {
     const activity = new Activity(new Date(1000), new Date(2000), ActivityTypes.Running, new Creator('Synthetic'));
-    const stream: IBIStream = importer.getIBIStreamForActivity([{ time: [1, 65.535, 1] }], new Date(0), activity);
+    const stream: IBIStream = FITActivityReader['getIBIStreamForActivity']([{ time: [1, 65.535, 1] }], new Date(0), activity);
     expect(stream.getData()).toEqual([1000]);
     expect(stream.getStreamDataByDuration()).toEqual([{ time: 1000, value: 1000 }]);
     activity.addStream(stream);
@@ -99,7 +97,7 @@ describe('FIT R-R timing', () => {
   });
   it('ignores legacy numeric padding without inventing a gap or invalid observation', () => {
     const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Running, new Creator('Synthetic'));
-    activity.addStream(importer.getIBIStreamForActivity([{ time: [0.8, 65.535, 0.9] }], new Date(0), activity));
+    activity.addStream(FITActivityReader['getIBIStreamForActivity']([{ time: [0.8, 65.535, 0.9] }], new Date(0), activity));
     expect(analyzeActivityRR(activity)!.summary).toMatchObject({
       intervalCount: 2,
       invalidIntervalCount: 0,
@@ -111,7 +109,7 @@ describe('FIT R-R timing', () => {
   });
   it('still treats recorded zero intervals as invalid adjacency barriers', () => {
     const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Running, new Creator('Synthetic'));
-    activity.addStream(importer.getIBIStreamForActivity([{ time: [0.8, 0, 0.9] }], new Date(0), activity));
+    activity.addStream(FITActivityReader['getIBIStreamForActivity']([{ time: [0.8, 0, 0.9] }], new Date(0), activity));
     expect(analyzeActivityRR(activity)!.summary).toMatchObject({
       intervalCount: 2,
       invalidIntervalCount: 1,

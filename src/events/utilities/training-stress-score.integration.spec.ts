@@ -28,7 +28,7 @@ import { ActivityUtilities } from './activity.utilities';
 import { TssCalculator, type TssSample } from './tss/tss-calculator';
 import * as fs from 'fs';
 import * as path from 'path';
-import { EventImporterFIT } from '../adapters/importers/fit/importer.fit';
+import { EventImporterFIT } from '../adapters/importers/fit/fit-importer';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 
 const creator = new Creator('test');

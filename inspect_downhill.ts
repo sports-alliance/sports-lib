@@ -1,5 +1,5 @@
 
-import { EventImporterFIT } from './src/events/adapters/importers/fit/importer.fit';
+import { EventImporterFIT } from './src/events/adapters/importers/fit/fit-importer';
 import * as fs from 'fs';
 
 const filePath = '/Users/dimitrios/Projects/fit-parser/examples/downhill.fit';

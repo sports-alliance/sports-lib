@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { ActivityTypes } from '../../../../activities/activity.types';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 

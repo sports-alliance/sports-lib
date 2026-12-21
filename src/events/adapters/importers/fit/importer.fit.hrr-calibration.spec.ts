@@ -5,7 +5,7 @@ import { DataTrainingStressScore } from '../../../../data/data.training-stress-s
 import { DataTrainingStressScoreMethod } from '../../../../data/data.training-stress-score-method';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { EventImporterJSON } from '../json/importer.json';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 
 const field = (number: number, value: number, baseType = FitBaseType.Uint8) => ({
   number,

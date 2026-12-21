@@ -1,15 +1,14 @@
 import { getPoolLengthEvidence } from './fit-pool-evidence';
-import { EventImporterFIT } from './importer.fit';
+import { FITActivityReader } from './fit-activity-reader';
 
 // Exercise the same decoded-field readers used by the importer; no source files.
-const importer = EventImporterFIT as any;
 const read = {
-  number: importer.getNumericValue.bind(importer),
-  index: importer.getMessageIndexValue.bind(importer),
-  date: importer.getDateFromValue.bind(importer),
-  window: importer.getLapWindow.bind(importer),
-  enum: importer.getFitEnumValue.bind(importer),
-  type: importer.getSwimLengthType.bind(importer)
+  number: FITActivityReader['getFirstNumericValue'].bind(FITActivityReader),
+  index: FITActivityReader['getMessageIndexValue'].bind(FITActivityReader),
+  date: FITActivityReader['getDateFromValue'].bind(FITActivityReader),
+  window: FITActivityReader['getLapWindow'].bind(FITActivityReader),
+  enum: FITActivityReader['getFitEnumValue'].bind(FITActivityReader),
+  type: FITActivityReader['getSwimLengthType'].bind(FITActivityReader)
 };
 const time = (second: number) => new Date(Date.UTC(2026, 0, 1) + second * 1000);
 function fixture(missing = false) {

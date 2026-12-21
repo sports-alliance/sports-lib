@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { DataLeftTorqueEffectiveness } from '../../../../data/data.left-torque-effectiveness';
 import { DataRightTorqueEffectiveness } from '../../../../data/data.right-torque-effectiveness';
 import { DataLeftPedalSmoothness } from '../../../../data/data.left-pedal-smoothness';

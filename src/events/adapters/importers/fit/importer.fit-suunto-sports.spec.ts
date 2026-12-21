@@ -8,24 +8,15 @@ import {
 } from '../../../../data/data.training-stress-score-method';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { EventImporterJSON } from '../json/importer.json';
-import { EventImporterFIT } from './importer.fit';
+import { FITActivityReader } from './fit-activity-reader';
 
-const importerInternals = EventImporterFIT as unknown as {
-  getActivityTypeFromSessionObject(session: Record<string, unknown>, manufacturer?: unknown): ActivityTypes;
-  getActivityFromSessionObject(
-    session: Record<string, unknown>,
-    fitData: Record<string, unknown>,
-    options: ActivityParsingOptions,
-    sessionIndex: number
-  ): ActivityInterface;
-};
 
 const importSession = (
   identity: Record<string, unknown>,
   session: Record<string, unknown> = {},
   options = new ActivityParsingOptions({ generateUnitStreams: false })
 ) =>
-  importerInternals.getActivityFromSessionObject(
+  FITActivityReader['getActivityFromSessionObject'](
     {
       sport: 10,
       sub_sport: 19,
@@ -51,11 +42,11 @@ describe('Suunto documented Stretching export', () => {
     { sport: ' Training ', sub_sport: ' Flexibility Training ' },
     { sport: 10, sub_sport: 19, sport_profile_name: 'Custom profile' }
   ])('preserves Stretching for Suunto App ID 58 export %j', session => {
-    expect(importerInternals.getActivityTypeFromSessionObject(session, 23)).toBe(ActivityTypes.Stretching);
+    expect(FITActivityReader['getActivityTypeFromSessionObject'](session, 23)).toBe(ActivityTypes.Stretching);
   });
 
   it.each([23, '23', 'suunto', 'SUUNTO', ' Suunto '])('recognizes recorded Suunto manufacturer %j', manufacturer => {
-    expect(importerInternals.getActivityTypeFromSessionObject({ sport: 10, sub_sport: 19 }, manufacturer)).toBe(
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 10, sub_sport: 19 }, manufacturer)).toBe(
       ActivityTypes.Stretching
     );
   });
@@ -63,7 +54,7 @@ describe('Suunto documented Stretching export', () => {
   it.each([undefined, null, '', 1, 'garmin', 123, 'polar', 'suunto_sensor', 'unknown', {}, 23.5])(
     'retains Flexibility Training for manufacturer %j',
     manufacturer => {
-      expect(importerInternals.getActivityTypeFromSessionObject({ sport: 10, sub_sport: 19 }, manufacturer)).toBe(
+      expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 10, sub_sport: 19 }, manufacturer)).toBe(
         ActivityTypes.FlexibilityTraining
       );
     }
@@ -79,7 +70,7 @@ describe('Suunto documented Stretching export', () => {
     [{ sport: 10, sub_sport: 43 }, ActivityTypes.Yoga],
     [{ sport: 10, sub_sport: 44 }, ActivityTypes.Pilates]
   ])('preserves neighboring Suunto export %j', (session, expectedType) => {
-    expect(importerInternals.getActivityTypeFromSessionObject(session, 23)).toBe(expectedType);
+    expect(FITActivityReader['getActivityTypeFromSessionObject'](session, 23)).toBe(expectedType);
   });
 
   it.each([
@@ -226,17 +217,17 @@ describe('Suunto distinct documented FIT pairs', () => {
         { sport: row.sportName, sub_sport: row.subSportName },
         { sport: row.sportName.toUpperCase(), sub_sport: row.subSportName.toUpperCase().replace(/_/g, '-') }
       ])
-        expect(importerInternals.getActivityTypeFromSessionObject(session, manufacturer)).toBe(row.type);
+        expect(FITActivityReader['getActivityTypeFromSessionObject'](session, manufacturer)).toBe(row.type);
     }
     if (row.subSport === 0) {
-      expect(importerInternals.getActivityTypeFromSessionObject({ sport: row.sport }, 23)).toBe(row.type);
+      expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: row.sport }, 23)).toBe(row.type);
     }
   });
 
   it.each(distinctMappings)('retains the original $previous classification for other creators', row => {
     for (const manufacturer of [undefined, 1, 'garmin', 123, 'polar', 'suunto_sensor']) {
       expect(
-        importerInternals.getActivityTypeFromSessionObject({ sport: row.sport, sub_sport: row.subSport }, manufacturer)
+        FITActivityReader['getActivityTypeFromSessionObject']({ sport: row.sport, sub_sport: row.subSport }, manufacturer)
       ).toBe(row.previous);
     }
     const accessoryOnly = importSession(
@@ -250,7 +241,7 @@ describe('Suunto distinct documented FIT pairs', () => {
     'does not treat an unknown sub-sport as documented $type context',
     row => {
       for (const sub_sport of [999, -1, 255, 'unrecognized', {}]) {
-        expect(importerInternals.getActivityTypeFromSessionObject({ sport: row.sport, sub_sport }, 23)).toBe(
+        expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: row.sport, sub_sport }, 23)).toBe(
           row.previous
         );
       }
@@ -301,7 +292,7 @@ describe('Suunto distinct documented FIT pairs', () => {
     [{ sport: 12, sub_sport: 37 }, ActivityTypes.BackcountrySkiing],
     [{ sport: 13, sub_sport: 37, sport_profile_name: 'Unknown profile' }, ActivityTypes.SkiTouring]
   ])('preserves explicit refinements and neighboring session %j', (session, type) => {
-    expect(importerInternals.getActivityTypeFromSessionObject(session, 23)).toBe(type);
+    expect(FITActivityReader['getActivityTypeFromSessionObject'](session, 23)).toBe(type);
   });
 });
 
@@ -324,14 +315,14 @@ describe('Suunto named profiles on shared FIT pairs', () => {
   ])('preserves explicit $profile without guessing from the shared pair', row => {
     for (const profile of [row.profile, row.type, row.profile.toUpperCase()]) {
       expect(
-        importerInternals.getActivityTypeFromSessionObject(
+        FITActivityReader['getActivityTypeFromSessionObject'](
           { sport: row.sport, sub_sport: row.subSport, sport_profile_name: profile },
           23
         )
       ).toBe(row.type);
       for (const manufacturer of [undefined, 1, 123]) {
         expect(
-          importerInternals.getActivityTypeFromSessionObject(
+          FITActivityReader['getActivityTypeFromSessionObject'](
             { sport: row.sport, sub_sport: row.subSport, sport_profile_name: profile },
             manufacturer
           )
@@ -340,7 +331,7 @@ describe('Suunto named profiles on shared FIT pairs', () => {
     }
     for (const profile of [undefined, 'Custom profile', 'Running']) {
       expect(
-        importerInternals.getActivityTypeFromSessionObject(
+        FITActivityReader['getActivityTypeFromSessionObject'](
           { sport: row.sport, sub_sport: row.subSport, sport_profile_name: profile },
           23
         )
@@ -348,7 +339,7 @@ describe('Suunto named profiles on shared FIT pairs', () => {
     }
     for (const sub_sport of [0, row.subSport]) {
       // An unrelated parent must not acquire the new manufacturer-qualified refinement.
-      expect(importerInternals.getActivityTypeFromSessionObject({ sport: 'cycling', sub_sport }, 23)).not.toBe(
+      expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 'cycling', sub_sport }, 23)).not.toBe(
         row.type
       );
     }
@@ -404,7 +395,7 @@ describe('Suunto distinct names on shared exports', () => {
       ]) {
         for (const profile of [row.profile, row.type, row.profile.toUpperCase(), ` ${row.profile} `]) {
           expect(
-            importerInternals.getActivityTypeFromSessionObject(
+            FITActivityReader['getActivityTypeFromSessionObject'](
               { ...session, sport_profile_name: profile },
               manufacturer
             )
@@ -412,7 +403,7 @@ describe('Suunto distinct names on shared exports', () => {
         }
         for (const profile of [undefined, 'Custom profile', `${row.profile} intervals`, {}, 115]) {
           expect(
-            importerInternals.getActivityTypeFromSessionObject(
+            FITActivityReader['getActivityTypeFromSessionObject'](
               { ...session, sport_profile_name: profile },
               manufacturer
             )
@@ -425,7 +416,7 @@ describe('Suunto distinct names on shared exports', () => {
   it('requires Suunto creator identity for the Vertical Running refinement on Running/Trail', () => {
     for (const manufacturer of [undefined, 1, 'garmin', 123, 'polar', 'suunto_sensor']) {
       expect(
-        importerInternals.getActivityTypeFromSessionObject(
+        FITActivityReader['getActivityTypeFromSessionObject'](
           { sport: 1, sub_sport: 3, sport_profile_name: 'Vertical running' },
           manufacturer
         )

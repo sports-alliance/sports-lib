@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { DataStepLength } from '../../../../data/data.step-length';
 import { DataEffortPace } from '../../../../data/data.effort-pace';
 import { DataEffortPaceAvg } from '../../../../data/data.effort-pace-avg';

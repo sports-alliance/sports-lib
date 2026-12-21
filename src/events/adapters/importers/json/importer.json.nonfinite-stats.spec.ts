@@ -25,7 +25,7 @@ import { RouteImporterJSON } from '../../../../routes/adapters/importers/json/im
 import { Event } from '../../../event';
 import { EventExporterJSON } from '../../exporters/exporter.json';
 import { FileType } from '../../file-type.enum';
-import { EventImporterFIT } from '../fit/importer.fit';
+import { EventImporterFIT } from '../fit/fit-importer';
 import { EventImporterJSON } from './importer.json';
 
 describe('Native JSON non-finite stat compatibility', () => {

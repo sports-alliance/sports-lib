@@ -7,11 +7,9 @@ import {
   TrainingStressScoreMethod
 } from '../../../../data/data.training-stress-score-method';
 import { EventImporterJSON } from '../json/importer.json';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
+import { FITActivityReader } from './fit-activity-reader';
 
-const importer = EventImporterFIT as unknown as {
-  getActivityTypeFromSessionObject(session: unknown, manufacturer?: unknown): ActivityTypes;
-};
 
 const garminProfileNames = [
   ['Bike Indoor', ActivityTypes.IndoorCycling, ActivityTypeGroups.CyclingGroup],
@@ -68,7 +66,7 @@ describe('Recognized sport and activity-profile names', () => {
       ]) {
         for (const manufacturer of [1, 23, 123, undefined]) {
           expect(
-            importer.getActivityTypeFromSessionObject({ sport, sub_sport, sport_profile_name: 'Parkour' }, manufacturer)
+            FITActivityReader['getActivityTypeFromSessionObject']({ sport, sub_sport, sport_profile_name: 'Parkour' }, manufacturer)
           ).toBe(expected);
         }
       }
@@ -83,7 +81,7 @@ describe('Recognized sport and activity-profile names', () => {
         [1, ActivityTypes.Running],
         [2, ActivityTypes.Cycling]
       ] as const) {
-        expect(importer.getActivityTypeFromSessionObject({ sport, sub_sport: 0, sport_profile_name })).toBe(expected);
+        expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport, sub_sport: 0, sport_profile_name })).toBe(expected);
       }
     }
   );
@@ -93,9 +91,9 @@ describe('Recognized sport and activity-profile names', () => {
       expect(ActivityTypesHelper.resolveActivityType(alias)).toBe(expected);
       expect(ActivityTypesHelper.getActivityGroupForActivityType(expected)).toBe(group);
       for (const manufacturer of [1, 7, 23, 123, undefined]) {
-        expect(importer.getActivityTypeFromSessionObject({ sport: alias, sub_sport: 0 }, manufacturer)).toBe(expected);
+        expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: alias, sub_sport: 0 }, manufacturer)).toBe(expected);
         expect(
-          importer.getActivityTypeFromSessionObject({ sport: 0, sub_sport: 0, sport_profile_name: alias }, manufacturer)
+          FITActivityReader['getActivityTypeFromSessionObject']({ sport: 0, sub_sport: 0, sport_profile_name: alias }, manufacturer)
         ).toBe(expected);
       }
     }
@@ -144,7 +142,7 @@ describe('Recognized sport and activity-profile names', () => {
         { sport, sub_sport },
         { sport: String(sport), sub_sport: String(sub_sport) }
       ]) {
-        expect(importer.getActivityTypeFromSessionObject(session, manufacturer)).toBe(expected);
+        expect(FITActivityReader['getActivityTypeFromSessionObject'](session, manufacturer)).toBe(expected);
       }
     }
   });
@@ -158,15 +156,15 @@ describe('Recognized sport and activity-profile names', () => {
     [2, 48, ActivityTypes.Cycling],
     [53, 121, ActivityTypes.DynamicApnea]
   ] as const)('keeps the specific FIT pair %s/%s ahead of a conflicting profile', (sport, sub_sport, expected) => {
-    expect(importer.getActivityTypeFromSessionObject({ sport, sub_sport, sport_profile_name: 'Running' })).toBe(
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport, sub_sport, sport_profile_name: 'Running' })).toBe(
       expected
     );
   });
 
   it.each([73, 74, 75, 28, 30, 121])('requires the matching parent for sub-sport %s', sub_sport => {
-    expect(importer.getActivityTypeFromSessionObject({ sport: 0, sub_sport })).toBe(ActivityTypes.Generic);
-    expect(importer.getActivityTypeFromSessionObject({ sport: 1, sub_sport })).toBe(ActivityTypes.Running);
-    expect(importer.getActivityTypeFromSessionObject({ sport: 'not-a-sport', sub_sport })).toBe(ActivityTypes.unknown);
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 0, sub_sport })).toBe(ActivityTypes.Generic);
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 1, sub_sport })).toBe(ActivityTypes.Running);
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 'not-a-sport', sub_sport })).toBe(ActivityTypes.unknown);
   });
 
   it.each([
@@ -187,7 +185,7 @@ describe('Recognized sport and activity-profile names', () => {
     [{ sport: 0, sport_profile_name: 'Dynamic' }, ActivityTypes.Generic],
     [{ sport: 0, sport_profile_name: 'Para' }, ActivityTypes.Generic]
   ])('uses precise names while retaining unrelated or ambiguous source context (%j)', (session, expected) => {
-    expect(importer.getActivityTypeFromSessionObject(session)).toBe(expected);
+    expect(FITActivityReader['getActivityTypeFromSessionObject'](session)).toBe(expected);
   });
 
   describe.each([1, 7, 23, 123, 65535])('binary FIT import for manufacturer %s', manufacturer => {

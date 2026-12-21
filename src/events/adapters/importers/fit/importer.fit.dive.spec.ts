@@ -41,7 +41,7 @@ import {
   DataVolumeSAC,
   DataVolumeSACAvg
 } from '../../../../data/data.dive';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { EventImporterJSON } from '../json/importer.json';
 
 const uint8 = (number: number, value: number): FitEncoderField => ({

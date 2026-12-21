@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
+import { FITActivityReader } from './fit-activity-reader';
 import { DataMovingTime } from '../../../../data/data.moving-time';
 import { DataEffortPaceAvg } from '../../../../data/data.effort-pace-avg';
 import { DataEffortPaceMin } from '../../../../data/data.effort-pace-min';
@@ -76,14 +77,16 @@ describe('EventImporterFIT session stats mapping', () => {
       }
     };
 
-    const sessionSummary = (EventImporterFIT as any).getReferencedDiveSummary(fitDataObject, 'session', {
+    const sessionSummary = FITActivityReader['getReferencedDiveSummary'](fitDataObject, 'session', {
       message_index: messageIndex
     });
-    const lapSummary = (EventImporterFIT as any).getReferencedDiveSummary(fitDataObject, 'lap', {
+
+    const lapSummary = FITActivityReader['getReferencedDiveSummary'](fitDataObject, 'lap', {
       message_index: messageIndex
     });
-    (EventImporterFIT as any).addDiveSummaryStats(activity, sessionSummary);
-    (EventImporterFIT as any).addDiveSummaryStats(lap, lapSummary);
+
+    FITActivityReader['addDiveSummaryStats'](activity, sessionSummary);
+    FITActivityReader['addDiveSummaryStats'](lap, lapSummary);
 
     expect(activity.getStat(DataDepthAvg.type)?.getValue()).toBe(12.345);
     expect(activity.getStat(DataDepthMax.type)?.getValue()).toBe(20);
@@ -100,7 +103,7 @@ describe('EventImporterFIT session stats mapping', () => {
 
   it('requires native v5 reference enums and message-index masks', () => {
     const getSummary = (summary: any, targetMessage: any) =>
-      (EventImporterFIT as any).getReferencedDiveSummary(
+      FITActivityReader['getReferencedDiveSummary'](
         { messages: { dive_summary: [summary] } },
         'session',
         targetMessage
@@ -223,7 +226,8 @@ describe('EventImporterFIT session stats mapping', () => {
   it('should fall back to Garmin user metrics VO2 max when activity metrics VO2 max is invalid', () => {
     const startTime = new Date('2026-05-04T13:22:31.000Z');
     const endTime = new Date('2026-05-04T13:32:31.000Z');
-    const activity = (EventImporterFIT as any).getActivityFromSessionObject(
+
+    const activity = FITActivityReader['getActivityFromSessionObject'](
       {
         start_time: startTime,
         timestamp: endTime,
@@ -240,7 +244,8 @@ describe('EventImporterFIT session stats mapping', () => {
         activity_metrics: [{ sport: 'cycling', vo2_max: 114688, first_vo2_max: 0, recovery_time: 0 }],
         user_metrics: [{ start_of_activity: startTime, vo2_max: 53.18017578125, first_vo2_max: 53.18 }]
       },
-      ActivityParsingOptions.DEFAULT
+      ActivityParsingOptions.DEFAULT,
+      0
     );
 
     const vo2Max = activity.getStat(DataVO2Max.type);
@@ -252,7 +257,8 @@ describe('EventImporterFIT session stats mapping', () => {
   it('should ignore irrational Garmin VO2 max values', () => {
     const startTime = new Date('2026-05-04T13:22:31.000Z');
     const endTime = new Date('2026-05-04T13:32:31.000Z');
-    const activity = (EventImporterFIT as any).getActivityFromSessionObject(
+
+    const activity = FITActivityReader['getActivityFromSessionObject'](
       {
         start_time: startTime,
         timestamp: endTime,
@@ -269,7 +275,8 @@ describe('EventImporterFIT session stats mapping', () => {
         activity_metrics: [{ sport: 'cycling', vo2_max: 114688, first_vo2_max: 0, recovery_time: 0 }],
         user_metrics: [{ start_of_activity: startTime, vo2_max: 500, first_vo2_max: -1 }]
       },
-      ActivityParsingOptions.DEFAULT
+      ActivityParsingOptions.DEFAULT,
+      0
     );
 
     expect(activity.getStat(DataVO2Max.type)).toBeUndefined();

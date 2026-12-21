@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { DataGroundTime } from '../../../../data/data.ground-time';
 import { DataGroundContactTime } from '../../../../data/data.ground-contact-time';
 

@@ -1,5 +1,5 @@
 import { FitBaseType, FitEncoder } from 'fit-file-parser/encoder';
-import { EventImporterFIT } from '../../adapters/importers/fit/importer.fit';
+import { EventImporterFIT } from '../../adapters/importers/fit/fit-importer';
 import { SportsLib } from '../../../index';
 import { Activity } from '../../../activities/activity';
 import { ActivityParsingOptions, type ActivityParsingTssOverridesOptions } from '../../../activities/activity-parsing-options';

@@ -1,23 +1,17 @@
 import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
+import { FITActivityReader } from './fit-activity-reader';
 import { EventImporterJSON } from '../json/importer.json';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
+import { Activity } from '../../../../activities/activity';
+import { ActivityTypes } from '../../../../activities/activity.types';
+import { Creator } from '../../../../creators/creator';
 import { DataElapsedTime } from '../../../../data/data.elapsed-time';
 import { DataDistance } from '../../../../data/data.distance';
 import { DataHeartRateAvg } from '../../../../data/data.heart-rate-avg';
 
 const base = new Date('2026-01-01T10:00:00Z');
 const at = (seconds: number) => new Date(+base + seconds * 1000);
-const importer = EventImporterFIT as unknown as {
-  getCorroboratedLapTimestamps: (raw: any) => WeakSet<object>;
-  getLapFromSessionLapObject: (
-    lap: any,
-    activity: any,
-    index: number,
-    options: ActivityParsingOptions,
-    corroborated?: boolean
-  ) => any;
-};
 
 describe('independently corroborated FIT lap ends', () => {
   const options = new ActivityParsingOptions({ generateUnitStreams: false });
@@ -30,15 +24,15 @@ describe('independently corroborated FIT lap ends', () => {
     records: [{ timestamp: at(100) }, { timestamp: at(900) }]
   });
   const session = () => ({ start_time: at(0), timestamp: at(1000) });
-  const activity = () => ({ startDate: at(0), endDate: at(1000) });
+  const activity = (start = 0, end = 1000) => new Activity(at(start), at(end), ActivityTypes.unknown, new Creator('Test'), options);
 
   it.each([119.958, 120, 120.042])('uses source elapsed %s corroborated by whole-second timestamps', elapsed => {
     const lap = { ...source(), total_elapsed_time: elapsed, total_timer_time: elapsed };
-    const evidence = importer.getCorroboratedLapTimestamps({ laps: [lap], sessions: [session()] });
-    const parsed = importer.getLapFromSessionLapObject(lap, activity(), 0, options, evidence.has(lap));
+    const evidence = FITActivityReader['getCorroboratedLapTimestamps']({ laps: [lap], sessions: [session()] });
+    const parsed = FITActivityReader['getLapFromSessionLapObject'](lap, activity(), 0, options, evidence.has(lap));
     expect(parsed.endDate).toEqual(at(220));
-    expect(parsed.getStat(DataElapsedTime.type).getValue()).toBeCloseTo(elapsed, 1);
-    expect(parsed.getStat(DataDistance.type).getValue()).toBe(157);
+    expect(parsed.getStat(DataElapsedTime.type)?.getValue()).toBeCloseTo(elapsed, 1);
+    expect(parsed.getStat(DataDistance.type)?.getValue()).toBe(157);
     expect(lap.records[lap.records.length - 1]?.timestamp).toEqual(at(900));
   });
 
@@ -57,19 +51,19 @@ describe('independently corroborated FIT lap ends', () => {
     ['inverted source end', { timestamp: at(50) }]
   ])('retains recovery for %s', (_name, patch) => {
     const lap = { ...source(), ...(patch as object) };
-    const evidence = importer.getCorroboratedLapTimestamps({ laps: [lap], sessions: [session()] });
+    const evidence = FITActivityReader['getCorroboratedLapTimestamps']({ laps: [lap], sessions: [session()] });
     expect(evidence.has(lap)).toBe(false);
-    expect(importer.getLapFromSessionLapObject(lap, activity(), 0, options, evidence.has(lap)).endDate).toEqual(
+    expect(FITActivityReader['getLapFromSessionLapObject'](lap, activity(), 0, options, evidence.has(lap)).endDate).toEqual(
       at(900)
     );
   });
 
   it.each([undefined, null, 0, 119, 120, 120.042])('accepts absent or precision-consistent timer %s', timer => {
     const lap = { ...source(), total_timer_time: timer };
-    const evidence = importer.getCorroboratedLapTimestamps({ laps: [lap], sessions: [session()] });
+    const evidence = FITActivityReader['getCorroboratedLapTimestamps']({ laps: [lap], sessions: [session()] });
     expect(evidence.has(lap)).toBe(true);
     expect(lap.total_timer_time).toBe(timer);
-    expect(importer.getLapFromSessionLapObject(lap, activity(), 0, options, evidence.has(lap)).endDate).toEqual(
+    expect(FITActivityReader['getLapFromSessionLapObject'](lap, activity(), 0, options, evidence.has(lap)).endDate).toEqual(
       at(220)
     );
   });
@@ -82,10 +76,10 @@ describe('independently corroborated FIT lap ends', () => {
       { laps: [lap], sessions: [{ start_time: at(0), timestamp: at(200) }] },
       { laps: [lap], sessions: [] }
     ])
-      expect(importer.getCorroboratedLapTimestamps(raw).has(lap)).toBe(false);
-    const evidence = importer.getCorroboratedLapTimestamps({ laps: [lap], sessions: [session()] });
+      expect(FITActivityReader['getCorroboratedLapTimestamps'](raw).has(lap)).toBe(false);
+    const evidence = FITActivityReader['getCorroboratedLapTimestamps']({ laps: [lap], sessions: [session()] });
     expect(
-      importer.getLapFromSessionLapObject(lap, { startDate: at(0), endDate: at(200) }, 0, options, evidence.has(lap))
+      FITActivityReader['getLapFromSessionLapObject'](lap, activity(0, 200), 0, options, evidence.has(lap))
         .endDate
     ).toEqual(at(900));
   });
@@ -99,12 +93,12 @@ describe('independently corroborated FIT lap ends', () => {
       total_timer_time: 1.573
     };
     const sessions = [session(), { start_time: at(1000), timestamp: at(2000) }];
-    const evidence = importer.getCorroboratedLapTimestamps({ laps: [lap], sessions });
+    const evidence = FITActivityReader['getCorroboratedLapTimestamps']({ laps: [lap], sessions });
     lap.records = [{ timestamp: at(1000) }, { timestamp: at(1900) }];
     expect(
-      importer.getLapFromSessionLapObject(
+      FITActivityReader['getLapFromSessionLapObject'](
         lap,
-        { startDate: at(1000), endDate: at(2000) },
+        activity(1000, 2000),
         0,
         options,
         evidence.has(lap)

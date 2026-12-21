@@ -3,7 +3,7 @@ import { ActivityParsingOptions } from '../../../../activities/activity-parsing-
 import { DataDistance } from '../../../../data/data.distance';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 
 const field = (number: number, value: number, baseType = FitBaseType.Uint8) => ({
   number,

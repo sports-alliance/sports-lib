@@ -1,4 +1,5 @@
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
+import { FITActivityReader } from './fit-activity-reader';
 import { Activity } from '../../../../activities/activity';
 import { ActivityTypes } from '../../../../activities/activity.types';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
@@ -9,14 +10,6 @@ import { DataTimerTime } from '../../../../data/data.timer-time';
 
 describe('EventImporterFIT duration policy', () => {
   let mockActivity: Activity;
-  const importerInternals = EventImporterFIT as unknown as {
-    normalizeElapsedTimeForResolvedDates(
-      object: Record<string, unknown>,
-      startDate: Date,
-      endDate: Date,
-      options: ActivityParsingOptions
-    ): Record<string, unknown>;
-  };
 
   beforeEach(() => {
     mockActivity = new Activity(new Date(), new Date(Date.now() + 60_000), ActivityTypes.Cycling, new Creator('Test'));
@@ -87,7 +80,7 @@ describe('EventImporterFIT duration policy', () => {
   ])(
     'repairs corrupt session duration from its resolved record range ($elapsedTime seconds)',
     ({ startDate, endDate, timerTime, elapsedTime }) => {
-      const normalized = importerInternals.normalizeElapsedTimeForResolvedDates(
+      const normalized = FITActivityReader['normalizeElapsedTimeForResolvedDates'](
         {
           start_time: startDate,
           timestamp: new Date(startDate.getTime() + 15 * 24 * 60 * 60 * 1000),

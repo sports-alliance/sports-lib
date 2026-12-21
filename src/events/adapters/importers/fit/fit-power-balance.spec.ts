@@ -1,6 +1,6 @@
 import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
 import { getFitSummaryPowerBalance } from './fit-power-balance';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { EventImporterJSON } from '../json/importer.json';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';

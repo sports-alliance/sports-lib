@@ -10,7 +10,7 @@ import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataPower } from '../../../../data/data.power';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { EventImporterJSON } from '../json/importer.json';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 
 const base = new Date('2026-01-01T00:00:00Z');
 const field = (number: number, value: number, baseType = T.Uint32) => ({

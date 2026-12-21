@@ -3,9 +3,6 @@ import { activeRecordingDurationMs, activeRecordingSegments } from '../../../../
 import { secondsFromMilliseconds } from '../../../../streams/recording-clock';
 import { clipMeasurementWindow } from '../../../utilities/native-measurement-support';
 import { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
-import { getFitSummaryPowerBalance } from './fit-power-balance';
-import { DataPowerBalanceLeft } from '../../../../data/data.power-balance-left';
-import { DataPowerBalanceRight } from '../../../../data/data.power-balance-right';
 import { rejectImpossiblePoolTiming, rejectedPoolTiming } from './fit-pool-timing';
 import { coalesceFitRecords } from './fit-records';
 import { addImportedObservations, addImportedRecordedColumns } from '../import-observations';
@@ -15,7 +12,6 @@ import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDurat
 import { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { resolveFitFunctionalThresholdPower } from './fit-power-calibration';
 import { resolveFitHeartRateCalibration } from './fit-hr-calibration';
-import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../../../../data/data.training-stress-score-method';
 import {
   getActivityTypeSourceFromManufacturer,
   isCompatibleProviderFITParent,
@@ -27,13 +23,7 @@ import { Activity } from '../../../../activities/activity';
 import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { Lap } from '../../../../laps/lap';
 import { EventInterface } from '../../../event.interface';
-import { CreatorInterface } from '../../../../creators/creator.interface';
-import {
-  ActivityTypeGroups,
-  ActivityTypes,
-  ActivityTypesHelper,
-  ActivityTypesMoving
-} from '../../../../activities/activity.types';
+import { ActivityTypeGroups, ActivityTypes, ActivityTypesHelper } from '../../../../activities/activity.types';
 import {
   DiveGasMode,
   DiveGasRecord,
@@ -43,7 +33,6 @@ import {
   DiveTankUpdateRecord
 } from '../../../../activities/dive-source-records';
 import { DataDuration } from '../../../../data/data.duration';
-import { DataElapsedTime } from '../../../../data/data.elapsed-time';
 import { getCorroboratedSessionElapsedTime } from './fit-session-timing';
 import { DataEnergy } from '../../../../data/data.energy';
 import { ActivityInterface } from '../../../../activities/activity.interface';
@@ -51,25 +40,12 @@ import { LapInterface } from '../../../../laps/lap.interface';
 import { DataDistance } from '../../../../data/data.distance';
 import { getFitManufacturerName, getFitSportName, getFitSubSportName } from 'fit-file-parser/profile';
 import { DataPause } from '../../../../data/data.pause';
-import { DataIntensity } from '../../../../data/data.intensity';
 import { DataInterface } from '../../../../data/data.interface';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
-import { DataCadenceAvg } from '../../../../data/data.cadence-avg';
-import { DataPowerAvg } from '../../../../data/data.power-avg';
-import { DataSpeedAvg } from '../../../../data/data.speed-avg';
-import { DataCadenceMax } from '../../../../data/data.cadence-max';
-import { DataPowerMax } from '../../../../data/data.power-max';
-import { DataAscent } from '../../../../data/data.ascent';
-import { DataDescent } from '../../../../data/data.descent';
-import { DataHeartRateAvg } from '../../../../data/data.heart-rate-avg';
-import { DataHeartRateMax } from '../../../../data/data.heart-rate-max';
-import { DataSpeedMax } from '../../../../data/data.speed-max';
 import { LapTypes } from '../../../../laps/lap.types';
-import { DataHeartRateMin } from '../../../../data/data.heart-rate-min';
-import { DataPowerMin } from '../../../../data/data.power-min';
 import { DataAerobicTrainingEffect } from '../../../../data/data-aerobic-training-effect';
 import { FITSampleMapper } from './importer.fit.mapper';
-import { convertSpeedToPace, convertSpeedToSwimPace, isNumber, isNumberOrString } from '../../../utilities/helpers';
+import { isNumber, isNumberOrString } from '../../../utilities/helpers';
 import { EventUtilities } from '../../../utilities/event.utilities';
 import { IBIStream } from '../../../../streams/ibi-stream';
 import { isRRIntervalInBounds } from '../../../utilities/rr-timing';
@@ -77,15 +53,6 @@ import { DeviceInterface } from '../../../../activities/devices/device.interface
 import { Device } from '../../../../activities/devices/device';
 import { ImporterFitAntPlusDeviceNames } from '../../../../fit/device-names/importer.fit.ant-plus.device.names';
 import { DataRecoveryTime } from '../../../../data/data.recovery-time';
-import { DataPeakEPOC } from '../../../../data/data.peak-epoc';
-import { DataFeeling } from '../../../../data/data.feeling';
-import { DataTemperatureMax } from '../../../../data/data.temperature-max';
-import { DataTemperatureMin } from '../../../../data/data.temperature-min';
-import { DataTemperatureAvg } from '../../../../data/data.temperature-avg';
-import { DataSpeedMin } from '../../../../data/data.speed-min';
-import { DataCadenceMin } from '../../../../data/data.cadence-min';
-import { DataSWOLF25m } from '../../../../data/data.swolf-25m';
-import { DataDescription } from '../../../../data/data.description';
 import { DataVO2Max } from '../../../../data/data.vo2-max';
 import { IntensityZones } from '../../../../intensity-zones/intensity-zones';
 import { IntensityZonesInterface } from '../../../../intensity-zones/intensity-zones.interface';
@@ -117,34 +84,12 @@ import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.e
 import { DataStartEvent } from '../../../../data/data.start-event';
 import { DataStopEvent } from '../../../../data/data.stop-event';
 import { DataStopAllEvent } from '../../../../data/data.stop-all-event';
-import { DataMovingTime } from '../../../../data/data.moving-time';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { DataTimerTime } from '../../../../data/data.timer-time';
-import { DataTotalCycles } from '../../../../data/data-total-cycles';
-import { DataPoolLength } from '../../../../data/data.pool-length';
-import { DataActiveLengths } from '../../../../data/data-active-lengths';
-import { DataActiveLap } from '../../../../data/data-active-lap';
-import { DataSWOLF50m } from '../../../../data/data.swolf-50m';
 import { FileType } from '../../file-type.enum';
-import { DataPowerTorqueEffectivenessLeft } from '../../../../data/data.power-torque-effectiveness-left';
-import { DataPowerTorqueEffectivenessRight } from '../../../../data/data.power-torque-effectiveness-right';
-import { DataPowerPedalSmoothnessLeft } from '../../../../data/data.power-pedal-smoothness-left';
-import { DataPowerPedalSmoothnessRight } from '../../../../data/data.power-pedal-smoothness-right';
-import { DataFTP } from '../../../../data/data.ftp';
-import { DataPowerNormalized } from '../../../../data/data.power-normalized';
-import { DataPowerIntensityFactor } from '../../../../data/data.power-intensity-factor';
-import { DataTrainingStressScore } from '../../../../data/data.training-stress-score';
-import { DataPowerWork } from '../../../../data/data.power-work';
-import { DataCyclingStandingTime } from '../../../../data/data.cycling-standing-time';
-import { DataCyclingSeatedTime } from '../../../../data/data.cycling-seated-time';
 import { RiderPosition } from '../../../../data/data.cycling-position';
 import { DataRiderPositionChangeEvent } from '../../../../data/data.rider-position-change-event';
-import { DataGroundContactTimeAvg } from '../../../../data/data.ground-contact-time-avg';
-import { DataGroundContactTimeBalanceLeft } from '../../../../data/data-ground-contact-time-balance-left';
-import { DataGroundContactTimeBalanceRight } from '../../../../data/data-ground-contact-time-balance-right';
-import { DataGroundContactTimePercentageAvg } from '../../../../data/data.running-dynamics';
 import { DataDepthMax } from '../../../../data/data.depth-max';
-import { DataMetabolicCalories } from '../../../../data/data.metabolic-calories';
 import {
   DataBottomTime,
   DataDepthAvg,
@@ -166,94 +111,37 @@ import {
   DataSurfaceInterval,
   DataVolumeSACAvg
 } from '../../../../data/data.dive';
-import { DataEffortPaceAvg } from '../../../../data/data.effort-pace-avg';
-import { DataAvgStrokeDistance } from '../../../../data/data.avg-stroke-distance';
-import { DataAvgStrokeCount } from '../../../../data/data.avg-stroke-count';
-
-import { DataVerticalOscillationAvg } from '../../../../data/data.vertical-oscillation-avg';
-import { DataVerticalRatioAvg } from '../../../../data/data.vertical-ratio-avg';
-import { DataAvgStrideLength } from '../../../../data/data.avg-stride-length';
 import { DataAnaerobicTrainingEffect } from '../../../../data/data-anaerobic-training-effect';
-import { DataAvgRespirationRate } from '../../../../data/data.avg-respiration-rate';
-import { DataMaxRespirationRate } from '../../../../data/data.max-respiration-rate';
-import { DataMinRespirationRate } from '../../../../data/data.min-respiration-rate';
-import { DataJumpCount } from '../../../../data/data.jump-count';
-import { DataTotalGrit } from '../../../../data/data.total-grit';
-import { DataTotalFlow } from '../../../../data/data.total-flow';
-import { DataAvgFlow } from '../../../../data/data.avg-flow';
-import { DataEstSweatLoss } from '../../../../data/data.est-sweat-loss';
-import { DataPrimaryBenefit } from '../../../../data/data.primary-benefit';
-import { DataSportProfileName } from '../../../../data/data.sport-profile-name';
-import { DataTrainingLoadPeak } from '../../../../data/data.training-load-peak';
-import { DataAvgVAM } from '../../../../data/data.avg-vam';
-import { DataEndPosition } from '../../../../data/data.end-position';
-import { DataStartPosition } from '../../../../data/data.start-position';
-
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { ParsingEventLibError } from '../../../../errors/parsing-event-lib.error';
 import { DataPowerDown } from '../../../../data/data.power-down';
 import { DataPowerUp } from '../../../../data/data.power-up';
 import { FIT_DISTANCE_ELEVATION_GRADE_SUMMARY_AGGREGATIONS } from '../../../../fit/fit-summary-stat.aggregations';
 import { FITCreatorMapper } from '../../../../fit/fit-creator.mapper';
-
 import { DataWeight } from '../../../../data/data.weight';
 import { DataHeight } from '../../../../data/data.height';
 import { DataAge } from '../../../../data/data.age';
 import { DataGender } from '../../../../data/data.gender';
-import { DataAvgGrit } from '../../../../data/data.avg-grit';
-
 import { DataJumpEvent } from '../../../../data/data.jump-event';
 import { DataBatteryConsumption } from '../../../../data/data.battery-consumption';
 import { DataBatteryLifeEstimation } from '../../../../data/data.battery-life-estimation';
-import { DataGradeAvg } from '../../../../data/data.grade-avg';
-import { DataGradeMin } from '../../../../data/data.grade-min';
-import { DataGradeMax } from '../../../../data/data.grade-max';
-import {
-  DataBeginningPotentialStamina,
-  DataEndingPotentialStamina,
-  DataStaminaMin
-} from '../../../../data/data.stamina';
-
-import {
-  DataJumpDistanceAvg,
-  DataJumpDistanceMax,
-  DataJumpDistanceMin,
-  DataJumpHangTimeAvg,
-  DataJumpHangTimeMax,
-  DataJumpHangTimeMin,
-  DataJumpHeightAvg,
-  DataJumpHeightMax,
-  DataJumpHeightMin,
-  DataJumpRotationsAvg,
-  DataJumpRotationsMax,
-  DataJumpRotationsMin,
-  DataJumpScoreAvg,
-  DataJumpScoreMax,
-  DataJumpScoreMin,
-  DataJumpSpeedAvg,
-  DataJumpSpeedMax,
-  DataJumpSpeedMin
-} from '../../../../data/data.jump-stats';
 import { Buffer } from 'buffer';
-import {
-  getStreamSelectionFromOptions,
-  isStreamTypeAllowedForImport,
-  pruneActivityStreamsBySelection
-} from '../../../../streams/stream.selection';
+import { isStreamTypeAllowedForImport, pruneActivityStreamsBySelection } from '../../../../streams/stream.selection';
 import { StatsUtilities } from '../../../../stats/stats.utilities';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import { SampleInfo } from '../sample-info.interface';
 import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-rate';
+import type { StreamSelection } from '../../../../streams/stream.selection';
+import type { FITFileActivityEvent } from './fit-importer';
+import { getNumericValue, swapTimesIfRequired, getPositiveNumericValue, getPoolLengthMeters, getValidVO2MaxValue, getFitStatsFromObject, TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS } from './fit-summary';
 
 // Threshold to detect that session.timestamp are not trustable (when exceeding 15% of session.total_elapsed_time)
 const INVALID_DATES_ELAPSED_TIME_RATIO_THRESHOLD = 1.15;
-const TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS = 1;
 
-export class EventImporterFIT {
+export class FITActivityReader {
   private static readonly poolLengthEndDates = new WeakMap<object, Date>();
+
   private static readonly INVALID_FIT_HRV_INTERVAL_MS = 65535;
-  private static readonly MIN_VALID_VO2_MAX = 10;
-  private static readonly MAX_VALID_VO2_MAX = 100;
 
   private static addSampleStreamsToActivity(
     activity: ActivityInterface,
@@ -310,33 +198,12 @@ export class EventImporterFIT {
     }
   }
 
-  /** Import file-scoped calibration and combine complementary records before
-   * sensor padding. Recorded pool HR retains explicit dropout boundaries;
-   * generated swim samples cannot extend past their owning lap or session.
-   * Shared pool timestamps need consecutive-length corroboration before elapsed
-   * time supplies an endpoint. Incomplete source lengths cannot generate distance.
-   * Reject explicit non-activity file types before recovering missing sessions.
-   * Retain a sole session's full chronology when ordered records and complete
-   * timer intervals corroborate it, preserving active time and duration limits.
-   * Whole-workout timing recovery and pool timing rejection decline when an explicit
-   * activity session count contradicts the sole decoded session or multiple activity summaries exist;
-   * absent counts stay compatible.
-   * Recover premature ends or delayed saves only with independent timing and
-   * distance evidence; multisport start recovery requires disjoint ownership.
-   * Zero-distance delayed saves additionally need a declared sole session and
-   * complete zero counters; missing distance does not establish this evidence.
-   * A corroborated missing final session is retained as Unknown Sport without
-   * moving earlier records or laps, or inferring sport-specific calibration.
-   * Recovered legs do not inherit sport-only activity metrics; user metrics
-   * require a unique explicit start matching the recovered leg. Invalid record power
-   * balance is missing on both sides; total recorded power and valid 0–100% balance remain intact. */
   static async getFromArrayBuffer(
     arrayBuffer: ArrayBuffer | Buffer<ArrayBuffer>,
-    options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT,
-    name = 'New Event'
+    options: ActivityParsingOptions,
+    name: string,
+    streamSelection: StreamSelection | null
   ): Promise<EventInterface> {
-    const streamSelection = getStreamSelectionFromOptions(options);
-
     // @ts-ignore
     const { default: FitFileParser, getFitBaseTypeId } = await import('fit-file-parser');
     const { getMissingFinalSession } = await import('./fit-missing-session');
@@ -408,7 +275,7 @@ export class EventImporterFIT {
 
         this.prepareSwimLengths(fitDataObject, options);
         const poolEvidence = getPoolLengthEvidence(fitDataObject, {
-          number: value => this.getNumericValue(value), index: value => this.getMessageIndexValue(value),
+          number: value => this.getFirstNumericValue(value), index: value => this.getMessageIndexValue(value),
           date: value => this.getDateFromValue(value),
           window: summary => this.getLapWindow(summary), enum: value => this.getFitEnumValue(value),
           type: value => this.getSwimLengthType(value)
@@ -1066,7 +933,7 @@ export class EventImporterFIT {
 
     const samples: any[] = [];
     const laps = sessionObject.laps as any[];
-    const poolLength = this.getPoolLengthMeters(sessionObject);
+    const poolLength = getPoolLengthMeters(sessionObject);
     const activeSegments = activeRecordingSegments(activity);
     const activityStart = +activity.startDate;
     const activeCounts = new Map<number, number>();
@@ -1077,10 +944,11 @@ export class EventImporterFIT {
     let distance = 0;
     const completeOwnership = !(sessionObject.lengths || []).some((length: any) =>
       this.getSwimLengthType(length.length_type) === 'active' && this.getLengthLapIndex(length, laps) === null);
+
     // Some providers place a swim length before its lap starts, leaving a
     // positive-distance lap with only rest. Such ownership cannot establish a
     // complete counter: retain recorded distance instead, or leave it absent.
-    const missingActiveLap = laps.some((lap, index) => (this.getNumericValue(lap.total_distance) ?? 0) > 0 &&
+    const missingActiveLap = laps.some((lap, index) => (getNumericValue(lap.total_distance) ?? 0) > 0 &&
       !activeCounts.get(index + 1));
     let distanceKnown = completeSourceLengths && completeOwnership && !missingActiveLap &&
       Array.from(activeCounts.values()).some(count => count > 0);
@@ -1096,7 +964,7 @@ export class EventImporterFIT {
         continue;
       }
       const chronologicalEnd = this.getBoundedSwimLengthEndDate(length, lengthStartDate, activity, lap);
-      const timer = this.getNumericValue(length.total_timer_time);
+      const timer = getNumericValue(length.total_timer_time);
 
       const timerEnd = Math.min(+chronologicalEnd,
         timer !== null && timer >= 0 ? +lengthStartDate + timer * 1000 : +chronologicalEnd);
@@ -1121,7 +989,7 @@ export class EventImporterFIT {
       const idle = this.getSwimLengthType(length.length_type) === 'idle';
       // Preserve the established lap-distance source for generated streams;
       // the pool setting can be rounded or disagree with recorded lap totals.
-      const lapDistance = this.getNumericValue(lap.total_distance);
+      const lapDistance = getNumericValue(lap.total_distance);
       const activeCount = activeCounts.get(lapIndex) || 0;
       const lengthMeters = idle ? 0 : !usePoolLengthDistance && lapDistance !== null && lapDistance >= 0 && activeCount > 0
         ? lapDistance / activeCount : this.getSwimLengthDistance(length, lap, lapIndex, poolLength, activeCounts);
@@ -1161,7 +1029,7 @@ export class EventImporterFIT {
   private static resolveCumulativePoolDistance(
     session: any, activity: ActivityInterface, records: any[]
   ): 'recorded' | 'lengths' | null {
-    const pool = this.getPositiveNumericValue(session.pool_length);
+    const pool = getPositiveNumericValue(session.pool_length);
     const laps = session.laps as any[];
     const lengths = (session.lengths ?? []) as any[];
     if (pool === null || laps.length < 2 || !lengths.length) return null;
@@ -1169,7 +1037,8 @@ export class EventImporterFIT {
     const active = lengths.filter(length => this.getSwimLengthType(length.length_type) === 'active')
       .sort((left, right) => +(this.getSwimLengthStartDate(left) ?? 0) - +(this.getSwimLengthStartDate(right) ?? 0));
     if (!active.length) return null;
-    const declaredCount = this.getNumericValue(session.num_active_lengths);
+    const declaredCount = getNumericValue(session.num_active_lengths);
+
     if (declaredCount !== null && declaredCount !== active.length) return null;
     const sameDistance = (left: number, right: number) => Math.round(left * 100) === Math.round(right * 100);
     const indexes = new Set<number>();
@@ -1179,13 +1048,14 @@ export class EventImporterFIT {
       const start = this.getSwimLengthStartDate(length);
       const lapIndex = this.getLengthLapIndex(length, laps);
       const index = this.getMessageIndexValue(length.message_index);
-      const explicitDistance = this.getNumericValue(length.total_distance);
+      const explicitDistance = getNumericValue(length.total_distance);
+
       if (!start || start < activity.startDate || start >= activity.endDate || lapIndex === null ||
           (index !== null && indexes.has(index)) ||
           (explicitDistance !== null && !sameDistance(explicitDistance, pool))) return null;
       if (index !== null) indexes.add(index);
       const end = this.getBoundedSwimLengthEndDate(length, start, activity, laps[lapIndex - 1]);
-      const timer = this.getNumericValue(length.total_timer_time);
+      const timer = getNumericValue(length.total_timer_time);
       const activeEnd = timer === null ? +end : Math.min(+end, +start + timer * 1000);
       if (activeEnd <= +start) return null;
       // FIT start timestamps encode whole seconds, while duration may retain
@@ -1200,15 +1070,15 @@ export class EventImporterFIT {
       owners.add(lapIndex);
     }
     const activeLaps = [...owners].sort((left, right) => left - right);
-    const distanceLaps = activeLaps.filter(index => this.getNumericValue(laps[index - 1].total_distance) !== null);
+    const distanceLaps = activeLaps.filter(index => getNumericValue(laps[index - 1].total_distance) !== null);
     const total = pool * active.length;
     if (activeLaps.length < 2 || distanceLaps.length !== 1 || distanceLaps[0] !== activeLaps[activeLaps.length - 1] ||
-        !sameDistance(this.getNumericValue(laps[distanceLaps[0] - 1].total_distance)!, total)) return null;
+        !sameDistance(getNumericValue(laps[distanceLaps[0] - 1].total_distance)!, total)) return null;
 
     const counter = records.filter(record => record.distance !== undefined && record.distance !== null);
     let previousDistance = -1, previousTimestamp = -Infinity;
     const validCounter = counter.length >= 2 && counter.every(record => {
-      const distance = this.getNumericValue(record.distance);
+      const distance = getNumericValue(record.distance);
       const timestamp = this.getDateFromValue(record.timestamp);
       if (distance === null || distance < 0 || !timestamp || timestamp < activity.startDate || timestamp > activity.endDate ||
           distance < previousDistance || +timestamp <= previousTimestamp) return false;
@@ -1216,11 +1086,13 @@ export class EventImporterFIT {
       previousTimestamp = +timestamp;
       return true;
     });
-    if (validCounter && this.getNumericValue(counter[0].distance) === 0 &&
+
+    if (validCounter && getNumericValue(counter[0].distance) === 0 &&
         +this.getDateFromValue(counter[0].timestamp)! <= firstStart &&
         Math.floor(previousTimestamp / 1000) >= Math.floor(previousEnd / 1000) &&
         sameDistance(previousDistance, total)) return 'recorded';
-    const sessionDistance = this.getNumericValue(session.total_distance);
+    const sessionDistance = getNumericValue(session.total_distance);
+
     return sessionDistance !== null && sameDistance(sessionDistance, total) ? 'lengths' : null;
   }
 
@@ -1348,19 +1220,6 @@ export class EventImporterFIT {
     return devices.filter((_device, index) => retained.has(index));
   }
 
-  private static getNumericValue(value: unknown): number | null {
-    if (!isNumberOrString(value)) {
-      return null;
-    }
-
-    const numericValue = Number(value);
-    if (!Number.isFinite(numericValue)) {
-      return null;
-    }
-
-    return numericValue;
-  }
-
   private static getMessageIndexValue(value: unknown): number | null {
     if (value && typeof value === 'object' && 'value' in value) {
       const indexedValue = (value as { value?: unknown }).value;
@@ -1399,8 +1258,8 @@ export class EventImporterFIT {
       .map(record => {
         const mappedRecord: DiveGasRecord = {};
         const messageIndex = this.getDiveMessageIndex(record.message_index);
-        const heliumContent = this.getNumericValue(record.helium_content);
-        const oxygenContent = this.getNumericValue(record.oxygen_content);
+        const heliumContent = this.getFirstNumericValue(record.helium_content);
+        const oxygenContent = this.getFirstNumericValue(record.oxygen_content);
         const status = this.getDiveGasStatus(record.status);
         const mode = this.getDiveGasMode(record.mode);
 
@@ -1438,10 +1297,11 @@ export class EventImporterFIT {
         const mappedRecord: DiveTankSummaryRecord = {
           timestamp: this.getDateFromValue(record.timestamp)!
         };
-        const sensor = this.getNumericValue(record.sensor);
-        const startPressure = this.getNumericValue(record.start_pressure);
-        const endPressure = this.getNumericValue(record.end_pressure);
-        const volumeUsed = this.getNumericValue(record.volume_used);
+
+        const sensor = this.getFirstNumericValue(record.sensor);
+        const startPressure = this.getFirstNumericValue(record.start_pressure);
+        const endPressure = this.getFirstNumericValue(record.end_pressure);
+        const volumeUsed = this.getFirstNumericValue(record.volume_used);
 
         if (sensor !== null) {
           mappedRecord.sensor = sensor;
@@ -1471,8 +1331,9 @@ export class EventImporterFIT {
         const mappedRecord: DiveTankUpdateRecord = {
           timestamp: this.getDateFromValue(record.timestamp)!
         };
-        const sensor = this.getNumericValue(record.sensor);
-        const pressure = this.getNumericValue(record.pressure);
+
+        const sensor = this.getFirstNumericValue(record.sensor);
+        const pressure = this.getFirstNumericValue(record.pressure);
 
         if (sensor !== null) {
           mappedRecord.sensor = sensor;
@@ -1507,7 +1368,8 @@ export class EventImporterFIT {
     }
 
     const sourceValue = value as { value?: unknown; reserved?: unknown; selected?: unknown };
-    const messageIndex = this.getNumericValue(sourceValue.value);
+    const messageIndex = this.getFirstNumericValue(sourceValue.value);
+
     if (messageIndex === null || !Number.isInteger(messageIndex)) {
       return null;
     }
@@ -1528,7 +1390,8 @@ export class EventImporterFIT {
       return value;
     }
 
-    const numericValue = this.getNumericValue(value);
+    const numericValue = isNumberOrString(value) ? getNumericValue(value) : null;
+
     return numericValue !== null && Number.isInteger(numericValue) ? numericValue : null;
   }
 
@@ -1537,7 +1400,8 @@ export class EventImporterFIT {
       return value;
     }
 
-    const numericValue = this.getNumericValue(value);
+    const numericValue = isNumberOrString(value) ? getNumericValue(value) : null;
+
     return numericValue !== null && Number.isInteger(numericValue) ? numericValue : null;
   }
 
@@ -1699,7 +1563,8 @@ export class EventImporterFIT {
     let endDate = boundaryDates[boundaryDates.length - 1];
 
     const lapElapsedTime = laps.reduce((total: number, lapObject: any) => {
-      const lapElapsed = this.getNumericValue(lapObject?.total_elapsed_time);
+      const lapElapsed = getNumericValue(lapObject?.total_elapsed_time);
+
       return lapElapsed && lapElapsed > 0 ? total + lapElapsed : total;
     }, 0);
 
@@ -1713,7 +1578,8 @@ export class EventImporterFIT {
     const completeLapTimers = orderedLaps.length > 0 && orderedLaps.every((lap: any) => {
       const lapStart = this.getSessionlessLapStartDate(lap);
       const lapEnd = this.getSessionlessLapEndDate(lap, lapStart);
-      const timer = this.getNumericValue(lap.total_timer_time);
+      const timer = getNumericValue(lap.total_timer_time);
+
       const valid = lapStart && lapEnd && +lapEnd > +lapStart &&
         Math.abs(+lapStart - previousEnd) <= TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS * 1000 &&
         timer !== null && timer >= 0 && timer <= (+lapEnd - +lapStart) / 1000 + TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS;
@@ -1721,7 +1587,7 @@ export class EventImporterFIT {
       return !!valid;
     }) && Math.abs(previousEnd - +endDate) <= TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS * 1000;
     const totalTimerTime = completeLapTimers
-      ? orderedLaps.reduce((total: number, lap: any) => total + this.getNumericValue(lap.total_timer_time)!, 0) : null;
+      ? orderedLaps.reduce((total: number, lap: any) => total + getNumericValue(lap.total_timer_time)!, 0) : null;
 
     if (endDate.getTime() <= startDate.getTime() && totalElapsedTime > 0) {
       endDate = new Date(startDate.getTime() + totalElapsedTime * 1000);
@@ -1766,7 +1632,8 @@ export class EventImporterFIT {
 
   private static getFinalRecordDistance(records: any[]): number | null {
     for (let index = records.length - 1; index >= 0; index--) {
-      const distance = this.getNumericValue(records[index]?.distance);
+      const distance = getNumericValue(records[index]?.distance);
+
       if (distance !== null) {
         return distance;
       }
@@ -1821,8 +1688,9 @@ export class EventImporterFIT {
       return owners.length === 1 && owners[0] === session;
     });
     const referenced = sessions.map(session => {
-      const first = this.getNumericValue(session.first_lap_index);
-      const count = this.getNumericValue(session.num_laps);
+      const first = getNumericValue(session.first_lap_index);
+      const count = getNumericValue(session.num_laps);
+
       if (first === null || count === null || !allIndexed) return null;
       if (!Number.isInteger(first) || first < 0 || !Number.isInteger(count) || count < 0 || count > laps.length) return [];
       const matches = laps.filter(lap => {
@@ -1979,8 +1847,8 @@ export class EventImporterFIT {
     const rawStartDate = this.getDateFromValue(sessionLapObject?.start_time);
     const rawEndDate = this.getDateFromValue(sessionLapObject?.timestamp);
     const totalElapsedTime =
-      this.getNumericValue(sessionLapObject?.total_elapsed_time) ??
-      this.getNumericValue(sessionLapObject?.total_timer_time);
+      getNumericValue(sessionLapObject?.total_elapsed_time) ??
+      getNumericValue(sessionLapObject?.total_timer_time);
 
     if (rawStartDate && rawEndDate && rawEndDate <= rawStartDate) {
       const recoveredStartDate =
@@ -2056,7 +1924,8 @@ export class EventImporterFIT {
         ...(sourceTimingValidity.elapsedTime !== undefined ? { total_elapsed_time: undefined } : {})
       };
     }
-    this.swapTimesIfRequired(sessionLapObject);
+
+    swapTimesIfRequired(sessionLapObject);
 
     const firstRecordTimestamp = sessionLapObject?.records?.[0]?.timestamp || null;
     const lastRecordTimestamp =
@@ -2127,7 +1996,9 @@ export class EventImporterFIT {
       resolvedDates.endDate,
       options
     );
-    this.getStatsFromObject(normalizedSessionLapObject, activity, true).forEach(stat => lap.addStat(stat));
+
+    getFitStatsFromObject(normalizedSessionLapObject, activity, true).forEach(stat => lap.addStat(stat));
+
     return lap;
   }
 
@@ -2164,11 +2035,12 @@ export class EventImporterFIT {
 
     // For some unknown reasons... the fit provided total_timer_time & total_elapsed_time could be inverted..
     // Just invert fields if that's the case
-    this.swapTimesIfRequired(sessionObject);
+    swapTimesIfRequired(sessionObject);
 
     // Start finding out total elapsed time from fit dedicated fields
-    const totalElapsedTime = this.getPositiveNumericValue(sessionObject.total_elapsed_time) ??
-      this.getPositiveNumericValue(sessionObject.total_timer_time) ?? 0;
+    const totalElapsedTime = getPositiveNumericValue(sessionObject.total_elapsed_time) ??
+      getPositiveNumericValue(sessionObject.total_timer_time) ?? 0;
+
     const maxActivityDurationMs = options.maxActivityDurationDays * 24 * 60 * 60 * 1000;
     const [recordStartDate, recordEndDate] = getStartEndDatesFromRecords(sessionObject, fitDataObject);
 
@@ -2185,7 +2057,8 @@ export class EventImporterFIT {
     // Preserve this explicit start only when that prefix is independently owned
     // by an earlier, disjoint session and this leg's elapsed duration contains
     // every later record. Ordinary invalid-date recovery remains unchanged.
-    const explicitElapsed = this.getPositiveNumericValue(sessionObject.total_elapsed_time);
+    const explicitElapsed = getPositiveNumericValue(sessionObject.total_elapsed_time);
+
     const explicitEndDate =
       explicitStartDate && explicitElapsed !== null && explicitElapsed * 1000 <= maxActivityDurationMs
         ? new Date(+explicitStartDate + explicitElapsed * 1000)
@@ -2204,7 +2077,8 @@ export class EventImporterFIT {
         if (other === sessionObject) return false;
         const otherStart = this.getDateFromValue(other.start_time);
         let otherEnd = this.getDateFromValue(other.timestamp);
-        const otherElapsed = this.getPositiveNumericValue(other.total_elapsed_time);
+        const otherElapsed = getPositiveNumericValue(other.total_elapsed_time);
+
         if (
           otherStart &&
           (!otherEnd || otherEnd <= otherStart) &&
@@ -2303,7 +2177,8 @@ export class EventImporterFIT {
       throw new ParsingEventLibError('Cannot parse start and end dates');
     } else {
       // Create an activity
-      const creator = this.getCreatorFromFitDataObject(fitDataObject);
+      const creator = FITCreatorMapper.getCreatorFromFitDataObject(fitDataObject);
+
       const activity = new Activity(
         startDate,
         endDate,
@@ -2326,8 +2201,9 @@ export class EventImporterFIT {
         endDate,
         options
       );
+
       // Set the activity stats
-      this.getStatsFromObject(normalizedSessionObject, activity, false).forEach(stat => activity.addStat(stat));
+      getFitStatsFromObject(normalizedSessionObject, activity, false).forEach(stat => activity.addStat(stat));
 
       // Check for User Profile
       if (fitDataObject.user_profile) {
@@ -2357,7 +2233,7 @@ export class EventImporterFIT {
 
         if (activityMetric) {
           const metricVO2Max = this.getFirstValidVO2MaxValue(activityMetric.vo2_max, activityMetric.first_vo2_max);
-          const metricRecoveryTime = this.getPositiveNumericValue(activityMetric.recovery_time);
+          const metricRecoveryTime = getPositiveNumericValue(activityMetric.recovery_time);
 
           if (metricVO2Max !== null && !activity.getStat(DataVO2Max.type)) {
             activity.addStat(new DataVO2Max(metricVO2Max));
@@ -2633,32 +2509,6 @@ export class EventImporterFIT {
     }
   }
 
-  /**
-   * For some unknown reasons... the fit provided total_timer_time & total_elapsed_time could be inverted..
-   * Just swap them if that's the case
-   */
-  private static swapTimesIfRequired(object: any): void {
-    if (
-      isNumber(object.total_timer_time) &&
-      isNumber(object.total_elapsed_time) &&
-      object.total_elapsed_time < object.total_timer_time
-    ) {
-      const timeDelta = object.total_timer_time - object.total_elapsed_time;
-
-      // Small inversions are usually a rounding artifact from vendor exporters.
-      // Keep semantics consistent (timer <= elapsed) by clamping without swapping.
-      if (timeDelta <= TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS) {
-        object.total_timer_time = object.total_elapsed_time;
-        return;
-      }
-
-      const realTimerTime = object.total_elapsed_time;
-      const realElapsedTime = object.total_timer_time;
-      object.total_timer_time = realTimerTime;
-      object.total_elapsed_time = realElapsedTime;
-    }
-  }
-
   private static getActivityTypeByKey(value: unknown): ActivityTypes | null {
     return ActivityTypesHelper.resolveActivityType(value);
   }
@@ -2687,22 +2537,10 @@ export class EventImporterFIT {
     return trimmed;
   }
 
-  private static getPositiveNumericValue(value: unknown): number | null {
-    if (!isNumberOrString(value)) {
-      return null;
-    }
-
-    const numericValue = Number(value);
-    if (!Number.isFinite(numericValue) || numericValue <= 0) {
-      return null;
-    }
-
-    return numericValue;
-  }
-
   private static getFirstNumericValue(...values: unknown[]): number | null {
     for (const value of values) {
-      const numericValue = this.getNumericValue(value);
+      const numericValue = isNumberOrString(value) ? getNumericValue(value) : null;
+
       if (numericValue !== null) {
         return numericValue;
       }
@@ -2775,16 +2613,6 @@ export class EventImporterFIT {
     }
   }
 
-  private static getPoolLengthMeters(object: any): number | null {
-    const poolLength = this.getNumericValue(object?.pool_length);
-    if (poolLength === null) {
-      return null;
-    }
-
-    // FIT stores pool_length in meters; pool_length_unit controls display only.
-    return poolLength;
-  }
-
   /** Some Suunto exports encode the pool setting in yards despite FIT's meter
    * contract. Preserve that convention only when separate source distance or
    * speed evidence corroborates conversion, and none corroborates native meters. */
@@ -2793,19 +2621,22 @@ export class EventImporterFIT {
     if (!manufacturers.length || !manufacturers.every((manufacturer: string | null) =>
       manufacturer === 'suunto' || manufacturer === '23')) return;
     for (const session of file.sessions) {
-      const pool = this.getPositiveNumericValue(session.pool_length);
+      const pool = getPositiveNumericValue(session.pool_length);
+
       if (pool === null || this.getPoolLengthUnit(session.pool_length_unit) !== 'statute') continue;
       const speedEvidence: number[] = [];
       for (const length of session.lengths ?? []) {
         if (this.getSwimLengthType(length.length_type) !== 'active') continue;
-        const speed = this.getPositiveNumericValue(length.avg_speed);
-        const timer = this.getPositiveNumericValue(length.total_timer_time);
+        const speed = getPositiveNumericValue(length.avg_speed);
+        const timer = getPositiveNumericValue(length.total_timer_time);
+
         if (speed !== null && timer !== null) speedEvidence.push(speed * timer);
       }
       const lapEvidence: number[] = [];
       for (const lap of session.laps) {
         const active = (lap.lengths ?? []).filter((length: any) => this.getSwimLengthType(length.length_type) === 'active').length;
-        const distance = this.getPositiveNumericValue(lap.total_distance);
+        const distance = getPositiveNumericValue(lap.total_distance);
+
         if (active > 0 && distance !== null) lapEvidence.push(distance / active);
       }
       const supports = (distance: number, candidate: number): boolean =>
@@ -2824,7 +2655,8 @@ export class EventImporterFIT {
     const corroboratedEnd = this.poolLengthEndDates.get(length);
     if (corroboratedEnd) return corroboratedEnd;
     const timestamp = this.getDateFromValue(length?.timestamp);
-    const elapsedTime = this.getPositiveNumericValue(length?.total_elapsed_time);
+    const elapsedTime = getPositiveNumericValue(length?.total_elapsed_time);
+
     if (timestamp && +timestamp > +startDate) {
       // FIT timestamps have whole-second precision; elapsed duration can retain
       // the fraction when its endpoint rounds to that same encoded second.
@@ -2833,7 +2665,9 @@ export class EventImporterFIT {
           Math.ceil(elapsedEnd / 1000) * 1000 === +timestamp)) return new Date(elapsedEnd);
       return timestamp;
     }
-    const duration = elapsedTime ?? this.getPositiveNumericValue(length?.total_timer_time);
+
+    const duration = elapsedTime ?? getPositiveNumericValue(length?.total_timer_time);
+
     if (duration !== null) {
       return new Date(startDate.getTime() + duration * 1000);
     }
@@ -2871,8 +2705,9 @@ export class EventImporterFIT {
     const repairEnd = (summary: any, recordEnd?: Date): void => {
       const start = this.getDateFromValue(summary.start_time);
       const end = this.getDateFromValue(summary.timestamp);
-      const elapsed = this.getNumericValue(summary.total_elapsed_time);
-      const duration = elapsed !== null && elapsed > 0 ? elapsed : this.getNumericValue(summary.total_timer_time);
+      const elapsed = getNumericValue(summary.total_elapsed_time);
+      const duration = elapsed !== null && elapsed > 0 ? elapsed : getNumericValue(summary.total_timer_time);
+
       if (start && (!end || +end <= +start) && duration !== null && duration > 0 && duration <= maxDuration) {
         summary.timestamp = new Date(Math.max(+start + duration * 1000, recordEnd ? +recordEnd : 0));
       }
@@ -2880,7 +2715,8 @@ export class EventImporterFIT {
     sessions.forEach(session => {
       const isPoolSession = this.getFitEnumValue(session.sport) === 'swimming' ||
         this.getFitEnumValue(session.sport) === '5' || this.getFitEnumValue(session.sub_sport) === 'lap_swimming' ||
-        (this.getPoolLengthMeters(session) ?? 0) > 0;
+        (getPoolLengthMeters(session) ?? 0) > 0;
+
       if (isPoolSession) {
         const start = this.getDateFromValue(session.start_time);
         const nextStarts = sessions.filter(other => other !== session).map(other => this.getDateFromValue(other.start_time))
@@ -2927,13 +2763,14 @@ export class EventImporterFIT {
       return start;
     }
     const end = this.getDateFromValue(length?.timestamp);
-    const duration = this.getPositiveNumericValue(length?.total_elapsed_time) ?? this.getPositiveNumericValue(length?.total_timer_time);
+    const duration = getPositiveNumericValue(length?.total_elapsed_time) ?? getPositiveNumericValue(length?.total_timer_time);
+
     return end && duration !== null && duration > 0 ? new Date(+end - duration * 1000) : null;
   }
 
   private static getLapWindow(lap: any): { startDate: Date | null; endDate: Date | null } {
     const startDate = this.getDateFromValue(lap?.start_time);
-    const elapsedTime = this.getNumericValue(lap?.total_elapsed_time) ?? this.getNumericValue(lap?.total_timer_time);
+    const elapsedTime = getNumericValue(lap?.total_elapsed_time) ?? getNumericValue(lap?.total_timer_time);
     const timestamp = this.getDateFromValue(lap?.timestamp);
     const endDate = startDate && timestamp && +timestamp > +startDate ? timestamp :
       (startDate && elapsedTime !== null && elapsedTime > 0 ? new Date(+startDate + elapsedTime * 1000) : null);
@@ -2963,16 +2800,18 @@ export class EventImporterFIT {
     }
     const messageIndex = this.getMessageIndexValue(length?.message_index);
     if (messageIndex !== null) {
-      const indexOwners = laps.map((lap, index) => ({ lap, index })).filter(({ lap }) => {
-        const first = this.getNumericValue(lap.first_length_index);
-        const count = this.getNumericValue(lap.num_lengths);
+      const indexOwners = laps.flatMap((lap, index) => {
+        const first = getNumericValue(lap.first_length_index);
+        const count = getNumericValue(lap.num_lengths);
+
         return first !== null && Number.isInteger(first) && first >= 0 && count !== null && Number.isInteger(count) &&
-          count > 0 && messageIndex >= first && messageIndex < first + count;
+          count > 0 && messageIndex >= first && messageIndex < first + count ? [{ lap, index }] : [];
       });
       if (indexOwners.length === 1) {
         const window = this.getLapWindow(indexOwners[0].lap);
         const chronologicalEnd = this.getSwimLengthEndDate(length, start);
-        const timer = this.getNumericValue(length.total_timer_time);
+        const timer = getNumericValue(length.total_timer_time);
+
         const end = timer !== null && timer >= 0
           ? new Date(Math.min(+chronologicalEnd, +start + timer * 1000)) : chronologicalEnd;
         // An explicit index can own a length crossing a lap boundary (for
@@ -2988,8 +2827,9 @@ export class EventImporterFIT {
         return null;
       }
       const ownLap = timeOwners[0].lap;
-      const ownFirst = this.getNumericValue(ownLap.first_length_index);
-      const ownCount = this.getNumericValue(ownLap.num_lengths);
+      const ownFirst = getNumericValue(ownLap.first_length_index);
+      const ownCount = getNumericValue(ownLap.num_lengths);
+
       const contradictsOwnRange = ownFirst !== null && Number.isInteger(ownFirst) && ownFirst >= 0 &&
         ownCount !== null && Number.isInteger(ownCount) && ownCount > 0 &&
         (messageIndex < ownFirst || messageIndex >= ownFirst + ownCount);
@@ -3012,7 +2852,8 @@ export class EventImporterFIT {
       return null;
     }
 
-    const explicitDistance = this.getNumericValue(length?.total_distance);
+    const explicitDistance = getNumericValue(length?.total_distance);
+
     if (explicitDistance !== null) {
       return explicitDistance;
     }
@@ -3026,7 +2867,8 @@ export class EventImporterFIT {
     }
 
     const activeLengthCount = activeLengthCountByLapIndex.get(lapIndex);
-    const lapDistance = this.getNumericValue(lap?.total_distance);
+    const lapDistance = getNumericValue(lap?.total_distance);
+
     if (!activeLengthCount || lapDistance === null) {
       return null;
     }
@@ -3072,7 +2914,7 @@ export class EventImporterFIT {
     }
 
     const laps = Array.isArray(sessionObject?.laps) ? sessionObject.laps : [];
-    const poolLength = this.getPoolLengthMeters(sessionObject);
+    const poolLength = getPoolLengthMeters(sessionObject);
     const activeLengthCountByLapIndex = new Map<number, number>();
     const lapByIndex = new Map<number, any>();
 
@@ -3096,9 +2938,10 @@ export class EventImporterFIT {
       const lapIndex = this.getLengthLapIndex(length, laps);
       const lap = lapIndex === null ? undefined : lapByIndex.get(lapIndex);
       const timerTime =
-        length[rejectedPoolTiming]?.timerTime !== undefined ? null : this.getNumericValue(length?.total_timer_time);
+        length[rejectedPoolTiming]?.timerTime !== undefined ? null : getNumericValue(length?.total_timer_time);
+
       const elapsedTime =
-        length[rejectedPoolTiming]?.elapsedTime !== undefined ? null : this.getNumericValue(length?.total_elapsed_time);
+        length[rejectedPoolTiming]?.elapsedTime !== undefined ? null : getNumericValue(length?.total_elapsed_time);
 
       activity.addSwimLength(
         new SwimLength({
@@ -3109,7 +2952,7 @@ export class EventImporterFIT {
           endDate: this.getBoundedSwimLengthEndDate(length, startDate, activity, lap),
           type: this.getSwimLengthType(length?.length_type) || 'unknown',
           stroke: this.getSwimStroke(length?.swim_stroke),
-          strokes: this.getNumericValue(length?.total_strokes),
+          strokes: getNumericValue(length?.total_strokes),
           elapsedTime: elapsedTime === null ? null : new DataDuration(elapsedTime),
           timerTime: timerTime === null ? null : new DataDuration(timerTime),
           distance: (() => {
@@ -3118,7 +2961,8 @@ export class EventImporterFIT {
           })(),
           poolLength: poolLength === null ? null : new DataDistance(poolLength),
           avgSpeed: (() => {
-            const avgSpeed = this.getNumericValue(length?.avg_speed);
+            const avgSpeed = getNumericValue(length?.avg_speed);
+
             return avgSpeed === null ? null : new DataSpeed(avgSpeed);
           })(),
           avgCadence: (() => {
@@ -3126,16 +2970,19 @@ export class EventImporterFIT {
             return avgCadence === null ? null : new DataStrokeRate(avgCadence);
           })(),
           avgHeartRate: (() => {
-            const avgHeartRate = this.getNumericValue(length?.avg_heart_rate);
+            const avgHeartRate = getNumericValue(length?.avg_heart_rate);
+
             return avgHeartRate === null ? null : new DataHeartRate(avgHeartRate);
           })(),
           maxHeartRate: (() => {
-            const maxHeartRate = this.getNumericValue(length?.max_heart_rate);
+            const maxHeartRate = getNumericValue(length?.max_heart_rate);
+
             return maxHeartRate === null ? null : new DataHeartRate(maxHeartRate);
           })(),
-          swolf: this.getNumericValue(length?.avg_swolf),
+          swolf: getNumericValue(length?.avg_swolf),
           calories: (() => {
-            const calories = this.getNumericValue(length?.total_calories);
+            const calories = getNumericValue(length?.total_calories);
+
             return calories === null ? null : new DataEnergy(calories);
           })()
         })
@@ -3143,18 +2990,10 @@ export class EventImporterFIT {
     });
   }
 
-  private static getValidVO2MaxValue(value: unknown): number | null {
-    const numericValue = this.getPositiveNumericValue(value);
-    if (numericValue === null || numericValue <= this.MIN_VALID_VO2_MAX || numericValue > this.MAX_VALID_VO2_MAX) {
-      return null;
-    }
-
-    return numericValue;
-  }
-
   private static getFirstValidVO2MaxValue(...values: unknown[]): number | null {
     for (const value of values) {
-      const numericValue = this.getValidVO2MaxValue(value);
+      const numericValue = isNumberOrString(value) ? getValidVO2MaxValue(value) : null;
+
       if (numericValue !== null) {
         return numericValue;
       }
@@ -3797,563 +3636,4 @@ export class EventImporterFIT {
 
     return fallbackType || ActivityTypes.unknown;
   }
-
-  // @todo move this to a mapper
-  public static getStatsFromObject(object: any, activity: ActivityInterface, isLap: boolean): DataInterface[] {
-    const stats: DataInterface[] = [];
-    const shouldExcludeTerrainSummaryMetrics = ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type);
-
-    // For some unknown reasons... the fit provided total_timer_time & total_elapsed_time could be inverted..
-    // Just invert fields if that's the case
-    this.swapTimesIfRequired(object);
-
-    // TOTAL ELAPSED TIME on Object (activity, lap...)
-    let elapsedTime = 0;
-    if (isNumber(object.total_elapsed_time)) {
-      elapsedTime = object.total_elapsed_time;
-    } else if ((object.timestamp - object.start_time) / 1000) {
-      elapsedTime = (object.timestamp - object.start_time) / 1000;
-    }
-
-    // 0 should be not included aha it's not legit to have a 0 for total timer time
-    // And that typically is a device error we should look at the samples
-    // Since start and end date are inclusive for sample size eg at time [0] there can be a value
-    if (!elapsedTime) {
-      elapsedTime = ActivityUtilities.getDataLength(activity.startDate, activity.endDate) - 1;
-    }
-
-    const roundedElapsedTime = Math.round(elapsedTime * 100) / 100;
-    stats.push(new DataElapsedTime(roundedElapsedTime));
-
-    // TOTAL TIMER TIME on Object (activity, lap...)
-    let timerTime = 0;
-    if (isNumber(object.total_timer_time)) {
-      timerTime = object.total_timer_time;
-    }
-
-    // If timer time is unknown then assign elapsedTime value
-    if (!timerTime) {
-      timerTime = elapsedTime;
-    }
-
-    const roundedTimerTime = Math.round(timerTime * 100) / 100;
-    stats.push(new DataDuration(roundedTimerTime));
-    stats.push(new DataTimerTime(roundedTimerTime));
-
-    // Moving TIME on Object (activity, lap...)
-    let movingTime = isNumber(object.total_moving_time) ? object.total_moving_time : 0;
-    if (!movingTime) {
-      if (object.lengths && object.lengths.length > 0) {
-        object.lengths.forEach((lengthVal: any) => {
-          if (lengthVal.length_type === 'active') {
-            movingTime += lengthVal[rejectedPoolTiming]?.timerTime !== undefined ? NaN : lengthVal.total_timer_time;
-          }
-        });
-      } else if (object.records && object.records.length > 0) {
-        const speedThreshold = ActivityTypesMoving.getSpeedThreshold(activity.type);
-        object.records.forEach((record: any, index: number) => {
-          if ((record.speed || record.enhanced_speed) > speedThreshold) {
-            const previousRecordTime =
-              object.records[index - 1]?.timestamp || object.start_time || object.records[0].timestamp;
-            movingTime += (record.timestamp.getTime() - previousRecordTime.getTime()) / 1000;
-          }
-        });
-      }
-    }
-
-    if (isLap) {
-      // In case we moved (distance > 0) & moving time is invalid, then set it to timer time value
-      if (object.total_distance > 0 && (!movingTime || movingTime > timerTime)) {
-        movingTime = timerTime;
-      }
-    }
-
-    // Append moving stat only if moving time has been detected
-    // We need that to compute total global moving time later
-    if (movingTime > 0) {
-      stats.push(new DataMovingTime(Math.round(movingTime * 100) / 100));
-    }
-
-    // Pause TIME on Object (activity, lap...)
-    const pause = elapsedTime > timerTime ? Math.round((elapsedTime - timerTime) * 100) / 100 : 0;
-    stats.push(new DataPause(pause));
-
-    const getStatValue = (obj: any, keys: string[]): any => {
-      for (const key of keys) {
-        if (isNumberOrString(obj[key])) {
-          return obj[key];
-        }
-      }
-      return null;
-    };
-
-    const avgSpeed = getStatValue(object, ['enhanced_avg_speed', 'EnhancedAvgSpeed', 'avg_speed', 'AvgSpeed']);
-    const totalDistance = getStatValue(object, ['total_distance', 'TotalDistance']);
-
-    // Assign is active lap status
-    stats.push(new DataActiveLap(!!(totalDistance || avgSpeed)));
-
-    if (totalDistance !== null) {
-      stats.push(new DataDistance(totalDistance));
-    } else if (isLap) {
-      stats.push(new DataDistance(0));
-    }
-    // Heart Rate
-    if (isNumberOrString(object.avg_heart_rate)) {
-      stats.push(new DataHeartRateAvg(object.avg_heart_rate));
-    }
-    if (isNumberOrString(object.min_heart_rate)) {
-      stats.push(new DataHeartRateMin(object.min_heart_rate));
-    }
-    if (isNumberOrString(object.max_heart_rate)) {
-      stats.push(new DataHeartRateMax(object.max_heart_rate));
-    }
-    // Cadence
-    const cyclingVO2Max = this.getValidVO2MaxValue(object.vo2_max_cycling);
-    if (cyclingVO2Max !== null) {
-      stats.push(new DataVO2Max(cyclingVO2Max));
-    }
-    if (isNumberOrString(object.avg_cadence)) {
-      stats.push(new DataCadenceAvg(object.avg_cadence));
-    }
-    if (isNumberOrString(object.min_cadence)) {
-      stats.push(new DataCadenceMin(object.min_cadence));
-    }
-    if (isNumberOrString(object.max_cadence)) {
-      stats.push(new DataCadenceMax(object.max_cadence));
-    }
-    // Summary balance uses hundredths; record balance remains an independent stream.
-    const balance = getFitSummaryPowerBalance(object);
-    if (balance) {
-      stats.push(new DataPowerBalanceLeft(balance.left), new DataPowerBalanceRight(balance.right));
-    }
-
-    // Power
-    if (isNumberOrString(object.avg_power)) {
-      stats.push(new DataPowerAvg(object.avg_power));
-    }
-    // Grit & Flow
-
-    if (isNumberOrString(object.total_flow)) {
-      stats.push(new DataTotalFlow(object.total_flow));
-    }
-    if (isNumberOrString(object.avg_grit)) {
-      stats.push(new DataAvgGrit(object.avg_grit));
-    }
-    if (isNumberOrString(object.avg_flow)) {
-      stats.push(new DataAvgFlow(object.avg_flow));
-    }
-    if (isNumberOrString(object.min_power)) {
-      stats.push(new DataPowerMin(object.min_power));
-    }
-    if (isNumberOrString(object.max_power)) {
-      stats.push(new DataPowerMax(object.max_power));
-    }
-
-    if (Number.isFinite(object.normalized_power)) {
-      stats.push(new DataPowerNormalized(object.normalized_power));
-    }
-
-    if (Number.isFinite(object.intensity_factor)) {
-      stats.push(new DataPowerIntensityFactor(object.intensity_factor));
-    }
-
-    if (isNumberOrString(object.intensity)) {
-      stats.push(new DataIntensity(object.intensity));
-    }
-
-    if (Number.isFinite(object.training_stress_score) && object.training_stress_score >= 0) {
-      stats.push(new DataTrainingStressScore(object.training_stress_score));
-      stats.push(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.IMPORTED));
-    }
-
-    if (Number.isFinite(object.total_work)) {
-      stats.push(new DataPowerWork(Math.round(object.total_work / 1000)));
-    }
-
-    if (!isLap && isNumberOrString(object.threshold_power)) {
-      const importedFTP = Number(object.threshold_power);
-      if (Number.isFinite(importedFTP) && importedFTP > 0) {
-        stats.push(new DataFTP(importedFTP));
-      }
-    }
-
-    if (Number.isFinite(object.avg_left_torque_effectiveness)) {
-      stats.push(new DataPowerTorqueEffectivenessLeft(object.avg_left_torque_effectiveness));
-    }
-
-    if (Number.isFinite(object.avg_right_torque_effectiveness)) {
-      stats.push(new DataPowerTorqueEffectivenessRight(object.avg_right_torque_effectiveness));
-    }
-
-    if (Number.isFinite(object.avg_left_pedal_smoothness)) {
-      stats.push(new DataPowerPedalSmoothnessLeft(object.avg_left_pedal_smoothness));
-    }
-
-    if (Number.isFinite(object.avg_right_pedal_smoothness)) {
-      stats.push(new DataPowerPedalSmoothnessRight(object.avg_right_pedal_smoothness));
-    }
-
-    // Speed
-    if (avgSpeed !== null) {
-      stats.push(new DataSpeedAvg(avgSpeed));
-    }
-    const minSpeed = getStatValue(object, ['enhanced_min_speed', 'EnhancedMinSpeed', 'min_speed', 'MinSpeed']);
-    if (minSpeed !== null) {
-      stats.push(new DataSpeedMin(minSpeed));
-    }
-    const maxSpeed = getStatValue(object, ['enhanced_max_speed', 'EnhancedMaxSpeed', 'max_speed', 'MaxSpeed']);
-    if (maxSpeed !== null) {
-      stats.push(new DataSpeedMax(maxSpeed));
-    }
-
-    const avgEffortSpeed = getStatValue(object, ['Effort Pace', 'effort_pace']);
-    if (avgEffortSpeed !== null && avgEffortSpeed > 0) {
-      const avgEffortPace = convertSpeedToPace(avgEffortSpeed);
-      if (Number.isFinite(avgEffortPace)) {
-        stats.push(new DataEffortPaceAvg(avgEffortPace));
-      }
-    }
-
-    // Temperature
-    if (isNumberOrString(object.avg_temperature)) {
-      stats.push(new DataTemperatureAvg(object.avg_temperature));
-    }
-    if (isNumberOrString(object.min_temperature)) {
-      stats.push(new DataTemperatureMin(object.min_temperature));
-    }
-    if (isNumberOrString(object.max_temperature)) {
-      stats.push(new DataTemperatureMax(object.max_temperature));
-    }
-    // Ascent
-    const ascent = getStatValue(object, ['total_ascent', 'TotalAscent']);
-    if (ascent !== null && !shouldExcludeTerrainSummaryMetrics) {
-      stats.push(new DataAscent(ascent));
-    }
-    // Descent
-    const descent = getStatValue(object, ['total_descent', 'TotalDescent']);
-    if (descent !== null && !shouldExcludeTerrainSummaryMetrics) {
-      stats.push(new DataDescent(descent));
-    }
-
-    if (isNumberOrString(object.max_depth)) {
-      stats.push(new DataDepthMax(object.max_depth));
-    }
-    if (isNumberOrString(object.avg_depth)) {
-      stats.push(new DataDepthAvg(object.avg_depth));
-    }
-
-    // Calories
-    if (isNumberOrString(object.total_calories)) {
-      stats.push(new DataEnergy(object.total_calories));
-    }
-    if (isNumberOrString(object.metabolic_calories)) {
-      stats.push(new DataMetabolicCalories(object.metabolic_calories));
-    }
-
-    // Total training effect = Aerobic training effect
-    if (isNumberOrString(object.total_training_effect)) {
-      stats.push(new DataAerobicTrainingEffect(object.total_training_effect));
-    }
-
-    // Total training anaerobic effect
-    if (isNumberOrString(object.total_anaerobic_training_effect)) {
-      stats.push(new DataAnaerobicTrainingEffect(object.total_anaerobic_training_effect));
-    } else if (isNumberOrString(object.total_anaerobic_effect)) {
-      stats.push(new DataAnaerobicTrainingEffect(object.total_anaerobic_effect));
-    }
-
-    // Vo2Max
-    const estimatedVO2Max = this.getValidVO2MaxValue(object.estimated_vo2_max);
-    if (estimatedVO2Max !== null) {
-      stats.push(new DataVO2Max(estimatedVO2Max));
-    }
-    // Peak Epoc
-    if (isNumberOrString(object.peak_epoc)) {
-      stats.push(new DataPeakEPOC(object.peak_epoc));
-    }
-    // Recovery time
-    const recoveryTime = this.getPositiveNumericValue(object.recovery_time);
-    if (recoveryTime !== null) {
-      stats.push(new DataRecoveryTime(recoveryTime));
-    }
-    // Feeling
-    if (isNumberOrString(object.feeling)) {
-      stats.push(new DataFeeling(object.feeling));
-    }
-
-    // Pool length
-    const poolLength = this.getPoolLengthMeters(object);
-    if (poolLength !== null) {
-      stats.push(new DataPoolLength(poolLength));
-    }
-
-    // Average SWOLF in 25m and 50m pool
-    if (
-      (activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming) &&
-      (isNumberOrString(object.avg_speed) || isNumberOrString(object.enhanced_avg_speed)) &&
-      isNumberOrString(object.avg_cadence)
-    ) {
-      const avgPace100m = convertSpeedToSwimPace(object.avg_speed || object.enhanced_avg_speed);
-
-      if (Number.isFinite(avgPace100m) && Number.isFinite(object.avg_cadence)) {
-        const avgCadence = object.avg_cadence;
-
-        const swolf25m = ActivityUtilities.computeSwimSwolf(avgPace100m, avgCadence, 25);
-        stats.push(new DataSWOLF25m(swolf25m));
-
-        const swolf50m = ActivityUtilities.computeSwimSwolf(avgPace100m, avgCadence, 50);
-        stats.push(new DataSWOLF50m(swolf50m));
-      }
-    }
-
-    if (isNumberOrString(object.avg_stroke_distance)) {
-      stats.push(new DataAvgStrokeDistance(object.avg_stroke_distance));
-    }
-
-    if (isNumberOrString(object.avg_stroke_count)) {
-      stats.push(new DataAvgStrokeCount(object.avg_stroke_count));
-    }
-
-    // Active lengths
-    if (isNumberOrString(object.num_active_lengths)) {
-      stats.push(new DataActiveLengths(object.num_active_lengths));
-    }
-
-    // Total cycle
-    if (isNumberOrString(object.total_cycles)) {
-      stats.push(new DataTotalCycles(object.total_cycles));
-    }
-
-    // Description
-    if (isNumberOrString(object.description)) {
-      stats.push(new DataDescription(object.description));
-    }
-
-    // Cycling dynamics
-    if (Number.isFinite(object.time_standing)) {
-      const standingTime = Math.round(object.time_standing);
-      stats.push(new DataCyclingStandingTime(standingTime));
-
-      const seatedTime = Math.round(timerTime - standingTime);
-      stats.push(new DataCyclingSeatedTime(seatedTime));
-    }
-
-    // Running dynamics
-    if (isNumberOrString(object.avg_stance_time)) {
-      stats.push(new DataGroundContactTimeAvg(object.avg_stance_time));
-    }
-
-    const averageGroundContactTimePercentage = this.getPositiveNumericValue(object.avg_stance_time_percent);
-    if (averageGroundContactTimePercentage !== null && averageGroundContactTimePercentage <= 100) {
-      stats.push(new DataGroundContactTimePercentageAvg(averageGroundContactTimePercentage));
-    }
-
-    const averageGroundContactTimeBalanceLeft = this.getPositiveNumericValue(object.avg_stance_time_balance);
-    if (averageGroundContactTimeBalanceLeft !== null && averageGroundContactTimeBalanceLeft <= 100) {
-      stats.push(new DataGroundContactTimeBalanceLeft(averageGroundContactTimeBalanceLeft));
-      stats.push(
-        new DataGroundContactTimeBalanceRight(Math.round((100 - averageGroundContactTimeBalanceLeft) * 100) / 100)
-      );
-    }
-
-    if (isNumberOrString(object.avg_vertical_oscillation)) {
-      stats.push(new DataVerticalOscillationAvg(object.avg_vertical_oscillation));
-    }
-
-    if (isNumberOrString(object.avg_vertical_ratio)) {
-      stats.push(new DataVerticalRatioAvg(object.avg_vertical_ratio));
-    }
-
-    // Grade summary from session stats (if available)
-    if (!shouldExcludeTerrainSummaryMetrics && isNumberOrString(object.avg_grade)) {
-      stats.push(new DataGradeAvg(object.avg_grade));
-    }
-    if (!shouldExcludeTerrainSummaryMetrics && isNumberOrString(object.max_pos_grade)) {
-      stats.push(new DataGradeMax(object.max_pos_grade));
-    }
-    if (!shouldExcludeTerrainSummaryMetrics && isNumberOrString(object.max_neg_grade)) {
-      stats.push(new DataGradeMin(object.max_neg_grade));
-    }
-
-    if (isNumberOrString(object.beginning_potential_stamina)) {
-      stats.push(new DataBeginningPotentialStamina(object.beginning_potential_stamina));
-    }
-    if (isNumberOrString(object.ending_potential_stamina)) {
-      stats.push(new DataEndingPotentialStamina(object.ending_potential_stamina));
-    }
-    if (isNumberOrString(object.min_stamina)) {
-      stats.push(new DataStaminaMin(object.min_stamina));
-    }
-
-    if (Number.isFinite(object.avg_step_length)) {
-      const avgStrideLengthMeters = object.avg_step_length / 1000;
-      stats.push(new DataAvgStrideLength(Math.round(avgStrideLengthMeters * 100) / 100));
-    }
-
-    // Respiration Rate
-    if (isNumberOrString(object.avg_respiration_rate) || isNumberOrString(object.enhanced_avg_respiration_rate)) {
-      stats.push(new DataAvgRespirationRate(object.enhanced_avg_respiration_rate ?? object.avg_respiration_rate));
-    }
-    if (isNumberOrString(object.max_respiration_rate) || isNumberOrString(object.enhanced_max_respiration_rate)) {
-      stats.push(new DataMaxRespirationRate(object.enhanced_max_respiration_rate ?? object.max_respiration_rate));
-    }
-    if (isNumberOrString(object.min_respiration_rate) || isNumberOrString(object.enhanced_min_respiration_rate)) {
-      stats.push(new DataMinRespirationRate(object.enhanced_min_respiration_rate ?? object.min_respiration_rate));
-    }
-
-    // Total Grit
-    if (isNumberOrString(object.total_grit)) {
-      stats.push(new DataTotalGrit(object.total_grit));
-    }
-    // Avg Flow
-    if (isNumberOrString(object.avg_flow)) {
-      stats.push(new DataAvgFlow(object.avg_flow));
-    }
-    // Est Sweat Loss
-    if (isNumberOrString(object.est_sweat_loss)) {
-      stats.push(new DataEstSweatLoss(object.est_sweat_loss));
-    }
-    // Primary Benefit
-    if (isNumberOrString(object.primary_benefit)) {
-      stats.push(new DataPrimaryBenefit(object.primary_benefit));
-    }
-    // Sport Profile Name
-    if (object.sport_profile_name) {
-      stats.push(new DataSportProfileName(object.sport_profile_name));
-    }
-
-    // Jump Count
-    if (isNumberOrString(object.jump_count)) {
-      stats.push(new DataJumpCount(object.jump_count));
-    }
-
-    // Training Load Peak
-    if (isNumberOrString(object.training_load_peak)) {
-      stats.push(new DataTrainingLoadPeak(object.training_load_peak));
-    }
-
-    // Positions
-    if (isNumber(object.start_position_lat) && isNumber(object.start_position_long)) {
-      stats.push(
-        new DataStartPosition({
-          latitudeDegrees: object.start_position_lat,
-          longitudeDegrees: object.start_position_long
-        })
-      );
-    }
-    if (isNumber(object.end_position_lat) && isNumber(object.end_position_long)) {
-      stats.push(
-        new DataEndPosition({
-          latitudeDegrees: object.end_position_lat,
-          longitudeDegrees: object.end_position_long
-        })
-      );
-    }
-
-    // Avg VAM
-    if (isNumberOrString(object.avg_vam)) {
-      // The FIT profile defines avg_vam in m/s. Sports Lib exposes Average VAM in
-      // m/h, so convert the parsed source unit to the public metric unit.
-      stats.push(new DataAvgVAM(Number(object.avg_vam) * 60 * 60));
-    }
-
-    // Jump Statistics
-    if (object.jumps && object.jumps.length > 0) {
-      const jumps = object.jumps;
-      const createJumpAggregate = () => ({
-        sum: 0,
-        min: Number.MAX_VALUE,
-        max: -Number.MAX_VALUE,
-        count: 0
-      });
-      const accumulateJumpValue = (
-        aggregate: { sum: number; min: number; max: number; count: number },
-        value: unknown
-      ) => {
-        if (typeof value === 'number' && Number.isFinite(value)) {
-          aggregate.sum += value;
-          aggregate.min = Math.min(aggregate.min, value);
-          aggregate.max = Math.max(aggregate.max, value);
-          aggregate.count += 1;
-        }
-      };
-
-      const hangTimeAggregate = createJumpAggregate();
-      const distanceAggregate = createJumpAggregate();
-      const speedAggregate = createJumpAggregate();
-      const rotationsAggregate = createJumpAggregate();
-      const scoreAggregate = createJumpAggregate();
-      const heightAggregate = createJumpAggregate();
-
-      jumps.forEach((j: any) => {
-        accumulateJumpValue(hangTimeAggregate, j.hang_time);
-        accumulateJumpValue(distanceAggregate, j.distance);
-        accumulateJumpValue(speedAggregate, j.speed);
-        accumulateJumpValue(rotationsAggregate, j.rotations);
-        accumulateJumpValue(scoreAggregate, j.score);
-        accumulateJumpValue(heightAggregate, j.height);
-      });
-
-      if (hangTimeAggregate.count > 0) {
-        stats.push(new DataJumpHangTimeMin(hangTimeAggregate.min));
-        stats.push(new DataJumpHangTimeMax(hangTimeAggregate.max));
-        stats.push(new DataJumpHangTimeAvg(hangTimeAggregate.sum / hangTimeAggregate.count));
-      }
-
-      if (distanceAggregate.count > 0) {
-        stats.push(new DataJumpDistanceMin(distanceAggregate.min));
-        stats.push(new DataJumpDistanceMax(distanceAggregate.max));
-        stats.push(new DataJumpDistanceAvg(distanceAggregate.sum / distanceAggregate.count));
-      }
-
-      if (speedAggregate.count > 0) {
-        stats.push(new DataJumpSpeedMin(speedAggregate.min));
-        stats.push(new DataJumpSpeedMax(speedAggregate.max));
-        stats.push(new DataJumpSpeedAvg(speedAggregate.sum / speedAggregate.count));
-      }
-
-      if (rotationsAggregate.count > 0) {
-        stats.push(new DataJumpRotationsMin(rotationsAggregate.min));
-        stats.push(new DataJumpRotationsMax(rotationsAggregate.max));
-        stats.push(new DataJumpRotationsAvg(rotationsAggregate.sum / rotationsAggregate.count));
-      }
-
-      if (scoreAggregate.count > 0) {
-        stats.push(new DataJumpScoreMin(scoreAggregate.min));
-        stats.push(new DataJumpScoreMax(scoreAggregate.max));
-        stats.push(new DataJumpScoreAvg(scoreAggregate.sum / scoreAggregate.count));
-      }
-
-      if (heightAggregate.count > 0) {
-        stats.push(new DataJumpHeightMin(heightAggregate.min));
-        stats.push(new DataJumpHeightMax(heightAggregate.max));
-        stats.push(new DataJumpHeightAvg(heightAggregate.sum / heightAggregate.count));
-      }
-    }
-
-    const validity = object[rejectedPoolTiming];
-    if (validity) {
-      const unavailable = new Set<string>([DataPause.type]);
-      if (validity.elapsedTime !== undefined) unavailable.add(DataElapsedTime.type);
-      if (validity.timerTime !== undefined) {
-        unavailable.add(DataDuration.type);
-        unavailable.add(DataTimerTime.type);
-        unavailable.add(DataMovingTime.type);
-      }
-      return stats.filter(stat => !unavailable.has(stat.getType()));
-    }
-    return stats;
-  }
-
-  public static getCreatorFromFitDataObject(fitDataObject: any): CreatorInterface {
-    return FITCreatorMapper.getCreatorFromFitDataObject(fitDataObject);
-  }
-}
-
-export interface FITFileActivityEvent {
-  event: string;
-  timestamp: Date;
-  event_type: 'start' | 'stop' | 'stop_all' | 'stop_disable' | 'stop_disable_all';
-  data: number;
 }

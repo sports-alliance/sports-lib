@@ -11,7 +11,7 @@ jest.mock('fit-file-parser', () => {
 
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { DataBatteryConsumption } from '../../../../data/data.battery-consumption';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 
 // Synthetic decoded FIT messages reproduce the alternating equipment-profile
 // pattern. No source file, user identifiers, or private device values are used.

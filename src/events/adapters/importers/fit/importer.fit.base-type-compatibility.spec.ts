@@ -1,5 +1,5 @@
 import { FitEncoder } from 'fit-file-parser/encoder';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { EventImporterJSON } from '../json/importer.json';
 import { ActivityTypes } from '../../../../activities/activity.types';
 import { DataEnergy } from '../../../../data/data.energy';

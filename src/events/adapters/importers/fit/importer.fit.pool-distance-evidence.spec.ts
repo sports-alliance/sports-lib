@@ -1,5 +1,5 @@
 import { FitBaseType, FitEncoder } from 'fit-file-parser/encoder';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { DataDistance } from '../../../../data/data.distance';

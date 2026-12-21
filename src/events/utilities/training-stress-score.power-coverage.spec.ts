@@ -1,7 +1,7 @@
 import { FitBaseType, FitEncoder } from 'fit-file-parser/encoder';
 import xmldom from '@xmldom/xmldom';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
-import { EventImporterFIT } from '../adapters/importers/fit/importer.fit';
+import { EventImporterFIT } from '../adapters/importers/fit/fit-importer';
 import { EventImporterGPX } from '../adapters/importers/gpx/importer.gpx';
 import { EventImporterTCX } from '../adapters/importers/tcx/importer.tcx';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';

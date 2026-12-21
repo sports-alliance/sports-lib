@@ -26,7 +26,7 @@ import {
   DataTimeToSurface,
   DataVolumeSAC
 } from '../../../../data/data.dive';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { convertSpeedToPace } from '../../../utilities/helpers';
 import {
   DataImpactLoadingRateBalanceLeft,

@@ -20,11 +20,9 @@ import {
   TrainingStressScoreMethod
 } from '../../../../data/data.training-stress-score-method';
 import { EventImporterJSON } from '../json/importer.json';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
+import { FITActivityReader } from './fit-activity-reader';
 
-const importer = EventImporterFIT as unknown as {
-  getActivityTypeFromSessionObject(session: unknown, manufacturer?: unknown): ActivityTypes;
-};
 const manufacturers = { garmin: 1, polar: 123, strava: 265 };
 const manufacturerNames = { garmin: 'garmin', polar: 'polar_electro', strava: 'strava' };
 
@@ -42,7 +40,7 @@ describe('Approved Garmin, Polar and Strava sport mappings', () => {
       for (const alias of [name, name.toUpperCase(), name.replace(/[\s-]/g, '_')]) {
         expect(ActivityTypesHelper.resolveActivityType(alias, source)).toBe(type);
         expect(
-          importer.getActivityTypeFromSessionObject(
+          FITActivityReader['getActivityTypeFromSessionObject'](
             { sport: 0, sub_sport: 0, sport_profile_name: alias },
             manufacturers[source]
           )
@@ -87,7 +85,7 @@ describe('Approved Garmin, Polar and Strava sport mappings', () => {
         { sport, sub_sport: subSport, sport_profile_name: name },
         { sport: row.fitSport, sub_sport: row.fitSubSport, sport_profile_name: name }
       ]) {
-        expect(importer.getActivityTypeFromSessionObject(session, manufacturers[source])).toBe(row.type);
+        expect(FITActivityReader['getActivityTypeFromSessionObject'](session, manufacturers[source])).toBe(row.type);
       }
     }
   });
@@ -162,52 +160,54 @@ describe('Approved Garmin, Polar and Strava sport mappings', () => {
       expect(ActivityTypesHelper.resolveActivityType(name)).toBeNull();
     }
     expect(
-      importer.getActivityTypeFromSessionObject({ sport: 0, sub_sport: 0, sport_profile_name: 'ULTIMATE' }, 7)
+      FITActivityReader['getActivityTypeFromSessionObject']({ sport: 0, sub_sport: 0, sport_profile_name: 'ULTIMATE' }, 7)
     ).toBe(ActivityTypes.Generic);
-    expect(importer.getActivityTypeFromSessionObject({ sport: 2, sub_sport: 77 }, 123)).toBe(ActivityTypes.Cycling);
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 2, sub_sport: 77 }, 123)).toBe(ActivityTypes.Cycling);
   });
 
   it('requires the explicit Snorkel profile and preserves explicit scuba and apnea classifications', () => {
     expect(
-      importer.getActivityTypeFromSessionObject({ sport: 53, sub_sport: 0, sport_profile_name: 'Snorkel' }, 1)
+      FITActivityReader['getActivityTypeFromSessionObject']({ sport: 53, sub_sport: 0, sport_profile_name: 'Snorkel' }, 1)
     ).toBe(ActivityTypes.Snorkeling);
-    const diving = importer.getActivityTypeFromSessionObject({ sport: 53, sub_sport: 0 }, 1);
+    const diving = FITActivityReader['getActivityTypeFromSessionObject']({ sport: 53, sub_sport: 0 }, 1);
     expect(diving).not.toBe(ActivityTypes.Snorkeling);
     for (const subSport of ['single_gas_diving', 'multi_gas_diving', 'gauge_diving', 'apnea_diving', 'apnea_hunting']) {
-      const withoutProfile = importer.getActivityTypeFromSessionObject({ sport: 53, sub_sport: subSport }, 1);
+      const withoutProfile = FITActivityReader['getActivityTypeFromSessionObject']({ sport: 53, sub_sport: subSport }, 1);
       expect(
-        importer.getActivityTypeFromSessionObject({ sport: 53, sub_sport: subSport, sport_profile_name: 'Snorkel' }, 1)
+        FITActivityReader['getActivityTypeFromSessionObject']({ sport: 53, sub_sport: subSport, sport_profile_name: 'Snorkel' }, 1)
       ).toBe(withoutProfile);
     }
   });
 
   it('keeps explicit incompatible FIT pairs ahead of a conflicting provider profile', () => {
-    expect(importer.getActivityTypeFromSessionObject({ sport: 0, sub_sport: 66 }, 1)).toBe(ActivityTypes.Generic);
-    expect(importer.getActivityTypeFromSessionObject({ sport: 17, sub_sport: 66 }, 1)).toBe(ActivityTypes.Hiking);
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 0, sub_sport: 66 }, 1)).toBe(ActivityTypes.Generic);
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 17, sub_sport: 66 }, 1)).toBe(ActivityTypes.Hiking);
+
     for (const manufacturer of [1, 123, 265, undefined]) {
-      expect(importer.getActivityTypeFromSessionObject({ sport: 0, sub_sport: 12 }, manufacturer)).toBe(
+      expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 0, sub_sport: 12 }, manufacturer)).toBe(
         ActivityTypes.Generic
       );
     }
     for (const manufacturer of [1, 123, 265, 23, undefined]) {
       for (const profile of ['Enduro', 'MOTORSPORTS_ENDURO', 'Breathwork', 'VirtualRow', 'Ski orienteering']) {
         expect(
-          importer.getActivityTypeFromSessionObject(
+          FITActivityReader['getActivityTypeFromSessionObject'](
             { sport: 2, sub_sport: 6, sport_profile_name: profile },
             manufacturer
           )
         ).toBe(ActivityTypes.IndoorCycling);
       }
     }
-    expect(importer.getActivityTypeFromSessionObject({ sport: 0, sub_sport: 62 }, 1)).toBe(ActivityTypes.Meditation);
+
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 0, sub_sport: 62 }, 1)).toBe(ActivityTypes.Meditation);
     expect(
-      importer.getActivityTypeFromSessionObject({ sport: 0, sub_sport: 62, sport_profile_name: 'Breathwork' }, 1)
+      FITActivityReader['getActivityTypeFromSessionObject']({ sport: 0, sub_sport: 62, sport_profile_name: 'Breathwork' }, 1)
     ).toBe(ActivityTypes.Breathwork);
-    expect(importer.getActivityTypeFromSessionObject({ sport: 14, sub_sport: 37 }, 23)).toBe(
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 14, sub_sport: 37 }, 23)).toBe(
       ActivityTypes.Splitboarding
     );
     expect(
-      importer.getActivityTypeFromSessionObject(
+      FITActivityReader['getActivityTypeFromSessionObject'](
         { sport: 14, sub_sport: 37, sport_profile_name: 'Backcountry Snowboard' },
         1
       )
@@ -218,26 +218,27 @@ describe('Approved Garmin, Polar and Strava sport mappings', () => {
     for (const profile of ['Breathwork', 'Ex. respiration']) {
       for (const manufacturer of [23, 123, undefined]) {
         expect(
-          importer.getActivityTypeFromSessionObject(
+          FITActivityReader['getActivityTypeFromSessionObject'](
             { sport: 10, sub_sport: 62, sport_profile_name: profile },
             manufacturer
           )
         ).toBe(ActivityTypes.Meditation);
       }
       expect(
-        importer.getActivityTypeFromSessionObject({ sport: 1, sub_sport: 62, sport_profile_name: profile }, 1)
+        FITActivityReader['getActivityTypeFromSessionObject']({ sport: 1, sub_sport: 62, sport_profile_name: profile }, 1)
       ).not.toBe(ActivityTypes.Breathwork);
     }
-    expect(importer.getActivityTypeFromSessionObject({ sport: 10, sub_sport: 62 }, 1)).toBe(ActivityTypes.Meditation);
-    expect(importer.getActivityTypeFromSessionObject({ sport: 0, sub_sport: 19 }, 123)).toBe(
+
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 10, sub_sport: 62 }, 1)).toBe(ActivityTypes.Meditation);
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 0, sub_sport: 19 }, 123)).toBe(
       ActivityTypes.FlexibilityTraining
     );
-    expect(importer.getActivityTypeFromSessionObject({ sport: 10, sub_sport: 19 }, 23)).toBe(ActivityTypes.Stretching);
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 10, sub_sport: 19 }, 23)).toBe(ActivityTypes.Stretching);
     expect(
-      importer.getActivityTypeFromSessionObject({ sport: 1, sub_sport: 45, sport_profile_name: 'CROSS_TRAINER' }, 123)
+      FITActivityReader['getActivityTypeFromSessionObject']({ sport: 1, sub_sport: 45, sport_profile_name: 'CROSS_TRAINER' }, 123)
     ).toBe(ActivityTypes.IndoorRunning);
     expect(
-      importer.getActivityTypeFromSessionObject({ sport: 2, sub_sport: 6, sport_profile_name: 'STRETCHING' }, 123)
+      FITActivityReader['getActivityTypeFromSessionObject']({ sport: 2, sub_sport: 6, sport_profile_name: 'STRETCHING' }, 123)
     ).toBe(ActivityTypes.IndoorCycling);
   });
 
@@ -259,12 +260,13 @@ describe('Approved Garmin, Polar and Strava sport mappings', () => {
     ]) {
       if (sport === row.fitSport) continue;
       const manufacturer = manufacturers[row.source as ActivityTypeSource];
-      const expected = importer.getActivityTypeFromSessionObject({ sport, sub_sport: 'generic' }, manufacturer);
+      const expected = FITActivityReader['getActivityTypeFromSessionObject']({ sport, sub_sport: 'generic' }, manufacturer);
+
       for (const profile of new Set([row.identifier, row.name])) {
         // Cycling/Enduro is an established parent/profile composite, independent of provider aliases.
         if (sport === 'cycling' && profile === 'Enduro') continue;
         expect(
-          importer.getActivityTypeFromSessionObject(
+          FITActivityReader['getActivityTypeFromSessionObject'](
             { sport, sub_sport: 'generic', sport_profile_name: profile },
             manufacturer
           )
@@ -290,7 +292,7 @@ describe('Approved Garmin, Polar and Strava sport mappings', () => {
   ])('retains %s on its compatible broad %s parent', (profile, sport, manufacturer, type) => {
     for (const subSport of [undefined, 'generic']) {
       expect(
-        importer.getActivityTypeFromSessionObject(
+        FITActivityReader['getActivityTypeFromSessionObject'](
           { sport, sub_sport: subSport, sport_profile_name: profile },
           manufacturer
         )
@@ -300,13 +302,13 @@ describe('Approved Garmin, Polar and Strava sport mappings', () => {
 
   it('retains compatible broad cycling and racket profile refinements', () => {
     expect(
-      importer.getActivityTypeFromSessionObject(
+      FITActivityReader['getActivityTypeFromSessionObject'](
         { sport: 'cycling', sub_sport: 'generic', sport_profile_name: 'ENDURO MTB' },
         123
       )
     ).toBe(ActivityTypes.EnduroMTB);
     expect(
-      importer.getActivityTypeFromSessionObject(
+      FITActivityReader['getActivityTypeFromSessionObject'](
         { sport: 'racket', sub_sport: 'generic', sport_profile_name: 'Padel' },
         1
       )
@@ -314,7 +316,7 @@ describe('Approved Garmin, Polar and Strava sport mappings', () => {
     for (const manufacturer of [1, 7, 23, 123, undefined]) {
       for (const subSport of [undefined, 'generic']) {
         expect(
-          importer.getActivityTypeFromSessionObject(
+          FITActivityReader['getActivityTypeFromSessionObject'](
             { sport: 'cycling', sub_sport: subSport, sport_profile_name: 'Enduro' },
             manufacturer
           )
@@ -322,7 +324,7 @@ describe('Approved Garmin, Polar and Strava sport mappings', () => {
       }
     }
     expect(
-      importer.getActivityTypeFromSessionObject(
+      FITActivityReader['getActivityTypeFromSessionObject'](
         { sport: 'generic', sub_sport: 'expedition', sport_profile_name: 'Expedition' },
         1
       )

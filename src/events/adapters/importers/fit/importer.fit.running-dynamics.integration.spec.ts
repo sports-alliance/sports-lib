@@ -9,7 +9,7 @@ import {
   DataGroundContactTimePercentageMin
 } from '../../../../data/data.running-dynamics';
 import { DataStanceTime } from '../../../../data/data.stance-time';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 
 const toArrayBuffer = (filePath: string): ArrayBuffer => {
   const fileContent = fs.readFileSync(filePath);

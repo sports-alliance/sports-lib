@@ -13,7 +13,7 @@ import { DataDuration } from '../../data/data.duration';
 import { DataPause } from '../../data/data.pause';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
-import { EventImporterFIT } from '../adapters/importers/fit/importer.fit';
+import { EventImporterFIT } from '../adapters/importers/fit/fit-importer';
 import { ActivityUtilities } from './activity.utilities';
 
 const field = (number: number, value: number, baseType = FitBaseType.Uint8) => ({ number, value, baseType,

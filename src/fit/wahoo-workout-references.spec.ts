@@ -2,7 +2,7 @@ import { readFITWorkoutReferences } from './fit-workout-references';
 import { parseFITWahooWorkoutReferences } from './wahoo-workout-references';
 import { FITWorkoutFixture, byte, numeric, type FixtureField } from '../specs/fit-workout-fixture';
 import { DataStore } from '../data/data.store';
-import { EventImporterFIT } from '../events/adapters/importers/fit/importer.fit';
+import { EventImporterFIT } from '../events/adapters/importers/fit/fit-importer';
 
 const TIME = 1_100_000_000;
 const START = Date.UTC(1989, 11, 31) + TIME * 1000;

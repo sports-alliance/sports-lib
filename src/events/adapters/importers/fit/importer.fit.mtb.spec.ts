@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 
 import { DataAerobicTrainingEffect } from '../../../../data/data-aerobic-training-effect';
 import { DataAnaerobicTrainingEffect } from '../../../../data/data-anaerobic-training-effect';

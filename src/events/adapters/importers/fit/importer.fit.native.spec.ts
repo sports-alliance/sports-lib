@@ -3,7 +3,7 @@ import { Creator } from '../../../../creators/creator';
 import { EventImporterJSON } from '../json/importer.json';
 import { DataDistance } from '../../../../data/data.distance';
 import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
-import { EventImporterFIT } from './importer.fit';
+import { EventImporterFIT } from './fit-importer';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { DataPower } from '../../../../data/data.power';
 import { DataCadence } from '../../../../data/data.cadence';

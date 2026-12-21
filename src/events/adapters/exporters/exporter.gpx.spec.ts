@@ -1,5 +1,5 @@
 import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
-import { EventImporterFIT } from '../importers/fit/importer.fit';
+import { EventImporterFIT } from '../importers/fit/fit-importer';
 import { isNativeStream } from '../../../streams/stream-views';
 import { ActivityParsingOptions } from '../../../activities/activity-parsing-options';
 import { setRecordingTimeline } from '../../../activities/activity-recording-timeline';

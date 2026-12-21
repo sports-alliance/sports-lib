@@ -15,17 +15,8 @@ import {
 } from '../../../../data/data.training-stress-score-method';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { EventImporterJSON } from '../json/importer.json';
-import { EventImporterFIT } from './importer.fit';
+import { FITActivityReader } from './fit-activity-reader';
 
-const importer = EventImporterFIT as unknown as {
-  getActivityTypeFromSessionObject(session: Record<string, unknown>, manufacturer?: unknown): ActivityTypes;
-  getActivityFromSessionObject(
-    session: Record<string, unknown>,
-    data: Record<string, unknown>,
-    options: ActivityParsingOptions,
-    sessionIndex: number
-  ): ActivityInterface;
-};
 
 const jsonActivity = (type: ActivityTypes) => ({
   name: 'distinct-sport',
@@ -89,7 +80,7 @@ describe('Preserving distinct sport and workout names', () => {
     for (const alias of [row.type, row.key, ...row.aliases]) {
       for (const name of [alias, alias.toUpperCase(), alias.replace(/[\s-]/g, '_')]) {
         expect(ActivityTypesHelper.resolveActivityType(name)).toBe(type);
-        expect(importer.getActivityTypeFromSessionObject({ sport: 0, sub_sport: 0, sport_profile_name: name })).toBe(
+        expect(FITActivityReader['getActivityTypeFromSessionObject']({ sport: 0, sub_sport: 0, sport_profile_name: name })).toBe(
           type
         );
         const activity = EventImporterJSON.getActivityFromJSON(jsonActivity(name as ActivityTypes));
@@ -107,7 +98,7 @@ describe('Preserving distinct sport and workout names', () => {
         [53, 54, ActivityTypes.ScubaDiving]
       ] as const) {
         expect(
-          importer.getActivityTypeFromSessionObject({ sport, sub_sport, sport_profile_name: row.type }, manufacturer)
+          FITActivityReader['getActivityTypeFromSessionObject']({ sport, sub_sport, sport_profile_name: row.type }, manufacturer)
         ).toBe(expected);
       }
     }
@@ -158,7 +149,7 @@ describe('Preserving distinct sport and workout names', () => {
     [{ sport: 53, sub_sport: 121 }, ActivityTypes.DynamicApnea],
     [{ sport: 85, sub_sport: 121 }, ActivityTypes.DynamicApnea]
   ])('preserves the decoded workout format %j and imported TSS', (session, expected) => {
-    const activity = importer.getActivityFromSessionObject(
+    const activity = FITActivityReader['getActivityFromSessionObject'](
       {
         ...session,
         start_time: new Date('2026-01-01T12:00:00Z'),
@@ -183,14 +174,14 @@ describe('Preserving distinct sport and workout names', () => {
     { sport: 1, sub_sport: 45 },
     { sport: 'running', sub_sport: 'indoor' }
   ])('preserves an explicit indoor track profile on compatible running context %j', session => {
-    expect(importer.getActivityTypeFromSessionObject({ ...session, sport_profile_name: 'Indoor Track Running' })).toBe(
+    expect(FITActivityReader['getActivityTypeFromSessionObject']({ ...session, sport_profile_name: 'Indoor Track Running' })).toBe(
       ActivityTypes.IndoorTrackRunning
     );
   });
 
   it('retains broad canonical names and true aliases', () => {
     expect(
-      importer.getActivityTypeFromSessionObject({ sport: 1, sub_sport: 4, sport_profile_name: 'Indoor Running' })
+      FITActivityReader['getActivityTypeFromSessionObject']({ sport: 1, sub_sport: 4, sport_profile_name: 'Indoor Running' })
     ).toBe(ActivityTypes.IndoorRunning);
     for (const type of [
       'Dancing',

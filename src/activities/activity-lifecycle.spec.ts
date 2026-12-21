@@ -16,6 +16,10 @@ import { isNativeStream } from '../streams/stream-views';
 import { DataStartEvent } from '../data/data.start-event';
 import { DataStopEvent } from '../data/data.stop-event';
 import { DataPowerAvg } from '../data/data.power-avg';
+import { DataPowerWork } from '../data/data.power-work';
+import { DataPowerMax } from '../data/data.power-max';
+import { DataHeartRateAvg } from '../data/data.heart-rate-avg';
+import { DataHeartRateMax } from '../data/data.heart-rate-max';
 import { DataDistance } from '../data/data.distance';
 import { DataTimerTime } from '../data/data.timer-time';
 import { DataDuration } from '../data/data.duration';
@@ -396,4 +400,80 @@ it.each([
   expect(target.getAllEvents().map(event => event.getType())).toEqual([DataPowerDown.type]);
   expect(activeRecordingSegments(target)).toEqual([{ start: targetStart, end: duration + targetStart }]);
   expect(activeRecordingSegments(reopened)).toEqual(activeRecordingSegments(target));
+});
+
+
+it.each([0, 1000])('invalidates generated activity, lap and event results for inputs removed by transfer (%s ms offset)', offset => {
+  for (const supplied of [false, true]) {
+    const source = activity(0, 4000), target = activity(0, offset === 0 ? 4000 : 6000);
+    const sourcePoints = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+    const samples = Array.from({ length: offset === 0 ? 5 : 7 }, (_, i) => ({ time: i * 1000 }));
+    source.addStream(Stream.fromSamples('Distance', sourcePoints));
+    target.addStream(Stream.fromSamples('Power', samples.map(sample => ({ ...sample, value: 250 }))));
+    target.addStream(Stream.fromSamples('Heart Rate', samples.map(sample => ({ ...sample, value: 125 }))));
+    const lap = new Lap(target.startDate, target.endDate, 1, LapTypes.Manual);
+
+    target.addLap(lap);
+
+    if (supplied) {
+      target.addStat(new DataPowerAvg(333));
+      lap.addStat(new DataHeartRateMax(170));
+    }
+
+    const event = new Event('Synthetic', target.startDate, target.endDate, FileType.FIT);
+    event.addActivity(target);
+    EventUtilities.generateStatsForAll(event);
+
+    if (supplied) event.addStat(new DataPowerAvg(444));
+
+    expect(target.getStat(DataPowerWork.type)?.getValue()).toBe(offset === 0 ? 1 : 1.5);
+    expect(target.getStat(DataHeartRateAvg.type)?.getValue()).toBe(125);
+    target.transferStreamsFrom(source, { alignment: { offsetMs: offset } });
+    expect(target.getAllStreams().some(stream => stream.type === 'Power' || stream.type === 'Heart Rate')).toBe(false);
+    expect(target.hasStaleCalculations()).toBe(false);
+    expect(event.hasStaleCalculations()).toBe(false);
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+    const reopenedTwice = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened.toJSON())));
+
+    for (const variant of [target, reopened, reopenedTwice]) {
+      expect(variant.getStat(DataDistance.type)?.getValue()).toBe(8);
+      expect(variant.getStat(DataPowerWork.type)).toBeUndefined();
+      expect(variant.getStat(DataPowerMax.type)).toBeUndefined();
+      expect(variant.getStat(DataHeartRateAvg.type)).toBeUndefined();
+      expect(variant.getLaps()[0].getStat(DataPowerMax.type)).toBeUndefined();
+      expect(variant.getLaps()[0].getStat(DataHeartRateAvg.type)).toBeUndefined();
+      expect(variant.getStat(DataPowerAvg.type)?.getValue()).toBe(supplied ? 333 : undefined);
+      expect(variant.getLaps()[0].getStat(DataHeartRateMax.type)?.getValue()).toBe(supplied ? 170 : undefined);
+    }
+
+    expect(event.getStat(DataPowerWork.type)).toBeUndefined();
+    expect(event.getStat(DataHeartRateAvg.type)).toBeUndefined();
+    expect(event.getStat(DataPowerAvg.type)?.getValue()).toBe(supplied ? 444 : undefined);
+  }
+});
+
+it('rolls back transfer removal and generated parent results together if parent regeneration fails', () => {
+  const source = activity(0, 4000), target = activity(0, 4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+
+  source.addStream(Stream.fromSamples('Distance', points));
+  target.addStream(Stream.fromSamples('Power', points.map(point => ({ ...point, value: 250 }))));
+  target.addStream(Stream.fromSamples('Heart Rate', points.map(point => ({ ...point, value: 125 }))));
+  const parent = new Event('Synthetic', target.startDate, target.endDate, FileType.FIT);
+
+  parent.addActivity(target);
+  EventUtilities.generateStatsForAll(parent);
+  const prior = target.toJSON(), priorParent = parent.toJSON();
+  const original = EventUtilities.reGenerateStatsForEvent;
+
+  const spy = jest.spyOn(EventUtilities, 'reGenerateStatsForEvent').mockImplementation(event => {
+    original.call(EventUtilities, event);
+    throw new Error('Synthetic parent regeneration failure');
+  });
+
+  try {
+    expect(() => target.transferStreamsFrom(source, { alignment: 'relative' })).toThrow('Synthetic parent regeneration failure');
+    expect(target.toJSON()).toEqual(prior);
+    expect(parent.toJSON()).toEqual(priorParent);
+  } finally { spy.mockRestore(); }
 });

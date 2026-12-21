@@ -375,26 +375,43 @@ export function retainsMovementOutput(activity: ActivityInterface, type: string,
   return retainedMovementOutputs(activity, attached).has(type);
 }
 
-/** A changed crop needs actual support from the input that generation will
- * select. A retained measured speed interval can itself be safely clipped. */
-export function croppedSpeedOutputsToReplace(activity: ActivityInterface, replacementSupport: boolean): ReadonlySet<string> | undefined {
-  const owner = states.get(activity);
-
-  if (!owner || !retainedMovementOutputs(activity).has(DataSpeed.type)) return undefined;
-  const attached = new Set(activity.getAllStreams().map(stream => stream.type));
-
-  if (!replacementSupport && !attached.has(DataSpeed.type) && [...owner.generatedStreams].some(type => speedDependentStreams.has(type) && attached.has(type)))
-    throw new RangeError('Cropping movement support requires an original native speed source');
-
-  return replacementSupport ? new Set([...owner.generatedStreams].filter(type => speedDependentStreams.has(type))) : undefined;
+interface CroppedMovementDecision {
+  readonly replaceStreams: ReadonlySet<string>;
+  readonly refreshFamilies: ReadonlySet<string>;
+  readonly retainFamilies: readonly string[];
 }
 
-/** A crop replacing the upstream speed input must also retire generated
- * summaries on fully retained laps before the new support is calculated. */
-export function invalidateCroppedSpeedSummaries(activity: ActivityInterface): void {
-  const affected = affectedStreamAndStatTypes(new Set([DataSpeed.type])).types;
+/** Resolve all detached output families against the usable support selected
+ * for this range. A retained calculated interval may be clipped without
+ * changing its source association. */
+export function croppedMovementOutputs(activity: ActivityInterface,
+  { replacementSupport, retainedSupport }: { replacementSupport: ReadonlySet<string>; retainedSupport: ReadonlySet<string> }): CroppedMovementDecision | undefined {
+  const owner = states.get(activity);
 
-  for (const lap of activity.getLaps()) for (const type of affected) removeGeneratedStat(lap, type);
+  if (!owner) return undefined;
+  const detached = movementSourceDecisions(activity, owner).families.flatMap(item => item.retain ? [item.family] : []);
+  const replacements = new Set(detached.filter(type => replacementSupport.has(type)));
+  const refreshFamilies = new Set(detached.filter(type => replacements.has(type) || retainedSupport.has(type)));
+  const retainFamilies = detached.filter(type => !refreshFamilies.has(type));
+  const attached = new Set(activity.getAllStreams().map(stream => stream.type));
+
+  if (retainFamilies.includes(DataSpeed.type) && !attached.has(DataSpeed.type) && [...owner.generatedStreams].some(type => speedDependentStreams.has(type) && attached.has(type)))
+    throw new RangeError('Cropping movement support requires an original native speed source');
+
+  const replaceStreams = new Set([...owner.generatedStreams].filter(type => [...replacements].some(family => dependentMovementStream(family, type))));
+
+  return { replaceStreams, refreshFamilies, retainFamilies };
+}
+
+/** Recompute dependent summaries on retained whole laps from the same source
+ * decision that selected their changed or safely clipped recording support. */
+export function invalidateCroppedMovementSummaries(activity: ActivityInterface, decision: CroppedMovementDecision): void {
+  if (!decision.refreshFamilies.size) return;
+  const affected = affectedStreamAndStatTypes(decision.refreshFamilies).types;
+
+  for (const lap of activity.getLaps()) for (const type of affected) {
+    if (!decision.retainFamilies.some(family => movementSummaryFields(family).includes(type))) removeGeneratedStat(lap, type);
+  }
 }
 
 function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState): string | undefined {

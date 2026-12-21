@@ -4,7 +4,7 @@ import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, croppedSpeedOutputsToReplace, invalidateCroppedSpeedSummaries } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, croppedMovementOutputs, invalidateCroppedMovementSummaries } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -274,6 +274,13 @@ export function cloneActivity(source: ActivityInterface): Activity {
   return target;
 }
 
+/** Lifecycle replacement records the removal of each preceding stream while
+ * reserving explicit clear intent for the public clearStreams operation. */
+function replaceActivityStreams(activity: ActivityInterface, streams: StreamInterface[]): void {
+  for (const stream of activity.getAllStreams().slice()) activity.removeStream(stream);
+  activity.addStreams(streams);
+}
+
 function timeProjectionEnd(duration: number): number {
   return duration + Math.max(Number.EPSILON, Math.abs(duration) * Number.EPSILON);
 }
@@ -340,8 +347,8 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const assessment = precise ? assessCounterBeforeCrop(activity) : undefined;
   const sourceStreams = activity.getAllStreams();
   const movement = precise ? nativeMovementCropBoundaries(activity, window, assessment) : undefined;
-  const replacedSpeed = movement && !whole ? croppedSpeedOutputsToReplace(activity, movement.replacementSupport) : undefined;
-  const retainedStreams = replacedSpeed?.size ? sourceStreams.filter(stream => !replacedSpeed.has(stream.type)) : sourceStreams;
+  const movementDecision = movement && !whole ? croppedMovementOutputs(activity, movement) : undefined;
+  const retainedStreams = movementDecision?.replaceStreams.size ? sourceStreams.filter(stream => !movementDecision.replaceStreams.has(stream.type)) : sourceStreams;
   const streams = cropStreams(activity, retainedStreams, transform, startDate, endDate, precise, movement?.candidates);
 
   validateReplacements(retainedStreams, streams);
@@ -410,8 +417,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   }) : undefined;
 
   const replace = (): void => {
-    withCalculationPreparation(activity, () => activity.clearStreams());
-    activity.addStreams(streams);
+    replaceActivityStreams(activity, streams);
     activity.startDate = startDate;
     activity.endDate = endDate;
     setRecordingTimeline(activity, retainedClock);
@@ -430,7 +436,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     if (precise && !whole) {
       clearWindowStats(activity);
 
-      if (replacedSpeed) invalidateCroppedSpeedSummaries(activity);
+      if (movementDecision) invalidateCroppedMovementSummaries(activity, movementDecision);
       invalidateCroppedParentSummaries(activity, retainedStatTypes);
     }
   };
@@ -534,8 +540,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   const events = whole ? ownedEvents(source, from).map(({ event, time }) => shiftEvent(event, time, shift, to.start)) : undefined;
 
   atomicActivityEdit(target, () => {
-    withCalculationPreparation(target, () => target.clearStreams());
-    target.addStreams(streams);
+    replaceActivityStreams(target, streams);
 
     if (events) {
       fileActiveDuration.delete(target);

@@ -2903,3 +2903,31 @@ it.each([DataDistance.type, DataGNSSDistance.type])('preserves a declared sectio
     expect(samples(again, type).find(sample => sample.id === 2)?.evidence?.discontinuityBefore).toBe(true);
   }
 });
+
+
+it.each([1, 4])('replaces every affected movement family on a complete retained geographic lap at %s Hz', hz => {
+  const a = activity(4000);
+  const points = Array.from({ length: 4 * hz + 1 }, (_, index) => ({ time: index * 1000 / hz, value: index * 2 / hz }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  coordinates(a, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value * 1.5) })));
+  a.addLap(new Lap(new Date(0), new Date(2000), 1, LapTypes.Manual));
+  a.addLap(new Lap(new Date(2000), new Date(4000), 2, LapTypes.Manual));
+  generate(a);
+
+  for (const speedType of [undefined, DataSpeed.type, DataPace.type]) {
+    const types = [DataLatitudeDegrees.type, DataLongitudeDegrees.type, ...(speedType ? [speedType] : [])];
+    const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: types } }));
+
+    if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+    selected.cropPrecise({ start: 2000, end: 4000 });
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+    for (const variant of [selected, reopened]) {
+      expect(variant.getStat(DataDistance.type)?.getValue()).toBe(6);
+      expect(variant.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(6);
+      expect(variant.getStat<number>(DataSpeedAvg.type)?.getValue()).toBeCloseTo(3, 10);
+      expect(variant.getLaps()[0].getStat<number>(DataSpeedAvg.type)?.getValue()).toBeCloseTo(3, 10);
+    }
+  }
+});

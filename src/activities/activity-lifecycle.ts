@@ -281,8 +281,7 @@ function timeProjectionEnd(duration: number): number {
 function cropStreams(activity: ActivityInterface, transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean): StreamInterface[] {
   const duration = shiftRecordingTime(transform.window!.end, transform.shift);
   const size = Math.ceil(duration / 1000) + 1;
-  const clock = recordingTimeline(activity);
-  const boundaries = precise && (transform.window!.start !== clock.start || transform.window!.end !== clock.end) ? nativeMovementCropBoundaries(activity, transform.window!) : undefined;
+  const boundaries = precise ? nativeMovementCropBoundaries(activity, transform.window!) : undefined;
 
   return activity.getAllStreams().map(stream => {
     if (precise || isRawIBI(stream)) return transformRecording(stream, transform, size, timeProjectionEnd(duration), undefined, boundaries?.get(stream.type));

@@ -1,6 +1,7 @@
 import { Stream } from './stream';
 import { IBIStream } from './ibi-stream';
-import { shiftRecordingTime } from './recording-clock';
+import { acquisitionProjection, shiftRecordingTime } from './recording-clock';
+import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
 import { transformRecording } from './recording-transform';
 import { isNativeStream } from './stream-views';
 
@@ -83,4 +84,41 @@ it.each([0.9999999999999999, 1000.2999999999998, 1000.3000000000001, -1000.30000
   expect(shiftRecordingTime(time, -0.1)).toBe(shiftRecordingTime(-0.1, time));
   const nominal = Number(time.toPrecision(15));
   expect(shiftRecordingTime(time, -nominal)).toBe(time - nominal);
+});
+
+it.each(['Power', 'Heart Rate', 'Distance'])('keeps exact verified agreement and contrary clock evidence after fractional alignment (%s)', type => {
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 6 } };
+
+  const source = Stream.fromSamples(type, [{ time: 1000, value: 100, evidence: { acquisitionPosition: 3 } },
+    { time: 1000.0000000000001, value: 200, evidence: { acquisitionPosition: 3 } }], timing);
+
+  const first = transformRecording(source, { shift: -1000 / 6 }, 2, 2000);
+  const twice = transformRecording(first, { shift: -0.05 }, 2, 2000);
+  const wire = EventImporterJSON.getStreamFromJSON(JSON.parse(JSON.stringify(twice.toJSON({ format: 'native' }))));
+
+  for (const stream of [source, first, twice, wire]) {
+    if (!isNativeStream(stream)) throw new Error('Expected native clock');
+    const decisions = stream.getSamples().map(sample => acquisitionProjection(sample, stream.getNativeTimingEvidence())?.agrees);
+
+    expect(decisions).toEqual([true, false]);
+  }
+});
+
+it('rejects forged clock rebasing and revokes source-clock carries when timestamps are explicitly edited', () => {
+  const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 6 };
+  const source = Stream.fromSamples('Power', [{ time: 1000, value: 100, evidence: { acquisitionPosition: 3 } }], { timestampPrecisionMs: 1000, acquisitionClock: clock });
+  const shifted = transformRecording(source, { shift: -1000 / 6 }, 2, 2000);
+
+  if (!isNativeStream(shifted)) throw new Error('Expected native clock');
+  const timing = shifted.getNativeTimingEvidence()!;
+  const sample = shifted.getSamples()[0];
+
+  expect(sample.evidence?.acquisitionSourceTimeMs).toBe(1000);
+  expect(() => Stream.fromSamples('Power', [{ ...sample, evidence: { ...sample.evidence, acquisitionSourceTimeMs: 5000 } }], timing)).toThrow('acquisition association');
+  expect(() => Stream.fromSamples('Power', [sample], { ...timing, acquisitionClock: { ...clock, verified: false } })).toThrow('acquisition association');
+  expect(() => Stream.fromSamples('Power', [sample], { ...timing, acquisitionClock: { ...timing.acquisitionClock!, rebase: { startOffsetMs: 5000, shifts: [-1000 / 6] } } })).toThrow('acquisition rebasing');
+  shifted.insertSample?.({ time: 1500, value: 200 });
+  expect(shifted.getNativeTimingEvidence()?.acquisitionClock?.verified).toBe(false);
+  expect(shifted.getNativeTimingEvidence()?.acquisitionClock?.rebase).toBeUndefined();
+  expect(shifted.getSamples()[0].evidence?.acquisitionSourceTimeMs).toBeUndefined();
 });

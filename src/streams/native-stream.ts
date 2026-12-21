@@ -1,4 +1,4 @@
-import { acquisitionProjection } from './recording-clock';
+import { acquisitionProjection, acquisitionSourceTime, replayRecordingShifts } from './recording-clock';
 
 /** Native elapsed times and durations are expressed in milliseconds. */
 export type SampleValidity = 'valid' | 'invalid' | 'missing';
@@ -26,6 +26,9 @@ export interface SampleEvidence {
   /** The timestamp itself was inserted or changed by an identity-based edit. */
   readonly timestampEdited?: true;
   readonly acquisitionPosition?: number;
+  /** Original raw position when reversing a verified clock's lifecycle shifts
+   * would otherwise lose its exact source timestamp. */
+  readonly acquisitionSourceTimeMs?: number;
   readonly sourceCounter?: number;
   /** Original FIT time128 ticks, retained without interpreting them as a timestamp offset. */
   readonly sourceTime128?: number;
@@ -48,6 +51,14 @@ export interface SampleEvidence {
     readonly satellites?: number;
     readonly fix?: string | number;
   };
+}
+
+/** Last supplied cumulative field wins; a repair cannot replace an original
+ * supplied observation at the same resolved position. */
+export function cumulativeSampleOwner(previous: NativeSample | undefined, candidate: NativeSample): NativeSample | undefined {
+  if (candidate.validity === 'missing' || candidate.origin === 'repaired' && previous && previous.origin !== 'repaired') return previous;
+
+  return candidate;
 }
 
 /** An input observation. Equal elapsed times retain input order. */
@@ -77,6 +88,8 @@ export interface NativeTimingEvidence {
     readonly startOffsetMs: number;
     readonly periodNumeratorMs: number;
     readonly periodDenominator: number;
+    /** Original clock offset and exact sequential lifecycle shifts. */
+    readonly rebase?: Readonly<{ startOffsetMs: number; shifts: readonly number[] }>;
   };
   readonly nominalFrequencyHz?: number;
   /** Distinct original source rows at which this measurement field was absent, grouped by source recording segment. */
@@ -162,7 +175,7 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   const ownedInterval: SampleEvidence['interval'] = intervalFields && Object.freeze(intervalSupport ? { ...intervalFields, support: intervalSupport } : intervalFields);
 
   const owned = {
-    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'timestampEdited', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue', 'cropBoundary']),
+    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'timestampEdited', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue', 'cropBoundary', 'acquisitionSourceTimeMs']),
     interval: ownedInterval,
     coordinateQuality: coordinateQuality && Object.freeze(copyFields(coordinateQuality, ['horizontalAccuracy', 'verticalAccuracy', 'hdop', 'vdop', 'pdop', 'satellites', 'fix']))
   };
@@ -200,6 +213,8 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   if (owned.sourceRecordId !== undefined && (!Number.isSafeInteger(owned.sourceRecordId) || owned.sourceRecordId < 0) ||
       owned.sourceSnapshotId !== undefined && (!Number.isSafeInteger(owned.sourceSnapshotId) || owned.sourceSnapshotId < 0) ||
       owned.sourceClockTimeMs !== undefined && !Number.isFinite(owned.sourceClockTimeMs)) throw new RangeError('Invalid source record evidence');
+
+  if (owned.acquisitionSourceTimeMs !== undefined && !Number.isFinite(owned.acquisitionSourceTimeMs)) throw new RangeError('Invalid original acquisition time');
 
   if (owned.acquisitionPosition !== undefined && !Number.isSafeInteger(owned.acquisitionPosition))
     throw new RangeError('Invalid acquisition position');
@@ -258,7 +273,13 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
 
   const { acquisitionClock, discontinuities, counterObservations, coordinateAccuracy, fractionalCadence, compressedPowerCounters, recordingSegments, activityBounds } = timing;
 
-  const clock = acquisitionClock && Object.freeze(copyFields(acquisitionClock, ['verified', 'startOffsetMs', 'periodNumeratorMs', 'periodDenominator']));
+  const rebase = acquisitionClock?.rebase;
+
+  if (rebase && (acquisitionClock?.verified !== true || !Number.isFinite(rebase.startOffsetMs) || !Array.isArray(rebase.shifts) || !rebase.shifts.length || !rebase.shifts.every(Number.isFinite) ||
+    replayRecordingShifts(rebase.startOffsetMs, rebase.shifts) !== acquisitionClock!.startOffsetMs)) throw new RangeError('Invalid native acquisition rebasing');
+
+  const clock = acquisitionClock && Object.freeze({ ...copyFields(acquisitionClock, ['verified', 'startOffsetMs', 'periodNumeratorMs', 'periodDenominator']),
+    rebase: rebase && Object.freeze({ startOffsetMs: rebase.startOffsetMs, shifts: Object.freeze([...rebase.shifts]) }) });
 
   const segments = protectRecordingSegments(recordingSegments);
 
@@ -321,7 +342,7 @@ class ScalarSampleEvidence {
   constructor(private readonly length: number) {}
 
   add(index: number, evidence: SampleEvidence): boolean {
-    if (evidence.timestampEdited !== undefined || evidence.cropBoundary !== undefined) return false;
+    if (evidence.timestampEdited !== undefined || evidence.cropBoundary !== undefined || evidence.acquisitionSourceTimeMs !== undefined) return false;
     const { sourceCounter, sourceTime128, coordinateQuality, sensorId, sourceTrackId, sourceLapId, segmentId, sourceRecordId, sourceSnapshotId, sourceClockTimeMs } = evidence;
 
     // Ordinary TCX track ownership is dense. Retain the identifiers without a per-observation object.
@@ -490,6 +511,9 @@ export class NativeObservations {
 
         if (evidence?.cropBoundary !== undefined) throw new RangeError('Invalid movement crop boundary origin');
 
+        if (evidence?.acquisitionSourceTimeMs !== undefined && !this.timing?.acquisitionClock?.rebase || this.timing?.acquisitionClock?.rebase && acquisitionSourceTime({ time, evidence }, this.timing.acquisitionClock) === undefined)
+          throw new RangeError('Invalid retained acquisition association');
+
         if (segments) validateSegmentOwnership(segments, time, evidence, this.timing);
 
         if (evidence && !(scalarEvidence ??= new ScalarSampleEvidence(count)).add(index, evidence)) {
@@ -578,6 +602,10 @@ export class NativeObservations {
       if (inputEvidence?.timestampEdited !== undefined && origin !== 'edited') throw new RangeError('Invalid timestamp edit evidence');
 
       if (inputEvidence?.cropBoundary && origin !== 'calculated' && origin !== 'edited') throw new RangeError('Invalid movement crop boundary origin');
+
+      if (inputEvidence?.acquisitionSourceTimeMs !== undefined && (!this.timing?.acquisitionClock?.rebase || inputEvidence.cropBoundary) ||
+        this.timing?.acquisitionClock?.rebase && !inputEvidence?.cropBoundary && acquisitionSourceTime({ time, evidence: inputEvidence }, this.timing.acquisitionClock) === undefined)
+        throw new RangeError('Invalid retained acquisition association');
 
       if (segments) validateSegmentOwnership(segments, time, inputEvidence, this.timing);
 

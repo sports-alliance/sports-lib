@@ -63,7 +63,9 @@ export function prepareSourceEvidence(source: ActivityInterface, transform?: Rec
     if (!transform) return [type, recording] as const;
     const samples = importedSourceEvidence(source, type)!.samples;
 
-    return [type, new NativeObservations(transformSamples(type, samples, intersectRecordingWindow(recording.timing, transform)), transformTiming(recording.timing, transform))] as const;
+    const timing = transformTiming(recording.timing, transform);
+
+    return [type, new NativeObservations(transformSamples(type, samples, intersectRecordingWindow(recording.timing, transform), { sourceTiming: recording.timing, targetTiming: timing }), timing)] as const;
   }));
 
   return target => {

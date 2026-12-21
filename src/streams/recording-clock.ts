@@ -89,7 +89,23 @@ export function acquisitionZeroPosition(clock: NonNullable<NativeTimingEvidence[
   return Number.isSafeInteger(position) && clock.startOffsetMs === -(position * clock.periodNumeratorMs / clock.periodDenominator) ? position : undefined;
 }
 
+/** Sequential lifecycle shifts preserve the same represented positions for
+ * raw timestamps, source acquisition projections and retained window bounds. */
+export function replayRecordingShifts(time: number, shifts: readonly number[]): number {
+  return shifts.reduce((position, shift) => shiftRecordingTime(position, shift), time);
+}
+
+export function acquisitionSourceTime(sample: Pick<NativeSample, 'time' | 'evidence'>, clock: NonNullable<NativeTimingEvidence['acquisitionClock']>): number | undefined {
+  const rebase = clock.rebase;
+
+  if (!rebase) return sample.evidence?.acquisitionSourceTimeMs === undefined ? sample.time : undefined;
+  const original = sample.evidence?.acquisitionSourceTimeMs ?? rebase.shifts.reduceRight((time, shift) => shiftRecordingTime(time, -shift), sample.time);
+
+  return replayRecordingShifts(original, rebase.shifts) === sample.time ? original : undefined;
+}
+
 export function acquisitionTimeAt(clock: NonNullable<NativeTimingEvidence['acquisitionClock']>, position: number): number {
+  if (clock.rebase) return replayRecordingShifts(acquisitionTimeAt({ ...clock, startOffsetMs: clock.rebase.startOffsetMs, rebase: undefined }, position), clock.rebase.shifts);
   const zero = acquisitionZeroPosition(clock);
   const offset = zero === undefined ? clock.startOffsetMs : 0, relative = position - (zero ?? 0);
   const denominator = clock.periodDenominator;
@@ -112,13 +128,16 @@ export function acquisitionProjection(sample: Pick<NativeSample, 'time' | 'evide
   if (!clock?.verified) return undefined;
   const period = clock.periodNumeratorMs / clock.periodDenominator;
   const explicit = sample.evidence?.acquisitionPosition;
-  const position = explicit ?? Math.round((sample.time - clock.startOffsetMs) / period);
+  const sourceTime = acquisitionSourceTime(sample, clock);
+  const originalClock = clock.rebase ? { ...clock, startOffsetMs: clock.rebase.startOffsetMs, rebase: undefined } : clock;
+  const position = explicit ?? Math.round(((sourceTime ?? NaN) - originalClock.startOffsetMs) / period);
   const expected = Number.isSafeInteger(position) ? acquisitionTimeAt(clock, position) : NaN;
+  const original = clock.rebase && Number.isSafeInteger(position) ? acquisitionTimeAt(originalClock, position) : expected;
   const precision = sample.evidence?.precisionMs ?? timing?.timestampPrecisionMs;
 
-  const agrees = Number.isFinite(period) && period > 0 && Number.isSafeInteger(position) && Number.isFinite(expected) && !sample.evidence?.timestampEdited &&
+  const agrees = Number.isFinite(period) && period > 0 && Number.isSafeInteger(position) && Number.isFinite(expected) && !sample.evidence?.timestampEdited && sourceTime !== undefined &&
     (explicit !== undefined || precision === undefined || precision < period) &&
-    (sample.time === expected || precision !== undefined && Math.abs(sample.time - expected) <= precision / 2);
+    (sourceTime === original || precision !== undefined && Math.abs(shiftRecordingTime(sourceTime, -original)) <= precision / 2);
 
   return { period, expected, position, agrees };
 }

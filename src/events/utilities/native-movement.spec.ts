@@ -629,3 +629,103 @@ it('protects retained counter-derived Pace through selective transfer and pendin
     expect(restored.hasStreamData(DataPace.type)).toBe(true);
   }
 });
+
+it.each([false, true])('rebases monotonic counter sections without losing a genuine reset (explicit break=%s)', segmented => {
+  const a = activity(6000);
+  const values = [2, 4, 6, 0, 3, 6, 9];
+  const points = values.map((value, index) => ({ id: index, time: index * 1000, value, evidence: segmented ? { segmentId: index < 3 ? 0 : 1 } : undefined }));
+  const timing = segmented ? { recordingSegments: [{ id: 0, start: 0, end: 2000 }, { id: 1, start: 3000, end: 6000 }] } : undefined;
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(13);
+  a.cropPrecise({ start: 200, end: 5800 });
+  expect(a.getStat(DataDistance.type)?.getValue()).toBeCloseTo(12, 12);
+  const retained = samples(a, DataDistance.type);
+
+  expect(retained.filter(sample => sample.origin === 'recorded').map(sample => sample.evidence?.sourceValue)).toEqual([4, 6, 0, 3, 6]);
+  expect(retained.find(sample => sample.id === 3)?.value).toBe(0);
+  expect(retained.every(sample => sample.value! >= 0)).toBe(true);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  opened.editAndRecalculate(() => opened.setAllEvents([new DataStopEvent(3.8), new DataStartEvent(4.8)]));
+  expect(opened.getStat(DataDistance.type)?.getValue()).toBeCloseTo(9, 12);
+  opened.editAndRecalculate(() => opened.setAllEvents([]));
+  expect(opened.getStat(DataDistance.type)?.getValue()).toBeCloseTo(12, 12);
+});
+
+it.each([false, true])('retains the inclusive half-precision clock through fractional crops and full-window reopening (geography=%s)', geographic => {
+  const a = activity(6000);
+
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 500, periodDenominator: 1 },
+    recordingSegments: [{ id: 1, start: 0, end: 6000 }] };
+
+  const points = Array.from({ length: 13 }, (_, index) => ({ id: index, time: Math.round(index / 2) * 1000, value: index,
+    evidence: { acquisitionPosition: index, segmentId: 1 } }));
+
+  if (geographic) coordinates(a, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })), timing);
+  else a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+  generate(a);
+  a.cropPrecise({ start: .3, end: 5999.7 });
+  const source = geographic ? DataLongitudeDegrees.type : DataDistance.type;
+
+  expect(nativeMovementClockIssues(a, source)).toHaveLength(0);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBeCloseTo(11.9988, geographic ? 2 : 10);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  const identities = samples(restored, source).filter(sample => sample.origin === 'recorded').map(sample => sample.id);
+
+  restored.cropPrecise({ start: 0, end: 5999.4 });
+  expect(samples(restored, source).filter(sample => sample.origin === 'recorded').map(sample => sample.id)).toEqual(identities);
+  expect(nativeMovementClockIssues(restored, source)).toHaveLength(0);
+  restored.cropPrecise({ start: .05, end: 5999.35 });
+  expect(nativeMovementClockIssues(restored, source)).toHaveLength(0);
+  expect(restored.getStat(DataDistance.type)?.getValue()).toBeCloseTo(11.9986, geographic ? 2 : 10);
+});
+
+it('retains explicit segment membership on a fractional verified six-hertz crop', () => {
+  const a = activity(6000);
+
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 6 },
+    recordingSegments: [{ id: 1, start: 0, end: 6000 }] };
+
+  const points = Array.from({ length: 37 }, (_, index) => ({ id: index, time: Math.round(index / 6) * 1000, value: index / 3,
+    evidence: { acquisitionPosition: index, segmentId: 1 } }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+  generate(a);
+  a.cropPrecise({ start: 1000 / 6, end: 6000 - 1000 / 6 });
+  expect(samples(a, DataDistance.type).filter(sample => sample.origin === 'recorded').map(sample => sample.id)).toEqual(Array.from({ length: 35 }, (_, index) => index + 1));
+  expect(a.getStat(DataDistance.type)?.getValue()).toBeCloseTo(34 / 3, 10);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  opened.cropPrecise({ start: 0, end: opened.getRecordingTimeline().end });
+  expect(samples(opened, DataDistance.type).map(sample => sample.id)).toEqual(samples(a, DataDistance.type).map(sample => sample.id));
+  expect(opened.getStat(DataDistance.type)?.getValue()).toBeCloseTo(34 / 3, 10);
+});
+
+it('retains the original precise counter clock over a non-grid fractional crop', () => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 250, periodDenominator: 1 } };
+  const points = Array.from({ length: 25 }, (_, index) => ({ time: Math.round(index / 4) * 1000, value: index * .5, evidence: { acquisitionPosition: index } }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+  generate(a);
+  a.cropPrecise({ start: 250.05, end: 5487.92 });
+  expect(a.getStat(DataDistance.type)?.getValue()).toBeCloseTo(10.47574, 10);
+  expect(nativeMovementClockIssues(a, DataDistance.type)).toHaveLength(0);
+});
+
+it('preserves actual negative counters and ignores repaired anchors while rebasing eligible sections', () => {
+  const a = activity(4000);
+
+  a.addStream(Stream.fromSamples(DataDistance.type, [{ time: 0, value: 50, origin: 'repaired' }, { time: 1000, value: -3 },
+    { time: 2000, value: 100 }, { time: 3000, value: 104 }, { time: 4000, value: 108 }]));
+  generate(a);
+  a.cropPrecise({ start: 500, end: 3500 });
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(6);
+  expect(samples(a, DataDistance.type).map(sample => sample.value)).toEqual([-3, 0, 4, 6]);
+});

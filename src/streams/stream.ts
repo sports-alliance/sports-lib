@@ -631,8 +631,12 @@ export class Stream implements StreamInterface {
   private commitSampleEdit(samples: readonly NativeSample[], next: number | undefined, changesClock: boolean, ids = this.issuedIds): void {
     const timing = this.getNativeTimingEvidence();
 
-    const recording = this.createEditedRecording(samples, changesClock && timing?.acquisitionClock ?
-      { ...timing, acquisitionClock: { ...timing.acquisitionClock, verified: false } } : timing);
+    const revokeClock = changesClock && timing?.acquisitionClock;
+
+    const retained = revokeClock ? samples.map(sample => sample.evidence?.acquisitionSourceTimeMs === undefined ? sample :
+      { ...sample, evidence: { ...sample.evidence, acquisitionSourceTimeMs: undefined } }) : samples;
+
+    const recording = this.createEditedRecording(retained, revokeClock ? { ...timing, acquisitionClock: { ...revokeClock, verified: false, rebase: undefined } } : timing);
 
     const support = this.editIntervalSupport(samples);
     beforeRecordingEdit(this);

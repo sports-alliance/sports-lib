@@ -10,7 +10,7 @@ import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import type { DataPositionInterface } from '../../data/data.position.interface';
 import { DataSpeed } from '../../data/data.speed';
 import { GeoLibAdapter } from '../../geodesy/adapters/geolib.adapter';
-import type { NativeSample, NativeSampleInput, NativeTimingEvidence, SampleId } from '../../streams/native-stream';
+import { cumulativeSampleOwner, type NativeSample, type NativeSampleInput, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { projectIntervalSupport } from '../../streams/stream-internal';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
@@ -584,7 +584,7 @@ export function nativeCumulativeDistance(activity: ActivityInterface, type: stri
   const geographic = geographicStreamPolicy(timing?.sourceId) !== undefined;
   const lengthDerived = hasLengthDistance(activity, source);
 
-  if (!geographic && !lengthDerived) return cumulativeSteps(source, activeRecordingSegments(activity), false).distance;
+  if (!geographic && !lengthDerived) return cumulativeSteps(source, activeRecordingSegments(activity), { retainSteps: false }).distance;
   const range = recordingTimeline(activity);
   let first: number | undefined, last: number | undefined, pending: number | undefined, position: number | undefined, edited = false;
 
@@ -608,7 +608,7 @@ export function nativeCumulativeDistance(activity: ActivityInterface, type: stri
 
   if (lengthDerived) return total;
 
-  return edited ? cumulativeSteps(source, activeRecordingSegments(activity), false).distance : Math.round(total * 100) / 100;
+  return edited ? cumulativeSteps(source, activeRecordingSegments(activity), { retainSteps: false }).distance : Math.round(total * 100) / 100;
 }
 
 interface CounterSteps {
@@ -617,7 +617,15 @@ interface CounterSteps {
   plateau?: { start: number; end: number; total: number; jumpEnd: number };
 }
 
-function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, active: readonly RecordingWindow[], retainSteps = true, visitStep?: (left: Endpoint, right: Endpoint) => void, resolved = clockSamples(movementClock(source)), lengthOnly = false): CounterSteps {
+interface CounterOptions {
+  retainSteps?: boolean;
+  visitStep?: (left: Endpoint, right: Endpoint) => void;
+  resolved?: readonly MovementSample[];
+  lengthOnly?: boolean;
+}
+
+function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, active: readonly RecordingWindow[],
+  { retainSteps = true, visitStep, resolved = clockSamples(movementClock(source)), lengthOnly = false }: CounterOptions = {}): CounterSteps {
   const timing = source.getNativeTimingEvidence(), breaks = mergeRecordingWindows([...(timing?.discontinuities ?? [])]), extents = sourceExtents(timing);
   const points: Endpoint[] = [];
 
@@ -630,7 +638,7 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
     const last = points[points.length - 1];
 
     if (last && last.time === point.time && sameSection(last, point) && !point.breakBefore) {
-      if (sample.origin === 'repaired' && last.sample.origin !== 'repaired') continue;
+      if (cumulativeSampleOwner(last.sample, sample) === last.sample) continue;
       point.breakBefore = last.breakBefore;
       points[points.length - 1] = point;
     } else points.push(point);
@@ -705,7 +713,10 @@ function clippedPosition(left: DataPositionInterface, right: DataPositionInterfa
 export function nativeMovementCropBoundaries(activity: ActivityInterface, window: RecordingWindow): ReadonlyMap<string, MovementCrop> {
   const active = activeRecordingSegments(activity);
   const candidates = new Map<string, MovementCrop>();
+  const range = recordingTimeline(activity);
+  const whole = range.start === window.start && range.end === window.end;
   const boundaries = [...new Set([window.start, window.end])];
+  const issuedIds = new Map<string, Set<SampleId>>();
 
   const crop = (type: string): MovementCrop => {
     let candidate = candidates.get(type);
@@ -723,11 +734,14 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
   const append = (type: string, time: number, value: number, sample: NativeSample) => {
     const source = nativeStream(activity, type)!;
     const rows = crop(type).boundarySamples;
-    const issued = new Set(source.getSamples().map(item => item.id));
+    let issued = issuedIds.get(type);
+
+    if (!issued) issuedIds.set(type, issued = new Set(source.getSamples().map(item => item.id)));
     const prefix = `crop:${source.getRecordingRevision()}:${time}`;
     let id = prefix, suffix = 0;
 
-    while (issued.has(id) || rows.some(item => item.id === id)) id = `${prefix}:${++suffix}`;
+    while (issued.has(id)) id = `${prefix}:${++suffix}`;
+    issued.add(id);
     const { sourceId, sensorId, segmentId } = sample.evidence ?? {};
 
     rows.push({ id, time, value, validity: 'valid', origin: 'calculated', evidence: { sourceId, sensorId, segmentId, cropBoundary: true } });
@@ -739,16 +753,21 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
     const stream = nativeStream(activity, type);
 
     if (!stream) continue;
-    const resolved = clockSamples(movementClock(stream));
+    const resolved = clockSamples(movementClock(stream)), timing = stream.getNativeTimingEvidence();
 
     resolve(stream, resolved);
-    cumulativeSteps(stream, active, false, (left, right) => {
+
+    if (geographicStreamPolicy(timing?.sourceId) === undefined && !hasLengthDistance(activity, stream))
+      crop(type).counterSource = { sourceId: timing?.sourceId, sensorId: timing?.sensorId };
+
+    if (whole) continue;
+    cumulativeSteps(stream, active, { retainSteps: false, resolved, visitStep: (left, right) => {
       for (const time of boundaries) if (left.time < time && time < right.time) {
         const start = left.sample.value!, end = right.sample.value!;
 
         append(type, time, start + (end - start) * fraction(left, right, time), right.sample);
       }
-    }, resolved);
+    } });
   }
 
   const latitude = nativeStream(activity, DataLatitudeDegrees.type), longitude = nativeStream(activity, DataLongitudeDegrees.type);
@@ -758,7 +777,9 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
 
     resolve(latitude, recording.latitude);
     resolve(longitude, recording.longitude);
-    geographicMovement(activity, recording, active, recordingTimeline(activity), false, false, false, (left, right) => {
+
+    if (whole) return candidates;
+    geographicMovement(activity, recording, active, range, false, false, false, (left, right) => {
       for (const time of boundaries) if (left.time < time && time < right.time) {
         const position = clippedPosition(left.position!, right.position!, fraction(left, right, time));
 
@@ -801,7 +822,7 @@ export function nativeDistanceRecording(activity: ActivityInterface, active: rea
 
   const timing = selected.getNativeTimingEvidence();
 
-  const { steps } = cumulativeSteps(selected, lengthDerived ? [bounds] : active, true, undefined, undefined, lengthDerived);
+  const { steps } = cumulativeSteps(selected, lengthDerived ? [bounds] : active, { lengthOnly: lengthDerived });
 
   return steps.length ? { steps, bounds, geographic: geographicStreamPolicy(timing?.sourceId) !== undefined, lengthDerived } : null;
 }

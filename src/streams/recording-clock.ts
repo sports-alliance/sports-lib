@@ -72,6 +72,14 @@ export function secondsFromMilliseconds(milliseconds: number): number {
   return Number(`${coefficient}e${-scale - 3}`);
 }
 
+/** Convert a decimal duration in seconds back to the recording's millisecond unit. */
+export function millisecondsFromSeconds(seconds: number): number {
+  if (!Number.isFinite(seconds) || Number.isInteger(seconds)) return seconds * 1000;
+  const { coefficient, scale } = exactDecimal(seconds);
+
+  return Number(`${coefficient}e${3 - scale}`);
+}
+
 /** Compare a verified rational clock against the actual represented zero.
  * When a shifted clock projects exactly to zero, subsequent positions must
  * use that rational anchor rather than adding rounded period multiples. */

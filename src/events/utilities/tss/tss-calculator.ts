@@ -1,4 +1,4 @@
-import { shiftRecordingTime } from '../../../streams/recording-clock';
+import { millisecondsFromSeconds, shiftRecordingTime } from '../../../streams/recording-clock';
 import { CompensatedSum } from '../compensated-sum';
 import { TrainingStressScoreMethod } from '../../../data/data.training-stress-score-method';
 import type { DataEvent } from '../../../data/data.event';
@@ -174,7 +174,7 @@ export class TssCalculator {
     const samples = input.samples.filter(sample => Number.isFinite(sample.duration) && sample.duration >= 0)
       .sort((left, right) => left.duration - right.duration);
 
-    const weightedSeconds = this.accumulateHeartRateSeconds(samples, sample => {
+    const weightedMs = this.accumulateHeartRateMilliseconds(samples, sample => {
       let band = 0;
       const hr = sample.hr as number;
       for (let index = 1; index < limits.length; index++) {
@@ -184,7 +184,7 @@ export class TssCalculator {
       return rates[band];
     });
     return this.applyRangeCheck({ calculationMethod: TrainingStressScoreMethod.HR,
-      trainingStressScore: weightedSeconds / 3600, hrAlgorithm: 'THRESHOLD' });
+      trainingStressScore: weightedMs / 3600000, hrAlgorithm: 'THRESHOLD' });
   }
 
   public static calculateMetTss(input: TssInput): TssCalculationResult | null {
@@ -226,9 +226,9 @@ export class TssCalculator {
 
     if (!Number.isFinite(thresholdLoad) || thresholdLoad <= 0) return null;
 
-    // Normalize the existing per-minute Banister load before summing seconds.
+    // Normalize the existing per-minute Banister load before integrating duration.
     // Equal threshold loads cancel exactly regardless of how time is partitioned.
-    const weightedSeconds = this.accumulateHeartRateSeconds(samples, sample => {
+    const weightedMs = this.accumulateHeartRateMilliseconds(samples, sample => {
       const hr = sample.hr as number;
       const dHrr = this.clamp((hr - restingHeartRate) / (maxHeartRate - restingHeartRate), 0, 1);
 
@@ -238,20 +238,21 @@ export class TssCalculator {
     return this.applyRangeCheck({
       calculationMethod: TrainingStressScoreMethod.HR,
       hrAlgorithm: 'BANISTER',
-      trainingStressScore: weightedSeconds * 100 / 3600
+      trainingStressScore: weightedMs * 100 / 3600000
     });
   }
 
-  /** Integrate the existing load weights over supported seconds. Adjacent
-   * equal weights share one exact elapsed span, independent of sample rate. */
-  private static accumulateHeartRateSeconds(samples: TssSample[], weightForSample: (sample: TssSample) => number): number {
+  /** Integrate the existing load weights in the recording millisecond unit.
+   * Adjacent equal weights share one elapsed span, retaining decimal products
+   * through the final hours conversion at score rounding boundaries. */
+  private static accumulateHeartRateMilliseconds(samples: TssSample[], weightForSample: (sample: TssSample) => number): number {
     let previousDuration: number | null = null;
     let start = 0, end = 0, weight: number | undefined;
     let covered = false;
     const sum = new CompensatedSum();
 
     const flush = () => {
-      if (weight !== undefined) sum.add(weight * shiftRecordingTime(end, -start));
+      if (weight !== undefined) sum.add(weight * millisecondsFromSeconds(shiftRecordingTime(end, -start)));
       weight = undefined;
     };
 

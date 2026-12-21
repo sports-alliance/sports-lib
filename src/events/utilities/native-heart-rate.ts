@@ -19,6 +19,7 @@ import { WeightedMean } from './compensated-sum';
 interface HeartRatePoint {
   time: number;
   activeTime: number;
+  clockRun: number;
   value?: number;
   minimum: number;
   maximum: number;
@@ -50,8 +51,9 @@ export function nativeHeartRateStream(activity: ActivityInterface): NativeStream
 
 /** Map a wall-clock position to the timer clock. A genuine stop-edge sample
  * can close the preceding active interval; points inside a pause are absent. */
-function activePosition(active: readonly RecordingWindow[], prefix: readonly number[], time: number, close = false): number | undefined {
-  const index = firstOverlappingSegment(active, time), segment = active[index];
+function activePosition(active: readonly RecordingWindow[], prefix: readonly number[], time: number, close = false,
+  index = firstOverlappingSegment(active, time)): number | undefined {
+  const segment = active[index];
 
   if (segment && time >= segment.start) return shiftRecordingTime(prefix[index], shiftRecordingTime(time, -segment.start));
 
@@ -120,7 +122,7 @@ function weighPairs(points: HeartRatePoint[], verified?: number): void {
       const elapsed = shiftRecordingTime(point.activeTime, -previous.activeTime);
 
       if (elapsed <= 0) continue;
-      const period = periodForPair(times, ++timeIndex, verified);
+      const period = periodForPair(times, ++timeIndex, previous.clockRun === point.clockRun ? verified : undefined);
 
       point.pairStart = previous.activeTime;
       point.pairWeight = atLeastGuardedGap(elapsed, period) ? period : elapsed;
@@ -148,9 +150,16 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
   if (!source || !native && (hasNativeRecording(source) || !!legacyIntervalSupport(source))) return null;
   const stream = native ?? new Stream(DataHeartRate.type, recordedGrid(source));
   const timing = stream.getNativeTimingEvidence(), bounds = recordingTimeline(activity);
-  const active = timerSegments ?? activeRecordingSegments(activity), prefix = [0];
+  const active = timerSegments ?? activeRecordingSegments(activity), prefix = [0], clockRuns: number[] = [];
+  let clockRun = 0;
 
-  for (const segment of active) prefix.push(shiftRecordingTime(prefix[prefix.length - 1], shiftRecordingTime(segment.end, -segment.start)));
+  for (let index = 0; index < active.length; index++) {
+    const segment = active[index];
+
+    if (index && active[index - 1].end < segment.start) clockRun++;
+    clockRuns.push(clockRun);
+    prefix.push(shiftRecordingTime(prefix[index], shiftRecordingTime(segment.end, -segment.start)));
+  }
 
   if (timing?.sourceId === 'fit:length') return lengthHeartRateRecording(activity, stream, active, prefix, bounds);
 
@@ -171,7 +180,8 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
 
     if (origin === 'calculated' || origin === 'repaired') return;
     pendingBreak ||= !!evidence?.discontinuityBefore;
-    const activeTime = activePosition(active, prefix, time);
+    const segmentIndex = firstOverlappingSegment(active, time);
+    const activeTime = activePosition(active, prefix, time, false, segmentIndex);
     const section = evidence?.segmentId, extent = section === undefined ? undefined : extents.get(section);
     const gap = breaks[firstOverlappingSegment(breaks, time)];
 
@@ -193,7 +203,8 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
     if (point?.time !== time || point.section !== section || pendingBreak) {
       const crossing = point && breaks[firstOverlappingSegment(breaks, point.time)];
       const crossed = !!crossing && (crossing.start < time || crossing.start === crossing.end && crossing.start === time);
-      point = { time, activeTime, minimum: Infinity, maximum: -Infinity, invalid: false,
+      const run = clockRuns[active[segmentIndex] && time >= active[segmentIndex].start ? segmentIndex : segmentIndex - 1];
+      point = { time, activeTime, clockRun: run, minimum: Infinity, maximum: -Infinity, invalid: false,
         breakBefore: pendingBreak || crossed || !!point && point.section !== section, section };
       points.push(point);
     }
@@ -229,13 +240,9 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
 
   for (const [section, rows] of missing) omissions.set(section, [...new Set([...(omissions.get(section) ?? []), ...rows])].sort((a, b) => a - b));
 
-  if (summaryWeights) {
-    // A verified acquisition period is a wall-clock declaration. Once pauses
-    // compress that clock, estimate the representative active cadence instead.
-    const continuous = prefix[prefix.length - 1] === shiftRecordingTime(bounds.end, -bounds.start);
-
-    weighPairs(points, continuous ? verifiedPeriod : undefined);
-  }
+  // Use the verified wall-clock period for each pair unaffected by located
+  // pauses. Pairs spanning compressed time estimate their active cadence.
+  if (summaryWeights) weighPairs(points, verifiedPeriod);
 
   const closingValue = native ? undefined : legacyClosingValue(activity, stream, bounds, active, value => value > 0);
 

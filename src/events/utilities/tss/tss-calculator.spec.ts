@@ -65,6 +65,26 @@ describe('TssCalculator', () => {
     }
   });
 
+  it('preserves fractional HR score half-ties and strict microsecond neighbours across partitions', () => {
+    for (let tenth = 0; tenth < 36; tenth++) {
+      for (const count of [1, 9, 90]) {
+        for (const microseconds of [-1, 0, 1]) {
+          const duration = (1800000 + 3600000 * tenth + microseconds) / 1000000;
+
+          const input = { totalDurationWithoutPauses: duration, lactateThresholdHR: 160, restingHeartRate: 50, maxHeartRate: 190,
+            samples: Array.from({ length: count + 1 }, (_, index) => ({ duration: index === count ? duration : duration * index / count, hr: 160 })) };
+
+          const expected = (tenth + Number(microseconds >= 0)) / 10;
+          const threshold = TssCalculator.calculateThresholdHrTss(input)!;
+          const banister = TssCalculator.calculateHrTss(input)!;
+
+          expect(Math.round(threshold.trainingStressScore * 10) / 10).toBe(expected);
+          expect(Math.round(banister.trainingStressScore * 10) / 10).toBe(expected);
+        }
+      }
+    }
+  });
+
   it('requires positive eligible activity duration even when HR samples are present', () => {
     expect(TssCalculator.calculateHrTss({ totalDurationWithoutPauses: 0,
       maxHeartRate: 190, restingHeartRate: 55, lactateThresholdHR: 165,

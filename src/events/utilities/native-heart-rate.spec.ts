@@ -279,3 +279,60 @@ it.each([false, true])('retains the ordinary legacy HR closing slot only when th
   expect(lap.getStat(DataHeartRateMax.type)?.getValue()).toBe(paused ? 140 : 210);
   expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
 });
+
+it.each([0, 7])('keeps verified HR pair periods after a remote pause edit (first position %s)', offset => {
+  const positions = [0, 1, 6, 11, 16, 21].map(position => position + offset);
+
+  const a = activity(40000, positions.map((position, index) => ({ time: position * 1000, value: index < 2 ? 120 : 200,
+    evidence: { acquisitionPosition: position } })), { acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } });
+
+  const lap = new Lap(new Date(offset * 1000), new Date((offset + 24) * 1000), 1, LapTypes.Manual);
+
+  a.addLap(lap);
+  generate(a);
+  expect(lap.getStat(DataHeartRateAvg.type)?.getValue()).toBe(176);
+  const pause = offset ? 1 : 25;
+
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(pause), new DataStartEvent(pause + 1)]));
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(176);
+  expect(lap.getStat(DataHeartRateAvg.type)?.getValue()).toBe(176);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(heartRateSummary(heartRateRecording(reopened)!).average).toBe(176);
+  expect(reopened.getLaps()[0].getStat(DataHeartRateAvg.type)?.getValue()).toBe(176);
+  a.editAndRecalculate(() => a.setAllEvents([]));
+  expect(lap.getStat(DataHeartRateAvg.type)?.getValue()).toBe(176);
+});
+
+it('infers cadence only for pairs crossing a positive located pause on the verified clock', () => {
+  const a = activity(30000, [0, 5, 10, 20, 25, 30].map((position, index) => ({ time: position * 1000, value: [120, 120, 120, 200, 200, 120][index],
+    evidence: { acquisitionPosition: position } })), { acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } });
+
+  a.setAllEvents([new DataStopEvent(12), new DataStartEvent(17)]);
+  generate(a);
+  expect(heartRateSummary(heartRateRecording(a)!).average).toBeCloseTo(1400 / 9, 12);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(156);
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(12), new DataStartEvent(12)]));
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(152);
+});
+
+it('preserves fractional score ties on the native HR clock through JSON', () => {
+  for (const count of [1, 9, 90]) {
+    for (const delta of [-1, 0, 1]) {
+      const end = (37800000 + delta) / 1000;
+      const a = activity(Math.floor(end), Array.from({ length: count + 1 }, (_, index) => ({ time: index === count ? end : end * index / count, value: 160 })));
+
+      setRecordingTimeline(a, { originFractionMs: 0, start: 0, end });
+      generate(a);
+      const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+      const expected = delta < 0 ? 1 : 1.1;
+
+      for (const item of [a, reopened]) {
+        fileHeartRateCalibration.set(item, { lactateThresholdHR: 160 });
+        expect(evaluate(item).hr?.score).toBe(expected);
+        fileHeartRateCalibration.set(item, { lactateThresholdHR: 160, restingHeartRate: 50, maxHeartRate: 190 });
+        expect(evaluate(item).hr?.score).toBe(expected);
+      }
+    }
+  }
+});

@@ -151,7 +151,7 @@ it('rejects original acquisition rebasing shifts beyond supported recording offs
 
 it.each(['non-owner', 'clock-conflict'] as const)('retains and validates the detached movement role %s through native storage and edits', role => {
   const timing = { activityBounds: { start: 0, end: 1000 }, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 500, periodDenominator: 1 } };
-  const input = [{ id: 'alternative', time: 500, value: 2, evidence: { sensorId: 'synthetic', movementCropRole: role } }, { id: 'other', time: 1000, value: 3 }];
+  const input = [{ id: 'alternative', time: 500, value: 2, origin: role === 'non-owner' ? 'repaired' as const : 'recorded' as const, evidence: { sensorId: 'synthetic', movementCropRole: role } }, { id: 'other', time: 1000, value: 3 }];
   const a = Stream.fromSamples('Distance', input, timing);
   const wire = JSON.parse(JSON.stringify(a.toJSON({ format: 'native' })));
   const restored = EventImporterJSON.getStreamFromJSON(wire);
@@ -189,6 +189,19 @@ it('validates clipped verified support outside the ordinary raw interval orienta
   expect(restored.getSamples()).toEqual(result.getSamples());
   wire.recording.observations.overrides[0].evidence.interval.support.startOffsetMs = -500.0001;
   expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained interval support');
+  wire.recording.observations.overrides[0].evidence.interval.support.preciseBounds = { start: -100.0001, end: 300 };
+  expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained interval support');
   delete wire.recording.timing.acquisitionClock;
   expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained interval support');
+});
+
+it('rejects invented non-owner roles for original supplied scalar fields', () => {
+  const timing = { activityBounds: { start: 0, end: 2000 }, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
+  const source = Stream.fromSamples('Distance', [{ time: 0, value: 0 }, { time: 1000, value: null, validity: 'invalid' }, { time: 2000, value: 4 }], timing);
+  const wire = JSON.parse(JSON.stringify(source.toJSON({ format: 'native' })));
+
+  wire.recording.observations.overrides[0].evidence = { movementCropRole: 'non-owner' };
+  expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained movement ownership');
+  expect(() => Stream.fromSamples('Distance', [{ time: 1000, value: 2, evidence: { movementCropRole: 'non-owner' } }], timing)).toThrow('retained movement ownership');
+  expect(() => Stream.fromSamples('Longitude', [{ time: 1000, value: 2, evidence: { movementCropRole: 'non-owner' } }], timing)).not.toThrow();
 });

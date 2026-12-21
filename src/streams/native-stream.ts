@@ -1,4 +1,8 @@
 import { acquisitionProjection, acquisitionSourceTime, explicitMeasurementBounds, replayRecordingShifts, retainedSupportUsesAcquisitionClock, shiftRecordingTime, validRecordingShift } from './recording-clock';
+import { DataDistance } from '../data/data.distance';
+import { DataGNSSDistance } from '../data/data.gnss-distance';
+import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 
 /** Native elapsed times and durations are expressed in milliseconds. */
 export type SampleValidity = 'valid' | 'invalid' | 'missing';
@@ -42,7 +46,9 @@ export interface SampleEvidence {
     readonly direction: 'starting' | 'ending';
     readonly durationMs: number;
     /** Effective retained support, relative to the original measurement timestamp. */
-    readonly support?: Readonly<{ startOffsetMs: number; endOffsetMs: number }>;
+    readonly support?: Readonly<{ startOffsetMs: number; endOffsetMs: number;
+      /** Exact current recording bounds when relative offsets cannot reproduce them. */
+      preciseBounds?: Readonly<{ start: number; end: number }> }>;
   };
   readonly coordinateQuality?: {
     readonly horizontalAccuracy?: number;
@@ -180,7 +186,9 @@ function copyFields<T, K extends keyof T>(source: T, keys: readonly K[]): Pick<T
 function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   const { interval, coordinateQuality } = evidence;
   const intervalFields = interval && copyFields(interval, ['direction', 'durationMs']);
-  const intervalSupport = interval?.support && Object.freeze(copyFields(interval.support, ['startOffsetMs', 'endOffsetMs']));
+  const preciseBounds = interval?.support?.preciseBounds && Object.freeze(copyFields(interval.support.preciseBounds, ['start', 'end']));
+  const supportFields = interval?.support && copyFields(interval.support, ['startOffsetMs', 'endOffsetMs']);
+  const intervalSupport = supportFields && Object.freeze(preciseBounds ? { ...supportFields, preciseBounds } : supportFields);
   const ownedInterval: SampleEvidence['interval'] = intervalFields && Object.freeze(intervalSupport ? { ...intervalFields, support: intervalSupport } : intervalFields);
 
   const owned = {
@@ -456,16 +464,28 @@ export interface NativeObservationColumns {
 /** Legacy clipped support stays within the raw interval. Support outside that
  * orientation requires the actual original acquisition interval to contain it. */
 function validateRetainedInterval(time: number, evidence?: SampleEvidence, timing?: NativeTimingEvidence): void {
-  const interval = evidence?.interval;
+  const interval = evidence?.interval, support = interval?.support;
 
-  if (!retainedSupportUsesAcquisitionClock(interval)) return;
-  const projection = acquisitionProjection({ time, evidence }, timing, true);
+  if (!interval || !support) return;
+  const exact = support.preciseBounds;
 
-  if (!projection?.agrees || !interval?.support) throw new RangeError('Invalid retained interval support');
-  const original = explicitMeasurementBounds({ time, evidence: { ...evidence, interval: { ...interval, support: undefined } } }, projection.expected, projection.position, timing?.acquisitionClock)!;
-  const lower = shiftRecordingTime(original.start, -time), upper = shiftRecordingTime(original.end, -time);
+  if (exact !== undefined && (!exact || !Number.isFinite(exact.start) || !Number.isFinite(exact.end) || exact.start > exact.end ||
+    shiftRecordingTime(exact.start, -time) !== support.startOffsetMs || shiftRecordingTime(exact.end, -time) !== support.endOffsetMs)) throw new RangeError('Invalid retained interval support');
+  const sample = { time, evidence };
 
-  if (interval.support.startOffsetMs < lower || interval.support.endOffsetMs > upper) throw new RangeError('Invalid retained interval support');
+  const requiresAcquisition = retainedSupportUsesAcquisitionClock(sample);
+
+  if (!requiresAcquisition && !exact) return;
+  const projection = requiresAcquisition ? acquisitionProjection(sample, timing, true) : undefined;
+
+  if (requiresAcquisition && !projection?.agrees) throw new RangeError('Invalid retained interval support');
+
+  const original = explicitMeasurementBounds({ time, evidence: { ...evidence, interval: { ...interval, support: undefined } } },
+    projection?.agrees ? projection.expected : time, projection?.agrees ? projection.position : undefined, timing?.acquisitionClock)!;
+
+  const actual = explicitMeasurementBounds(sample)!;
+
+  if (actual.start < original.start || actual.end > original.end) throw new RangeError('Invalid retained interval support');
 }
 
 /** Source segment membership is validated for both imported columns and identity-based edits. */
@@ -495,7 +515,7 @@ export class NativeObservations {
   private readonly scalarEvidence?: ScalarSampleEvidence;
   private readonly validityOverrides?: Uint8Array;
 
-  constructor(samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence, columns?: NativeObservationColumns) {
+  constructor(samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence, columns?: NativeObservationColumns, recordingType?: string) {
     this.timing = protectTiming(timing);
     const segments = this.timing?.recordingSegments && new Map(this.timing.recordingSegments.map(segment => [segment.id, segment]));
 
@@ -627,7 +647,14 @@ export class NativeObservations {
 
       if (inputEvidence?.cropBoundary && origin !== 'calculated' && origin !== 'edited') throw new RangeError('Invalid movement crop boundary origin');
 
-      if (inputEvidence?.movementCropRole !== undefined && (!this.timing?.activityBounds || !this.timing.acquisitionClock?.verified && !this.timing.acquisitionClock?.rebase)) throw new RangeError('Invalid retained movement ownership');
+      if (inputEvidence?.movementCropRole !== undefined) {
+        const coordinate = recordingType === DataLatitudeDegrees.type || recordingType === DataLongitudeDegrees.type;
+        const movement = coordinate || recordingType === DataDistance.type || recordingType === DataGNSSDistance.type;
+        const nonOwner = validity === 'missing' || origin === 'repaired' || coordinate && validity === 'valid';
+
+        if (!movement || !this.timing?.activityBounds || !this.timing.acquisitionClock?.verified && !this.timing.acquisitionClock?.rebase ||
+          inputEvidence.movementCropRole === 'non-owner' && !nonOwner) throw new RangeError('Invalid retained movement ownership');
+      }
 
       if (inputEvidence?.acquisitionSourceTimeMs !== undefined && (!this.timing?.acquisitionClock?.rebase || inputEvidence.cropBoundary || inputEvidence.timestampEdited) ||
         this.timing?.acquisitionClock?.rebase && !inputEvidence?.cropBoundary && !inputEvidence?.timestampEdited && acquisitionSourceTime({ time, evidence: inputEvidence }, this.timing.acquisitionClock) === undefined)

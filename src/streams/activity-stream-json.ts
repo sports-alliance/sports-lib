@@ -22,7 +22,7 @@ export function nativeActivityStreamJSON(stream: StreamInterface, type = canonic
   if (json.recording) return { ...json, type };
 
   if (isNativeStream(stream)) {
-    const recording = new NativeObservations(stream.getSamples(), stream.getNativeTimingEvidence());
+    const recording = new NativeObservations(stream.getSamples(), stream.getNativeTimingEvidence(), undefined, stream.type);
     const { data, nonFinite } = encodeRecordingValues(recording.values);
 
     const output: StreamJSONInterface = { type, data, recording: { schemaVersion: NATIVE_JSON_VERSION,

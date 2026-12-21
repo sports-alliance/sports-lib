@@ -114,7 +114,11 @@ function validateSampleEvidence(evidence: SampleEvidence): void {
   if (evidence.interval !== undefined) {
     requireJSONRecord(evidence.interval);
 
-    if (evidence.interval.support !== undefined) requireJSONRecord(evidence.interval.support);
+    if (evidence.interval.support !== undefined) {
+      requireJSONRecord(evidence.interval.support);
+
+      if (evidence.interval.support.preciseBounds !== undefined) requireJSONRecord(evidence.interval.support.preciseBounds);
+    }
   }
 }
 
@@ -274,7 +278,7 @@ export function encodeObservations(recording: NativeObservations): NativeObserva
   return result;
 }
 
-export function decodeObservations(values: readonly (number | null)[], json: NativeObservationsJSON, timing?: NativeTimingEvidence): NativeObservations {
+export function decodeObservations(values: readonly (number | null)[], json: NativeObservationsJSON, timing?: NativeTimingEvidence, recordingType?: string): NativeObservations {
   requireJSONRecord(json);
   validateTimingJSON(timing);
   const { sampling, timestamps, origin, overrides } = json;
@@ -326,7 +330,7 @@ export function decodeObservations(values: readonly (number | null)[], json: Nat
   }
 
   if (metadataIndex !== (overrides?.length ?? 0)) throw new RangeError('Duplicated native JSON sample metadata');
-  const result = new NativeObservations(samples, timing);
+  const result = new NativeObservations(samples, timing, undefined, recordingType);
 
   if (result.sampling.kind !== sampling.kind || result.sampling.kind === 'regular' && sampling.kind === 'regular' &&
       (result.sampling.start !== sampling.start || result.sampling.interval !== sampling.interval)) throw new RangeError('Noncanonical native JSON sampling');

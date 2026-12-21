@@ -1,6 +1,8 @@
-import { acquisitionProjection, acquisitionSourceTime, explicitMeasurementBounds, shiftRecordingTime } from './recording-clock';
+import { acquisitionProjection, acquisitionSourceTime, acquisitionTimeAt, explicitMeasurementBounds, retainedSupportUsesAcquisitionClock, shiftRecordingTime } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
+import { DataHeartRate } from '../data/data.heart-rate';
+import { isLengthDerivedSample } from './pool-length-projection';
 import { IBIStream } from './ibi-stream';
 import { cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
 import { Stream, StreamIntervalSupport } from './stream';
@@ -104,21 +106,62 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
   };
 }
 
-function retainedInterval(sample: NativeSample, window: RecordingWindow, projection: ReturnType<typeof acquisitionProjection>, timing?: NativeTimingEvidence): SampleEvidence['interval'] | undefined {
-  const interval = sample.evidence?.interval;
+interface IntervalCropContext {
+  projection: ReturnType<typeof acquisitionProjection>;
+  sourceTiming?: NativeTimingEvidence;
+  targetTiming?: NativeTimingEvidence;
+  extent?: RecordingWindow;
+  pointAnchor?: number;
+}
 
-  if (!interval || sample.validity !== 'valid') return undefined;
+function retainedInterval(sample: NativeSample, transform: RecordingTransform, context: IntervalCropContext): SampleEvidence['interval'] | undefined {
+  const interval = sample.evidence?.interval;
+  const { window, shift } = transform;
+  const { projection, sourceTiming, targetTiming, extent, pointAnchor } = context;
+
+  if (!interval || !window && !interval.support || !window && shift === 0) return interval;
+
+  if (sample.validity !== 'valid') return window ? undefined : interval;
 
   const bounds = explicitMeasurementBounds(sample, projection?.agrees ? projection.expected : sample.time,
-    projection?.agrees ? projection.position : undefined, timing?.acquisitionClock)!;
+    projection?.agrees ? projection.position : undefined, sourceTiming?.acquisitionClock)!;
 
-  const left = Math.max(bounds.start, window.start), right = Math.min(bounds.end, window.end);
+  let left = Math.max(bounds.start, window?.start ?? -Infinity, extent?.start ?? -Infinity), right = Math.min(bounds.end, window?.end ?? Infinity, extent?.end ?? Infinity);
 
-  if (left >= right) return undefined;
+  if (window && left >= right) {
+    if (pointAnchor === undefined) return undefined;
+    left = right = pointAnchor;
+  }
 
-  return left === bounds.start && right === bounds.end ? interval : { ...interval, support: {
-    startOffsetMs: shiftRecordingTime(left, -sample.time), endOffsetMs: shiftRecordingTime(right, -sample.time)
-  } };
+  if (left === bounds.start && right === bounds.end && (!interval.support || shift === 0)) return interval;
+  const anchor = shiftRecordingTime(sample.time, shift);
+  let acquisition = projection ?? acquisitionProjection(sample, sourceTiming, true);
+  const originalEvidence = { ...sample.evidence, interval: { ...interval, support: undefined } };
+
+  // A legacy retained interval can be raw-clock based even when its source
+  // also supplies acquisition evidence. Preserve its actual original support.
+  if (interval.support && acquisition?.agrees && !retainedSupportUsesAcquisitionClock(sample)) {
+    const source = explicitMeasurementBounds({ time: sample.time, evidence: originalEvidence }, acquisition.expected, acquisition.position, sourceTiming?.acquisitionClock)!;
+
+    if (bounds.start < source.start || bounds.end > source.end) acquisition = undefined;
+  }
+
+  const clock = targetTiming?.acquisitionClock;
+  const position = acquisition?.agrees && clock ? acquisition.position : undefined;
+
+  const original = explicitMeasurementBounds({ time: anchor, evidence: originalEvidence },
+    position !== undefined && clock ? acquisitionTimeAt(clock, position) : anchor, position, clock)!;
+
+  const start = Math.max(original.start, shiftRecordingTime(left, shift)), end = Math.min(original.end, shiftRecordingTime(right, shift));
+
+  if (end < start) return undefined;
+  const startOffsetMs = shiftRecordingTime(start, -anchor), endOffsetMs = shiftRecordingTime(end, -anchor);
+  const rawLower = interval.direction === 'ending' ? -interval.durationMs : 0, rawUpper = rawLower + interval.durationMs;
+
+  const preciseBounds = shiftRecordingTime(anchor, startOffsetMs) !== start || shiftRecordingTime(anchor, endOffsetMs) !== end ||
+    position === undefined && (startOffsetMs < rawLower || endOffsetMs > rawUpper) ? { start, end } : undefined;
+
+  return { ...interval, support: { startOffsetMs, endOffsetMs, preciseBounds } };
 }
 
 function rebasedCounter(sample: NativeSample, offset: number | undefined, boundary = false): NativeSample {
@@ -215,16 +258,20 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
   const movementCrop = options.movement, resolvedTimes = movementCrop?.resolvedTimes;
   const retained: NativeSample[] = [];
   const timing = options.sourceTiming;
-  const segments = timing?.acquisitionClock?.verified === false && timing.acquisitionClock.rebase && timing.recordingSegments ? new Map(timing.recordingSegments.map(segment => [segment.id, segment])) : undefined;
+  const segments = timing?.recordingSegments && new Map(timing.recordingSegments.map(segment => [segment.id, segment]));
 
   for (const sample of samples) {
     const originalPosition = resolvedTimes?.get(sample.id);
     const segment = sample.evidence?.segmentId === undefined ? undefined : segments?.get(sample.evidence.segmentId);
-    const retainedSource = !!segment && (sample.time < segment.start || sample.time > segment.end);
+    const retainedSource = timing?.acquisitionClock?.verified === false && !!segment && (sample.time < segment.start || sample.time > segment.end);
     const projection = window && (originalPosition === undefined || sample.evidence?.interval) && !sample.evidence?.cropBoundary ? acquisitionProjection(sample, timing) : undefined;
     const admitted = retainedSource ? acquisitionProjection(sample, timing, true) : undefined;
     const position = originalPosition ?? (projection?.agrees ? projection.expected : admitted?.agrees ? admitted.expected : sample.time);
-    const interval = window ? retainedInterval(sample, window, projection, timing) : sample.evidence?.interval;
+
+    const pointAnchor = window && type === DataHeartRate.type && ['recorded', 'unknown', 'edited'].includes(sample.origin) &&
+      !isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId) && contains(position, window) && contains(position, segment) ? position : undefined;
+
+    const interval = retainedInterval(sample, transform, { projection, sourceTiming: timing, targetTiming: options.targetTiming, extent: window ? segment : undefined, pointAnchor });
 
     if (window && (sample.evidence?.interval && sample.validity === 'valid' ? !interval : !contains(position, window))) continue;
     const movementCropRole = movementCrop?.conflicted?.has(sample.id) ? 'clock-conflict' : movementCrop?.nonOwners?.has(sample.id) ? 'non-owner' : sample.evidence?.movementCropRole;

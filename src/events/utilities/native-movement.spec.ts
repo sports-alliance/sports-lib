@@ -2,6 +2,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPace } from '../../data/data.pace';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataHeartRateMax } from '../../data/data.heart-rate-max';
+import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
 import { DataPower } from '../../data/data.power';
 import { DataPowerWork } from '../../data/data.power-work';
 import { Lap } from '../../laps/lap';
@@ -2097,4 +2098,89 @@ it('permits clearing a coordinate-only selection and changing timer support in o
   expect(selected.getAllStreams()).toHaveLength(0);
   expect(selected.getStat(DataSpeedAvg.type)).toBeUndefined();
   expect(selected.hasStaleCalculations()).toBe(false);
+});
+
+it.each([9, 11])('keeps exact verified %s Hz interval support under a fractional shifted crop', hz => {
+  for (const direction of ['starting', 'ending'] as const) {
+    const a = activity(6000);
+    const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: hz }, recordingSegments: [{ id: 1, start: 0, end: 6000 }] };
+
+    const points = Array.from({ length: 6 * hz }, (_, index) => {
+      const position = index + Number(direction === 'ending');
+
+      return { time: Math.round(position / hz) * 1000, evidence: { acquisitionPosition: position, segmentId: 1, interval: { direction, durationMs: 1000 / hz } } };
+    });
+
+    a.addStream(Stream.fromSamples(DataPower.type, points.map(point => ({ ...point, value: 250 })), timing));
+    a.addStream(Stream.fromSamples(DataSpeed.type, points.map(point => ({ ...point, value: 2 })), timing));
+    generate(a);
+    const whole = a.clone();
+
+    whole.cropPrecise({ start: 0, end: 6000 });
+
+    for (const variant of [a, whole]) {
+      variant.cropPrecise({ start: .1, end: 5999.85 });
+      expect(variant.getStat(DataMovingTime.type)?.getValue()).toBe(5.99975);
+      expect(variant.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(1.4999375, 12);
+      const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON())));
+
+      if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+      expect(reopened.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(1.4999375, 12);
+    }
+  }
+});
+
+it('preserves an eligible HR closing anchor exactly at the start of an ending-interval crop', () => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 500, periodDenominator: 1 } };
+  const points = Array.from({ length: 12 }, (_, i) => ({ time: Math.round((i + 1) / 2) * 1000, value: i === 0 ? 160 : 125, evidence: { acquisitionPosition: i + 1, interval: { direction: 'ending' as const, durationMs: 500 } } }));
+
+  a.addStream(Stream.fromSamples(DataHeartRate.type, points, timing));
+  generate(a);
+  a.cropPrecise({ start: 500, end: 5500 });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
+  expect(reopened.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(127);
+  expect(reopened.getStat(DataHeartRateAvg.type)?.getValue()).toBe(127);
+  const anchor = samples(a, DataHeartRate.type).find(point => point.evidence?.acquisitionPosition === 1);
+
+  expect(anchor?.evidence?.interval?.support?.startOffsetMs).toBe(anchor?.evidence?.interval?.support?.endOffsetMs);
+});
+
+it('clips verified intervals by their owning source segment before retaining them', () => {
+  const a = activity(3000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 500, periodDenominator: 1 }, recordingSegments: [{ id: 1, start: 0, end: 2250 }, { id: 2, start: 2250, end: 3000 }] };
+  const points = Array.from({ length: 6 }, (_, index) => ({ id: index + 1, time: Math.round((index + 1) / 2) * 1000, evidence: { acquisitionPosition: index + 1, segmentId: index < 4 ? 1 : 2, interval: { direction: 'ending' as const, durationMs: 500 } } }));
+
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map(point => ({ ...point, value: 2 })), timing));
+  a.addStream(Stream.fromSamples(DataPower.type, points.map(point => ({ ...point, value: 250 })), timing));
+  a.addStream(Stream.fromSamples(DataHeartRate.type, points.map(point => ({ ...point, value: 125 })), timing));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 2200 });
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(2);
+  expect(a.getStat(DataPowerWork.type)).toBeUndefined();
+
+  for (const type of [DataSpeed.type, DataPower.type, DataHeartRate.type]) expect(samples(a, type).map(point => point.id)).toEqual([1, 2, 3, 4]);
+  expect(() => EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())))).not.toThrow();
+});
+
+it('retains a verified clipped interval across an aligned fractional transfer and another crop', () => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 3 } };
+  const points = Array.from({ length: 18 }, (_, i) => ({ time: Math.round((i + 1) / 3) * 1000, value: 250, evidence: { acquisitionPosition: i + 1, interval: { direction: 'ending' as const, durationMs: 1000 / 3 } } }));
+
+  a.addStream(Stream.fromSamples(DataPower.type, points, timing));
+  generate(a);
+  a.cropPrecise({ start: .1, end: 5999.85 });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const source of [a, reopened]) {
+    const target = activity(10000);
+
+    target.transferStreamsFrom(source, { alignment: { offsetMs: 2000.375 } });
+    target.cropPrecise({ start: 2002.75, end: 7997.75 });
+    expect(target.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(1.49875, 12);
+  }
 });

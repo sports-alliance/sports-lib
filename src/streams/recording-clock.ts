@@ -173,7 +173,7 @@ export function explicitMeasurementBounds(sample: Pick<NativeSample, 'time' | 'e
   if (!interval) return undefined;
   const offset = interval.direction === 'ending' ? -interval.durationMs : 0;
 
-  if (interval.support) return { start: shiftRecordingTime(sample.time, interval.support.startOffsetMs), end: shiftRecordingTime(sample.time, interval.support.endOffsetMs) };
+  if (interval.support) return interval.support.preciseBounds ?? { start: shiftRecordingTime(sample.time, interval.support.startOffsetMs), end: shiftRecordingTime(sample.time, interval.support.endOffsetMs) };
 
   if (clock && position !== undefined && interval.durationMs === clock.periodNumeratorMs / clock.periodDenominator) return interval.direction === 'starting' ?
     { start: time, end: acquisitionTimeAt(clock, position + 1) } : { start: acquisitionTimeAt(clock, position - 1), end: time };
@@ -183,11 +183,15 @@ export function explicitMeasurementBounds(sample: Pick<NativeSample, 'time' | 'e
 
 /** A clipped acquisition interval may extend beyond the observation's raw
  * starting or ending orientation. Admission requires original clock evidence. */
-export function retainedSupportUsesAcquisitionClock(interval?: NonNullable<NativeSample['evidence']>['interval']): boolean {
-  if (!interval?.support) return false;
-  const lower = interval.direction === 'ending' ? -interval.durationMs : 0;
+export function retainedSupportUsesAcquisitionClock(sample: Pick<NativeSample, 'time' | 'evidence'>): boolean {
+  const interval = sample.evidence?.interval;
 
-  return interval.support.startOffsetMs < lower || interval.support.endOffsetMs > lower + interval.durationMs;
+  if (!interval?.support) return false;
+  const lower = interval.direction === 'ending' ? -interval.durationMs : 0, upper = lower + interval.durationMs;
+  const { startOffsetMs, endOffsetMs, preciseBounds } = interval.support;
+
+  return preciseBounds ? preciseBounds.start < shiftRecordingTime(sample.time, lower) || preciseBounds.end > shiftRecordingTime(sample.time, upper) :
+    startOffsetMs < lower || endOffsetMs > upper;
 }
 
 export function scaledExactDecimal(decimal: ExactDecimal, scale: number): bigint {

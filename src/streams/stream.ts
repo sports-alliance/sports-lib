@@ -72,7 +72,7 @@ export class Stream implements StreamInterface {
   /** Create a stream from ordered, activity-relative observations before any projection or filling. */
   static fromSamples(type: string, samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence): NativeStream {
     const result = new Stream(type);
-    result.native = new NativeObservations(samples, timing);
+    result.native = new NativeObservations(samples, timing, undefined, type);
 
     // SAFETY: The factory constructs the built-in implementation, which supports the native overload.
     return result as NativeStream;
@@ -85,7 +85,7 @@ export class Stream implements StreamInterface {
   static fromImportedSamples(type: string, samples: readonly NativeSampleInput[] | NativeObservationColumns, timing: NativeTimingEvidence,
     length: number, projection?: readonly (number | null)[], projectionDecimals?: number, projectionEnd?: number, intervalSupport?: StreamIntervalSupport): NativeStream {
     const stream = new Stream(type);
-    stream.native = 'times' in samples ? new NativeObservations([], timing, samples) : new NativeObservations(samples, timing);
+    stream.native = 'times' in samples ? new NativeObservations([], timing, samples, type) : new NativeObservations(samples, timing, undefined, type);
     // SAFETY: Both internal construction paths initialize the built-in native recording.
     const result = stream as NativeStream;
     result.importedGridLength = length;
@@ -630,7 +630,7 @@ export class Stream implements StreamInterface {
   protected createEditedRecording(samples: readonly NativeSample[], timing: NativeTimingEvidence | undefined): NativeObservations {
     for (const sample of samples) this.validateEditedSample(sample.value, sample.validity, sample.origin);
 
-    return new NativeObservations(samples, timing);
+    return new NativeObservations(samples, timing, undefined, this.type);
   }
 
   /** @internal @hidden */
@@ -647,7 +647,7 @@ export class Stream implements StreamInterface {
     const segments = revokeClock && timing.recordingSegments?.length ? new Map(timing.recordingSegments.map(segment => [segment.id, segment])) : undefined;
 
     const preserveSourceClock = !!revokeClock && samples.some(sample => {
-      if (sample.evidence?.movementCropRole !== undefined || retainedSupportUsesAcquisitionClock(sample.evidence?.interval)) return true;
+      if (sample.evidence?.movementCropRole !== undefined || retainedSupportUsesAcquisitionClock(sample)) return true;
 
       if (sample.evidence?.timestampEdited || sample.evidence?.segmentId === undefined) return false;
       const segment = segments?.get(sample.evidence.segmentId);
@@ -917,7 +917,7 @@ export class Stream implements StreamInterface {
     const stream = new Stream(json.type, recording.observations ? undefined : values);
 
     if (recording.observations) {
-      stream.native = decodeObservations(values, recording.observations, recording.timing);
+      stream.native = decodeObservations(values, recording.observations, recording.timing, json.type);
       stream.native.forEach((value, _time, _id, validity, origin) => stream.validateEditedSample(value, validity, origin));
     }
     else if (recording.timing !== undefined) throw new RangeError('Unexpected native timing on regular grid');

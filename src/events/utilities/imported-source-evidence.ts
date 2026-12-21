@@ -23,7 +23,7 @@ export function retainImportedSourceEvidence(activity: ActivityInterface, type: 
     value: columns.values[index], validity: columns.invalid?.[index] ? 'invalid' : undefined,
     evidence: columns.evidence?.[index] })).sort((a, b) => a.time - b.time) : [];
 
-  byType.set(type, new NativeObservations(samples, timing, unordered ? undefined : columns));
+  byType.set(type, new NativeObservations(samples, timing, unordered ? undefined : columns, type));
 }
 
 export function importedSourceEvidence(activity: ActivityInterface, type: string): Readonly<{
@@ -44,7 +44,7 @@ export function retainImportedNativeSamples(activity: ActivityInterface, type: s
   let byType = recordings.get(activity);
 
   if (!byType) recordings.set(activity, byType = new Map());
-  byType.set(type, new NativeObservations(samples, timing));
+  byType.set(type, new NativeObservations(samples, timing, undefined, type));
 }
 
 /** @internal The native recordings are immutable; only their activity association may change. */
@@ -65,7 +65,7 @@ export function prepareSourceEvidence(source: ActivityInterface, transform?: Rec
 
     const timing = transformTiming(recording.timing, transform);
 
-    return [type, new NativeObservations(transformSamples(type, samples, intersectRecordingWindow(recording.timing, transform), { sourceTiming: recording.timing, targetTiming: timing }), timing)] as const;
+    return [type, new NativeObservations(transformSamples(type, samples, intersectRecordingWindow(recording.timing, transform), { sourceTiming: recording.timing, targetTiming: timing }), timing, undefined, type)] as const;
   }));
 
   return target => {
@@ -96,7 +96,7 @@ export function restoreImportedSourceEvidence(activity: ActivityInterface, json:
 
   if (recording.kind !== 'observations' || recording.revision !== 0 || !recording.observations || recording.projection !== undefined || recording.nextEditId !== undefined || recording.reservedIds !== undefined || json.sampleTimes !== undefined || json.intervalSupport !== undefined)
     throw new RangeError('Invalid detached native recording');
-  const decoded = decodeObservations(decodeRecordingValues(json.data, recording.nonFinite), recording.observations, recording.timing);
+  const decoded = decodeObservations(decodeRecordingValues(json.data, recording.nonFinite), recording.observations, recording.timing, json.type);
   let byType = recordings.get(activity);
 
   if (!byType) recordings.set(activity, byType = new Map());

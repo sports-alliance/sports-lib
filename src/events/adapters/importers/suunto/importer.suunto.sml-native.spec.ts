@@ -4,6 +4,11 @@ import { EventImporterSuuntoSML } from './importer.suunto.sml';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import type { ActivityInterface } from '../../../../activities/activity.interface';
 import { activeRecordingSegments } from '../../../../activities/active-recording-timeline';
+import { Activity } from '../../../../activities/activity';
+import { ActivityTypes } from '../../../../activities/activity.types';
+import { cloneActivity } from '../../../../activities/activity-lifecycle';
+import { Creator } from '../../../../creators/creator';
+import { EventImporterJSON } from '../json/importer.json';
 import { measurementSupport } from '../../../utilities/native-measurement-support';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataIBI } from '../../../../data/data.ibi';
@@ -295,27 +300,83 @@ it.each([false,true])('keeps independently located pauses when contradictory sta
   }
 });
 
-it('retains the exact inherited pause and fresh resume ownership on a fractional native leg', async () => {
+it.each([false, true])('retains exact fractional inherited pauses independently of selection and unresolved summary timing (malformed=%s)', async malformed => {
   const rows = [
     { TimeISO8601: start, Events: [{ Activity: { ActivityType: 3 } }], Power: 200 },
     { TimeISO8601: time('01.000125'), Events: [{ Pause: { State: true } }] },
     { TimeISO8601: time('03.000125'), Events: [{ Activity: { ActivityType: 2 } }], Power: 200 },
     { TimeISO8601: time('05.000125'), Power: 200 },
     { TimeISO8601: time('07.000175'), Events: [{ Pause: { State: false } }], Power: 200 },
+    ...(malformed ? [{ TimeISO8601: time('08.000125'), Events: [{ Pause: false }] }] : []),
     { TimeISO8601: time('09.000125'), Events: [{ Lap: { Type: 'Stop' } }], Power: 200 }
   ];
 
   const data = { Samples: rows.map(Sample => ({ Attributes: { 'suunto/sml': { Sample } } })) };
+  const reopen = (activity: ActivityInterface) => EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())));
 
-  for (const selection of [undefined, [DataPower.type]]) {
+  for (const selection of [undefined, [DataPower.type], [DataHeartRate.type]]) {
     const [first, second] = (await EventImporterSuuntoSML.getFromJSONString(JSON.stringify(data), options(selection))).getActivities();
     const segments = activeRecordingSegments(second);
-    const power = native(second, DataPower.type).getSamples();
 
     expect(activeRecordingSegments(first)).toEqual([{ start: 0.125, end: 1000.125 }]);
     expect(segments).toEqual([{ start: 4000.175, end: 6000.125 }]);
     expect(second.getAllEvents().map(event => event.timestamp)).toEqual([0, 4000.175 / 1000]);
+    expect(second.toJSON({ format: 'legacy' }).events).toEqual([{ [DataStopEvent.type]: 0 }, { [DataStartEvent.type]: 4000.175 / 1000 }]);
+    expect(second.toJSON().events).toEqual([{ [DataStopEvent.type]: { index: 0, recordingTimeMs: 0.125 } },
+      { [DataStartEvent.type]: { index: 4000.175 / 1000, recordingTimeMs: 4000.175 } }]);
+    expect(activeRecordingSegments(reopen(second))).toEqual(segments);
+    expect(activeRecordingSegments(cloneActivity(second))).toEqual(segments);
+
+    const edited = cloneActivity(second);
+    edited.getAllEvents()[1].setValue(4.5);
+    expect(activeRecordingSegments(edited)).toEqual([{ start: 4500, end: 6000.125 }]);
+    expect(edited.toJSON().events[1]).toEqual({ [DataStartEvent.type]: 4.5 });
+    const corrupted = second.toJSON();
+    corrupted.events[1] = { [DataStartEvent.type]: { index: 4, recordingTimeMs: 4000.175 } };
+    expect(() => EventImporterJSON.getActivityFromJSON(corrupted)).toThrow('Invalid native timer offset');
+
+    if (malformed) expect(second.getTimer()).toBeUndefined();
+
+    if (!second.hasStreamData(DataPower.type)) continue;
+
+    const power = native(second, DataPower.type).getSamples();
+
     expect(power.map(sample => measurementSupport(sample, segments, 5000.175))).toEqual([[], [], [{ start: 4000.175, end: 5000.175 }], []]);
+    const target = new Activity(new Date(0), new Date(6000), ActivityTypes.Cycling, new Creator('Synthetic'), options([DataPower.type]));
+    const cropped = cloneActivity(second).cropPrecise({ start: 0, end: 6000 });
+    const transferred = target.transferStreamsFrom(second, { alignment: 'relative' });
+
+    for (const retained of [cropped, transferred, reopen(cropped), reopen(transferred)]) {
+      const active = activeRecordingSegments(retained);
+      const readings = native(retained, DataPower.type).getSamples();
+
+      expect(active).toEqual([{ start: 4000.05, end: 6000 }]);
+      expect(readings.map(sample => measurementSupport(sample, active, 5000.05))).toEqual([[], [], [{ start: 4000.05, end: 5000.05 }], []]);
+    }
+
+    const partial = new Activity(new Date(0), new Date(7000), ActivityTypes.Cycling, new Creator('Synthetic'), options([DataPower.type]));
+    partial.transferStreamsFrom(second, { alignment: 'relative' });
+    expect(native(partial, DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual(expect.arrayContaining([{ start: 0, end: 4000.05 }, { start: 6000, end: 7000 }]));
+    expect(native(reopen(partial), DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual(native(partial, DataPower.type).getNativeTimingEvidence()?.discontinuities);
+  }
+});
+
+it('retains an initially paused fractional leg even when all sensor streams are excluded', async () => {
+  const rows = [
+    { TimeISO8601: time('00.000030'), Events: [{ Activity: { ActivityType: 3 } }, { Pause: { State: true } }], Power: 200 },
+    { TimeISO8601: time('01.000030'), Power: 200 },
+    { TimeISO8601: time('03.000030'), Events: [{ Pause: { State: false } }], Power: 200 },
+    { TimeISO8601: time('05.000030'), Events: [{ Lap: { Type: 'Stop' } }], Power: 200 }
+  ];
+
+  const data = { Samples: rows.map(Sample => ({ Attributes: { 'suunto/sml': { Sample } } })) };
+
+  for (const selected of [[DataPower.type], [DataHeartRate.type]]) {
+    const leg = (await EventImporterSuuntoSML.getFromJSONString(JSON.stringify(data), options(selected))).getFirstActivity();
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(leg.toJSON())));
+
+    expect(activeRecordingSegments(leg)).toEqual([{ start: 3000.03, end: 5000.03 }]);
+    expect(activeRecordingSegments(reopened)).toEqual(activeRecordingSegments(leg));
   }
 });
 

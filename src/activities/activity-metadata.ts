@@ -11,6 +11,8 @@ import type { DataJSONInterface } from '../data/data.json.interface';
 import type { DataEvent } from '../data/data.event';
 import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
 import { RiderPosition } from '../data/data.cycling-position';
+import { isTimerEventType, preciseTimerTime, retainTimerTime } from './timer-event-clock';
+import { requireJSONRecord } from '../streams/recording-json';
 
 /** Hydrate independently owned metadata without depending on an import adapter. */
 export function creatorFromJSON(json: CreatorJSONInterface, getDevice = deviceFromJSON): CreatorInterface {
@@ -142,12 +144,30 @@ export function intensityZonesFromJSON(json: IntensityZonesJSONInterface): Inten
 }
 
 export function activityEventFromJSON(json: DataJSONInterface): DataEvent {
+  const type = Object.keys(json)[0], value = json[type];
+
+  if (isTimerEventType(type) && value instanceof Object) {
+    requireJSONRecord(value);
+
+    if (!('index' in value) || !('recordingTimeMs' in value) || !Number.isFinite(value.index) || !Number.isFinite(value.recordingTimeMs))
+      throw new RangeError('Invalid native timer event');
+
+    // SAFETY: The registered timer types construct DataEvent instances.
+    const event = DynamicDataLoader.getDataInstanceFromDataType(type, Number(value.index)) as DataEvent;
+    retainTimerTime(event, Number(value.recordingTimeMs));
+
+    return event;
+  }
+
   // SAFETY: Activity-event metadata is passed through the existing canonical Data registry.
-  return DynamicDataLoader.getDataInstanceFromDataType(Object.keys(json)[0], Object.values(json)[0]) as DataEvent;
+  return DynamicDataLoader.getDataInstanceFromDataType(type, value) as DataEvent;
 }
 
 export function activityEventToNativeJSON(event: DataEvent): DataJSONInterface {
   const type = event.getType();
+  const timerTime = preciseTimerTime(event);
+
+  if (timerTime !== undefined) return { [type]: { index: event.timestamp, recordingTimeMs: timerTime } };
 
   if (type === DataRiderPositionChangeEvent.type && 'positionChange' in event) {
     const positionChange = event.positionChange;

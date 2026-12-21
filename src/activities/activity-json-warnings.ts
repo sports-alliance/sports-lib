@@ -8,12 +8,14 @@ import { hasImportedSourceEvidence } from '../events/utilities/imported-source-e
 import { hasImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { suuntoHeartRateSelectionToJSON, activityCalculationStateToJSON } from './activity-editing';
 import { recordingTimeline } from './activity-recording-timeline';
+import { preciseTimerTime } from './timer-event-clock';
 
 /** Report losses without wrapping the legacy payload or storing diagnostics as measurements. */
 export function reportLegacyActivityLosses(activity: ActivityInterface, warn: (warning: LegacyJSONWarning) => void): void {
   const clock = recordingTimeline(activity);
 
-  if (clock.originFractionMs !== 0 || clock.start !== 0 || clock.end !== +activity.endDate - +activity.startDate) warn({ loss: 'timing' });
+  if (clock.originFractionMs !== 0 || clock.start !== 0 || clock.end !== +activity.endDate - +activity.startDate ||
+    activity.getAllEvents().some(event => preciseTimerTime(event) !== undefined)) warn({ loss: 'timing' });
 
   for (const stream of activity.getAllStreams()) {
     if (!isNativeStream(stream)) continue;

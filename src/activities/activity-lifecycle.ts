@@ -11,7 +11,8 @@ import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, inten
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
-import { activeDistanceSegments } from '../events/utilities/distance-intervals';
+import { activeRecordingSegments } from './active-recording-timeline';
+import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime } from './timer-event-clock';
 import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
 import { transformRecording, type RecordingTransform, type RecordingWindow } from '../streams/recording-transform';
@@ -20,8 +21,6 @@ import type { StreamInterface } from '../streams/stream.interface';
 import { DynamicDataLoader } from '../data/data.store';
 import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-curve';
 import { DataStartEvent } from '../data/data.start-event';
-import { DataStopEvent } from '../data/data.stop-event';
-import { DataStopAllEvent } from '../data/data.stop-all-event';
 import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
 import { RiderPosition } from '../data/data.cycling-position';
 import type { DataEvent } from '../data/data.event';
@@ -109,7 +108,7 @@ function clipRow(bounds: RecordingWindow, window: RecordingWindow): RecordingWin
   return end > start ? { start, end } : undefined;
 }
 
-function copyEvent(event: DataEvent, time = event.timestamp): DataEvent {
+function copyEvent(event: DataEvent, time = event.timestamp, timerTime = preciseTimerTime(event)): DataEvent {
   if (event.getType() === DataRiderPositionChangeEvent.type && 'positionChange' in event) {
     const position = event.positionChange;
 
@@ -117,19 +116,42 @@ function copyEvent(event: DataEvent, time = event.timestamp): DataEvent {
       return new DataRiderPositionChangeEvent(time, position);
   }
 
-  return activityEventFromJSON(copySerializableMetadata(event.toJSON())).setValue(time);
+  const copy = activityEventFromJSON(copySerializableMetadata(event.toJSON())).setValue(time);
+
+  if (timerTime !== undefined) retainTimerTime(copy, timerTime);
+
+  return copy;
 }
 
-const timerTypes = [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type];
+function eventTime(event: DataEvent, clock: ActivityRecordingTimeline): number {
+  return isTimerEventType(event.getType()) ? timerEventTime(event, clock.start) : event.timestamp * 1000;
+}
 
-function cropEvents(activity: ActivityInterface, window: RecordingWindow): DataEvent[] {
+function shiftEvent(event: DataEvent, time: number, shift: number, targetStart: number): DataEvent {
+  const shifted = shiftRecordingTime(time, shift);
+
+  if (!isTimerEventType(event.getType()) || !Number.isFinite(shifted)) return copyEvent(event, shifted / 1000);
+  const seconds = event.timestamp === 0 && shifted === targetStart ? 0 : shift === 0 ? event.timestamp : shifted / 1000;
+
+  return copyEvent(event, seconds, shifted);
+}
+
+function cropEvents(activity: ActivityInterface, window: RecordingWindow, clock: ActivityRecordingTimeline): DataEvent[] {
   const { start, end } = window;
-  const events = activity.getAllEvents().filter(event => Number.isFinite(event.timestamp)).slice().sort((a, b) => a.timestamp - b.timestamp);
-  const retained = events.filter(event => event.timestamp * 1000 >= start && event.timestamp * 1000 <= end).map(event => copyEvent(event, shiftRecordingTime(event.timestamp * 1000, -start) / 1000));
-  const previous = events.filter(event => event.timestamp * 1000 < start && timerTypes.includes(event.getType())).pop();
 
-  if (previous && previous.getType() !== DataStartEvent.type && !retained.some(event => event.timestamp === 0 && timerTypes.includes(event.getType())))
-    retained.unshift(copyEvent(previous, 0));
+  const events = activity.getAllEvents().map(event => ({ event, time: eventTime(event, clock) }))
+    .filter(({ event, time }) => Number.isFinite(time) && (!isTimerEventType(event.getType()) || time >= clock.start && time <= clock.end))
+    .sort((left, right) => left.time - right.time);
+
+  const targetStart = shiftRecordingTime(Math.max(start, clock.start), -start);
+
+  const retained = events.filter(({ time }) => time >= start && time <= end)
+    .map(({ event, time }) => shiftEvent(event, time, -start, targetStart));
+
+  const previous = events.filter(({ event, time }) => time < start && isTimerEventType(event.getType())).pop()?.event;
+
+  if (previous && previous.getType() !== DataStartEvent.type && !retained.some(event => isTimerEventType(event.getType()) && timerEventTime(event, targetStart) === targetStart))
+    retained.unshift(copyEvent(previous, 0, targetStart));
 
   return retained;
 }
@@ -282,7 +304,7 @@ function setCroppedTiming(activity: ActivityInterface, duration: number, sourceA
     return;
   }
 
-  const timer = hadTimers ? activeDistanceSegments(activity, elapsed).reduce((sum, segment) => sum + segment.end - segment.start, 0) : elapsed;
+  const timer = hadTimers ? activeRecordingSegments(activity).reduce((sum, segment) => sum + segment.end - segment.start, 0) / 1000 : elapsed;
   fileActiveDuration.set(activity, timer);
   activity.addStat(new DataDuration(timer));
   activity.addStat(new DataTimerTime(timer));
@@ -304,11 +326,11 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const streams = cropStreams(activity, transform, startDate, endDate, precise);
   const sourceStreams = activity.getAllStreams();
   validateReplacements(sourceStreams, streams);
-  const events = cropEvents(activity, window);
+  const events = cropEvents(activity, window, clock);
   const evidence = prepareEvidence(activity, transform);
   const active = fileActiveDuration.has(activity) ? fileActiveDuration.get(activity) : activity.getTimer()?.getValue() ?? activity.getDuration()?.getValue();
   const dive = precise ? activity.getDiveSourceRecords() : undefined;
-  const hadTimers = activity.getAllEvents().some(event => timerTypes.includes(event.getType()));
+  const hadTimers = activity.getAllEvents().some(event => isTimerEventType(event.getType()));
   const whole = start === clock.start && end === clock.end;
   const retainedStart = shiftRecordingTime(Math.max(start, clock.start), -start);
   const retainedEnd = shiftRecordingTime(Math.min(end, clock.end), -start);
@@ -443,18 +465,15 @@ function alignedShift(source: ActivityInterface, target: ActivityInterface, from
 }
 
 function explicitSourcePauses(source: ActivityInterface, from: ActivityRecordingTimeline): RecordingWindow[] | undefined {
-  if (fileActiveDuration.get(source) === null || !source.getAllEvents().some(event => timerTypes.includes(event.getType()))) return undefined;
-  const segments = activeDistanceSegments(source, from.end / 1000);
+  if (!source.getAllEvents().some(event => isTimerEventType(event.getType()))) return undefined;
+  const segments = activeRecordingSegments(source);
   const pauses: RecordingWindow[] = [];
   let cursor = from.start;
 
-  for (const segment of segments) {
-    const start = Math.max(from.start, segment.start * 1000), end = Math.min(from.end, segment.end * 1000);
-
-    if (end <= cursor) continue;
-
-    if (start > cursor) pauses.push({ start: cursor, end: start });
-    cursor = end;
+  for (const [index, segment] of segments.entries()) {
+    // Equal adjacent active endpoints still describe a stop/restart boundary.
+    if (segment.start > cursor || index > 0) pauses.push({ start: cursor, end: segment.start });
+    cursor = segment.end;
   }
 
   if (cursor < from.end) pauses.push({ start: cursor, end: from.end });
@@ -480,7 +499,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
 
   validateReplacements(originals, streams, target);
   const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform);
-  const events = whole ? source.getAllEvents().map(event => copyEvent(event, shiftRecordingTime(event.timestamp * 1000, shift) / 1000)) : undefined;
+  const events = whole ? source.getAllEvents().map(event => shiftEvent(event, eventTime(event, from), shift, to.start)) : undefined;
 
   atomicActivityEdit(target, () => {
     target.clearStreams();

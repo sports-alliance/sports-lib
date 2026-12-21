@@ -1,3 +1,4 @@
+import { isTimerEventType, preciseTimerTime } from './timer-event-clock';
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
 import { rebuildableActivityStreams } from './activity-json-derived';
 import { calculationEvidence, confirmedPaceExclusions, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
@@ -536,8 +537,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     assertActivityEditOwner(this);
 
     if (calculationEvidence(this)) {
-      const timerTypes = [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type];
-      const timing = (items: DataEvent[]) => items.flatMap(event => timerTypes.includes(event.getType()) ? [[event.getType(), event.timestamp]] : []);
+      const timing = (items: DataEvent[]) => items.flatMap(event => isTimerEventType(event.getType()) ? [[event.getType(), event.timestamp, preciseTimerTime(event)]] : []);
 
       if (JSON.stringify(timing(this.events)) !== JSON.stringify(timing(events))) invalidateTimingCalculationEvidence(this);
     }

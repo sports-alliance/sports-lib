@@ -49,7 +49,7 @@ it('retains the full active span independently of aggregate timer duration and s
   expect(activeRecordingSegments(leg)).toEqual([{ start: 0, end: 6000 }]);
 });
 
-it('does not choose between conflicting precise source endpoints for the same timer position', () => {
+it('keeps a historical timer position independent of stream discontinuities', () => {
   const leg = activity(6000);
   const suppliedResume = 4000.175 / 1000;
   leg.setAllEvents([new DataStopEvent(2), new DataStartEvent(suppliedResume)]);
@@ -62,7 +62,9 @@ it('does not choose between conflicting precise source endpoints for the same ti
 
   expect(4000.1750000000006 / 1000).toBe(suppliedResume);
   expect(activeRecordingSegments(leg)).toEqual([{ start: 0, end: 2000 }, { start: 4000.1750000000006, end: 6000 }]);
-  leg.addStreams([first, second]);
+  leg.addStream(first);
+  expect(activeRecordingSegments(leg)).toEqual([{ start: 0, end: 2000 }, { start: 4000.1750000000006, end: 6000 }]);
+  leg.addStream(second);
   expect(activeRecordingSegments(leg)).toEqual([{ start: 0, end: 2000 }, { start: 4000.1750000000006, end: 6000 }]);
 });
 

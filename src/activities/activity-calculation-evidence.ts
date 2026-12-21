@@ -3,7 +3,7 @@ import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
 import type { ActivityRecordingTimeline } from './activity-recording-timeline';
 import { recordingTimeline } from './activity-recording-timeline';
-import { activeDistanceSegments } from '../events/utilities/distance-intervals';
+import { activeRecordingSegments } from './active-recording-timeline';
 import type { NativeSample, SampleId } from '../streams/native-stream';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
 import { requireJSONArray, requireJSONRecord, validSampleId } from '../streams/recording-json';
@@ -170,7 +170,7 @@ function copyWitness(activity: ActivityInterface, witness: NativePowerCapacityWi
     !validRange({ start, end: start + durationMs }, clock) || witness.curve.length !== 3 || witness.curve.some((watts, index) => !Number.isFinite(watts) || watts < 0 ||
       !points?.some(point => point.duration.getValue() === index + 1 && point.power.getValue() === watts))) throw new RangeError('Invalid or stale power-capacity witness');
 
-  if (!activeDistanceSegments(activity, clock.end / 1000).some(segment => segment.start <= start / 1000 && segment.end >= (start + durationMs) / 1000)) throw new RangeError('Power witness crosses a timer pause');
+  if (!activeRecordingSegments(activity).some(segment => segment.start <= start && segment.end >= start + durationMs)) throw new RangeError('Power witness crosses a timer pause');
   requireRecordingRevision(activity, { type: DataPower.type, revision: recordingRevision });
   requireJSONArray(witness.contributions);
   const power = activity.getAllStreams().find(stream => stream.type === DataPower.type);

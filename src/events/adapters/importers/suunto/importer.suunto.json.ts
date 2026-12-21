@@ -1,4 +1,5 @@
 import { setRecordingTimeline } from '../../../../activities/activity-recording-timeline';
+import { retainTimerTime } from '../../../../activities/timer-event-clock';
 import { registerSuuntoHeartRateRefresh } from '../../../../activities/activity-editing';
 import { Event } from '../../../event';
 import { Activity } from '../../../../activities/activity';
@@ -365,7 +366,9 @@ class SuuntoJSONReader {
 
         for (const timer of events) {
           const seconds = timer.time / 1000;
-          activity.addEvent(timer.paused ? new DataStopEvent(seconds) : new DataStartEvent(seconds));
+          const event = timer.paused ? new DataStopEvent(seconds) : new DataStartEvent(seconds);
+          retainTimerTime(event, timer.time === 0 ? activityBounds.start : timer.time);
+          activity.addEvent(event);
         }
 
         const heartRateBoundary = addSuuntoNativeStreams(activity, owned, terminal, pauses, derived, streamSelection?.importAllowSet, SuuntoSampleMapper, addImportedRecordedColumns,

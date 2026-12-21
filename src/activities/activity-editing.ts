@@ -113,7 +113,10 @@ function staleCalculationState(activity: ActivityInterface, owner?: ActivityStat
  * for historical mutable-event-list callers. The last successful baseline
  * survives persistence until a pending change is recomputed or reversed. */
 function pendingMovementTimerSupport(activity: ActivityInterface, owner?: ActivityState): string | undefined {
-  if (owner?.lastTimerSupport === undefined || !owner.counterMovement && !owner.geographic?.outputs.length && !isGeneratedStat(activity, DataMovingTime.type)) return undefined;
+  if (owner?.lastTimerSupport === undefined) return undefined;
+  const movementSummary = (target: StatsClassInterface) => [DataMovingTime.type, DataSpeedAvg.type, DataSpeedMin.type, DataSpeedMax.type].some(type => isGeneratedStat(target, type));
+
+  if (!owner.counterMovement && !owner.geographic?.outputs.length && !movementSummary(activity) && !activity.getLaps().some(movementSummary)) return undefined;
 
   return owner.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(activity)) ? owner.lastTimerSupport : undefined;
 }
@@ -319,12 +322,14 @@ function removeGeneratedTiming(event: EventInterface): void {
 
 /** Selective recordings can retain derived movement for display and summaries.
  * Their original source must be present before changing its eligible timing. */
-function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState, replaced: ReadonlySet<string> = new Set()): string | undefined {
+function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState, replaced: ReadonlySet<string> = new Set(), originalGenerated?: ReadonlySet<string>): string | undefined {
   if (!owner.geographic?.outputs.length && owner.counterMovement?.kind !== 'counter-speed' && owner.counterMovement?.kind !== 'geographic') return undefined;
   const attached = activity.getAllStreams();
   const hasNative = (type: string) => attached.some(stream => stream.type === type && hasNativeRecording(stream));
   const movementStream = (type: string) => GEOGRAPHIC_OUTPUT_TYPES.includes(type) || speedDependentStreams.has(type);
-  const disposed = Array.from(replaced).some(movementStream) && !attached.some(stream => movementStream(stream.type) && !replaced.has(stream.type) && owner.generatedStreams.has(stream.type));
+
+  const disposed = [...originalGenerated ?? []].some(type => movementStream(type) && replaced.has(type) && !owner.generatedStreams.has(type)) &&
+    !attached.some(stream => movementStream(stream.type) && !replaced.has(stream.type) && owner.generatedStreams.has(stream.type));
 
   const retained = (type: string): boolean => {
     if (replaced.has(type)) return false;
@@ -373,12 +378,12 @@ function retireMovementOwnership(activity: ActivityInterface, owner: ActivitySta
   else if ((speedChanged || speedDisposed) && owner.counterMovement?.kind === 'counter-speed') owner.counterMovement = { ...owner.counterMovement, kind: 'counter' };
 }
 
-function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, clearSharedFill = false): void {
+function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, clearSharedFill = false, originalGenerated?: ReadonlySet<string>): void {
   if (!changes.size) return;
   const owner = state(activity);
   const affected = affectedStreamAndStatTypes(changes);
 
-  const movementSource = changes.has(DataTimerTime.type) ? unavailableMovementSource(activity, owner, changes) : undefined;
+  const movementSource = changes.has(DataTimerTime.type) ? unavailableMovementSource(activity, owner, changes, originalGenerated) : undefined;
 
   if (movementSource) throw new RangeError(movementSource);
   retireMovementOwnership(activity, owner, changes);
@@ -766,6 +771,7 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
     // Snapshot effective timer support before any in-place event edits. An
     // uncalculated import has no generated results to invalidate.
     const previous = states.get(activity);
+    const originalGenerated = previous?.geographic || previous?.counterMovement ? new Set(previous.generatedStreams) : undefined;
     const timerSupport = previous?.lastTimerSupport ?? (hasCalculatedState(activity, previous) ? recordingSupportKey(activeRecordingSegments(activity)) : undefined);
     const result = work();
 
@@ -780,7 +786,7 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
     const timingChanged = timerSupport !== undefined && currentTimerSupport !== timerSupport;
 
     if (timingChanged) journal.changes.add(DataTimerTime.type);
-    invalidate(activity, journal.changes, journal.recordingChanged || occupancyChanged);
+    invalidate(activity, journal.changes, journal.recordingChanged || occupancyChanged, originalGenerated);
 
     if (timingChanged) state(activity).lastTimerSupport = currentTimerSupport;
     journal.changes.clear();

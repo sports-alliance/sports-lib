@@ -74,7 +74,7 @@ interface MovementClock {
  * supplied acquisition at the same time. Independently positioned observations
  * and explicit breaks still participate in clock resolution. */
 function movementClockCandidates(samples: readonly NativeSample[], timing: NativeTimingEvidence): readonly NativeSample[] {
-  const alternative = (sample: NativeSample) => (sample.validity === 'missing' || sample.origin === 'repaired') && !sample.evidence?.discontinuityBefore;
+  const alternative = (sample: NativeSample) => sample.validity === 'missing' || sample.origin === 'repaired';
 
   if (!samples.some((sample, index) => alternative(sample) && (samples[index - 1]?.time === sample.time || samples[index + 1]?.time === sample.time))) return samples;
   const retained: NativeSample[] = [];
@@ -88,23 +88,41 @@ function movementClockCandidates(samples: readonly NativeSample[], timing: Nativ
 
     if (next === first + 1) retained.push(samples[first]);
     else {
-      const group = samples.slice(first, next), supplied = new Map<string, Set<number | undefined>>();
+      const group = samples.slice(first, next), supplied = new Map<string, Map<number | undefined, NativeSample[]>>();
+      const discarded = new Set<SampleId>(), breaks = new Set<SampleId>();
 
       for (const sample of group) {
-        if (sample.validity === 'missing' || sample.origin === 'repaired' || sample.evidence?.cropBoundary) continue;
-        const source = sourceKey(sample);
+        if (alternative(sample) || sample.evidence?.cropBoundary) continue;
+        const source = sourceKey(sample), position = sample.evidence?.acquisitionPosition;
         let positions = supplied.get(source);
 
-        if (!positions) supplied.set(source, positions = new Set());
-        positions.add(sample.evidence?.acquisitionPosition);
+        if (!positions) supplied.set(source, positions = new Map());
+        const owners = positions.get(position) ?? [];
+
+        owners.push(sample);
+        positions.set(position, owners);
       }
 
       for (const sample of group) {
-        const positions = alternative(sample) ? supplied.get(sourceKey(sample)) : undefined;
-        const position = sample.evidence?.acquisitionPosition;
+        if (!alternative(sample)) continue;
+        const positions = supplied.get(sourceKey(sample)), position = sample.evidence?.acquisitionPosition;
 
-        if (!positions || position !== undefined && !positions.has(position)) retained.push(sample);
+        if (!positions || position !== undefined && !positions.has(position)) continue;
+        // Missing-field breaks belong to a uniquely located original acquisition.
+        // They are independent of whether the alternative owns a source record ID.
+        const owners = position === undefined ? positions.size === 1 ? positions.values().next().value : undefined : positions.get(position);
+
+        if (sample.evidence?.discontinuityBefore) {
+          if (!owners) continue;
+
+          for (const owner of owners) breaks.add(owner.id);
+        }
+
+        discarded.add(sample.id);
       }
+
+      for (const sample of group) if (!discarded.has(sample.id)) retained.push(breaks.has(sample.id) ?
+        { ...sample, evidence: { ...sample.evidence, discontinuityBefore: true } } : sample);
     }
 
     first = next;
@@ -274,14 +292,14 @@ type CoordinateRow = [MovementSample | undefined, MovementSample | undefined];
  * association. Unequal groups require an independent matching identity. */
 function pairedCoordinateRows(a: readonly MovementSample[], b: readonly MovementSample[],
   onResolved?: (row: CoordinateRow, members: readonly [MovementSample[], MovementSample[]]) => void): CoordinateRow[] {
-  const all = [...a, ...b];
-
-  if (a.length === b.length && all.every(sample => sample.evidence?.sourceRecordId === undefined && sample.coordinateRow === undefined))
-    return a.map((sample, index) => [sample, b[index]]);
+  const unidentified = (sample: MovementSample) => sample.evidence?.sourceRecordId === undefined && sample.coordinateRow === undefined;
+  const leftUnidentified = a.filter(unidentified), rightUnidentified = b.filter(unidentified);
+  const ordinal = leftUnidentified.length === rightUnidentified.length;
+  const unpaired: CoordinateRow[] = ordinal ? leftUnidentified.map((sample, index) => [sample, rightUnidentified[index]]) : [];
   const known = new Map<string, [MovementSample[], MovementSample[]]>();
-  const unpaired: CoordinateRow[] = [];
 
   for (const [component, samples] of [a, b].entries()) for (const sample of samples) {
+    if (ordinal && unidentified(sample)) continue;
     const record = sample.evidence?.sourceRecordId, position = sample.evidence?.acquisitionPosition;
 
     const key = record !== undefined ? `record:${record}` : sample.coordinateRow !== undefined ? `row:${sample.rawTime ?? sample.time}:${sample.coordinateRow}` :
@@ -382,7 +400,7 @@ function coordinateClockCandidates(latitude: readonly NativeSample[], longitude:
         }
       });
 
-      const suppliedKeys = new Set<string>();
+      const suppliedKeys = new Map<string, CoordinateRow | null>();
 
       if (rows.some(row => row.some(alternative))) for (const row of rows) {
         if (row[0]?.evidence?.cropBoundary || row[1]?.evidence?.cropBoundary || !pairCoordinate(row[0], row[1], timing)?.position) continue;
@@ -393,18 +411,26 @@ function coordinateClockCandidates(latitude: readonly NativeSample[], longitude:
           return ['', componentKey(sample, source, false), componentKey(sample, source, true)];
         });
 
-        for (const a of keys[0]) for (const b of keys[1]) suppliedKeys.add(JSON.stringify([a, b]));
+        for (const a of new Set(keys[0])) for (const b of new Set(keys[1])) {
+          const key = JSON.stringify([a, b]);
+
+          suppliedKeys.set(key, suppliedKeys.has(key) ? null : row);
+        }
       }
 
       rows.forEach((row, index) => {
-        const replaceable = row.some(alternative) && !row.some(sample => sample?.validity === 'invalid' || sample?.evidence?.discontinuityBefore);
-        const covered = replaceable && suppliedKeys.has(candidateKey(row));
+        const replaceable = row.some(alternative) && !row.some(sample => sample?.validity === 'invalid');
+        const key = candidateKey(row), owner = suppliedKeys.get(key);
+        const covered = replaceable && suppliedKeys.has(key) && (!!owner || !row.some(sample => sample?.evidence?.discontinuityBefore));
 
         row.forEach((sample, component) => {
           if (!sample) return;
 
-          if (covered) removed[component].add(sample.id);
-          else if (sample.evidence?.sourceRecordId === undefined) paired[component].set(sample.id, index);
+          if (covered) {
+            removed[component].add(sample.id);
+
+            if (sample.evidence?.discontinuityBefore && owner?.[component]) inheritedBreaks[component].add(owner[component]!.id);
+          } else if (sample.evidence?.sourceRecordId === undefined) paired[component].set(sample.id, index);
 
           if (sample.evidence?.discontinuityBefore) inheritedBreaks[component].add(sample.id);
         });

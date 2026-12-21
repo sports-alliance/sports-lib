@@ -1,5 +1,6 @@
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPace } from '../../data/data.pace';
+import { DataHeartRate } from '../../data/data.heart-rate';
 import { Lap } from '../../laps/lap';
 import { LapTypes } from '../../laps/lap.types';
 import { Activity } from '../../activities/activity';
@@ -541,19 +542,29 @@ it('uses selected geographic rate support for missing laps when GNSS distance is
 });
 
 it.each(['missing', 'repaired'] as const)('does not combine complementary tied coordinate rows (%s)', kind => {
-  const a = activity(4000);
-  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
-  const original = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2), evidence: { acquisitionPosition: index } }));
-  const alternative: NativeSampleInput = kind === 'missing' ? { time: 2000, value: null, validity: 'missing' } : { time: 2000, value: 0, origin: 'repaired' };
-  const latitude: NativeSampleInput[] = original.map(sample => ({ ...sample, value: 0 }));
-  const longitude: NativeSampleInput[] = original.slice();
+  for (const extraIdentity of [false, true]) {
+    const a = activity(4000);
+    const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
+    const original = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2), evidence: { acquisitionPosition: index } }));
+    const alternative: NativeSampleInput = kind === 'missing' ? { time: 2000, value: null, validity: 'missing' } : { time: 2000, value: 0, origin: 'repaired' };
+    const latitude: NativeSampleInput[] = original.map(sample => ({ ...sample, value: 0 }));
+    const longitude: NativeSampleInput[] = original.slice();
 
-  latitude.splice(2, 1, { time: 2000, value: 0, evidence: { acquisitionPosition: 2 } }, alternative);
-  longitude.splice(2, 1, alternative, { time: 2000, value: longitudeForMeters(100), evidence: { acquisitionPosition: 2 } });
-  coordinates(a, latitude, longitude, timing);
-  generate(a);
-  expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
-  expect(nativeSpeedSummary(nativeSpeedRecording(a)!).extrema[1]).toBeCloseTo(2, 10);
+    latitude.splice(2, 1, { time: 2000, value: 0, evidence: { acquisitionPosition: 2 } }, alternative);
+    longitude.splice(2, 1, alternative, { time: 2000, value: longitudeForMeters(100), evidence: { acquisitionPosition: 2 } });
+
+    if (extraIdentity) {
+      const empty = { time: 2000, value: null, evidence: { sourceRecordId: 8 } };
+
+      latitude.splice(4, 0, empty);
+      longitude.splice(4, 0, empty);
+    }
+
+    coordinates(a, latitude, longitude, timing);
+    generate(a);
+    expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
+    expect(nativeSpeedSummary(nativeSpeedRecording(a)!).extrema[1]).toBeCloseTo(2, 10);
+  }
 });
 
 it('retains the original row association even when conflicting component positions refine to the same time', () => {
@@ -947,18 +958,20 @@ it.each([false, true])('preserves a complete tied coordinate row with an extra m
 });
 
 it.each([false, true])('interrupts support on a missing field carrying an explicit source break (geography=%s)', geographic => {
-  const a = activity(4000);
-  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
-  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2, evidence: { acquisitionPosition: index } }));
-  const raw: NativeSampleInput[] = points.slice();
+  for (const identified of [false, true]) {
+    const a = activity(4000);
+    const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
+    const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2, evidence: { acquisitionPosition: index, sourceRecordId: identified ? 2 * index : undefined } }));
+    const raw: NativeSampleInput[] = points.slice();
 
-  raw.splice(2, 0, { time: 2000, value: null, evidence: { acquisitionPosition: 2, discontinuityBefore: true } });
+    raw.splice(2, 0, { time: 2000, value: null, evidence: { acquisitionPosition: 2, sourceRecordId: identified ? 3 : undefined, discontinuityBefore: true } });
 
-  if (geographic) coordinates(a, points.map(sample => ({ ...sample, value: 0 })), raw.map(sample => ({ ...sample, value: sample.value == null ? null : longitudeForMeters(sample.value) })), timing);
-  else a.addStream(Stream.fromSamples(DataDistance.type, raw, timing));
-  generate(a);
-  expect(a.getStat(DataDistance.type)?.getValue()).toBe(6);
-  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(3);
+    if (geographic) coordinates(a, points.map(sample => ({ ...sample, value: 0 })), raw.map(sample => ({ ...sample, value: sample.value == null ? null : longitudeForMeters(sample.value) })), timing);
+    else a.addStream(Stream.fromSamples(DataDistance.type, raw, timing));
+    generate(a);
+    expect(a.getStat(DataDistance.type)?.getValue()).toBe(6);
+    expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(3);
+  }
 });
 
 it.each([DataSpeed.type, DataPace.type])('requires full geographic source restoration before an effective timer edit of selected %s', type => {
@@ -1101,4 +1114,43 @@ it.each([6, 60])('shares the final native moving and timer duration rounding at 
   a.cropPrecise({ start: cut, end: 6000 - cut });
   a.editAndRecalculate(() => a.setAllEvents(hz === 6 ? [new DataStopEvent(.3333333333333333), new DataStartEvent(.6666666666666667)] : [new DataStopEvent((2000-cut)/1000), new DataStartEvent((3000-cut)/1000)]));
   expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(a.getTimer()?.getValue());
+});
+
+
+it('does not treat an unrelated added pace stream as disposal of retained geographic summaries', () => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2) }));
+
+  coordinates(a, points.map(sample => ({ ...sample, value: 0 })), points);
+  a.addStream(Stream.fromSamples(DataHeartRate.type, points.map(sample => ({ ...sample, value: 120 }))));
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const before = JSON.parse(JSON.stringify(selected.toJSON()));
+
+  expect(() => selected.editAndRecalculate(() => {
+    selected.addStream(Stream.fromSamples(DataPace.type, points.map(sample => ({ ...sample, value: 500 }))));
+    selected.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  })).toThrow('original native coordinates');
+  expect(JSON.parse(JSON.stringify(selected.toJSON()))).toEqual(before);
+});
+
+it('retains the pending timer key for recorded speed even with independently supplied moving time', () => {
+  const a = activity(10000);
+  const points = Array.from({ length: 11 }, (_, index) => ({ time: index * 1000, value: index >= 3 && index < 6 ? 10 : 2 }));
+
+  a.addStream(Stream.fromSamples(DataSpeed.type, points));
+  a.addStat(new DataMovingTime(7));
+  generate(a);
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBe(10);
+  a.getAllEvents().push(new DataStopEvent(3), new DataStartEvent(6));
+  expect(a.hasStaleCalculations()).toBe(true);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  opened.recalculate();
+  expect(opened.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+  expect(opened.getStat(DataSpeedMax.type)?.getValue()).toBe(2);
+  expect(opened.getStat(DataMovingTime.type)?.getValue()).toBe(7);
 });

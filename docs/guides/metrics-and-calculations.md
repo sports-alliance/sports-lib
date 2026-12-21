@@ -588,9 +588,11 @@ Swim Pace (sec/100m) = 100 / Speed(m/s)
 - When recorded speed is absent, native calculated speed uses successive finite, nonnegative cumulative distance endpoints
   or eligible geographic displacement. The rate owns its exact ending interval. Structural recording breaks, invalid
   endpoints, counter regressions and located pauses interrupt the calculation. A zero delta supplies valid supported
-  stationary time. An independently corroborated front-loaded counter defect uses eligible geographic speed while the
-  reported cumulative distance is preserved. Recorded horizontal speed uses original native support, including omission
-  evidence. No universal speed ceiling, displacement cutoff or gap duration is applied. Existing saved results can be
+  stationary time. Conflicting verified-clock positions retain their original tied source group without movement
+  support across the unresolved boundary; unaffected verified groups keep precise clocks. Repaired cumulative endpoints
+  cannot establish independent rate support. An independently corroborated front-loaded counter defect uses eligible
+  geographic speed while the reported cumulative distance is preserved. Recorded horizontal speed uses original native
+  support, including omission evidence. No universal speed ceiling, displacement cutoff or gap duration is applied. Existing saved results can be
   regenerated from retained native inputs; the new speed averages and moving time use supported elapsed duration.
 - Geographic fitting is experimental and opt-in through `streams.smooth.geographicSmoothing` in `ActivityParsingOptions`.
   Select `0.05` or `0.1` for the path-excess comparisons. The candidate uses four consecutive intervals of at most

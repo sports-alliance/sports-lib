@@ -1,4 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
+import { ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
 import { activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { compatibilityGridLength, recordingTimeline } from '../../activities/activity-recording-timeline';
 import { DataDistance } from '../../data/data.distance';
@@ -26,9 +27,14 @@ import { smoothGeographicSection, type GeographicCoordinate } from './geographic
 const geodesy = new GeoLibAdapter();
 
 
+interface MovementSample extends NativeSample {
+  /** Calculation-only section around unresolved clock groups. */
+  clockSection?: number;
+}
+
 interface Endpoint {
   time: number;
-  sample: NativeSample;
+  sample: MovementSample;
   source?: string;
   sensor?: string;
   breakBefore?: boolean;
@@ -36,8 +42,8 @@ interface Endpoint {
 }
 
 interface CoordinateRecording {
-  latitude: readonly NativeSample[];
-  longitude: readonly NativeSample[];
+  latitude: readonly MovementSample[];
+  longitude: readonly MovementSample[];
   latitudeTiming?: NativeTimingEvidence;
   longitudeTiming?: NativeTimingEvidence;
   breaks: RecordingWindow[];
@@ -51,21 +57,100 @@ function nativeStream(activity: ActivityInterface, type: string) {
   return stream && isNativeStream(stream) && hasNativeRecording(stream) ? stream : undefined;
 }
 
-function resolvedSamples(stream: NonNullable<ReturnType<typeof nativeStream>>): readonly NativeSample[] {
+interface MovementClock {
+  original: readonly NativeSample[];
+  refined: readonly NativeSample[];
+  conflicted: ReadonlyMap<SampleId | undefined, ReadonlySet<number>>;
+  issues: readonly NativeTimingIssue[];
+}
+
+/** A contrary declaration invalidates refinement of its original tied group.
+ * Retain those wall-clock observations while resolving unaffected groups. */
+function movementClock(stream: NonNullable<ReturnType<typeof nativeStream>>): MovementClock {
   const original = stream.getSamples(), timing = stream.getNativeTimingEvidence();
+  const issues: NativeTimingIssue[] = [], conflicted = new Map<SampleId | undefined, Set<number>>();
 
-  if (!timing?.acquisitionClock?.verified) return original;
-  const issues: NativeTimingIssue[] = [];
+  const conflict = (sample: NativeSample) => {
+    const section = sample.evidence?.segmentId;
+    let times = conflicted.get(section);
 
-  const resolved = original.map(sample => {
-    const { time } = acquisitionPoint(sample, timing, issues);
+    if (!times) conflicted.set(section, times = new Set());
+    times.add(sample.time);
+  };
+
+  if (!timing?.acquisitionClock?.verified) return { original, refined: original, conflicted, issues };
+  const acquisitions = new Map<SampleId | undefined, Map<number, NativeSample>>();
+
+  const refined = original.map(sample => {
+    const before = issues.length;
+    const { time, position } = acquisitionPoint(sample, timing, issues);
+    const section = sample.evidence?.segmentId;
+
+    if (position !== undefined && sample.evidence?.acquisitionPosition !== undefined) {
+      let known = acquisitions.get(section);
+
+      if (!known) acquisitions.set(section, known = new Map());
+      const earlier = known.get(position);
+
+      if (earlier && (earlier.time !== sample.time || earlier.evidence?.sourceRecordId !== sample.evidence.sourceRecordId)) {
+        conflict(earlier);
+        issues.push({ kind: 'source-conflict', start: Math.min(earlier.time, sample.time), end: Math.max(earlier.time, sample.time) });
+      }
+
+      known.set(position, sample);
+    }
+
+    if (issues.length !== before) conflict(sample);
 
     return time === sample.time ? sample : { ...sample, time };
   });
 
-  if (resolved.some((sample, index) => index > 0 && sample.time < resolved[index - 1].time)) resolved.sort((a, b) => a.time - b.time);
+  return { original, refined, conflicted, issues };
+}
 
-  return resolved;
+function conflictGroups(clocks: readonly MovementClock[]): Map<SampleId | undefined, number[]> {
+  const groups = new Map<SampleId | undefined, Set<number>>();
+
+  for (const clock of clocks) for (const [section, times] of clock.conflicted) {
+    let group = groups.get(section);
+
+    if (!group) groups.set(section, group = new Set());
+
+    for (const time of times) group.add(time);
+  }
+
+  return new Map(Array.from(groups, ([section, times]) => [section, [...times].sort((a, b) => a - b)]));
+}
+
+/** An unresolved group retains its real wall-clock points without granting
+ * displacement across it. Adjacent verified groups keep their refined times.
+ * Both coordinate components share these calculation-only boundaries. */
+function clockSamples(clock: MovementClock, groups = conflictGroups([clock])): readonly MovementSample[] {
+  if (!groups.size && clock.refined === clock.original) return clock.original;
+  const cursors = new Map<SampleId | undefined, number>();
+
+  const samples = groups.size ? clock.refined.map((sample, index): MovementSample => {
+    const original = clock.original[index], section = original.evidence?.segmentId, times = groups.get(section);
+
+    if (!times) return sample;
+    let cursor = cursors.get(section) ?? 0;
+
+    while (cursor < times.length && times[cursor] < original.time) cursor++;
+    cursors.set(section, cursor);
+    const unresolved = times[cursor] === original.time;
+
+    return { ...(unresolved ? original : sample), clockSection: 2 * cursor + Number(unresolved) };
+  }) : clock.refined;
+
+  return samples.some((sample, index) => index > 0 && sample.time < samples[index - 1].time) ? [...samples].sort((a, b) => a.time - b.time) : samples;
+}
+
+/** Deferred movement diagnostics can report the original conflicting
+ * acquisition declarations without retaining per-observation cache state. */
+export function nativeMovementClockIssues(activity: ActivityInterface, type: string): readonly NativeTimingIssue[] {
+  const stream = nativeStream(activity, type);
+
+  return stream ? movementClock(stream).issues : [];
 }
 
 function sourceExtents(timing?: NativeTimingEvidence): Map<SampleId, RecordingWindow> {
@@ -74,8 +159,10 @@ function sourceExtents(timing?: NativeTimingEvidence): Map<SampleId, RecordingWi
 
 function coordinateRecording(latitude: NonNullable<ReturnType<typeof nativeStream>>, longitude: NonNullable<ReturnType<typeof nativeStream>>): CoordinateRecording {
   const latitudeTiming = latitude.getNativeTimingEvidence(), longitudeTiming = longitude.getNativeTimingEvidence();
+  const left = movementClock(latitude), right = movementClock(longitude);
+  const conflicted = conflictGroups([left, right]);
 
-  return { latitude: resolvedSamples(latitude), longitude: resolvedSamples(longitude), latitudeTiming, longitudeTiming,
+  return { latitude: clockSamples(left, conflicted), longitude: clockSamples(right, conflicted), latitudeTiming, longitudeTiming,
     breaks: mergeRecordingWindows([...(latitudeTiming?.discontinuities ?? []), ...(longitudeTiming?.discontinuities ?? [])]),
     latitudeExtents: sourceExtents(latitudeTiming), longitudeExtents: sourceExtents(longitudeTiming) };
 }
@@ -92,7 +179,7 @@ function coordinateValue(sample: NativeSample, maximum: number): sample is Nativ
     value !== null && Number.isFinite(value) && Math.abs(value) <= maximum && String(fix).toLowerCase() !== 'none';
 }
 
-function pairCoordinate(latitude: NativeSample | undefined, longitude: NativeSample | undefined, recording: CoordinateRecording): Endpoint | undefined {
+function pairCoordinate(latitude: MovementSample | undefined, longitude: MovementSample | undefined, recording: CoordinateRecording): Endpoint | undefined {
   const sample = latitude ?? longitude;
 
   if (!sample || (!latitude || latitude.validity === 'missing') && (!longitude || longitude.validity === 'missing')) return undefined;
@@ -103,7 +190,7 @@ function pairCoordinate(latitude: NativeSample | undefined, longitude: NativeSam
   const otherSensor = right?.sensorId ?? recording.longitudeTiming?.sensorId;
 
   const matched = latitude && longitude && source === otherSource && left?.sourceRecordId === right?.sourceRecordId &&
-    left?.segmentId === right?.segmentId && sensor === otherSensor;
+    left?.segmentId === right?.segmentId && sensor === otherSensor && latitude.clockSection === longitude.clockSection;
 
   const position = matched && coordinateValue(latitude, 90) && coordinateValue(longitude, 180) ?
     { latitudeDegrees: latitude.value, longitudeDegrees: longitude.value } : undefined;
@@ -113,7 +200,7 @@ function pairCoordinate(latitude: NativeSample | undefined, longitude: NativeSam
 
 function sameSection(left: Endpoint, right: Endpoint): boolean {
   return left.source === right.source && left.sample.evidence?.segmentId === right.sample.evidence?.segmentId &&
-    left.sensor === right.sensor;
+    left.sensor === right.sensor && left.sample.clockSection === right.sample.clockSection;
 }
 
 /** Pair each original row before resolving duplicate ownership. At a shared
@@ -152,7 +239,7 @@ function visitCoordinates(recording: CoordinateRecording, visit: (point: Endpoin
 
     if (all.every(sample => sample.evidence?.sourceRecordId !== undefined)) {
       // Record identity, rather than component order, pairs tied source rows.
-      const byRecord = new Map<number, [NativeSample | undefined, NativeSample | undefined]>();
+      const byRecord = new Map<number, [MovementSample | undefined, MovementSample | undefined]>();
 
       for (const [component, samples] of [a, b].entries()) {
         for (const sample of samples) {
@@ -311,8 +398,21 @@ export function nativeCumulativeDistance(activity: ActivityInterface, type: stri
 
   if (!source) return undefined;
 
+  // The geographic stream already accumulates the selected eligible path;
+  // a raw counter needs the same supported endpoints as its derived rates.
+  const timing = source.getNativeTimingEvidence();
+  const geographic = geographicStreamPolicy(timing?.sourceId) !== undefined;
+  let lengthDerived = false;
+
+  if (ActivityTypesHelper.getActivityGroupForActivityType(activity.type) === ActivityTypeGroups.SwimmingGroup) {
+    source.forEachSample((_value, _time, _id, _validity, origin, evidence) => {
+      lengthDerived ||= isLengthDerivedSample(origin, evidence, timing?.sourceId);
+    });
+  }
+
+  if (!geographic && !lengthDerived) return cumulativeSteps(source, activeRecordingSegments(activity), false).distance;
   const range = recordingTimeline(activity);
-  let first: number | undefined, last: number | undefined, pending: number | undefined, position: number | undefined;
+  let first: number | undefined, last: number | undefined, pending: number | undefined, position: number | undefined, edited = false;
 
   const close = () => {
     if (pending !== undefined) {
@@ -321,29 +421,33 @@ export function nativeCumulativeDistance(activity: ActivityInterface, type: stri
     }
   };
 
-  source.forEachSample((value, time, _id, validity) => {
-    if (time < range.start || time > range.end || validity === 'missing') return;
+  source.forEachSample((value, time, _id, validity, origin, evidence) => {
+    if (time < range.start || time > range.end || validity === 'missing' || lengthDerived && !isLengthDerivedSample(origin, evidence, timing?.sourceId)) return;
 
     if (time !== position) close();
     position = time;
-    pending = validity === 'valid' && value !== null && Number.isFinite(value) && value >= 0 ? value : undefined;
+    pending = validity === 'valid' && origin !== 'repaired' && value !== null && Number.isFinite(value) && value >= 0 ? value : undefined;
+    edited ||= origin === 'edited';
   });
   close();
   const total = first !== undefined && last !== undefined ? last - first : 0;
 
-  return geographicStreamPolicy(source.getNativeTimingEvidence()?.sourceId) !== undefined ? Math.round(total * 100) / 100 : total;
+  if (lengthDerived) return total;
+
+  return edited ? cumulativeSteps(source, activeRecordingSegments(activity), false).distance : Math.round(total * 100) / 100;
 }
 
 interface CounterSteps {
   steps: MovementStep[];
+  distance: number;
   plateau?: { start: number; end: number; total: number; jumpEnd: number };
 }
 
-function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, active: readonly RecordingWindow[]): CounterSteps {
+function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, active: readonly RecordingWindow[], retainSteps = true): CounterSteps {
   const timing = source.getNativeTimingEvidence(), breaks = mergeRecordingWindows([...(timing?.discontinuities ?? [])]), extents = sourceExtents(timing);
   const points: Endpoint[] = [];
 
-  for (const sample of resolvedSamples(source)) {
+  for (const sample of clockSamples(movementClock(source))) {
     if (sample.validity === 'missing' || isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId)) continue;
 
     const point = { time: sample.time, sample, source: sample.evidence?.sourceId ?? timing?.sourceId,
@@ -352,18 +456,19 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
     const last = points[points.length - 1];
 
     if (last && last.time === point.time && sameSection(last, point) && !point.breakBefore) {
+      if (sample.origin === 'repaired' && last.sample.origin !== 'repaired') continue;
       point.breakBefore = last.breakBefore;
       points[points.length - 1] = point;
     } else points.push(point);
   }
 
-  const steps: MovementStep[] = [];
+  const steps: MovementStep[] = [], sum = new CompensatedSum();
   let previous: Endpoint | undefined, first: NativeSample | undefined, positive = 0, continuousRecord = true, previousConnected = false;
 
   for (const point of points) {
     const sample = point.sample;
 
-    if (sample.validity !== 'valid' || sample.value === null || !Number.isFinite(sample.value) || sample.value < 0 || !withinSource(sample.time, sample, timing, extents)) {
+    if (sample.validity !== 'valid' || sample.origin === 'repaired' || sample.value === null || !Number.isFinite(sample.value) || sample.value < 0 || !withinSource(sample.time, sample, timing, extents)) {
       previous = undefined;
       continuousRecord = false;
       previousConnected = false;
@@ -377,7 +482,9 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
       const meters = sample.value - previous.sample.value!;
 
       if (meters > 0) positive++;
-      steps.push({ start: previous.time, end: point.time, meters, id: sample.id, breakBefore: !previousConnected });
+      sum.add(meters);
+
+      if (retainSteps) steps.push({ start: previous.time, end: point.time, meters, id: sample.id, breakBefore: !previousConnected });
     } else if (previous) continuousRecord = false;
 
     previous = point;
@@ -389,7 +496,7 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
   const plateau = continuousRecord && positive === 1 && first?.value === 0 && firstStep?.meters > 0 && steps.length >= 3 && last.meters === 0 ?
     { start: firstStep.start, end: last.end, total: firstStep.meters, jumpEnd: firstStep.end } : undefined;
 
-  return { steps, plateau };
+  return { steps, plateau, distance: sum.value };
 }
 
 /** Confirm a front-loaded counter only when independent geometry accounts for

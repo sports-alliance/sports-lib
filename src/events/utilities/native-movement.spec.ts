@@ -10,6 +10,7 @@ import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { DataSpeed } from '../../data/data.speed';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataSpeedMax } from '../../data/data.speed-max';
+import { DataMovingTime } from '../../data/data.moving-time';
 import { DataStartPosition } from '../../data/data.start-position';
 import { DataEndPosition } from '../../data/data.end-position';
 import { DataStartEvent } from '../../data/data.start-event';
@@ -19,7 +20,7 @@ import { isNativeStream } from '../../streams/stream-views';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
 import { nativeSpeedRecording, nativeSpeedSummary } from './native-speed';
-import { nativeGeographicDistance } from './native-movement';
+import { nativeGeographicDistance, nativeMovementClockIssues } from './native-movement';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 
@@ -202,4 +203,160 @@ it.each([3, 6, 19, 30])('keeps exact verified rational endpoint support at %s Hz
 
   expect(activeRecordingDurationMs(speed.timing.intervals)).toBe(2000);
   expect(nativeSpeedSummary(speed).average).toBeCloseTo(3, 10);
+});
+
+
+it.each([4, 100])('falls back to the original paired clock when a verified %s Hz declaration conflicts', hz => {
+  for (const conflicting of [false, true]) {
+    const a = activity(120000);
+    const timeline = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: hz } };
+
+    const positions = Array.from({ length: 120 * hz + 1 }, (_, index) => ({ time: (conflicting ? Math.floor(index / hz) : Math.round(index / hz)) * 1000,
+      value: longitudeForMeters(3.5 * index / hz), evidence: { acquisitionPosition: index } }));
+
+    coordinates(a, positions.map(point => ({ ...point, value: 0 })), positions, timeline);
+    generate(a);
+    const distance = nativeGeographicDistance(a)!;
+    expect(distance).toBeCloseTo(conflicting ? 0 : 420, 8);
+
+    if (conflicting) expect(a.hasStreamData(DataSpeed.type)).toBe(false);
+    else expect(nativeSpeedSummary(nativeSpeedRecording(a)!).extrema[1]).toBeCloseTo(3.5, 8);
+    expect(nativeMovementClockIssues(a, DataLatitudeDegrees.type).length > 0).toBe(conflicting);
+    expect(nativeMovementClockIssues(a, DataLongitudeDegrees.type).length > 0).toBe(conflicting);
+  }
+});
+
+it('uses the same resolved verified cumulative clock for the rate and supported 21 m total', () => {
+  const a = activity(6000);
+
+  const observations = Array.from({ length: 25 }, (_, index) => ({ time: Math.round(index / 4) * 1000, value: index * 0.875,
+    evidence: { acquisitionPosition: index } }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, observations, { timestampPrecisionMs: 1000,
+    acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 250, periodDenominator: 1 } }));
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(21);
+  expect(nativeSpeedSummary(nativeSpeedRecording(a)!).average).toBe(3.5);
+  expect(samples(a, DataDistance.type)).toHaveLength(25);
+});
+
+it('does not turn unsupported repaired cumulative endpoints into independent rates or distance', () => {
+  const a = activity(4000);
+
+  a.addStream(Stream.fromSamples(DataDistance.type, [0, 2, 100, 6, 8].map((value, index) => ({ time: index * 1000, value,
+    origin: index === 2 ? 'repaired' : 'recorded' }))));
+  generate(a);
+  expect(samples(a, DataDistance.type)[2]).toMatchObject({ time: 2000, value: 100, origin: 'repaired' });
+  expect(samples(a, DataSpeed.type).map(sample => [sample.time, sample.value])).toEqual([[1000, 2], [4000, 2]]);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBe(2);
+});
+
+it.each([false, true])('refreshes timer-owned native distance and speed on both pause edits and reopening (supplied=%s)', supplied => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2) }));
+
+  coordinates(a, points.map(point => ({ ...point, value: 0 })), points);
+
+  if (supplied) {
+    a.setDistance(new DataDistance(8));
+    a.addStat(new DataSpeedAvg(2.5));
+  }
+
+  generate(a);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  opened.editAndRecalculate(() => opened.setAllEvents([new DataStopEvent(0.5), new DataStartEvent(3.5)]));
+  expect(opened.getStat(DataDistance.type)?.getValue()).toBe(supplied ? 8 : 0);
+  expect(opened.getStat(DataGNSSDistance.type)?.getValue()).toBe(0);
+  expect(opened.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 2.5 : undefined);
+  expect(opened.hasStreamData(DataSpeed.type)).toBe(false);
+  expect(opened.getStat(DataMovingTime.type)).toBeUndefined();
+  const paused = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(opened.toJSON())));
+
+  if (!(paused instanceof Activity)) throw new Error('Expected native activity');
+  paused.editAndRecalculate(() => paused.setAllEvents([]));
+  expect(paused.getStat(DataDistance.type)?.getValue()).toBe(8);
+  expect(paused.getStat(DataGNSSDistance.type)?.getValue()).toBe(8);
+  expect(paused.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(supplied ? 2.5 : 2);
+  expect(paused.getStat(DataMovingTime.type)?.getValue()).toBe(4);
+});
+
+
+it.each([false, true])('retains independently verified intervals outside one conflicting raw clock group (paused=%s)', paused => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 250, periodDenominator: 1 } };
+
+  const positions = Array.from({ length: 25 }, (_, index) => ({ time: (index >= 8 && index < 12 ? Math.floor(index / 4) : Math.round(index / 4)) * 1000,
+    value: longitudeForMeters(3.5 * index / 4), evidence: { acquisitionPosition: index } }));
+
+  coordinates(a, positions.map(point => ({ ...point, value: 0 })), positions, timing);
+
+  if (paused) a.setAllEvents([new DataStopEvent(5.25), new DataStartEvent(5.75)]);
+  generate(a);
+  const speed = nativeSpeedRecording(a)!;
+  const intervals = speed.timing.intervals;
+
+  expect(intervals.every(interval => interval.end <= 1250 || interval.start >= 3000)).toBe(true);
+  expect(intervals[intervals.length - 1]).toMatchObject({ start: 5750, end: 6000 });
+  expect(activeRecordingDurationMs(intervals)).toBe(paused ? 3750 : 4250);
+  expect(nativeSpeedSummary(speed).average).toBeCloseTo(3.5, 10);
+  expect(nativeMovementClockIssues(a, DataLatitudeDegrees.type)).toHaveLength(1);
+});
+
+
+it('keeps independently verified cumulative rates on either side of one unresolved raw timestamp group', () => {
+  const a = activity(6000);
+
+  const observations = Array.from({ length: 25 }, (_, index) => ({ time: (index >= 8 && index < 12 ? Math.floor(index / 4) : Math.round(index / 4)) * 1000,
+    value: 3.5 * index / 4, evidence: { acquisitionPosition: index } }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, observations, { timestampPrecisionMs: 1000,
+    acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 250, periodDenominator: 1 } }));
+  generate(a);
+  const speed = nativeSpeedRecording(a)!;
+
+  expect(activeRecordingDurationMs(speed.timing.intervals)).toBe(4250);
+  expect(nativeSpeedSummary(speed).average).toBe(3.5);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(14.875);
+  expect(nativeMovementClockIssues(a, DataDistance.type)).toHaveLength(1);
+});
+
+it('retains independently recorded cumulative ownership over a tied repaired alternative', () => {
+  const a = activity(2000);
+
+  a.addStream(Stream.fromSamples(DataDistance.type, [{ time: 0, value: 0 }, { time: 1000, value: 2 },
+    { time: 1000, value: 100, origin: 'repaired' }, { time: 2000, value: 4 }]));
+  generate(a);
+  expect(samples(a, DataSpeed.type).map(sample => sample.value)).toEqual([2, 2]);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
+});
+
+it('uses shared clock-group boundaries when only longitude has a conflicting verified timestamp', () => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 250, periodDenominator: 1 } };
+
+  const positions = Array.from({ length: 25 }, (_, index) => ({ time: Math.round(index / 4) * 1000,
+    value: longitudeForMeters(3.5 * index / 4), evidence: { acquisitionPosition: index, sourceRecordId: index } }));
+
+  coordinates(a, positions.map(point => ({ ...point, value: 0 })), positions.map((point, index) => index >= 8 && index < 12 ? { ...point, time: 2000 } : point), timing);
+  generate(a);
+  const speed = nativeSpeedRecording(a)!;
+
+  expect(activeRecordingDurationMs(speed.timing.intervals)).toBe(4250);
+  expect(nativeGeographicDistance(a)).toBeCloseTo(14.875, 9);
+  expect(nativeSpeedSummary(speed).extrema[1]).toBeCloseTo(3.5, 9);
+  expect(nativeMovementClockIssues(a, DataLatitudeDegrees.type)).toHaveLength(0);
+  expect(nativeMovementClockIssues(a, DataLongitudeDegrees.type)).toHaveLength(1);
+});
+
+
+it('retains independently calculated pool-length distance without inferring an unsupported sensor speed', () => {
+  const a = new Activity(new Date(0), new Date(20000), ActivityTypes.Swimming, new Creator('Synthetic'));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, [{ time: 0, value: 0, origin: 'calculated' }, { time: 20000, value: 25, origin: 'calculated' }], { sourceId: 'fit:length' }));
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(25);
+  expect(a.hasStreamData(DataSpeed.type)).toBe(false);
 });

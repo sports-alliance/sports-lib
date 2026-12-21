@@ -281,3 +281,18 @@ it('evaluates near-stationary drift only when explicitly selected and does not i
   expect(nativeGeographicDistance(fitted)).toBeLessThan(nativeGeographicDistance(raw)!);
   expect(native(fitted, DataLatitudeDegrees.type).getSamples()).toEqual(native(raw, DataLatitudeDegrees.type).getSamples());
 });
+
+
+it.each([0.05, 0.1] as const)('regenerates fitted distance and speed on both timer edits (%s)', policy => {
+  const a = noisy(0.5, policy), fresh = noisy(0.5, policy);
+
+  generate(a);
+  const original = a.getDistance().getValue();
+  fresh.setAllEvents([new DataStopEvent(3.125), new DataStartEvent(7.375)]);
+  generate(fresh);
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(3.125), new DataStartEvent(7.375)]));
+  expect(a.getDistance().getValue()).toBe(fresh.getDistance().getValue());
+  expect(native(a, DataSpeed.type).getSamples()).toEqual(native(fresh, DataSpeed.type).getSamples());
+  a.editAndRecalculate(() => a.setAllEvents([]));
+  expect(a.getDistance().getValue()).toBe(original);
+});

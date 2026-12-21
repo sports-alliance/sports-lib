@@ -30,6 +30,7 @@ import { DataBatteryCharge } from '../data/data.battery-charge';
 import { DataBatteryConsumption } from '../data/data.battery-consumption';
 import { DataBatteryLifeEstimation } from '../data/data.battery-life-estimation';
 import { DataDistance } from '../data/data.distance';
+import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataActivityTypes } from '../data/data.activity-types';
 import { DataDeviceNames } from '../data/data.device-names';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
@@ -45,7 +46,7 @@ const scoringStats = [DataTrainingStressScore.type, DataTrainingStressScoreMetho
 const extraRules = [
   { sources: [DataPower.type], targets: powerDerivedStats },
   { sources: [DataPower.type, DataHeartRate.type, DataSpeed.type, DataAltitude.type, DataDistance.type], targets: scoringStats },
-  { sources: [DataTimerTime.type], targets: [...powerDerivedStats, ...scoringStats, DataMovingTime.type, DataPause.type] },
+  { sources: [DataTimerTime.type], targets: [...powerDerivedStats, ...scoringStats, DataMovingTime.type, DataPause.type, DataDistance.type, DataGNSSDistance.type, DataSpeed.type] },
   { sources: [DataSpeed.type], targets: [DataMovingTime.type, DataPause.type] },
   { sources: [DataAltitude.type, DataAltitudeSmooth.type], targets: [DataAscent.type, DataDescent.type, DataStartAltitude.type, DataEndAltitude.type] },
   { sources: [DataLatitudeDegrees.type, DataLongitudeDegrees.type], targets: [DataStartPosition.type, DataEndPosition.type] },

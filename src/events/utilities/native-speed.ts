@@ -41,16 +41,25 @@ export function nativeSpeedSummary(speed: NativeSpeedRecording, range = speed.bo
 export function nativeMovingSeconds(speed: NativeSpeedRecording, threshold: number, range = speed.bounds): number | null {
   const intervals = speed.timing.intervals;
   let moving = 0, observed = false;
+  let run: RecordingWindow | undefined;
 
   for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
     const interval = intervals[index];
-    const overlap = shiftRecordingTime(Math.min(range.end, interval.end), -Math.max(range.start, interval.start));
+    const start = Math.max(range.start, interval.start), end = Math.min(range.end, interval.end);
 
-    if (overlap <= 0) continue;
+    if (end <= start) continue;
     observed = true;
 
-    if (interval.sample.value! > threshold) moving = shiftRecordingTime(moving, overlap);
+    if (interval.sample.value! <= threshold) continue;
+
+    if (run && start <= run.end) run.end = Math.max(run.end, end);
+    else {
+      if (run) moving = shiftRecordingTime(moving, shiftRecordingTime(run.end, -run.start));
+      run = { start, end };
+    }
   }
+
+  if (run) moving = shiftRecordingTime(moving, shiftRecordingTime(run.end, -run.start));
 
   return observed ? secondsFromMilliseconds(moving) : null;
 }

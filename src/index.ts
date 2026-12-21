@@ -19,6 +19,8 @@ export type { ActivityRecordingTimeline } from './activities/activity-recording-
 
 export type { ActivityCalculationStateJSON, SuuntoHeartRateSelectionJSON, ImportedHeartRateBoundary } from './activities/activity-editing';
 
+export type { CounterMovementAssociation, CounterMovementSource, CounterMovementState } from './events/utilities/native-counter-association';
+
 export type { RecordingWindow } from './streams/recording-transform';
 
 export type { ImportedFillTimesJSON } from './events/utilities/imported-sensor-fill-times';

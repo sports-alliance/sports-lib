@@ -729,3 +729,164 @@ it('preserves actual negative counters and ignores repaired anchors while rebasi
   expect(a.getStat(DataDistance.type)?.getValue()).toBe(6);
   expect(samples(a, DataDistance.type).map(sample => sample.value)).toEqual([-3, 0, 4, 6]);
 });
+
+function frontLoadedCounter(recordedSpeed: boolean, laps = false, genuine = false): Activity {
+  const a = activity(120000);
+  const times = [0, 276, ...Array.from({ length: 120 }, (_, index) => (index + 1) * 1000)];
+
+  coordinates(a, times.map(time => ({ time, value: 0 })), times.map(time => ({ time, value: longitudeForMeters(time * 10790.3 / 120000) })));
+  a.addStream(Stream.fromSamples(DataDistance.type, times.map(time => ({ time, value: genuine ? time * .002 : time === 0 ? 0 : 10790 }))));
+
+  if (recordedSpeed) a.addStream(Stream.fromSamples(DataSpeed.type, times.map(time => ({ time, value: 5 }))));
+
+  if (laps) {
+    a.addLap(new Lap(new Date(0), new Date(60000), 1, LapTypes.Manual));
+    a.addLap(new Lap(new Date(60000), new Date(120000), 2, LapTypes.Manual));
+  }
+
+  return a;
+}
+
+it.each([false, true])('derives consistent selected distance independently of measured speed and missing laps (%s)', recordedSpeed => {
+  for (const withLaps of [false, true]) {
+    const a = frontLoadedCounter(recordedSpeed, withLaps);
+
+    generate(a);
+    expect(a.getStat(DataDistance.type)?.getValue()).toBe(10790.3);
+    expect(a.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(recordedSpeed ? 5 : 10790.3 / 120, 7);
+
+    if (withLaps) expect(a.getLaps().map(row => row.getStat(DataDistance.type)?.getValue())).toEqual([5395.15, 5395.15]);
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+
+    if (recordedSpeed) restored.editAndRecalculate(() => restored.removeStream(DataSpeed.type));
+    restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(30), new DataStartEvent(60)]));
+    expect(restored.getStat(DataDistance.type)?.getValue()).toBeCloseTo(10790.3 * .75, 1);
+    expect(restored.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(10790.3 / 120, 7);
+    restored.editAndRecalculate(() => restored.setAllEvents([]));
+    expect(restored.getStat(DataDistance.type)?.getValue()).toBe(10790.3);
+    expect(restored.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(10790.3 / 120, 7);
+  }
+});
+
+it.each([[100, 60200], [10000, 70000], [60000, 119900]])('clips the independently selected geometry of a rejected counter (%s to %s)', (start, end) => {
+  const a = frontLoadedCounter(false);
+
+  a.setDistance(new DataDistance(10790));
+  generate(a);
+  a.cropPrecise({ start, end });
+  const expected = (end - start) * 10790.3 / 120000;
+
+  expect(a.getStat(DataDistance.type)?.getValue()).toBeCloseTo(expected, 1);
+  expect(samples(a, DataDistance.type).every(sample => sample.origin === 'recorded' && sample.value === 10790)).toBe(true);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(20), new DataStartEvent(30)]));
+  expect(restored.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(10790.3 / 120, 7);
+  restored.editAndRecalculate(() => restored.setAllEvents([]));
+  expect(restored.getStat(DataDistance.type)?.getValue()).toBeCloseTo(expected, 1);
+});
+
+it('binds counter assessment to native sources and rejects a changed verdict on reopening', () => {
+  for (const genuine of [false, true]) {
+    const a = frontLoadedCounter(true, true, genuine);
+
+    generate(a);
+    const json = JSON.parse(JSON.stringify(a.toJSON()));
+    const association = json.recording.calculationState.counterMovement;
+
+    expect(association.kind).toBe(genuine ? 'counter' : 'geographic');
+    association.kind = genuine ? 'geographic' : 'counter';
+    expect(() => EventImporterJSON.getActivityFromJSON(json)).toThrow('counter movement association');
+  }
+});
+
+it('reassesses a formerly rejected counter after an independent source replacement', () => {
+  const a = frontLoadedCounter(false, true);
+
+  generate(a);
+  a.editAndRecalculate(() => {
+    a.removeStream(DataDistance.type);
+    a.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 121 }, (_, index) => ({ time: index * 1000, value: index * 2 }))));
+  });
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(240);
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBe(2);
+});
+
+it.each([6, 11, 24, 30])('sums contiguous moving support on the same fractional timeline as the timer (%s Hz)', hz => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: hz } };
+  const points = Array.from({ length: 6 * hz + 1 }, (_, index) => ({ time: Math.round(index / hz) * 1000, value: 193 + 2 * index / hz, evidence: { acquisitionPosition: index } }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+  generate(a);
+  a.cropPrecise({ start: 1000 / (2 * hz), end: 6000 - 1000 / (2 * hz) });
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+  a.editAndRecalculate(() => a.setAllEvents([]));
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(a.getTimer()?.getValue());
+});
+
+it('retains the independent selected path after editing the generated GNSS stream, including native reopening', () => {
+  const a = frontLoadedCounter(true, true);
+
+  generate(a);
+  const gnss = a.getStream(DataGNSSDistance.type);
+
+  if (!isNativeStream(gnss)) throw new Error('Expected native geographic stream');
+  const midpoint = gnss.getSamples().find(sample => sample.time === 60000)!;
+
+  a.editAndRecalculate(() => gnss.updateSample?.(midpoint.id, 5340));
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+
+  for (const variant of [a, reopened]) {
+    variant.getLaps().forEach(row => row.removeStat(DataDistance.type));
+    variant.recalculate();
+    expect(variant.getLaps().map(row => row.getStat(DataDistance.type)?.getValue())).toEqual([5395.15, 5395.15]);
+  }
+});
+
+it('retains a corroborated rejected counter on native selection and reassesses if the verdict was removed', () => {
+  const a = frontLoadedCounter(true, true);
+
+  generate(a);
+  const json = JSON.parse(JSON.stringify(a.toJSON()));
+  delete json.recording.calculationState.counterMovement;
+  const reopened = EventImporterJSON.getActivityFromJSON(json);
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  reopened.editAndRecalculate(() => reopened.removeStream(DataSpeed.type));
+  expect(reopened.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(10790.3 / 120, 7);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  expect(selected.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(10790.3 / 120, 7);
+  expect(() => selected.setAllEvents([new DataStopEvent(30)])).toThrow('original native coordinates');
+});
+
+it('keeps exact moving time at the two separated verified fractional active runs', () => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 6 }, recordingSegments: [{ id: 1, start: 0, end: 6000 }] };
+  const points = Array.from({ length: 37 }, (_, index) => ({ time: Math.round(index / 6) * 1000, value: 193 + 2 * index / 6, evidence: { acquisitionPosition: index, segmentId: 1 } }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+  generate(a);
+  a.cropPrecise({ start: 333.3333333333333, end: 5666.666666666667 });
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(1.6666666666666667), new DataStartEvent(2.6666666666666665)]));
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(a.getTimer()?.getValue());
+});
+
+it('reassesses independently edited geographic evidence instead of reusing an old counter rejection', () => {
+  const a = frontLoadedCounter(false);
+
+  generate(a);
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(10790.3 / 120, 7);
+  const longitude = a.getStream(DataLongitudeDegrees.type);
+
+  if (!isNativeStream(longitude)) throw new Error('Expected native coordinates');
+  a.editAndRecalculate(() => longitude.replaceSamples?.(longitude.getSamples().map(sample => ({ ...sample, value: 0 }))));
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(10790 / .276, 6);
+});

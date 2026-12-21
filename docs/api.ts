@@ -184,6 +184,8 @@ export type { ActivityRecordingTimeline } from '../src/activities/activity-recor
 
 export type { ActivityCalculationStateJSON, SuuntoHeartRateSelectionJSON, ImportedHeartRateBoundary } from '../src/activities/activity-editing';
 
+export type { CounterMovementAssociation, CounterMovementSource, CounterMovementState } from '../src/events/utilities/native-counter-association';
+
 export type { RecordingWindow } from '../src/streams/recording-transform';
 
 export type { ImportedFillTimesJSON } from '../src/events/utilities/imported-sensor-fill-times';

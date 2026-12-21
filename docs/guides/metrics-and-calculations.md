@@ -590,8 +590,7 @@ Swim Pace (sec/100m) = 100 / Speed(m/s)
   endpoints, counter regressions and located pauses interrupt the calculation. A zero delta supplies valid supported
   stationary time. Conflicting verified-clock positions retain their original tied source group without movement
   support across the unresolved boundary; unaffected verified groups keep precise clocks. Repaired cumulative endpoints
-  cannot establish independent rate support. An independently corroborated front-loaded counter defect uses eligible
-  geographic speed while the reported cumulative distance is preserved. Recorded horizontal speed uses original native
+  cannot establish independent rate support. An independently corroborated front-loaded counter defect uses eligible geographic movement for generated interval rates and missing distance summaries. The original counter readings, directly supplied distance totals and recorded speed remain independently available. The assessment uses original source evidence and survives timer edits and precise cropping. Native JSON binds the assessment to the retained counter and coordinate observations; complete original recordings also independently verify it on reopening. Recorded horizontal speed uses original native
   support, including omission evidence. No universal speed ceiling, displacement cutoff or gap duration is applied. Existing saved results can be
   regenerated from retained native inputs; the new speed averages and moving time use supported elapsed duration.
 - Geographic fitting is experimental and opt-in through `streams.smooth.geographicSmoothing` in `ActivityParsingOptions`.

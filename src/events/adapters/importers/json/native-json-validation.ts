@@ -138,12 +138,19 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
   if (recording.calculationState !== undefined) {
     requireJSONRecord(recording.calculationState);
-    const { initialized, stale, changed, generatedStreams, geographic, counterSpeed, pendingTimerSupport, summaryOnlySpeed } = recording.calculationState;
+    const { initialized, stale, changed, generatedStreams, geographic, counterMovement, pendingTimerSupport, summaryOnlySpeed } = recording.calculationState;
 
-    if (initialized !== true && initialized !== false || stale !== true && stale !== false || counterSpeed !== undefined && counterSpeed !== true || summaryOnlySpeed !== undefined && summaryOnlySpeed !== true ||
+    if (initialized !== true && initialized !== false || stale !== true && stale !== false || summaryOnlySpeed !== undefined && summaryOnlySpeed !== true ||
       pendingTimerSupport !== undefined && (String(pendingTimerSupport) !== pendingTimerSupport || !stale)) throw new RangeError('Invalid native calculation state');
     validateNativeTypeList(changed);
     validateNativeTypeList(generatedStreams);
+
+    if (counterMovement !== undefined) {
+      requireJSONRecord(counterMovement);
+      requireJSONArray(counterMovement.inputs, 3);
+
+      for (const source of counterMovement.inputs) requireJSONRecord(source);
+    }
 
     if (geographic !== undefined) {
       requireJSONRecord(geographic);

@@ -1,3 +1,4 @@
+import { verifyOriginalCounterAssessment } from '../../../utilities/native-movement';
 import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-duration';
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries } from '../../../../stats/native-stat-metadata';
 import { storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
@@ -463,6 +464,7 @@ export class EventImporterJSON {
 
     if (recording) {
       restoreActivityCalculationState(activity, recording.calculationState, !!selection || !activity.getAllStreams().length);
+      verifyOriginalCounterAssessment(activity, recording.calculationState?.counterMovement);
     }
 
     if (options) {

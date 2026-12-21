@@ -1,3 +1,5 @@
+import { recordingTimeline } from './activity-recording-timeline';
+import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation, type CounterMovementState, type CounterMovementSource } from '../events/utilities/native-counter-association';
 import { shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform } from '../streams/recording-transform';
 import type { SampleValidity } from '../streams/native-stream';
@@ -61,7 +63,7 @@ interface ActivityState {
   heartRateBoundary?: ImportedHeartRateBoundary;
   lastTimerSupport?: string;
   geographic?: ActivityCalculationStateJSON['geographic'];
-  counterSpeed?: true;
+  counterMovement?: CounterMovementState;
   summaryOnlySpeed?: true;
 }
 
@@ -130,13 +132,23 @@ export function ownsGeographicOutput(activity: ActivityInterface, type: string):
 export function recordCounterSpeedCalculation(activity: ActivityInterface): void {
   const owner = state(activity);
 
-  owner.counterSpeed = true;
+  owner.counterMovement = { ...owner.counterMovement, kind: 'counter-speed' };
 
   if (owner.geographic?.outputs.includes(DataSpeed.type)) {
     const outputs = owner.geographic.outputs.filter(type => type !== DataSpeed.type);
 
     owner.geographic = { ...owner.geographic, outputs };
   }
+}
+
+/** Once assessed, the raw source decision survives timer changes and lifecycle
+ * clipping. Only independent source changes permit a new assessment. */
+export function counterMovementSource(activity: ActivityInterface): CounterMovementSource | undefined {
+  return states.get(activity)?.counterMovement?.kind;
+}
+
+export function recordCounterAssessment(activity: ActivityInterface, rejected: boolean): void {
+  state(activity).counterMovement = { kind: rejected ? 'geographic' : 'counter' };
 }
 
 /** An import with no original movement can derive an activity speed from
@@ -220,7 +232,7 @@ export function recordGeographicCalculation(activity: ActivityInterface, policy:
 
   owner.geographic = { policy, outputs: [...new Set([...(current?.policy === policy ? current.outputs : []), ...outputs])] };
 
-  if (outputs.includes(DataSpeed.type)) owner.counterSpeed = undefined;
+  if (outputs.includes(DataSpeed.type) && owner.counterMovement?.kind === 'counter-speed') owner.counterMovement = { ...owner.counterMovement, kind: 'counter' };
 }
 
 /** Preparation may add derived values but never reports those writes as consumer edits. */
@@ -294,7 +306,7 @@ function removeGeneratedTiming(event: EventInterface): void {
 /** Selective recordings can retain derived movement for display and summaries.
  * Their original source must be present before changing its eligible timing. */
 function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState, replaced: ReadonlySet<string> = new Set()): string | undefined {
-  if (!owner.geographic && !owner.counterSpeed) return undefined;
+  if (!owner.geographic && owner.counterMovement?.kind !== 'counter-speed' && owner.counterMovement?.kind !== 'geographic') return undefined;
   const attached = activity.getAllStreams();
   const hasNative = (type: string) => attached.some(stream => stream.type === type && hasNativeRecording(stream));
 
@@ -310,7 +322,10 @@ function unavailableMovementSource(activity: ActivityInterface, owner: ActivityS
   if (owner.geographic && (!hasNative(DataLatitudeDegrees.type) || !hasNative(DataLongitudeDegrees.type)) && owner.geographic.outputs.some(retained))
     return 'Changing timer support requires the original native coordinates';
 
-  if (owner.counterSpeed && !hasNative(DataDistance.type) && retained(DataSpeed.type)) return 'Changing timer support requires the original native distance';
+  if (owner.counterMovement?.kind === 'geographic' && (!hasNative(DataLatitudeDegrees.type) || !hasNative(DataLongitudeDegrees.type)) && retained(DataDistance.type))
+    return 'Changing timer support requires the original native coordinates';
+
+  if (owner.counterMovement?.kind === 'counter-speed' && !hasNative(DataDistance.type) && retained(DataSpeed.type)) return 'Changing timer support requires the original native distance';
 
   return undefined;
 }
@@ -321,7 +336,7 @@ function retireMovementOwnership(activity: ActivityInterface, owner: ActivitySta
   const coordinatesChanged = changes.has(DataLatitudeDegrees.type) || changes.has(DataLongitudeDegrees.type);
   const counterChanged = changes.has(DataDistance.type), speedChanged = changes.has(DataSpeed.type);
   const attached = activity.getAllStreams();
-  const needsSpeedAssociation = owner.counterSpeed || owner.geographic?.outputs.includes(DataSpeed.type);
+  const needsSpeedAssociation = owner.counterMovement?.kind === 'counter-speed' || owner.geographic?.outputs.includes(DataSpeed.type);
 
   const speedTypes = needsSpeedAssociation ? affectedStreamAndStatTypes(new Set([DataSpeed.type])).types : undefined;
 
@@ -337,7 +352,9 @@ function retireMovementOwnership(activity: ActivityInterface, owner: ActivitySta
     owner.geographic = { ...owner.geographic, outputs };
   }
 
-  if (counterChanged || speedChanged || cleared || speedDisposed) owner.counterSpeed = undefined;
+  if (counterChanged || cleared || coordinatesChanged && (owner.counterMovement?.kind !== 'geographic' ||
+    attached.some(stream => stream.type === DataLatitudeDegrees.type) && attached.some(stream => stream.type === DataLongitudeDegrees.type))) owner.counterMovement = undefined;
+  else if ((speedChanged || speedDisposed) && owner.counterMovement?.kind === 'counter-speed') owner.counterMovement = { ...owner.counterMovement, kind: 'counter' };
 }
 
 function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, clearSharedFill = false): void {
@@ -442,7 +459,9 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const selected = prior?.rrHeartRateSelected;
   const boundary = prior?.heartRateBoundary;
   const geographic = prior?.geographic && { policy: prior.geographic.policy, outputs: prior.geographic.outputs.slice() };
-  const counterSpeed = prior?.counterSpeed;
+  const sourceClock = recordingTimeline(source);
+  const clipped = !!transform?.rebaseDistance || !!transform?.targetBounds || !!transform?.window && (transform.window.start !== sourceClock.start || transform.window.end !== sourceClock.end);
+  const counterMovement: CounterMovementState | undefined = prior?.counterMovement && { ...prior.counterMovement, retained: clipped ? true : prior.counterMovement.retained };
   const summaryOnlySpeed = prior?.summaryOnlySpeed;
   const unavailable = prior && unavailableMovementSource(source, prior);
   const pending = unavailable && prior?.lastTimerSupport !== undefined && prior.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(source)) ? unavailable : undefined;
@@ -453,7 +472,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     retainInstructions(target, clone);
     owner.generatedStreams = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.geographic = geographic && { policy: geographic.policy, outputs: geographic.outputs.slice() };
-    owner.counterSpeed = counterSpeed;
+    owner.counterMovement = counterMovement && { ...counterMovement };
 
     if (clone || source === target) owner.summaryOnlySpeed = summaryOnlySpeed;
     owner.rrHeartRateSelected = selected;
@@ -889,8 +908,8 @@ export interface ActivityCalculationStateJSON {
   generatedStreams: string[];
   /** Applied geographic policy and its independently generated output families. */
   geographic?: { policy: GeographicSmoothing; outputs: string[] };
-  /** Counter-derived speed ownership may outlive the selected source stream. */
-  counterSpeed?: true;
+  /** Independent counter-source assessment and any dependent speed ownership. */
+  counterMovement?: CounterMovementAssociation;
   /** Prior support is retained only when an unsupported direct timer mutation is pending. */
   pendingTimerSupport?: string;
   /** Original file had independent lap speed summaries and no movement stream. */
@@ -909,7 +928,7 @@ export function activityCalculationStateToJSON(activity: ActivityInterface): Act
 
   const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: hasStaleCalculations(activity), changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
 
-  if (owner.counterSpeed) json.counterSpeed = true;
+  if (owner.counterMovement) json.counterMovement = counterMovementAssociation(activity, owner.counterMovement, owner.generatedStreams);
 
   if (owner.summaryOnlySpeed) json.summaryOnlySpeed = true;
 
@@ -958,10 +977,19 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
     json.geographic.outputs.some(type => available.has(type) && !owner.generatedStreams.has(type)))) throw new RangeError('Invalid native geographic calculation association');
   owner.geographic = json.geographic ? { policy: json.geographic.policy, outputs: json.geographic.outputs.slice() } : inferred;
   const speed = activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
-  const counterSpeed = speed && isNativeStream(speed) && owner.generatedStreams.has(DataSpeed.type) && speed.getNativeTimingEvidence()?.sourceId === 'calculated:cumulative-distance';
+  const speedSource = speed && isNativeStream(speed) && owner.generatedStreams.has(DataSpeed.type) ? speed.getNativeTimingEvidence()?.sourceId : undefined;
 
-  if (json.counterSpeed && speed && !counterSpeed) throw new RangeError('Invalid native counter speed association');
-  owner.counterSpeed = json.counterSpeed || counterSpeed ? true : undefined;
+  const inferredCounter = speedSource === 'calculated:cumulative-distance' ? 'counter-speed' :
+    speedSource?.startsWith('calculated:geographic-speed:counter-fallback') && geographicStreamPolicy(speedSource) !== undefined ? 'geographic' : undefined;
+
+  const declaredCounter = json.counterMovement && validateCounterMovementAssociation(activity, json.counterMovement, owner.generatedStreams, summaryOnly);
+
+  if (declaredCounter && inferredCounter && declaredCounter.kind !== inferredCounter || declaredCounter?.kind === 'counter-speed' && speed && !inferredCounter)
+    throw new RangeError('Invalid native counter movement association');
+
+  if (!declaredCounter && inferredCounter === 'geographic' && ![DataDistance.type, DataLatitudeDegrees.type, DataLongitudeDegrees.type].every(type =>
+    activity.getAllStreams().some(stream => stream.type === type && hasNativeRecording(stream)))) throw new RangeError('Missing native counter movement association');
+  owner.counterMovement = declaredCounter ?? (inferredCounter === 'counter-speed' ? { kind: inferredCounter } : undefined);
   owner.summaryOnlySpeed = json.summaryOnlySpeed;
 }
 

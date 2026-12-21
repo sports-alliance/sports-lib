@@ -26,6 +26,8 @@ export interface MovementCrop {
   resolvedTimes?: ReadonlyMap<SampleId, number>;
   /** Original counter streams rebase each independent monotonic section. */
   counterSource?: { sourceId?: string; sensorId?: string };
+  /** Rejected counters retain their authentic readings without interpolation or rebasing. */
+  preserveDistance?: true;
 }
 
 function contains(time: number, window?: RecordingWindow): boolean {
@@ -201,7 +203,7 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
     retained.push(retainShiftedAcquisition(sample, shifted, options));
   }
 
-  if (transform.rebaseDistance && (type === DataDistance.type || type === DataGNSSDistance.type)) {
+  if (transform.rebaseDistance && !movementCrop?.preserveDistance && (type === DataDistance.type || type === DataGNSSDistance.type)) {
     const position = (sample: NativeSample) => {
       const resolved = resolvedTimes?.get(sample.id);
 

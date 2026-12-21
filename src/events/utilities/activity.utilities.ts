@@ -1046,14 +1046,16 @@ export class ActivityUtilities {
 
   private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
     if (!isEditingRecalculation(activity) || pendingRecordingChanges(activity).has(DataPower.type) || pendingRecordingChanges(activity).has(DataTimerTime.type)) this.invalidateCalculatedPower(activity);
-    this.generateMissingStreams(activity);
+    const needDistance = !activity.getStat(DataDistance.type) || activity.getLaps().some(lap => !lap.getStat(DataDistance.type));
+    const generatedDistance = this.generateMissingStreamsInternal(activity, needDistance);
+
     this.fixAbnormalStreamData(activity);
     const power = activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null;
 
     const needHeartRateAverage = !activity.getStat(DataHeartRateAvg.type) || activity.getLaps().some(lap => !lap.getStat(DataHeartRateAvg.type));
     const heart = heartRateRecording(activity, needHeartRateAverage, power?.active);
     const speed = nativeSpeedRecording(activity, power?.active ?? heart?.active);
-    const distance = activity.getLaps().some(lap => !lap.getStat(DataDistance.type)) ? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null;
+    const distance = needDistance ? generatedDistance ?? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null;
 
     this.generateMissingStatsForActivity(activity, power, heart, speed, distance);
     hydrateMissingSpeedDerivedStats(activity);
@@ -1231,12 +1233,12 @@ export class ActivityUtilities {
   }
 
   public static generateMissingStreams(activity: ActivityInterface): void {
-    return trackActivityGeneration(activity, () => withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsInternal(activity))));
+    trackActivityGeneration(activity, () => withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsInternal(activity))));
   }
 
-  private static generateMissingStreamsInternal(activity: ActivityInterface): void {
-    // Compute missing streams
-    this.generateMissingStreamsForActivity(activity);
+  private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false): NativeDistanceRecording | null {
+    // Compute missing streams and share the selected displacement calculation.
+    const distance = this.generateMissingStreamsForActivityInternal(activity, needDistance);
 
     // Always include derived base streams (like Pace), but conditionally include unit variants
     const includeUnitVariants = !activity.parseOptions || activity.parseOptions.generateUnitStreams;
@@ -1247,6 +1249,8 @@ export class ActivityUtilities {
         includeUnitVariants
       })
     );
+
+    return distance;
   }
 
   /** Aggregates child summaries; timer/elapsed/moving totals require finite nonnegative values on every leg.
@@ -3610,10 +3614,14 @@ export class ActivityUtilities {
    * @param activity
    */
   public static generateMissingStreamsForActivity(activity: ActivityInterface): ActivityInterface {
-    return trackActivityGeneration(activity, () => withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsForActivityInternal(activity))));
+    return trackActivityGeneration(activity, () => withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => {
+      this.generateMissingStreamsForActivityInternal(activity);
+
+      return activity;
+    })));
   }
 
-  private static generateMissingStreamsForActivityInternal(activity: ActivityInterface): ActivityInterface {
+  private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false): NativeDistanceRecording | null {
     // Create derived primitive streams which will be needed for others streams & stats computations
     this.createDerivedStreams(activity);
 
@@ -3625,7 +3633,7 @@ export class ActivityUtilities {
     // Fill supported non-distance display streams.
     this.addMissingDataToStreams(activity);
 
-    const movement = generateNativeMovement(activity);
+    const movement = generateNativeMovement(activity, needDistance);
     const coordinates = activity.hasStreamData(DataLatitudeDegrees.type) && activity.hasStreamData(DataLongitudeDegrees.type);
     const recordedDistance = activity.hasStreamData(DataDistance.type) ? activity.getStream(DataDistance.type) : undefined;
 
@@ -3723,7 +3731,7 @@ export class ActivityUtilities {
       activity.addStream(rightStanceBalanceTimeStream);
     }
 
-    return activity;
+    return movement.distance;
   }
 
   /**

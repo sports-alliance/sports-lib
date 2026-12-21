@@ -195,24 +195,27 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   active = activeRecordingSegments(activity), eligible: (value: number) => boolean = () => true): NativeMeasurementTiming {
   const timing = stream.getNativeTimingEvidence();
   const original = stream.getSamples();
-  const owners = ordinaryDurationOwners(original);
   const issues: NativeTimingIssue[] = [];
-  const resolved = timing?.acquisitionClock?.verified ? owners.map(sample => acquisitionPoint(sample, timing, issues)) : undefined;
+  const resolved = original.map(sample => acquisitionPoint(sample, timing, issues));
+
+  // Distinct verified acquisition positions can share a rounded source clock
+  // value. Resolve the real clock before applying ordinary tied-field ownership.
+  if (resolved.some((point, index) => index > 0 && point.time < resolved[index - 1].time)) resolved.sort((left, right) => left.time - right.time);
+  const owners = ordinaryDurationOwners(resolved, point => point.sample.validity);
   const breaks: RecordingWindow[] = Array.from(timing?.discontinuities ?? []);
   const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
   let latestExtentEnd = -Infinity;
 
   for (const extent of extents.values()) latestExtentEnd = Math.max(latestExtentEnd, extent.end);
 
-  for (const sample of original) {
-    if (sample.evidence?.discontinuityBefore) breaks.push({ start: sample.time, end: sample.time });
+  for (const point of resolved) {
+    if (point.sample.evidence?.discontinuityBefore) breaks.push({ start: point.time, end: point.time });
   }
 
   let sourceSegment: string | number | undefined;
 
-  for (const [index, sample] of owners.entries()) {
-    const point = resolved?.[index] ?? { sample, time: sample.time };
-    const id = sample.evidence?.segmentId;
+  for (const point of owners) {
+    const sample = point.sample, id = sample.evidence?.segmentId;
 
     if (sourceSegment !== undefined && id !== undefined && id !== sourceSegment) breaks.push({ start: point.time, end: point.time });
 
@@ -252,8 +255,8 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
     records.clear();
   };
 
-  for (const [ordinal, sample] of owners.entries()) {
-    const point = resolved?.[ordinal] ?? { sample, time: sample.time };
+  for (const point of owners) {
+    const sample = point.sample;
     const id = sample.evidence?.segmentId, extent = id === undefined ? undefined : extents.get(id);
     const valid = validValue(sample, eligible);
 

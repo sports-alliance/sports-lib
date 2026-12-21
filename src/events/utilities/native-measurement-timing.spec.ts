@@ -55,6 +55,7 @@ it('requires independent terminal context, including exact fractional short cont
 
 it('uses the verified rational 6 Hz acquisition clock without moving recorded timestamps', () => {
   const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 6 };
+
   const samples = sequence(180, 1).map(position => ({ time: Math.round(position * 1000 / 6), value: 250, evidence: { acquisitionPosition: position } }));
   const { leg, stream } = activity(30000, samples, { acquisitionClock: clock, timestampPrecisionMs: 1, nominalFrequencyHz: 6 });
   const timing = calculate(leg, stream);
@@ -257,7 +258,6 @@ it('uses corroborated acquisition positions without treating an unverified decla
   expect(timing.sourceTiming?.acquisitionClock).toBeUndefined();
 });
 
-
 it('separates structural recording groups without creating an artificial timer pause', () => {
   const samples = [...sequence(4, 1000).map(time => ({ time, value: 100, evidence: { segmentId: 'first' } })),
     ...sequence(4, 1000, 5000).map(time => ({ time, value: 200, evidence: { segmentId: 'second' } }))];
@@ -307,4 +307,81 @@ it('keeps a longer confirmed loss and subsequent recovered delivery independentl
   expect(timing.issues.filter(issue => issue.kind === 'missing')).toEqual([{ kind: 'missing', start: 40000, end: 44000, missingCount: 3, periodMs: 1000 }]);
   expect(timing.issues.filter(issue => issue.kind === 'recovered-delivery')).toEqual([{ kind: 'recovered-delivery', start: 52000, end: 56000, periodMs: 1000, observationCount: 4 }]);
   expect(timing.intervals.find(interval => interval.sample.time === 55100)).toMatchObject({ start: 53000, end: 54000 });
+});
+
+it('separates a local unresolved loss from the sustained later rate transition', () => {
+  const times = [...sequence(41, 250), 10500, 10750, ...sequence(61, 1000, 11000)];
+  const { leg, stream } = activity(71000, points(times));
+  const timing = calculate(leg, stream);
+
+  expect(duration(timing)).toBe(70000);
+  expect(timing.issues.filter(issue => issue.kind === 'rate-transition')).toEqual([{ kind: 'rate-transition', start: 11000, end: 12000, periodMs: 250, nextPeriodMs: 1000 }]);
+  expect(timing.intervals.find(interval => interval.start === 12000)?.end).toBe(13000);
+});
+
+it.each([false, true])('resolves verified acquisition positions before rounded timestamp ownership (explicit=%s)', explicit => {
+  const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 250, periodDenominator: 1 };
+
+  const samples = sequence(8, 1).map(position => ({ time: Math.round(position / 4) * 1000, value: position + 100,
+    evidence: { acquisitionPosition: position, interval: explicit ? { direction: 'starting' as const, durationMs: 250 } : undefined } }));
+
+  const { leg, stream } = activity(2000, samples, { acquisitionClock: clock, timestampPrecisionMs: 1000 });
+  const timing = calculate(leg, stream);
+
+  expect(duration(timing)).toBe(2000);
+  expect(timing.intervals.map(interval => interval.sample.value)).toEqual(samples.map(sample => sample.value));
+  expect(timing.intervals.map(interval => interval.start)).toEqual(sequence(8, 250));
+  expect(stream.getSamples().map(sample => sample.time)).toEqual(samples.map(sample => sample.time));
+});
+
+it('keeps final supplied ownership only for genuine ties on the resolved acquisition clock', () => {
+  const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 250, periodDenominator: 1 };
+
+  const samples = [{ time: 0, value: 100, evidence: { acquisitionPosition: 0 } }, { time: 0, value: 200, evidence: { acquisitionPosition: 1 } },
+    { time: 0, value: 0, evidence: { acquisitionPosition: 1 } }, { time: 0, value: null, evidence: { acquisitionPosition: 1 } }];
+
+  const { leg, stream } = activity(500, samples, { acquisitionClock: clock, timestampPrecisionMs: 1000 });
+  const timing = calculate(leg, stream);
+
+  expect(timing.intervals.map(interval => [interval.start, interval.sample.value])).toEqual([[0, 100], [250, 0]]);
+  expect(stream.getSamples()).toHaveLength(4);
+});
+
+it('rejects recovered support across a contrary acquisition-position gap inside the delivery block', () => {
+  const times = [...sequence(11, 1000), 13100, 13101, 13102, ...sequence(15, 1000, 14000)];
+  const samples = times.map((time, index) => ({ time, value: 200, evidence: { acquisitionPosition: index < 12 ? index : index + 1 } }));
+  const { leg, stream } = activity(28000, samples, { nominalFrequencyHz: 1 });
+  const timing = calculate(leg, stream);
+
+  expect(timing.issues.find(issue => issue.kind === 'recovered-delivery')).toBeUndefined();
+  expect(timing.issues.filter(issue => issue.kind === 'missing').map(issue => issue.missingCount)).toEqual([1]);
+  expect(duration(timing)).toBeLessThan(28000);
+  expect(timing.intervals.find(interval => interval.sample.time === 13100)?.end).toBeLessThan(13101);
+});
+
+it('places a structural boundary on the verified acquisition clock rather than the rounded timestamp', () => {
+  const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 6 };
+
+  const samples = sequence(12, 1).map(position => ({ time: Math.round(position * 1000 / 6), value: 250,
+    evidence: { acquisitionPosition: position, discontinuityBefore: position === 1 } }));
+
+  const { leg, stream } = activity(2000, samples, { acquisitionClock: clock, timestampPrecisionMs: 1 });
+  const timing = calculate(leg, stream);
+
+  expect(duration(timing)).toBeCloseTo(2000, 7);
+  expect(timing.intervals[0].end).toBe(1000 / 6);
+  expect(timing.intervals[1].start).toBe(1000 / 6);
+  expect(timing.intervals[0].run).not.toBe(timing.intervals[1].run);
+});
+
+it('preserves confirmed loss during a partially missing long compressed delivery', () => {
+  const times = sequence(601, 1000);
+
+  for (let offset = 1; offset <= 12; offset++) times[100 + offset] = 112100 + offset - 1;
+  const { leg, stream } = activity(600000, points(times.filter((_, index) => index !== 101)));
+  const timing = calculate(leg, stream);
+
+  expect(timing.issues.filter(issue => issue.kind === 'rate-transition')).toEqual([]);
+  expect(timing.issues.filter(issue => issue.kind === 'missing').map(issue => issue.missingCount)).toEqual([1]);
+  expect(duration(timing)).toBeLessThan(600000);
 });

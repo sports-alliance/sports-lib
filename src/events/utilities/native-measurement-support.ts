@@ -1,4 +1,4 @@
-import type { NativeSample } from '../../streams/native-stream';
+import type { NativeSample, SampleValidity } from '../../streams/native-stream';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import type { RecordingWindow } from '../../streams/recording-transform';
 
@@ -6,14 +6,14 @@ import type { RecordingWindow } from '../../streams/recording-transform';
  * A missing-only position retains its timing evidence, but an omitted field
  * cannot replace a supplied field at the same timestamp. HR and raw beats
  * have their own duplicate and integration rules and must keep their observations. */
-export function ordinaryDurationOwners(samples: readonly NativeSample[]): NativeSample[] {
-  const owners: NativeSample[] = [];
+export function ordinaryDurationOwners<T extends { time: number }>(samples: readonly T[], validity: (sample: T) => SampleValidity): T[] {
+  const owners: T[] = [];
 
   for (const sample of samples) {
     const previous = owners[owners.length - 1];
 
     if (previous?.time !== sample.time) owners.push(sample);
-    else if (sample.validity !== 'missing' || previous.validity === 'missing') owners[owners.length - 1] = sample;
+    else if (validity(sample) !== 'missing' || validity(previous) === 'missing') owners[owners.length - 1] = sample;
   }
 
   return owners;

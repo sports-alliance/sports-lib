@@ -94,7 +94,7 @@ it('requires a fresh ordinary point after a fractional pause and excludes the te
   leg.addStream(stream);
   leg.setAllEvents([new DataStopEvent(20.5), new DataStartEvent(40.5)]);
   const segments = activeRecordingSegments(leg);
-  const samples = ordinaryDurationOwners(stream.getSamples());
+  const samples = ordinaryDurationOwners(stream.getSamples(), sample => sample.validity);
   const eligible = samples.map(sample => measurementSupport(sample, segments, sample.time + 1000));
 
   expect(duration(segments)).toBe(40000);
@@ -117,7 +117,7 @@ it('resolves exact ordinary ties without losing native observations or treating 
   ]);
 
   const source = stream.getSamples();
-  const owners = ordinaryDurationOwners(source);
+  const owners = ordinaryDurationOwners(source, sample => sample.validity);
   const segments = activeRecordingSegments(activity(5000));
 
   expect(owners.map(({ id, value, validity }) => [id, value, validity])).toEqual([

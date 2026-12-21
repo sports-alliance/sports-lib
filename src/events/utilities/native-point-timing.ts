@@ -117,6 +117,44 @@ function sourcePositionCount(point: TimingPoint, next: TimingPoint): number | un
   return left !== undefined && right !== undefined ? right - left : undefined;
 }
 
+function blockSequence(points: readonly TimingPoint[], start: number, end: number) {
+  let missing = 0, conflict = false, complete = true;
+
+  for (let index = start; index < end; index++) {
+    const count = sourcePositionCount(points[index], points[index + 1]);
+
+    if (count === undefined) {
+      complete = false;
+      continue;
+    }
+
+    if (count > 1) missing += count - 1;
+    else if (count <= 0) conflict = true;
+  }
+
+  return { missing, conflict, complete };
+}
+
+/** An explicitly missing position prevents support from covering the whole
+ * observed separation, even when subsequent delivery times are compressed. */
+function unrecoveredStep(point: TimingPoint, next: TimingPoint, period: number, supportedPeriod: number, conflict: boolean,
+  visit: PointSupportVisitor): void {
+  const count = sourcePositionCount(point, next);
+
+  if (count !== undefined && count <= 0) return;
+  const elapsed = next.time - point.time;
+
+  if ((count === undefined || count === 1) && periodCount(elapsed, period) === 1 && !conflict) {
+    pushSupport(visit, point, point.time, next.time, supportedPeriod);
+
+    return;
+  }
+
+  const duration = Math.min(supportedPeriod, shiftRecordingTime(next.time, -point.time) / Math.max(1, count ?? 1));
+
+  pushSupport(visit, point, point.time, Math.min(next.time, shiftRecordingTime(point.time, duration)), supportedPeriod);
+}
+
 function confirmedNewPeriod(times: readonly number[], index: number, previous: number): number | undefined {
   const anchor = index + 1;
   const after = guardedPeriod(times, anchor, Math.min(times.length - 1, anchor + PERIOD_CONTEXT));
@@ -202,21 +240,20 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
     detailedConflict ||= conflict;
     const sequencePeriod = declared ?? period;
 
-    if (sourceCount !== undefined && sourceCount > 1 && periodCount(elapsed, sequencePeriod) === sourceCount) {
-      const end = Math.min(next.time, shiftRecordingTime(point.time, Math.min(sequencePeriod, supportedPeriod)));
-      pushSupport(visit, point, point.time, end, Math.min(sequencePeriod, supportedPeriod));
-      issues.push({ kind: 'missing', start: end, end: next.time, missingCount: sourceCount - 1, periodMs: sequencePeriod });
-      index++;
+    if (sourceCount !== undefined && sourceCount <= 0) {
+      issues.push({ kind: 'source-conflict', start: point.time, end: next.time, periodMs: sequencePeriod });
+      terminalContextStart = ++index;
       settled = 0;
       continue;
     }
 
-    if (sourceCount !== undefined && (sourceCount <= 0 || periodCount(elapsed, sequencePeriod) !== sourceCount) && !detailedConflict)
+    if (sourceCount !== undefined && periodCount(elapsed, sequencePeriod) !== sourceCount && !detailedConflict)
       issues.push({ kind: 'source-conflict', start: point.time, end: next.time, periodMs: sequencePeriod });
 
     if (periodCount(elapsed, period) === 1) {
-      const end = conflict ? Math.min(next.time, shiftRecordingTime(point.time, supportedPeriod)) : next.time;
-      pushSupport(visit, point, point.time, end, supportedPeriod);
+      unrecoveredStep(point, next, period, supportedPeriod, conflict, visit);
+
+      if (sourceCount !== undefined && sourceCount > 1) issues.push({ kind: 'missing', start: point.time, end: next.time, missingCount: sourceCount - 1, periodMs: supportedPeriod });
       index++;
       settled++;
 
@@ -233,9 +270,11 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
     const changed = legacyPeriod === undefined ? confirmedNewPeriod(times, index, period) : undefined;
     // A compressed burst can superficially look like a faster rate. Test its
     // independent recovery evidence before interpreting it as a transition.
-    const delivery = periodCount(elapsed, period) > 1 && (changed === undefined || changed < period) ? deliveryBlock(times, index, period) : undefined;
+    const delivery = periodCount(elapsed, period) > 1 && (changed === undefined || changed < period || (sourceCount ?? 0) > 1) ? deliveryBlock(times, index, period) : undefined;
+    const sequence = delivery ? blockSequence(points, index, delivery.end) : undefined;
+    const knownLoss = (delivery?.missingCount ?? 0) > 0 || (sequence?.missing ?? 0) > 0 || (sourceCount ?? 0) > 1;
 
-    if (changed !== undefined && !delivery?.recovered) {
+    if (changed !== undefined && !delivery?.recovered && !knownLoss && !sequence?.conflict) {
       const shortest = Math.min(supportedPeriod, changed);
       const end = Math.min(next.time, shiftRecordingTime(point.time, shortest));
       pushSupport(visit, point, point.time, end, shortest);
@@ -251,32 +290,42 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
     }
 
     const block = delivery ?? deliveryBlock(times, index, period);
+    const source = sequence ?? blockSequence(points, index, block.end);
+    let nextIndex = block.end;
 
-    if (block.recovered && !conflict && legacyPeriod === undefined) {
+    if (block.recovered && source.missing === 0 && !source.conflict && !conflict && legacyPeriod === undefined) {
       const intervals = recoveredSupport(times, index, block.end);
-
       const local = period;
       intervals.forEach((interval, offset) => pushSupport(visit, points[index + offset], interval.start, interval.end, local));
       issues.push({ kind: 'recovered-delivery', start: point.time, end: times[block.end], periodMs: period, observationCount: intervals.length });
 
       if (timing?.sourceId?.startsWith('suunto:')) noteRepetitions(points, index, block.end, issues);
     } else {
-      for (let member = index; member < block.end; member++) {
-        const reading = points[member], following = points[member + 1];
-
-        const end = periodCount(following.time - reading.time, period) === 1 && !conflict ? following.time :
-          Math.min(following.time, shiftRecordingTime(reading.time, supportedPeriod));
-
-        pushSupport(visit, reading, reading.time, end, supportedPeriod);
+      // An unresolved block must not consume a later independently supported
+      // rate. A corroborated loss or compressed recovery is kept together.
+      if (!block.recovered && !(block.missingCount && block.missingCount > 0) && !source.missing && !source.conflict && legacyPeriod === undefined) {
+        for (let member = index + 1; member < block.end; member++) {
+          if (periodCount(times[member + 1] - times[member], period) !== 1 && confirmedNewPeriod(times, member, period) !== undefined) {
+            nextIndex = member;
+            break;
+          }
+        }
       }
 
-      terminalContextStart = block.end;
-      issues.push(block.missingCount !== undefined && block.missingCount > 0 ?
-        { kind: 'missing', start: point.time, end: times[block.end], missingCount: block.missingCount, periodMs: period } :
-        { kind: 'unresolved-timing', start: point.time, end: times[block.end], periodMs: period });
+      for (let member = index; member < nextIndex; member++) unrecoveredStep(points[member], points[member + 1], period, supportedPeriod, conflict, visit);
+
+      terminalContextStart = nextIndex;
+      const missingCount = source.complete || source.missing > 0 ? source.missing : nextIndex === block.end ? block.missingCount : undefined;
+
+      if (source.conflict || (source.complete || source.missing > 0) && block.missingCount !== undefined && source.missing !== block.missingCount)
+        issues.push({ kind: 'source-conflict', start: point.time, end: times[nextIndex], periodMs: period });
+
+      issues.push(missingCount !== undefined && missingCount > 0 ?
+        { kind: 'missing', start: point.time, end: times[nextIndex], missingCount, periodMs: period } :
+        { kind: 'unresolved-timing', start: point.time, end: times[nextIndex], periodMs: period });
     }
 
-    index = block.end;
+    index = nextIndex;
     settled = 0;
   }
 

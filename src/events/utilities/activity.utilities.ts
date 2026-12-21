@@ -1,7 +1,7 @@
 import { compatibilityGridLength } from '../../activities/activity-recording-timeline';
 import { cropActivity } from '../../activities/activity-lifecycle';
 import { recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
-import { shiftRecordingTime } from '../../streams/recording-clock';
+import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
@@ -19,7 +19,7 @@ import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, g
 import { normalizeIntervals } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveEfforts } from './native-power-curve';
 import { resolvedScoringDuration } from './tss/scoring-duration';
-import { completeScoringCoverage, meetsCoverageRequirement, secondsFromMilliseconds } from './tss/coverage-comparison';
+import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { getHeartRateSamplesWithoutPauses } from './tss/hr-tss-samples';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';

@@ -1,5 +1,6 @@
 import type { ActivityInterface } from './activity.interface';
 import { recordingTimeline } from './activity-recording-timeline';
+import { shiftRecordingTime } from '../streams/recording-clock';
 import type { DataEvent } from '../data/data.event';
 import { DataStartEvent } from '../data/data.start-event';
 import { isTimerEventType, timerEventTime } from './timer-event-clock';
@@ -47,4 +48,10 @@ function timerSegments(events: readonly DataEvent[], bounds: RecordingWindow, co
   if (running && bounds.end > start) segments.push({ start, end: bounds.end });
 
   return segments;
+}
+
+
+/** Sum located active duration using the original decimal recording clock. */
+export function activeRecordingDurationMs(segments: readonly RecordingWindow[]): number {
+  return segments.reduce((sum, segment) => shiftRecordingTime(sum, shiftRecordingTime(segment.end, -segment.start)), 0);
 }

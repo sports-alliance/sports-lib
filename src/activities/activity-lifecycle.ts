@@ -1,4 +1,4 @@
-import { shiftRecordingTime } from '../streams/recording-clock';
+import { secondsFromMilliseconds, shiftRecordingTime } from '../streams/recording-clock';
 import { nativeStatMetadata } from '../stats/native-stat-metadata';
 import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
@@ -11,7 +11,7 @@ import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, inten
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
-import { activeRecordingSegments } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime } from './timer-event-clock';
 import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
@@ -297,9 +297,9 @@ function clearWindowStats(activity: ActivityInterface): void {
 }
 
 function setCroppedTiming(activity: ActivityInterface, duration: number, sourceActive: number | null | undefined, sourceSpan: number, hadTimers: boolean): void {
-  const elapsed = duration / 1000;
+  const elapsed = secondsFromMilliseconds(duration);
   activity.addStat(new DataElapsedTime(elapsed));
-  const independent = sourceActive !== null && (hadTimers || sourceActive === undefined || sourceActive === sourceSpan / 1000);
+  const independent = sourceActive !== null && (hadTimers || sourceActive === undefined || sourceActive === secondsFromMilliseconds(sourceSpan));
 
   if (!independent) {
     fileActiveDuration.set(activity, null);
@@ -307,11 +307,11 @@ function setCroppedTiming(activity: ActivityInterface, duration: number, sourceA
     return;
   }
 
-  const timer = hadTimers ? activeRecordingSegments(activity).reduce((sum, segment) => sum + segment.end - segment.start, 0) / 1000 : elapsed;
+  const timer = hadTimers ? secondsFromMilliseconds(activeRecordingDurationMs(activeRecordingSegments(activity))) : elapsed;
   fileActiveDuration.set(activity, timer);
   activity.addStat(new DataDuration(timer));
   activity.addStat(new DataTimerTime(timer));
-  activity.addStat(new DataPause(elapsed - timer));
+  activity.addStat(new DataPause(shiftRecordingTime(elapsed, -timer)));
 }
 
 /** Legacy grid crop and precise crop use the same validated before-replacement path. */
@@ -331,9 +331,14 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   validateReplacements(sourceStreams, streams);
   const events = cropEvents(activity, window, clock);
   const evidence = prepareEvidence(activity, transform);
-  const active = fileActiveDuration.has(activity) ? fileActiveDuration.get(activity) : activity.getTimer()?.getValue() ?? activity.getDuration()?.getValue();
+  const suppliedTimer = precise && isGeneratedStat(activity, DataTimerTime.type) ? undefined : activity.getTimer()?.getValue();
+  const suppliedDuration = precise && isGeneratedStat(activity, DataDuration.type) ? undefined : activity.getDuration()?.getValue();
+  const active = fileActiveDuration.has(activity) ? fileActiveDuration.get(activity) : suppliedTimer ?? suppliedDuration;
   const dive = precise ? activity.getDiveSourceRecords() : undefined;
-  const hadTimers = activity.getAllEvents().some(event => isTimerEventType(event.getType()));
+
+  const hadTimers = precise ? ownedEvents(activity, clock).some(({ event, time }) => isTimerEventType(event.getType()) && Number.isFinite(time)) :
+    activity.getAllEvents().some(event => isTimerEventType(event.getType()));
+
   const whole = start === clock.start && end === clock.end;
   const retainedStart = shiftRecordingTime(Math.max(start, clock.start), -start);
   const retainedEnd = shiftRecordingTime(Math.min(end, clock.end), -start);
@@ -419,11 +424,11 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     if (precise && !whole) {
       setCroppedTiming(activity, duration, active, shiftRecordingTime(clock.end, -clock.start), hadTimers);
       requalifyCroppedHeartRate(activity);
-    } else if (!whole && !hadTimers && active === shiftRecordingTime(clock.end, -clock.start) / 1000) {
+    } else if (!whole && !hadTimers && active === secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start))) {
       // Legacy cropping preserves its historical summaries. Retain the known
       // continuous timer separately so a later precise crop uses the new bounds.
       const retained = recordingTimeline(activity);
-      fileActiveDuration.set(activity, shiftRecordingTime(retained.end, -retained.start) / 1000);
+      fileActiveDuration.set(activity, secondsFromMilliseconds(shiftRecordingTime(retained.end, -retained.start)));
     }
 
     recalculate?.();

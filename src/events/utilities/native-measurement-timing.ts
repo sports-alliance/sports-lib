@@ -1,5 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import type { NativeStreamInterface } from '../../streams/stream.interface';
 import type { Stream } from '../../streams/stream';
@@ -352,7 +352,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   flush(finalBound);
   corroborateSnapshots(activity, issues);
 
-  return { observations: resolved, supportSegments: observationSegments, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: active.reduce((sum, segment) => shiftRecordingTime(sum, shiftRecordingTime(segment.end, -segment.start)), 0), sourceTiming: timing };
+  return { observations: resolved, supportSegments: observationSegments, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing };
 }
 
 

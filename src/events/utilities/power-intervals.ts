@@ -8,11 +8,10 @@ import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid
 import { Stream } from '../../streams/stream';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { shiftRecordingTime } from '../../streams/recording-clock';
+import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { nativeExtremaWithin, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
 import { firstOverlappingSegment } from './native-measurement-support';
 import { resolvedScoringDuration } from './tss/scoring-duration';
-import { secondsFromMilliseconds } from './tss/coverage-comparison';
 
 export interface PowerIntervals {
   timing: NativeMeasurementTiming;

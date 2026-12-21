@@ -363,3 +363,40 @@ it('keeps scoped omitted rows local and intact through crop, transfer and native
     expect(ActivityUtilities.getPowerCoverage(item)).toEqual(ActivityUtilities.getPowerCoverage(cropped));
   }
 });
+
+it.each([false, true])('crops precise elapsed timing independently of synthesized statistics (generated first=%s)', generatedFirst => {
+  const a = activity(51006.125, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 51006.125 } } }]);
+
+  a.removeStat(DataTimerTime.type);
+
+  if (generatedFirst) generate(a);
+  a.cropPrecise({ start: 0, end: 50000 });
+  expect(coverage(a)).toMatchObject({ durationSeconds: 50, coveredDurationSeconds: 50, observedWorkKilojoules: 12.5 });
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(12.5);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'POWER', score: 1.4, estimated: false });
+});
+
+it.each([false, true])('retains exact fractional crop timer and complete work (located pause=%s)', paused => {
+  const a = activity(65000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 65000 } } }], undefined, paused ? 59.999993 : 65);
+
+  if (paused) {
+    a.addEvent(new DataStopEvent(40));
+    a.addEvent(new DataStartEvent(45.000007));
+  }
+
+  a.cropPrecise({ start: 250, end: 60250.005 });
+  const timer = paused ? 54.999998 : 60.000005;
+
+  expect(a.getStat(DataTimerTime.type)?.getValue()).toBe(timer);
+  expect(coverage(a)).toMatchObject({ durationSeconds: timer, coveredDurationSeconds: timer, coverageRatio: 1 });
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(timer * 0.25, 10);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'POWER', estimated: false });
+});
+
+it('retains the exact 80% threshold after a fractional precise crop', () => {
+  const a = activity(65000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 48250.0032 } } }]);
+
+  a.cropPrecise({ start: 250, end: 60250.004 });
+  expect(coverage(a)).toMatchObject({ durationSeconds: 60.000004, coveredDurationSeconds: 48.0000032 });
+  expect(evaluate(a).automatic).toMatchObject({ method: 'POWER', estimated: true, score: 1.7 });
+});

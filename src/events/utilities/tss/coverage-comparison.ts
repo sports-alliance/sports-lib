@@ -23,11 +23,3 @@ export function meetsCoverageRequirement(coveredMs: number, activeMs: number, sc
 export function completeScoringCoverage(coveredMs: number, activeMs: number, scoringSeconds: number): boolean {
   return scoringSeconds > 0 && coveredMs === activeMs && compareProducts(activeMs, 1, scoringSeconds, 1000) === 0;
 }
-
-/** Convert a decimal recording offset to seconds with one final rounding. */
-export function secondsFromMilliseconds(milliseconds: number): number {
-  if (Number.isInteger(milliseconds)) return milliseconds / 1000;
-  const { coefficient, scale } = exactDecimal(milliseconds);
-
-  return Number(`${coefficient}e${-scale - 3}`);
-}

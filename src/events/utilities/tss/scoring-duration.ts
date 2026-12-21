@@ -4,9 +4,8 @@ import { DataMovingTime } from '../../../data/data.moving-time';
 import { DataPause } from '../../../data/data.pause';
 import { DataTimerTime } from '../../../data/data.timer-time';
 import { recordingTimeline } from '../../../activities/activity-recording-timeline';
-import { shiftRecordingTime } from '../../../streams/recording-clock';
+import { secondsFromMilliseconds, shiftRecordingTime } from '../../../streams/recording-clock';
 import { isGeneratedStat } from '../../../stats/generated-stat-ownership';
-import { secondsFromMilliseconds } from './coverage-comparison';
 import { fileActiveDuration } from './tss-evaluation';
 
 function finiteStat(activity: ActivityInterface, type: string): number | null {

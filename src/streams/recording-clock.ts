@@ -60,3 +60,11 @@ function decimalSum(time: number, shift: number): number {
 
   return Number(`${exact.coefficient}e${-exact.scale}`);
 }
+
+/** Convert a decimal recording offset to seconds with one final rounding. */
+export function secondsFromMilliseconds(milliseconds: number): number {
+  if (!Number.isFinite(milliseconds) || Number.isInteger(milliseconds)) return milliseconds / 1000;
+  const { coefficient, scale } = exactDecimal(milliseconds);
+
+  return Number(`${coefficient}e${-scale - 3}`);
+}

@@ -5,6 +5,9 @@ import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataPower } from '../../../../data/data.power';
+import { DataPowerWork } from '../../../../data/data.power-work';
+import { DataTimerTime } from '../../../../data/data.timer-time';
+import { fileFunctionalThresholdPower } from '../../../utilities/tss/tss-evaluation';
 import { DataSpeed, DataSpeedKilometersPerHour } from '../../../../data/data.speed';
 import { DataCadence } from '../../../../data/data.cadence';
 import { hasNativeRecording, isInternalStream } from '../../../../streams/stream-views';
@@ -376,4 +379,21 @@ it.each([undefined, [DataHeartRate.type]])('retains continuous GPX timing throug
       expect(native(mixed, DataHeartRate.type).getSamples()).toEqual(native(direct, DataHeartRate.type).getSamples());
     }
   }
+});
+
+
+it('preserves verified continuous GPX timing with long fractional endpoints through a 58-second crop', async () => {
+  const start = Date.UTC(2026, 0, 1, 10, 0, 0);
+
+  const xml = gpx(Array.from({ length: 66 }, (_, index) => point(new Date(start + index * 1000).toISOString().replace('.000Z', index === 65 ? '.000010Z' : '.000005Z'),
+    'lat="1" lon="2"', '', '<power>250</power>')));
+
+  const a = await activity(xml, [DataPower.type]);
+
+  fileFunctionalThresholdPower.set(a, 250);
+  a.cropPrecise!({ start: 0, end: 58000 });
+  expect(a.getStat(DataTimerTime.type)?.getValue()).toBe(58);
+  expect(ActivityUtilities.getPowerCoverage(a)).toMatchObject({ durationSeconds: 58, coveredDurationSeconds: 58, coverageRatio: 1 });
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(14.5);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(a).automatic).toMatchObject({ method: 'POWER', estimated: false });
 });

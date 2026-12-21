@@ -1,4 +1,7 @@
 import { interpolateLengthDistance } from '../../../../streams/pool-length-projection';
+import { activeRecordingDurationMs, activeRecordingSegments } from '../../../../activities/active-recording-timeline';
+import { secondsFromMilliseconds } from '../../../../streams/recording-clock';
+import { clipMeasurementWindow } from '../../../utilities/native-measurement-support';
 import { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import { getFitSummaryPowerBalance } from './fit-power-balance';
 import { DataPowerBalanceLeft } from '../../../../data/data.power-balance-left';
@@ -1064,6 +1067,8 @@ export class EventImporterFIT {
     const samples: any[] = [];
     const laps = sessionObject.laps as any[];
     const poolLength = this.getPoolLengthMeters(sessionObject);
+    const activeSegments = activeRecordingSegments(activity);
+    const activityStart = +activity.startDate;
     const activeCounts = new Map<number, number>();
     laps.forEach((lap, index) => activeCounts.set(index + 1,
       (lap.lengths || []).filter((length: any) => this.getSwimLengthType(length.length_type) === 'active').length));
@@ -1092,11 +1097,23 @@ export class EventImporterFIT {
       }
       const chronologicalEnd = this.getBoundedSwimLengthEndDate(length, lengthStartDate, activity, lap);
       const timer = this.getNumericValue(length.total_timer_time);
-      // Keep the existing active-timer sampling interval for paused lengths.
-      // A longer/contradictory timer must never extend the chronological bounds.
-      const lengthEndDate = new Date(Math.min(+chronologicalEnd,
-        timer !== null && timer >= 0 ? +lengthStartDate + timer * 1000 : +chronologicalEnd));
-      const duration = (+lengthEndDate - +lengthStartDate) / 1000;
+
+      const timerEnd = Math.min(+chronologicalEnd,
+        timer !== null && timer >= 0 ? +lengthStartDate + timer * 1000 : +chronologicalEnd);
+      // When located timer events explain the independently reported length
+      // timer, its measurement describes the full chronological length. Native
+      // calculations clip its active overlap once. Unlocated timer totals
+      // retain the established bounded active-timer sampling convention.
+
+      const window = { start: +lengthStartDate - activityStart, end: +chronologicalEnd - activityStart };
+
+      const reconciled = timer !== null && timer > 0 && timerEnd < +chronologicalEnd &&
+        timer === secondsFromMilliseconds(activeRecordingDurationMs(clipMeasurementWindow(window, activeSegments)));
+
+      const lengthEndDate = reconciled ? chronologicalEnd : new Date(timerEnd);
+      const durationMs = +lengthEndDate - +lengthStartDate;
+      const duration = secondsFromMilliseconds(durationMs);
+
       if (duration <= 0 || duration > options.maxActivityDurationDays * 24 * 60 * 60) {
         if (this.getSwimLengthType(length.length_type) === 'active') distanceKnown = false;
         continue;
@@ -1120,8 +1137,8 @@ export class EventImporterFIT {
           lengthSegment,
           lengthStart: index === 0,
           lengthEnd: index === streamLength - 1,
-          lengthDurationMs: duration * 1000,
-          distance: distanceKnown ? interpolateLengthDistance(distance, lengthMeters!, offsetMs, duration * 1000) : undefined,
+          lengthDurationMs: durationMs,
+          distance: distanceKnown ? interpolateLengthDistance(distance, lengthMeters!, offsetMs, durationMs) : undefined,
           speed: idle ? 0 : length.avg_speed ?? lap.avg_speed,
           cadence: idle ? 0 : length.avg_cadence ?? length.avg_swimming_cadence ?? lap.avg_cadence,
           heart_rate: completeOwnership ? length.avg_heart_rate || lap.avg_heart_rate : undefined

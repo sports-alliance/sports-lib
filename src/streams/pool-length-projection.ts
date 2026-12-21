@@ -1,13 +1,19 @@
-import type { NativeSample } from './native-stream';
+import type { NativeSample, SampleOrigin, SampleEvidence } from './native-stream';
 
 /** FIT length projections use the same endpoint arithmetic during import and validation. */
 export function interpolateLengthDistance(start: number, meters: number, offsetMs: number, durationMs: number): number {
   return start + meters * offsetMs / durationMs;
 }
 
+/** The generated length source still owns its support when independent record
+ * samples are retained in the same stream. The per-observation source survives
+ * mixed recordings with their original record-level timing declaration. */
+export function isLengthDerivedSample(origin: SampleOrigin, evidence?: SampleEvidence, sourceId?: string): boolean {
+  return (origin === 'calculated' || origin === 'edited') && (evidence?.sourceId ?? sourceId) === 'fit:length';
+}
+
 function lengthSamplesForProjection(samples: readonly NativeSample[], sourceId?: string): NativeSample[] {
-  return samples.filter(sample => sample.origin === 'calculated' && sample.validity === 'valid' &&
-    (sourceId === 'fit:length' || sample.evidence?.sourceId === 'fit:length'));
+  return samples.filter(sample => sample.origin === 'calculated' && sample.validity === 'valid' && isLengthDerivedSample(sample.origin, sample.evidence, sourceId));
 }
 
 function sameCalculatedValue(left: number | null, right: number | null): boolean {

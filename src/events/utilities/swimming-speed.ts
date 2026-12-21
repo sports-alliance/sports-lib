@@ -9,7 +9,6 @@ import { nativeExtremaWithin, nativeIntervalSummary, nativeMeasurementTiming, ty
 export interface SwimmingSpeedRecording {
   timing: NativeMeasurementTiming;
   bounds: RecordingWindow;
-  lengthDerived: boolean;
 }
 
 /** Pool length estimates own their explicit intervals. Original open-water
@@ -20,15 +19,12 @@ export function nativeSwimmingSpeed(activity: ActivityInterface, active?: readon
 
   if (!stream || !isNativeStream(stream) || !hasNativeRecording(stream)) return null;
   const timing = nativeMeasurementTiming(activity, stream, active, value => value >= 0);
-  const lengthDerived = timing.sourceTiming?.sourceId === 'fit:length';
 
-  if (lengthDerived) timing.intervals = timing.intervals.filter(interval => !!interval.sample.evidence?.interval);
-
-  return { timing, bounds: recordingTimeline(activity), lengthDerived };
+  return { timing, bounds: recordingTimeline(activity) };
 }
 
 export function swimmingSpeedSummary(speed: SwimmingSpeedRecording, range = speed.bounds) {
   const summary = nativeIntervalSummary(speed.timing.intervals, range);
 
-  return { average: summary.average, extrema: speed.lengthDerived ? summary.extrema : nativeExtremaWithin(speed.timing, speed.bounds, range, value => value >= 0) };
+  return { average: summary.average, extrema: speed.timing.lengthDerived ? summary.extrema : nativeExtremaWithin(speed.timing, speed.bounds, range, value => value >= 0) };
 }

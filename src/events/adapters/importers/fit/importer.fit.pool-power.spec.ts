@@ -21,13 +21,17 @@ const field = (number: number, value: number, baseType = B.Uint8) => ({
 });
 const start = FitEncoder.toFitTimestamp(new Date('2026-01-01T10:00:00Z'));
 
-type Observation = { second: number; power?: number; hr?: number; cadence?: number };
+type Observation = { second: number; power?: number; hr?: number; cadence?: number; speed?: number };
 
 async function pool(
   records: Observation[],
   options: {
     laps?: number;
     lengthCadence?: number;
+    lengthSpeeds?: readonly number[];
+    lengthHeartRates?: readonly number[];
+    lengthTimers?: readonly number[];
+    pauseStart?: number;
     sessions?: number;
     overlap?: boolean;
     truncateLengths?: boolean;
@@ -48,15 +52,16 @@ async function pool(
         field(253, start + record.second, B.Uint32),
         ...(record.power === undefined ? [] : [field(7, record.power, B.Uint16)]),
         ...(record.hr === undefined ? [] : [field(3, record.hr)]),
-        ...(record.cadence === undefined ? [] : [field(4, record.cadence)])
+        ...(record.cadence === undefined ? [] : [field(4, record.cadence)]),
+        ...(record.speed === undefined ? [] : [field(6, record.speed, B.Uint16)])
       ],
       1
     );
   if (options.paused)
     for (const [second, type] of [
       [0, 0],
-      [40, 1],
-      [60, 0],
+      [options.pauseStart ?? 40, 1],
+      [(options.pauseStart ?? 40) + 20, 0],
       [120, 4]
     ]) {
       encoder.writeMessage(21, [field(253, start + second, B.Uint32), field(0, 0, B.Enum), field(1, type, B.Enum)], 5);
@@ -66,6 +71,8 @@ async function pool(
     for (let lap = 0; lap < laps; lap++) {
       const seconds = 120 / laps,
         duration = options.truncateLengths ? seconds - 20 : seconds;
+
+      const timer = options.lengthTimers?.[lap] ?? duration;
       encoder.writeMessage(
         101,
         [
@@ -73,8 +80,8 @@ async function pool(
           field(253, from + lap * seconds + duration, B.Uint32),
           field(2, from + lap * seconds, B.Uint32),
           field(3, duration * 1000, B.Uint32),
-          field(4, duration * 1000, B.Uint32),
-          field(6, 1000, B.Uint16),
+          field(4, timer * 1000, B.Uint32),
+          field(6, options.lengthSpeeds?.[lap] ?? 1000, B.Uint16),
           ...(options.lengthCadence === undefined ? [] : [field(9, options.lengthCadence)]),
           field(12, 1, B.Enum)
         ],
@@ -87,8 +94,9 @@ async function pool(
           field(253, from + (lap + 1) * seconds, B.Uint32),
           field(2, from + lap * seconds, B.Uint32),
           field(7, seconds * 1000, B.Uint32),
-          field(8, seconds * 1000, B.Uint32),
+          field(8, options.lengthTimers ? timer * 1000 : seconds * 1000, B.Uint32),
           field(9, 2500, B.Uint32),
+          ...(options.lengthHeartRates ? [field(15, options.lengthHeartRates[lap])] : []),
           field(32, 1, B.Uint16),
           field(35, session * laps + lap, B.Uint16)
         ],
@@ -104,7 +112,7 @@ async function pool(
         field(5, 5, B.Enum),
         field(6, 17, B.Enum),
         field(7, 120000, B.Uint32),
-        field(8, options.paused ? 100000 : 120000, B.Uint32),
+        field(8, options.lengthTimers ? options.lengthTimers.reduce((sum, timer) => sum + timer, 0) * 1000 : options.paused ? 100000 : 120000, B.Uint32),
         field(9, laps * 2500, B.Uint32),
         field(25, session * laps, B.Uint16),
         field(26, laps, B.Uint16),
@@ -362,4 +370,49 @@ it('retains generated pool stream order when a recorded sensor is merged into a 
   const estimated = (await pool([], options)).getFirstActivity();
   const mixed = (await pool([{ second: 5, cadence: 80 }, { second: 65, cadence: 90 }], options)).getFirstActivity();
   expect(mixed.getAllStreams().map(stream => stream.type)).toEqual(estimated.getAllStreams().map(stream => stream.type));
+});
+
+it.each([undefined, 3000, 65535])('preserves generated length speed at a tied FIT record (%s raw speed)', async speed => {
+  for (const includeTypes of [undefined, [DataSpeed.type]]) {
+    const a = (await pool(speed === undefined ? [] : [{ second: 0, speed }], { truncateLengths: true, lengthSpeeds: [1000, 2000],
+      parse: { streams: { includeTypes }, tss: { overrides: { thresholdSwimSpeed: 2 } } } })).getFirstActivity();
+
+    const stream = a.getStream(DataSpeed.type);
+
+    if (!isNativeStream(stream)) throw new Error('Expected native pool speed');
+    expect(stream.getSamples().filter(sample => sample.origin === 'calculated').map(sample => sample.evidence?.interval?.durationMs)).toEqual([40000, 40000]);
+    expect(stream.getSamples().filter(sample => sample.origin === 'recorded')).toHaveLength(speed === undefined ? 0 : 1);
+    expect(a.getStat('Average Speed')?.getValue()).toBe(1.5);
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(a).automatic).toMatchObject({ method: 'SWIM_PACE', score: 1.4 });
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(reopened);
+    expect(reopened.getStat('Average Speed')?.getValue()).toBe(1.5);
+    expect(ActivityUtilities.evaluateTrainingStressScoreWithSwimThreshold(reopened, 2).automatic).toMatchObject({ method: 'SWIM_PACE', score: 1.4 });
+  }
+});
+
+it.each([20, 40, undefined])('reconciles independent length timers with located pause at %s without deducting it twice', async pauseStart => {
+  for (const includeTypes of [undefined, [DataSpeed.type, DataHeartRate.type]]) {
+    const a = (await pool([], { paused: pauseStart !== undefined, pauseStart, lengthTimers: [40, 60], lengthSpeeds: [1000, 2000], lengthHeartRates: [120, 160],
+      parse: { streams: { includeTypes }, tss: { overrides: { thresholdSwimSpeed: 2, lactateThresholdHR: 160 } } } })).getFirstActivity();
+
+    const speed = a.getStream(DataSpeed.type), heart = a.getStream(DataHeartRate.type);
+
+    if (!isNativeStream(speed) || !isNativeStream(heart)) throw new Error('Expected native length intervals');
+    const expected = [pauseStart === undefined ? 40000 : 60000, 60000];
+
+    for (const stream of [speed, heart]) expect(stream.getSamples().map(sample => sample.evidence?.interval?.durationMs)).toEqual(expected);
+    expect(a.getStat('Average Speed')?.getValue()).toBe(1.6);
+    expect(a.getStat('Average Heart Rate')?.getValue()).toBe(144);
+    const evaluation = ActivityUtilities.getTrainingStressScoreEvaluations(a);
+
+    expect(evaluation.automatic).toMatchObject({ method: 'SWIM_PACE', score: 1.4 });
+    expect(evaluation.hr).toMatchObject({ method: 'HR', score: 2.1 });
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(reopened);
+    expect(reopened.getStat('Average Speed')?.getValue()).toBe(1.6);
+    expect(reopened.getStat('Average Heart Rate')?.getValue()).toBe(144);
+  }
 });

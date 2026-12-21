@@ -100,3 +100,95 @@ it('keeps independently recorded pool sensors from extending length-derived spee
   if (!(source instanceof Stream)) throw new Error('Expected native pool speed');
   expect(source.getSamples().map(sample => sample.origin)).toEqual(['calculated', 'calculated', 'calculated']);
 });
+
+it.each(['starting', 'ending'] as const)('retains explicit %s length ownership through record ties, edits and transfers', direction => {
+  for (const streamSource of ['fit:length', 'fit:record']) {
+    for (const validity of ['valid', 'invalid'] as const) {
+      const a = new Activity(new Date(0), new Date(120000), ActivityTypes.Swimming, new Creator('Synthetic'));
+      a.setTimer(new DataTimerTime(120));
+
+      const mixedSamples = (values: number[], alternative: number): NativeSampleInput[] => values.flatMap((value, index) => {
+        const time = index * 60000 + (direction === 'starting' ? 0 : 40000);
+
+        return [
+          { time, value, origin: 'calculated', evidence: { sourceId: streamSource === 'fit:record' ? 'fit:length' : undefined,
+            sourceRecordId: index, interval: { direction, durationMs: 40000 } } },
+          { time, value: alternative, validity, origin: 'recorded', evidence: { sourceId: 'fit:record', sourceRecordId: index } }
+        ];
+      });
+
+      const speed = Stream.fromSamples(DataSpeed.type, mixedSamples([1, 2], 9), { sourceId: streamSource });
+      const hr = Stream.fromSamples(DataHeartRate.type, mixedSamples([120, 160], 220), { sourceId: streamSource });
+
+      a.addStream(speed);
+      a.addStream(hr);
+      generate(a);
+
+      const check = (activity: Activity, edited = false) => {
+        expect(activity.getStat(DataSpeedAvg.type)?.getValue()).toBe(edited ? 2.5 : 1.5);
+        expect(activity.getStat(DataSpeedMax.type)?.getValue()).toBe(edited ? 3 : 2);
+        expect(activity.getStat(DataHeartRateAvg.type)?.getValue()).toBe(edited ? 145 : 140);
+        expect(activity.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
+        const speedStream = activity.getStream(DataSpeed.type), hrStream = activity.getStream(DataHeartRate.type);
+
+        if (!(speedStream instanceof Stream) || !(hrStream instanceof Stream)) throw new Error('Expected native pool streams');
+        expect(speedStream.getSamples()).toHaveLength(4);
+        expect(hrStream.getSamples()).toHaveLength(4);
+      };
+
+      check(a);
+      expect(ActivityUtilities.evaluateTrainingStressScoreWithSwimThreshold(a, 2).automatic).toMatchObject({ method: 'SWIM_PACE', score: 1.4 });
+      expect(() => a.editAndRecalculate(() => {
+        speed.updateSample(speed.getSamples()[0].id, 3);
+        throw new Error('rollback');
+      })).toThrow('rollback');
+      check(a);
+      a.editAndRecalculate(() => {
+        for (const sample of speed.getSamples().filter(sample => sample.evidence?.interval)) speed.updateSample(sample.id, sample.value! + 1);
+
+        for (const sample of hr.getSamples().filter(sample => sample.evidence?.interval)) hr.updateSample(sample.id, Math.max(130, sample.value!));
+      });
+      check(a, true);
+      const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type, DataHeartRate.type] } }));
+
+      if (!(reopened instanceof Activity)) throw new Error('Expected a native activity');
+      check(reopened, true);
+      check(reopened.clone(), true);
+
+      for (const alignment of ['relative', 'absolute'] as const) {
+        const start = alignment === 'relative' ? 10000 : 0;
+        const destination = new Activity(new Date(start), new Date(start + 120000), ActivityTypes.Swimming, new Creator('Synthetic'));
+        destination.transferStreamsFrom(reopened, { alignment });
+        check(destination, true);
+      }
+    }
+  }
+});
+
+it('rounds an exactly balanced fractional crop of four explicit HR lengths consistently', () => {
+  const a = new Activity(new Date(0), new Date(80000), ActivityTypes.Swimming, new Creator('Synthetic'));
+
+  a.addStream(Stream.fromSamples(DataHeartRate.type, [120, 121, 120, 121].map((value, index) => ({
+    value, time: index * 20000, origin: 'calculated', evidence: { interval: { direction: 'starting', durationMs: 20000 }, sourceRecordId: index }
+  })), { sourceId: 'fit:length' }));
+  a.setTimer(new DataTimerTime(80));
+  generate(a);
+  a.cropPrecise({ start: 5192.7, end: 74807.3 });
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(121);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+  expect(reopened.getStat(DataHeartRateAvg.type)?.getValue()).toBe(121);
+});
+
+it('keeps independently owned explicit lengths meeting at the same timestamp', () => {
+  const a = new Activity(new Date(0), new Date(80000), ActivityTypes.Swimming, new Creator('Synthetic'));
+
+  a.addStream(Stream.fromSamples(DataSpeed.type, [
+    { time: 40000, value: 1, origin: 'calculated', evidence: { interval: { direction: 'ending', durationMs: 40000 }, sourceRecordId: 0 } },
+    { time: 40000, value: 2, origin: 'calculated', evidence: { interval: { direction: 'starting', durationMs: 40000 }, sourceRecordId: 1 } },
+    { time: 40000, value: 9, origin: 'recorded', evidence: { sourceId: 'fit:record' } }
+  ], { sourceId: 'fit:length' }));
+  a.setTimer(new DataTimerTime(80));
+  generate(a);
+  expect(a.getStat(DataSpeedAvg.type)?.getValue()).toBe(1.5);
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBe(2);
+});

@@ -1,10 +1,13 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { DataSpeed } from '../../data/data.speed';
+import { DataHeartRate } from '../../data/data.heart-rate';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import type { NativeStreamInterface } from '../../streams/stream.interface';
 import type { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
+import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
 import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, ordinaryDurationOwners } from './native-measurement-support';
@@ -32,6 +35,8 @@ export interface NativeMeasurementTiming {
   activeDurationMs: number;
   /** Declarations and counters are preserved separately from inferred local periods. */
   sourceTiming?: NativeTimingEvidence;
+  /** Explicit pool lengths own the generated metric independently of sensor alternatives. */
+  lengthDerived: boolean;
 }
 
 interface Candidate extends NativeMeasurementInterval {
@@ -194,13 +199,18 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   active: readonly RecordingWindow[] = activeRecordingSegments(activity), eligible: (value: number) => boolean = () => true): NativeMeasurementTiming {
   const timing = stream.getNativeTimingEvidence();
   const original = stream.getSamples();
+
+  const lengthDerived = timing?.sourceId === 'fit:length' || (stream.type === DataSpeed.type || stream.type === DataHeartRate.type) &&
+    original.some(sample => !!sample.evidence?.interval && isLengthDerivedSample(sample.origin, sample.evidence));
+
   const issues: NativeTimingIssue[] = [];
-  const resolved = original.map(sample => acquisitionPoint(sample, timing, issues));
+  const scoped = lengthDerived ? original.filter(sample => !!sample.evidence?.interval && isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId)) : original;
+  const resolved = scoped.map(sample => lengthDerived ? { sample, time: sample.time } : acquisitionPoint(sample, timing, issues));
 
   // Distinct verified acquisition positions can share a rounded source clock
   // value. Resolve the real clock before applying ordinary tied-field ownership.
   if (resolved.some((point, index) => index > 0 && point.time < resolved[index - 1].time)) resolved.sort((left, right) => left.time - right.time);
-  const owners = ordinaryDurationOwners(resolved, point => point.sample.validity);
+  const owners = lengthDerived ? resolved : ordinaryDurationOwners(resolved, point => point.sample.validity);
   const breaks: RecordingWindow[] = Array.from(timing?.discontinuities ?? []);
   const invalidity: RecordingWindow[] = [];
   const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
@@ -231,7 +241,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   }
 
   for (const range of timing?.discontinuities ?? []) issues.push({ kind: 'discontinuity', ...range });
-  const rowClocks = sourceRowClocks(resolved, timing);
+  const rowClocks = lengthDerived ? undefined : sourceRowClocks(resolved, timing);
 
   for (const clock of rowClocks?.values() ?? []) {
     for (const time of clock.missing) issues.push({ kind: 'missing', start: time, end: time });
@@ -344,7 +354,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   flush(finalBound);
   corroborateSnapshots(activity, issues);
 
-  return { observations: resolved, supportSegments: observationSegments, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing };
+  return { observations: resolved, supportSegments: observationSegments, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing, lengthDerived };
 }
 
 

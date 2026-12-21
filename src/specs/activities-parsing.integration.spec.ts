@@ -78,6 +78,7 @@ function assertDistanceWeightedSpeed(activity: ActivityInterface) {
     .toBeCloseTo((last.value - first.value) / (last.index - first.index), 3);
 }
 
+// Generated GPX and TCX HR expectations use the guarded symmetric means of original active observations.
 describe('FIT/TCX/GPX activity parsing compliance', () => {
   const domParser = new xmldom.DOMParser();
 
@@ -458,7 +459,7 @@ describe('FIT/TCX/GPX activity parsing compliance', () => {
             expect((swimActivity.getStat(DataStrokeRateAvg.type) as DataNumber).getValue()).toEqual(36);
             expect((swimActivity.getStat(DataStrokeRateMax.type) as DataNumber).getValue()).toEqual(39);
             expect(swimActivity.getStat(DataCadenceAvg.type)).toBeUndefined();
-            expect((swimActivity.getStat(DataHeartRateAvg.type) as DataNumber).getValue()).toEqual(74);
+            expect(swimActivity.getStat(DataHeartRateAvg.type)?.getValue()).toEqual(72);
             expect((swimActivity.getStat(DataHeartRateMax.type) as DataNumber).getValue()).toEqual(115);
 
             SpecUtils.assertNearEqualTime(
@@ -982,7 +983,7 @@ describe('FIT/TCX/GPX activity parsing compliance', () => {
             expect((activity.getStat(DataDistance.type) as DataNumber).getValue()).toEqual(6106.6);
             expect((activity.getStat(DataCadenceAvg.type) as DataNumber).getValue()).toEqual(69);
             expect((activity.getStat(DataCadenceMax.type) as DataNumber).getValue()).toEqual(99);
-            expect((activity.getStat(DataHeartRateAvg.type) as DataNumber).getValue()).toEqual(158);
+            expect(activity.getStat(DataHeartRateAvg.type)?.getValue()).toEqual(156);
             expect((activity.getStat(DataHeartRateMax.type) as DataNumber).getValue()).toEqual(191);
             expect((activity.getStat(DataPaceAvg.type) as DataNumber).getValue()).toBeGreaterThanOrEqual(
               (activity.getStat(DataGradeAdjustedPaceAvg.type) as DataNumber).getValue()
@@ -1206,7 +1207,7 @@ describe('FIT/TCX/GPX activity parsing compliance', () => {
             expect((activity.getStat(DataAscent.type) as DataNumber).getValue()).toBeCloseTo(35, 0);
             expect((activity.getStat(DataCadenceAvg.type) as DataNumber).getValue()).toEqual(67);
             expect((activity.getStat(DataCadenceMax.type) as DataNumber).getValue()).toEqual(88);
-            expect((activity.getStat(DataHeartRateAvg.type) as DataNumber).getValue()).toEqual(134);
+            expect(activity.getStat(DataHeartRateAvg.type)?.getValue()).toEqual(127);
             expect((activity.getStat(DataHeartRateMax.type) as DataNumber).getValue()).toEqual(178);
             expect((activity.getStat(DataPaceAvg.type) as DataNumber).getValue()).toBeGreaterThanOrEqual(
               (activity.getStat(DataGradeAdjustedPaceAvg.type) as DataNumber).getValue()
@@ -1872,7 +1873,7 @@ describe('FIT/TCX/GPX activity parsing compliance', () => {
             expect((activity.getStat(DataEnergy.type) as DataNumber).getValue()).toEqual(1497);
             expect((activity.getStat(DataCadenceAvg.type) as DataNumber).getValue()).toEqual(69);
             expect((activity.getStat(DataCadenceMax.type) as DataNumber).getValue()).toEqual(108);
-            expect((activity.getStat(DataHeartRateAvg.type) as DataNumber).getValue()).toEqual(153);
+            expect(activity.getStat(DataHeartRateAvg.type)?.getValue()).toEqual(156);
             expect((activity.getStat(DataHeartRateMax.type) as DataNumber).getValue()).toEqual(186);
             expect((activity.getStat(DataSpeedAvg.type) as DataNumber).getValue()).toBeCloseTo(6.536); // Or 23.5 kph
 
@@ -1915,7 +1916,7 @@ describe('FIT/TCX/GPX activity parsing compliance', () => {
             expect((activity.getStat(DataEnergy.type) as DataNumber).getValue()).toEqual(2206);
             expect((activity.getStat(DataCadenceAvg.type) as DataNumber).getValue()).toEqual(68);
             expect((activity.getStat(DataCadenceMax.type) as DataNumber).getValue()).toEqual(109);
-            expect((activity.getStat(DataHeartRateAvg.type) as DataNumber).getValue()).toEqual(160);
+            expect(activity.getStat(DataHeartRateAvg.type)?.getValue()).toEqual(163);
             expect((activity.getStat(DataHeartRateMax.type) as DataNumber).getValue()).toEqual(192);
             expect((activity.getStat(DataSpeedAvg.type) as DataNumber).getValue()).toBeCloseTo(6.278); // 22.6 kph
 
@@ -2042,7 +2043,7 @@ describe('FIT/TCX/GPX activity parsing compliance', () => {
             expect((activity.getStat(DataDescent.type) as DataNumber).getValue()).toBeCloseTo(664, 0);
             expect((activity.getStat(DataCadenceAvg.type) as DataNumber).getValue()).toEqual(69);
             expect((activity.getStat(DataCadenceMax.type) as DataNumber).getValue()).toEqual(108);
-            expect((activity.getStat(DataHeartRateAvg.type) as DataNumber).getValue()).toEqual(153);
+            expect(activity.getStat(DataHeartRateAvg.type)?.getValue()).toEqual(156);
             expect((activity.getStat(DataHeartRateMax.type) as DataNumber).getValue()).toEqual(186);
             assertDistanceWeightedSpeed(activity);
 

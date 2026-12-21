@@ -159,7 +159,8 @@ describe('independently corroborated FIT lap ends', () => {
         expect(leg.getLaps()[0].startDate).toEqual(at(100));
         expect(leg.getLaps()[0].endDate).toEqual(at(220));
         expect(leg.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(157);
-        expect(leg.getLaps()[0].getStat(DataHeartRateAvg.type)?.getValue()).toBe(suppliedHr ?? 110);
+        // Both irregular observed pairs have the one-second guard, with pair means 110 and 160 bpm.
+        expect(leg.getLaps()[0].getStat(DataHeartRateAvg.type)?.getValue()).toBe(suppliedHr ?? 135);
       }
     }
   );

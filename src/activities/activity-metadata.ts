@@ -13,6 +13,7 @@ import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change
 import { RiderPosition } from '../data/data.cycling-position';
 import { isTimerEventType, preciseTimerTime, retainTimerTime } from './timer-event-clock';
 import { requireJSONRecord } from '../streams/recording-json';
+import type { RecordingWindow } from '../streams/recording-transform';
 
 /** Hydrate independently owned metadata without depending on an import adapter. */
 export function creatorFromJSON(json: CreatorJSONInterface, getDevice = deviceFromJSON): CreatorInterface {
@@ -143,7 +144,7 @@ export function intensityZonesFromJSON(json: IntensityZonesJSONInterface): Inten
   return zones;
 }
 
-export function activityEventFromJSON(json: DataJSONInterface): DataEvent {
+export function activityEventFromJSON(json: DataJSONInterface, clock?: RecordingWindow): DataEvent {
   const type = Object.keys(json)[0], value = json[type];
 
   if (isTimerEventType(type) && value instanceof Object) {
@@ -152,9 +153,13 @@ export function activityEventFromJSON(json: DataJSONInterface): DataEvent {
     if (!('index' in value) || !('recordingTimeMs' in value) || !Number.isFinite(value.index) || !Number.isFinite(value.recordingTimeMs))
       throw new RangeError('Invalid native timer event');
 
+    const seconds = Number(value.index), timeMs = Number(value.recordingTimeMs);
+
+    if (clock && (timeMs < clock.start || timeMs > clock.end || seconds === 0 && timeMs !== clock.start)) throw new RangeError('Invalid native timer offset');
+
     // SAFETY: The registered timer types construct DataEvent instances.
-    const event = DynamicDataLoader.getDataInstanceFromDataType(type, Number(value.index)) as DataEvent;
-    retainTimerTime(event, Number(value.recordingTimeMs));
+    const event = DynamicDataLoader.getDataInstanceFromDataType(type, seconds) as DataEvent;
+    retainTimerTime(event, timeMs);
 
     return event;
   }

@@ -136,12 +136,15 @@ function shiftEvent(event: DataEvent, time: number, shift: number, targetStart: 
   return copyEvent(event, seconds, shifted);
 }
 
+function ownedEvents(activity: ActivityInterface, clock: ActivityRecordingTimeline): Array<{ event: DataEvent; time: number }> {
+  return activity.getAllEvents().map(event => ({ event, time: eventTime(event, clock) }))
+    .filter(({ event, time }) => !isTimerEventType(event.getType()) || time >= clock.start && time <= clock.end);
+}
+
 function cropEvents(activity: ActivityInterface, window: RecordingWindow, clock: ActivityRecordingTimeline): DataEvent[] {
   const { start, end } = window;
 
-  const events = activity.getAllEvents().map(event => ({ event, time: eventTime(event, clock) }))
-    .filter(({ event, time }) => Number.isFinite(time) && (!isTimerEventType(event.getType()) || time >= clock.start && time <= clock.end))
-    .sort((left, right) => left.time - right.time);
+  const events = ownedEvents(activity, clock).filter(({ time }) => Number.isFinite(time)).sort((left, right) => left.time - right.time);
 
   const targetStart = shiftRecordingTime(Math.max(start, clock.start), -start);
 
@@ -499,7 +502,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
 
   validateReplacements(originals, streams, target);
   const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform);
-  const events = whole ? source.getAllEvents().map(event => shiftEvent(event, eventTime(event, from), shift, to.start)) : undefined;
+  const events = whole ? ownedEvents(source, from).map(({ event, time }) => shiftEvent(event, time, shift, to.start)) : undefined;
 
   atomicActivityEdit(target, () => {
     target.clearStreams();

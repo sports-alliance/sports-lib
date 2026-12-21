@@ -6,6 +6,8 @@ import { RiderPosition } from '../data/data.cycling-position';
 import { Activity } from './activity';
 import { ActivityTypes } from './activity.types';
 import { ActivityParsingOptions } from './activity-parsing-options';
+import { activeRecordingSegments } from './active-recording-timeline';
+import { DataPowerDown } from '../data/data.power-down';
 import { recordingTimeline, recordingRowBounds, setRecordingTimeline } from './activity-recording-timeline';
 import { Creator } from '../creators/creator';
 import { Stream } from '../streams/stream';
@@ -362,4 +364,23 @@ it.each([false, true])('transfers equivalent rebased decimal clocks and rejects 
   a.transferStreamsFrom!(source);
   expect(native(a, 'Latitude').getSamples().map(sample => sample.time)).toEqual([0.1, 1000.3]);
   expect(a.getRecordingTimeline!()).toEqual(clock);
+});
+
+
+it.each([
+  { duration: 6000, sourceStart: 0.125, targetStart: 0.075, foreignStop: 0.00005 },
+  { duration: 3000, sourceStart: 0, targetStart: 0.125, foreignStop: 4.00005 }
+])('filters foreign timer events before relative transfer into a fractional leg', ({ duration, sourceStart, targetStart, foreignStop }) => {
+  const source = activity(0, duration), target = activity(0, duration);
+  setRecordingTimeline(source, { originFractionMs: 0, start: sourceStart, end: duration + sourceStart });
+  setRecordingTimeline(target, { originFractionMs: 0, start: targetStart, end: duration + targetStart });
+  source.addEvent(new DataStopEvent(foreignStop));
+  source.addEvent(new DataPowerDown(1));
+  source.addStream(Stream.fromSamples('Power', [{ time: sourceStart, value: 100 }]));
+  target.transferStreamsFrom(source, { alignment: 'relative' });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+  expect(target.getAllEvents().map(event => event.getType())).toEqual([DataPowerDown.type]);
+  expect(activeRecordingSegments(target)).toEqual([{ start: targetStart, end: duration + targetStart }]);
+  expect(activeRecordingSegments(reopened)).toEqual(activeRecordingSegments(target));
 });

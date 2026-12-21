@@ -466,3 +466,13 @@ it.each([undefined, 0, 1234000])('preserves an undated historical summary across
   const malformed = JSON.parse(JSON.stringify({ ...recording, endDate: NaN }));
   expect(() => EventImporterJSON.getEventFromJSON(malformed)).toThrow('Invalid native JSON dates');
 });
+
+
+it.each([{ index: 0, recordingTimeMs: 0 }, { index: 7, recordingTimeMs: 7000 }])('validates even redundant supplied native timer offsets on a fractional leg (%j)', offset => {
+  const activity = child();
+  setRecordingTimeline(activity, { originFractionMs: 0, start: 0.125, end: 5000.125 });
+  const json = activity.toJSON();
+  json.events = [{ [DataStopEvent.type]: offset }];
+
+  expect(() => EventImporterJSON.getActivityFromJSON(json)).toThrow('Invalid native timer offset');
+});

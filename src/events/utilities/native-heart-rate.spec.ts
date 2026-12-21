@@ -648,3 +648,35 @@ it.each([false, true].flatMap(resume => [false, true].map(imported => ({ resume,
 
   if (imported) expect(ActivityUtilities.getTrainingStressScoreEvaluations(roundTrip).automatic.score).toBe(7);
 });
+
+it.each([false, true].flatMap(resume => ['score', 'generation'].map(operation => ({ resume, operation }))))('rejects intermediate explicit calculations before they can commit timing (resume=$resume, operation=$operation)', ({ resume, operation }) => {
+  const a = activity(4000, [{ time: 1000, value: resume ? 125 : 190 }, { time: 2000, value: 210 }, { time: 3000, value: resume ? 190 : 125 }]);
+
+  a.addStat(new DataTimerTime(2));
+  a.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  generate(a);
+  a.cropPrecise(resume ? { start: 0, end: 3000 } : { start: 1000, end: 4000 });
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  const marker = opened.getAllEvents().find(event => event.getType() === (resume ? DataStartEvent.type : DataStopEvent.type))!;
+  const initial = marker.timestamp, before = opened.toJSON();
+  const calculate = () => operation === 'score' ? evaluate(opened) : generate(opened);
+
+  expect(() => opened.editAndRecalculate(() => {
+    marker.setValue(resume ? 2.5 : .5);
+    calculate();
+  })).toThrow('Cannot calculate during an unfinished coordinated edit');
+  expect(opened.toJSON()).toEqual(before);
+
+  opened.editAndRecalculate(() => {
+    marker.setValue(resume ? 2.5 : .5);
+    expect(calculate).toThrow('Cannot calculate during an unfinished coordinated edit');
+    marker.setValue(initial);
+  });
+  expect(opened.getStat(DataTimerTime.type)?.getValue()).toBe(1);
+  expect(opened.getStat(DataHeartRateAvg.type)?.getValue()).toBe(158);
+  expect(opened.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+  expect(calculate).not.toThrow();
+  expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(opened.toJSON()))).getStat(DataTimerTime.type)?.getValue()).toBe(1);
+});

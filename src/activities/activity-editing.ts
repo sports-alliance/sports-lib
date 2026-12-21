@@ -989,6 +989,14 @@ export function isActivityEditPending(activity: ActivityInterface): boolean {
   return journal?.activity === activity && !journal.recalculating;
 }
 
+/** Mutating calculations run outside an edit callback or during its final
+ * reconciliation, never while the consumer is still changing its inputs. */
+export function requireActivityCalculationBoundary(activity: ActivityInterface): void {
+  assertActivityEditOwner(activity);
+
+  if (isActivityEditPending(activity)) throw new Error('Cannot calculate during an unfinished coordinated edit');
+}
+
 export function isEditingRecalculation(activity: ActivityInterface): boolean {
   const journal = currentEdit();
 
@@ -998,7 +1006,7 @@ export function isEditingRecalculation(activity: ActivityInterface): boolean {
 /** Detect out-of-band timer edits before any calculation can advance its
  * effective support association. Normal generation reuses this single key. */
 export function prepareTimerCalculation(activity: ActivityInterface): string {
-  assertActivityEditOwner(activity);
+  requireActivityCalculationBoundary(activity);
   const owner = state(activity), segments = activeRecordingSegments(activity), support = activityTimerSupportKey(activity, segments);
 
   const change = timerSupportChange(owner.lastTimerSupport, support);

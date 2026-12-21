@@ -601,3 +601,39 @@ it('keeps the original proof and compact association independent of the number o
   summary.events.push({ [DataStopEvent.type]: 11.5 });
   expect(() => EventImporterJSON.getActivityFromJSON(summary)).toThrow('Invalid native power-capacity curve association');
 });
+
+
+it.each([false, true])('preserves current native ratio decisions through unrelated aligned transfer and whole-range crop (genuine=%s)', qualifies => {
+  const values = [178, 1, 1, 7, 7, 6, 6, 5, 5, ...Array(27).fill(0)];
+
+  const a = qualifies ? burstActivity(genuine, spike) : activity(12000, values.map((value, acquisitionPosition) => ({ time: Math.round(acquisitionPosition * 1000 / 3), value, evidence: { acquisitionPosition } })),
+    { timestampPrecisionMs: 1, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 3 } });
+
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+  const association = nativePowerCapacityCurve(selected), witness = selected.getCalculationEvidence!()?.powerCapacityWitness;
+  const count = qualifies ? 0 : 3;
+  const unrelated = new Activity(new Date(0), new Date(11000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+  unrelated.addStream(new Stream('Heart Rate', Array(12).fill(120)));
+  expect(association).toBeDefined();
+  expect(!!witness).toBe(qualifies);
+  expect(rejectedAnchors(selected)).toBe(count);
+  const transferred = selected.clone!(), cropped = selected.clone!();
+
+  transferred.transferStreamsFrom!(unrelated, { alignment: 'relative' });
+  cropped.cropPrecise!({ start: 0, end: 12000 });
+
+  for (const candidate of [transferred, cropped]) {
+    expect(nativePowerCapacityCurve(candidate)).toEqual(association);
+    expect(candidate.getCalculationEvidence!()?.powerCapacityWitness).toEqual(witness);
+    expect(rejectedAnchors(candidate)).toBe(count);
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+    expect(nativePowerCapacityCurve(restored)).toEqual(association);
+    expect(rejectedAnchors(restored)).toBe(count);
+  }
+
+  transferred.addEvent(new DataStopEvent(9));
+  expect(nativePowerCapacityCurve(transferred)).toBeUndefined();
+});

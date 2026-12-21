@@ -215,11 +215,11 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
   const sourceEvidence = calculationEvidence(source);
 
   return (target, clone) => {
-    const existing = !clone && !transform ? calculationEvidence(target)?.powerCapacityWitness : undefined;
+    const existing = !clone ? calculationEvidence(target)?.powerCapacityWitness : undefined;
     const retainedWitness = existing?.exactSupport ? existing : undefined;
 
     if (clone && association) replaceCapacityCurve(target, association);
-    else if (transform) replaceCapacityCurve(target);
+    else if (!clone && !retainedWitness && !nativePowerCapacityCurve(target)) replaceCapacityCurve(target);
 
     if (!prior) {
       replace(target, { calculationEvidence: retainedWitness ? Object.freeze({ powerCapacityWitness: retainedWitness }) : undefined });

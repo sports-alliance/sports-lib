@@ -174,3 +174,21 @@ it.each(['non-owner', 'clock-conflict'] as const)('retains and validates the det
   wire.recording.observations.overrides[0].evidence.movementCropRole = 'other';
   expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained movement ownership');
 });
+
+it('validates clipped verified support outside the ordinary raw interval orientation', () => {
+  const timing = { activityBounds: { start: 0, end: 1000 }, timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 500, periodDenominator: 1 } };
+  const source = Stream.fromSamples('Power', [{ time: 1000, value: 250, evidence: { acquisitionPosition: 1, interval: { direction: 'starting', durationMs: 500 } } }], timing);
+  const result = transformRecording(source, { window: { start: 600, end: 900 }, shift: -600 }, 1, 300.001);
+
+  if (!isNativeStream(result)) throw new Error('Expected native recording');
+  expect(result.getSamples()[0].evidence?.interval?.support).toEqual({ startOffsetMs: -400, endOffsetMs: -100 });
+  const wire = JSON.parse(JSON.stringify(result.toJSON({ format: 'native' })));
+  const restored = EventImporterJSON.getStreamFromJSON(wire);
+
+  if (!isNativeStream(restored)) throw new Error('Expected native recording');
+  expect(restored.getSamples()).toEqual(result.getSamples());
+  wire.recording.observations.overrides[0].evidence.interval.support.startOffsetMs = -500.0001;
+  expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained interval support');
+  delete wire.recording.timing.acquisitionClock;
+  expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained interval support');
+});

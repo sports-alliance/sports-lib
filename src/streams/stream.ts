@@ -20,7 +20,7 @@ import {
   validateSampleRange
 } from './native-stream';
 import { matchesPoolLengthProjection } from './pool-length-projection';
-import { acquisitionProjection } from './recording-clock';
+import { acquisitionProjection, retainedSupportUsesAcquisitionClock } from './recording-clock';
 import { sampleBuckets, samplingRequest } from './stream-sampling';
 import { compatibilityCell, copyGrid, matchesProjectedIntervalSupport, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
@@ -647,7 +647,7 @@ export class Stream implements StreamInterface {
     const segments = revokeClock && timing.recordingSegments?.length ? new Map(timing.recordingSegments.map(segment => [segment.id, segment])) : undefined;
 
     const preserveSourceClock = !!revokeClock && samples.some(sample => {
-      if (sample.evidence?.movementCropRole !== undefined) return true;
+      if (sample.evidence?.movementCropRole !== undefined || retainedSupportUsesAcquisitionClock(sample.evidence?.interval)) return true;
 
       if (sample.evidence?.timestampEdited || sample.evidence?.segmentId === undefined) return false;
       const segment = segments?.get(sample.evidence.segmentId);

@@ -2,7 +2,7 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import type { NativeStreamInterface } from '../../streams/stream.interface';
 import type { Stream } from '../../streams/stream';
 import type { NativeSample, SampleValidity } from '../../streams/native-stream';
-import { shiftRecordingTime } from '../../streams/recording-clock';
+import { explicitMeasurementBounds } from '../../streams/recording-clock';
 import type { RecordingWindow } from '../../streams/recording-transform';
 
 /** Ordinary point/interval duration ownership on exact native timestamps.
@@ -74,17 +74,6 @@ export function measurementSupport(sample: NativeSample, segments: readonly Reco
   const bounds = explicitMeasurementBounds(sample);
 
   return bounds ? clipMeasurementWindow(bounds, segments) : [];
-}
-
-/** Retained interval bounds are relative to the original measurement clock. */
-export function explicitMeasurementBounds(sample: NativeSample, time = sample.time): RecordingWindow | undefined {
-  const interval = sample.evidence?.interval;
-
-  if (!interval) return undefined;
-  const offset = interval.direction === 'ending' ? -interval.durationMs : 0;
-
-  return { start: shiftRecordingTime(time, interval.support?.startOffsetMs ?? offset),
-    end: shiftRecordingTime(time, interval.support?.endOffsetMs ?? offset + interval.durationMs) };
 }
 
 export function clipMeasurementWindow(window: RecordingWindow, segments: readonly RecordingWindow[]): RecordingWindow[] {

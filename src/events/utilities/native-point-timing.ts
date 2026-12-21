@@ -1,7 +1,6 @@
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { acquisitionProjection, acquisitionTimeAt, shiftRecordingTime } from '../../streams/recording-clock';
-import { explicitMeasurementBounds } from './native-measurement-support';
+import { acquisitionProjection, acquisitionTimeAt, explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
 import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, PERIOD_CONTEXT, recoveredSupport, repeatedSnapshots, settledClock } from './native-continuity';
 
 export interface NativeTimingIssue extends RecordingWindow {
@@ -52,15 +51,7 @@ export function acquisitionPoint(sample: NativeSample, timing: NativeTimingEvide
 /** An explicit interval owns its duration; a verified clock may refine its
  * uncropped anchor and the rational endpoints of a one-period measurement. */
 export function pointIntervalBounds(point: TimingPoint, timing?: NativeTimingEvidence): RecordingWindow | undefined {
-  const interval = point.sample.evidence?.interval, clock = timing?.acquisitionClock;
-  const position = point.position;
-
-  if (!interval || interval.support || position === undefined || !clock?.verified) return explicitMeasurementBounds(point.sample);
-
-  if (interval.durationMs === acquisitionPeriod(clock)) return interval.direction === 'starting' ?
-    { start: point.time, end: acquisitionTimeAt(clock, position + 1) } : { start: acquisitionTimeAt(clock, position - 1), end: point.time };
-
-  return explicitMeasurementBounds(point.sample, point.time);
+  return explicitMeasurementBounds(point.sample, point.time, point.position, timing?.acquisitionClock);
 }
 
 function pushSupport(visit: PointSupportVisitor, point: TimingPoint, start: number, end: number, periodMs: number): void {

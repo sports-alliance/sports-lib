@@ -1,4 +1,4 @@
-import { acquisitionProjection, acquisitionSourceTime, replayRecordingShifts, validRecordingShift } from './recording-clock';
+import { acquisitionProjection, acquisitionSourceTime, explicitMeasurementBounds, replayRecordingShifts, retainedSupportUsesAcquisitionClock, shiftRecordingTime, validRecordingShift } from './recording-clock';
 
 /** Native elapsed times and durations are expressed in milliseconds. */
 export type SampleValidity = 'valid' | 'invalid' | 'missing';
@@ -199,10 +199,8 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
 
   if (support && owned.interval) {
     const { startOffsetMs, endOffsetMs } = support;
-    const lower = owned.interval.direction === 'ending' ? -owned.interval.durationMs : 0;
-    const upper = lower + owned.interval.durationMs;
 
-    if (!Number.isFinite(startOffsetMs) || !Number.isFinite(endOffsetMs) || startOffsetMs < lower || endOffsetMs > upper || startOffsetMs > endOffsetMs)
+    if (!Number.isFinite(startOffsetMs) || !Number.isFinite(endOffsetMs) || startOffsetMs > endOffsetMs)
       throw new RangeError('Invalid retained interval support');
   }
 
@@ -455,16 +453,29 @@ export interface NativeObservationColumns {
   readonly evidence?: readonly (SampleEvidence | undefined)[];
 }
 
+/** Legacy clipped support stays within the raw interval. Support outside that
+ * orientation requires the actual original acquisition interval to contain it. */
+function validateRetainedInterval(time: number, evidence?: SampleEvidence, timing?: NativeTimingEvidence): void {
+  const interval = evidence?.interval;
+
+  if (!retainedSupportUsesAcquisitionClock(interval)) return;
+  const projection = acquisitionProjection({ time, evidence }, timing, true);
+
+  if (!projection?.agrees || !interval?.support) throw new RangeError('Invalid retained interval support');
+  const original = explicitMeasurementBounds({ time, evidence: { ...evidence, interval: { ...interval, support: undefined } } }, projection.expected, projection.position, timing?.acquisitionClock)!;
+  const lower = shiftRecordingTime(original.start, -time), upper = shiftRecordingTime(original.end, -time);
+
+  if (interval.support.startOffsetMs < lower || interval.support.endOffsetMs > upper) throw new RangeError('Invalid retained interval support');
+}
+
 /** Source segment membership is validated for both imported columns and identity-based edits. */
 function validateSegmentOwnership(segments: ReadonlyMap<string | number, { start: number; end: number }>, time: number, evidence?: SampleEvidence, timing?: NativeTimingEvidence): void {
   const id = evidence?.segmentId;
 
   if (id === undefined) return;
-  const segment = segments.get(id), interval = evidence?.interval;
-  const offset = interval?.direction === 'ending' ? -interval.durationMs : 0;
-  const from = time + (interval?.support?.startOffsetMs ?? offset), to = time + (interval?.support?.endOffsetMs ?? offset + (interval?.durationMs ?? 0));
+  const segment = segments.get(id), interval = explicitMeasurementBounds({ time, evidence });
 
-  if (segment && (time >= segment.start && time <= segment.end || interval && from < segment.end && to > segment.start)) return;
+  if (segment && (time >= segment.start && time <= segment.end || interval && interval.start < segment.end && interval.end > segment.start)) return;
   const projection = !evidence?.cropBoundary && acquisitionProjection({ time, evidence }, timing, true);
 
   if (segment && projection && projection.agrees && projection.expected >= segment.start && projection.expected <= segment.end) return;
@@ -524,6 +535,8 @@ export class NativeObservations {
 
         if (evidence?.acquisitionSourceTimeMs !== undefined && !this.timing?.acquisitionClock?.rebase || this.timing?.acquisitionClock?.rebase && acquisitionSourceTime({ time, evidence }, this.timing.acquisitionClock) === undefined)
           throw new RangeError('Invalid retained acquisition association');
+
+        validateRetainedInterval(time, evidence, this.timing);
 
         if (segments) validateSegmentOwnership(segments, time, evidence, this.timing);
 
@@ -619,6 +632,8 @@ export class NativeObservations {
       if (inputEvidence?.acquisitionSourceTimeMs !== undefined && (!this.timing?.acquisitionClock?.rebase || inputEvidence.cropBoundary || inputEvidence.timestampEdited) ||
         this.timing?.acquisitionClock?.rebase && !inputEvidence?.cropBoundary && !inputEvidence?.timestampEdited && acquisitionSourceTime({ time, evidence: inputEvidence }, this.timing.acquisitionClock) === undefined)
         throw new RangeError('Invalid retained acquisition association');
+
+      validateRetainedInterval(time, inputEvidence, this.timing);
 
       if (segments) validateSegmentOwnership(segments, time, inputEvidence, this.timing);
 

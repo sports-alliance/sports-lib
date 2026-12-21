@@ -1,4 +1,4 @@
-import { acquisitionProjection, acquisitionSourceTime, shiftRecordingTime } from './recording-clock';
+import { acquisitionProjection, acquisitionSourceTime, explicitMeasurementBounds, shiftRecordingTime } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { IBIStream } from './ibi-stream';
@@ -104,17 +104,21 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
   };
 }
 
-function retainedInterval(sample: NativeSample, window: RecordingWindow): SampleEvidence['interval'] | undefined {
+function retainedInterval(sample: NativeSample, window: RecordingWindow, projection: ReturnType<typeof acquisitionProjection>, timing?: NativeTimingEvidence): SampleEvidence['interval'] | undefined {
   const interval = sample.evidence?.interval;
 
   if (!interval || sample.validity !== 'valid') return undefined;
-  const start = interval.support?.startOffsetMs ?? (interval.direction === 'ending' ? -interval.durationMs : 0);
-  const end = interval.support?.endOffsetMs ?? (interval.direction === 'ending' ? 0 : interval.durationMs);
-  const left = Math.max(start, shiftRecordingTime(window.start, -sample.time)), right = Math.min(end, shiftRecordingTime(window.end, -sample.time));
+
+  const bounds = explicitMeasurementBounds(sample, projection?.agrees ? projection.expected : sample.time,
+    projection?.agrees ? projection.position : undefined, timing?.acquisitionClock)!;
+
+  const left = Math.max(bounds.start, window.start), right = Math.min(bounds.end, window.end);
 
   if (left >= right) return undefined;
 
-  return left === start && right === end ? interval : { ...interval, support: { startOffsetMs: left, endOffsetMs: right } };
+  return left === bounds.start && right === bounds.end ? interval : { ...interval, support: {
+    startOffsetMs: shiftRecordingTime(left, -sample.time), endOffsetMs: shiftRecordingTime(right, -sample.time)
+  } };
 }
 
 function rebasedCounter(sample: NativeSample, offset: number | undefined, boundary = false): NativeSample {
@@ -210,13 +214,17 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
   const { window, shift } = transform;
   const movementCrop = options.movement, resolvedTimes = movementCrop?.resolvedTimes;
   const retained: NativeSample[] = [];
+  const timing = options.sourceTiming;
+  const segments = timing?.acquisitionClock?.verified === false && timing.acquisitionClock.rebase && timing.recordingSegments ? new Map(timing.recordingSegments.map(segment => [segment.id, segment])) : undefined;
 
   for (const sample of samples) {
-    const interval = window ? retainedInterval(sample, window) : sample.evidence?.interval;
-
     const originalPosition = resolvedTimes?.get(sample.id);
-    const projection = window && originalPosition === undefined && !sample.evidence?.cropBoundary ? acquisitionProjection(sample, options.sourceTiming, sample.evidence?.segmentId !== undefined) : undefined;
-    const position = originalPosition ?? (projection?.agrees ? projection.expected : sample.time);
+    const segment = sample.evidence?.segmentId === undefined ? undefined : segments?.get(sample.evidence.segmentId);
+    const retainedSource = !!segment && (sample.time < segment.start || sample.time > segment.end);
+    const projection = window && (originalPosition === undefined || sample.evidence?.interval) && !sample.evidence?.cropBoundary ? acquisitionProjection(sample, timing) : undefined;
+    const admitted = retainedSource ? acquisitionProjection(sample, timing, true) : undefined;
+    const position = originalPosition ?? (projection?.agrees ? projection.expected : admitted?.agrees ? admitted.expected : sample.time);
+    const interval = window ? retainedInterval(sample, window, projection, timing) : sample.evidence?.interval;
 
     if (window && (sample.evidence?.interval && sample.validity === 'valid' ? !interval : !contains(position, window))) continue;
     const movementCropRole = movementCrop?.conflicted?.has(sample.id) ? 'clock-conflict' : movementCrop?.nonOwners?.has(sample.id) ? 'non-owner' : sample.evidence?.movementCropRole;

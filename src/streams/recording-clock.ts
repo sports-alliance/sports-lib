@@ -164,6 +164,32 @@ export function acquisitionProjection(sample: Pick<NativeSample, 'time' | 'evide
   return { period, expected, position, agrees };
 }
 
+/** An explicit interval owns its duration; a verified acquisition position
+ * can refine its uncropped anchor and one-period rational endpoints. Retained
+ * support offsets always refer to the original observation timestamp. */
+export function explicitMeasurementBounds(sample: Pick<NativeSample, 'time' | 'evidence'>, time = sample.time, position?: number, clock?: NativeTimingEvidence['acquisitionClock']): { start: number; end: number } | undefined {
+  const interval = sample.evidence?.interval;
+
+  if (!interval) return undefined;
+  const offset = interval.direction === 'ending' ? -interval.durationMs : 0;
+
+  if (interval.support) return { start: shiftRecordingTime(sample.time, interval.support.startOffsetMs), end: shiftRecordingTime(sample.time, interval.support.endOffsetMs) };
+
+  if (clock && position !== undefined && interval.durationMs === clock.periodNumeratorMs / clock.periodDenominator) return interval.direction === 'starting' ?
+    { start: time, end: acquisitionTimeAt(clock, position + 1) } : { start: acquisitionTimeAt(clock, position - 1), end: time };
+
+  return { start: shiftRecordingTime(time, offset), end: shiftRecordingTime(time, offset + interval.durationMs) };
+}
+
+/** A clipped acquisition interval may extend beyond the observation's raw
+ * starting or ending orientation. Admission requires original clock evidence. */
+export function retainedSupportUsesAcquisitionClock(interval?: NonNullable<NativeSample['evidence']>['interval']): boolean {
+  if (!interval?.support) return false;
+  const lower = interval.direction === 'ending' ? -interval.durationMs : 0;
+
+  return interval.support.startOffsetMs < lower || interval.support.endOffsetMs > lower + interval.durationMs;
+}
+
 export function scaledExactDecimal(decimal: ExactDecimal, scale: number): bigint {
   return decimal.coefficient * BigInt(`1${'0'.repeat(scale - decimal.scale)}`);
 }

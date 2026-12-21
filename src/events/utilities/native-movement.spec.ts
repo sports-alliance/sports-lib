@@ -1909,3 +1909,88 @@ it.each([false, true])('does not refine an unresolved acquisition after clipping
   reopened.editAndRecalculate(() => reopened.setAllEvents([]));
   expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(0);
 });
+
+it.each(['starting', 'ending'] as const)('uses verified acquisition bounds for explicit %s power, speed and HR intervals through crops', direction => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 500, periodDenominator: 1 }, recordingSegments: [{ id: 1, start: 0, end: 6000 }] };
+  const points = Array.from({ length: 13 }, (_, i) => ({ id: i, time: Math.round(i / 2) * 1000, evidence: { acquisitionPosition: i, segmentId: 1, interval: { direction, durationMs: 500 } } }));
+
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map((point, i) => ({ ...point, value: i === 11 ? 4 : 2 })), timing));
+  a.addStream(Stream.fromSamples(DataPower.type, points.map(point => ({ ...point, value: 250 })), timing));
+  a.addStream(Stream.fromSamples(DataHeartRate.type, points.map((point, i) => ({ ...point, value: i === 11 ? 160 : 120 })), timing));
+  generate(a);
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(6);
+  const partial = a.clone();
+
+  a.cropPrecise({ start: 0, end: 6000 });
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(6);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(1.5);
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBe(4);
+  partial.cropPrecise({ start: 0, end: 5999.7 });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(partial.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  expect(reopened.getStat(DataMovingTime.type)?.getValue()).toBe(5.9997);
+  expect(reopened.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(1.499925, 12);
+  expect(reopened.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
+  expect(reopened.getStat(DataSpeedMax.type)?.getValue()).toBe(4);
+  expect(samples(reopened, DataPower.type).map(point => point.id)).toEqual(Array.from({ length: 12 }, (_, i) => direction === 'starting' ? i : i + 1));
+  const speed = reopened.getStream(DataSpeed.type);
+
+  if (!isNativeStream(speed)) throw new Error('Expected native speed');
+  reopened.editAndRecalculate(() => speed.removeSample?.(4));
+  expect(speed.getNativeTimingEvidence()?.acquisitionClock?.verified).toBe(false);
+  expect(() => EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened.toJSON())))).not.toThrow();
+});
+
+it.each([false, true])('uses actual raw timing after a clock is revoked except for required source-segment admission (%s)', segmented => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 500, periodDenominator: 1 }, recordingSegments: segmented ? [{ id: 1, start: 0, end: 6000 }] : undefined };
+  const points = Array.from({ length: 13 }, (_, i) => ({ id: i, time: Math.round(i / 2) * 1000, evidence: { acquisitionPosition: i, segmentId: segmented ? 1 : undefined } }));
+
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map((point, i) => ({ ...point, value: i === 1 ? 4 : 2 })), timing));
+  a.addStream(Stream.fromSamples(DataHeartRate.type, points.map((point, i) => ({ ...point, value: i === 1 ? 160 : 120 })), timing));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 5999.7 });
+  const types = [DataSpeed.type, DataHeartRate.type];
+
+  a.editAndRecalculate(() => {
+    for (const type of types) {
+      const stream = a.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native stream');
+      stream.removeSample?.(4);
+    }
+  });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  reopened.cropPrecise({ start: 800, end: 5999.7 });
+
+  for (const type of types) expect(samples(reopened, type).find(point => point.id === 1)?.time).toBe(200);
+  expect(() => EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened.toJSON())))).not.toThrow();
+});
+
+it.each([3, 6, 19, 30])('retains explicit fractional support at verified %s Hz through repeated crops and reopening', hz => {
+  for (const direction of ['starting', 'ending'] as const) {
+    const a = activity(6000);
+    const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: hz }, recordingSegments: [{ id: 1, start: 0, end: 6000 }] };
+    const points = Array.from({ length: 6 * hz + 1 }, (_, i) => ({ time: Math.round(i / hz) * 1000, evidence: { acquisitionPosition: i, segmentId: 1, interval: { direction, durationMs: 1000 / hz } } }));
+
+    a.addStream(Stream.fromSamples(DataPower.type, points.map(point => ({ ...point, value: 250 })), timing));
+    a.addStream(Stream.fromSamples(DataSpeed.type, points.map(point => ({ ...point, value: 2 })), timing));
+    generate(a);
+    a.cropPrecise({ start: 125.001, end: 5874.999 });
+    expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(5.749998);
+    expect(a.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(1.4374995, 12);
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+    reopened.cropPrecise({ start: .1, end: 5749.9 });
+    const timer = reopened.getTimer()?.getValue();
+
+    expect(reopened.getStat(DataMovingTime.type)?.getValue()).toBe(timer);
+    expect(reopened.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(timer! * .25, 12);
+  }
+});

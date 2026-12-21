@@ -167,3 +167,48 @@ it('selects the stronger unrounded one-second effort even when the displayed val
 
   expect(nativeCurveEfforts(powerIntervals(a).timing, [1])).toEqual([{ durationSeconds: 1, start: 2500, powerWatts: 900.0001 }]);
 });
+
+
+it('applies safeguard B after a gap that ends at the left recorded zero', () => {
+  const values = [0, 0, 900, 0];
+  const samples = [0, 2, 3, 4].map((position, index) => ({ time: position * 1000, value: values[index], evidence: { acquisitionPosition: position } }));
+  const a = activity(5000, samples, { acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } });
+
+  expect(curve(a, [1])).toEqual([{ duration: 1, power: 0 }]);
+  expect(ActivityUtilities.getPowerCoverage(a).observedWorkKilojoules).toBe(0.9);
+});
+
+it.each([undefined, 0.5])('retains the original slow acquisition period when explicit observations are subdivided (nominal=%s)', nominalFrequencyHz => {
+  const original = activity(6000, [0, 900, 0].map((value, index) => ({ time: index * 2000, value,
+    evidence: { sourceRecordId: index, interval: { direction: 'starting', durationMs: 2000 } } })), { nominalFrequencyHz });
+
+  const split = activity(6000, [0, 0, 900, 900, 0, 0].map((value, index) => ({ time: index * 1000, value,
+    evidence: { sourceRecordId: Math.floor(index / 2), interval: { direction: 'starting', durationMs: 1000 } } })), { nominalFrequencyHz });
+
+  expect(curve(original, [1, 2, 3])).toEqual(curve(split, [1, 2, 3]));
+  expect(curve(split, [1])).toEqual([{ duration: 1, power: 900 }]);
+});
+
+it('rounds estimated FTP from its exact 19 Hz winning integral', () => {
+  const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 19 };
+
+  const samples = Array.from({ length: 22800 }, (_, position) => ({ time: Math.round(position * 1000 / 19), value: position < 7200 ? 137 : 136,
+    evidence: { acquisitionPosition: position } }));
+
+  const a = activity(1200000, samples, { acquisitionClock: clock, timestampPrecisionMs: 1 });
+
+  generate(a);
+  expect(curve(a, [1200])).toEqual([{ duration: 1200, power: 2590 / 19 }]);
+  expect(a.getStat(DataFTP.type)?.getValue()).toBe(130);
+  a.removeStat(DataFTP.type);
+  generate(a);
+  expect(a.getStat(DataFTP.type)?.getValue()).toBe(130);
+});
+
+
+it('prefers a verified faster acquisition clock over the nominal source frequency for B', () => {
+  const a = activity(3000, [0, 900, 0].map((value, position) => ({ time: position * 1000, value, evidence: { acquisitionPosition: position } })),
+    { nominalFrequencyHz: 0.5, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } });
+
+  expect(curve(a, [1])).toEqual([{ duration: 1, power: 0 }]);
+});

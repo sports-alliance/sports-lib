@@ -1,6 +1,6 @@
 import { exactDecimal, shiftRecordingTime, type ExactDecimal } from '../../streams/recording-clock';
 import type { NativeSample } from '../../streams/native-stream';
-import type { NativeMeasurementTiming } from './native-measurement-timing';
+import type { NativeMeasurementInterval, NativeMeasurementTiming } from './native-measurement-timing';
 import { ordinaryDurationOwners } from './native-measurement-support';
 
 /** An original identity can occupy several calculation pieces, but those pieces
@@ -9,6 +9,24 @@ function sameOriginal(left: NativeSample, right: NativeSample): boolean {
   const record = left.evidence?.sourceRecordId;
 
   return left.id === right.id || record !== undefined && record === right.evidence?.sourceRecordId;
+}
+
+/** Independent original acquisition period before any subdivision. Repeated
+ * pieces of one measurement identity do not increase its nominal rate. */
+function originalPeriod(intervals: readonly NativeMeasurementInterval[], first: number, last: number): number {
+  if (last - first === 1) return intervals[first].periodMs;
+  const ids = new Set<NativeSample['id']>();
+  let period = 0;
+
+  for (let index = first; index < last; index++) {
+    const interval = intervals[index];
+
+    if (ids.has(interval.sample.id)) continue;
+    ids.add(interval.sample.id);
+    period = shiftRecordingTime(period, interval.periodMs);
+  }
+
+  return period;
 }
 
 function originalReading(sample: NativeSample): boolean {
@@ -40,7 +58,7 @@ export function curvePowerValues(timing: NativeMeasurementTiming): number[] {
     const left = intervals[first - 1], right = intervals[last];
 
     if (!left || !right || left.run !== entry.run || right.run !== entry.run || watts[first - 1] !== 0 || watts[last] !== 0 ||
-      left.periodMs > 1000 || right.periodMs > 1000 || entry.periodMs > 1000 || !originalReading(entry.sample) ||
+      !originalReading(entry.sample) ||
       !originalReading(left.sample) || !originalReading(right.sample) || sameOriginal(left.sample, entry.sample) ||
       sameOriginal(right.sample, entry.sample) || sameOriginal(left.sample, right.sample)) {
       first = last;
@@ -52,15 +70,26 @@ export function curvePowerValues(timing: NativeMeasurementTiming): number[] {
     for (let member = first; member < last; member++) {
       const interval = intervals[member];
 
-      if (!sameOriginal(entry.sample, interval.sample) || !originalReading(interval.sample) || watts[member] !== watts[first] || interval.periodMs > 1000) singleOriginal = false;
+      if (!sameOriginal(entry.sample, interval.sample) || !originalReading(interval.sample) || watts[member] !== watts[first]) singleOriginal = false;
     }
 
-    while (issueIndex < uncertain.length && uncertain[issueIndex].end < left.start) issueIndex++;
+    let leftFirst = first - 1, rightEnd = last + 1;
+
+    while (leftFirst > 0 && intervals[leftFirst - 1].run === entry.run && watts[leftFirst - 1] === 0 && sameOriginal(left.sample, intervals[leftFirst - 1].sample)) leftFirst--;
+
+    while (rightEnd < intervals.length && intervals[rightEnd].run === entry.run && watts[rightEnd] === 0 && sameOriginal(right.sample, intervals[rightEnd].sample)) rightEnd++;
+
+    if (!singleOriginal || originalPeriod(intervals, leftFirst, first) > 1000 || originalPeriod(intervals, first, last) > 1000 || originalPeriod(intervals, last, rightEnd) > 1000) {
+      first = last;
+      continue;
+    }
+
+    while (issueIndex < uncertain.length && uncertain[issueIndex].end <= intervals[leftFirst].start) issueIndex++;
     ownerIndexes ??= new Map(ordinaryDurationOwners(timing.observations, point => point.sample.validity).map((point, index) => [point.sample.id, index]));
     const firstOwner = ownerIndexes.get(entry.sample.id), lastOwner = ownerIndexes.get(intervals[last - 1].sample.id);
 
-    if (singleOriginal && firstOwner !== undefined && lastOwner !== undefined && ownerIndexes.get(left.sample.id) === firstOwner - 1 &&
-      ownerIndexes.get(right.sample.id) === lastOwner + 1 && !(uncertain[issueIndex] && uncertain[issueIndex].start < right.end))
+    if (firstOwner !== undefined && lastOwner !== undefined && ownerIndexes.get(left.sample.id) === firstOwner - 1 &&
+      ownerIndexes.get(right.sample.id) === lastOwner + 1 && !(uncertain[issueIndex] && uncertain[issueIndex].start < intervals[rightEnd - 1].end))
       watts.fill(0, first, last);
     first = last;
   }
@@ -165,20 +194,43 @@ export interface NativeCurveEffort {
   durationSeconds: number;
   start: number;
   powerWatts: number;
+  estimatedFtpWatts?: number;
 }
 
 function scaled(decimal: ExactDecimal, scale: number): bigint {
   return decimal.coefficient * BigInt(`1${'0'.repeat(scale - decimal.scale)}`);
 }
 
-function decimalNumber(value: ExactNumber, scale: number): number {
-  return scale === 0 ? Number(value) : Number(`${value}e${-scale}`);
+/** Convert only for the public numeric result. Selection and FTP rounding
+ * retain the exact integer ratio throughout. */
+function rationalNumber(numerator: bigint, denominator: bigint): number {
+  const left = Number(numerator), right = Number(denominator);
+
+  if (Number.isFinite(left) && Number.isFinite(right)) return left / right;
+  const a = String(numerator), b = String(denominator);
+  const scale = Math.max(a.length, b.length) - 300;
+
+  return Number(`${a}e-${scale}`) / Number(`${b}e-${scale}`);
+}
+
+function roundFtpRatio(numerator: bigint, denominator: bigint): number {
+  const scaledPower = numerator * BigInt(19), scaledDuration = denominator * BigInt(20);
+
+  return Number((scaledPower * BigInt(2) + scaledDuration) / (scaledDuration * BigInt(2)));
+}
+
+/** An independent stored curve point has no source integral; retain its actual
+ * decimal watts for the same inclusive 95% FTP rounding policy. */
+export function estimatedFtpFromValue(watts: number): number {
+  const power = exactDecimal(watts), scale = Math.max(0, power.scale);
+
+  return roundFtpRatio(scaled(power, scale), BigInt(`1${'0'.repeat(scale)}`));
 }
 
 /** All effort comparisons use exact integer energy in a common time/power
  * scale. Ordinary integer clocks stay on the safe Number fast path. */
 function efforts<T extends ExactNumber>(runs: readonly ExactRun<T>[], durations: readonly number[], math: Arithmetic<T>, timeFactor: T,
-  timeScale: number, powerScale: number, timeDenominator = 1): NativeCurveEffort[] {
+  powerScale: number): NativeCurveEffort[] {
   const result: NativeCurveEffort[] = [];
 
   for (const durationSeconds of durations) {
@@ -192,8 +244,13 @@ function efforts<T extends ExactNumber>(runs: readonly ExactRun<T>[], durations:
 
     const best = winner.best;
 
-    if (best) result.push({ durationSeconds, start: decimalNumber(best.start, timeScale) / timeDenominator,
-      powerWatts: decimalNumber(best.energy, timeScale + powerScale + 3) / timeDenominator / durationSeconds });
+    if (best) {
+      const energy = BigInt(best.energy), denominator = BigInt(duration) * BigInt(`1${'0'.repeat(powerScale)}`);
+      const effort: NativeCurveEffort = { durationSeconds, start: rationalNumber(BigInt(best.start), BigInt(timeFactor)), powerWatts: rationalNumber(energy, denominator) };
+
+      if (durationSeconds === 1200 && energy > BigInt(0)) effort.estimatedFtpWatts = roundFtpRatio(energy, denominator);
+      result.push(effort);
+    }
   }
 
   return result;
@@ -205,7 +262,7 @@ export function nativeCurveEfforts(timing: NativeMeasurementTiming, durations: r
   if (runs.every(run => run.times.every(Number.isSafeInteger) && run.watts.every(Number.isSafeInteger))) {
     const regular = runs.map(run => cumulativeRun(run.times, run.watts, numbers));
 
-    if (regular.every(run => Number.isSafeInteger(run.cumulative[run.cumulative.length - 1]))) return efforts(regular, durations, numbers, 1, 0, 0);
+    if (regular.every(run => Number.isSafeInteger(run.cumulative[run.cumulative.length - 1]))) return efforts(regular, durations, numbers, 1, 0);
   }
 
   const clock = timing.sourceTiming?.acquisitionClock;
@@ -248,8 +305,8 @@ export function nativeCurveEfforts(timing: NativeMeasurementTiming, durations: r
   if (timeFactor <= safe && exact.every(run => run.times.every(time => time >= -safe && time <= safe) && run.watts.every(watt => watt <= safe) && run.cumulative[run.cumulative.length - 1] <= safe)) {
     const compact = exact.map(run => ({ times: run.times.map(Number), watts: run.watts.map(Number), cumulative: run.cumulative.map(Number) }));
 
-    return efforts(compact, durations, numbers, Number(timeFactor), timeScale, powerScale, denominator);
+    return efforts(compact, durations, numbers, Number(timeFactor), powerScale);
   }
 
-  return efforts(exact, durations, integers, timeFactor, timeScale, powerScale, denominator);
+  return efforts(exact, durations, integers, timeFactor, powerScale);
 }

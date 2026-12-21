@@ -17,7 +17,7 @@ import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, getHeartRateSamplesWithCoverage } from './tss/hr-observation-coverage';
 import { normalizeIntervals } from './normalized-intervals';
-import { nativeCurveEfforts } from './native-power-curve';
+import { estimatedFtpFromValue, nativeCurveEfforts } from './native-power-curve';
 import { resolvedScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement, secondsFromMilliseconds } from './tss/coverage-comparison';
 import { getHeartRateSamplesWithoutPauses } from './tss/hr-tss-samples';
@@ -432,7 +432,6 @@ export class ActivityUtilities {
   private static geoLibAdapter = new GeoLibAdapter();
   private static readonly MINIMUM_COMPUTED_POWER_TSS_COVERAGE_PERCENT = 80;
   private static readonly FTP_DURATION_SECONDS = 1200;
-  private static readonly FTP_FACTOR = 0.95;
   private static readonly INTENSITY_FACTOR_DECIMALS = 3;
   private static readonly TRAINING_STRESS_SCORE_DECIMALS = 1;
   private static readonly jumpStatFamilies: Array<{
@@ -2359,10 +2358,10 @@ export class ActivityUtilities {
   public static calculateMeanMaxPower(activity: ActivityInterface, durations?: number[]): DataPowerCurve {
     if (!activity.hasStreamData(DataPower.type)) return new DataPowerCurve([]);
 
-    return this.powerCurveFromIntervals(activity, powerIntervals(activity), durations);
+    return this.powerCurveFromIntervals(activity, powerIntervals(activity), durations).curve;
   }
 
-  private static powerCurveFromIntervals(activity: ActivityInterface, analysis: PowerIntervals, durations?: number[]): DataPowerCurve {
+  private static powerCurveFromIntervals(activity: ActivityInterface, analysis: PowerIntervals, durations?: number[]) {
     // Default "Best-in-Class" granularity if no durations provided
     if (!durations || durations.length === 0) {
       durations = [
@@ -2380,6 +2379,7 @@ export class ActivityUtilities {
     }
 
     const curvePoints: DataPowerCurvePoint[] = [];
+    let ftpWatts: number | null = null;
 
     // Get user weight for W/kg calculation
     const weightStat = activity.getStat(DataWeight.type);
@@ -2403,12 +2403,14 @@ export class ActivityUtilities {
       }
 
       curvePoints.push(point);
+
+      if (effort.estimatedFtpWatts !== undefined) ftpWatts = effort.estimatedFtpWatts;
     }
 
-    return new DataPowerCurve(curvePoints);
+    return { curve: new DataPowerCurve(curvePoints), ftpWatts };
   }
 
-  private static calculateFTP(activity: ActivityInterface, power: PowerIntervals | null): DataFTP | null {
+  private static estimateFtpWatts(activity: ActivityInterface, power: PowerIntervals | null): number | null {
     let twentyMinutePower: number | undefined;
     const isValidPower = (value: number | undefined): value is number =>
       typeof value === 'number' && Number.isFinite(value) && value > 0;
@@ -2422,15 +2424,13 @@ export class ActivityUtilities {
       }
     }
 
-    if (!isValidPower(twentyMinutePower) && power) {
-      twentyMinutePower = nativeCurveEfforts(power.timing, [this.FTP_DURATION_SECONDS])[0]?.powerWatts;
+    if (power && (!isValidPower(twentyMinutePower) || isGeneratedStat(activity, DataPowerCurve.type))) {
+      const estimated = nativeCurveEfforts(power.timing, [this.FTP_DURATION_SECONDS])[0]?.estimatedFtpWatts;
+
+      return estimated ?? null;
     }
 
-    if (!isValidPower(twentyMinutePower)) {
-      return null;
-    }
-
-    return new DataFTP(this.round(twentyMinutePower * this.FTP_FACTOR));
+    return isValidPower(twentyMinutePower) ? estimatedFtpFromValue(twentyMinutePower) : null;
   }
 
   private static calculatePowerIntensityFactor(activity: ActivityInterface, power?: PowerIntervals | null): DataPowerIntensityFactor | null {
@@ -4068,26 +4068,20 @@ export class ActivityUtilities {
     // A file-supplied summary wins; calculated NP uses only complete active windows.
     if (!activity.getStat(DataPowerNormalized.type)) this.resolveNormalizedPower(activity, true, power);
 
-    // Power Curve
-    const existingPowerCurve = activity.getStat(DataPowerCurve.type);
+    // Power Curve and its exact estimated FTP (if eligible).
+    const generatedCurve = !activity.getStat(DataPowerCurve.type) && power ? this.powerCurveFromIntervals(activity, power) : null;
 
-    if (!existingPowerCurve && power) {
-      const powerCurve = this.powerCurveFromIntervals(activity, power);
-
-      if (powerCurve) {
-        activity.addStat(<any>powerCurve);
-        activity.powerCurve = powerCurve;
-      }
+    if (generatedCurve) {
+      activity.addStat(generatedCurve.curve);
+      activity.powerCurve = generatedCurve.curve;
     }
 
-    // FTP (0.95 * best 20 minute power)
     if (!activity.getStat(DataFTP.type)) {
-      const calibratedFtp = this.resolveFunctionalThresholdPower(activity);
-      const ftp = calibratedFtp === null ? this.calculateFTP(activity, existingPowerCurve ? power : null) : new DataFTP(calibratedFtp);
+      let ftpWatts = this.resolveFunctionalThresholdPower(activity);
 
-      if (ftp) {
-        activity.addStat(ftp);
-      }
+      if (ftpWatts === null) ftpWatts = generatedCurve ? generatedCurve.ftpWatts : this.estimateFtpWatts(activity, power);
+
+      if (ftpWatts !== null) activity.addStat(new DataFTP(ftpWatts));
     }
 
     // Intensity Factor (IF = Normalized Power / FTP)

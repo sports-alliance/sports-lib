@@ -284,31 +284,27 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
       continue;
     }
 
-    const changed = legacyPeriod === undefined ? confirmedNewPeriod(times, index, period) : undefined;
     const currentPeriod = period;
+    const newPeriodAt = legacyPeriod === undefined ? (member: number) => confirmedNewPeriod(times, member, currentPeriod) : undefined;
+    const changed = newPeriodAt?.(index);
+    // The detector bounds its search at independently supported rate changes,
+    // while allowing a delayed burst to close on its original clock first.
+    const block = deliveryBlock(times, index, period, newPeriodAt);
 
-    const slowerBoundary = legacyPeriod === undefined ? (member: number) => {
-      const nextPeriod = confirmedNewPeriod(times, member, currentPeriod);
+    const contrary = gapIndex < gaps.length && gaps[gapIndex].first < block.end;
+    const knownLoss = (block.missingCount ?? 0) > 0 || contrary;
 
-      return nextPeriod !== undefined && nextPeriod > currentPeriod;
-    } : undefined;
+    const transition = block.end === index ? block.nextPeriodMs :
+      block.nextPeriodMs === undefined && changed !== undefined && !block.recovered && !knownLoss ? changed : undefined;
 
-    // A faster apparent rate may instead be a compressed delivery. A settled
-    // slower clock independently bounds that search, even after a source loss.
-    const delivery = changed !== undefined && changed > currentPeriod ? undefined :
-      deliveryBlock(times, index, currentPeriod, slowerBoundary);
-
-    const contrary = !!delivery && gapIndex < gaps.length && gaps[gapIndex].first < delivery.end;
-    const knownLoss = (delivery?.missingCount ?? 0) > 0 || contrary;
-
-    if (changed !== undefined && (changed > period || !delivery?.recovered && !knownLoss)) {
-      const shortest = Math.min(supportedPeriod, changed);
+    if (transition !== undefined) {
+      const shortest = Math.min(supportedPeriod, transition);
       unrecoveredStep(point, next, period, shortest, true, gap, visit);
       const end = Math.min(next.time, shiftRecordingTime(point.time, shortest));
-      issues.push({ kind: 'rate-transition', start: point.time, end: next.time, periodMs: period, nextPeriodMs: changed });
+      issues.push({ kind: 'rate-transition', start: point.time, end: next.time, periodMs: period, nextPeriodMs: transition });
 
       if (end < next.time) issues.push({ kind: 'unresolved-timing', start: end, end: next.time });
-      period = changed;
+      period = transition;
       settled = 0;
       index++;
       periodStart = index;
@@ -316,8 +312,7 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
       continue;
     }
 
-    const block = delivery!;
-    let nextIndex = block.end;
+    const nextIndex = block.end;
 
     if (block.recovered && !contrary && !conflict && legacyPeriod === undefined) {
       const intervals = recoveredSupport(times, index, block.end);
@@ -327,17 +322,6 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
 
       if (timing?.sourceId?.startsWith('suunto:')) noteRepetitions(points, index, block.end, issues);
     } else {
-      // A confirmed loss closes at its settled boundary. For unverified blocks,
-      // later independent faster clocks need their own period evaluation.
-      if (!block.recovered && !(block.missingCount && block.missingCount > 0) && legacyPeriod === undefined) {
-        for (let member = index + 1; member < block.end; member++) {
-          if (periodCount(times[member + 1] - times[member], period) !== 1 && confirmedNewPeriod(times, member, period) !== undefined) {
-            nextIndex = member;
-            break;
-          }
-        }
-      }
-
       const sourceComplete = point.sample.evidence?.acquisitionPosition !== undefined && points[nextIndex].sample.evidence?.acquisitionPosition !== undefined;
 
       for (let member = index; member < nextIndex; member++) unrecoveredStep(points[member], points[member + 1], period, supportedPeriod, conflict, gapAt(member), visit);

@@ -90,6 +90,8 @@ export interface DeliveryBlock {
   recovered: boolean;
   /** Reconciled count, when both surrounding settled clocks establish it. */
   missingCount?: number;
+  /** Independent rate boundary reached before a delivery could be corroborated. */
+  nextPeriodMs?: number;
 }
 
 /** Compare representative phase residuals against a shared clock, away from a single noisy endpoint. */
@@ -109,19 +111,40 @@ function clockDisplacement(times: readonly number[], left: number, right: number
  * catch-up endpoint and its following observation to return to the original
  * clock, independently confirmed on both sides. Long bursts increase the
  * required context without imposing a maximum recoverable delay. */
-export function deliveryBlock(times: readonly number[], start: number, period: number, stopBefore?: (index: number) => boolean): DeliveryBlock {
+export function deliveryBlock(times: readonly number[], start: number, period: number, newPeriodAt?: (index: number) => number | undefined): DeliveryBlock {
   const beginsWithDelay = periodCount(shiftRecordingTime(times[start + 1], -times[start]), period) > 1;
   let context = CLOCK_CONTEXT, precedingSettled = false;
   let lastIrregular = start, following = 0, apparentMissing = 0;
   let displacement: number | undefined, representativeSettled = false;
+  let faster: { index: number; periodMs: number } | undefined;
 
   for (let index = start; index + 1 < times.length; index++) {
-    const count = periodCount(shiftRecordingTime(times[index + 1], -times[index]), period);
+    const elapsed = shiftRecordingTime(times[index + 1], -times[index]);
+    const count = periodCount(elapsed, period);
+
+    if (newPeriodAt) {
+      // Retain a possible compressed delivery only while the original clock
+      // can account for its observations. Independent faster context after an
+      // advance beyond that clock establishes the new rate without searching
+      // through unrelated later loss or transition blocks.
+      if (count !== 1 && (!faster || periodCount(elapsed, faster.periodMs) !== 1)) {
+        const candidate = newPeriodAt(index);
+
+        if (candidate !== undefined && candidate > period) return { end: index, recovered: false, nextPeriodMs: candidate };
+        faster = candidate !== undefined ? { index, periodMs: candidate } : undefined;
+      }
+
+      if (faster && periodCount(shiftRecordingTime(times[index + 1], -times[start]), period) < index + 1 - start) {
+        const available = Math.min(8, times.length - index - 2);
+
+        if (available >= 4 && settledClock(times, index + 1, 1, available, faster.periodMs))
+          return { end: faster.index, recovered: false, nextPeriodMs: faster.periodMs };
+      }
+
+      if (count === 1 && faster && periodCount(elapsed, faster.periodMs) !== 1) faster = undefined;
+    }
 
     if (count !== 1) {
-      // A settled slower clock independently bounds an unresolved delivery
-      // search. In particular, do not repeatedly scan later recording sections.
-      if (index > start && count > 1 && stopBefore?.(index)) return { end: index, recovered: false };
       lastIrregular = index;
       following = 0;
       displacement = undefined;

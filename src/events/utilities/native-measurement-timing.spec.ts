@@ -457,16 +457,23 @@ it.each([20, 40])('keeps independently supported clocks in repeated gaps and tra
 it('bounds delivery searches when a recording repeatedly changes between two independently supported rates', () => {
   const original = continuity.deliveryBlock;
   let reads = 0;
+  const observedClocks = new WeakMap<readonly number[], readonly number[]>();
 
   const spy = jest.spyOn(continuity, 'deliveryBlock').mockImplementation((times, start, period, stopBefore) => {
-    const observed = Array.from(times);
+    let observed = observedClocks.get(times);
 
-    for (let index = 0; index < times.length; index++) {
-      Object.defineProperty(observed, index, { get: () => {
-        reads++;
+    if (!observed) {
+      observed = Array.from(times);
 
-        return times[index];
-      } });
+      for (let index = 0; index < times.length; index++) {
+        Object.defineProperty(observed, index, { get: () => {
+          reads++;
+
+          return times[index];
+        } });
+      }
+
+      observedClocks.set(times, observed);
     }
 
     return original(observed, start, period, stopBefore);
@@ -483,11 +490,26 @@ it('bounds delivery searches when a recording repeatedly changes between two ind
   };
 
   try {
-    const small = measure(32), large = measure(64);
+    const small = measure(80), large = measure(160), largest = measure(320);
 
     expect(small).toBeGreaterThan(0);
     expect(large).toBeLessThan(small * 2.2);
+    expect(largest).toBeLessThan(large * 2.2);
   } finally {
     spy.mockRestore();
   }
+});
+
+
+it('separates an earlier faster clock from two later losses with sparse acquisition positions', () => {
+  const times = [...sequence(41, 1000), ...sequence(160, 250, 40250)].filter(time => time !== 50000 && time !== 60250);
+  const samples = times.map(time => ({ time, value: 250, evidence: { acquisitionPosition: time === 60000 ? 120 : time === 60500 ? 122 : undefined } }));
+  const { leg, stream } = activity(80000, samples);
+  const timing = calculate(leg, stream);
+
+  expect(duration(timing)).toBe(79500);
+  expect(timing.issues.filter(issue => issue.kind === 'rate-transition')).toEqual([{ kind: 'rate-transition', start: 40000, end: 40250, periodMs: 1000, nextPeriodMs: 250 }]);
+  expect(timing.issues.filter(issue => issue.kind === 'missing').map(issue => issue.missingCount)).toEqual([1, 1]);
+  expect(timing.intervals.find(interval => interval.sample.time === 49750)?.end).toBe(50000);
+  expect(timing.intervals.find(interval => interval.sample.time === 60000)?.end).toBe(60250);
 });

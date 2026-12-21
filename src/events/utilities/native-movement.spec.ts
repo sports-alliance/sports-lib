@@ -3352,3 +3352,32 @@ it.each([DataDistance.type, DataGNSSDistance.type])('rebases an edited first sur
     }
   }
 });
+
+it.each([false, true])('uses attached canonical geographic distance while protecting independent totals (supplied=%s)', supplied => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: longitudeForMeters(3 * i) }));
+
+  coordinates(a, points.map(point => ({ ...point, value: 0 })), points);
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const wholeTarget = activity(4000), partialTarget = activity(6000);
+
+  if (supplied) {
+    wholeTarget.addStat(new DataDistance(0));
+    partialTarget.addStat(new DataDistance(0));
+  }
+
+  wholeTarget.transferStreamsFrom(selected, { alignment: 'relative' });
+  partialTarget.transferStreamsFrom(selected, { alignment: { offsetMs: 1000 } });
+
+  for (const target of [wholeTarget, partialTarget]) {
+    expect(target.getStat(DataDistance.type)?.getValue()).toBe(supplied ? 0 : 12);
+    expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON()))).getStat(DataDistance.type)?.getValue()).toBe(supplied ? 0 : 12);
+  }
+
+  selected.cropPrecise({ start: 500, end: 3500 });
+  expect(selected.getStat(DataDistance.type)?.getValue()).toBe(9);
+  expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON()))).getStat(DataDistance.type)?.getValue()).toBe(9);
+});

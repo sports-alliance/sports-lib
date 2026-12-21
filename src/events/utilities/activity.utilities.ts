@@ -4113,8 +4113,8 @@ export class ActivityUtilities {
     });
 
     // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.
-    if (!activity.getStat(DataDistance.type) && !retainsMovementOutput(activity, DataDistance.type)) {
-      let distance = 0;
+    if (!activity.getStat(DataDistance.type)) {
+      let distance: number | undefined;
 
       if (distanceSupport && !distanceSupport.lengthDerived) distance = nativeDistanceWithin(distanceSupport) ?? 0;
       else if (activity.hasStreamData(DataDistance.type)) {
@@ -4131,7 +4131,8 @@ export class ActivityUtilities {
       ) {
         distance = this.calculateTotalDistanceForActivity(activity, activity.startDate, activity.endDate);
       }
-      activity.addStat(new DataDistance(distance));
+
+      if (distance !== undefined || !retainsMovementOutput(activity, DataDistance.type)) activity.addStat(new DataDistance(distance ?? 0));
     }
 
     if (!activity.getStat(DataGNSSDistance.type) && activity.hasStreamData(DataGNSSDistance.type)) {

@@ -751,7 +751,8 @@ Cadence and stroke-rate semantics are activity-aware:
 
 ```text
 NormalizedPower (NP):
-- Compute every complete rolling 30-second mean on the one-second power grid
+- Integrate each complete 30-second window of supported active native power
+- Advance by one second relative to the beginning of each supported run
 - Raise each mean to the 4th power
 NP = 4th_root(average(mean30s^4))
 
@@ -763,15 +764,20 @@ IF = NP / independently supplied FTP
 FIT, TCX and GPX retain absent, blank, invalid and negative power as `null`; an explicit **0 W** remains a
 recorded observation. Derived left/right power requires both total power and balance at the same timestamp;
 missing pairs remain explicit nulls, including trailing gaps and after JSON restoration. Recorded left/right streams
-retain priority. No interpolation or cadence-based filling is applied. Each observed power sample supports
-its own one-second interval, clipped to the activity end and located timer/lap boundaries. The endpoint itself has no
-additional duration. Explicit pauses are excluded; summary-only pause durations do not establish where a pause occurred.
+retain priority. No interpolation or cadence-based filling is applied. Power uses native measurement intervals,
+including explicit durations and corroborated local measurement clocks. Time is clipped to activity and located
+timer/lap boundaries. A point reading before a pause cannot provide support after resumption. A terminal point has
+no forward duration. Summary-only pause durations do not establish where a pause occurred.
 
 NP and power-curve points require complete contiguous windows. Gaps and timer boundaries break windows instead of
 contributing zero, including a stop and resume at the same timestamp. A repeated start while already running does
 not split an effort. A curve duration with no complete window is omitted, so an unsupported 20-minute effort cannot
 supply the same-activity FTP estimate. NP retains real coasting zeroes and requires a full 30-second window. Positive
-device NP keeps priority even with sparse samples. Unavailable calculations are omitted from serialized statistics.
+device NP keeps priority even with sparse samples. Each run uses equally weighted complete windows. A final scheduled
+window may shift backward by at most 5 ms, strictly less than half its credible local sampling period, when independent
+original observation counts corroborate the endpoint and no explicit timer stop prevents the shift. The shift does
+not extend support, and the first window always requires 30 actual seconds. Unavailable calculations are omitted from
+serialized statistics.
 The existing curve-only rule for a solitary positive spike bounded by **recorded** zeroes applies within each active
 segment; missing neighbors or readings across a timer boundary do not qualify as its two neighbors.
 
@@ -783,11 +789,14 @@ read the original samples, independently of any attached `Stream.useFilter` view
 times or change watts or balance for these calculations. Replacing the actual samples
 with `Stream.setData` still changes their inputs. Existing filters remain attached and source data stays intact.
 
-At a fractional lap start, power extrema also include the preceding reading when part of its one-second interval
+At a fractional lap start, power extrema also include the preceding reading when part of its measurement interval
 supports active time inside that lap. For example, 300 W followed by 100 W gives a 200 W average over 0.5–1.5 seconds,
 with a 100 W minimum and 300 W maximum. Missing readings and a timer pause cannot provide that leading support.
 Exact boundaries keep their half-open ownership, and a terminal lap retains the endpoint for extrema only.
 Supplied lap summaries keep priority; other sensors retain their existing sample-boundary rules.
+
+Computed power TSS uses the larger of the located active span and the resolved scoring duration as its coverage
+denominator. At least 80% coverage is required before rounding. The TSS formula retains the resolved scoring duration.
 
 The coverage result contains:
 

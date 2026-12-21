@@ -68,6 +68,7 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
     ...timing,
     activityBounds: bounds && { start: shiftRecordingTime(bounds.start, shift), end: shiftRecordingTime(Math.max(bounds.start, bounds.end), shift) },
     acquisitionClock: clock && { ...clock, startOffsetMs: shiftRecordingTime(clock.startOffsetMs, shift) },
+    omittedMeasurementTimes: timing?.omittedMeasurementTimes?.flatMap(time => contains(time, window) ? [shiftRecordingTime(time, shift)] : []),
     counterObservations: values(timing?.counterObservations),
     coordinateAccuracy: values(timing?.coordinateAccuracy),
     fractionalCadence: values(timing?.fractionalCadence),

@@ -75,6 +75,8 @@ export interface NativeTimingEvidence {
     readonly periodDenominator: number;
   };
   readonly nominalFrequencyHz?: number;
+  /** Distinct original source rows at which this measurement field was absent. */
+  readonly omittedMeasurementTimes?: readonly number[];
   /** Precise source activity bounds relative to its millisecond Date origin. */
   readonly activityBounds?: Readonly<{ start: number; end: number }>;
   /** Separately supplied counters with no associated measurement in the source record. */
@@ -242,9 +244,14 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
 
   if (activityBounds && (!Number.isFinite(activityBounds.start) || !Number.isFinite(activityBounds.end) || activityBounds.end < activityBounds.start)) throw new RangeError('Invalid source activity bounds');
 
+  const omissions = timing.omittedMeasurementTimes;
+
+  if (omissions?.some((time, index) => !Number.isFinite(time) || index > 0 && time <= omissions[index - 1])) throw new RangeError('Invalid omitted measurement times');
+
   const owned = {
     ...copyFields(timing, ['sourceId', 'sensorId', 'timestampPrecisionMs', 'nominalFrequencyHz']),
     acquisitionClock: clock,
+    omittedMeasurementTimes: omissions && Object.freeze(Array.from(omissions)),
     counterObservations: protectTimedValues(counterObservations),
     coordinateAccuracy: protectTimedValues(coordinateAccuracy),
     fractionalCadence: protectTimedValues(fractionalCadence),

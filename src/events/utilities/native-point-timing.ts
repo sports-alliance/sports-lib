@@ -224,14 +224,15 @@ function terminalPeriod(times: readonly number[], contextStart: number, rateStar
 /** Ordinary uninterrupted points. A physical regular layout takes one linear
  * pass; irregular neighbourhoods alone need guarded context and recovery analysis. */
 export function pointRunSupport(points: readonly TimingPoint[], boundary: number, timing: NativeTimingEvidence | undefined,
-  legacyPeriod: number | undefined, issues: NativeTimingIssue[], visit: PointSupportVisitor): void {
+  legacyPeriod: number | undefined, issues: NativeTimingIssue[], visit: PointSupportVisitor,
+  rowContext?: { initialPeriod?: number; terminalPeriod?: number; endsAtOmission: boolean }): void {
   if (!points.length) return;
   const clock = timing?.acquisitionClock;
 
   if (clock?.verified && Number.isFinite(acquisitionPeriod(clock)) && acquisitionPeriod(clock) > 0) return verifiedSupport(points, boundary, clock, issues, visit);
   const times = points.map(point => point.time);
   const declared = nominalPeriod(timing);
-  let period = legacyPeriod ?? initialPeriod(times)?.periodMs;
+  let period = legacyPeriod ?? initialPeriod(times)?.periodMs ?? rowContext?.initialPeriod;
   let settled = 0, detailedConflict = false, periodStart = 0, terminalContextStart = 0;
   const gaps = sequenceGaps(points, issues);
   let gapIndex = 0;
@@ -340,11 +341,11 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
   }
 
   const terminal = points[points.length - 1];
-  const terminalEstimate = legacyPeriod ?? terminalPeriod(times, terminalContextStart, periodStart, period);
+  const terminalEstimate = legacyPeriod ?? terminalPeriod(times, terminalContextStart, periodStart, period) ?? rowContext?.terminalPeriod;
 
   if (terminalEstimate !== undefined) {
     const terminalPeriod = Math.min(terminalEstimate, declared ?? Infinity);
-    const end = Math.min(boundary, shiftRecordingTime(terminal.time, Math.min(terminalPeriod, 1000)));
+    const end = Math.min(boundary, shiftRecordingTime(terminal.time, Math.min(terminalPeriod, rowContext?.endsAtOmission ? Infinity : 1000)));
     pushSupport(visit, terminal, terminal.time, end, terminalPeriod);
   } else if (boundary > terminal.time) issues.push({ kind: 'insufficient-context', start: terminal.time, end: boundary });
 

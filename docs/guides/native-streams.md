@@ -2,8 +2,9 @@
 
 The native stream foundation introduces activity-relative milliseconds and preserves supplied observations before
 projection. FIT, GPX, TCX, Suunto DeviceLog JSON and Suunto SML activity imports now retain native observations and source evidence. Other import adapters,
-lifecycle operations and versioned native JSON are available on built-in activities. Existing calculations still use
-their established compatibility representations pending the native calculation migration. Async FIT import loads
+lifecycle operations and versioned native JSON are available on built-in activities. Power coverage, observed work,
+weighted average power and normalized power use supported native intervals. Other calculations are migrating
+in stages. Async FIT import loads
 its parser and source-specific helpers on demand. Facade and direct named adapters preserve their established invocation contracts,
 including synchronous JSON reads and route export capture.
 
@@ -51,7 +52,11 @@ The shared native calculation foundation uses exact activity bounds and the loca
 segments. A leg-start timer marker uses the precise activity start. A timer event retains an exact recording-time override when its public seconds value cannot reproduce the source offset.
 Native JSON, cloning, cropping and transfer preserve that precision independently of the selected streams. Aggregate timer totals and recording breaks do not locate pauses. Ordinary duration ownership uses the last
 supplied field at an identical native timestamp, including zero and explicit invalidity. A missing field cannot replace a
-supplied observation. HR and raw beat calculations retain their separate ownership policies.
+supplied observation. HR and raw beat calculations retain their separate ownership policies. FIT, TCX and GPX
+power streams retain distinct source rows with absent power fields in `omittedMeasurementTimes` timing evidence. These
+timestamps can corroborate the source row clock and break power support without creating observations or changing
+other sensor selections. A genuinely sparse source recording with power on every original row is evaluated on its
+own recording clock.
 
 An ordinary point can support forward duration only within the active segment containing its timestamp. A reading obtained
 during a pause cannot supply duration after resume, and a point at the activity endpoint has no forward duration. Explicit
@@ -203,7 +208,7 @@ its protected original grid. Custom caching retains at most four views of at mos
 larger than that is served without retention. Replacement invalidates cached views and legacy interval weights.
 
 Standalone `stream.toJSON()` retains its historical shape and is a projected, lossy representation of a manually created
-native stream. Use `stream.toJSON({ format: 'native' })` for schema version 1 recording data and reopen it with `EventImporterJSON.getStreamFromJSON`. Native data values retain their own timestamps, identities, validity, original source metadata and current revision. Any source-specific compatibility projection is labelled separately; active filters and prepared display fills are omitted. Raw IBI preserves its beat-ending clock or historical cumulative timing rather than becoming a regular chart. Existing scoring and GPX calculation semantics remain unchanged.
+native stream. Use `stream.toJSON({ format: 'native' })` for schema version 1 recording data and reopen it with `EventImporterJSON.getStreamFromJSON`. Native data values retain their own timestamps, identities, validity, original source metadata and current revision. Any source-specific compatibility projection is labelled separately; active filters and prepared display fills are omitted. Raw IBI preserves its beat-ending clock or historical cumulative timing rather than becoming a regular chart. Native power scoring uses original measurement support. GPX route calculation semantics retain their established behavior.
 
 
 ### Activity and event JSON

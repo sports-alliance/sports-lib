@@ -284,3 +284,18 @@ it('rejects contradictory timestamp-edit evidence on a recorded native observati
   invalid.recording.observations.overrides[0].evidence.timestampEdited = true;
   expect(() => EventImporterJSON.getStreamFromJSON(invalid)).toThrow('Invalid timestamp edit evidence');
 });
+
+
+it('validates ordered distinct omitted source rows in native JSON', () => {
+  const stream = Stream.fromSamples('Power', [{ time: 0, value: 100 }, { time: 2000, value: 200 }], { omittedMeasurementTimes: [1000] });
+
+  expect(reopen(stream).getNativeTimingEvidence()?.omittedMeasurementTimes).toEqual([1000]);
+  expect(Object.isFrozen(stream.getNativeTimingEvidence()?.omittedMeasurementTimes)).toBe(true);
+
+  for (const times of [[Infinity], [1000, 1000], [2000, 1000]]) {
+    const json = stream.toJSON({ format: 'native' });
+
+    json.recording!.timing = { omittedMeasurementTimes: times };
+    expect(() => EventImporterJSON.getStreamFromJSON(json)).toThrow('omitted measurement times');
+  }
+});

@@ -12,6 +12,7 @@ import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { SampleInfo } from '../sample-info.interface';
 import type { FITSampleMapper } from './importer.fit.mapper';
 import type { addImportedRecordedColumns } from '../import-observations';
+import { omittedMeasurementTimes } from '../omitted-measurement-times';
 import { isNumber } from '../../../utilities/helpers';
 import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import { GNSS_DEGREES_PRECISION_NUMBER_OF_DECIMAL_PLACES } from '../../../../constants/constants';
@@ -360,6 +361,7 @@ export function addFitRecordedStreams(
 
     const timing: NativeTimingEvidence = {
       sourceId: recordingSource, timestampPrecisionMs: 1000, discontinuities: pauses,
+      omittedMeasurementTimes: power && hasValid ? omittedMeasurementTimes(times, sampleTimes) : undefined,
       counterObservations: power && counterpart.length ? counterpart : undefined,
       coordinateAccuracy: position && counterpart.length ? counterpart : undefined,
       fractionalCadence: cadence && fractionalCadence.length ? fractionalCadence : undefined,

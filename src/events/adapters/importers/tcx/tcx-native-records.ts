@@ -15,6 +15,7 @@ import { convertSpeedToPace } from '../../../utilities/helpers';
 import type { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import type { addImportedRecordedColumns } from '../import-observations';
+import { omittedMeasurementTimes } from '../omitted-measurement-times';
 import { appendXMLObservation, mergeDetachedXMLRecordings, parseXMLPointTime, XMLPointTime, XMLRecording } from '../xml-native-records';
 import { getTCXTrackPoints, getTCXTracks, uniqueChild } from './tcx.compatibility';
 import { readTCXPoint } from './importer.tcx.mapper';
@@ -136,6 +137,7 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
   const untimed = new Set<string>();
   const segments = new Map<number, { start: number; end: number }>();
   const continuationOwners: ContinuationOwners = new Map();
+  const sourcePowerTimes: number[] = [];
   const missingEndpoints: { type: string; recording: XMLRecording; index: number; target: number }[] = [];
   const times: Date[] = [], eligibleTimes: Date[] = [];
   const precision = points.find(point => point.timing)?.timing?.precisionMs;
@@ -157,6 +159,7 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
       continue;
     }
 
+    if (!allowed || allowed.has(DataPower.type)) sourcePowerTimes.push(time);
     const bounds = segments.get(segmentId);
 
     if (bounds) {
@@ -237,7 +240,8 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
     const evidenceType = type === DataCadence.type && ActivityTypesHelper.usesStrokeRate(activity.type) ? DataStrokeRate.type : type;
 
     const timing: NativeTimingEvidence = { sourceId: recording?.sourceId ?? alternative?.sourceId, timestampPrecisionMs: commonPrecision,
-      recordingSegments: hasBreaks ? segmentExtents(segments, continuationOwners, type) : undefined };
+      recordingSegments: hasBreaks ? segmentExtents(segments, continuationOwners, type) : undefined,
+      omittedMeasurementTimes: type === DataPower.type && recording?.hasValid ? omittedMeasurementTimes(sourcePowerTimes, recording.times) : undefined };
 
     if (!recording?.hasValid && !recording?.hasHeartRateZero) {
       if (recording) retain(activity, evidenceType, alternative ? mergeDetachedXMLRecordings(recording, alternative) : recording, timing);

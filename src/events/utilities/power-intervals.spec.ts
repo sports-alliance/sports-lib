@@ -17,7 +17,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { DataFTP } from '../../data/data.ftp';
 import { ActivityUtilities } from './activity.utilities';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
-import { powerIntervals, meanMaxPower } from './power-intervals';
+import { powerIntervals, legacyCurveWatts, meanMaxPower } from './power-intervals';
 import { fileFunctionalThresholdPower } from './tss/tss-evaluation';
 
 const create = (watts: (number | null)[], duration = watts.length) => {
@@ -68,12 +68,12 @@ describe('observed power support', () => {
     const result = powerIntervals(a);
     expect(result.coverage).toMatchObject({
       durationSeconds: 40,
-      coveredDurationSeconds: 40,
-      observedWorkKilojoules: 8,
-      coverageRatio: 1
+      coveredDurationSeconds: 39.5,
+      observedWorkKilojoules: 7.9,
+      coverageRatio: 39.5 / 40
     });
-    expect(meanMaxPower(result.watts, 21)).toBeNull();
-    expect(meanMaxPower(result.watts, 20)).toBe(200);
+    expect(meanMaxPower(legacyCurveWatts(a), 21)).toBeNull();
+    expect(meanMaxPower(legacyCurveWatts(a), 20)).toBe(200);
     expect(a.getStreamData(DataPower.type)).toEqual(Array(61).fill(200));
   });
 
@@ -169,7 +169,7 @@ describe('power summaries at fractional lap boundaries', () => {
 
   it.each([
     { resume: 1, expected: [100, 100, 100] },
-    { resume: 0.75, expected: [100, 300, 500 / 3] }
+    { resume: 0.75, expected: [100, 100, 100] }
   ])('counts the leading reading only when it supports active lap time, resume=$resume', ({ resume, expected }) => {
     const a = create([300, 100, 50, 0], 3);
     a.addEvent(new DataStopEvent(0.25));
@@ -207,8 +207,8 @@ it('keeps pauses, missing readings and coasting distinct after repeated JSON res
   for (let repeat = 0; repeat < 2; repeat++) {
     a = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON()))) as Activity;
     expect(coverage(a)).toEqual(expected);
-    expect(meanMaxPower(powerIntervals(a).watts, 3)).toBeNull();
-    expect(meanMaxPower(powerIntervals(a).watts, 2)).toBe(300);
+    expect(meanMaxPower(legacyCurveWatts(a), 3)).toBeNull();
+    expect(meanMaxPower(legacyCurveWatts(a), 2)).toBe(300);
   }
   // Coverage always uses current streams, including caller edits after restoration.
   a.getStream(DataPower.type).setData([200, 200, 0, 900, 900, 300, 300, 300]);
@@ -236,11 +236,11 @@ it.each([
   const a = create([200, null, 0, 300], 4);
   const stream = a.getStream(DataPower.type);
   const expected = coverage(a);
-  const expectedWindows = powerIntervals(a).watts;
+  const expectedWindows = legacyCurveWatts(a);
   const before = JSON.stringify(stream.toJSON());
   stream.useFilter({ filterData });
   expect(coverage(a)).toEqual(expected);
-  expect(powerIntervals(a).watts).toEqual(expectedWindows);
+  expect(legacyCurveWatts(a)).toEqual(expectedWindows);
   expect(JSON.stringify(stream.toJSON())).toBe(before);
   expect(stream.hasFilter()).toBe(true);
   expect(stream.getData()).toEqual(filterData([200, null, 0, 300]));
@@ -276,8 +276,10 @@ it.each([false, true])('keeps power coverage independent of filter and shape-cre
   const a = create([125, null, 125, 125], 3);
 
   const stream = native ? Stream.fromSamples(DataPower.type, [
-    { time: 0, value: 125 }, { time: 2000, value: 125 }, { time: 3000, value: 125 }
-  ]) : new Stream(DataPower.type, [125, null, 125, 125]);
+    { time: 0, value: 125, evidence: { acquisitionPosition: 0 } },
+    { time: 2000, value: 125, evidence: { acquisitionPosition: 2 } },
+    { time: 3000, value: 125, evidence: { acquisitionPosition: 3 } }
+  ], { acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } }) : new Stream(DataPower.type, [125, null, 125, 125]);
 
   a.removeStream(DataPower.type);
   a.addStream(stream);

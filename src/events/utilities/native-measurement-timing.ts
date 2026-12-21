@@ -9,6 +9,7 @@ import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
 import { clipMeasurementWindow, firstOverlappingSegment, ordinaryDurationOwners } from './native-measurement-support';
 import { acquisitionPoint, pointIntervalBounds, pointRunSupport, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
+import { sourceRowClock, sourceRowPeriod } from './native-source-row-timing';
 
 export interface NativeMeasurementInterval extends RecordingWindow {
   /** Original observation identity and provenance, even for recovered delivery. */
@@ -229,6 +230,14 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   }
 
   for (const range of timing?.discontinuities ?? []) issues.push({ kind: 'discontinuity', ...range });
+  const rows = sourceRowClock(owners, timing?.omittedMeasurementTimes);
+  const rowSegments = rows ? recordingSupportSegments(active, breaks, timing?.activityBounds) : [];
+
+  for (const time of rows?.missing ?? []) {
+    breaks.push({ start: time, end: time });
+    issues.push({ kind: 'missing', start: time, end: time });
+  }
+
   const segments = recordingSupportSegments(active, breaks, timing?.activityBounds);
   const candidates: Candidate[] = [];
   const closingTimes = new Set(active.map(segment => segment.end));
@@ -244,11 +253,14 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
     if (points.length) {
       const limit = Math.min(boundary, finalBound);
 
+      const rowContext = rows && { initialPeriod: sourceRowPeriod(rows, rowSegments, points[0].time),
+        terminalPeriod: sourceRowPeriod(rows, rowSegments, points[points.length - 1].time), endsAtOmission: rows.missing.has(limit) };
+
       pointRunSupport(points, limit, timing, legacyPeriod, issues, (sample, start, end, periodMs) => {
         const right = Math.min(end, limit);
 
         if (right > start) candidates.push({ sample, start, end: right, periodMs, segment: segmentIndex, explicit: false, run: -1 });
-      });
+      }, rowContext);
     }
 
     points = [];
@@ -318,5 +330,5 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   flush(finalBound);
   corroborateSnapshots(activity, issues);
 
-  return { intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: active.reduce((sum, segment) => sum + shiftRecordingTime(segment.end, -segment.start), 0), sourceTiming: timing };
+  return { intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: active.reduce((sum, segment) => shiftRecordingTime(sum, shiftRecordingTime(segment.end, -segment.start)), 0), sourceTiming: timing };
 }

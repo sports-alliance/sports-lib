@@ -1,6 +1,6 @@
 import { compatibilityGridLength } from '../../activities/activity-recording-timeline';
 import { cropActivity } from '../../activities/activity-lifecycle';
-import { recordingTimeline } from '../../activities/activity-recording-timeline';
+import { recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
@@ -8,14 +8,14 @@ import { withImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { activitySensorFillGrid } from '../../activities/activity-time-grid';
 import { measurementValues, measurementPositions, measurementSamplesByDuration, withOwnedBoundaryStreams } from '../../activities/activity-stream-data';
 import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
-import { powerIntervals, meanMaxPower } from './power-intervals';
+import { powerIntervals, powerCoverageWithin, powerExtremaWithin, legacyCurveWatts, meanMaxPower, type PowerIntervals } from './power-intervals';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import { DataEvent } from '../../data/data.event';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, getHeartRateSamplesWithCoverage } from './tss/hr-observation-coverage';
-import { calculateNormalizedPower } from './normalized-power';
+import { normalizeIntervals } from './normalized-intervals';
 import { getHeartRateSamplesWithoutPauses } from './tss/hr-tss-samples';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
@@ -419,7 +419,7 @@ export class ActivityUtilities {
   }
 
   /** Measures observed active power support from unfiltered samples without changing streams or persisted statistics.
-   * Each reading supports at most one second. Missing watts remain unknown; recorded zeroes count as coverage.
+   * Native intervals preserve independent measurement timing and active boundaries. Missing watts remain unknown; recorded zeroes count as coverage.
    * Observed work is partial when coverageRatio is below one, not an estimate of missing work.
    */
   public static getPowerCoverage(activity: ActivityInterface): PowerCoverage {
@@ -1038,8 +1038,12 @@ export class ActivityUtilities {
     if (!isEditingRecalculation(activity) || pendingRecordingChanges(activity).has(DataPower.type)) this.invalidateCalculatedPower(activity);
     this.generateMissingStreams(activity);
     this.fixAbnormalStreamData(activity);
-    this.generateMissingStatsForActivity(activity);
+    const power = activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null;
+
+    this.generateMissingStatsForActivity(activity, power);
     hydrateMissingSpeedDerivedStats(activity);
+    const clock = recordingTimeline(activity);
+
     activity.getLaps().forEach(lap => {
       const activityStart = activity.startDate.getTime();
       const activityEnd = activity.endDate.getTime();
@@ -1061,13 +1065,15 @@ export class ActivityUtilities {
           : Math.ceil((lapEnd - activityStart) / 1000)
       );
 
-      const lapPower = activity.hasStreamData(DataPower.type) ? powerIntervals(activity,
-        (lapStart - activityStart) / 1000, (Math.min(lapEnd, activityEnd) - activityStart) / 1000) : null;
+      const bounds = recordingRowBounds(activity, lap, clock);
+      const powerRange = { start: bounds.start, end: Math.min(bounds.end, clock.end) };
+      const lapPower = power && powerRange.start >= clock.start ? powerCoverageWithin(power, powerRange) : null;
+
       addMissingStreamSummaryStats({
         activityType: activity.type,
         target: lap,
         readAverage: streamType => {
-          if (streamType === DataPower.type) return lapPower?.coverage.observedAveragePowerWatts ?? null;
+          if (streamType === DataPower.type) return lapPower?.observedAveragePowerWatts ?? null;
           const stream = activity.getAllStreams().find(item => item.type === streamType);
           return stream ? intervalAverage(stream, (lapStart - activityStart) / 1000,
             (Math.min(lapEnd, activityEnd) - activityStart) / 1000) : undefined;
@@ -1077,15 +1083,9 @@ export class ActivityUtilities {
             return undefined;
           }
           const stream = activity.getStream(streamType);
-          if (streamType === DataPower.type) {
-            const start = (lapStart - activityStart) / 1000;
-            // Match the average's clipped support at a fractional start. Do not
-            // carry the preceding reading across missing power or a timer pause.
-            const leadingSupport = start < startIndex && powerIntervals(activity, start,
-              Math.min(startIndex, (lapEnd - activityStart) / 1000)).coverage.coveredDurationSeconds > 0;
 
-            return recordedGrid(stream, true).slice(startIndex - (leadingSupport ? 1 : 0), endIndex);
-          }
+          if (streamType === DataPower.type) return power && lapPower ? powerExtremaWithin(activity, power, powerRange) : undefined;
+
           return intervalValues(stream, (lapStart - activityStart) / 1000, (Math.min(lapEnd, activityEnd) - activityStart) / 1000)
             ?? filteredGrid(stream).slice(startIndex, endIndex);
         }
@@ -2374,7 +2374,7 @@ export class ActivityUtilities {
       ];
     }
 
-    const supportedPower = powerIntervals(activity).watts;
+    const supportedPower = legacyCurveWatts(activity);
     // A stop/resume can share a timestamp and leave no missing bin. Keep the
     // existing timer segments separate so rolling efforts never join across it.
     const powerRuns = activeDistanceSegments(activity)
@@ -2445,8 +2445,8 @@ export class ActivityUtilities {
     return new DataFTP(this.round(twentyMinutePower * this.FTP_FACTOR));
   }
 
-  private static calculatePowerIntensityFactor(activity: ActivityInterface): DataPowerIntensityFactor | null {
-    const normalizedPower = this.resolveNormalizedPower(activity);
+  private static calculatePowerIntensityFactor(activity: ActivityInterface, power?: PowerIntervals | null): DataPowerIntensityFactor | null {
+    const normalizedPower = this.resolveNormalizedPower(activity, true, power);
     const ftp = this.resolveFunctionalThresholdPower(activity);
 
     if (normalizedPower === null || ftp === null) {
@@ -2553,26 +2553,20 @@ export class ActivityUtilities {
     return measurementSamplesByDuration(activity, streamType);
   }
 
-  private static resolveNormalizedPower(activity: ActivityInterface, persist = true): number | null {
-    const existingNormalizedPower = this.toPositiveFiniteNumber(
-      this.getFiniteStatValue(activity, DataPowerNormalized.type)
-    );
-    if (existingNormalizedPower !== null) {
-      return existingNormalizedPower;
-    }
+  private static resolveNormalizedPower(activity: ActivityInterface, persist = true, power?: PowerIntervals | null): number | null {
+    const existing = this.getFiniteStatValue(activity, DataPowerNormalized.type);
 
-    if (!activity.hasStreamData(DataPower.type)) {
-      return null;
-    }
+    if (existing !== null && (existing > 0 || existing === 0 && this.isCalculatedNormalizedPower(activity))) return existing;
 
-    const power = powerIntervals(activity).watts;
-    const computedNormalizedPower = calculateNormalizedPower(power, power.map((_, i) => i), activity.getAllEvents());
-    if (!Number.isFinite(computedNormalizedPower) || computedNormalizedPower < 0) {
-      return null;
-    }
+    if (!activity.hasStreamData(DataPower.type)) return null;
+    const analysis = power ?? powerIntervals(activity);
+    const computed = normalizeIntervals(analysis.timing.intervals, analysis.timerStops).value;
 
-    if (persist) this.setCalculatedNormalizedPower(activity, computedNormalizedPower);
-    return computedNormalizedPower;
+    if (computed === null || !Number.isFinite(computed)) return null;
+
+    if (persist) this.setCalculatedNormalizedPower(activity, computed);
+
+    return computed;
   }
 
   private static resolveFunctionalThresholdPower(activity: ActivityInterface): number | null {
@@ -2688,23 +2682,27 @@ export class ActivityUtilities {
   }
 
   private static calculatePowerTss(activity: ActivityInterface,
-    ftp = this.resolveFunctionalThresholdPower(activity), persist = true): TssCandidate & { coverage?: PowerCoverage | null } {
+    ftp = this.resolveFunctionalThresholdPower(activity), persist = true, power?: PowerIntervals | null): TssCandidate & { coverage?: PowerCoverage | null } {
     if (ftp === null) {
       return { result: null, reason: 'missing-power-inputs' };
     }
 
     const computed = this.toPositiveFiniteNumber(this.getFiniteStatValue(activity, DataPowerNormalized.type)) === null
       || this.isCalculatedNormalizedPower(activity);
-    const normalizedPower = this.resolveNormalizedPower(activity, persist);
+
+    const analysis = computed ? power ?? (activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null) : null;
+    const normalizedPower = this.resolveNormalizedPower(activity, persist, analysis);
     const durationSeconds = this.getDurationSecondsWithoutPauses(activity);
     if (normalizedPower === null || !(durationSeconds > 0)) {
       return { result: null, reason: 'missing-power-inputs' };
     }
 
-    const coverage = computed ? powerIntervals(activity).coverage : null;
+    const coverage = computed ? (analysis ?? powerIntervals(activity)).coverage : null;
+
     if (coverage) {
       const denominator = Math.max(coverage.durationSeconds, durationSeconds);
-      if (!(denominator > 0) || coverage.coveredDurationSeconds / denominator < this.MINIMUM_COMPUTED_POWER_TSS_COVERAGE - 1e-9) {
+
+      if (!(denominator > 0) || coverage.coveredDurationSeconds / denominator < this.MINIMUM_COMPUTED_POWER_TSS_COVERAGE) {
         return { result: null, reason: 'calculation-unavailable' };
       }
     }
@@ -2890,7 +2888,7 @@ export class ActivityUtilities {
   }
 
   private static evaluateTrainingStressScoreFromCurrentInputs(activity: ActivityInterface, refreshCalculatedPower = false,
-    calibration?: TrainingStressScoreCalibration): TrainingStressScoreEvaluations {
+    calibration?: TrainingStressScoreCalibration, powerIntervalsForActivity?: PowerIntervals | null): TrainingStressScoreEvaluations {
     const walking = [
       ActivityTypes.Walking,
       ActivityTypes.IndoorWalking,
@@ -2920,10 +2918,15 @@ export class ActivityUtilities {
       // calibration is ineligible for power TSS. Refresh only removed outputs.
       const pending = pendingRecordingChanges(activity);
 
-      if (invalidated.normalizedPower || pending.has(DataPowerNormalized.type) && !activity.getStat(DataPowerNormalized.type)) this.resolveNormalizedPower(activity);
+      const refreshNp = invalidated.normalizedPower || pending.has(DataPowerNormalized.type) && !activity.getStat(DataPowerNormalized.type);
+      const refreshIf = invalidated.intensityFactor || pending.has(DataPowerIntensityFactor.type) && !activity.getStat(DataPowerIntensityFactor.type);
 
-      if (invalidated.intensityFactor || pending.has(DataPowerIntensityFactor.type) && !activity.getStat(DataPowerIntensityFactor.type)) {
-        const factor = this.calculatePowerIntensityFactor(activity);
+      if ((refreshNp || refreshIf) && activity.hasStreamData(DataPower.type)) powerIntervalsForActivity ??= powerIntervals(activity);
+
+      if (refreshNp) this.resolveNormalizedPower(activity, true, powerIntervalsForActivity);
+
+      if (refreshIf) {
+        const factor = this.calculatePowerIntensityFactor(activity, powerIntervalsForActivity);
 
         if (factor) addGeneratedStat(activity, factor);
       }
@@ -2966,7 +2969,8 @@ export class ActivityUtilities {
     const hrSamples = hasHrCalibration ? this.getHrTssSamples(activity) : [];
     if (!hrReason && !hrSamples.length) hrReason = 'missing-hr-samples';
     const powerCandidate = eligible && !swimming ? this.calculatePowerTss(activity,
-      this.resolveFunctionalThresholdPower(activity) ?? calibration?.functionalThresholdPower ?? null, !calibration) : null;
+      this.resolveFunctionalThresholdPower(activity) ?? calibration?.functionalThresholdPower ?? null, !calibration, powerIntervalsForActivity) : null;
+
     const power = powerCandidate?.result ?? null;
     const calculateHr = (algorithm: 'BANISTER' | 'THRESHOLD'): TssCalculationResult | null => {
       if (!eligible || hrReason) return null;
@@ -3011,7 +3015,8 @@ export class ActivityUtilities {
     }
     const powerCoverage = powerCandidate?.coverage;
     const estimatedPower = !!powerCoverage && powerCoverage.coveredDurationSeconds <
-      Math.max(powerCoverage.durationSeconds, this.getDurationSecondsWithoutPauses(activity)) - 1e-6;
+      Math.max(powerCoverage.durationSeconds, this.getDurationSecondsWithoutPauses(activity));
+
     const resolve = (preference: TrainingStressScorePreference): TrainingStressScoreEvaluation => {
       const preferred = preference === 'HR' ? hr : preference === 'MET' ? met
         : preference === 'SWIM_PACE' ? swimming ? pace : null
@@ -3145,10 +3150,10 @@ export class ActivityUtilities {
     activity.addStat(new DataTrainingStressScoreMethod(method));
   }
 
-  private static generateTrainingStressScore(activity: ActivityInterface): void {
+  private static generateTrainingStressScore(activity: ActivityInterface, power: PowerIntervals | null): void {
     // A cached disposal read may describe the former recording. Reevaluate the
     // current inputs on generation; the evaluator preserves independent scores.
-    const result = this.evaluateTrainingStressScoreFromCurrentInputs(activity).automatic;
+    const result = this.evaluateTrainingStressScoreFromCurrentInputs(activity, false, undefined, power).automatic;
     // A failed recalculation must remove a previous calculated result, including its method.
     if (result.score === null || result.method === null) {
       activity.removeStat(DataTrainingStressScore.type);
@@ -3984,14 +3989,12 @@ export class ActivityUtilities {
    * @todo move to factory with next version
    * @param activity
    */
-  private static generateMissingStatsForActivity(activity: ActivityInterface) {
-    const power = activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null;
+  private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null) {
     if (power) {
       const c = power.coverage;
       const timer = this.getDurationSecondsWithoutPauses(activity);
       if (!activity.getStat(DataPowerWork.type) && c.durationSeconds > 0 && timer > 0 &&
-        Math.abs(c.durationSeconds - timer) < 1e-6 &&
-        c.coveredDurationSeconds >= c.durationSeconds - 1e-6) {
+        c.durationSeconds === timer && c.coveredDurationSeconds === c.durationSeconds) {
         activity.addStat(new DataPowerWork(c.observedWorkKilojoules));
       }
     }
@@ -4002,7 +4005,7 @@ export class ActivityUtilities {
       readStream: streamType => {
         const stream = activity.getAllStreams().find(item => item.type === streamType);
 
-        return stream && (streamType === DataPower.type ? recordedGrid(stream, true) : filteredGrid(stream));
+        return stream && (streamType === DataPower.type && power ? powerExtremaWithin(activity, power) : filteredGrid(stream));
       },
       readAverage: streamType => {
         if (streamType === DataPower.type) return power?.coverage.observedAveragePowerWatts ?? null;
@@ -4109,7 +4112,7 @@ export class ActivityUtilities {
     }
 
     // A file-supplied summary wins; calculated NP uses only complete active windows.
-    if (!activity.getStat(DataPowerNormalized.type)) this.resolveNormalizedPower(activity);
+    if (!activity.getStat(DataPowerNormalized.type)) this.resolveNormalizedPower(activity, true, power);
 
     // Power Curve
     if (!activity.getStat(DataPowerCurve.type) && activity.hasStreamData(DataPower.type)) {
@@ -4131,14 +4134,15 @@ export class ActivityUtilities {
 
     // Intensity Factor (IF = Normalized Power / FTP)
     if (!activity.getStat(DataPowerIntensityFactor.type)) {
-      const intensityFactor = this.calculatePowerIntensityFactor(activity);
+      const intensityFactor = this.calculatePowerIntensityFactor(activity, power);
+
       if (intensityFactor) {
         addGeneratedStat(activity, intensityFactor);
       }
     }
 
     // Training Stress Score (priority: POWER -> HR -> PACE/SWIM_PACE -> MET)
-    this.generateTrainingStressScore(activity);
+    this.generateTrainingStressScore(activity, power);
 
     // Battery Consumption Avg
     if (!activity.getStat(DataBatteryConsumption.type) && activity.hasStreamData(DataBatteryCharge.type)) {

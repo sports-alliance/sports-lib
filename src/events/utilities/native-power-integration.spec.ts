@@ -1,0 +1,232 @@
+import { Activity } from '../../activities/activity';
+import { ActivityTypes } from '../../activities/activity.types';
+import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
+import { Creator } from '../../creators/creator';
+import { DataPower } from '../../data/data.power';
+import { DataPowerAvg } from '../../data/data.power-avg';
+import { DataPowerNormalized } from '../../data/data.power-normalized';
+import { DataPowerWork } from '../../data/data.power-work';
+import { DataStartEvent } from '../../data/data.start-event';
+import { DataStopEvent } from '../../data/data.stop-event';
+import { DataTimerTime } from '../../data/data.timer-time';
+import { DataTrainingStressScore } from '../../data/data.training-stress-score';
+import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
+import { Stream } from '../../streams/stream';
+import { addGeneratedStat } from '../../stats/generated-stat-ownership';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { ActivityUtilities } from './activity.utilities';
+import { normalizeIntervals } from './normalized-intervals';
+import { powerIntervals } from './power-intervals';
+import { fileFunctionalThresholdPower } from './tss/tss-evaluation';
+
+const sequence = (count: number, period: number, start = 0) => Array.from({ length: count }, (_, index) => start + index * period);
+const points = (times: readonly number[], value = 250): NativeSampleInput[] => times.map(time => ({ time, value }));
+const generate = ActivityUtilities.generateMissingStreamsAndStatsForActivity.bind(ActivityUtilities);
+const coverage = ActivityUtilities.getPowerCoverage.bind(ActivityUtilities);
+const evaluate = ActivityUtilities.getTrainingStressScoreEvaluations.bind(ActivityUtilities);
+
+function activity(durationMs: number, samples: readonly NativeSampleInput[], evidence?: NativeTimingEvidence, scoringSeconds = durationMs / 1000) {
+  const leg = new Activity(new Date(0), new Date(Math.floor(durationMs)), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+  setRecordingTimeline(leg, { originFractionMs: 0, start: 0, end: durationMs });
+  leg.addStream(Stream.fromSamples(DataPower.type, samples, evidence));
+  leg.addStat(new DataTimerTime(scoringSeconds));
+  fileFunctionalThresholdPower.set(leg, 250);
+
+  return leg;
+}
+
+function rolling(leg: Activity) {
+  const power = powerIntervals(leg);
+
+  return normalizeIntervals(power.timing.intervals, power.timerStops);
+}
+
+it('uses native intervals throughout the 600-second mixed-rate work, NP and TSS calculations', () => {
+  const times = [...sequence(1200, 250), ...sequence(300, 1000, 300000)];
+
+  const explicit = activity(600000, times.map((time, index) => ({ time, value: 250,
+    evidence: { interval: { direction: 'starting', durationMs: index < 1200 ? 250 : 1000 } } })));
+
+  const loss = activity(600000, times.map(time => ({ time, value: 250, evidence: { acquisitionPosition: time / 250 } })),
+    { acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 250, periodDenominator: 1 } });
+
+  const ambiguous = activity(600000, points(times));
+  const cases = [explicit, loss, ambiguous];
+
+  cases.forEach(generate);
+  expect(cases.map(item => coverage(item).coveredDurationSeconds)).toEqual([600, 375, 599.25]);
+  expect(cases.map(item => coverage(item).observedWorkKilojoules)).toEqual([150, 93.75, 149.8125]);
+  expect(cases.map(item => item.getStat(DataPowerWork.type)?.getValue())).toEqual([150, undefined, undefined]);
+  expect(cases.map(item => item.getStat(DataPowerAvg.type)?.getValue())).toEqual([250, 250, 250]);
+  expect(cases.map(item => item.getStat(DataPowerNormalized.type)?.getValue())).toEqual([250, 250, 250]);
+  expect(cases.map(item => rolling(item).windowCount)).toEqual([571, 271, 541]);
+  expect(evaluate(explicit).automatic).toMatchObject({ method: 'POWER', score: 16.7, estimated: false });
+  expect(evaluate(loss).automatic.method).not.toBe('POWER');
+  expect(evaluate(ambiguous).automatic).toMatchObject({ method: 'POWER', score: 16.7, estimated: true });
+});
+
+it('keeps variable-duration revolution power, explicit subdivisions, and their work equivalent', () => {
+  const samples: NativeSampleInput[] = [
+    { time: 0, value: 300, evidence: { interval: { direction: 'starting', durationMs: 800 } } },
+    { time: 800, value: 400, evidence: { interval: { direction: 'starting', durationMs: 500 } } },
+    { time: 1300, value: 250, evidence: { interval: { direction: 'starting', durationMs: 1200 } } }
+  ];
+
+  const a = activity(2500, samples);
+
+  generate(a);
+  expect(coverage(a)).toMatchObject({ coveredDurationSeconds: 2.5, observedWorkKilojoules: 0.74, observedAveragePowerWatts: 296 });
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(0.74);
+  expect(a.getStat(DataPowerNormalized.type)).toBeUndefined();
+  const intervals = Array.from({ length: 16 }, (_, index) => samples.map(sample => ({ ...sample, time: sample.time + index * 2500 }))).flat();
+
+  const split = intervals.flatMap(sample => {
+    const durationMs = sample.evidence!.interval!.durationMs / 2;
+    const evidence = { interval: { direction: 'starting' as const, durationMs } };
+
+    return [{ ...sample, evidence }, { ...sample, time: sample.time + durationMs, evidence }];
+  });
+
+  const whole = activity(40000, intervals), subdivided = activity(40000, split);
+
+  expect(coverage(whole)).toEqual(coverage(subdivided));
+  expect(rolling(whole)).toEqual(rolling(subdivided));
+  expect(rolling(whole).windowCount).toBe(11);
+  expect(rolling(whole).value).toBeCloseTo(296, 10);
+});
+
+it.each([{ count: 6000, endpoint: 59996, stop: false, windows: 31 }, { count: 5999, endpoint: 59996, stop: false, windows: 30 },
+  { count: 6000, endpoint: 59996, stop: true, windows: 30 }, { count: 6000, endpoint: 59995, stop: false, windows: 30 }])(
+  'guards the last 100 Hz rolling window: $count observations, end=$endpoint, timer stop=$stop', ({ count, endpoint, stop, windows }) => {
+    const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 10, periodDenominator: 1 };
+
+    const samples = sequence(count, 10).map((time, position) => ({ time: time + (position % 3 === 1 ? 0.25 : position % 3 === 2 ? -0.25 : 0),
+      value: position < 3000 ? 100 : 300, evidence: { acquisitionPosition: position } }));
+
+    const a = activity(endpoint, samples, { acquisitionClock: clock, timestampPrecisionMs: 1 });
+
+    if (stop) a.addEvent(new DataStopEvent(endpoint / 1000));
+    generate(a);
+    const expectedMeans = sequence(30, 1).map(offset => (100 * (30 - offset) + 300 * offset) / 30);
+
+    if (windows === 31) expectedMeans.push((100 * 0.004 + 300 * 29.996) / 30);
+    const expectedNp = Math.pow(expectedMeans.reduce((sum, mean) => sum + mean ** 4, 0) / windows, 0.25);
+    const result = rolling(a);
+
+    expect(result.windowCount).toBe(windows);
+    expect(result.representedDurationMs).toBe(windows === 31 ? endpoint : 59000);
+    expect(result.value).toBeCloseTo(expectedNp, 8);
+    expect(a.getStat(DataPowerNormalized.type)?.getValue()).toBeCloseTo(expectedNp, 8);
+    expect(coverage(a).coveredDurationSeconds).toBe(count === 5999 ? 59.99 : endpoint / 1000);
+  });
+
+it.each([30998, 30996, 30995, 30994])('evaluates a short supported final-window discrepancy of %s ms', duration => {
+  const a = activity(duration, points(sequence(31, 1000)));
+  const result = rolling(a);
+
+  expect(result.windowCount).toBe(duration >= 30995 ? 2 : 1);
+  expect(result.representedDurationMs).toBe(duration >= 30995 ? duration : 30000);
+  expect(coverage(a).coveredDurationSeconds).toBe(duration / 1000);
+});
+
+it('requires a full first window and resets rolling state at invalid readings, missing support and timer restart', () => {
+  const tooShort = activity(29996, points(sequence(30, 1000)));
+  const zero = activity(30000, points(sequence(30, 1000), 0));
+  const invalid = activity(60000, [...points(sequence(29, 1000)), { time: 29000, value: -1 }, ...points(sequence(30, 1000, 30000), 0)]);
+  const restarted = activity(40000, points(sequence(40, 1000)));
+
+  restarted.addEvent(new DataStopEvent(20));
+  restarted.addEvent(new DataStartEvent(20));
+  [tooShort, zero, invalid, restarted].forEach(generate);
+  expect(tooShort.getStat(DataPowerNormalized.type)).toBeUndefined();
+  expect(zero.getStat(DataPowerNormalized.type)?.getValue()).toBe(0);
+  expect(coverage(zero)).toMatchObject({ coverageRatio: 1, observedAveragePowerWatts: 0, observedWorkKilojoules: 0 });
+  expect(evaluate(zero).automatic).toMatchObject({ method: 'POWER', score: 0 });
+  expect(rolling(invalid).windowCount).toBe(1);
+  expect(invalid.getStat(DataPowerNormalized.type)?.getValue()).toBe(0);
+  expect(coverage(invalid).coveredDurationSeconds).toBe(59);
+  expect(restarted.getStat(DataPowerNormalized.type)).toBeUndefined();
+  expect(coverage(restarted).coverageRatio).toBe(1);
+});
+
+it('integrates fractional timer positions without inheriting the last reading before resumption', () => {
+  const a = activity(60000, points(sequence(61, 1000), 200), undefined, 40);
+
+  a.addEvent(new DataStopEvent(20.5));
+  a.addEvent(new DataStartEvent(40.5));
+  generate(a);
+  expect(coverage(a)).toMatchObject({ durationSeconds: 40, coveredDurationSeconds: 39.5, observedWorkKilojoules: 7.9, observedAveragePowerWatts: 200 });
+  expect(a.getStat(DataPowerWork.type)).toBeUndefined();
+  expect(a.getStat(DataPowerNormalized.type)).toBeUndefined();
+});
+
+it('preserves independent work, average, NP and imported score even without eligible native duration', () => {
+  const a = activity(600000, [{ time: 0, value: 100 }]);
+
+  a.addStat(new DataPowerWork(123));
+  a.addStat(new DataPowerAvg(230));
+  a.addStat(new DataPowerNormalized(250));
+  a.addStat(new DataTrainingStressScore(42));
+  generate(a);
+  expect(coverage(a).coveredDurationSeconds).toBe(0);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(123);
+  expect(a.getStat(DataPowerAvg.type)?.getValue()).toBe(230);
+  expect(a.getStat(DataPowerNormalized.type)?.getValue()).toBe(250);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'IMPORTED', score: 42 });
+});
+
+it('preserves the unrounded 80% coverage gate with both larger scoring totals and unlocated pauses', () => {
+  const exact = activity(600000, points(sequence(480, 1000)), undefined, 480);
+  const short = activity(600000, points(sequence(480, 1000)), undefined, 600.00001);
+  const located = activity(600000, points(sequence(480, 1000)), undefined, 480);
+
+  located.addEvent(new DataStopEvent(480));
+  [exact, short, located].forEach(generate);
+  expect(evaluate(exact).automatic).toMatchObject({ method: 'POWER', estimated: true, score: 13.3 });
+  expect(evaluate(short).automatic.method).not.toBe('POWER');
+  expect(evaluate(located).automatic).toMatchObject({ method: 'POWER', estimated: false, score: 13.3 });
+});
+
+
+it('requires independent original observation counts for the guarded adjustment', () => {
+  const samples = sequence(31, 1000).map((time, index) => ({ time, value: 250,
+    origin: index === 15 ? 'calculated' as const : 'recorded' as const, evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } } }));
+
+  const a = activity(30996, samples);
+
+  expect(coverage(a).coveredDurationSeconds).toBe(30.996);
+  expect(rolling(a)).toMatchObject({ windowCount: 1, representedDurationMs: 30000 });
+});
+
+it('retains original omitted row evidence through native JSON, clone, precise crop and relative transfer', () => {
+  const source = activity(6000, points([0, 2000, 4000, 6000]), { omittedMeasurementTimes: [1000, 3000, 5000] });
+  const cropped = source.clone();
+
+  cropped.cropPrecise({ start: 1000, end: 5000 });
+  const target = activity(4000, []);
+
+  target.transferStreamsFrom(cropped, { alignment: 'relative' });
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+  for (const item of [cropped, target, restored]) {
+    const stream = item.getStream(DataPower.type);
+
+    if (!(stream instanceof Stream)) throw new Error('Expected native power stream');
+    expect(stream.getNativeTimingEvidence()?.omittedMeasurementTimes).toEqual([0, 2000, 4000]);
+    expect(stream.getSamples().map(sample => sample.time)).toEqual([1000, 3000]);
+    expect(ActivityUtilities.getPowerCoverage(item)).toMatchObject({ coveredDurationSeconds: 2, observedWorkKilojoules: 0.5 });
+  }
+});
+
+
+it('requires power coverage for generated NP preserved without its source stream', () => {
+  const a = activity(60000, []);
+
+  a.removeStream(DataPower.type);
+  expect(evaluate(a).automatic.method).not.toBe('POWER');
+  addGeneratedStat(a, new DataPowerNormalized(250));
+  expect(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(a, { functionalThresholdPower: 250 }).automatic.method).not.toBe('POWER');
+  a.addStat(new DataPowerNormalized(250));
+  expect(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(a, { functionalThresholdPower: 250 }).automatic).toMatchObject({ method: 'POWER', estimated: false });
+});

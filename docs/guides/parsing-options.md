@@ -87,7 +87,7 @@ from being imported, so evaluations reflect only the inputs that were loaded.
 
 FIT/TCX/GPX imports keep absent power as `null` and genuine 0 W as zero. No cadence inference or filling option is
 applied. Calculated power TSS needs independent FTP, a complete NP window and at least 80% observed active-time
-coverage; partial eligible results are estimates. Supplied NP and imported TSS retain priority. Use `ActivityUtilities.getPowerCoverage(activity)`
+coverage using the larger of the located active span and resolved scoring duration; partial eligible results are estimates. Supplied NP and imported TSS retain priority. Use `ActivityUtilities.getPowerCoverage(activity)`
 to distinguish an observed-period average/work from a complete total. See [power coverage](metrics-and-calculations.md#power-coverage-and-observed-work)
 and [JSON migration](exporting.md#missing-power).
 

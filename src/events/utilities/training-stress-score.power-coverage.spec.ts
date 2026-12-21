@@ -12,7 +12,9 @@ import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor
 import { hasNativeRecording, isInternalStream } from '../../streams/stream-views';
 
 type Format = 'FIT' | 'TCX' | 'GPX';
-type Coverage = 'complete' | 'single' | 'short' | 'thirty' | 'gappy' | 'one-gap' | 'coasting' | 'zero' | 'duplicate-missing';
+
+type Coverage = 'complete' | 'single' | 'short' | 'thirty' | 'gappy' | 'sparse-source' | 'one-gap' | 'coasting' | 'zero' | 'duplicate-missing';
+
 const field = (number: number, value: number, baseType = FitBaseType.Uint8) => ({ number, value, baseType,
   size: baseType === FitBaseType.Uint32 ? 4 : baseType === FitBaseType.Uint16 ? 2 : 1 });
 
@@ -24,8 +26,14 @@ async function parse(format: Format, coverage: Coverage, extras: { np?: number; 
     power: coverage === 'zero' ? 0 : coverage === 'coasting' ? second < 30 ? 250 : 0 :
       coverage === 'complete' || coverage === 'single' && second === 0 || coverage === 'short' && second < 29 ||
       (coverage === 'thirty' || coverage === 'duplicate-missing') && second < 30 ||
-      coverage === 'gappy' && second % 2 === 0 || coverage === 'one-gap' && second !== 30 ? 250 : undefined }));
+      (coverage === 'gappy' || coverage === 'sparse-source') && second % 2 === 0 || coverage === 'one-gap' && second !== 30 ? 250 : undefined }));
+
   if (coverage === 'duplicate-missing') samples.splice(16, 0, { second: 15 });
+
+  if (coverage === 'sparse-source') {
+    for (let index = samples.length - 2; index > 0; index -= 2) samples.splice(index, 1);
+  }
+
   const options = new ActivityParsingOptions({ generateUnitStreams: false, streams: extras.powerOnly ? { includeTypes: [DataPower.type] } : undefined, tss: format === 'FIT' ? undefined : {
     overrides: { functionalThresholdPower: 250, maxHeartRate: 190, restingHeartRate: 55, lactateThresholdHR: 165 }
   } });
@@ -98,6 +106,7 @@ describe.each(['FIT', 'TCX', 'GPX'] as const)('%s recorded positive-power covera
 
           if (!isInternalStream(stream) || !hasNativeRecording(stream)) throw new Error('Expected native power recording');
           expect(stream.getSamples({ start: 15000, end: 15001 }).map(sample => [sample.value, sample.validity])).toEqual([[250, 'valid']]);
+          expect(stream.getNativeTimingEvidence()?.omittedMeasurementTimes).not.toContain(15000);
         }
 
         clearDerivedPower(activity);
@@ -120,6 +129,27 @@ describe.each(['FIT', 'TCX', 'GPX'] as const)('%s recorded positive-power covera
       }
     });
 
+
+  it.each([false, true])('distinguishes omitted power on 1s source rows from complete 2s source rows (power only=%s)', async powerOnly => {
+    const omitted = await parse(format, 'gappy', { powerOnly });
+    const sparse = await parse(format, 'sparse-source', { powerOnly });
+
+    for (const [source, expected] of [[omitted, 30], [sparse, 60]] as const) {
+      const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())));
+
+      for (const item of [source, reopened]) {
+        const stream = item.getStream(DataPower.type);
+
+        if (!isInternalStream(stream) || !hasNativeRecording(stream)) throw new Error('Expected native power recording');
+        expect(stream.getSamples()).toHaveLength(31);
+        expect(stream.getNativeTimingEvidence()?.omittedMeasurementTimes).toEqual(expected === 30 ?
+          Array.from({ length: 30 }, (_, index) => (index * 2 + 1) * 1000) : undefined);
+        expect(ActivityUtilities.getPowerCoverage(item)).toMatchObject({ coveredDurationSeconds: expected, observedAveragePowerWatts: 250,
+          observedWorkKilojoules: expected * 0.25 });
+        expect(item.getStat(DataPowerNormalized.type)?.getValue()).toBe(expected === 60 ? 250 : undefined);
+      }
+    }
+  });
   it('retains real recorded coasting zeros in the rolling workload', async () => {
     const activity = await parse(format, 'coasting');
     const values = [...Array(30).fill(250), ...Array(30).fill(0)];

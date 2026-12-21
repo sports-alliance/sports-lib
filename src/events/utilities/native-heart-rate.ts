@@ -12,6 +12,7 @@ import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid
 import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows } from './native-measurement-support';
 import { guardedPeriod, PERIOD_CONTEXT } from './native-continuity';
 import { acquisitionPoint } from './native-point-timing';
+import { nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval } from './native-measurement-timing';
 
 interface HeartRatePoint {
   time: number;
@@ -34,13 +35,14 @@ export interface HeartRateRecording {
   prefix: readonly number[];
   bounds: RecordingWindow;
   omissions: ReadonlyMap<SampleId | undefined, readonly number[]>;
+  lengthIntervals?: readonly NativeMeasurementInterval[];
 }
 
-/** Length-derived pool HR follows its independent interval policy. */
+/** Recorded native HR and explicit length-derived HR retain their own clocks. */
 export function nativeHeartRateStream(activity: ActivityInterface): NativeStreamInterface | Stream | undefined {
   const stream = activity.getAllStreams().find(item => item.type === DataHeartRate.type);
 
-  return stream && isNativeStream(stream) && hasNativeRecording(stream) && stream.getNativeTimingEvidence()?.sourceId !== 'fit:length' ? stream : undefined;
+  return stream && isNativeStream(stream) && hasNativeRecording(stream) ? stream : undefined;
 }
 
 /** Map a wall-clock position to the timer clock. A genuine stop-edge sample
@@ -122,6 +124,14 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
   const active = timerSegments ?? activeRecordingSegments(activity), prefix = [0];
 
   for (const segment of active) prefix.push(shiftRecordingTime(prefix[prefix.length - 1], shiftRecordingTime(segment.end, -segment.start)));
+
+  if (timing?.sourceId === 'fit:length') {
+    const intervals = nativeMeasurementTiming(activity, stream, active, value => value > 0).intervals;
+    const lengthIntervals = intervals.filter(interval => !!interval.sample.evidence?.interval);
+
+    return { native: true, points: [], active, prefix, bounds, omissions: new Map(), lengthIntervals };
+  }
+
   const breaks = structuralBreaks(active, timing?.discontinuities ?? []);
   const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
   const pool = recordedPoolHeartRate.has(activity);
@@ -196,6 +206,7 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
 /** Lap summaries clip the established symmetric pair weights on the active
  * clock and retain half-open original extrema, including the terminal point. */
 export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds) {
+  if (heart.lengthIntervals) return nativeIntervalSummary(heart.lengthIntervals, range);
   let minimum = Infinity, maximum = -Infinity, total = 0, count = 0, weighted = 0, weight = 0;
   const { points, active, prefix } = heart;
   const start = activePosition(active, prefix, range.start, true)!, end = activePosition(active, prefix, range.end, true)!;
@@ -260,6 +271,23 @@ function lastActiveOmission(heart: HeartRateRecording, previous: HeartRatePoint,
  * invalid or structural boundary starts a fresh sequence without extrapolation. */
 export function heartRateScoringSamples(heart: HeartRateRecording): { duration: number; hr: number }[] {
   const samples: { duration: number; hr: number }[] = [];
+
+  if (heart.lengthIntervals) {
+    let previousEnd: number | undefined;
+
+    for (const interval of heart.lengthIntervals) {
+      const start = activePosition(heart.active, heart.prefix, interval.start, true)!;
+      const end = activePosition(heart.active, heart.prefix, interval.end, true)!;
+      const hr = interval.sample.value!, duration = secondsFromMilliseconds(start);
+
+      if (previousEnd !== undefined && start !== previousEnd) samples.push({ duration, hr: NaN });
+      samples.push({ duration, hr }, { duration: secondsFromMilliseconds(end), hr });
+      previousEnd = end;
+    }
+
+    return samples;
+  }
+
   let previous: HeartRatePoint | undefined;
 
   for (const point of heart.points) {

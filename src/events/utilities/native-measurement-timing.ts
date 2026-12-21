@@ -190,7 +190,7 @@ function corroborateSnapshots(activity: ActivityInterface, issues: NativeTimingI
  * the activity's active timeline across streams and supply family eligibility.
  * HR, IBI and cumulative endpoint semantics have their own integration policies. */
 export function nativeMeasurementTiming(activity: ActivityInterface, stream: NativeStreamInterface | Stream,
-  active = activeRecordingSegments(activity), eligible: (value: number) => boolean = () => true): NativeMeasurementTiming {
+  active: readonly RecordingWindow[] = activeRecordingSegments(activity), eligible: (value: number) => boolean = () => true): NativeMeasurementTiming {
   const timing = stream.getNativeTimingEvidence();
   const original = stream.getSamples();
   const issues: NativeTimingIssue[] = [];
@@ -346,6 +346,25 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   return { observations: resolved, supportSegments: observationSegments, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing };
 }
 
+
+/** Summarize actual supported intervals, clipping their duration to a native
+ * activity or lap window. Values already passed the family's eligibility rule. */
+export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow) {
+  let minimum = Infinity, maximum = -Infinity, weighted = 0, duration = 0;
+
+  for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
+    const interval = intervals[index], value = interval.sample.value!;
+    const overlap = shiftRecordingTime(Math.min(interval.end, range.end), -Math.max(interval.start, range.start));
+
+    if (overlap <= 0) continue;
+    minimum = Math.min(minimum, value);
+    maximum = Math.max(maximum, value);
+    weighted += value * overlap;
+    duration = shiftRecordingTime(duration, overlap);
+  }
+
+  return { extrema: duration > 0 ? [minimum, maximum] : [], average: duration > 0 ? weighted / duration : null };
+}
 
 /** Eligible original point extrema and actual interval overlap share the
  * resolved clock. Return just the two extrema for summary aggregation. */

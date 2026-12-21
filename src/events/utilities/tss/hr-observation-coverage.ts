@@ -4,7 +4,7 @@ import { currentEdit, journalWeakMap, sharedWeakMap } from '../../../streams/rec
 import { getHeartRateSamplesWithoutPauses } from './hr-tss-samples';
 import { nativeHeartRateStream } from '../native-heart-rate';
 import { DataHeartRate } from '../../../data/data.heart-rate';
-import { recordedGrid, displayGrid, isNativeStream, hasNativeRecording } from '../../../streams/stream-views';
+import { recordedGrid, displayGrid, isNativeStream } from '../../../streams/stream-views';
 
 interface Coverage {
   stream: StreamInterface;
@@ -49,20 +49,6 @@ export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface):
     if (!Number.isFinite(value) || value <= 0) invalid.add(index);
   });
 
-  if (isNativeStream(stream) && hasNativeRecording(stream)) {
-    const tcxEnd = stream.getNativeTimingEvidence()?.sourceId?.startsWith('tcx:') ? +activity.endDate - +activity.startDate + 1 : undefined;
-    stream.forEachSample((value, time, _id, validity) => {
-      if (tcxEnd !== undefined && (time < 0 || time >= tcxEnd)) return;
-      const index = Math.round(time / 1000);
-
-      if (validity === 'invalid' && index >= 0) invalid.add(index);
-
-      if (validity === 'valid' && Number.isFinite(value)) {
-        first = Math.min(first, index); last = Math.max(last, index);
-      }
-    });
-  }
-
   coverage.set(activity, { stream, revision, first, last, invalid });
 }
 
@@ -100,9 +86,6 @@ export function legacyHeartRateScoringSamples(activity: ActivityInterface): Arra
   if (!observations.length) return [];
   const stream = activity.getStream(DataHeartRate.type);
 
-  // Preserve the independent length-derived compatibility policy until its
-  // explicit interval calculation is selected.
-  if (hasNativeRecording(stream)) return getHeartRateSamplesWithoutPauses(observations, activity.getAllEvents()).map(sample => ({ duration: sample.duration, hr: sample.value }));
   const raw = recordedGrid(stream);
 
   const eligible = getHeartRateSamplesWithoutPauses(observations.map(sample => ({ ...sample,

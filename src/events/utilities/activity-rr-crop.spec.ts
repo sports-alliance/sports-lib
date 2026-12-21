@@ -1,5 +1,6 @@
 import { Activity } from '../../activities/activity';
 import { ActivityTypes } from '../../activities/activity.types';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { Creator } from '../../creators/creator';
 import { IBIStream } from '../../streams/ibi-stream';
 import { Stream } from '../../streams/stream';
@@ -127,5 +128,32 @@ describe('cropping irregular IBI', () => {
       { time: 1000, value: 700 }
     ]);
     expect(analyzeActivityRR(reload(child))).toBeNull();
+  });
+
+  it('preserves fractional beat-ending positions and HRV through selected native reopening and aligned transfer', () => {
+    const intervals = [800, 900, 1000, 800], times = [800.125, 1700.125, 2700.125, 3500.125];
+    const child = activity(new IBIStream(intervals, times));
+    const analysis = analyzeActivityRR(child)?.summary;
+
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(child.toJSON())),
+      new ActivityParsingOptions({ streams: { includeTypes: ['IBI'] } }));
+
+    const transferred = activity(new IBIStream([]));
+
+    transferred.startDate = new Date(5000);
+    transferred.endDate = new Date(15000);
+    transferred.transferStreamsFrom(child, { alignment: 'relative' });
+    expect(analysis?.intervalCount).toBe(4);
+
+    for (const candidate of [child, reopened, transferred]) {
+      const stream = candidate.getStream('IBI');
+
+      expect(stream).toBeInstanceOf(IBIStream);
+
+      if (!(stream instanceof IBIStream)) throw new Error('Expected raw IBI stream');
+      expect(stream.getSampleTimes()).toEqual(times);
+      expect(stream.toJSON().data).toEqual(intervals);
+      expect(analyzeActivityRR(candidate)?.summary).toEqual(analysis);
+    }
   });
 });

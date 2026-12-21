@@ -1,0 +1,102 @@
+import { Activity } from '../../activities/activity';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import { ActivityTypes } from '../../activities/activity.types';
+import { Creator } from '../../creators/creator';
+import { DataHeartRate } from '../../data/data.heart-rate';
+import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
+import { DataHeartRateMax } from '../../data/data.heart-rate-max';
+import { DataPower } from '../../data/data.power';
+import { DataSpeed } from '../../data/data.speed';
+import { DataSpeedAvg } from '../../data/data.speed-avg';
+import { DataSpeedMax } from '../../data/data.speed-max';
+import { DataStartEvent } from '../../data/data.start-event';
+import { DataStopEvent } from '../../data/data.stop-event';
+import { DataTimerTime } from '../../data/data.timer-time';
+import { Lap } from '../../laps/lap';
+import { LapTypes } from '../../laps/lap.types';
+import { Stream } from '../../streams/stream';
+import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
+import type { NativeSampleInput } from '../../streams/native-stream';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { ActivityUtilities } from './activity.utilities';
+import { fileHeartRateCalibration } from './tss/tss-evaluation';
+import { nativeSwimmingSpeed, swimmingSpeedSummary } from './swimming-speed';
+import { heartRateRecording, heartRateScoringSamples } from './native-heart-rate';
+
+const generate = ActivityUtilities.generateMissingStreamsAndStatsForActivity.bind(ActivityUtilities);
+const evaluate = ActivityUtilities.evaluateTrainingStressScore.bind(ActivityUtilities);
+
+function lengths(values: readonly number[]) {
+  const observations: NativeSampleInput[] = [
+    { time: 0.5, value: values[0], origin: 'calculated', evidence: { interval: { direction: 'starting', durationMs: 20000 }, sourceRecordId: 0 } },
+    { time: 50000.5, value: values[1], origin: 'calculated', evidence: { interval: { direction: 'starting', durationMs: 40000 }, sourceRecordId: 1 } },
+    { time: 110000, value: values[2], origin: 'calculated' }
+  ];
+
+  return observations;
+}
+
+function syntheticSwim() {
+  const a = new Activity(new Date(0), new Date(120000), ActivityTypes.Swimming, new Creator('Synthetic'),
+    new ActivityParsingOptions({ tss: { overrides: { thresholdSwimSpeed: 2 } } }));
+
+  a.addStream(Stream.fromSamples(DataSpeed.type, lengths([1, 2, 9]), { sourceId: 'fit:length' }));
+  a.setTimer(new DataTimerTime(110));
+  a.setAllEvents([new DataStopEvent(60), new DataStartEvent(70)]);
+  fileHeartRateCalibration.set(a, { lactateThresholdHR: 160 });
+
+  return a;
+}
+
+it('uses exact supported swimming length intervals for speed, HR and separate pace and HR scoring', () => {
+  const a = syntheticSwim();
+  const lap = new Lap(new Date(10000), new Date(80000), 1, LapTypes.Manual);
+
+  a.addLap(lap);
+  a.addStream(Stream.fromSamples(DataHeartRate.type, lengths([120, 160, 220]), { sourceId: 'fit:length' }));
+  generate(a);
+  expect(a.getStat(DataSpeedAvg.type)?.getValue()).toBe(1.6);
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBe(2);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(144);
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
+  expect(lap.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo((10000.5 + 2 * 19999.5) / 30000, 12);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'SWIM_PACE', score: 1.6 });
+  expect(evaluate(a).hr).toMatchObject({ method: 'HR', score: 1.1 });
+  const hr = heartRateScoringSamples(heartRateRecording(a)!);
+
+  expect(hr.some(sample => sample.hr === 220)).toBe(false);
+  expect(hr.some(sample => Number.isNaN(sample.hr))).toBe(true);
+  const clone = a.clone();
+
+  clone.cropPrecise({ start: 10000.5, end: 80000.5 });
+  expect(clone.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(5 / 3, 10);
+  expect(clone.getStat(DataHeartRateAvg.type)?.getValue()).toBe(147);
+  expect(evaluate(clone).hr).toMatchObject({ method: 'HR', score: 0.7 });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(clone.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type, DataHeartRate.type] } }));
+
+  fileHeartRateCalibration.set(reopened, { lactateThresholdHR: 160 });
+  expect(evaluate(reopened).hr).toMatchObject({ method: 'HR', score: 0.7 });
+  expect(ActivityUtilities.evaluateTrainingStressScoreWithSwimThreshold(reopened, 2).automatic).toMatchObject({ method: 'SWIM_PACE', score: 1 });
+  expect(swimmingSpeedSummary(nativeSwimmingSpeed(reopened)!).average).toBeCloseTo(5 / 3, 10);
+});
+
+it('keeps independently recorded pool sensors from extending length-derived speed and preserves supplied average authority', () => {
+  const a = syntheticSwim();
+  const supplied = new DataSpeedAvg(1.2);
+
+  a.addStat(supplied);
+  a.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: 0, value: 160 }, { time: 120000, value: 160 }]));
+  a.addStream(Stream.fromSamples(DataPower.type, [{ time: 0, value: 100 }, { time: 120000, value: 1000 }]));
+  recordedPoolHeartRate.add(a);
+  generate(a);
+  expect(a.getStat(DataSpeedAvg.type)).toBe(supplied);
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBe(2);
+  expect(swimmingSpeedSummary(nativeSwimmingSpeed(a)!).average).toBe(1.6);
+  expect(heartRateScoringSamples(heartRateRecording(a)!)).toEqual([{ duration: 0, hr: 160 }, { duration: 110, hr: 160 }]);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'SWIM_PACE', score: 0.7 });
+  expect(evaluate(a).hr).toMatchObject({ method: 'HR', score: 3.1 });
+  const source = a.getStream(DataSpeed.type);
+
+  if (!(source instanceof Stream)) throw new Error('Expected native pool speed');
+  expect(source.getSamples().map(sample => sample.origin)).toEqual(['calculated', 'calculated', 'calculated']);
+});

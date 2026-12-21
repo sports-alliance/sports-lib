@@ -21,7 +21,7 @@ import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } fro
 import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import { nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
-import { generateNativeMovement, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance } from './native-movement';
+import { generateNativeMovement, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording, nativeDistanceWithin, type NativeDistanceRecording } from './native-movement';
 import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
@@ -321,6 +321,7 @@ import { DataNumber } from '../../data/data.number';
 import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataSWOLF25m } from '../../data/data.swolf-25m';
+import { DataActiveLap } from '../../data/data-active-lap';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
 import { trackActivityGeneration, finishActivityCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity.metric-semantics';
@@ -1051,8 +1052,9 @@ export class ActivityUtilities {
     const needHeartRateAverage = !activity.getStat(DataHeartRateAvg.type) || activity.getLaps().some(lap => !lap.getStat(DataHeartRateAvg.type));
     const heart = heartRateRecording(activity, needHeartRateAverage, power?.active);
     const speed = nativeSpeedRecording(activity, power?.active ?? heart?.active);
+    const distance = activity.getLaps().some(lap => !lap.getStat(DataDistance.type)) ? nativeDistanceRecording(activity, power?.active ?? heart?.active) : null;
 
-    this.generateMissingStatsForActivity(activity, power, heart, speed);
+    this.generateMissingStatsForActivity(activity, power, heart, speed, distance);
     hydrateMissingSpeedDerivedStats(activity);
     const clock = recordingTimeline(activity);
 
@@ -1112,7 +1114,33 @@ export class ActivityUtilities {
             ?? filteredGrid(stream).slice(startIndex, endIndex);
         }
       });
+
+      if (!lap.getStat(DataDistance.type) && distance) {
+        const value = nativeDistanceWithin(distance, nativeRange);
+
+        if (value !== null) lap.addStat(new DataDistance(value));
+      }
+
+      if (!lap.getStat(DataMovingTime.type) && speed) {
+        const moving = nativeMovingSeconds(speed, ActivityTypesMoving.getSpeedThreshold(activity.type), nativeRange);
+
+        if (moving !== null) lap.addStat(new DataMovingTime(moving));
+      }
+
       hydrateMissingSpeedDerivedStats(lap);
+
+      if ((activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming) && lap.getStat(DataActiveLap.type)?.getValue()) {
+        const cadence = lap.getStat<number>(DataCadenceAvg.type)?.getValue() ?? lap.getStat<number>(DataStrokeRateAvg.type)?.getValue();
+        const average = lap.getStat<number>(DataSpeedAvg.type)?.getValue();
+
+        if (cadence && cadence > 0 && average && average > 0) {
+          const pace = convertSpeedToSwimPace(average);
+
+          if (!lap.getStat(DataSWOLF25m.type)) lap.addStat(new DataSWOLF25m(this.computeSwimSwolf(pace, cadence, 25)));
+
+          if (!lap.getStat(DataSWOLF50m.type)) lap.addStat(new DataSWOLF50m(this.computeSwimSwolf(pace, cadence, 50)));
+        }
+      }
     });
     const existingDurability = activity.getStat<DurabilityEvidenceValue>(DataDurabilityEvidence.type)?.getValue();
     const canonicalExistingDurability = normalizeDurabilityEvidenceValue(existingDurability);
@@ -3989,7 +4017,7 @@ export class ActivityUtilities {
    * @todo move to factory with next version
    * @param activity
    */
-  private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, speed: NativeSpeedRecording | null) {
+  private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, speed: NativeSpeedRecording | null, distanceSupport: NativeDistanceRecording | null) {
     if (power) {
       const c = power.coverage;
       const timer = resolvedScoringDuration(activity);
@@ -4031,7 +4059,7 @@ export class ActivityUtilities {
     if (!activityDistanceStat || activityDistanceStat.getValue() === 0 && !isEditingRecalculation(activity) && !nativeDistanceInput) {
       let distance = 0;
       if (activity.hasStreamData(DataDistance.type)) {
-        const native = nativeCumulativeDistance(activity, DataDistance.type);
+        const native = distanceSupport ? nativeDistanceWithin(distanceSupport) ?? 0 : nativeCumulativeDistance(activity, DataDistance.type);
 
         if (native !== undefined) distance = native;
         else {

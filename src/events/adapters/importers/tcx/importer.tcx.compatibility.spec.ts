@@ -1,3 +1,4 @@
+import { isNativeStream } from '../../../../streams/stream-views';
 import { DOMParser } from '@xmldom/xmldom';
 import { findTCXAltitude } from './tcx.compatibility';
 import { findTCXSpeed, hasCorosDirectSpeed } from './tcx-speed-fields';
@@ -206,7 +207,12 @@ describe('TCX exporter-specific speed and nested altitude', () => {
       )
     );
     expect(event.getActivities()[0].getStreamData(DataSpeed.type)).toEqual([2, 4]);
-    expect(event.getActivities()[1].hasStreamData(DataSpeed.type)).toBe(false);
+    // The other device has no eligible recorded speed; the counter supplies 2 m/s.
+    const derived = event.getActivities()[1].getStream(DataSpeed.type);
+
+    if (!isNativeStream(derived)) throw new Error('Expected native derived speed');
+    expect(derived.getSamples()).toEqual([expect.objectContaining({ time: 1000, value: 2, origin: 'calculated' })]);
+    expect(derived.getNativeTimingEvidence()?.sourceId).toBe('calculated:cumulative-distance');
   });
 
   it.each([DataPace.type, DataAltitude.type])('keeps selection strict for %s', async type => {

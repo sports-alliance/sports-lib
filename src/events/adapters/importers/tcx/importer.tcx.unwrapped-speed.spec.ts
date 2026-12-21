@@ -107,8 +107,9 @@ describe('TCX speed without the Extensions wrapper', () => {
     expect(activity.getStreamData(DataPace.type)).toEqual([Infinity, 500, null, 250, 500]);
     for (const scope of [event, activity, ...activity.getLaps()]) {
       expect(scope.getStat(DataSpeedMax.type)?.getValue()).toBe(4);
-      // Retain the existing TCX lap average policy, including its distance fallback at missing/zero speed.
-      expect(scope.getStat(DataSpeedAvg.type)?.getValue()).toBe(2.5);
+      // The three supported one-second intervals have speeds 0, 2 and 4.
+      // Neither the omitted field nor the terminal observation adds forward support.
+      expect(scope.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
     }
     const restored = SportsLib.importFromJSON(JSON.parse(JSON.stringify(event.toJSON())));
     const reloaded = SportsLib.importFromJSON(JSON.parse(JSON.stringify(restored.toJSON()))).getFirstActivity();

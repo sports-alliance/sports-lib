@@ -499,6 +499,39 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
   return { steps, plateau, distance: sum.value };
 }
 
+export interface NativeDistanceRecording {
+  steps: readonly MovementStep[];
+  bounds: RecordingWindow;
+  geographic: boolean;
+}
+
+/** Retain ordered credible cumulative intervals for missing activity/lap totals. */
+export function nativeDistanceRecording(activity: ActivityInterface, active: readonly RecordingWindow[] = activeRecordingSegments(activity)): NativeDistanceRecording | null {
+  const source = nativeStream(activity, DataDistance.type);
+
+  if (!source) return null;
+  const timing = source.getNativeTimingEvidence();
+  const { steps } = cumulativeSteps(source, active);
+
+  return steps.length ? { steps, bounds: recordingTimeline(activity), geographic: geographicStreamPolicy(timing?.sourceId) !== undefined } : null;
+}
+
+export function nativeDistanceWithin(recording: NativeDistanceRecording, range = recording.bounds): number | null {
+  const sum = new CompensatedSum(), { steps } = recording;
+  let covered = false;
+
+  for (let index = firstOverlappingSegment(steps, range.start); index < steps.length && steps[index].start < range.end; index++) {
+    const step = steps[index];
+    const overlap = shiftRecordingTime(Math.min(range.end, step.end), -Math.max(range.start, step.start));
+
+    if (overlap <= 0) continue;
+    covered = true;
+    sum.add(step.meters * (overlap / shiftRecordingTime(step.end, -step.start)));
+  }
+
+  return covered ? recording.geographic ? Math.round(sum.value * 100) / 100 : sum.value : null;
+}
+
 /** Confirm a front-loaded counter only when independent geometry accounts for
  * the reported total at its represented decimal resolution and establishes
  * continuing movement after the jump. A plateau alone remains ambiguous. */

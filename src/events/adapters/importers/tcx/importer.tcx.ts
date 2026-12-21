@@ -17,15 +17,13 @@ import { DataPause } from '../../../../data/data.pause';
 import { DataSpeedMax } from '../../../../data/data.speed-max';
 import { DataHeartRateAvg } from '../../../../data/data.heart-rate-avg';
 import { DataHeartRateMax } from '../../../../data/data.heart-rate-max';
-import { ActivityTypes, ActivityTypesHelper, ActivityTypesMoving } from '../../../../activities/activity.types';
+import { ActivityTypes, ActivityTypesHelper } from '../../../../activities/activity.types';
 import { DataSpeedAvg } from '../../../../data/data.speed-avg';
 import { LapTypes } from '../../../../laps/lap.types';
 import { ImporterSuuntoDeviceNames } from '../suunto/importer.suunto.device.names';
 import { ActivityInterface } from '../../../../activities/activity.interface';
-import { findTCXDirectCadence, getTCXActivitySource, getTCXTrackPoints, getTCXTracks, numericText, uniqueChild } from './tcx.compatibility';
-import type { findTCXSpeed } from './tcx-speed-fields';
+import { activityExtensionNamespace, findTCXDirectCadence, getTCXActivitySource, getTCXTrackPoints, getTCXTracks, numericText, uniqueChild } from './tcx.compatibility';
 import { EventUtilities } from '../../../utilities/event.utilities';
-import { convertSpeedToPace, convertSpeedToSwimPace } from '../../../utilities/helpers';
 import { DataMovingTime } from '../../../../data/data.moving-time';
 import { DataTimerTime } from '../../../../data/data.timer-time';
 import { findLapExtensionValue } from './utils.tcx';
@@ -33,15 +31,16 @@ import { captureImportedSensorFillTimes } from '../../../utilities/imported-sens
 import { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import { addImportedRecordedColumns } from '../import-observations';
 import { DataTotalCycles } from '../../../../data/data-total-cycles';
-import { DataPaceAvg } from '../../../../data/data.pace-avg';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
+import { addGeneratedStat } from '../../../../stats/generated-stat-ownership';
+import { DataSpeed } from '../../../../data/data.speed';
+import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { DataPowerAvg } from '../../../../data/data.power-avg';
 import { DataPowerMax } from '../../../../data/data.power-max';
 import { DataCadenceAvg } from '../../../../data/data.cadence-avg';
 import { DataActiveLap } from '../../../../data/data-active-lap';
 import { DataInterface } from '../../../../data/data.interface';
-import { DataSWOLF25m } from '../../../../data/data.swolf-25m';
-import { DataSWOLF50m } from '../../../../data/data.swolf-50m';
 import { FileType } from '../../file-type.enum';
 import { DataCadence } from '../../../../data/data.cadence';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
@@ -50,24 +49,29 @@ import {
   pruneActivityStreamsBySelection
 } from '../../../../streams/stream.selection';
 
+function ownedNonnegative(owner: Element, field: string): number | null {
+  const value = numericText(uniqueChild(owner, field, [owner.namespaceURI || '']), field === 'DistanceMeters');
+
+  return value !== null && value >= 0 ? value : null;
+}
+
+/** A supplied lap/activity LX average is independent of trackpoint speed. */
+function ownedAverageSpeed(owner: Element): number | null {
+  const namespace = owner.namespaceURI || '';
+  const extensions = uniqueChild(owner, 'Extensions', [namespace]);
+  const allowed = [activityExtensionNamespace, namespace, ''];
+  const lx = extensions && uniqueChild(extensions, 'LX', allowed);
+  const value = lx && numericText(uniqueChild(lx, 'AvgSpeed', allowed));
+
+  return value !== null && value >= 0 ? value : null;
+}
+
 export class EventImporterTCX {
   /**
    * Returns active or rest state of a lap. This is pretty use-full on swim pool activities which are decomposed of many active or rest laps
    */
   static isActiveLap(lapElement: HTMLElement): boolean {
-    const lapHasDistance = lapElement.getElementsByTagName('DistanceMeters').length > 0;
-    const lapHasMaxSpeed = lapElement.getElementsByTagName('MaximumSpeed').length > 0;
-    let lapDistance = 0;
-    let lapMaxSpeed = 0;
-
-    if (lapHasDistance) {
-      lapDistance = Number(<string>lapElement.getElementsByTagName('DistanceMeters')[0].textContent);
-    }
-
-    if (lapHasMaxSpeed) {
-      lapMaxSpeed = Number(<string>lapElement.getElementsByTagName('MaximumSpeed')[0].textContent);
-    }
-    return lapDistance > 0 || lapMaxSpeed > 0;
+    return (ownedNonnegative(lapElement, 'DistanceMeters') ?? 0) > 0 || (ownedNonnegative(lapElement, 'MaximumSpeed') ?? 0) > 0;
   }
 
   /** Import TCX using whole-lap track bounds for elapsed time and the recorded
@@ -122,7 +126,7 @@ export class EventImporterTCX {
 
       // TCX begins with laps, get them
       const corosDirectSpeed = hasCorosDirectSpeed(activityElement);
-      const laps = this.getLaps(lapElements, activityType, corosDirectSpeed, findTCXSpeed);
+      const laps = this.getLaps(lapElements, activityType);
 
       // Create activity
       const startDate = laps[0].startDate;
@@ -155,15 +159,10 @@ export class EventImporterTCX {
         activity = this.updateActivityTypeCaseIndoor(source.hasGpsData, activity);
       }
 
-      const lastPoint = source.points[source.points.length - 1]?.element;
-      const lastDistance = lastPoint && uniqueChild(lastPoint, 'DistanceMeters', [lastPoint.namespaceURI || '']);
-
-      if (!activity.getDistance() && lastDistance) {
-        activity.setDistance(new DataDistance(Number(lastDistance.textContent)));
-      }
-
       addTCXRecordedStreams(activity, source, corosDirectSpeed, streamSelection?.importAllowSet, addImportedRecordedColumns,
         retainImportedSourceEvidence, captureImportedSensorFillTimes);
+      this.addSummaryOnlySpeed(activity, () => source.hasGpsData || source.points.some(({ element, timing }) => !!timing &&
+        (ownedNonnegative(element, 'DistanceMeters') !== null || findTCXSpeed(element, corosDirectSpeed) !== null)));
 
       return activity;
     });
@@ -235,7 +234,7 @@ export class EventImporterTCX {
         );
       }
 
-      // Append moving time to whole activity
+      // Independently supplied lap movement remains authoritative.
       const lapMovingTime = lap.getMovingTime();
       if (lapMovingTime && lapMovingTime.getValue() > 0) {
         const movingTime = activity.getMovingTime() ?? new DataMovingTime(0);
@@ -249,14 +248,6 @@ export class EventImporterTCX {
         const pause = activity.getPause() ?? new DataPause(0);
         pause.setValue(pause.getValue() + lapPause.getValue());
         activity.setPause(pause);
-      }
-
-      // Append distance to whole activity
-      if (lap.getDistance()?.getValue() > 0) {
-        if (!activity.getDistance()) {
-          activity.setDistance(new DataDistance(0));
-        }
-        activity.getDistance().setValue(activity.getDistance().getValue() + lap.getDistance().getValue());
       }
 
       // Append energy to whole activity
@@ -277,18 +268,11 @@ export class EventImporterTCX {
 
     // Looping on laps to assign stats to activity
     if (laps?.length) {
-      // Getting avg speed/pace from laps:
-      const lapAvgSpeeds = laps
-        .filter(lap => (<DataSpeedAvg>lap.getStat(DataSpeedAvg.type))?.getValue() >= 0)
-        .map(lap => (<DataSpeedAvg>lap.getStat(DataSpeedAvg.type))?.getValue());
+      const attachedLaps = activity.getLaps();
+      const distances = attachedLaps.map(lap => lap.getStat<number>(DataDistance.type)?.getValue());
 
-      if (lapAvgSpeeds.length) {
-        const avgSpeed = ActivityUtilities.getAverage(lapAvgSpeeds);
-        if (avgSpeed > 0) {
-          activity.addStat(new DataSpeedAvg(avgSpeed));
-          activity.addStat(new DataPaceAvg(convertSpeedToPace(avgSpeed)));
-        }
-      }
+      if (distances.length && distances.every(distance => distance !== undefined))
+        activity.setDistance(new DataDistance(distances.reduce<number>((sum, distance) => sum + distance!, 0)));
 
       // Cycles
       const lapTotalsCycles = laps
@@ -316,6 +300,30 @@ export class EventImporterTCX {
     return activity;
   }
 
+  /** Summary-only laps can provide an activity fallback. Native speed or
+   * cumulative endpoints own generated activity and lap rates when available. */
+  private static addSummaryOnlySpeed(activity: Activity, hasSourceMovement: () => boolean): void {
+    const types = new Set(activity.getAllStreams().map(stream => stream.type));
+
+    if (types.has(DataSpeed.type) || types.has(DataDistance.type) || types.has(DataLatitudeDegrees.type) && types.has(DataLongitudeDegrees.type)) return;
+    const laps = activity.getLaps();
+    const averages = laps.map(lap => lap.getStat<number>(DataSpeedAvg.type)?.getValue());
+    const maxima = laps.map(lap => lap.getStat<number>(DataSpeedMax.type)?.getValue());
+
+    if (!averages.some(value => value !== undefined) && !maxima.some(value => value !== undefined) || hasSourceMovement()) return;
+    const durations = laps.map(lap => lap.getTimer()?.getValue());
+
+    if (!activity.getStat(DataSpeedAvg.type) && averages.length && averages.every(value => value !== undefined) && durations.every(value => value !== undefined && value > 0)) {
+      const total = durations.reduce<number>((sum, value) => sum + value!, 0);
+      const average = averages.reduce<number>((sum, value, index) => sum + value! * durations[index]!, 0) / total;
+
+      addGeneratedStat(activity, new DataSpeedAvg(average));
+    }
+
+    if (!activity.getStat(DataSpeedMax.type) && maxima.length && maxima.every(value => value !== undefined))
+      addGeneratedStat(activity, new DataSpeedMax(Math.max(...maxima.map(value => value!))));
+  }
+
   /**
    * Extract activity stats provided by the root tcx file
    */
@@ -330,15 +338,15 @@ export class EventImporterTCX {
       }
     }
 
-    const totalDistance = uniqueChild(activityElement, 'DistanceMeters', [activityElement.namespaceURI || '']);
+    const totalDistance = ownedNonnegative(activityElement, 'DistanceMeters');
+    const maximumSpeed = ownedNonnegative(activityElement, 'MaximumSpeed');
+    const averageSpeed = ownedAverageSpeed(activityElement);
 
-    if (!activity.getStat(DataDistance.type) && totalDistance) {
-      activity.addStat(new DataDistance(Number(totalDistance.textContent)));
-    }
+    if (totalDistance !== null) activity.setDistance(new DataDistance(totalDistance));
 
-    if (activityElement.getElementsByTagName('MaximumSpeed')[0]) {
-      activity.addStat(new DataSpeedMax(Number(activityElement.getElementsByTagName('MaximumSpeed')[0].textContent)));
-    }
+    if (maximumSpeed !== null) activity.addStat(new DataSpeedMax(maximumSpeed));
+
+    if (averageSpeed !== null) activity.addStat(new DataSpeedAvg(averageSpeed));
 
     return activity;
   }
@@ -362,24 +370,14 @@ export class EventImporterTCX {
     return creator;
   }
 
-  private static getLaps(lapElements: HTMLElement[], activityType: ActivityTypes, corosDirectSpeed: boolean, findSpeed: typeof findTCXSpeed): LapInterface[] {
+  private static getLaps(lapElements: HTMLElement[], activityType: ActivityTypes): LapInterface[] {
     return lapElements.reduce((lapArray: LapInterface[], lapElement: HTMLElement, lapIndex: number) => {
       // Calculating lap time data (moving time, timer time, elapsed time...)
-      const speedThreshold = ActivityTypesMoving.getSpeedThreshold(activityType);
-      let movingTime = 0;
       let elapsedTime = 0;
 
-      const sourceTimerTime = lapElement.getElementsByTagName('TotalTimeSeconds').length
-        ? Number(<string>lapElement.getElementsByTagName('TotalTimeSeconds')[0].textContent)
-        : 0;
+      const sourceTimerTime = ownedNonnegative(lapElement, 'TotalTimeSeconds') ?? 0;
 
       let timerTime = sourceTimerTime;
-
-      const trackPointTime = (point: Element): number => {
-        const value = uniqueChild(point, 'Time', [point.namespaceURI || ''])?.textContent;
-
-        return value ? new Date(value).getTime() : NaN;
-      };
 
       const trackElements = getTCXTracks(lapElement);
       let firstTime = Infinity, lastTime = -Infinity, firstFraction = 0, lastFraction = 0;
@@ -416,44 +414,6 @@ export class EventImporterTCX {
 
       if (Number.isFinite(lastTime)) elapsedTime = Math.max(0, (lastTime - +startDate) / 1000);
 
-      // Moving-time intervals remain local to each Track; never bridge a pause.
-      const trackSpeeds: number[] = [];
-      trackElements.forEach(trackElement => {
-        const trackPointsElements = getTCXTrackPoints(trackElement);
-
-        // Parsing each track points to determine moving speed
-        trackPointsElements.forEach((trackPointElement: Element, index: number) => {
-          // Skipping first record to be able to get delta with previous one
-          if (index === 0) {
-            return;
-          }
-
-          const previousPoint = trackPointsElements[index - 1];
-          const previousTime = trackPointTime(previousPoint);
-          const seconds = (trackPointTime(trackPointElement) - previousTime) / 1000;
-
-          if (!Number.isFinite(seconds) || seconds <= 0 || previousTime < +startDate) return;
-
-          let speed = findSpeed(trackPointElement, corosDirectSpeed);
-
-          // Keep the existing point-to-point lap fallback within valid cumulative endpoints.
-          if (speed === null) {
-            const previousDistance = numericText(uniqueChild(previousPoint, 'DistanceMeters', [previousPoint.namespaceURI || '']));
-            const currentDistance = numericText(uniqueChild(trackPointElement, 'DistanceMeters', [trackPointElement.namespaceURI || '']));
-
-            if (previousDistance !== null && currentDistance !== null && previousDistance >= 0 && currentDistance >= previousDistance)
-              speed = (currentDistance - previousDistance) / seconds;
-          }
-
-          if (speed !== null) trackSpeeds.push(speed);
-
-          // We track moving time only if speed available on track points and upper than threshold
-          if (speed !== null && speed > speedThreshold) {
-            movingTime += seconds;
-          }
-        });
-      });
-
       // Active or rest lap?
       const isActiveLap = this.isActiveLap(lapElement);
 
@@ -465,14 +425,6 @@ export class EventImporterTCX {
       // If timer time is missing, use elapsed time fallback for active duration.
       if (!timerTime && elapsedTime > 0) {
         timerTime = elapsedTime;
-      }
-
-      // If no moving time detected, try to detect from active laps
-      if (movingTime === 0) {
-        // Lap is considered as active. Track moving time..
-        if (isActiveLap) {
-          movingTime = timerTime;
-        }
       }
 
       const endDate = new Date(+startDate + elapsedTime * 1000);
@@ -490,12 +442,6 @@ export class EventImporterTCX {
       lap.addStat(new DataDuration(roundedTimerTime));
       lap.addStat(new DataTimerTime(roundedTimerTime));
 
-      // Append moving stat only if moving time has been detected
-      // We need that to compute total global moving time later
-      if (movingTime > 0) {
-        lap.addStat(new DataMovingTime(Math.round(movingTime * 10) / 10));
-      }
-
       // Pause TIME on Object (activity, lap...)
       const pause = elapsedTime > timerTime ? Math.round((elapsedTime - timerTime) * 100) / 100 : 0;
       lap.setPause(new DataPause(pause));
@@ -511,20 +457,12 @@ export class EventImporterTCX {
         lap.addStat(new DataEnergy(Number(lapElement.getElementsByTagName('Calories')[0].textContent)));
       }
 
-      // Create a stats (required TCX fields)
-      lap.addStat(new DataDistance(0));
-      if (lapElement.getElementsByTagName('DistanceMeters')[0]) {
-        lap.addStat(new DataDistance(Number(lapElement.getElementsByTagName('DistanceMeters')[0].textContent)));
-      }
+      const distance = ownedNonnegative(lapElement, 'DistanceMeters');
+      const maximumSpeed = ownedNonnegative(lapElement, 'MaximumSpeed');
 
-      // Optionals
-      if (trackSpeeds.length) {
-        const maxSpeed = ActivityUtilities.getMax(trackSpeeds);
-        lap.addStat(new DataSpeedMax(maxSpeed));
-      } else if (lapElement.getElementsByTagName('MaximumSpeed')[0]) {
-        const maxSpeed = Number(lapElement.getElementsByTagName('MaximumSpeed')[0].textContent);
-        lap.addStat(new DataSpeedMax(maxSpeed));
-      }
+      if (distance !== null) lap.addStat(new DataDistance(distance));
+
+      if (maximumSpeed !== null) lap.addStat(new DataSpeedMax(maximumSpeed));
 
       if (lapElement.getElementsByTagName('AverageHeartRateBpm')[0]) {
         const value =
@@ -551,14 +489,9 @@ export class EventImporterTCX {
         lap.addStat(new DataCadence(lapCadence));
       }
 
-      // Fetching activity lap speed from records or from extensions if exists according https://www8.garmin.com/xmlschemas/ActivityExtensionv2.xsd schema
-      const lapAvgSpeed = trackSpeeds.length
-        ? ActivityUtilities.getAverage(trackSpeeds)
-        : findLapExtensionValue(lapElement.childNodes, 'AvgSpeed');
-      if (lapAvgSpeed !== null) {
-        lap.addStat(new DataSpeedAvg(lapAvgSpeed));
-        lap.addStat(new DataPaceAvg(convertSpeedToPace(lapAvgSpeed)));
-      }
+      const lapAvgSpeed = ownedAverageSpeed(lapElement);
+
+      if (lapAvgSpeed !== null) lap.addStat(new DataSpeedAvg(lapAvgSpeed));
 
       // Cycles
       const lapTotalCycle = findLapExtensionValue(lapElement.childNodes, 'Steps');
@@ -594,24 +527,6 @@ export class EventImporterTCX {
       ) {
         const lapAvgCadence = Math.round((lapTotalCycle / timerTime) * 60);
         lap.addStat(new DataCadenceAvg(lapAvgCadence));
-      }
-
-      // Average SWOLF in 25m and 50m pool
-      if (
-        isActiveLap &&
-        (activityType === ActivityTypes.Swimming || activityType === ActivityTypes.OpenWaterSwimming) &&
-        ((lap.getStat(DataCadenceAvg.type) as DataInterface)?.getValue() as number) > 0 &&
-        ((lap.getStat(DataSpeedAvg.type) as DataInterface)?.getValue() as number) > 0
-      ) {
-        const avgCadence = (lap.getStat(DataCadenceAvg.type) as DataInterface).getValue() as number;
-        const avgSpeed = (lap.getStat(DataSpeedAvg.type) as DataInterface).getValue() as number;
-        const avgPace100m = convertSpeedToSwimPace(avgSpeed);
-
-        const swolf25m = ActivityUtilities.computeSwimSwolf(avgPace100m, avgCadence, 25);
-        lap.addStat(new DataSWOLF25m(swolf25m));
-
-        const swolf50m = ActivityUtilities.computeSwimSwolf(avgPace100m, avgCadence, 50);
-        lap.addStat(new DataSWOLF50m(swolf50m));
       }
 
       lapArray.push(lap);

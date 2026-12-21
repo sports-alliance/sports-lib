@@ -3,6 +3,7 @@ import { recordingTimeline } from '../../activities/activity-recording-timeline'
 import { DataSpeed } from '../../data/data.speed';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { hasNativeRecording, isNativeStream } from '../../streams/stream-views';
+import { firstOverlappingSegment } from './native-measurement-support';
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { nativeExtremaWithin, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
 
@@ -29,13 +30,19 @@ export function nativeSpeedSummary(speed: NativeSpeedRecording, range = speed.bo
 }
 
 /** Supported moving time from the same native horizontal-speed intervals. */
-export function nativeMovingSeconds(speed: NativeSpeedRecording, threshold: number): number | null {
+export function nativeMovingSeconds(speed: NativeSpeedRecording, threshold: number, range = speed.bounds): number | null {
   const intervals = speed.timing.intervals;
+  let moving = 0, observed = false;
 
-  if (!intervals.length) return null;
-  let moving = 0;
+  for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
+    const interval = intervals[index];
+    const overlap = shiftRecordingTime(Math.min(range.end, interval.end), -Math.max(range.start, interval.start));
 
-  for (const interval of intervals) if (interval.sample.value! > threshold) moving = shiftRecordingTime(moving, shiftRecordingTime(interval.end, -interval.start));
+    if (overlap <= 0) continue;
+    observed = true;
 
-  return secondsFromMilliseconds(moving);
+    if (interval.sample.value! > threshold) moving = shiftRecordingTime(moving, overlap);
+  }
+
+  return observed ? secondsFromMilliseconds(moving) : null;
 }

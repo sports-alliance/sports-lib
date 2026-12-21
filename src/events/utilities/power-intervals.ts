@@ -11,7 +11,7 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { nativeExtremaWithin, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
 import { firstOverlappingSegment, legacyClosingValue } from './native-measurement-support';
-import { resolvedScoringDuration } from './tss/scoring-duration';
+import { resolvedScoringTiming, type ScoringDuration } from './tss/scoring-duration';
 
 export interface PowerIntervals {
   timing: NativeMeasurementTiming;
@@ -25,7 +25,7 @@ export interface PowerIntervals {
 
 /** Integrate each supported piece once. Join adjacent pieces for the duration
  * sum so subdivisions cannot accumulate artificial gaps or coverage. */
-function coverageWithin(timing: NativeMeasurementTiming, start: number, end: number, activeDuration: number, scoringDurationSeconds = 0) {
+function coverageWithin(timing: NativeMeasurementTiming, start: number, end: number, activeDuration: number, scoring?: ScoringDuration) {
   let energy = 0, previousStart = 0, previousEnd = -Infinity;
   const runs: RecordingWindow[] = [];
   const intervals = timing.intervals;
@@ -48,11 +48,12 @@ function coverageWithin(timing: NativeMeasurementTiming, start: number, end: num
   if (Number.isFinite(previousEnd)) runs.push({ start: previousStart, end: previousEnd });
 
   const covered = activeRecordingDurationMs(runs);
-  const durationSeconds = Math.max(secondsFromMilliseconds(activeDuration), scoringDurationSeconds);
+  const durationSeconds = Math.max(secondsFromMilliseconds(activeDuration), scoring?.seconds ?? 0);
   const coveredDurationSeconds = secondsFromMilliseconds(covered);
+  const ratio = scoring?.nativeMs === undefined ? coveredDurationSeconds / durationSeconds : covered / Math.max(activeDuration, scoring.nativeMs);
 
   return { coveredDurationMs: covered, coverage: { durationSeconds, coveredDurationSeconds,
-    coverageRatio: durationSeconds > 0 ? coveredDurationSeconds / durationSeconds : 0,
+    coverageRatio: durationSeconds > 0 ? ratio : 0,
     observedAveragePowerWatts: covered > 0 ? energy / covered : null, observedWorkKilojoules: energy / 1000000 } };
 }
 
@@ -78,7 +79,7 @@ export function powerIntervals(activity: ActivityInterface): PowerIntervals {
     return time >= clock.start && time <= clock.end ? [time] : [];
   }).sort((left, right) => left - right);
 
-  return { timing, bounds: clock, active, timerStops, legacyClosingValue: closing, ...coverageWithin(timing, -Infinity, Infinity, timing.activeDurationMs, resolvedScoringDuration(activity)) };
+  return { timing, bounds: clock, active, timerStops, legacyClosingValue: closing, ...coverageWithin(timing, -Infinity, Infinity, timing.activeDurationMs, resolvedScoringTiming(activity, timing.activeDurationMs)) };
 }
 
 /** Lap queries reuse the full activity timing; only locally overlapping pieces

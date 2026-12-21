@@ -19,6 +19,7 @@ import { ActivityUtilities } from './activity.utilities';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { powerCoverageWithin, powerIntervals } from './power-intervals';
 import { fileFunctionalThresholdPower } from './tss/tss-evaluation';
+import { compareProducts } from '../../streams/recording-clock';
 
 const create = (watts: (number | null)[], duration = watts.length) => {
   const activity = new Activity(
@@ -514,4 +515,44 @@ it('retains the exact 80% power gate across separated fractional runs', () => {
   a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(.857142857142857), new DataStartEvent(1.857142857142857)]));
   expect(powerIntervals(a).coverage.coverageRatio).toBe(.8);
   expect(evaluate(a).automatic.method).toBe('POWER');
+});
+
+
+it.each([-.000001, 0, .000001])('compares exact reconstructed 80%% scoring time in its original native units (%s ms)', delta => {
+  const a = create([], 43);
+  const end = 550000 / 13, supported = 440000 / 13 + delta;
+
+  a.removeStream(DataPower.type);
+  a.addStream(Stream.fromSamples(DataPower.type, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: supported } } }]));
+  generate(a);
+  a.cropPrecise({ start: 0, end });
+  expect(evaluate(a).automatic.method === 'POWER').toBe(delta >= 0);
+  expect(a.getStat(DataPowerWork.type)).toBeUndefined();
+});
+
+it.each([550000 / 13, 40000.333333333336])('retains complete native work and clears it when a new independent scoring timer disagrees (%s ms)', end => {
+  const a = create([], 43);
+
+  a.removeStream(DataPower.type);
+  a.addStream(Stream.fromSamples(DataPower.type, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: end } } }]));
+  generate(a);
+  a.cropPrecise({ start: 0, end });
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(end * 250 / 1000000, 10);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'POWER', estimated: false });
+  const timer = a.getTimer()!.getValue();
+
+  const independentTimers = [timer - .000001, timer + .000001];
+
+  if (compareProducts(end, 1, timer, 1000) !== 0) independentTimers.push(timer);
+
+  for (const supplied of independentTimers) {
+    const variant = a.clone();
+
+    variant.setTimer(new DataTimerTime(supplied));
+    variant.recalculate();
+    expect(variant.getStat(DataPowerWork.type)).toBeUndefined();
+    variant.addStat(new DataPowerWork(9.75));
+    variant.recalculate();
+    expect(variant.getStat(DataPowerWork.type)?.getValue()).toBe(9.75);
+  }
 });

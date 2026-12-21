@@ -25,6 +25,8 @@ import { DataSpeedMin } from '../data/data.speed-min';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
+import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
+import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { ActivityTypes } from './activity.types';
@@ -308,7 +310,7 @@ function removeGeneratedStats(target: StatsClassInterface, affected: ReturnType<
   for (const [type, witness] of generatedStatOwnership(target) ?? []) {
     const lapDependentStrokeRate = witness.method !== undefined && affected.types.has(DataActiveLap.type);
 
-    if (retainSensorStrokeRate && type === DataStrokeRateAvg.type && !witness.method) continue;
+    if (retainSensorStrokeRate && [DataStrokeRateAvg.type, DataStrokeRateMin.type, DataStrokeRateMax.type].includes(type) && !witness.method) continue;
 
     if (affected && !lapDependentStrokeRate && !isAffectedGeneratedStat(type, affected)) continue;
     const current = target.getStat(type);

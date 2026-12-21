@@ -187,7 +187,8 @@ distance when coordinates are excluded; an independently edited speed cannot sub
 distance stream makes its new values an independent counter. Complete counter assessments are rechecked on reopening, including after a
 whole-window crop. All counter associations bind the encoded original native observations and any retained generated fallback
 movement. A crop that cannot reconstruct credible movement from its retained inputs fails atomically. Located timer, moving and power coverage durations share
-the same exact sum of their supported intervals. Native swimming summaries distinguish cycle-and-timer estimates, activity lap
+the same exact sum of their supported intervals. Coverage thresholds retain the reconstructed native duration unit for
+active or elapsed time and compare independently supplied durations in their original seconds. Native swimming summaries distinguish cycle-and-timer estimates, activity lap
 aggregates and independent recorded cadence. Movement changes refresh dependent estimates and lap aggregates, and retained
 recorded sensor authority survives selective reopening.
 

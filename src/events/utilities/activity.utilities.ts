@@ -22,8 +22,9 @@ import { storeGeneratedPowerCapacity } from '../../activities/activity-calculati
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording, nativeDistanceWithin, type NativeDistanceRecording } from './native-movement';
-import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration } from './tss/scoring-duration';
+import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
+import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
 import { ActivityInterface } from '../../activities/activity.interface';
@@ -2736,20 +2737,19 @@ export class ActivityUtilities {
 
     const analysis = computed ? power ?? (activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null) : null;
     const normalizedPower = this.resolveNormalizedPower(activity, persist, analysis);
-    const durationSeconds = resolvedScoringDuration(activity);
 
-    if (normalizedPower === null || !(durationSeconds > 0)) {
-      return { result: null, reason: 'missing-power-inputs' };
-    }
-
+    if (normalizedPower === null) return { result: null, reason: 'missing-power-inputs' };
     const supported = computed ? analysis ?? powerIntervals(activity) : null;
+    const scoring = supported ? resolvedScoringTiming(activity, supported.timing.activeDurationMs) : { seconds: resolvedScoringDuration(activity) };
+
+    if (!(scoring.seconds > 0)) return { result: null, reason: 'missing-power-inputs' };
 
     if (supported && !meetsCoverageRequirement(supported.coveredDurationMs, supported.timing.activeDurationMs,
-      durationSeconds, this.MINIMUM_COMPUTED_POWER_TSS_COVERAGE_PERCENT)) return { result: null, reason: 'calculation-unavailable' };
-    const estimated = !!supported && !meetsCoverageRequirement(supported.coveredDurationMs, supported.timing.activeDurationMs, durationSeconds, 100);
+      scoring, this.MINIMUM_COMPUTED_POWER_TSS_COVERAGE_PERCENT)) return { result: null, reason: 'calculation-unavailable' };
+    const estimated = !!supported && !meetsCoverageRequirement(supported.coveredDurationMs, supported.timing.activeDurationMs, scoring, 100);
 
     return { ...this.calculatedTssCandidate(TssCalculator.calculatePowerTss({
-      totalDurationWithoutPauses: durationSeconds,
+      totalDurationWithoutPauses: scoring.seconds,
       functionalThresholdPower: ftp,
       normalizedPower,
       samples: []
@@ -4065,13 +4065,13 @@ export class ActivityUtilities {
    * @param activity
    */
   private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, speed: NativeSpeedRecording | null, distanceSupport: NativeDistanceRecording | null) {
-    if (power) {
-      const c = power.coverage;
-      const timer = resolvedScoringDuration(activity);
+    if (power || isGeneratedStat(activity, DataPowerWork.type)) {
+      const activeMs = power?.timing.activeDurationMs ?? activeRecordingDurationMs(activeRecordingSegments(activity));
+      const coveredMs = power?.coveredDurationMs ?? activeMs;
+      const complete = completeScoringCoverage(coveredMs, activeMs, resolvedScoringTiming(activity, activeMs));
 
-      if (!activity.getStat(DataPowerWork.type) && completeScoringCoverage(power.coveredDurationMs, power.timing.activeDurationMs, timer)) {
-        activity.addStat(new DataPowerWork(c.observedWorkKilojoules));
-      }
+      if (!complete) removeGeneratedStat(activity, DataPowerWork.type);
+      else if (power && !activity.getStat(DataPowerWork.type)) activity.addStat(new DataPowerWork(power.coverage.observedWorkKilojoules));
     }
     addMissingRRStats(activity);
     hydrateSummaryOnlySpeed(activity);

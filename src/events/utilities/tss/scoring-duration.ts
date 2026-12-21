@@ -184,19 +184,36 @@ export function refreshReconstructedTiming(activity: ActivityInterface, segments
   return true;
 }
 
+/** Scoring time in the same original unit used to establish its authority. */
+export interface ScoringDuration {
+  seconds: number;
+  nativeMs?: number;
+}
+
+function resolveScoringTime(activity: ActivityInterface, activeMs?: number): ScoringDuration {
+  if (fileActiveDuration.get(activity) === null) return { seconds: 0 };
+  const independent = independentDuration(activity, false);
+
+  if (independent !== undefined) return { seconds: independent ?? 0 };
+  const reconstructed = reconstructedActiveDuration(activity);
+
+  if (reconstructed !== undefined) return { seconds: reconstructed, nativeMs: activeMs };
+
+  if (!Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate) return { seconds: 0 };
+  const clock = recordingTimeline(activity);
+  const nativeMs = shiftRecordingTime(clock.end, -clock.start);
+
+  return { seconds: secondsFromMilliseconds(nativeMs), nativeMs };
+}
+
 /** Resolve scoring duration independently of the located active timeline. A
  * validated unusable or entirely paused source has no score time. */
 export function resolvedScoringDuration(activity: ActivityInterface): number {
-  if (fileActiveDuration.get(activity) === null) return 0;
-  const independent = independentDuration(activity, false);
+  return resolveScoringTime(activity).seconds;
+}
 
-  if (independent !== undefined) return independent ?? 0;
-  const reconstructed = reconstructedActiveDuration(activity);
-
-  if (reconstructed !== undefined) return reconstructed;
-
-  if (!Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate) return 0;
-  const clock = recordingTimeline(activity);
-
-  return secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start));
+/** Comparisons additionally retain the native active or elapsed origin. A
+ * caller supplying T already established its located native support. */
+export function resolvedScoringTiming(activity: ActivityInterface, activeMs: number): ScoringDuration {
+  return resolveScoringTime(activity, activeMs);
 }

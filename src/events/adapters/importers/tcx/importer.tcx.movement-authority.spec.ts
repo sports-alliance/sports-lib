@@ -1,4 +1,6 @@
 import { DataStrokeRateAvg } from '../../../../data/data.stroke-rate-avg';
+import { DataStrokeRateMin } from '../../../../data/data.stroke-rate-min';
+import { DataStrokeRateMax } from '../../../../data/data.stroke-rate-max';
 import { DataTimerTime } from '../../../../data/data.timer-time';
 import { DataElapsedTime } from '../../../../data/data.elapsed-time';
 import { DataDuration } from '../../../../data/data.duration';
@@ -416,9 +418,11 @@ it.each([false, true])('preserves independent recorded stroke rate after a selec
   }
 
   restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
-  expect(restored.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(20);
+
+  for (const row of [restored, restored.getLaps()[0]]) for (const type of [DataStrokeRateMin.type, DataStrokeRateAvg.type, DataStrokeRateMax.type]) expect(row.getStat(type)?.getValue()).toBe(20);
   restored.editAndRecalculate(() => restored.setAllEvents([]));
-  expect(restored.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(20);
+
+  for (const row of [restored, restored.getLaps()[0]]) for (const type of [DataStrokeRateMin.type, DataStrokeRateAvg.type, DataStrokeRateMax.type]) expect(row.getStat(type)?.getValue()).toBe(20);
   expect(restored.getStat(DataSWOLF25m.type)?.getValue()).toBe(23.8);
 });
 

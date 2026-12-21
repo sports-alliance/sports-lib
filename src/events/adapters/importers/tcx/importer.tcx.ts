@@ -158,7 +158,7 @@ export class EventImporterTCX {
       const lastPoint = source.points[source.points.length - 1]?.element;
       const lastDistance = lastPoint && uniqueChild(lastPoint, 'DistanceMeters', [lastPoint.namespaceURI || '']);
 
-      if (!activity.getDistance()?.getValue() && lastDistance) {
+      if (!activity.getDistance() && lastDistance) {
         activity.setDistance(new DataDistance(Number(lastDistance.textContent)));
       }
 
@@ -330,11 +330,10 @@ export class EventImporterTCX {
       }
     }
 
-    if (
-      !((<DataDistance>activity.getStat(DataDistance.type))?.getValue() > 0) &&
-      activityElement.getElementsByTagName('DistanceMeters')[0]
-    ) {
-      activity.addStat(new DataDistance(Number(activityElement.getElementsByTagName('DistanceMeters')[0].textContent)));
+    const totalDistance = uniqueChild(activityElement, 'DistanceMeters', [activityElement.namespaceURI || '']);
+
+    if (!activity.getStat(DataDistance.type) && totalDistance) {
+      activity.addStat(new DataDistance(Number(totalDistance.textContent)));
     }
 
     if (activityElement.getElementsByTagName('MaximumSpeed')[0]) {

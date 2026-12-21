@@ -218,8 +218,11 @@ it('keeps foreign or ambiguous wrapped speed out of both native observations and
   const fake = '<Extensions><foreign:TPX><foreign:Speed>99</foreign:Speed></foreign:TPX></Extensions>';
   const laps = [lap('00', track(point('00', distance(0)), point('01', distance(4) + fake)))];
   const full = await activity(laps), selected = await activity(laps, [DataSpeed.type]);
-  expect(full.hasStreamData(DataSpeed.type)).toBe(false);
-  expect(selected.hasStreamData(DataSpeed.type)).toBe(false);
+  const speed = native(full, DataSpeed.type);
+
+  // Independent cumulative endpoints establish a calculated rate; foreign speed cannot own it.
+  expect(speed.getSamples()).toMatchObject([{ time: 1000, value: 4, origin: 'calculated', evidence: { interval: { direction: 'ending', durationMs: 1000 } } }]);
+  expect(native(selected, DataSpeed.type).getSamples()).toEqual(speed.getSamples());
   expect(full.getLaps()[0].getStat(DataSpeedMax.type)?.getValue()).toBe(4);
   expect(ActivityUtilities.getImportedSourceEvidence(full, DataSpeed.type)).toBeUndefined();
 });
@@ -262,12 +265,16 @@ it.each([false, true])('does not erase an invalid cumulative endpoint before a l
   const p = (second: string, meters: number) => point(second, coordinates(1, 2) + distance(meters));
   const laps = [lap('00', track(p('00', 0), p('01', 2), p(exactTie ? '02.400' : '02.100', -1), p('02.400', 4), p('03', 6)))];
   const full = await activity(laps), selected = await activity(laps, [DataSpeed.type, DataDistance.type]);
-  const expected = [null, 2, exactTie ? 2 : null, 2];
+  const expected = [null, 2, exactTie ? 1.429 : null, 3.333];
   expect(full.getStreamData(DataDistance.type)).toEqual([0, 2, 4, 6]);
   expect(full.getStreamData(DataSpeed.type)).toEqual(expected);
   expect(selected.getStreamData(DataSpeed.type)).toEqual(expected);
   expect(native(selected, DataDistance.type).getSamples()).toEqual(native(full, DataDistance.type).getSamples());
   expect(native(full, DataDistance.type).getSamples().map(s => [s.value,s.validity])).toEqual([[0,'valid'],[2,'valid'],[-1,'invalid'],[4,'valid'],[6,'valid']]);
+  const rates = native(full, DataSpeed.type).getSamples();
+
+  expect(rates.map(sample => [sample.time, sample.evidence?.interval?.durationMs])).toEqual(exactTie ? [[1000, 1000], [2400, 1400], [3000, 600]] : [[1000, 1000], [3000, 600]]);
+  expect(rates[rates.length - 1].value).toBeCloseTo(10 / 3, 10);
   expect(full.getLaps()[0].getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(10 / 3, 8);
 });
 
@@ -302,7 +309,8 @@ it('retains originally timed pre-start points independently of rounded compatibi
   expect(native(selected, DataDistance.type).getSamples()).toEqual(native(full, DataDistance.type).getSamples());
   expect(full.getStreamData(DataDistance.type)).toEqual([null,4,6]);
   expect(full.getStreamData(DataHeartRate.type)).toEqual([null,120,121]);
-  expect(full.getStreamData(DataSpeed.type)).toEqual([null,null,2]);
+  expect(full.getStreamData(DataSpeed.type)).toEqual([null,null,1.818]);
+  expect(native(full, DataSpeed.type).getSamples()).toMatchObject([{ time: 2000, origin: 'calculated', evidence: { interval: { direction: 'ending', durationMs: 1100 } } }]);
   expect(selected.getStreamData(DataSpeed.type)).toEqual(full.getStreamData(DataSpeed.type));
   expect(full.generateTimeStream().getData()).toEqual([null,1,2]);
   expect(full.getLaps()[0].getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(2 / 1.1, 8);

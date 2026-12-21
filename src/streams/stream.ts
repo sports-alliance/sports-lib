@@ -82,7 +82,7 @@ export class Stream implements StreamInterface {
    * @hidden
    */
   static fromImportedSamples(type: string, samples: readonly NativeSampleInput[] | NativeObservationColumns, timing: NativeTimingEvidence,
-    length: number, projection?: readonly (number | null)[], projectionDecimals?: number, projectionEnd?: number): NativeStream {
+    length: number, projection?: readonly (number | null)[], projectionDecimals?: number, projectionEnd?: number, intervalSupport?: StreamIntervalSupport): NativeStream {
     const stream = new Stream(type);
     stream.native = 'times' in samples ? new NativeObservations([], timing, samples) : new NativeObservations(samples, timing);
     // SAFETY: Both internal construction paths initialize the built-in native recording.
@@ -97,6 +97,8 @@ export class Stream implements StreamInterface {
         result.compatibility = undefined;
       } else result.setCompatibilityTransform(projection);
     }
+
+    if (intervalSupport) stream.intervalSupport = validateIntervalSupport(result.getOriginalGrid(), intervalSupport);
 
     return result;
   }

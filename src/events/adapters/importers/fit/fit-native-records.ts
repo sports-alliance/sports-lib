@@ -1,6 +1,7 @@
 import { ActivityInterface } from '../../../../activities/activity.interface';
 import { NativeTimingEvidence, SampleEvidence } from '../../../../streams/native-stream';
 import { DataPower } from '../../../../data/data.power';
+import { DataSpeed } from '../../../../data/data.speed';
 import { DataCadence } from '../../../../data/data.cadence';
 import { DataAccumulatedPower } from '../../../../data/data.accumulated-power';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
@@ -361,7 +362,7 @@ export function addFitRecordedStreams(
 
     const timing: NativeTimingEvidence = {
       sourceId: recordingSource, timestampPrecisionMs: 1000, discontinuities: pauses,
-      omittedMeasurements: (power || heartRate) && hasValid ? omittedMeasurements(times, sampleTimes) : undefined,
+      omittedMeasurements: (power || heartRate || mapping.dataType === DataSpeed.type) && hasValid ? omittedMeasurements(times, sampleTimes) : undefined,
       counterObservations: power && counterpart.length ? counterpart : undefined,
       coordinateAccuracy: position && counterpart.length ? counterpart : undefined,
       fractionalCadence: cadence && fractionalCadence.length ? fractionalCadence : undefined,

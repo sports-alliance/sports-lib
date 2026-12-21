@@ -4,6 +4,7 @@ import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { DataPower } from '../../../../data/data.power';
+import { DataSpeed } from '../../../../data/data.speed';
 import { ParsingEventLibError } from '../../../../errors/parsing-event-lib.error';
 import type { NativeTimingEvidence } from '../../../../streams/native-stream';
 import { isNumberOrString } from '../../../utilities/helpers';
@@ -137,7 +138,7 @@ export function addGPXRecordedStreams(activity: ActivityInterface, source: GPXTr
   }
 
   const rowsByGroup = new Map<number, number[]>();
-  const needsSourceRows = [DataPower.type, DataHeartRate.type].some(type => recordings.get(type)?.hasValid);
+  const needsSourceRows = [DataPower.type, DataHeartRate.type, DataSpeed.type].some(type => recordings.get(type)?.hasValid);
 
   if (multipleSegments && needsSourceRows) {
     for (const point of points) {
@@ -157,7 +158,7 @@ export function addGPXRecordedStreams(activity: ActivityInterface, source: GPXTr
     if (!recording) continue;
 
     const timing: NativeTimingEvidence = { sourceId: recording.sourceId, timestampPrecisionMs: commonPrecision,
-      recordingSegments, omittedMeasurements: (dataType === DataPower.type || dataType === DataHeartRate.type) && recording.hasValid ? multipleSegments ?
+      recordingSegments, omittedMeasurements: (dataType === DataPower.type || dataType === DataHeartRate.type || dataType === DataSpeed.type) && recording.hasValid ? multipleSegments ?
         scopedOmittedMeasurements(rowsByGroup, recording.times, recording.evidence) : omittedMeasurements(sourceRows, recording.times) : undefined };
 
     const alternative = suppressed.get(dataType);

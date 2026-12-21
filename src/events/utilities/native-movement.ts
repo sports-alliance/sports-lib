@@ -1,0 +1,438 @@
+import type { ActivityInterface } from '../../activities/activity.interface';
+import { activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { compatibilityGridLength, recordingTimeline } from '../../activities/activity-recording-timeline';
+import { DataDistance } from '../../data/data.distance';
+import { DataGNSSDistance } from '../../data/data.gnss-distance';
+import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
+import type { DataPositionInterface } from '../../data/data.position.interface';
+import { DataSpeed } from '../../data/data.speed';
+import { GeoLibAdapter } from '../../geodesy/adapters/geolib.adapter';
+import type { NativeSample, NativeSampleInput, NativeTimingEvidence, SampleId } from '../../streams/native-stream';
+import { Stream } from '../../streams/stream';
+import { projectIntervalSupport } from '../../streams/stream-internal';
+import { isLengthDerivedSample } from '../../streams/pool-length-projection';
+import { hasNativeRecording, isNativeStream } from '../../streams/stream-views';
+import { exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
+import type { RecordingWindow } from '../../streams/recording-transform';
+import { acquisitionPoint, type NativeTimingIssue } from './native-point-timing';
+import { firstOverlappingSegment, mergeRecordingWindows } from './native-measurement-support';
+import { CompensatedSum } from './compensated-sum';
+
+const geodesy = new GeoLibAdapter();
+const geographicSource = 'calculated:geographic-distance';
+const geographicSpeed = 'calculated:geographic-speed';
+const counterFallbackSpeed = 'calculated:geographic-speed:counter-fallback';
+
+interface Endpoint {
+  time: number;
+  sample: NativeSample;
+  source?: string;
+  sensor?: string;
+  breakBefore?: boolean;
+  position?: DataPositionInterface;
+}
+
+interface CoordinateRecording {
+  latitude: readonly NativeSample[];
+  longitude: readonly NativeSample[];
+  latitudeTiming?: NativeTimingEvidence;
+  longitudeTiming?: NativeTimingEvidence;
+  breaks: RecordingWindow[];
+  latitudeExtents: ReadonlyMap<SampleId, RecordingWindow>;
+  longitudeExtents: ReadonlyMap<SampleId, RecordingWindow>;
+}
+
+function nativeStream(activity: ActivityInterface, type: string) {
+  const stream = activity.getAllStreams().find(item => item.type === type);
+
+  return stream && isNativeStream(stream) && hasNativeRecording(stream) ? stream : undefined;
+}
+
+function resolvedSamples(stream: NonNullable<ReturnType<typeof nativeStream>>): readonly NativeSample[] {
+  const original = stream.getSamples(), timing = stream.getNativeTimingEvidence();
+
+  if (!timing?.acquisitionClock?.verified) return original;
+  const issues: NativeTimingIssue[] = [];
+
+  const resolved = original.map(sample => {
+    const { time } = acquisitionPoint(sample, timing, issues);
+
+    return time === sample.time ? sample : { ...sample, time };
+  });
+
+  if (resolved.some((sample, index) => index > 0 && sample.time < resolved[index - 1].time)) resolved.sort((a, b) => a.time - b.time);
+
+  return resolved;
+}
+
+function sourceExtents(timing?: NativeTimingEvidence): Map<SampleId, RecordingWindow> {
+  return new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
+}
+
+function coordinateRecording(latitude: NonNullable<ReturnType<typeof nativeStream>>, longitude: NonNullable<ReturnType<typeof nativeStream>>): CoordinateRecording {
+  const latitudeTiming = latitude.getNativeTimingEvidence(), longitudeTiming = longitude.getNativeTimingEvidence();
+
+  return { latitude: resolvedSamples(latitude), longitude: resolvedSamples(longitude), latitudeTiming, longitudeTiming,
+    breaks: mergeRecordingWindows([...(latitudeTiming?.discontinuities ?? []), ...(longitudeTiming?.discontinuities ?? [])]),
+    latitudeExtents: sourceExtents(latitudeTiming), longitudeExtents: sourceExtents(longitudeTiming) };
+}
+
+/** The importer field paths identify two scalar components of one coordinate source. */
+function coordinateSource(source?: string): string | undefined {
+  return source?.replace(/(?:\/(?:lat|lon|LatitudeDegrees|LongitudeDegrees)|:(?:position_lat|position_long|Latitude|Longitude))$/, '');
+}
+
+function coordinateValue(sample: NativeSample, maximum: number): sample is NativeSample & { value: number } {
+  const value = sample.value, fix = sample.evidence?.coordinateQuality?.fix;
+
+  return sample.validity === 'valid' && (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') &&
+    value !== null && Number.isFinite(value) && Math.abs(value) <= maximum && String(fix).toLowerCase() !== 'none';
+}
+
+function pairCoordinate(latitude: NativeSample | undefined, longitude: NativeSample | undefined, recording: CoordinateRecording): Endpoint | undefined {
+  const sample = latitude ?? longitude;
+
+  if (!sample || (!latitude || latitude.validity === 'missing') && (!longitude || longitude.validity === 'missing')) return undefined;
+  const source = coordinateSource(latitude?.evidence?.sourceId ?? recording.latitudeTiming?.sourceId);
+  const otherSource = coordinateSource(longitude?.evidence?.sourceId ?? recording.longitudeTiming?.sourceId);
+  const left = latitude?.evidence, right = longitude?.evidence;
+  const sensor = left?.sensorId ?? recording.latitudeTiming?.sensorId;
+  const otherSensor = right?.sensorId ?? recording.longitudeTiming?.sensorId;
+
+  const matched = latitude && longitude && source === otherSource && left?.sourceRecordId === right?.sourceRecordId &&
+    left?.segmentId === right?.segmentId && sensor === otherSensor;
+
+  const position = matched && coordinateValue(latitude, 90) && coordinateValue(longitude, 180) ?
+    { latitudeDegrees: latitude.value, longitudeDegrees: longitude.value } : undefined;
+
+  return { time: sample.time, sample, source, sensor, breakBefore: !!left?.discontinuityBefore || !!right?.discontinuityBefore, position };
+}
+
+function sameSection(left: Endpoint, right: Endpoint): boolean {
+  return left.source === right.source && left.sample.evidence?.segmentId === right.sample.evidence?.segmentId &&
+    left.sensor === right.sensor;
+}
+
+/** Pair each original row before resolving duplicate ownership. At a shared
+ * track boundary the closing and opening coordinates remain distinct. */
+function visitCoordinates(recording: CoordinateRecording, visit: (point: Endpoint) => void): void {
+  const { latitude, longitude } = recording;
+  let left = 0, right = 0;
+
+  while (left < latitude.length || right < longitude.length) {
+    const time = Math.min(latitude[left]?.time ?? Infinity, longitude[right]?.time ?? Infinity);
+    let nextLeft = left, nextRight = right;
+
+    while (latitude[nextLeft]?.time === time) nextLeft++;
+
+    while (longitude[nextRight]?.time === time) nextRight++;
+
+    if (nextLeft === left + 1 && nextRight === right + 1) {
+      const point = pairCoordinate(latitude[left++], longitude[right++], recording);
+
+      if (point) visit(point);
+      continue;
+    }
+
+    let pending: Endpoint | undefined;
+
+    const emit = (point: Endpoint | undefined) => {
+      if (!point) return;
+
+      if (pending && (!sameSection(pending, point) || point.breakBefore)) visit(pending);
+      else if (pending?.breakBefore) point.breakBefore = true;
+      pending = point;
+    };
+
+    const a = latitude.slice(left, nextLeft), b = longitude.slice(right, nextRight);
+    const all = [...a, ...b];
+
+    if (all.every(sample => sample.evidence?.sourceRecordId !== undefined)) {
+      // Record identity, rather than component order, pairs tied source rows.
+      const byRecord = new Map<number, [NativeSample | undefined, NativeSample | undefined]>();
+
+      for (const [component, samples] of [a, b].entries()) {
+        for (const sample of samples) {
+          const id = sample.evidence!.sourceRecordId!;
+          const pair = byRecord.get(id) ?? [undefined, undefined];
+
+          if (sample.validity !== 'missing' || !pair[component]) pair[component] = sample;
+          byRecord.set(id, pair);
+        }
+      }
+
+      for (const [, pair] of [...byRecord].sort((x, y) => x[0] - y[0])) emit(pairCoordinate(pair[0], pair[1], recording));
+    } else if (a.length === b.length) {
+      for (let index = 0; index < a.length; index++) emit(pairCoordinate(a[index], b[index], recording));
+    } else if (all.some(sample => sample.validity !== 'missing')) {
+      emit({ time, sample: all[all.length - 1] });
+    }
+
+    if (pending) visit(pending);
+    left = nextLeft;
+    right = nextRight;
+  }
+}
+
+function withinSource(time: number, sample: NativeSample, timing: NativeTimingEvidence | undefined, extents: ReadonlyMap<SampleId, RecordingWindow>): boolean {
+  const bounds = timing?.activityBounds;
+  const extent = sample.evidence?.segmentId === undefined ? undefined : extents.get(sample.evidence.segmentId);
+
+  return (!bounds || time >= bounds.start && time <= bounds.end) && (!extent || time >= extent.start && time <= extent.end);
+}
+
+/** Cumulative endpoints own a whole observed displacement or none. A timer or
+ * structural break cannot be proportionally interpolated from two positions. */
+function continuous(left: Endpoint, right: Endpoint, active: readonly RecordingWindow[], breaks: readonly RecordingWindow[]): boolean {
+  if (right.time <= left.time || !sameSection(left, right) || right.breakBefore) return false;
+  const segment = active[firstOverlappingSegment(active, left.time)];
+
+  if (!segment || left.time < segment.start || right.time > segment.end) return false;
+  const gap = breaks[firstOverlappingSegment(breaks, left.time)];
+
+  return !gap || gap.start > right.time || gap.start === right.time && gap.end > gap.start;
+}
+
+interface MovementStep extends RecordingWindow {
+  meters: number;
+  id: NativeSample['id'];
+  breakBefore?: boolean;
+}
+
+interface GeographicMovement {
+  samples: NativeSampleInput[];
+  steps: MovementStep[];
+  distance: number;
+}
+
+function geographicMovement(activity: ActivityInterface, recording: CoordinateRecording, active: readonly RecordingWindow[], range: RecordingWindow = recordingTimeline(activity),
+  retainSteps = true, retainSamples = true): GeographicMovement {
+  const sum = new CompensatedSum(), samples: NativeSampleInput[] = [], steps: MovementStep[] = [];
+  let previous: Endpoint | undefined, previousConnected = false;
+
+  visitCoordinates(recording, point => {
+    if (point.time < range.start || point.time > range.end) return;
+
+    if (!point.position || !withinSource(point.time, point.sample, recording.latitudeTiming, recording.latitudeExtents) || !withinSource(point.time, point.sample, recording.longitudeTiming, recording.longitudeExtents)) {
+      previous = undefined;
+      previousConnected = false;
+
+      return;
+    }
+
+    const connected = previous && continuous(previous, point, active, recording.breaks);
+
+    if (connected && previous?.position) {
+      const meters = geodesy.getDistance([previous.position, point.position], false, 0);
+      sum.add(meters);
+
+      if (retainSteps) steps.push({ start: previous.time, end: point.time, meters, id: point.sample.id, breakBefore: !previousConnected });
+    }
+
+    if (retainSamples) samples.push({ id: point.sample.id, time: point.time, value: sum.value, origin: 'calculated',
+      evidence: samples.length && !connected ? { discontinuityBefore: true } : undefined });
+    previous = point;
+    previousConnected = !!connected;
+  });
+
+  return { samples, steps, distance: sum.value };
+}
+
+/** Original first and last valid paired positions, even at subsecond times. */
+export function nativePositionEndpoints(activity: ActivityInterface): { first?: DataPositionInterface; last?: DataPositionInterface } | undefined {
+  const latitude = nativeStream(activity, DataLatitudeDegrees.type), longitude = nativeStream(activity, DataLongitudeDegrees.type);
+
+  if (!latitude || !longitude) return latitude || longitude ? {} : undefined;
+  const recording = coordinateRecording(latitude, longitude);
+  const bounds = recordingTimeline(activity);
+  let first: DataPositionInterface | undefined, last: DataPositionInterface | undefined;
+
+  visitCoordinates(recording, point => {
+    if (point.position && point.time >= bounds.start && point.time <= bounds.end && withinSource(point.time, point.sample, recording.latitudeTiming, recording.latitudeExtents) && withinSource(point.time, point.sample, recording.longitudeTiming, recording.longitudeExtents)) {
+      first ??= point.position;
+      last = point.position;
+    }
+  });
+
+  return { first, last };
+}
+
+export function nativeGeographicDistance(activity: ActivityInterface, range?: RecordingWindow): number | undefined {
+  const latitude = nativeStream(activity, DataLatitudeDegrees.type), longitude = nativeStream(activity, DataLongitudeDegrees.type);
+
+  return latitude && longitude ? geographicMovement(activity, coordinateRecording(latitude, longitude), activeRecordingSegments(activity), range, false, false).distance : latitude || longitude ? 0 : undefined;
+}
+
+/** First and last original cumulative observations, independent of the chart. */
+export function nativeCumulativeDistance(activity: ActivityInterface, type: string): number | undefined {
+  const source = nativeStream(activity, type);
+
+  if (!source) return undefined;
+
+  const range = recordingTimeline(activity);
+  let first: number | undefined, last: number | undefined, pending: number | undefined, position: number | undefined;
+
+  const close = () => {
+    if (pending !== undefined) {
+      first ??= pending;
+      last = pending;
+    }
+  };
+
+  source.forEachSample((value, time, _id, validity) => {
+    if (time < range.start || time > range.end || validity === 'missing') return;
+
+    if (time !== position) close();
+    position = time;
+    pending = validity === 'valid' && value !== null && Number.isFinite(value) && value >= 0 ? value : undefined;
+  });
+  close();
+  const total = first !== undefined && last !== undefined ? last - first : 0;
+
+  return source.getNativeTimingEvidence()?.sourceId === geographicSource ? Math.round(total * 100) / 100 : total;
+}
+
+interface CounterSteps {
+  steps: MovementStep[];
+  plateau?: { start: number; end: number; total: number; jumpEnd: number };
+}
+
+function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, active: readonly RecordingWindow[]): CounterSteps {
+  const timing = source.getNativeTimingEvidence(), breaks = mergeRecordingWindows([...(timing?.discontinuities ?? [])]), extents = sourceExtents(timing);
+  const points: Endpoint[] = [];
+
+  for (const sample of resolvedSamples(source)) {
+    if (sample.validity === 'missing' || isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId)) continue;
+
+    const point = { time: sample.time, sample, source: sample.evidence?.sourceId ?? timing?.sourceId,
+      sensor: sample.evidence?.sensorId ?? timing?.sensorId, breakBefore: sample.evidence?.discontinuityBefore };
+
+    const last = points[points.length - 1];
+
+    if (last && last.time === point.time && sameSection(last, point) && !point.breakBefore) {
+      point.breakBefore = last.breakBefore;
+      points[points.length - 1] = point;
+    } else points.push(point);
+  }
+
+  const steps: MovementStep[] = [];
+  let previous: Endpoint | undefined, first: NativeSample | undefined, positive = 0, continuousRecord = true, previousConnected = false;
+
+  for (const point of points) {
+    const sample = point.sample;
+
+    if (sample.validity !== 'valid' || sample.value === null || !Number.isFinite(sample.value) || sample.value < 0 || !withinSource(sample.time, sample, timing, extents)) {
+      previous = undefined;
+      continuousRecord = false;
+      previousConnected = false;
+      continue;
+    }
+
+    first ??= sample;
+    const connected = previous && sample.value >= previous.sample.value! && continuous(previous, point, active, breaks);
+
+    if (connected && previous) {
+      const meters = sample.value - previous.sample.value!;
+
+      if (meters > 0) positive++;
+      steps.push({ start: previous.time, end: point.time, meters, id: sample.id, breakBefore: !previousConnected });
+    } else if (previous) continuousRecord = false;
+
+    previous = point;
+    previousConnected = !!connected;
+  }
+
+  const firstStep = steps[0], last = steps[steps.length - 1];
+
+  const plateau = continuousRecord && positive === 1 && first?.value === 0 && firstStep?.meters > 0 && steps.length >= 3 && last.meters === 0 ?
+    { start: firstStep.start, end: last.end, total: firstStep.meters, jumpEnd: firstStep.end } : undefined;
+
+  return { steps, plateau };
+}
+
+/** Confirm a front-loaded counter only when independent geometry accounts for
+ * the reported total at its represented decimal resolution and establishes
+ * continuing movement after the jump. A plateau alone remains ambiguous. */
+function confirmedCounterDefect(plateau: NonNullable<CounterSteps['plateau']>, geo: GeographicMovement): boolean {
+  if (geo.steps[0]?.start !== plateau.start || geo.steps[geo.steps.length - 1]?.end !== plateau.end) return false;
+  const scale = Math.max(0, exactDecimal(plateau.total).scale), factor = 10 ** scale;
+
+  if (!Number.isSafeInteger(Math.round(plateau.total * factor)) || Math.round(geo.distance * factor) !== Math.round(plateau.total * factor)) return false;
+  let distanceAfter = 0, movingAfter = 0, boundary = plateau.start;
+
+  for (const step of geo.steps) {
+    if (step.start !== boundary) return false;
+    boundary = step.end;
+
+    if (step.start >= plateau.jumpEnd && step.meters > 0) {
+      distanceAfter += step.meters;
+      movingAfter++;
+    }
+  }
+
+  return movingAfter >= 2 && distanceAfter > geo.distance - distanceAfter;
+}
+
+function speedFromSteps(steps: readonly MovementStep[], sourceId: string, range: RecordingWindow, length: number, projectionEnd: number): Stream {
+  const discontinuities = steps.flatMap((step, index) => index > 0 && step.breakBefore && steps[index - 1].end === step.start ? [{ start: step.start, end: step.start }] : []);
+
+  const samples = steps.flatMap((step): NativeSample[] => {
+    const durationMs = shiftRecordingTime(step.end, -step.start);
+    const value = step.meters / secondsFromMilliseconds(durationMs);
+
+    return Number.isFinite(value) && value >= 0 ? [{ id: step.id, time: step.end, value, origin: 'calculated', validity: 'valid',
+      evidence: { interval: { direction: 'ending', durationMs } } }] : [];
+  });
+
+  return Stream.fromImportedSamples(DataSpeed.type, samples, { sourceId, activityBounds: range, discontinuities: discontinuities.length ? discontinuities : undefined },
+    length, undefined, 3, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
+}
+
+/** Generate native distance and ending speed before projection. A recorded
+ * distance or speed stream retains its independent authority. Returns which
+ * native inputs were available so legacy callers can preserve their grid path. */
+export function generateNativeMovement(activity: ActivityInterface) {
+  const latitude = nativeStream(activity, DataLatitudeDegrees.type), longitude = nativeStream(activity, DataLongitudeDegrees.type);
+  const coordinates = !!latitude && !!longitude;
+  const recordedDistance = nativeStream(activity, DataDistance.type);
+  const types = new Set(activity.getAllStreams().map(stream => stream.type));
+  const needSpeed = !types.has(DataSpeed.type);
+  const needDistance = !types.has(DataDistance.type), needGnss = !types.has(DataGNSSDistance.type);
+  const nativeSpeed = needSpeed && (needDistance || !!recordedDistance);
+
+  if ((!coordinates || !needDistance && !needGnss) && !needSpeed) return { geography: !!latitude || !!longitude, speed: false };
+
+  if (!coordinates && !recordedDistance) return { geography: !!latitude || !!longitude, speed: false };
+  const active = activeRecordingSegments(activity), range = recordingTimeline(activity);
+  const length = compatibilityGridLength(activity.startDate, activity.endDate), projectionEnd = Math.max(range.end + 1, +activity.endDate - +activity.startDate + 1);
+  const geographicDistance = recordedDistance?.getNativeTimingEvidence()?.sourceId === geographicSource;
+  const counter = nativeSpeed && recordedDistance && (!geographicDistance || !coordinates) ? cumulativeSteps(recordedDistance, active) : undefined;
+  const needGeographicSpeed = nativeSpeed && (!counter || !!counter.plateau);
+
+  const geometry = latitude && longitude && (needDistance || needGnss || needGeographicSpeed) ?
+    geographicMovement(activity, coordinateRecording(latitude, longitude), active, range, needGeographicSpeed) : undefined;
+
+  if (geometry?.samples.length) {
+    const timing = { sourceId: geographicSource, activityBounds: range };
+
+    const distance = Stream.fromImportedSamples(DataGNSSDistance.type, geometry.samples, timing, length, undefined, 2, projectionEnd);
+
+    if (needDistance) activity.addStream(distance.clone(DataDistance.type));
+
+    if (needGnss) activity.addStream(distance);
+  }
+
+  if (nativeSpeed && (counter || geometry)) {
+    const useGeometry = !!geometry && (!counter || !!counter.plateau && confirmedCounterDefect(counter.plateau, geometry));
+    const steps = useGeometry ? geometry.steps : counter?.steps ?? [];
+
+    const sourceId = useGeometry ? counter ? counterFallbackSpeed : geographicSpeed : 'calculated:cumulative-distance';
+
+    if (steps.length) activity.addStream(speedFromSteps(steps, sourceId, range, length, projectionEnd));
+
+    return { geography: !!latitude || !!longitude, speed: true };
+  }
+
+  return { geography: !!latitude || !!longitude, speed: !!recordedDistance };
+}

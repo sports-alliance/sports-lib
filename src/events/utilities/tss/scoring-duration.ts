@@ -16,7 +16,8 @@ import { fileActiveDuration } from './tss-evaluation';
 
 export const TIMING_STAT_TYPES = [DataTimerTime.type, DataDuration.type, DataMovingTime.type, DataElapsedTime.type, DataPause.type] as const;
 
-interface LegacyTimingValue { readonly type: string; readonly value: number }
+/** Independent former-window timing summary retained by legacy cropping. */
+export interface LegacyTimingValue { readonly type: string; readonly value: number }
 
 interface RetainedLegacyTiming extends LegacyTimingValue { readonly stat: DataInterface<number> }
 

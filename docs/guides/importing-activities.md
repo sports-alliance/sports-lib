@@ -1170,7 +1170,7 @@ Nested, attributed or duplicate/conflicting fallback fields lack scalar ownershi
 Direct `extensions/speed` retains precedence.
 
 Recovery supplies the existing Speed stream, without adding a metric or blending missing samples with GPS speed.
-When no usable speed stream exists, the established distance/GPS fallback remains. Selective speed imports also consider recorded distance for that fallback. Speed-dependent pace, moving time,
+When no usable recorded speed stream exists, native cumulative distance or paired GPS positions supply eligible ending-interval speed. Selective speed imports also consider recorded distance for that fallback. Speed-dependent pace, moving time,
 work and durability summaries can change; recorded distance and timer duration remain independent. Pace-based TSS
 still requires eligible calibration, and no calibration is inferred from these readings. Selective stream parsing
 and canonical JSON names/units remain unchanged. Reparse original GPX files and refresh dependent summaries to

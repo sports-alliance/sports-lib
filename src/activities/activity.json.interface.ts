@@ -14,6 +14,8 @@ import type { ActivityCalculationStateJSON } from './activity-editing';
 import type { TimingReconstructionJSON } from '../events/utilities/tss/scoring-duration';
 import type { ActivityParsingOptionsInput } from './activity-parsing-options';
 
+export type { TimingReconstructionJSON, LegacyTimingValue } from '../events/utilities/tss/scoring-duration';
+
 export interface ActivityRecordingJSON extends NativeStatMetadata {
   timeline: ActivityRecordingTimeline;
   /** Calculation options without parser-only physiological calibration. */

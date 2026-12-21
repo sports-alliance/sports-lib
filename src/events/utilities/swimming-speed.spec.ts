@@ -20,7 +20,7 @@ import type { NativeSampleInput } from '../../streams/native-stream';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
 import { fileHeartRateCalibration } from './tss/tss-evaluation';
-import { nativeSwimmingSpeed, swimmingSpeedSummary } from './swimming-speed';
+import { nativeSpeedRecording, nativeSpeedSummary } from './native-speed';
 import { heartRateRecording, heartRateScoringSamples } from './native-heart-rate';
 
 const generate = ActivityUtilities.generateMissingStreamsAndStatsForActivity.bind(ActivityUtilities);
@@ -77,7 +77,7 @@ it('uses exact supported swimming length intervals for speed, HR and separate pa
   fileHeartRateCalibration.set(reopened, { lactateThresholdHR: 160 });
   expect(evaluate(reopened).hr).toMatchObject({ method: 'HR', score: 0.7 });
   expect(ActivityUtilities.evaluateTrainingStressScoreWithSwimThreshold(reopened, 2).automatic).toMatchObject({ method: 'SWIM_PACE', score: 1 });
-  expect(swimmingSpeedSummary(nativeSwimmingSpeed(reopened)!).average).toBeCloseTo(5 / 3, 10);
+  expect(nativeSpeedSummary(nativeSpeedRecording(reopened)!).average).toBeCloseTo(5 / 3, 10);
 });
 
 it('keeps independently recorded pool sensors from extending length-derived speed and preserves supplied average authority', () => {
@@ -91,7 +91,7 @@ it('keeps independently recorded pool sensors from extending length-derived spee
   generate(a);
   expect(a.getStat(DataSpeedAvg.type)).toBe(supplied);
   expect(a.getStat(DataSpeedMax.type)?.getValue()).toBe(2);
-  expect(swimmingSpeedSummary(nativeSwimmingSpeed(a)!).average).toBe(1.6);
+  expect(nativeSpeedSummary(nativeSpeedRecording(a)!).average).toBe(1.6);
   expect(heartRateScoringSamples(heartRateRecording(a)!)).toEqual([{ duration: 0, hr: 160 }, { duration: 110, hr: 160 }]);
   expect(evaluate(a).automatic).toMatchObject({ method: 'SWIM_PACE', score: 0.7 });
   expect(evaluate(a).hr).toMatchObject({ method: 'HR', score: 3.1 });
@@ -212,7 +212,7 @@ it.each(['fit:length', 'fit:record'])('uses surviving recorded sensor evidence a
   expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(160);
   const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
 
-  expect(swimmingSpeedSummary(nativeSwimmingSpeed(reopened)!).average).toBe(2);
+  expect(nativeSpeedSummary(nativeSpeedRecording(reopened)!).average).toBe(2);
   expect(heartRateScoringSamples(heartRateRecording(reopened)!)).toHaveLength(31);
   expect(reopened.getStat(DataHeartRateAvg.type)?.getValue()).toBe(160);
 });

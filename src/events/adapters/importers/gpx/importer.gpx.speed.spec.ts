@@ -6,6 +6,7 @@ import { DataPace } from '../../../../data/data.pace';
 import { DataSpeedAvg } from '../../../../data/data.speed-avg';
 import { DataStore, DynamicDataLoader } from '../../../../data/data.store';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
+import { nativeSpeedRecording } from '../../../utilities/native-speed';
 import { EventImporterJSON } from '../json/importer.json';
 import { createGPXRecordedSpeedReader } from '../../gpx-speed';
 import { GXParser } from './gx-parser';
@@ -121,7 +122,9 @@ describe('GPX recorded speed', () => {
       ActivityUtilities.generateMissingStreamsForActivity(a);
       expect(a.getStreamData(DataSpeed.type)).toEqual([3, null, 0, 4]);
       expect(a.getAllStreams().filter(s => s.type === DataSpeed.type)).toHaveLength(1);
-      expect(a.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(7 / 3);
+      // Original row one omitted speed; the closing reading owns no forward duration.
+      expect(nativeSpeedRecording(a)?.timing.intervals.map(interval => [interval.start, interval.end, interval.sample.value])).toEqual([[0, 1000, 3], [2000, 3000, 0]]);
+      expect(a.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(1.5);
     }
     expect(DataSpeed.type).toBe('Speed');
     expect(new DataSpeed(3).getUnit()).toBe('m/s');

@@ -35,6 +35,8 @@
  * Recovery requires original-file reparse and consumer reconciliation of child identities and user controls.
  * Suunto JSON/SML separates active and elapsed timing. Contradictory active duration needs independent
  * source evidence; unresolved duration-dependent load and durability stay unavailable without changing JSON schemas.
+ * Native movement pairs original coordinates on their precise clock and generates ending speed intervals across eligible distance endpoints.
+ * Reported distance and recorded speed retain authority; corroborated counter defects use eligible geographic rates.
  * Power summaries, coverage/windows and derived side watts read original samples, ignoring attached stream filters.
  * Lap power extrema include a leading partial reading only when it supports active time inside the lap.
  * Power curves keep active timer segments separate, including a stop/resume at the same timestamp.
@@ -190,7 +192,7 @@ export type { PreciseCropOptions, StreamTransferOptions } from '../src/activitie
 
 export type { RebuildableStreamJSON } from '../src/activities/activity-json-derived';
 
-export type { ActivityJSONInterface, ActivityRecordingJSON } from '../src/activities/activity.json.interface';
+export type { ActivityJSONInterface, ActivityRecordingJSON, TimingReconstructionJSON, LegacyTimingValue } from '../src/activities/activity.json.interface';
 /**
  * Structured FIT gas and tank records are native activity JSON data, not
  * numeric metrics. `ActivityInterface.getDiveSourceRecords()` preserves their

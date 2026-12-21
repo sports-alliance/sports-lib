@@ -20,7 +20,8 @@ import { normalizeIntervals } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { nativeSwimmingSpeed, swimmingSpeedSummary, type SwimmingSpeedRecording } from './swimming-speed';
+import { nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
+import { generateNativeMovement, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance } from './native-movement';
 import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
@@ -1049,9 +1050,9 @@ export class ActivityUtilities {
 
     const needHeartRateAverage = !activity.getStat(DataHeartRateAvg.type) || activity.getLaps().some(lap => !lap.getStat(DataHeartRateAvg.type));
     const heart = heartRateRecording(activity, needHeartRateAverage, power?.active);
-    const swim = nativeSwimmingSpeed(activity, power?.active ?? heart?.active);
+    const speed = nativeSpeedRecording(activity, power?.active ?? heart?.active);
 
-    this.generateMissingStatsForActivity(activity, power, heart, swim);
+    this.generateMissingStatsForActivity(activity, power, heart, speed);
     hydrateMissingSpeedDerivedStats(activity);
     const clock = recordingTimeline(activity);
 
@@ -1080,7 +1081,7 @@ export class ActivityUtilities {
       const nativeRange = { start: bounds.start, end: Math.min(bounds.end, clock.end) };
       const lapPower = power && nativeRange.start >= clock.start ? powerCoverageWithin(power, nativeRange) : null;
       const lapHeart = heart && nativeRange.start >= clock.start ? heartRateSummary(heart, nativeRange) : null;
-      const lapSwim = swim && nativeRange.start >= clock.start ? swimmingSpeedSummary(swim, nativeRange) : null;
+      const lapSpeed = speed && nativeRange.start >= clock.start ? nativeSpeedSummary(speed, nativeRange) : null;
 
       addMissingStreamSummaryStats({
         activityType: activity.type,
@@ -1090,7 +1091,7 @@ export class ActivityUtilities {
 
           if (streamType === DataHeartRate.type && heart) return lapHeart?.average ?? null;
 
-          if (streamType === DataSpeed.type && swim) return lapSwim?.average ?? null;
+          if (streamType === DataSpeed.type && speed) return lapSpeed?.average ?? null;
           const stream = activity.getAllStreams().find(item => item.type === streamType);
           return stream ? intervalAverage(stream, (lapStart - activityStart) / 1000,
             (Math.min(lapEnd, activityEnd) - activityStart) / 1000) : undefined;
@@ -1105,7 +1106,7 @@ export class ActivityUtilities {
 
           if (streamType === DataHeartRate.type && heart) return lapHeart?.extrema ?? [];
 
-          if (streamType === DataSpeed.type && swim) return lapSwim?.extrema ?? [];
+          if (streamType === DataSpeed.type && speed) return lapSpeed?.extrema ?? [];
 
           return intervalValues(stream, (lapStart - activityStart) / 1000, (Math.min(lapEnd, activityEnd) - activityStart) / 1000)
             ?? filteredGrid(stream).slice(startIndex, endIndex);
@@ -1136,7 +1137,7 @@ export class ActivityUtilities {
       activity.addStat(new DataDurabilityEvidence(canonicalExistingDurability));
     }
 
-    this.generateMissingUnitStatsForActivity(activity); // Perhaps this needs to happen on user level so needs to go out of here
+    this.generateMissingUnitStatsForActivity(activity, speed); // Perhaps this needs to happen on user level so needs to go out of here
   }
 
   public static fixAbnormalStreamData(activity: ActivityInterface): void {
@@ -2611,9 +2612,9 @@ export class ActivityUtilities {
     if (averageSpeed !== null && !isGeneratedStat(activity, DataSpeedAvg.type)) return averageSpeed;
 
     if (nativeAverage !== undefined) return this.toPositiveFiniteNumber(nativeAverage);
-    const swim = nativeSwimmingSpeed(activity);
+    const swim = nativeSpeedRecording(activity);
 
-    if (swim) return this.toPositiveFiniteNumber(swimmingSpeedSummary(swim).average);
+    if (swim) return this.toPositiveFiniteNumber(nativeSpeedSummary(swim).average);
 
     if (averageSpeed !== null) return averageSpeed;
 
@@ -3324,12 +3325,21 @@ export class ActivityUtilities {
     return data.reduce((previousValue, currentValue) => Math.min(previousValue, currentValue), Infinity);
   }
 
+  /** Geographic distance over original paired observations. Native movement
+   * respects exact timer and recording boundaries and is accumulated unrounded. */
   public static calculateTotalDistanceForActivity(
     activity: ActivityInterface,
     startDate?: Date,
     endDate?: Date
   ): number {
-    return this.geoLibAdapter.getDistance(
+    const bounds = recordingTimeline(activity);
+
+    const range = { start: startDate && +startDate !== +activity.startDate ? +startDate - +activity.startDate : bounds.start,
+      end: endDate && +endDate !== +activity.endDate ? +endDate - +activity.startDate : bounds.end };
+
+    const native = nativeGeographicDistance(activity, range);
+
+    return native ?? this.geoLibAdapter.getDistance(
       measurementPositions(activity, startDate, endDate).filter((position): position is DataPositionInterface => position !== null)
     );
   }
@@ -3558,10 +3568,11 @@ export class ActivityUtilities {
     // Fill supported non-distance display streams.
     this.addMissingDataToStreams(activity);
 
+    const movement = generateNativeMovement(activity);
     const coordinates = activity.hasStreamData(DataLatitudeDegrees.type) && activity.hasStreamData(DataLongitudeDegrees.type);
     const recordedDistance = activity.hasStreamData(DataDistance.type) ? activity.getStream(DataDistance.type) : undefined;
 
-    if (coordinates && (!recordedDistance || !activity.hasStreamData(DataGNSSDistance.type))) {
+    if (coordinates && !movement.geography && (!recordedDistance || !activity.hasStreamData(DataGNSSDistance.type))) {
       const streamData: (number | null)[] = Array(ActivityUtilities.getDataLength(activity.startDate, activity.endDate)).fill(null);
       let distance = 0;
       measurementPositions(activity)
@@ -3586,7 +3597,7 @@ export class ActivityUtilities {
 
     }
 
-    if (coordinates && !activity.hasStreamData(DataSpeed.type) && activity.hasStreamData(DataDistance.type)) {
+    if (coordinates && !movement.speed && !activity.hasStreamData(DataSpeed.type) && activity.hasStreamData(DataDistance.type)) {
       const distance = filteredGrid(activity.getStream(DataDistance.type));
       const projectionEnd = +activity.endDate - +activity.startDate + 1;
       const owners = (recordedDistance && tcxSegmentOwners(recordedDistance, distance.length, projectionEnd)) ?? tcxSegmentOwners(activity.getStream(DataLatitudeDegrees.type), distance.length, projectionEnd);
@@ -3978,7 +3989,7 @@ export class ActivityUtilities {
    * @todo move to factory with next version
    * @param activity
    */
-  private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, swim: SwimmingSpeedRecording | null) {
+  private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, speed: NativeSpeedRecording | null) {
     if (power) {
       const c = power.coverage;
       const timer = resolvedScoringDuration(activity);
@@ -3989,7 +4000,7 @@ export class ActivityUtilities {
     }
     addMissingRRStats(activity);
     const hrSummary = heart ? heartRateSummary(heart) : null;
-    const swimSummary = swim ? swimmingSpeedSummary(swim) : null;
+    const speedSummary = speed ? nativeSpeedSummary(speed) : null;
 
     addMissingStreamSummaryStats({
       activityType: activity.type,
@@ -3999,7 +4010,7 @@ export class ActivityUtilities {
 
         if (streamType === DataHeartRate.type && heart) return hrSummary?.extrema ?? [];
 
-        if (streamType === DataSpeed.type && swim) return swimSummary?.extrema ?? [];
+        if (streamType === DataSpeed.type && speed) return speedSummary?.extrema ?? [];
 
         return stream && (streamType === DataPower.type && power ? powerExtremaWithin(power) : filteredGrid(stream));
       },
@@ -4008,19 +4019,25 @@ export class ActivityUtilities {
 
         if (streamType === DataHeartRate.type && heart) return hrSummary?.average ?? null;
 
-        if (streamType === DataSpeed.type && swim) return swimSummary?.average ?? null;
+        if (streamType === DataSpeed.type && speed) return speedSummary?.average ?? null;
         const stream = activity.getAllStreams().find(item => item.type === streamType);
         return stream ? intervalAverage(stream) : undefined;
       }
     });
-    // If there is no distance or distance for some reason is 0
+    // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.
     const activityDistanceStat = activity.getStat(DataDistance.type);
+    const nativeDistanceInput = activity.getAllStreams().some(stream => (stream.type === DataDistance.type || stream.type === DataLatitudeDegrees.type || stream.type === DataLongitudeDegrees.type) && hasNativeRecording(stream));
 
-    if (!activityDistanceStat || activityDistanceStat.getValue() === 0 && !isEditingRecalculation(activity)) {
+    if (!activityDistanceStat || activityDistanceStat.getValue() === 0 && !isEditingRecalculation(activity) && !nativeDistanceInput) {
       let distance = 0;
       if (activity.hasStreamData(DataDistance.type)) {
-        const distanceData = measurementValues(activity, DataDistance.type);
-        distance = distanceData[distanceData.length - 1] - distanceData[0] || 0;
+        const native = nativeCumulativeDistance(activity, DataDistance.type);
+
+        if (native !== undefined) distance = native;
+        else {
+          const distanceData = measurementValues(activity, DataDistance.type);
+          distance = distanceData[distanceData.length - 1] - distanceData[0] || 0;
+        }
       } else if (
         activity.hasStreamData(DataLongitudeDegrees.type) &&
         activity.hasStreamData(DataLatitudeDegrees.type)
@@ -4031,10 +4048,16 @@ export class ActivityUtilities {
     }
 
     if (!activity.getStat(DataGNSSDistance.type) && activity.hasStreamData(DataGNSSDistance.type)) {
-      const observations = filteredGrid(activity.getStream(DataGNSSDistance.type)).filter(
-        (value): value is number => typeof value === 'number' && Number.isFinite(value)
-      );
-      if (observations.length) activity.addStat(new DataGNSSDistance(observations[observations.length - 1]));
+      const native = nativeCumulativeDistance(activity, DataGNSSDistance.type);
+
+      if (native !== undefined) activity.addStat(new DataGNSSDistance(native));
+      else {
+        const observations = filteredGrid(activity.getStream(DataGNSSDistance.type)).filter(
+          (value): value is number => value !== null && Number.isFinite(value)
+        );
+
+        if (observations.length) activity.addStat(new DataGNSSDistance(observations[observations.length - 1]));
+      }
     }
 
     // Ascent (altitude gain)
@@ -4141,7 +4164,7 @@ export class ActivityUtilities {
     }
 
     // Training Stress Score (priority: POWER -> HR -> PACE/SWIM_PACE -> MET)
-    this.generateTrainingStressScore(activity, power, heart, swimSummary?.average);
+    this.generateTrainingStressScore(activity, power, heart, speedSummary?.average);
 
     // Battery Consumption Avg
     if (!activity.getStat(DataBatteryConsumption.type) && activity.hasStreamData(DataBatteryCharge.type)) {
@@ -4167,9 +4190,11 @@ export class ActivityUtilities {
       (!activity.getStat(DataStartPosition.type) || !activity.getStat(DataEndPosition.type)) &&
       activity.hasPositionData()
     ) {
-      const activityPositionData = measurementPositions(activity).filter(data => data !== null);
-      const startPosition = activityPositionData[0];
-      const endPosition = activityPositionData[activityPositionData.length - 1];
+      const native = nativePositionEndpoints(activity);
+      const positions = native ? undefined : measurementPositions(activity).filter(data => data !== null);
+      const startPosition = native?.first ?? positions?.[0];
+      const endPosition = native?.last ?? positions?.[positions.length - 1];
+
       if (startPosition && !activity.getStat(DataStartPosition.type)) {
         activity.addStat(new DataStartPosition(startPosition));
       }
@@ -4212,7 +4237,7 @@ export class ActivityUtilities {
   }
 
   // @todo move to factory
-  private static generateMissingUnitStatsForActivity(activity: ActivityInterface) {
+  private static generateMissingUnitStatsForActivity(activity: ActivityInterface, speed: NativeSpeedRecording | null) {
     // Pace
     if (!activity.getStat(DataPaceMaxMinutesPerMile.type)) {
       const paceMax = activity.getStat(DataPaceMax.type);
@@ -4893,8 +4918,10 @@ export class ActivityUtilities {
       let movingTime: number | null = completeLaps
         ? laps.reduce((sum, lap) => sum + (lap.getStat(DataMovingTime.type)!.getValue() as number), 0) : null;
       if (movingTime === null || movingTime > timerTime) {
-        const speed = activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
-        movingTime = speed ? movingSeconds(activity, speed, ActivityTypesMoving.getSpeedThreshold(activity.type)) : null;
+        const threshold = ActivityTypesMoving.getSpeedThreshold(activity.type);
+        const source = activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
+
+        movingTime = speed ? nativeMovingSeconds(speed, threshold) : source ? movingSeconds(activity, source, threshold) : null;
       }
       // Zero is a valid stationary result. Unsupported movement is not timer time.
       if (movingTime !== null && Number.isFinite(movingTime) && movingTime <= timerTime) {

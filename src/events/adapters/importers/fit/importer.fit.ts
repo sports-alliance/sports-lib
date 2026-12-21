@@ -3895,7 +3895,7 @@ export class EventImporterFIT {
 
     if (totalDistance !== null) {
       stats.push(new DataDistance(totalDistance));
-    } else {
+    } else if (isLap) {
       stats.push(new DataDistance(0));
     }
     // Heart Rate

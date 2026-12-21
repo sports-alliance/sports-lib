@@ -160,7 +160,7 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
       continue;
     }
 
-    if (!allowed || allowed.has(DataPower.type) || allowed.has(DataHeartRate.type)) {
+    if (!allowed || allowed.has(DataPower.type) || allowed.has(DataHeartRate.type) || allowed.has(DataSpeed.type)) {
       if (hasBreaks) {
         let rows = sourceRowSegments.get(segmentId);
 
@@ -265,7 +265,7 @@ export function addTCXRecordedStreams(activity: ActivityInterface, source: Retur
 
     const timing: NativeTimingEvidence = { sourceId: recording?.sourceId ?? alternative?.sourceId, timestampPrecisionMs: commonPrecision,
       recordingSegments: hasBreaks ? segmentExtents(segments, continuationOwners, type) : undefined,
-      omittedMeasurements: (type === DataPower.type || type === DataHeartRate.type) && recording?.hasValid ? hasBreaks ?
+      omittedMeasurements: (type === DataPower.type || type === DataHeartRate.type || type === DataSpeed.type) && recording?.hasValid ? hasBreaks ?
         scopedOmittedMeasurements(rowsByGroup(type), recording.times, recording.evidence) : omittedMeasurements(sourceRowTimes, recording.times) : undefined };
 
     if (!recording?.hasValid && !recording?.hasHeartRateZero) {

@@ -577,21 +577,21 @@ Swim Pace (sec/100m) = 100 / Speed(m/s)
 ```
 
 - Distance/GNSS distance are generated from latitude/longitude when missing.
-- Generated GPS distances use geolib 4's haversine calculation with a 6,378,137 metre Earth radius and round each
-  position interval to 0.1 metres by default. The distance adapter returns unrounded intervals when accuracy is zero;
-  its optional precise mode continues to use geolib's ellipsoidal calculation. Haversine can differ slightly from the
-  previous spherical cosine calculation near rounding boundaries and for very close points. The former formula could
-  produce a positive rounded distance for identical coordinates; haversine returns zero. Generated speed, pace,
-  grade-adjusted metrics and moving time can consequently change, with movement thresholds unchanged. Recorded distances
-  remain authoritative. Existing saved values are not rewritten; reparse retained sources and regenerate affected derived
-  summaries only when applying the new calculation to historical GPS-derived distances. Metric tokens, units and JSON
-  schemas are unchanged.
+- Native GPS distance uses the haversine calculation with a 6,378,137 metre Earth radius. It accumulates unrounded
+  displacement between valid, paired original positions within uninterrupted timer and recording segments. Original
+  fractional clocks, coordinate values and available fix/accuracy evidence are retained. The calculated cumulative
+  stream retains full precision, with the historical two-decimal distance and three-decimal speed chart projections.
+  Legacy one-second array inputs retain their established 0.1 metre geographic displacement calculation. The distance
+  adapter's optional precise mode continues to use geolib's ellipsoidal calculation.
 - Missing Distance readings remain `null` at their original elapsed timestamps. A recorded zero or repeated distance
   stays a real observation. Unit conversion preserves the same mask. Generic sensor filling does not fill Distance.
-- Where GPS-derived speed is eligible, speed is generated between successive finite, nonnegative distance observations
-  within the same active timer segment: `deltaDistance / deltaTimeSeconds`. The rate is stored at the ending observation.
-  There is no speed before the second observation, across a counter reset, or across an explicit timer pause.
-  A zero distance delta gives a valid zero speed. No arbitrary sample-gap cutoff or stationary seconds are invented.
+- When recorded speed is absent, native calculated speed uses successive finite, nonnegative cumulative distance endpoints
+  or eligible geographic displacement. The rate owns its exact ending interval. Structural recording breaks, invalid
+  endpoints, counter regressions and located pauses interrupt the calculation. A zero delta supplies valid supported
+  stationary time. An independently corroborated front-loaded counter defect uses eligible geographic speed while the
+  reported cumulative distance is preserved. Recorded horizontal speed uses original native support, including omission
+  evidence. No universal speed ceiling, displacement cutoff or gap duration is applied. Existing saved results can be
+  regenerated from retained native inputs; the new speed averages and moving time use supported elapsed duration.
 - GPS distance begins at the first valid position, including time zero when a position exists there. No leading
   distance zero is inserted before the first position. Existing recorded distance and speed streams remain authoritative.
 - Unit stream variants are derived via helper conversion factors (km/h, mph, ft/s, m/min, knots, min/mi, min/100yd, miles).

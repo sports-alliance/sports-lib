@@ -307,7 +307,7 @@ export function addSuuntoNativeStreams(
   const recordings = new Map<string, Recording>();
   const rawPositions = new Map<string, Recording>();
   const eligibleTimes: Date[] = [], independentTimes: Date[] = [];
-  const heartRateRows: number[] = [];
+  const measurementRows: number[] = [];
   const terminalReadings = new Map<string, Reading>();
   let terminalEligible = false, terminalIndependentEligible = false;
 
@@ -405,7 +405,7 @@ export function addSuuntoNativeStreams(
 
     const selectedEligible = eligible || !overrideHR && heartRateEligible;
 
-    if (!displayOnly && include(DataHeartRate.type) && (eligible || heartRateEligible)) heartRateRows.push(time);
+    if (!displayOnly && (include(DataHeartRate.type) || include(DataSpeed.type)) && (eligible || heartRateEligible)) measurementRows.push(time);
 
     if (displayOnly) {
       terminalEligible ||= selectedEligible;
@@ -432,7 +432,7 @@ export function addSuuntoNativeStreams(
       sourceId: recording?.sourceId ?? `suunto:${sampleField}`,
       timestampPrecisionMs: commonPrecision,
       discontinuities: pauses,
-      omittedMeasurements: dataType === DataHeartRate.type && recording?.hasValid ? omittedMeasurements(heartRateRows, recording.times) : undefined
+      omittedMeasurements: (dataType === DataHeartRate.type || dataType === DataSpeed.type) && recording?.hasValid ? omittedMeasurements(measurementRows, recording.times) : undefined
     };
 
     const type = dataType === DataCadence.type && ActivityTypesHelper.usesStrokeRate(activity.type) ? DataStrokeRate.type : dataType;

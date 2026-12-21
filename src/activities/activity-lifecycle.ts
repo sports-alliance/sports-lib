@@ -340,7 +340,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const assessment = precise ? assessCounterBeforeCrop(activity) : undefined;
   const sourceStreams = activity.getAllStreams();
   const movement = precise ? nativeMovementCropBoundaries(activity, window, assessment) : undefined;
-  const replacedSpeed = movement && !whole ? croppedSpeedOutputsToReplace(activity, movement.support) : undefined;
+  const replacedSpeed = movement && !whole ? croppedSpeedOutputsToReplace(activity, movement.replacementSupport) : undefined;
   const retainedStreams = replacedSpeed?.size ? sourceStreams.filter(stream => !replacedSpeed.has(stream.type)) : sourceStreams;
   const streams = cropStreams(activity, retainedStreams, transform, startDate, endDate, precise, movement?.candidates);
 

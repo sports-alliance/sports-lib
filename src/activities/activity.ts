@@ -208,7 +208,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       previous.forEach(stream => this.detachStream(stream));
       this.streams = [];
       previous.forEach(stream => membershipEdited(this, stream.type));
-    }, { disposal: true });
+    }, { disposal: true, clear: true });
 
     return this;
   }

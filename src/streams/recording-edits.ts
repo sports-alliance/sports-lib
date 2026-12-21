@@ -18,6 +18,7 @@ export interface EditJournal {
   capture<T extends object>(value: T): void;
   recalculating: boolean;
   recordingChanged: boolean;
+  clearedStreams?: boolean;
 }
 
 interface EditingScope {

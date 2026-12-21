@@ -13,6 +13,7 @@ import { prepareSourceEvidence } from '../events/utilities/imported-source-evide
 import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
 import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
+import { nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime } from './timer-event-clock';
 import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
@@ -280,9 +281,11 @@ function timeProjectionEnd(duration: number): number {
 function cropStreams(activity: ActivityInterface, transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean): StreamInterface[] {
   const duration = shiftRecordingTime(transform.window!.end, transform.shift);
   const size = Math.ceil(duration / 1000) + 1;
+  const clock = recordingTimeline(activity);
+  const boundaries = precise && (transform.window!.start !== clock.start || transform.window!.end !== clock.end) ? nativeMovementCropBoundaries(activity, transform.window!) : undefined;
 
   return activity.getAllStreams().map(stream => {
-    if (precise || isRawIBI(stream)) return transformRecording(stream, transform, size, timeProjectionEnd(duration));
+    if (precise || isRawIBI(stream)) return transformRecording(stream, transform, size, timeProjectionEnd(duration), undefined, boundaries?.get(stream.type));
     const values = measurementGrid(activity, stream, startDate, endDate);
     const evidence = stream.getIntervalSupport?.();
 

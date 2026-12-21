@@ -413,3 +413,89 @@ it('does not discard the only retained counter-derived speed on an effective tim
   expect(selected.toJSON()).toEqual(before);
   expect(selected.hasStaleCalculations()).toBe(false);
 });
+
+it.each([false, true])('preserves credible fractional crop edges when timer support changes (geography=%s)', geographic => {
+  const a = activity(6000);
+  const points = Array.from({ length: 7 }, (_, index) => ({ id: index, time: index * 1000, value: index * 2 }));
+
+  if (geographic) coordinates(a, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })));
+  else a.addStream(Stream.fromSamples(DataDistance.type, points));
+  generate(a);
+  a.cropPrecise({ start: 500, end: 5500 });
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(10);
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(5);
+  const source = geographic ? DataLongitudeDegrees.type : DataDistance.type;
+  const retained = samples(a, source);
+
+  expect(retained.map(sample => sample.time)).toEqual([0, 500, 1500, 2500, 3500, 4500, 5000]);
+  expect(retained.filter(sample => sample.origin === 'recorded').map(sample => sample.id)).toEqual([1, 2, 3, 4, 5]);
+  expect(retained.filter(sample => sample.evidence?.cropBoundary).map(sample => sample.origin)).toEqual(['calculated', 'calculated']);
+
+  if (geographic) {
+    expect(a.getStat(DataStartPosition.type)?.getValue()).toEqual({ latitudeDegrees: 0, longitudeDegrees: longitudeForMeters(2) });
+    expect(a.getStat(DataEndPosition.type)?.getValue()).toEqual({ latitudeDegrees: 0, longitudeDegrees: longitudeForMeters(10) });
+  }
+
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  expect(samples(opened, source)).toEqual(retained);
+  opened.editAndRecalculate(() => opened.setAllEvents([new DataStopEvent(1.5), new DataStartEvent(2.5)]));
+  expect(opened.getStat(DataMovingTime.type)?.getValue()).toBe(4);
+  expect(opened.getStat(DataDistance.type)?.getValue()).toBe(8);
+  const clone = opened.clone();
+  clone.editAndRecalculate(() => clone.setAllEvents([]));
+  expect(clone.getStat(DataMovingTime.type)?.getValue()).toBe(5);
+  expect(clone.getStat(DataDistance.type)?.getValue()).toBe(10);
+  expect(opened.getStat(DataDistance.type)?.getValue()).toBe(8);
+  expect(nativeSpeedSummary(nativeSpeedRecording(clone)!).average).toBeCloseTo(2, 10);
+});
+
+it('proportionally clips cumulative distance, rebases the calculated boundary and retains original values', () => {
+  const a = activity(6000);
+
+  a.addStream(Stream.fromSamples(DataDistance.type, [{ time: 0, value: 100 }, { time: 2000, value: 110 }, { time: 6000, value: 130 }]));
+  generate(a);
+  const first = a.clone(), second = a.clone();
+
+  first.cropPrecise({ start: 0, end: 1250 });
+  second.cropPrecise({ start: 1250, end: 6000 });
+  expect(first.getStat(DataDistance.type)?.getValue()).toBe(6.25);
+  expect(second.getStat(DataDistance.type)?.getValue()).toBe(23.75);
+  expect(samples(second, DataDistance.type).map(sample => [sample.value, sample.origin, sample.evidence?.sourceValue])).toEqual([
+    [0, 'calculated', undefined], [3.75, 'recorded', 110], [23.75, 'recorded', 130]
+  ]);
+  second.cropPrecise({ start: 100, end: 500 });
+  expect(second.getStat(DataDistance.type)?.getValue()).toBe(2);
+  expect(samples(second, DataDistance.type).every(sample => sample.evidence?.cropBoundary)).toBe(true);
+});
+
+it.each([false, true])('crops resolved acquisition positions without overwriting rounded source timestamps (geography=%s)', geographic => {
+  const a = activity(6000);
+
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 250, periodDenominator: 1 },
+    recordingSegments: [{ id: 1, start: 0, end: 6000 }] };
+
+  const points = Array.from({ length: 25 }, (_, index) => ({ id: index, time: Math.round(index / 4) * 1000, value: index * 0.5,
+    evidence: { acquisitionPosition: index, segmentId: 1 } }));
+
+  if (geographic) coordinates(a, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })), timing);
+  else a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+  generate(a);
+  a.cropPrecise({ start: 125, end: 5875 });
+  const source = geographic ? DataLongitudeDegrees.type : DataDistance.type;
+  const originals = samples(a, source).filter(sample => sample.origin === 'recorded');
+
+  expect(originals.map(sample => sample.id)).toEqual(Array.from({ length: 23 }, (_, index) => index + 1));
+  expect(originals[0].time).toBe(-125);
+  expect(originals[originals.length - 1].time).toBe(5875);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(11.5);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(1.125), new DataStartEvent(2.125)]));
+  expect(restored.getStat(DataDistance.type)?.getValue()).toBe(9.5);
+  restored.editAndRecalculate(() => restored.setAllEvents([]));
+  expect(restored.getStat(DataDistance.type)?.getValue()).toBe(11.5);
+  expect(restored.getStat(DataMovingTime.type)?.getValue()).toBe(5.75);
+});

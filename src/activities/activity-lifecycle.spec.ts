@@ -73,9 +73,22 @@ it('crops fractional ordered samples, rebases distance and retains genuine overl
   expect(native(source, 'IBI').getSamples().map(s => [s.id, s.time, s.value])).toEqual([[0, 249.875, 1000], [1, 1249.875, 1000], [2, 2249.875, 1000]]);
   expect(source.getAllEvents().map(event => [event.getType(), event.timestamp])).toEqual([[DataStopEvent.type, 0], [DataStartEvent.type, 0.749875]]);
   expect(source.getStat(DataTimerTime.type)?.getValue()).toBeCloseTo(1.3005, 6);
-  expect(source.getStat(DataDistance.type)?.getValue()).toBe(15);
+  // The retained original counter pair crosses a located pause; it cannot
+  // establish displacement even though the recorded endpoint delta is 15 m.
+  expect(source.getStat(DataDistance.type)?.getValue()).toBe(0);
   expect(power.getSamples()[0].id).toBe('outside');
   expect(() => native(source, 'Power').insertSample?.({ id: 'outside', time: 100, value: 1 })).toThrow();
+});
+
+it('retains the same 15 m cumulative change when both original endpoints are active', () => {
+  const source = activity();
+
+  source.addStream(Stream.fromSamples('Distance', [
+    { id: 9, time: 1250.25, value: 100 }, { id: 10, time: 2700, value: 115 }
+  ]));
+  source.cropPrecise({ start: 1250.125, end: 3300.5 });
+  expect(source.getStat(DataDistance.type)?.getValue()).toBe(15);
+  expect(native(source, 'Distance').getSamples().map(sample => [sample.value, sample.evidence?.sourceValue])).toEqual([[0, 100], [15, 115]]);
 });
 
 it('intersects previously clipped support during successive fractional crops', () => {

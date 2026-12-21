@@ -15,7 +15,7 @@ import { projectIntervalSupport } from '../../streams/stream-internal';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { hasNativeRecording, isNativeStream } from '../../streams/stream-views';
 import { exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
-import type { RecordingWindow } from '../../streams/recording-transform';
+import type { MovementCrop, RecordingWindow } from '../../streams/recording-transform';
 import { acquisitionPoint, type NativeTimingIssue } from './native-point-timing';
 import { firstOverlappingSegment, mergeRecordingWindows } from './native-measurement-support';
 import { CompensatedSum } from './compensated-sum';
@@ -39,6 +39,7 @@ interface Endpoint {
   sensor?: string;
   breakBefore?: boolean;
   position?: DataPositionInterface;
+  longitudeSample?: MovementSample;
 }
 
 interface CoordinateRecording {
@@ -85,7 +86,7 @@ function movementClockCandidates(samples: readonly NativeSample[], timing: Nativ
       const group = samples.slice(first, next), supplied = new Map<string, Set<number | undefined>>();
 
       for (const sample of group) {
-        if (sample.validity === 'missing' || sample.origin === 'repaired') continue;
+        if (sample.validity === 'missing' || sample.origin === 'repaired' || sample.evidence?.cropBoundary) continue;
         const source = sourceKey(sample);
         let positions = supplied.get(source);
 
@@ -126,6 +127,7 @@ function movementClock(stream: NonNullable<ReturnType<typeof nativeStream>>): Mo
   const acquisitions = new Map<SampleId | undefined, Map<number, NativeSample>>();
 
   const refined = original.map(sample => {
+    if (sample.evidence?.cropBoundary) return sample;
     const before = issues.length;
     const { time, position } = acquisitionPoint(sample, timing, issues);
     const section = sample.evidence?.segmentId;
@@ -219,7 +221,7 @@ function coordinateSource(source?: string): string | undefined {
 function coordinateValue(sample: NativeSample, maximum: number): sample is NativeSample & { value: number } {
   const value = sample.value, fix = sample.evidence?.coordinateQuality?.fix;
 
-  return sample.validity === 'valid' && (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') &&
+  return sample.validity === 'valid' && (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited' || sample.origin === 'calculated' && sample.evidence?.cropBoundary === true) &&
     value !== null && Number.isFinite(value) && Math.abs(value) <= maximum && String(fix).toLowerCase() !== 'none';
 }
 
@@ -234,12 +236,12 @@ function pairCoordinate(latitude: MovementSample | undefined, longitude: Movemen
   const otherSensor = right?.sensorId ?? recording.longitudeTiming?.sensorId;
 
   const matched = latitude && longitude && source === otherSource && left?.sourceRecordId === right?.sourceRecordId &&
-    left?.segmentId === right?.segmentId && sensor === otherSensor && latitude.clockSection === longitude.clockSection;
+    left?.segmentId === right?.segmentId && sensor === otherSensor && latitude.clockSection === longitude.clockSection && !!left?.cropBoundary === !!right?.cropBoundary;
 
   const position = matched && coordinateValue(latitude, 90) && coordinateValue(longitude, 180) ?
     { latitudeDegrees: latitude.value, longitudeDegrees: longitude.value } : undefined;
 
-  return { time: sample.time, sample, source, sensor, breakBefore: !!left?.discontinuityBefore || !!right?.discontinuityBefore, position };
+  return { time: sample.time, sample, source, sensor, breakBefore: !!left?.discontinuityBefore || !!right?.discontinuityBefore, position, longitudeSample: longitude };
 }
 
 function sameSection(left: Endpoint, right: Endpoint): boolean {
@@ -341,7 +343,7 @@ interface GeographicMovement {
 }
 
 function geographicMovement(activity: ActivityInterface, recording: CoordinateRecording, active: readonly RecordingWindow[], range: RecordingWindow = recordingTimeline(activity),
-  retainSteps = true, retainSamples = true, captureSections = false): GeographicMovement {
+  retainSteps = true, retainSamples = true, captureSections = false, visitStep?: (left: Endpoint, right: Endpoint) => void): GeographicMovement {
   const sum = new CompensatedSum(), samples: NativeSampleInput[] = [], steps: MovementStep[] = [];
   const sections: GeographicCoordinate[][] | undefined = captureSections ? [] : undefined;
   let previous: Endpoint | undefined, previousConnected = false;
@@ -361,6 +363,7 @@ function geographicMovement(activity: ActivityInterface, recording: CoordinateRe
     if (connected && previous?.position) {
       const meters = geodesy.getDistance([previous.position, point.position], false, 0);
       sum.add(meters);
+      visitStep?.(previous, point);
 
       if (retainSteps) steps.push({ start: previous.time, end: point.time, meters, id: point.sample.id, breakBefore: !previousConnected });
     }
@@ -417,7 +420,7 @@ export function nativePositionEndpoints(activity: ActivityInterface): { first?: 
   let first: DataPositionInterface | undefined, last: DataPositionInterface | undefined;
 
   visitCoordinates(recording, point => {
-    if (point.position && point.time >= bounds.start && point.time <= bounds.end && withinSource(point.time, point.sample, recording.latitudeTiming, recording.latitudeExtents) && withinSource(point.time, point.sample, recording.longitudeTiming, recording.longitudeExtents)) {
+    if (point.position && !point.sample.evidence?.cropBoundary && point.time >= bounds.start && point.time <= bounds.end && withinSource(point.time, point.sample, recording.latitudeTiming, recording.latitudeExtents) && withinSource(point.time, point.sample, recording.longitudeTiming, recording.longitudeExtents)) {
       first ??= point.position;
       last = point.position;
     }
@@ -487,11 +490,11 @@ interface CounterSteps {
   plateau?: { start: number; end: number; total: number; jumpEnd: number };
 }
 
-function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, active: readonly RecordingWindow[], retainSteps = true): CounterSteps {
+function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, active: readonly RecordingWindow[], retainSteps = true, visitStep?: (left: Endpoint, right: Endpoint) => void, resolved = clockSamples(movementClock(source))): CounterSteps {
   const timing = source.getNativeTimingEvidence(), breaks = mergeRecordingWindows([...(timing?.discontinuities ?? [])]), extents = sourceExtents(timing);
   const points: Endpoint[] = [];
 
-  for (const sample of clockSamples(movementClock(source))) {
+  for (const sample of resolved) {
     if (sample.validity === 'missing' || isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId)) continue;
 
     const point = { time: sample.time, sample, source: sample.evidence?.sourceId ?? timing?.sourceId,
@@ -527,6 +530,7 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
 
       if (meters > 0) positive++;
       sum.add(meters);
+      visitStep?.(previous, point);
 
       if (retainSteps) steps.push({ start: previous.time, end: point.time, meters, id: sample.id, breakBefore: !previousConnected });
     } else if (previous) continuousRecord = false;
@@ -541,6 +545,104 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
     { start: firstStep.start, end: last.end, total: firstStep.meters, jumpEnd: firstStep.end } : undefined;
 
   return { steps, plateau, distance: sum.value };
+}
+
+/** Interpolate along the same spherical arc used for raw displacement. A
+ * truly coincident point stays stationary; an antipodal pair has no unique arc. */
+function clippedPosition(left: DataPositionInterface, right: DataPositionInterface, fraction: number): DataPositionInterface | undefined {
+  const longitudeDelta = Math.abs(left.longitudeDegrees - right.longitudeDegrees);
+
+  if (left.latitudeDegrees === right.latitudeDegrees && (longitudeDelta === 0 || longitudeDelta === 360)) return left;
+
+  if (left.latitudeDegrees === -right.latitudeDegrees && longitudeDelta === 180) return undefined;
+  const radians = Math.PI / 180;
+
+  const vector = ({ latitudeDegrees, longitudeDegrees }: DataPositionInterface) => {
+    const lat = latitudeDegrees * radians, lon = longitudeDegrees * radians;
+
+    return [Math.cos(lat) * Math.cos(lon), Math.cos(lat) * Math.sin(lon), Math.sin(lat)];
+  };
+
+  const [ax, ay, az] = vector(left), [bx, by, bz] = vector(right);
+  const angle = Math.atan2(Math.hypot(ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx), ax * bx + ay * by + az * bz);
+
+  if (angle === 0) return left;
+  const a = Math.sin((1 - fraction) * angle), b = Math.sin(fraction * angle);
+  const x = a * ax + b * bx, y = a * ay + b * by, z = a * az + b * bz;
+
+  return { latitudeDegrees: Math.atan2(z, Math.hypot(x, y)) / radians, longitudeDegrees: Math.atan2(y, x) / radians };
+}
+
+/** Retain only the calculated boundary positions of already credible movement
+ * intervals. The source stream retains all surviving original sample identities. */
+export function nativeMovementCropBoundaries(activity: ActivityInterface, window: RecordingWindow): ReadonlyMap<string, MovementCrop> {
+  const active = activeRecordingSegments(activity);
+  const candidates = new Map<string, MovementCrop>();
+  const boundaries = [...new Set([window.start, window.end])];
+
+  const crop = (type: string): MovementCrop => {
+    let candidate = candidates.get(type);
+
+    if (!candidate) candidates.set(type, candidate = { boundarySamples: [] });
+
+    return candidate;
+  };
+
+  const resolve = (stream: NonNullable<ReturnType<typeof nativeStream>>, samples: readonly MovementSample[]) => {
+    if (stream.getNativeTimingEvidence()?.acquisitionClock?.verified)
+      crop(stream.type).resolvedTimes = new Map(samples.map(sample => [sample.id, sample.time]));
+  };
+
+  const append = (type: string, time: number, value: number, sample: NativeSample) => {
+    const source = nativeStream(activity, type)!;
+    const rows = crop(type).boundarySamples;
+    const issued = new Set(source.getSamples().map(item => item.id));
+    const prefix = `crop:${source.getRecordingRevision()}:${time}`;
+    let id = prefix, suffix = 0;
+
+    while (issued.has(id) || rows.some(item => item.id === id)) id = `${prefix}:${++suffix}`;
+    const { sourceId, sensorId, segmentId } = sample.evidence ?? {};
+
+    rows.push({ id, time, value, validity: 'valid', origin: 'calculated', evidence: { sourceId, sensorId, segmentId, cropBoundary: true } });
+  };
+
+  const fraction = (left: Endpoint, right: Endpoint, time: number) => shiftRecordingTime(time, -left.time) / shiftRecordingTime(right.time, -left.time);
+
+  for (const type of [DataDistance.type, DataGNSSDistance.type]) {
+    const stream = nativeStream(activity, type);
+
+    if (!stream) continue;
+    const resolved = clockSamples(movementClock(stream));
+
+    resolve(stream, resolved);
+    cumulativeSteps(stream, active, false, (left, right) => {
+      for (const time of boundaries) if (left.time < time && time < right.time) {
+        const start = left.sample.value!, end = right.sample.value!;
+
+        append(type, time, start + (end - start) * fraction(left, right, time), right.sample);
+      }
+    }, resolved);
+  }
+
+  const latitude = nativeStream(activity, DataLatitudeDegrees.type), longitude = nativeStream(activity, DataLongitudeDegrees.type);
+
+  if (latitude && longitude) {
+    const recording = coordinateRecording(latitude, longitude);
+
+    resolve(latitude, recording.latitude);
+    resolve(longitude, recording.longitude);
+    geographicMovement(activity, recording, active, recordingTimeline(activity), false, false, false, (left, right) => {
+      for (const time of boundaries) if (left.time < time && time < right.time) {
+        const position = clippedPosition(left.position!, right.position!, fraction(left, right, time));
+
+        if (!position || !right.longitudeSample) continue;
+        append(DataLatitudeDegrees.type, time, position.latitudeDegrees, right.sample);
+        append(DataLongitudeDegrees.type, time, position.longitudeDegrees, right.longitudeSample);
+      }
+    });
+  }
+
+  return candidates;
 }
 
 export interface NativeDistanceRecording {

@@ -2,7 +2,7 @@ import { shiftRecordingTime } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { IBIStream } from './ibi-stream';
-import type { NativeSample, NativeTimingEvidence, SampleEvidence } from './native-stream';
+import type { NativeSample, NativeTimingEvidence, SampleEvidence, SampleId } from './native-stream';
 import { Stream, StreamIntervalSupport } from './stream';
 import { projectIntervalSupport } from './stream-internal';
 import type { StreamInterface } from './stream.interface';
@@ -18,6 +18,12 @@ export interface RecordingTransform {
   sourceBounds?: RecordingWindow;
   targetBounds?: RecordingWindow;
   sourceDiscontinuities?: readonly RecordingWindow[];
+}
+
+/** Calculation-only positions used to select and add credible crop endpoints. */
+export interface MovementCrop {
+  boundarySamples: NativeSample[];
+  resolvedTimes?: ReadonlyMap<SampleId, number>;
 }
 
 function contains(time: number, window?: RecordingWindow): boolean {
@@ -96,14 +102,14 @@ function retainedInterval(sample: NativeSample, window: RecordingWindow): Sample
 }
 
 /** Use one source-preservation rule for owned streams and detached import evidence. */
-export function transformSamples(type: string, samples: readonly NativeSample[], transform: RecordingTransform): NativeSample[] {
+export function transformSamples(type: string, samples: readonly NativeSample[], transform: RecordingTransform, resolvedTimes?: ReadonlyMap<SampleId, number>): NativeSample[] {
   const { window, shift } = transform;
   const retained: NativeSample[] = [];
 
   for (const sample of samples) {
     const interval = window ? retainedInterval(sample, window) : sample.evidence?.interval;
 
-    if (window && (sample.evidence?.interval && sample.validity === 'valid' ? !interval : !contains(sample.time, window))) continue;
+    if (window && (sample.evidence?.interval && sample.validity === 'valid' ? !interval : !contains(resolvedTimes?.get(sample.id) ?? sample.time, window))) continue;
     const evidence = sample.evidence && { ...sample.evidence, interval };
 
     retained.push({ ...sample, time: shiftRecordingTime(sample.time, shift), evidence: evidence && {
@@ -112,11 +118,24 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
   }
 
   if (transform.rebaseDistance && (type === DataDistance.type || type === DataGNSSDistance.type)) {
-    const start = retained.find(sample => sample.validity === 'valid')?.value;
+    let first: NativeSample | undefined, firstTime = Infinity;
+
+    for (const sample of retained) {
+      if (sample.validity !== 'valid') continue;
+      const position = resolvedTimes?.get(sample.id);
+      const time = position === undefined ? sample.time : shiftRecordingTime(position, shift);
+
+      if (time < firstTime) {
+        first = sample;
+        firstTime = time;
+      }
+    }
+
+    const start = first?.value;
 
     if (start != null) return retained.map(sample => sample.validity === 'valid' && sample.value != null ? {
       ...sample, value: sample.value - start,
-      evidence: { ...sample.evidence, sourceValue: sample.evidence?.sourceValue ?? sample.value }
+      evidence: { ...sample.evidence, sourceValue: sample.evidence?.cropBoundary ? undefined : sample.evidence?.sourceValue ?? sample.value }
     } : sample);
   }
 
@@ -125,12 +144,14 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
 
 /** Produce independent recordings before making any activity membership changes. */
 export function transformRecording(stream: StreamInterface, transform: RecordingTransform, length: number, projectionEnd: number,
-  legacy?: { values: readonly (number | null)[]; support?: StreamIntervalSupport }): StreamInterface {
+  legacy?: { values: readonly (number | null)[]; support?: StreamIntervalSupport }, movementCrop?: MovementCrop): StreamInterface {
   if (!transform.window && !transform.targetBounds && transform.shift === 0 && !legacy) return cloneRecording(stream);
   const source = isRawIBI(stream) ? nativeIBI(stream) : isNativeStream(stream) ? stream : new Stream(stream.type, recordedGrid(stream), legacyIntervalSupport(stream));
   const factory = isInternalStream(source) ? source : new Stream(stream.type);
   const timing = transformTiming(source.getNativeTimingEvidence(), transform);
-  const samples = transformSamples(stream.type, source.getSamples(), intersectRecordingWindow(source.getNativeTimingEvidence(), transform));
+  const originals = source.getSamples();
+  const movement = movementCrop?.boundarySamples.length ? [...originals, ...movementCrop.boundarySamples].sort((a, b) => a.time - b.time) : originals;
+  const samples = transformSamples(stream.type, movement, intersectRecordingWindow(source.getNativeTimingEvidence(), transform), movementCrop?.resolvedTimes);
 
   if (isRawIBI(stream)) return IBIStream.fromRetainedBeats(factory, samples, timing);
   let projection = legacy?.values, support = legacy?.support;

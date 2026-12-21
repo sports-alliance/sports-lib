@@ -1,6 +1,6 @@
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { acquisitionTimeAt, shiftRecordingTime } from '../../streams/recording-clock';
+import { acquisitionProjection, acquisitionTimeAt, shiftRecordingTime } from '../../streams/recording-clock';
 import { explicitMeasurementBounds } from './native-measurement-support';
 import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, PERIOD_CONTEXT, recoveredSupport, repeatedSnapshots, settledClock } from './native-continuity';
 
@@ -32,18 +32,10 @@ const acquisitionPeriod = (clock: AcquisitionClock) => clock.periodNumeratorMs /
 /** A verified clock can refine a recorded position only within its stated
  * timestamp precision. The original observation and declaration are retained. */
 export function acquisitionPoint(sample: NativeSample, timing: NativeTimingEvidence | undefined, issues: NativeTimingIssue[]): TimingPoint {
-  const clock = timing?.acquisitionClock;
+  const projection = acquisitionProjection(sample, timing);
 
-  if (!clock?.verified) return { sample, time: sample.time };
-  const period = acquisitionPeriod(clock);
-  const explicit = sample.evidence?.acquisitionPosition;
-  const position = explicit ?? Math.round((sample.time - clock.startOffsetMs) / period);
-  const expected = acquisitionTimeAt(clock, position);
-  const precision = sample.evidence?.precisionMs ?? timing?.timestampPrecisionMs;
-
-  const agrees = Number.isFinite(period) && period > 0 && Number.isSafeInteger(position) && Number.isFinite(expected) && !sample.evidence?.timestampEdited &&
-    (explicit !== undefined || precision === undefined || precision < period) &&
-    (sample.time === expected || precision !== undefined && Math.abs(sample.time - expected) <= precision / 2);
+  if (!projection) return { sample, time: sample.time };
+  const { period, position, expected, agrees } = projection;
 
   if (agrees) return { sample, time: expected, position };
 

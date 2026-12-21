@@ -1,4 +1,4 @@
-import type { NativeTimingEvidence } from './native-stream';
+import type { NativeSample, NativeTimingEvidence } from './native-stream';
 import { exactRatioAsNumber } from './exact-rational';
 
 /** Rebase finite decimal millisecond offsets on the existing Number clock.
@@ -102,6 +102,25 @@ export function acquisitionTimeAt(clock: NonNullable<NativeTimingEvidence['acqui
   const ticks = scaledExactDecimal(a, scale) * BigInt(denominator) + scaledExactDecimal(b, scale) * (BigInt(position) - BigInt(zero ?? 0));
 
   return ticks < BigInt(0) ? -exactRatioAsNumber(-ticks, units) : exactRatioAsNumber(ticks, units);
+}
+
+/** Resolve a declared acquisition position using its original stated precision.
+ * Both native admission and calculation use this same agreement decision. */
+export function acquisitionProjection(sample: Pick<NativeSample, 'time' | 'evidence'>, timing?: NativeTimingEvidence) {
+  const clock = timing?.acquisitionClock;
+
+  if (!clock?.verified) return undefined;
+  const period = clock.periodNumeratorMs / clock.periodDenominator;
+  const explicit = sample.evidence?.acquisitionPosition;
+  const position = explicit ?? Math.round((sample.time - clock.startOffsetMs) / period);
+  const expected = Number.isSafeInteger(position) ? acquisitionTimeAt(clock, position) : NaN;
+  const precision = sample.evidence?.precisionMs ?? timing?.timestampPrecisionMs;
+
+  const agrees = Number.isFinite(period) && period > 0 && Number.isSafeInteger(position) && Number.isFinite(expected) && !sample.evidence?.timestampEdited &&
+    (explicit !== undefined || precision === undefined || precision < period) &&
+    (sample.time === expected || precision !== undefined && Math.abs(sample.time - expected) <= precision / 2);
+
+  return { period, expected, position, agrees };
 }
 
 export function scaledExactDecimal(decimal: ExactDecimal, scale: number): bigint {

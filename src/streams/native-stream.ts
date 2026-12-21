@@ -1,3 +1,5 @@
+import { acquisitionProjection } from './recording-clock';
+
 /** Native elapsed times and durations are expressed in milliseconds. */
 export type SampleValidity = 'valid' | 'invalid' | 'missing';
 
@@ -29,6 +31,8 @@ export interface SampleEvidence {
   readonly sourceTime128?: number;
   /** Original value when a cumulative measurement has been rebased. */
   readonly sourceValue?: number;
+  /** Calculated endpoint of a credible movement interval retained by a precise crop. */
+  readonly cropBoundary?: true;
   readonly interval?: {
     readonly direction: 'starting' | 'ending';
     readonly durationMs: number;
@@ -158,7 +162,7 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   const ownedInterval: SampleEvidence['interval'] = intervalFields && Object.freeze(intervalSupport ? { ...intervalFields, support: intervalSupport } : intervalFields);
 
   const owned = {
-    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'timestampEdited', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue']),
+    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'timestampEdited', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue', 'cropBoundary']),
     interval: ownedInterval,
     coordinateQuality: coordinateQuality && Object.freeze(copyFields(coordinateQuality, ['horizontalAccuracy', 'verticalAccuracy', 'hdop', 'vdop', 'pdop', 'satellites', 'fix']))
   };
@@ -183,6 +187,8 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   if (owned.sourceValue !== undefined && !Number.isFinite(owned.sourceValue)) throw new RangeError('Invalid original source value');
 
   if (owned.timestampEdited !== undefined && owned.timestampEdited !== true) throw new RangeError('Invalid timestamp edit evidence');
+
+  if (owned.cropBoundary !== undefined && owned.cropBoundary !== true) throw new RangeError('Invalid movement crop boundary');
 
   if (owned.precisionMs !== undefined && !positiveFinite(owned.precisionMs))
     throw new RangeError('Invalid sample precision');
@@ -315,7 +321,7 @@ class ScalarSampleEvidence {
   constructor(private readonly length: number) {}
 
   add(index: number, evidence: SampleEvidence): boolean {
-    if (evidence.timestampEdited !== undefined) return false;
+    if (evidence.timestampEdited !== undefined || evidence.cropBoundary !== undefined) return false;
     const { sourceCounter, sourceTime128, coordinateQuality, sensorId, sourceTrackId, sourceLapId, segmentId, sourceRecordId, sourceSnapshotId, sourceClockTimeMs } = evidence;
 
     // Ordinary TCX track ownership is dense. Retain the identifiers without a per-observation object.
@@ -418,7 +424,7 @@ export interface NativeObservationColumns {
 }
 
 /** Source segment membership is validated for both imported columns and identity-based edits. */
-function validateSegmentOwnership(segments: ReadonlyMap<string | number, { start: number; end: number }>, time: number, evidence?: SampleEvidence): void {
+function validateSegmentOwnership(segments: ReadonlyMap<string | number, { start: number; end: number }>, time: number, evidence?: SampleEvidence, timing?: NativeTimingEvidence): void {
   const id = evidence?.segmentId;
 
   if (id === undefined) return;
@@ -426,8 +432,11 @@ function validateSegmentOwnership(segments: ReadonlyMap<string | number, { start
   const offset = interval?.direction === 'ending' ? -interval.durationMs : 0;
   const from = time + (interval?.support?.startOffsetMs ?? offset), to = time + (interval?.support?.endOffsetMs ?? offset + (interval?.durationMs ?? 0));
 
-  if (!segment || (time < segment.start || time > segment.end) && (!interval || from >= segment.end || to <= segment.start))
-    throw new RangeError('Invalid native recording segment ownership');
+  if (segment && (time >= segment.start && time <= segment.end || interval && from < segment.end && to > segment.start)) return;
+  const projection = !evidence?.cropBoundary && acquisitionProjection({ time, evidence }, timing);
+
+  if (segment && projection && projection.agrees && projection.expected >= segment.start && projection.expected <= segment.end) return;
+  throw new RangeError('Invalid native recording segment ownership');
 }
 
 /** Internal compact native storage. Timestamps are implicit when exactly reconstructible;
@@ -479,7 +488,9 @@ export class NativeObservations {
 
         if (evidence?.timestampEdited !== undefined) throw new RangeError('Invalid timestamp edit evidence');
 
-        if (segments) validateSegmentOwnership(segments, time, evidence);
+        if (evidence?.cropBoundary !== undefined) throw new RangeError('Invalid movement crop boundary origin');
+
+        if (segments) validateSegmentOwnership(segments, time, evidence, this.timing);
 
         if (evidence && !(scalarEvidence ??= new ScalarSampleEvidence(count)).add(index, evidence)) {
           (overrides ??= new Map()).set(index, { id: index, origin: 'recorded', evidence: protectEvidence(evidence) });
@@ -566,7 +577,9 @@ export class NativeObservations {
 
       if (inputEvidence?.timestampEdited !== undefined && origin !== 'edited') throw new RangeError('Invalid timestamp edit evidence');
 
-      if (segments) validateSegmentOwnership(segments, time, inputEvidence);
+      if (inputEvidence?.cropBoundary && origin !== 'calculated' && origin !== 'edited') throw new RangeError('Invalid movement crop boundary origin');
+
+      if (segments) validateSegmentOwnership(segments, time, inputEvidence, this.timing);
 
       const evidence = inputEvidence && !(scalarEvidence ??= new ScalarSampleEvidence(count)).add(index, inputEvidence)
         ? protectEvidence(inputEvidence) : undefined;

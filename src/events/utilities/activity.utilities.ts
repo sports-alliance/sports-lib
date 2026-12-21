@@ -326,7 +326,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -4103,7 +4103,7 @@ export class ActivityUtilities {
     });
 
     // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.
-    if (!activity.getStat(DataDistance.type)) {
+    if (!activity.getStat(DataDistance.type) && !retainsMovementOutput(activity, DataDistance.type)) {
       let distance = 0;
 
       if (distanceSupport && !distanceSupport.lengthDerived) distance = nativeDistanceWithin(distanceSupport) ?? 0;

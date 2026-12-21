@@ -27,8 +27,9 @@ import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { ActivityTypes } from './activity.types';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
-import { affectedStreamAndStatTypes, isAffectedGeneratedStat, speedDependentStreams } from './activity-edit-dependencies';
-import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, dependentMovementStream, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, independentMovementInputs, movementFamilies, movementSourceDecisions, movementSummaryFields, ownsMovementSource, reconcileMovementOwnership, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
+import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
+import { dependentMovementStream, movementFamilies, movementSummaryFields } from './activity-movement-families';
+import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
@@ -406,7 +407,7 @@ export function croppedMovementOutputs(activity: ActivityInterface,
   const retainFamilies = detached.filter(type => !refreshFamilies.has(type));
   const attached = new Set(activity.getAllStreams().map(stream => stream.type));
 
-  if (retainFamilies.includes(DataSpeed.type) && !attached.has(DataSpeed.type) && [...owner.generatedStreams].some(type => speedDependentStreams.has(type) && attached.has(type)))
+  if (retainFamilies.includes(DataSpeed.type) && !attached.has(DataSpeed.type) && [...owner.generatedStreams].some(type => dependentMovementStream(DataSpeed.type, type) && attached.has(type)))
     throw new RangeError('Cropping movement support requires an original native speed source');
 
   const replaceStreams = new Set([...owner.generatedStreams].filter(type => [...replacements].some(family => dependentMovementStream(family, type))));

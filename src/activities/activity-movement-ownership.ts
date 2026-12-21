@@ -8,19 +8,13 @@ import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataSpeed } from '../data/data.speed';
-import { DataSpeedAvg } from '../data/data.speed-avg';
-import { DataSpeedMin } from '../data/data.speed-min';
-import { DataSpeedMax } from '../data/data.speed-max';
+import { movementFamilies, movementFamilyOfSummary, movementFamilyOfStream } from './activity-movement-families';
 import { DataMovingTime } from '../data/data.moving-time';
-import { isGeneratedStat } from '../stats/generated-stat-ownership';
-import { speedDependentStreams } from './activity-edit-dependencies';
+import { generatedStatOwnership, isGeneratedStat } from '../stats/generated-stat-ownership';
 import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
 import { lapMovingSummary, movingTimeLimit } from '../events/utilities/lap-moving-time';
 
-export const movementFamilies = [DataDistance.type, DataGNSSDistance.type, DataSpeed.type];
 const coordinates = [DataLatitudeDegrees.type, DataLongitudeDegrees.type];
-const speedSummaries = [DataSpeedAvg.type, DataSpeedMin.type, DataSpeedMax.type, DataMovingTime.type];
-const summaryFields = [DataDistance.type, DataGNSSDistance.type, ...speedSummaries];
 
 type CounterAssessment = Omit<CounterMovementState, 'kind'> & { kind: 'counter' | 'geographic' };
 
@@ -46,31 +40,21 @@ export interface MovementBeforeEdit {
 
 type GeneratedOutput = DataInterface<unknown> | StreamInterface;
 
-export function movementSummaryFields(type: string): readonly string[] {
-  return type === DataSpeed.type ? speedSummaries : [type];
-}
-
-export function dependentMovementStream(family: string, type: string): boolean {
-  return family === DataSpeed.type ? speedDependentStreams.has(type) : family === type;
-}
-
-function movementFamily(type: string): string | undefined {
-  return speedDependentStreams.has(type) || speedSummaries.includes(type) ? DataSpeed.type : movementFamilies.includes(type) ? type : undefined;
-}
-
 /** Inspect actual current generated results at both scopes in one pass. */
 export function* generatedMovementOutputs(activity: ActivityInterface, owner: MovementOwner): Iterable<[string, GeneratedOutput]> {
   for (const stream of activity.getAllStreams()) {
-    const family = movementFamily(stream.type);
+    const family = movementFamilyOfStream(stream.type);
 
     if (family && owner.generatedStreams.has(stream.type)) yield [family, stream];
   }
 
-  for (const target of [activity, ...activity.getLaps()]) for (const type of summaryFields) {
-    if (!isGeneratedStat(target, type)) continue;
+  for (const target of [activity, ...activity.getLaps()]) for (const type of generatedStatOwnership(target)?.keys() ?? []) {
+    const family = movementFamilyOfSummary(type);
+
+    if (!family || !isGeneratedStat(target, type)) continue;
 
     if (target === activity && type === DataMovingTime.type && lapMovingSummary(activity, movingTimeLimit(activity, activeRecordingDurationMs(activeRecordingSegments(activity))))?.independent) continue;
-    yield [movementFamily(type)!, target.getStat(type)!];
+    yield [family, target.getStat(type)!];
   }
 }
 
@@ -120,7 +104,7 @@ export function transferredGeneratedMovementFamilies(streams: readonly StreamInt
   const families = new Set<string>();
 
   for (const stream of streams) {
-    const family = movementFamily(stream.type);
+    const family = movementFamilyOfStream(stream.type);
 
     if (family && generated.has(stream.type)) families.add(family);
   }

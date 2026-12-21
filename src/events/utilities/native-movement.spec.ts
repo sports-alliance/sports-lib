@@ -13,6 +13,8 @@ import { setRowBoundsOnClock } from '../../activities/activity-recording-timelin
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
 import { Creator } from '../../creators/creator';
+import { DynamicDataLoader } from '../../data/data.store';
+import { dependentMovementStream, movementSummaryFields } from '../../activities/activity-movement-families';
 import { DataDistance } from '../../data/data.distance';
 import { DataGNSSDistance } from '../../data/data.gnss-distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
@@ -3259,6 +3261,58 @@ it.each([DataDistance.type, DataGNSSDistance.type])('preserves literal relative 
       const roundTrip = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON())));
 
       expect(samples(roundTrip, type).find(sample => sample.id === 1)?.value).toBe(exactValue);
+    }
+  }
+});
+
+it('classifies all registered movement units and their summary types by the same base family', () => {
+  for (const family of [DataDistance.type, DataGNSSDistance.type, DataSpeed.type]) {
+    for (const unit of Object.keys(DynamicDataLoader.dataTypeUnitGroups[family] ?? {})) {
+      expect(dependentMovementStream(family, unit)).toBe(true);
+
+      if (family === DataSpeed.type) {
+        expect(movementSummaryFields(family)).toContain(DynamicDataLoader.dataTypeAvgDataType[unit]);
+        expect(movementSummaryFields(family)).toContain(DynamicDataLoader.dataTypeMinDataType[unit]);
+        expect(movementSummaryFields(family)).toContain(DynamicDataLoader.dataTypeMaxDataType[unit]);
+      } else expect(movementSummaryFields(family)).toContain(unit);
+    }
+  }
+});
+
+it.each([DataDistance.type, DataGNSSDistance.type])('replaces generated distance-family summaries on a registered unit transfer without creating canonical timing (%s)', type => {
+  for (const unit of Object.keys(DynamicDataLoader.dataTypeUnitGroups[type])) for (const supplied of [false, true]) {
+    const source = activity(4000), target = activity(4000);
+    source.parseOptions!.generateUnitStreams = true;
+    source.addStream(Stream.fromSamples(type, Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i }))));
+    target.addStream(Stream.fromSamples(type, Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: 2 * i }))));
+    target.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: 0, value: 125 }, { time: 4000, value: 125 }]));
+    target.addLap(new Lap(new Date(0), target.endDate, 1, LapTypes.Manual));
+    generate(source);
+    generate(target);
+
+    if (supplied) {
+      target.addStat(type === DataDistance.type ? new DataDistance(8) : new DataGNSSDistance(8));
+
+      if (type === DataDistance.type) target.getLaps()[0].addStat(new DataDistance(8));
+    }
+
+    const incoming = EventImporterJSON.getActivityFromJSON(source.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [unit] } }));
+    const selected = EventImporterJSON.getActivityFromJSON(target.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+    if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+    expect(selected.getStat(type)?.getValue()).toBe(8);
+    const expected = samples(incoming, unit);
+
+    selected.transferStreamsFrom(incoming, { alignment: 'relative' });
+    let candidate: ActivityInterface = selected;
+
+    for (let round = 0; round < 3; round++) {
+      expect(samples(candidate, unit)).toEqual(expected);
+      expect(candidate.getStat(type)?.getValue()).toBe(supplied ? 8 : undefined);
+
+      if (type === DataDistance.type) expect(candidate.getLaps()[0].getStat(type)?.getValue()).toBe(supplied ? 8 : undefined);
+      expect(candidate.hasStreamData(type)).toBe(false);
+      candidate = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
     }
   }
 });

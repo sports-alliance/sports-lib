@@ -1,6 +1,7 @@
 import { DynamicDataLoader } from '../data/data.store';
 import { getStreamDerivationRules } from '../streams/stream.derivation.registry';
 import { STREAM_SUMMARY_FAMILY_POLICIES } from '../events/utilities/stream-summary-policies';
+import { movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { DataPower } from '../data/data.power';
 import { DataPowerNormalized } from '../data/data.power-normalized';
 import { DataPowerCurve } from '../data/data.power-curve';
@@ -9,7 +10,6 @@ import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { DataPowerWattsPerKg } from '../data/data.power-watts-per-kg';
 import { DataFTP } from '../data/data.ftp';
 import { DataSpeed } from '../data/data.speed';
-import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DataDuration } from '../data/data.duration';
 import { DataTimerTime } from '../data/data.timer-time';
@@ -46,11 +46,6 @@ import { DataTrainingStressScoreMethod } from '../data/data.training-stress-scor
 import { DataDurabilityEvidence } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence } from '../data/data.three-dimensional-strain-evidence';
 
-const speedBases = [DataSpeed.type, DataGradeAdjustedSpeed.type, ...DynamicDataLoader.speedDerivedDataTypes];
-
-/** The generated horizontal speed families and their actual unit streams. */
-export const speedDependentStreams: ReadonlySet<string> = new Set(speedBases.flatMap(type => [type, ...Object.keys(DynamicDataLoader.dataTypeUnitGroups[type] ?? {})]));
-
 const powerDerivedStats = [DataPowerCurve.type, DataPowerWork.type, DataPowerNormalized.type, DataFTP.type, DataPowerIntensityFactor.type, DataPowerWattsPerKg.type, DataThreeDimensionalStrainEvidence.type];
 const scoringStats = [DataTrainingStressScore.type, DataTrainingStressScoreMethod.type, DataDurabilityEvidence.type];
 
@@ -73,6 +68,7 @@ const extraRules = [
 const standardRules = [
     ...getStreamDerivationRules().map(rule => ({ sources: [...rule.requiresAll ?? [], ...rule.requiresOneOf ?? [], ...rule.importDependencies ?? []], targets: [rule.provides] })),
     ...STREAM_SUMMARY_FAMILY_POLICIES.map(family => ({ sources: [...family.sourceTypes, DataTimerTime.type], targets: [family.min, family.max, family.avg].flatMap(policy => policy ? [policy.target.type] : []) })),
+    ...movementFamilies.map(family => ({ sources: [family], targets: movementSummaryFields(family) })),
     ...extraRules
   ];
 

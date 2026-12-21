@@ -592,6 +592,15 @@ Swim Pace (sec/100m) = 100 / Speed(m/s)
   reported cumulative distance is preserved. Recorded horizontal speed uses original native support, including omission
   evidence. No universal speed ceiling, displacement cutoff or gap duration is applied. Existing saved results can be
   regenerated from retained native inputs; the new speed averages and moving time use supported elapsed duration.
+- Geographic fitting is experimental and opt-in through `streams.smooth.geographicSmoothing` in `ActivityParsingOptions`.
+  Select `0.05` or `0.1` for the path-excess comparisons. The candidate uses four consecutive intervals of at most
+  500 ms, three of five excess windows, and a local fit bounded to 500 ms on either side of the original timestamp.
+  Coherent turns, unchanged coordinates and original section endpoints are retained. The selected path is used for
+  generated geographic distance and speed, while recorded coordinates and device summaries remain intact. Native JSON
+  retains the applied policy with its generated outputs. To change it on an existing activity, assign updated parsing
+  options and call `activity.recalculate()` (select `'raw'` to explicitly return to raw geometry). Changing a fitted
+  summary requires the original native coordinate streams. A transfer with no explicit receiving policy retains the
+  source's applied geographic path.
 - GPS distance begins at the first valid position, including time zero when a position exists there. No leading
   distance zero is inserted before the first position. Existing recorded distance and speed streams remain authoritative.
 - Unit stream variants are derived via helper conversion factors (km/h, mph, ft/s, m/min, knots, min/mi, min/100yd, miles).

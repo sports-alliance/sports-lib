@@ -1,3 +1,4 @@
+import { GEOGRAPHIC_OUTPUT_TYPES, validGeographicSmoothing } from '../../../../activities/geographic-policy';
 import { isSourceDateOffset } from '../../../../activities/activity-recording-timeline';
 import type { ActivityJSONInterface, ActivityRecordingJSON } from '../../../../activities/activity.json.interface';
 import type { EventJSONInterface } from '../../../event.json.interface';
@@ -70,7 +71,7 @@ export function nativeParsingOptions(recording: ActivityRecordingJSON): Activity
 
   if (options.deviceInfoMode !== undefined && options.deviceInfoMode !== 'raw' && options.deviceInfoMode !== 'changes') throw new RangeError('Invalid native device mode');
 
-  return new ActivityParsingOptions({ streams: { smooth: { altitudeSmooth: smooth?.altitudeSmooth, grade: smooth?.grade, gradeSmooth: smooth?.gradeSmooth },
+  return new ActivityParsingOptions({ streams: { smooth: { altitudeSmooth: smooth?.altitudeSmooth, grade: smooth?.grade, gradeSmooth: smooth?.gradeSmooth, geographicSmoothing: smooth?.geographicSmoothing },
     fixAbnormal: { speed: fixAbnormal?.speed }, includeTypes: options.streams?.includeTypes }, generateUnitStreams: options.generateUnitStreams,
     maxActivityDurationDays: options.maxActivityDurationDays, deviceInfoMode: options.deviceInfoMode });
 }
@@ -137,11 +138,19 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
   if (recording.calculationState !== undefined) {
     requireJSONRecord(recording.calculationState);
-    const { initialized, stale, changed, generatedStreams } = recording.calculationState;
+    const { initialized, stale, changed, generatedStreams, geographic } = recording.calculationState;
 
     if (initialized !== true && initialized !== false || stale !== true && stale !== false) throw new RangeError('Invalid native calculation state');
     validateNativeTypeList(changed);
     validateNativeTypeList(generatedStreams);
+
+    if (geographic !== undefined) {
+      requireJSONRecord(geographic);
+      validateNativeTypeList(geographic.outputs);
+
+      if (!validGeographicSmoothing(geographic.policy) || !geographic.outputs.length || geographic.outputs.some(type => !GEOGRAPHIC_OUTPUT_TYPES.includes(type)))
+        throw new RangeError('Invalid native geographic calculation association');
+    }
   }
 
   const streams = json.streams ?? [];

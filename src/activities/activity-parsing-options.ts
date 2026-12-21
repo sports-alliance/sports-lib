@@ -1,8 +1,15 @@
+import { validGeographicSmoothing } from './geographic-policy';
+
+/** Experimental geographic path-excess fitting; raw is the default for new recordings. */
+export type GeographicSmoothing = 'raw' | 0.05 | 0.1;
+
 export interface ActivityParsingStreamOptions {
   smooth?: {
     altitudeSmooth?: boolean;
     grade?: boolean;
     gradeSmooth?: boolean;
+    /** Opt in to experimental native geographic smoothing, or explicitly select raw geometry. */
+    geographicSmoothing?: GeographicSmoothing;
   };
   fixAbnormal?: { speed?: boolean };
   /**
@@ -60,11 +67,7 @@ export class ActivityParsingOptions {
    * Enable/Disable streams calculations
    */
   public streams: {
-    smooth: {
-      altitudeSmooth?: boolean;
-      grade?: boolean;
-      gradeSmooth?: boolean;
-    };
+    smooth: NonNullable<ActivityParsingStreamOptions['smooth']>;
     fixAbnormal: { speed?: boolean };
     includeTypes?: string[];
   };
@@ -104,6 +107,12 @@ export class ActivityParsingOptions {
         speed: options.streams?.fixAbnormal?.speed ?? false
       }
     };
+    const geographic = options.streams?.smooth?.geographicSmoothing;
+
+    if (geographic !== undefined) {
+      if (!validGeographicSmoothing(geographic)) throw new RangeError('Invalid geographic smoothing policy');
+      this.streams.smooth.geographicSmoothing = geographic;
+    }
 
     if (options.streams?.includeTypes) {
       this.streams.includeTypes = [...options.streams.includeTypes];

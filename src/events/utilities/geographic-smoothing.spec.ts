@@ -1,0 +1,283 @@
+import xmldom from '@xmldom/xmldom';
+import { Event } from '../event';
+import { FileType } from '../adapters/file-type.enum';
+import { EventUtilities } from './event.utilities';
+import { EventImporterGPX } from '../adapters/importers/gpx/importer.gpx';
+import { Activity } from '../../activities/activity';
+import { ActivityParsingOptions, type GeographicSmoothing } from '../../activities/activity-parsing-options';
+import { ActivityTypes } from '../../activities/activity.types';
+import { Creator } from '../../creators/creator';
+import { DataDistance } from '../../data/data.distance';
+import { DataGNSSDistance } from '../../data/data.gnss-distance';
+import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
+import { DataSpeed } from '../../data/data.speed';
+import { DataSpeedAvg } from '../../data/data.speed-avg';
+import { DataStartEvent } from '../../data/data.start-event';
+import { DataStopEvent } from '../../data/data.stop-event';
+import { DataTimerTime } from '../../data/data.timer-time';
+import { Stream } from '../../streams/stream';
+import { isNativeStream } from '../../streams/stream-views';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { ActivityUtilities } from './activity.utilities';
+import { nativeGeographicDistance } from './native-movement';
+import { nativeSpeedRecording, nativeSpeedSummary } from './native-speed';
+import { geographicStreamPolicy } from '../../activities/geographic-policy';
+import type { ActivityInterface } from '../../activities/activity.interface';
+import type { NativeSampleInput } from '../../streams/native-stream';
+
+const degrees = (meters: number) => meters * 180 / (6378137 * Math.PI);
+const generate = ActivityUtilities.generateMissingStreamsAndStatsForActivity.bind(ActivityUtilities);
+
+function options(policy?: GeographicSmoothing) {
+  return new ActivityParsingOptions({ generateUnitStreams: false, streams: { smooth: { geographicSmoothing: policy } } });
+}
+
+function noisy(amplitude: number, policy?: GeographicSmoothing, dateLine = false, stepMeters = 1) {
+  const a = new Activity(new Date(0), new Date(10000), ActivityTypes.Running, new Creator('Synthetic'), options(policy));
+  const latitude: NativeSampleInput[] = [], longitude: NativeSampleInput[] = [];
+  const quality = { horizontalAccuracy: 2, hdop: 0.8, fix: '3d' };
+
+  for (let index = 0; index <= 40; index++) {
+    const time = index * 250;
+    const x = degrees(index * stepMeters) + (dateLine ? 179.9999 : 0);
+    const evidence = { sourceRecordId: index, coordinateQuality: quality };
+
+    latitude.push({ time, value: degrees(index % 2 ? amplitude : -amplitude), evidence });
+    longitude.push({ time, value: x > 180 ? x - 360 : x, evidence });
+  }
+
+  a.addStream(Stream.fromSamples(DataLatitudeDegrees.type, latitude, { sensorId: 'gps' }));
+  a.addStream(Stream.fromSamples(DataLongitudeDegrees.type, longitude, { sensorId: 'gps' }));
+  a.setTimer(new DataTimerTime(10));
+
+  return a;
+}
+
+function native(a: ActivityInterface, type: string) {
+  const stream = a.getStream(type);
+
+  if (!isNativeStream(stream)) throw new Error('Expected native stream');
+
+  return stream;
+}
+
+it('evaluates the distinct 5% and 10% path-excess experiments without changing raw defaults or original observations', () => {
+  const raw = noisy(0.18), five = noisy(0.18, 0.05), ten = noisy(0.18, 0.1);
+
+  for (const a of [raw, five, ten]) generate(a);
+  expect(nativeGeographicDistance(raw)).toBeCloseTo(40 * Math.hypot(1, 0.36), 9);
+  expect(nativeGeographicDistance(ten)).toBe(nativeGeographicDistance(raw));
+  expect(nativeGeographicDistance(five)).toBeLessThan(nativeGeographicDistance(raw)!);
+  expect(nativeGeographicDistance(five)).toBeGreaterThan(40);
+
+  for (const candidate of [five, ten]) {
+    expect(native(candidate, DataLatitudeDegrees.type).getSamples()).toEqual(native(raw, DataLatitudeDegrees.type).getSamples());
+    expect(native(candidate, DataLongitudeDegrees.type).getSamples()).toEqual(native(raw, DataLongitudeDegrees.type).getSamples());
+    expect(nativeSpeedSummary(nativeSpeedRecording(candidate)!).average).toBeCloseTo(nativeGeographicDistance(candidate)! / 10, 10);
+    expect(candidate.getStat(DataDistance.type)?.getValue()).toBe(Math.round(nativeGeographicDistance(candidate)! * 100) / 100);
+    expect(candidate.getStat(DataGNSSDistance.type)?.getValue()).toBe(candidate.getStat(DataDistance.type)?.getValue());
+  }
+});
+
+it.each([0.05, 0.1] as const)('fits a corroborated noisy date-line path using the selected %s policy and retains its exact clocks', policy => {
+  const a = noisy(0.5, policy, true), raw = noisy(0.5, 'raw', true);
+
+  generate(a);
+  generate(raw);
+  expect(nativeGeographicDistance(a)).toBeLessThan(nativeGeographicDistance(raw)!);
+  expect(nativeGeographicDistance(a)).toBeGreaterThan(40);
+  expect(nativeGeographicDistance(raw)).toBeCloseTo(40 * Math.SQRT2, 6);
+  expect(native(a, DataLongitudeDegrees.type).getSamples()).toEqual(native(raw, DataLongitudeDegrees.type).getSamples());
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(geographicStreamPolicy(native(reopened, DataSpeed.type).getNativeTimingEvidence()?.sourceId)).toBe(policy);
+  expect(native(reopened, DataDistance.type).getSamples()).toEqual(native(a, DataDistance.type).getSamples());
+  expect(nativeGeographicDistance(reopened)).toBe(nativeGeographicDistance(a));
+});
+
+it('preserves selected results across cloning, native selective restoration and transfers and invalidates when explicitly changing the path', () => {
+  const source = noisy(0.5, 0.05);
+
+  generate(source);
+  const fitted = source.getDistance().getValue();
+  const cloned = source.clone();
+  expect(cloned.getStat(DataDistance.type)?.getValue()).toBe(fitted);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())));
+  const inherited = new Activity(new Date(1000), new Date(11000), ActivityTypes.Running, new Creator('Synthetic'), options());
+  const explicitRaw = new Activity(new Date(1000), new Date(11000), ActivityTypes.Running, new Creator('Synthetic'), options('raw'));
+
+  inherited.transferStreamsFrom(reopened, { alignment: 'relative' });
+  explicitRaw.transferStreamsFrom(reopened, { alignment: 'relative' });
+  expect(inherited.getStat(DataDistance.type)?.getValue()).toBe(fitted);
+  expect(geographicStreamPolicy(native(inherited, DataSpeed.type).getNativeTimingEvidence()?.sourceId)).toBe(0.05);
+  const partial = new Activity(new Date(0), new Date(15000), ActivityTypes.Running, new Creator('Synthetic'), options());
+
+  partial.transferStreamsFrom(reopened, { alignment: { offsetMs: 2000 } });
+  expect(partial.getStat(DataDistance.type)?.getValue()).toBe(fitted);
+  expect(geographicStreamPolicy(native(partial, DataSpeed.type).getNativeTimingEvidence()?.sourceId)).toBe(0.05);
+  expect(nativeSpeedRecording(partial)!.timing.intervals[0].start).toBe(2000);
+  expect(explicitRaw.getStat(DataDistance.type)?.getValue()).toBeGreaterThan(fitted);
+  expect(geographicStreamPolicy(native(explicitRaw, DataSpeed.type).getNativeTimingEvidence()?.sourceId)).toBe('raw');
+
+  source.editAndRecalculate(() => source.parseOptions = options('raw'));
+  expect(source.getStat(DataDistance.type)?.getValue()).toBe(explicitRaw.getStat(DataDistance.type)?.getValue());
+  expect(source.hasStaleCalculations()).toBe(false);
+  expect(source.getStat(DataSpeedAvg.type)?.getValue()).toBe(explicitRaw.getStat(DataSpeedAvg.type)?.getValue());
+  source.editAndRecalculate(() => source.parseOptions = options(0.05));
+  expect(source.getStat(DataDistance.type)?.getValue()).toBe(fitted);
+
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const before = selected.toJSON();
+
+  expect(() => selected.editAndRecalculate(() => selected.parseOptions = options('raw'))).toThrow('original native coordinates');
+  expect(selected.toJSON()).toEqual(before);
+  expect(selected.getStat(DataDistance.type)?.getValue()).toBe(fitted);
+});
+
+it('leaves recorded speed and independently supplied distance authoritative when geographic fitting changes', () => {
+  const a = noisy(0.5, 'raw');
+  const speed = Stream.fromSamples(DataSpeed.type, Array.from({ length: 11 }, (_, i) => ({ time: i * 1000, value: 4 })));
+  const distance = new DataDistance(100);
+
+  a.setDistance(distance);
+  a.addStream(speed);
+  generate(a);
+  const originalGnss = nativeGeographicDistance(a)!;
+
+  a.editAndRecalculate(() => a.parseOptions = options(0.05));
+  expect(a.getStat(DataDistance.type)).toBe(distance);
+  expect(a.getStream(DataSpeed.type)).toBe(speed);
+  expect(a.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+  expect(a.getStat(DataGNSSDistance.type)?.getValue()).toBeLessThan(originalGnss);
+});
+
+it('keeps genuine turns, acceleration and zero displacement and does not fit across pauses', () => {
+  const a = new Activity(new Date(0), new Date(10000), ActivityTypes.Running, new Creator('Synthetic'), options(0.05));
+  const latitude: NativeSampleInput[] = [], longitude: NativeSampleInput[] = [];
+
+  for (let index = 0; index <= 40; index++) {
+    const time = index * 250;
+    const x = index < 20 ? index * index / 20 : 20;
+    const y = index < 20 ? 0 : (index - 20) / 2;
+
+    latitude.push({ time, value: degrees(y) });
+    longitude.push({ time, value: degrees(x) });
+  }
+
+  a.addStream(Stream.fromSamples(DataLatitudeDegrees.type, latitude));
+  a.addStream(Stream.fromSamples(DataLongitudeDegrees.type, longitude));
+  generate(a);
+  expect(nativeGeographicDistance(a)).toBeCloseTo(30, 8);
+  // Reparse-equivalent fresh movement uses exactly the two retained active sections.
+  const paused = new Activity(new Date(0), new Date(10000), ActivityTypes.Running, new Creator('Synthetic'), options(0.05));
+  paused.setAllEvents([new DataStopEvent(3), new DataStartEvent(7)]);
+  paused.addStream(Stream.fromSamples(DataLatitudeDegrees.type, latitude));
+  paused.addStream(Stream.fromSamples(DataLongitudeDegrees.type, longitude));
+  generate(paused);
+  expect(nativeGeographicDistance(paused)).toBeCloseTo(7.2 + 6, 8);
+  expect(nativeSpeedRecording(paused)!.timing.intervals.every(interval => interval.end <= 3000 || interval.start >= 7000)).toBe(true);
+  // Use native stationary observations on both paired component clocks.
+  const still = new Activity(new Date(0), new Date(1000), ActivityTypes.Running, new Creator('Synthetic'), options(0.1));
+  const points = [0, 250, 500, 750, 1000].map(time => ({ time, value: 0 }));
+
+  still.addStream(Stream.fromSamples(DataLatitudeDegrees.type, points));
+  still.addStream(Stream.fromSamples(DataLongitudeDegrees.type, points));
+  generate(still);
+  expect(nativeGeographicDistance(still)).toBe(0);
+  expect(nativeSpeedSummary(nativeSpeedRecording(still)!).average).toBe(0);
+});
+
+
+it('imports an explicitly fitted GPS path identically with a speed-only selection', async () => {
+  const points = Array.from({ length: 41 }, (_, index) => `<trkpt lat="${degrees(index % 2 ? 0.5 : -0.5)}" lon="${degrees(index)}"><time>${new Date(Date.UTC(2026, 0, 1) + index * 250).toISOString()}</time></trkpt>`);
+  const xml = `<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Synthetic"><trk><type>Running</type><trkseg>${points.join('')}</trkseg></trk></gpx>`;
+  const full = (await EventImporterGPX.getFromString(xml, xmldom.DOMParser, options(0.1))).getFirstActivity();
+
+  const selected = (await EventImporterGPX.getFromString(xml, xmldom.DOMParser, new ActivityParsingOptions({ generateUnitStreams: false,
+    streams: { smooth: { geographicSmoothing: 0.1 }, includeTypes: [DataSpeed.type] } }))).getFirstActivity();
+
+  expect(native(selected, DataSpeed.type).getSamples()).toEqual(native(full, DataSpeed.type).getSamples());
+  expect(selected.getStat(DataDistance.type)?.getValue()).toBe(full.getStat(DataDistance.type)?.getValue());
+  expect(selected.hasStreamData(DataLatitudeDegrees.type)).toBe(false);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+  expect(native(reopened, DataSpeed.type).getSamples()).toEqual(native(full, DataSpeed.type).getSamples());
+});
+
+it('refreshes generated parent summaries for a changed path and rolls back a failed coordinated change', () => {
+  const a = noisy(0.5, 'raw');
+  const event = new Event('Synthetic', a.startDate, a.endDate, FileType.GPX);
+
+  event.addActivity(a);
+  EventUtilities.generateStatsForAll(event);
+  const raw = a.getDistance().getValue();
+  const activityBefore = a.toJSON(), eventBefore = event.toJSON();
+  const original = EventUtilities.reGenerateStatsForEvent;
+
+  const spy = jest.spyOn(EventUtilities, 'reGenerateStatsForEvent').mockImplementation(value => {
+    original.call(EventUtilities, value);
+    throw new Error('Synthetic parent regeneration failure');
+  });
+
+  try {
+    expect(() => a.editAndRecalculate(() => a.parseOptions = options(0.05))).toThrow('Synthetic parent regeneration failure');
+    expect(a.toJSON()).toEqual(activityBefore);
+    expect(event.toJSON()).toEqual(eventBefore);
+  } finally { spy.mockRestore(); }
+
+  a.parseOptions = options(0.05);
+  expect(a.hasStaleCalculations()).toBe(true);
+  expect(event.hasStaleCalculations()).toBe(true);
+  a.recalculate();
+  expect(a.getDistance().getValue()).toBeLessThan(raw);
+  expect(event.getStat(DataDistance.type)?.getValue()).toBe(a.getDistance().getValue());
+  expect(a.hasStaleCalculations()).toBe(false);
+  expect(event.hasStaleCalculations()).toBe(false);
+});
+
+it('validates persisted policy and association against the original generated stream provenance', () => {
+  const a = noisy(0.5, 0.05);
+
+  generate(a);
+  const invalidOption = JSON.parse(JSON.stringify(a.toJSON()));
+  invalidOption.recording.options.streams.smooth.geographicSmoothing = 0.07;
+  expect(() => EventImporterJSON.getActivityFromJSON(invalidOption)).toThrow('Invalid geographic smoothing policy');
+  const invalidAssociation = JSON.parse(JSON.stringify(a.toJSON()));
+
+  invalidAssociation.recording.calculationState.geographic.policy = 0.1;
+  expect(() => EventImporterJSON.getActivityFromJSON(invalidAssociation)).toThrow('Invalid native geographic calculation association');
+});
+
+it('keeps drifting observations independent from optional noise fitting, and leaves recorded cumulative input untouched', () => {
+  const a = noisy(0.5, 'raw');
+  const recordedDistance = Stream.fromSamples(DataDistance.type, [{ time: 0, value: 0 }, { time: 10000, value: 40 }]);
+  const recordedSpeed = Stream.fromSamples(DataSpeed.type, [{ time: 0, value: 4 }, { time: 5000, value: 4 }, { time: 10000, value: 4 }], { nominalFrequencyHz: 0.2 });
+
+  a.addStream(recordedDistance);
+  a.addStream(recordedSpeed);
+  generate(a);
+  const speed = a.getStat(DataSpeedAvg.type), distance = a.getStat(DataDistance.type);
+  const originalGnss = nativeGeographicDistance(a)!;
+
+  a.editAndRecalculate(() => a.parseOptions = options(0.05));
+  expect(nativeGeographicDistance(a)).toBeLessThan(originalGnss);
+  expect(a.getStream(DataDistance.type)).toBe(recordedDistance);
+  expect(a.getStream(DataSpeed.type)).toBe(recordedSpeed);
+  expect(a.getStat(DataDistance.type)).toBe(distance);
+  expect(a.getStat(DataSpeedAvg.type)).toBe(speed);
+});
+
+
+it('evaluates near-stationary drift only when explicitly selected and does not invent a universal displacement cutoff', () => {
+  const raw = noisy(0.1, 'raw', false, 0.01), fitted = noisy(0.1, 0.1, false, 0.01);
+
+  generate(raw);
+  generate(fitted);
+  expect(nativeGeographicDistance(raw)).toBeGreaterThan(7);
+  expect(nativeGeographicDistance(fitted)).toBeGreaterThan(0.4);
+  expect(nativeGeographicDistance(fitted)).toBeLessThan(nativeGeographicDistance(raw)!);
+  expect(native(fitted, DataLatitudeDegrees.type).getSamples()).toEqual(native(raw, DataLatitudeDegrees.type).getSamples());
+});

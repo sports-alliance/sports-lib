@@ -33,7 +33,8 @@ streams need an original-file reparse; recorded values and route behavior remain
 
 Native GPS distances use full-precision haversine displacement between original paired positions, with timer and recording
 breaks respected. Legacy array calculations retain the established distance adapter and rounding. GPS-derived distance,
-speed and moving time can change after recalculation from retained sources; see [distance calculations](guides/metrics-and-calculations.md).
+speed and moving time can change after recalculation from retained sources. Optional geographic fitting uses the explicit
+5% or 10% experimental path-excess settings; see [distance calculations](guides/metrics-and-calculations.md).
 
 Power imports retain unknown watts as null and real coasting as zero. Calculated work, curves and power TSS use
 observed interval coverage, while supplied summaries keep priority. `ActivityUtilities.getPowerCoverage` exposes

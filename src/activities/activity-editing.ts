@@ -8,7 +8,12 @@ import type { DurationClassInterface } from '../duration/duration.class.interfac
 import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-curve';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
-import { isInternalStream } from '../streams/stream-views';
+import { hasNativeRecording, isInternalStream, isNativeStream } from '../streams/stream-views';
+import type { GeographicSmoothing } from './activity-parsing-options';
+import { GEOGRAPHIC_OUTPUT_TYPES, geographicStreamPolicy, validGeographicSmoothing } from './geographic-policy';
+import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
+import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
@@ -49,6 +54,7 @@ interface ActivityState {
   rrHeartRateSelected?: boolean;
   heartRateBoundary?: ImportedHeartRateBoundary;
   lastTimerSupport?: string;
+  geographic?: ActivityCalculationStateJSON['geographic'];
 }
 
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
@@ -87,7 +93,11 @@ export function setEventMembership(activity: ActivityInterface, event: EventInte
 export function hasStaleCalculations(activity: ActivityInterface): boolean {
   const journal = currentEdit();
 
-  return !!states.get(activity)?.stale || journal?.activity === activity && journal.changes.size > 0;
+  const owner = states.get(activity);
+  const requested = activity.parseOptions?.streams?.smooth?.geographicSmoothing;
+
+  return !!owner?.stale || journal?.activity === activity && journal.changes.size > 0 ||
+    owner?.geographic !== undefined && requested !== undefined && requested !== owner.geographic.policy;
 }
 
 export function hasStaleEventCalculations(event: EventInterface): boolean {
@@ -97,6 +107,78 @@ export function hasStaleEventCalculations(event: EventInterface): boolean {
 /** Whether the current attached stream is owned by library generation. */
 export function isGeneratedActivityStream(activity: ActivityInterface, type: string): boolean {
   return states.get(activity)?.generatedStreams.has(type) ?? false;
+}
+
+/** An absent override retains the applied path of an imported or transferred recording. */
+export function selectedGeographicPolicy(activity: ActivityInterface): GeographicSmoothing {
+  const policy = activity.parseOptions?.streams?.smooth?.geographicSmoothing ?? states.get(activity)?.geographic?.policy ?? 'raw';
+
+  if (!validGeographicSmoothing(policy)) throw new RangeError('Invalid geographic smoothing policy');
+
+  return policy;
+
+}
+
+function appliedGeographicPolicy(activity: ActivityInterface, generated: ReadonlySet<string>): ActivityCalculationStateJSON['geographic'] {
+  let policy: GeographicSmoothing | undefined;
+  const outputs: string[] = [];
+
+  for (const stream of activity.getAllStreams()) {
+    if (!generated.has(stream.type) || !GEOGRAPHIC_OUTPUT_TYPES.includes(stream.type) || !isNativeStream(stream)) continue;
+    const source = geographicStreamPolicy(stream.getNativeTimingEvidence()?.sourceId);
+
+    if (source === undefined) continue;
+
+    if (policy !== undefined && policy !== source) throw new RangeError('Inconsistent generated geographic policy');
+
+    policy = source;
+    outputs.push(stream.type);
+  }
+
+  if (policy !== undefined) return { policy, outputs };
+
+  // Legacy calculated GNSS streams predate geographic path provenance.
+  return generated.has(DataGNSSDistance.type) ? { policy: 'raw', outputs: GEOGRAPHIC_OUTPUT_TYPES.filter(type => generated.has(type)) } : undefined;
+}
+
+/** A path change owns only generated geographic outputs and their dependants.
+ * Retained summaries without original coordinates cannot be recomputed. */
+export function prepareGeographicCalculation(activity: ActivityInterface): GeographicSmoothing {
+  const owner = state(activity);
+  owner.geographic ??= owner.initialized ? appliedGeographicPolicy(activity, owner.generatedStreams) : undefined;
+  const policy = selectedGeographicPolicy(activity), applied = owner.geographic;
+
+  if (!applied || policy === applied.policy) return policy;
+  const attached = new Map(activity.getAllStreams().map(stream => [stream.type, stream]));
+  const affected = applied.outputs.filter(type => !attached.has(type) || owner.generatedStreams.has(type));
+
+  if (affected.length) {
+    const latitude = attached.get(DataLatitudeDegrees.type), longitude = attached.get(DataLongitudeDegrees.type);
+
+    if (!latitude || !longitude || !hasNativeRecording(latitude) || !hasNativeRecording(longitude))
+      throw new RangeError('Changing geographic smoothing requires the original native coordinates');
+    withCalculationPreparation(activity, () => {
+      for (const type of affected) {
+        const stream = attached.get(type);
+
+        if (stream) activity.removeStream(stream);
+      }
+
+      invalidate(activity, new Set(affected));
+    });
+  }
+
+  owner.geographic = undefined;
+
+  return policy;
+
+}
+
+export function recordGeographicCalculation(activity: ActivityInterface, policy: GeographicSmoothing, outputs: readonly string[]): void {
+  if (!outputs.length) return;
+  const owner = state(activity), current = owner.geographic;
+
+  owner.geographic = { policy, outputs: [...new Set([...(current?.policy === policy ? current.outputs : []), ...outputs])] };
 }
 
 /** Preparation may add derived values but never reports those writes as consumer edits. */
@@ -263,11 +345,13 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const initialized = prior?.initialized ?? false, stale = prior?.stale ?? false;
   const selected = prior?.rrHeartRateSelected;
   const boundary = prior?.heartRateBoundary;
+  const geographic = prior?.geographic && { policy: prior.geographic.policy, outputs: prior.geographic.outputs.slice() };
 
   return (target, terminal, clone) => {
     const owner = state(target);
     retainInstructions(target, clone);
     owner.generatedStreams = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
+    owner.geographic = geographic && { policy: geographic.policy, outputs: geographic.outputs.slice() };
     owner.rrHeartRateSelected = selected;
     const time = boundary?.time === undefined ? undefined : shiftRecordingTime(boundary.time, transform?.shift ?? 0);
     owner.heartRateBoundary = boundary && (time === terminal || !transform ? { ...boundary, time, index: time === undefined ? boundary.index : Math.round(time / 1000) } : {
@@ -699,6 +783,8 @@ export interface ActivityCalculationStateJSON {
   stale: boolean;
   changed: string[];
   generatedStreams: string[];
+  /** Applied geographic policy and its independently generated output families. */
+  geographic?: { policy: GeographicSmoothing; outputs: string[] };
 }
 
 export interface SuuntoHeartRateSelectionJSON {
@@ -711,7 +797,16 @@ export function activityCalculationStateToJSON(activity: ActivityInterface): Act
 
   if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && owner.lastTimerSupport === undefined) return undefined;
 
-  return { initialized: owner.initialized, stale: owner.stale, changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
+  const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: hasStaleCalculations(activity), changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
+
+  if (owner.geographic) {
+    const attached = new Set(activity.getAllStreams().map(stream => stream.type));
+    const outputs = owner.geographic.outputs.filter(type => !attached.has(type) || owner.generatedStreams.has(type));
+
+    if (outputs.length) json.geographic = { policy: owner.geographic.policy, outputs };
+  }
+
+  return json;
 }
 
 export function suuntoHeartRateSelectionToJSON(activity: ActivityInterface): SuuntoHeartRateSelectionJSON | undefined {
@@ -740,6 +835,11 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
 
   if (!summaryOnly && json.generatedStreams.some(type => !available.has(type))) throw new RangeError('Native generated stream has no corresponding recording');
   owner.generatedStreams = new Set(json.generatedStreams.filter(type => available.has(type)));
+  const inferred = appliedGeographicPolicy(activity, owner.generatedStreams);
+
+  if (json.geographic && (inferred && (json.geographic.policy !== inferred.policy || inferred.outputs.some(type => !json.geographic!.outputs.includes(type))) ||
+    json.geographic.outputs.some(type => available.has(type) && !owner.generatedStreams.has(type)))) throw new RangeError('Invalid native geographic calculation association');
+  owner.geographic = json.geographic ? { policy: json.geographic.policy, outputs: json.geographic.outputs.slice() } : inferred;
 }
 
 export function restoreEventStaleState(event: EventInterface, stale: boolean): void {

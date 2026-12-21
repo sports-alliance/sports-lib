@@ -187,21 +187,31 @@ function restoredCounterSection(section: readonly NativeSample[], offsets: Reado
  * the row that first carried it must not connect that group to its predecessor. */
 function retainDeclaredCounterBreaks(samples: readonly NativeSample[], original: readonly NativeSample[], source: CounterSource,
   position: (sample: NativeSample) => number): readonly NativeSample[] {
-  const ordered = [...original].sort((a, b) => position(a) - position(b)), current = new Map(samples.map(sample => [sample.id, sample]));
+  const ordered = [...original].sort((a, b) => position(a) - position(b)), currentIndices = new Map(samples.map((sample, index) => [sample.id, index]));
   const replacements = new Map<SampleId, NativeSample>();
 
   for (const { first, next } of counterGroups(ordered, source, position)) {
     const carrier = ordered[first];
 
-    if (!carrier.evidence?.discontinuityBefore || next - first < 2 || current.get(carrier.id)?.time === carrier.time) continue;
+    if (!carrier.evidence?.discontinuityBefore || next - first < 2) continue;
+    let earliest = Infinity;
 
-    for (let index = first + 1; index < next; index++) {
-      const prior = ordered[index], survivor = current.get(prior.id);
+    for (let index = first; index < next; index++) {
+      const prior = ordered[index], current = currentIndices.get(prior.id);
 
-      if (!survivor || survivor.time !== prior.time) continue;
+      if (current !== undefined && samples[current].time === prior.time) earliest = Math.min(earliest, current);
+    }
 
-      if (!survivor.evidence?.discontinuityBefore) replacements.set(survivor.id, { ...survivor, evidence: { ...survivor.evidence, discontinuityBefore: true, counterResetBefore: undefined } });
-      break;
+    if (!Number.isFinite(earliest)) continue;
+    const survivor = samples[earliest], carrierIndex = currentIndices.get(carrier.id);
+
+    if (survivor.id === carrier.id) continue;
+
+    if (!survivor.evidence?.discontinuityBefore) replacements.set(survivor.id, { ...survivor, evidence: { ...survivor.evidence, discontinuityBefore: true, counterResetBefore: undefined } });
+
+    if (carrierIndex !== undefined && samples[carrierIndex].time === carrier.time) {
+      const previousCarrier = samples[carrierIndex];
+      replacements.set(carrier.id, { ...previousCarrier, evidence: { ...previousCarrier.evidence, discontinuityBefore: undefined } });
     }
   }
 

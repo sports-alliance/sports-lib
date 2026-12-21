@@ -2931,3 +2931,30 @@ it.each([1, 4])('replaces every affected movement family on a complete retained 
     }
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('assigns the declared tied boundary in the actual replacement order (%s)', type => {
+  const permutations = [[2, 3, 4], [2, 4, 3], [3, 2, 4], [3, 4, 2], [4, 2, 3], [4, 3, 2]];
+
+  for (const cropFirst of [false, true]) for (const order of [...permutations, [4, 3, 2, 1]]) {
+    const a = activity(3000);
+    const values = [100, 102, 105, 105, 105, 107, 109], times = [0, 1000, 1000, 1000, 1000, 2000, 3000];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, index) => ({ id: index, time: times[index], value,
+      evidence: index === 1 ? { discontinuityBefore: true } : undefined }))));
+    generate(a);
+
+    if (cropFirst) a.cropPrecise({ start: 0, end: 3000 });
+    const stream = a.getStream(type);
+
+    if (!isNativeStream(stream)) throw new Error('Expected native counter');
+    const rows = new Map(stream.getSamples().map(sample => [sample.id, sample]));
+
+    a.editAndRecalculate(() => stream.replaceSamples?.([0, ...order, 5, 6].map(id => rows.get(id)!)));
+    expect(a.getStat(type)?.getValue()).toBe(order.includes(1) ? 7 : 4);
+    expect(stream.getSamples().filter(sample => sample.evidence?.discontinuityBefore).map(sample => sample.id)).toEqual([order[0]]);
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    expect(restored.getStat(type)?.getValue()).toBe(order.includes(1) ? 7 : 4);
+    expect(samples(restored, type).filter(sample => sample.evidence?.discontinuityBefore).map(sample => sample.id)).toEqual([order[0]]);
+  }
+});

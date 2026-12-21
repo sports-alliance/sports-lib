@@ -185,7 +185,10 @@ mutable timer event list remain marked stale across native serialization until s
 assessed from the complete independent originals before cropping. Retained generated GNSS movement can preserve the selected
 distance when coordinates are excluded; an independently edited speed cannot substitute for that evidence. Editing a generated
 distance stream makes its new values an independent counter. Ordinary complete counter assessments are rechecked on reopening;
-exceptional or cropped assessments retain the source-observation association.
+exceptional or cropped assessments retain the source-observation association. Located timer duration and moving duration share
+the same exact sum of their supported intervals. Native swimming summaries distinguish a generated cycle-and-timer stroke-rate
+estimate from independent recorded cadence, so movement edits refresh the former and retain recorded sensor authority even after
+selective reopening.
 
 Cloning preserves independently applicable source statistics, calibration, original recordings, recorded intervals, laps,
 lengths and timer events. A merged event independently owns its cloned activities. Each keeps its native timeline and original

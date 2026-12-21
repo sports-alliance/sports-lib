@@ -43,7 +43,7 @@ import type { LapInterface } from '../laps/lap.interface';
 import { SwimLength } from '../swim-lengths/swim-length';
 import type { SwimLengthInterface } from '../swim-lengths/swim-length.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
-import { addGeneratedStat, isGeneratedStat, markGeneratedStat } from '../stats/generated-stat-ownership';
+import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, markGeneratedStat } from '../stats/generated-stat-ownership';
 
 /** A precise crop is relative to the exact activity start, in milliseconds. */
 export interface PreciseCropOptions { start: number; end: number }
@@ -61,7 +61,7 @@ function copyStats(source: StatsClassInterface, target: StatsClassInterface, par
     const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copySerializableMetadata(stat.toJSON()[type]));
     target.addStat(copy);
 
-    if (generated) markGeneratedStat(target, type, copy);
+    if (generated) markGeneratedStat(target, type, copy, generatedStatOwnership(source)?.get(type)?.method);
   }
 }
 
@@ -543,7 +543,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
           const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copySerializableMetadata(stat.toJSON()[type]));
           target.addStat(copy);
 
-          if (isGeneratedStat(source, type)) markGeneratedStat(target, type, copy);
+          if (isGeneratedStat(source, type)) markGeneratedStat(target, type, copy, generatedStatOwnership(source)?.get(type)?.method);
         }
       }
     }

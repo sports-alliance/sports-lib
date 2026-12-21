@@ -1,12 +1,15 @@
 import type { StatsClassInterface } from './stats.class.interface';
+import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import type { DataJSONInterface } from '../data/data.json.interface';
-import { generatedStatTypes } from './generated-stat-ownership';
+import { generatedStatOwnership, generatedStatTypes } from './generated-stat-ownership';
 import { DynamicDataLoader } from '../data/data.store';
 import { requireJSONArray, requireJSONRecord } from '../streams/recording-json';
 
 /** Native JSON preserves summary authority and explicit nonfinite scalar values without putting non-JSON numbers in stats. */
 export interface NativeStatMetadata {
   generatedStatTypes?: string[];
+  /** Generated stroke rate estimated from active swim-lap cycles and timer. */
+  cycleDerivedStrokeRate?: true;
   nonFiniteStats?: { type: string; value: 'NaN' | 'Infinity' | '-Infinity' }[];
 }
 
@@ -25,6 +28,8 @@ export function nativeStatMetadata(target: StatsClassInterface, serialized: Data
   const generated = generatedStatTypes(target).filter(type => type in serialized || omitted.has(type));
 
   if (generated.length) metadata.generatedStatTypes = generated;
+
+  if (generated.includes(DataStrokeRateAvg.type) && generatedStatOwnership(target)?.get(DataStrokeRateAvg.type)?.method === 'cycles') metadata.cycleDerivedStrokeRate = true;
 
   if (nonFinite.length) metadata.nonFiniteStats = nonFinite;
 

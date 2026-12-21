@@ -62,7 +62,6 @@ const extraRules = [
   { sources: [DataTimerTime.type], targets: [...powerDerivedStats, ...scoringStats, DataMovingTime.type, DataPause.type, DataDistance.type, DataGNSSDistance.type, DataSpeed.type] },
   { sources: [DataSpeed.type], targets: [DataMovingTime.type, DataPause.type] },
   { sources: [DataSpeed.type, DataDistance.type], targets: [DataActiveLap.type, DataSWOLF25m.type, DataSWOLF50m.type] },
-  { sources: [DataActiveLap.type], targets: [DataStrokeRateAvg.type] },
   { sources: [DataCadence.type, DataStrokeRate.type, DataStrokeRateAvg.type], targets: [DataSWOLF25m.type, DataSWOLF50m.type] },
   { sources: [DataTotalCycles.type, DataTimerTime.type], targets: [DataStrokeRateAvg.type] },
   { sources: [DataAltitude.type, DataAltitudeSmooth.type], targets: [DataAscent.type, DataDescent.type, DataStartAltitude.type, DataEndAltitude.type] },

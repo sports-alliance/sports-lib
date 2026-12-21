@@ -22,6 +22,8 @@ import { DataSpeedAvg } from '../data/data.speed-avg';
 import { DataSpeedMax } from '../data/data.speed-max';
 import { DataSpeedMin } from '../data/data.speed-min';
 import { DataMovingTime } from '../data/data.moving-time';
+import { DataActiveLap } from '../data/data-active-lap';
+import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat, speedDependentStreams } from './activity-edit-dependencies';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
@@ -297,8 +299,10 @@ export function trackEventGeneration<T>(event: EventInterface, work: () => T): T
 }
 
 function removeGeneratedStats(target: StatsClassInterface, affected: ReturnType<typeof affectedStreamAndStatTypes>, removed?: Set<string>): void {
-  for (const [type] of generatedStatOwnership(target) ?? []) {
-    if (affected && !isAffectedGeneratedStat(type, affected)) continue;
+  for (const [type, witness] of generatedStatOwnership(target) ?? []) {
+    const cycleEstimate = witness.method === 'cycles' && affected?.types.has(DataActiveLap.type);
+
+    if (affected && !cycleEstimate && !isAffectedGeneratedStat(type, affected)) continue;
     const current = target.getStat(type);
 
     if (removeGeneratedStat(target, type)) {
@@ -413,6 +417,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
 
     for (const event of parents(activity)) {
       removeGeneratedStats(event, affected);
+
+      if (owner.changed.has(DataStrokeRateAvg.type)) removeGeneratedStat(event, DataStrokeRateAvg.type);
 
       if (reconstructed) removeGeneratedTiming(event);
       eventStale.set(event, true);
@@ -904,7 +910,7 @@ export function refreshParentEvents(activity: ActivityInterface, generate: (even
       event.addStat(stat);
       const witness = previousOwnership.get(type);
 
-      if (witness?.stat === stat && Object.is(witness.value, stat.getValue())) markGeneratedStat(event, type, stat);
+      if (witness?.stat === stat && Object.is(witness.value, stat.getValue())) markGeneratedStat(event, type, stat, witness.method);
     }
 
     if (curve) event.powerCurve = curve;

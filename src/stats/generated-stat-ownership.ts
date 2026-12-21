@@ -1,3 +1,4 @@
+import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import type { DataInterface } from '../data/data.interface';
 import type { StatsClassInterface } from './stats.class.interface';
 import { currentEdit, journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
@@ -5,6 +6,7 @@ import { currentEdit, journalWeakMap, sharedWeakMap } from '../streams/recording
 interface GeneratedStat {
   stat: DataInterface<unknown>;
   value: unknown;
+  method?: 'cycles';
 }
 
 const generated = sharedWeakMap<StatsClassInterface, Map<string, GeneratedStat>>('generated-stat-ownership');
@@ -30,7 +32,7 @@ export function generatedStatOwnership(target: StatsClassInterface): ReadonlyMap
   return generated.get(target);
 }
 
-export function markGeneratedStat(target: StatsClassInterface, type: string, stat: DataInterface<unknown>): void {
+export function markGeneratedStat(target: StatsClassInterface, type: string, stat: DataInterface<unknown>, method?: GeneratedStat['method']): void {
   let ownership = generated.get(target);
 
   if (!ownership) {
@@ -39,7 +41,7 @@ export function markGeneratedStat(target: StatsClassInterface, type: string, sta
   }
 
   currentEdit()?.capture(ownership);
-  ownership.set(type, { stat, value: stat.getValue() });
+  ownership.set(type, { stat, value: stat.getValue(), method });
 }
 
 export function forgetGeneratedStat(target: StatsClassInterface, type?: string): void {
@@ -76,9 +78,9 @@ export function removeGeneratedStat(target: StatsClassInterface, type: string): 
 }
 
 /** Direct calculation helpers can establish generated ownership outside a full generation pass. */
-export function addGeneratedStat(target: StatsClassInterface, stat: DataInterface<unknown>): void {
+export function addGeneratedStat(target: StatsClassInterface, stat: DataInterface<unknown>, method?: GeneratedStat['method']): void {
   target.addStat(stat);
-  markGeneratedStat(target, stat.getType(), stat);
+  markGeneratedStat(target, stat.getType(), stat, method);
 }
 
 /** Persist only current witnesses; an independent caller replacement retains its authority. */
@@ -86,11 +88,13 @@ export function generatedStatTypes(target: StatsClassInterface): string[] {
   return Array.from(generatedStatOwnership(target)?.keys() ?? []).filter(type => isGeneratedStat(target, type));
 }
 
-export function restoreGeneratedStatTypes(target: StatsClassInterface, types: readonly string[]): void {
+export function restoreGeneratedStatTypes(target: StatsClassInterface, types: readonly string[], cycleDerivedStrokeRate?: true): void {
+  if (cycleDerivedStrokeRate !== undefined && (cycleDerivedStrokeRate !== true || !types.includes(DataStrokeRateAvg.type))) throw new RangeError('Invalid native cycle-derived stroke rate');
+
   for (const type of types) {
     const stat = target.getStat(type);
 
     if (!stat) throw new RangeError('Native generated stat has no corresponding value');
-    markGeneratedStat(target, type, stat);
+    markGeneratedStat(target, type, stat, cycleDerivedStrokeRate && type === DataStrokeRateAvg.type ? 'cycles' : undefined);
   }
 }

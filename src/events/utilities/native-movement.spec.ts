@@ -915,10 +915,15 @@ it.each([6, 14])('does not round separate fractional moving runs before combinin
 it('still rejects moving time genuinely longer than a supplied positive timer', () => {
   const a = activity(1000);
 
-  a.addStream(Stream.fromSamples(DataSpeed.type, [{ time: 0, value: 2 }, { time: 1000, value: 2 }]));
-  a.setTimer(new DataTimerTime(.9999999999999999));
+  a.addStream(Stream.fromSamples(DataSpeed.type, [{ time: 0, value: 2, evidence: { interval: { direction: 'starting', durationMs: 1000 } } }]));
+  const shorter = a.clone();
+
+  a.setTimer(new DataTimerTime(1));
   generate(a);
-  expect(a.getStat(DataMovingTime.type)).toBeUndefined();
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(1);
+  shorter.setTimer(new DataTimerTime(.9999999999999999));
+  generate(shorter);
+  expect(shorter.getStat(DataMovingTime.type)).toBeUndefined();
 });
 
 it.each([false, true])('preserves a complete tied coordinate row with an extra missing or repaired field (record identity=%s)', identified => {
@@ -1082,4 +1087,18 @@ it('uses retained generated geographic distance for selective cropping and rejec
 
   expect(() => reopened.cropPrecise({ start: 100, end: 60200 })).toThrow('requires the original native coordinates');
   expect(JSON.parse(JSON.stringify(reopened.toJSON()))).toEqual(before);
+});
+
+
+it.each([6, 60])('shares the final native moving and timer duration rounding at %s Hz', hz => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: hz }, recordingSegments: [{ id: 1, start: 0, end: 6000 }] };
+  const points = Array.from({ length: 6 * hz + 1 }, (_, index) => ({ time: Math.round(index / hz) * 1000, value: 2 * index / hz, evidence: { acquisitionPosition: index, segmentId: 1 } }));
+  const cut = 2000 / hz;
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+  generate(a);
+  a.cropPrecise({ start: cut, end: 6000 - cut });
+  a.editAndRecalculate(() => a.setAllEvents(hz === 6 ? [new DataStopEvent(.3333333333333333), new DataStartEvent(.6666666666666667)] : [new DataStopEvent((2000-cut)/1000), new DataStartEvent((3000-cut)/1000)]));
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(a.getTimer()?.getValue());
 });

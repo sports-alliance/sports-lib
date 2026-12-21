@@ -390,3 +390,28 @@ it('uses precise prior lap endpoints when deciding whether a later stated start 
   expect(a.getLaps()[1].getStat(DataElapsedTime.type)?.getValue()).toBe(1);
   expect(a.getLaps()[1].getStat(DataPause.type)?.getValue()).toBe(0);
 });
+
+
+it.each([false, true])('preserves independent recorded stroke rate after a selective movement edit (cycles=%s)', async cycles => {
+  const summary = cycles ? '<Extensions><ae:LX><ae:Steps>3</ae:Steps></ae:LX></Extensions>' : '';
+  const rows = [point(0, 100, '<Cadence>20</Cadence>'), point(1, 102, '<Cadence>20</Cadence>'), point(5, 106, '<Cadence>20</Cadence>')];
+  const full = await importActivity([lap(5, rows, summary)], '', undefined, 'Swimming');
+  const saved = JSON.parse(JSON.stringify(full.toJSON()));
+  const selected = EventImporterJSON.getActivityFromJSON(saved, new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.clone().toJSON())));
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  const counter = restored.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  const terminal = counter.getSamples().find(sample => sample.time === 5000)!;
+
+  restored.editAndRecalculate(() => counter.updateSample?.(terminal.id, 107));
+
+  for (const row of [restored, restored.getLaps()[0]]) {
+    expect(row.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(20);
+    expect(row.getStat(DataSWOLF25m.type)?.getValue()).toBe(23.8);
+  }
+});

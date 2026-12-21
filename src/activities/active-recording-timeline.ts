@@ -1,6 +1,6 @@
 import type { ActivityInterface } from './activity.interface';
 import { recordingTimeline } from './activity-recording-timeline';
-import { shiftRecordingTime } from '../streams/recording-clock';
+import { addExact, exactDecimal, type ExactDecimal } from '../streams/recording-clock';
 import type { DataEvent } from '../data/data.event';
 import { DataStartEvent } from '../data/data.start-event';
 import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, timerEventTime } from './timer-event-clock';
@@ -56,7 +56,20 @@ function timerSegments(events: readonly DataEvent[], bounds: RecordingWindow, co
 
 /** Sum located active duration using the original decimal recording clock. */
 export function activeRecordingDurationMs(segments: readonly RecordingWindow[]): number {
-  return segments.reduce((sum, segment) => shiftRecordingTime(sum, shiftRecordingTime(segment.end, -segment.start)), 0);
+  let milliseconds = 0, exact: ExactDecimal | undefined;
+
+  for (const { start, end } of segments) {
+    const duration = end - start;
+
+    if (!exact && Number.isSafeInteger(start) && Number.isSafeInteger(end) && Number.isSafeInteger(milliseconds + duration)) milliseconds += duration;
+    else {
+      const left = exactDecimal(start), right = exactDecimal(end);
+
+      exact = addExact(exact ?? exactDecimal(milliseconds), addExact(right, { coefficient: -left.coefficient, scale: left.scale }));
+    }
+  }
+
+  return exact ? Number(`${exact.coefficient}e${-exact.scale}`) : milliseconds;
 }
 
 /** Compact, exact comparison of effective located support, including adjacent

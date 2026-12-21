@@ -12,6 +12,7 @@ import { DataStopEvent } from '../../data/data.stop-event';
 import { Lap } from '../../laps/lap';
 import { LapTypes } from '../../laps/lap.types';
 import { Stream } from '../../streams/stream';
+import { isNativeStream } from '../../streams/stream-views';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 import { Event } from '../event';
 import { FileType } from '../adapters/file-type.enum';
@@ -358,3 +359,32 @@ it.each([[10002000, 43801200, 120, 160, 1.1], [5940006, 44125716, 160, 173, 1.7]
       }
     }
   });
+
+
+it.each([0, 2000.375])('keeps a paused HR reading unavailable after transfer with an interior point break (%s ms)', offset => {
+  const source = activity(6000, Array.from({ length: 7 }, (_, index) => ({ time: index * 1000, value: index === 3 ? 200 : 120 })),
+    { discontinuities: [{ start: 3000, end: 3000 }] });
+
+  source.setAllEvents([new DataStopEvent(2), new DataStartEvent(4)]);
+  generate(source);
+  expect(source.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
+  expect(source.getStat(DataHeartRateMax.type)?.getValue()).toBe(120);
+  const target = activity(12000, []);
+
+  target.transferStreamsFrom(source, { alignment: { offsetMs: offset } });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+  for (const variant of [target, reopened]) {
+    if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+    expect(variant.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
+    expect(variant.getStat(DataHeartRateMax.type)?.getValue()).toBe(120);
+    variant.cropPrecise({ start: offset, end: offset + 6000 });
+    expect(variant.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
+    expect(variant.getStat(DataHeartRateMax.type)?.getValue()).toBe(120);
+    const stream = variant.getStream(DataHeartRate.type);
+
+    if (!isNativeStream(stream)) throw new Error('Expected native heart rate');
+    expect(stream.getSamples().find(sample => sample.time === 3000)?.value).toBe(200);
+    expect(stream.getNativeTimingEvidence()?.discontinuities).toEqual(expect.arrayContaining([{ start: 3000, end: 3000 }, { start: 2000, end: 4000 }]));
+  }
+});

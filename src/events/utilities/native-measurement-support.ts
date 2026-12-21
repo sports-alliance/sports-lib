@@ -37,28 +37,41 @@ export function firstOverlappingSegment(segments: readonly RecordingWindow[], ti
   return left;
 }
 
-/** Union positive gaps independently from supplied point breaks. Keep the
- * result ordered by both endpoints, including points at a gap boundary. */
+/** Union positive gaps without creating apparent endpoints inside an
+ * unavailable range. A declared point at an outer gap boundary still has
+ * independent arrival semantics. The original source evidence keeps all points. */
 export function mergeRecordingWindows(windows: RecordingWindow[]): RecordingWindow[] {
   windows.sort((left, right) => left.start - right.start || left.end - right.end);
-  const merged: RecordingWindow[] = [];
-  let lastPoint: number | undefined;
+  const gaps: RecordingWindow[] = [], points: number[] = [];
 
   for (const range of windows) {
-    const previous = merged[merged.length - 1];
-
     if (range.start === range.end) {
-      if (lastPoint === range.start) continue;
-      lastPoint = range.start;
+      if (points[points.length - 1] !== range.start) points.push(range.start);
+      continue;
+    }
 
-      if (previous && previous.end > range.start) {
-        const end = previous.end;
-        previous.end = range.start;
-        merged.push({ ...range }, { start: range.start, end });
-      } else merged.push({ ...range });
-    } else if (previous && previous.start < previous.end && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
-    else merged.push({ ...range });
+    const previous = gaps[gaps.length - 1];
+
+    if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+    else gaps.push({ ...range });
   }
+
+  if (!points.length) return gaps;
+  const merged: RecordingWindow[] = [];
+  let index = 0;
+
+  for (const gap of gaps) {
+    while (index < points.length && points[index] <= gap.start) {
+      const point = points[index++];
+      merged.push({ start: point, end: point });
+    }
+
+    merged.push(gap);
+
+    while (index < points.length && points[index] < gap.end) index++;
+  }
+
+  for (; index < points.length; index++) merged.push({ start: points[index], end: points[index] });
 
   return merged;
 }

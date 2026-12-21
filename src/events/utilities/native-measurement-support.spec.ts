@@ -197,12 +197,16 @@ it('assigns a shared ordinary boundary point only to the succeeding leg for forw
 });
 
 
-it('unions positive gaps while retaining ordered and separately meaningful point breaks', () => {
-  const breaks = mergeRecordingWindows([{ start: 2, end: 6 }, { start: 2, end: 2 }, { start: 4, end: 8 }, { start: 5, end: 5 },
-    { start: 8, end: 8 }, { start: 1, end: 1 }, { start: 2, end: 2 }, { start: 10, end: 11 }]);
+it('unions positive gaps while preserving their strict interiors and outer point breaks', () => {
+  const original = [{ start: 2, end: 6 }, { start: 2, end: 2 }, { start: 4, end: 8 }, { start: 5, end: 5 },
+    { start: 8, end: 8 }, { start: 1, end: 1 }, { start: 2, end: 2 }, { start: 8, end: 9 }, { start: 9, end: 9 }, { start: 10, end: 11 }];
 
-  expect(breaks).toEqual([{ start: 1, end: 1 }, { start: 2, end: 2 }, { start: 2, end: 5 }, { start: 5, end: 5 },
-    { start: 5, end: 8 }, { start: 8, end: 8 }, { start: 10, end: 11 }]);
+  const breaks = mergeRecordingWindows([...original]);
+
+  expect(breaks).toEqual([{ start: 1, end: 1 }, { start: 2, end: 2 }, { start: 2, end: 9 }, { start: 9, end: 9 }, { start: 10, end: 11 }]);
   expect(breaks[firstOverlappingSegment(breaks, 1.5)]).toEqual({ start: 2, end: 2 });
-  expect(breaks[firstOverlappingSegment(breaks, 2)]).toEqual({ start: 2, end: 5 });
+  expect(breaks[firstOverlappingSegment(breaks, 5)]).toEqual({ start: 2, end: 9 });
+  expect(original).toContainEqual({ start: 5, end: 5 });
+  expect(mergeRecordingWindows([{ start: 2, end: 6 }, { start: 6, end: 8 }])).toEqual([{ start: 2, end: 8 }]);
+  expect(mergeRecordingWindows([{ start: 3, end: 3 }, { start: 1, end: 1 }])).toEqual([{ start: 1, end: 1 }, { start: 3, end: 3 }]);
 });

@@ -125,3 +125,22 @@ it.each([1000, 250, 100, 50, 20, 10])('keeps recovery and paired deletion distin
     expect(deliveryBlock(removed, index, period)).toMatchObject({ recovered: false, missingCount: 1 });
   }
 });
+
+
+it.each([1000, 250, 100, 50, 20, 10])('uses representative surrounding phase despite displaced context endpoints at %s ms', period => {
+  for (const sign of [-1, 1]) {
+    const times = timesOf(recording(sequence(40, period).map((time, index) => time +
+      (index === 3 ? sign * 0.26 * period : index === 19 ? -sign * 0.26 * period : 0)).filter((_, index) => index !== 11)));
+
+    expect(deliveryBlock(times, 10, period)).toEqual({ end: 11, recovered: false, missingCount: 1 });
+  }
+});
+
+it('separates a settled genuine loss from a later independently recovered delivery', () => {
+  const times = timesOf(recording([...sequence(11, 1000), ...sequence(9, 1000, 12000), 23100, 23101, 23102, ...sequence(20, 1000, 24000)]));
+  const loss = deliveryBlock(times, 10, 1000);
+  const recovery = deliveryBlock(times, 19, 1000);
+
+  expect(loss).toEqual({ end: 11, recovered: false, missingCount: 1 });
+  expect(recovery).toEqual({ end: 23, recovered: true, missingCount: 0 });
+});

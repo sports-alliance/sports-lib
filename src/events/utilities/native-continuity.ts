@@ -92,6 +92,19 @@ export interface DeliveryBlock {
   missingCount?: number;
 }
 
+/** Compare representative phase residuals against a shared clock, away from a single noisy endpoint. */
+function clockDisplacement(times: readonly number[], left: number, right: number, context: number, period: number): number {
+  const before: number[] = [], after: number[] = [];
+  const origin = times[left];
+
+  for (let offset = 0; offset <= context; offset++) {
+    before.push(shiftRecordingTime(times[left - offset], -origin) + offset * period);
+    after.push(shiftRecordingTime(times[right + offset], -origin) - (right + offset - left) * period);
+  }
+
+  return periodCount(median(after) - median(before), period);
+}
+
 /** Resolve neighbouring irregular intervals together. Recovery requires the
  * catch-up endpoint and its following observation to return to the original
  * clock, independently confirmed on both sides. Long bursts increase the
@@ -99,7 +112,8 @@ export interface DeliveryBlock {
 export function deliveryBlock(times: readonly number[], start: number, period: number): DeliveryBlock {
   const beginsWithDelay = periodCount(shiftRecordingTime(times[start + 1], -times[start]), period) > 1;
   let context = CLOCK_CONTEXT, precedingSettled = false;
-  let lastIrregular = start, following = 0;
+  let lastIrregular = start, following = 0, apparentMissing = 0;
+  let displacement: number | undefined, representativeSettled = false;
 
   for (let index = start; index + 1 < times.length; index++) {
     const count = periodCount(shiftRecordingTime(times[index + 1], -times[index]), period);
@@ -107,40 +121,60 @@ export function deliveryBlock(times: readonly number[], start: number, period: n
     if (count !== 1) {
       lastIrregular = index;
       following = 0;
+      displacement = undefined;
+      representativeSettled = false;
+      apparentMissing += Math.max(0, count - 1);
       const required = count >= 4 ? PERIOD_CONTEXT + Math.max(PERIOD_CONTEXT, count) : CLOCK_CONTEXT;
 
       if (index === start || required > context) {
         context = required;
-        precedingSettled = beginsWithDelay && settledClock(times, start, -1, context, period);
+        precedingSettled = settledClock(times, start, -1, context, period);
       }
     } else following++;
 
+    // Settle the post-anomaly phase using the representative clock on both
+    // sides. Close corroborated losses before a later independent burst can
+    // absorb them. Compute the median once per settled neighbourhood.
+    if (precedingSettled && following === context) {
+      displacement = clockDisplacement(times, start, lastIrregular + 1, context, period);
+      representativeSettled = settledClock(times, lastIrregular + 1, 1, context, period);
+
+      if (representativeSettled && displacement > 0 && displacement <= apparentMissing)
+        return { end: lastIrregular + 1, recovered: false, missingCount: displacement };
+    }
+
     // Test a closing candidate only after its complete following clock is
     // available. This is one check per observation even during a long burst.
-    if (precedingSettled && following > context) {
+    if (beginsWithDelay && precedingSettled && following > context) {
       const e = index + 1 - context, q = e - 1;
-      const left = start - context, right = e + context;
+      const right = e + context;
 
       if (q > start + 1 && periodCount(shiftRecordingTime(times[q], -times[start]), period) === q - start &&
         periodCount(shiftRecordingTime(times[e], -times[start]), period) === e - start &&
-        periodCount(shiftRecordingTime(times[right], -times[e]), period) === context &&
-        periodCount(shiftRecordingTime(times[right], -times[left]), period) === right - left)
-        return { end: e, recovered: true, missingCount: 0 };
+        periodCount(shiftRecordingTime(times[right], -times[e]), period) === context) {
+        if (!representativeSettled) {
+          displacement = clockDisplacement(times, start, e, context, period);
+          representativeSettled = true;
+        }
+
+        if (displacement === 0) return { end: e, recovered: true, missingCount: 0 };
+
+        if (displacement !== undefined && displacement > 0 && displacement <= apparentMissing)
+          return { end: lastIrregular + 1, recovered: false, missingCount: displacement };
+      }
     }
 
     // A longer delay requires a correspondingly longer corroboration window.
-    // Continue checking the phase within that window after the final irregular step.
     if (following > 2 * context) break;
   }
 
   const end = lastIrregular + 1;
-  const left = start - CLOCK_CONTEXT, right = end + CLOCK_CONTEXT;
   const confirmed = settledClock(times, start, -1, CLOCK_CONTEXT, period) && settledClock(times, end, 1, CLOCK_CONTEXT, period);
 
   if (!confirmed) return { end, recovered: false };
-  const count = periodCount(shiftRecordingTime(times[right], -times[left]), period) - (right - left);
+  const count = clockDisplacement(times, start, end, CLOCK_CONTEXT, period);
 
-  return count >= 0 ? { end, recovered: false, missingCount: count } : { end, recovered: false };
+  return count >= 0 && count <= apparentMissing ? { end, recovered: false, missingCount: count } : { end, recovered: false };
 }
 
 /** R2 assigns equal calculation support up to the verified settled endpoint,

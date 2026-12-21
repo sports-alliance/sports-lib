@@ -3228,3 +3228,37 @@ it.each([DataSpeedKilometersPerHour.type, DataPace.type])('retires replaced spee
     }
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('preserves literal relative counter edits when an unrelated clock change leaves the basis unchanged (%s)', type => {
+  for (const bulk of [false, true]) for (const insertMissing of [false, true]) for (const exactValue of [0, 1e-12, -.125, 0.6000000000000001]) {
+    const a = activity(4000);
+    const values = [100, 102, 105, 107, 109], times = [0, 1440, 2000, 3000, 4000];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, id) => ({ id, time: times[id], value }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end: 4000 });
+    const stream = a.getStream(type);
+
+    if (!isNativeStream(stream)) throw new Error('Expected native counter');
+    a.editAndRecalculate(() => bulk ? stream.replaceSamples?.(stream.getSamples().map(sample => sample.id === 1 ? { ...sample, value: exactValue } : sample)) : stream.updateSample?.(1, exactValue));
+    expect(samples(a, type).find(sample => sample.id === 1)?.value).toBe(exactValue);
+    const moving = a.getStat(DataMovingTime.type)?.getValue();
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    for (const variant of [a, reopened]) {
+      if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+      const counter = variant.getStream(type);
+
+      if (!isNativeStream(counter)) throw new Error('Expected native counter');
+      const rows = counter.getSamples();
+      variant.editAndRecalculate(() => counter.replaceSamples?.(insertMissing ? [...rows.slice(0, -1), { time: 3500, value: null }, rows[rows.length - 1]] :
+        rows.map(sample => sample.id === 3 ? { ...sample, time: 3250 } : sample)));
+      expect(samples(variant, type).find(sample => sample.id === 1)?.value).toBe(exactValue);
+
+      if (exactValue === 0.6000000000000001) expect(variant.getStat(DataMovingTime.type)?.getValue()).toBe(moving);
+      const roundTrip = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON())));
+
+      expect(samples(roundTrip, type).find(sample => sample.id === 1)?.value).toBe(exactValue);
+    }
+  }
+});

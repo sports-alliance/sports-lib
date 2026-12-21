@@ -276,3 +276,21 @@ it('reconciles an independently reconstructed fractional timer before precise cr
     expect(candidate.getPause()?.getValue()).toBe(5);
   }
 });
+
+
+it('retains decimal elapsed and pause summary precision when a located timer confirms their difference', async () => {
+  const data = payload();
+
+  data.DeviceLog.Windows[0].Window = { Type: 'Activity', Duration: 600, PauseDuration: 589.999999 };
+  data.DeviceLog.Samples.push({ TimeISO8601: time(10).replace('.000Z', '.000001Z'), Events: [{ Pause: { State: true } }] });
+  const activity = (await parse(data)).getFirstActivity();
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())));
+
+  for (const candidate of [activity, restored]) {
+    expect(candidate.getTimer()?.getValue()).toBe(10.000001);
+    expect(candidate.getPause()?.getValue()).toBe(589.999999);
+    candidate.cropPrecise!({ start: 0, end: 59000 });
+    expect(candidate.getTimer()?.getValue()).toBe(10.000001);
+    expect(candidate.getPause()?.getValue()).toBe(48.999999);
+  }
+});

@@ -10,6 +10,7 @@ import { DataPowerWork } from '../../data/data.power-work';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataTimerTime } from '../../data/data.timer-time';
+import { DataElapsedTime } from '../../data/data.elapsed-time';
 import { DataDuration } from '../../data/data.duration';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { DataPause } from '../../data/data.pause';
@@ -466,4 +467,52 @@ it('retains a verified entirely paused crop and an unresolved file-specific dura
   expect(coverage(paused).coveredDurationSeconds).toBe(0);
   expect(fileActiveDuration.get(contradictory)).toBeNull();
   expect(contradictory.getStat(DataTimerTime.type)).toBeUndefined();
+});
+
+
+it.each([false, true])('uses a newly supplied timer instead of a previous crop duration (located=%s)', located => {
+  const a = activity(70000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 70000 } } }]);
+
+  a.cropPrecise({ start: 0, end: 65000 });
+  expect(fileActiveDuration.get(a)).toBe(65);
+  a.setTimer(new DataTimerTime(55));
+
+  if (located) a.setAllEvents([new DataStopEvent(20), new DataStartEvent(30)]);
+  a.cropPrecise({ start: 0, end: 60000 });
+  expect(fileActiveDuration.get(a)).toBe(located ? 50 : null);
+  expect(a.getStat(DataTimerTime.type)?.getValue()).toBe(located ? 50 : undefined);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(located ? 12.5 : undefined);
+});
+
+it.each([0, 5, 10])('reconciles an independently supplied elapsed/pause pair with %s seconds of located pause', stopped => {
+  const a = activity(65000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 65000 } } }]);
+
+  a.removeStat(DataTimerTime.type);
+  a.addStat(new DataElapsedTime(65));
+  a.addStat(new DataPause(10));
+
+  if (stopped) a.setAllEvents([new DataStopEvent(20), new DataStartEvent(20 + stopped)]);
+  generate(a);
+  expect(isGeneratedStat(a, DataDuration.type)).toBe(true);
+  expect(isGeneratedStat(a, DataTimerTime.type)).toBe(true);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const candidate of [a, reopened]) {
+    candidate.cropPrecise!({ start: 0, end: 60000 });
+    expect(fileActiveDuration.get(candidate)).toBe(stopped === 10 ? 50 : null);
+    expect(candidate.getStat(DataPowerWork.type)?.getValue()).toBe(stopped === 10 ? 12.5 : undefined);
+  }
+});
+
+it('reconciles the exact 65.1 minus 10.2 second elapsed/pause summary before cropping', () => {
+  const a = activity(65100, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 65100 } } }]);
+
+  a.removeStat(DataTimerTime.type);
+  a.addStat(new DataElapsedTime(65.1));
+  a.addStat(new DataPause(10.2));
+  a.setAllEvents([new DataStopEvent(20.8), new DataStartEvent(31)]);
+  generate(a);
+  a.cropPrecise({ start: 0, end: 64100 });
+  expect(a.getTimer()?.getValue()).toBe(53.9);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(13.475);
 });

@@ -10,7 +10,7 @@ import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
-import { independentScoringDuration } from '../events/utilities/tss/scoring-duration';
+import { independentCropDuration } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
 import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime } from './timer-event-clock';
@@ -333,7 +333,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const events = cropEvents(activity, window, clock);
   const evidence = prepareEvidence(activity, transform);
 
-  const active = fileActiveDuration.has(activity) ? fileActiveDuration.get(activity) : precise ? independentScoringDuration(activity) :
+  const active = precise ? independentCropDuration(activity) : fileActiveDuration.has(activity) ? fileActiveDuration.get(activity) :
     activity.getTimer()?.getValue() ?? activity.getDuration()?.getValue();
 
   const sourceLocatedMs = precise ? activeRecordingDurationMs(activeRecordingSegments(activity)) : 0;

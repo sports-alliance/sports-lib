@@ -172,13 +172,15 @@ export function resolveSuuntoTiming(
   const total = nonnegative(window?.Duration);
   const hasPause = window?.PauseDuration !== undefined;
   const pause = hasPause ? nonnegative(window.PauseDuration) : 0;
-  const active = total !== undefined && pause !== undefined && pause <= total ? total - pause : undefined;
+  const active = total !== undefined && pause !== undefined && pause <= total ? shiftRecordingTime(total, -pause) : undefined;
+
   if (!ambiguousWindow && active !== undefined && active <= span) {
     // An explicit elapsed/pause pair retains its own precision and semantics.
     // It must fit this leg; a parent-sized window cannot donate elapsed time.
     if (!hasPause || total! <= span || Math.fround(total!) === Math.fround(span)) {
       const elapsed = hasPause ? total! : span;
-      return { elapsed, active, pause: elapsed - active };
+
+      return { elapsed, active, pause: hasPause ? pause! : shiftRecordingTime(elapsed, -active) };
     }
   }
   if (!ambiguousWindow && active !== undefined && header && timestamp(header.DateTime) === start) {
@@ -192,9 +194,9 @@ export function resolveSuuntoTiming(
       headerPause !== undefined &&
       headerPause <= elapsed &&
       start + elapsed * 1000 <= source.lastSample &&
-      Math.fround(elapsed - headerPause) === Math.fround(active)
+      Math.fround(shiftRecordingTime(elapsed, -headerPause)) === Math.fround(active)
     ) {
-      return { elapsed, active: elapsed - headerPause, pause: headerPause };
+      return { elapsed, active: shiftRecordingTime(elapsed, -headerPause), pause: headerPause };
     }
   }
   if (!ambiguousWindow && !hasPause && active !== undefined && Math.fround(active) === Math.fround(span)) {

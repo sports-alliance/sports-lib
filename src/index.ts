@@ -1,11 +1,4 @@
-export { readFITWorkoutReferences } from './fit/fit-workout-references';
-export { parseFITWahooWorkoutReferences } from './fit/wahoo-workout-references';
-export type { FITWahooWorkoutReference } from './fit/wahoo-workout-references';
-export type {
-  FITWorkoutReferenceDiagnostic,
-  FITWorkoutReferenceSession,
-  FITWorkoutReferencesResult
-} from './fit/fit-workout-references';
+export * from './fit/fit-workout-references';
 
 export { SportsLib } from './sports-lib';
 
@@ -27,7 +20,6 @@ export type { ImportedFillTimesJSON } from './events/utilities/imported-sensor-f
 
 export type { EventJSONOptions, LegacyJSONLoss, LegacyJSONWarning } from './events/event-json-options';
 
-export { normalizeActivityMetricSemanticsForStats } from './activities/activity.metric-semantics';
 export * from './activities/activity-parsing-options';
 export * from './activities/activity.json.interface';
 export * from './activities/activity.types';
@@ -70,16 +62,16 @@ export * from './events/adapters/importers/suunto/importer.suunto.sml';
 export * from './events/adapters/importers/tcx/importer.tcx';
 export * from './events/event.interface';
 export * from './events/event.json.interface';
-export { EventSummary } from './events/event-summary';
-export type { EventSummaryJSONInterface } from './events/event-summary';
+
+export * from './events/event-summary';
 
 // Named exports keep shared lazy FIT dependencies out of unrelated browser bundles.
 export { ActivityUtilities } from './events/utilities/activity.utilities';
 
-export { analyzeActivityRR } from './events/utilities/activity-rr';
+export * from './events/utilities/activity-calculations';
+
 export * from './events/utilities/rr-analysis';
-export { RRHeartRateFilter, filterRRHeartRate } from './events/utilities/rr-heart-rate';
-export type { RRHeartRateSample } from './events/utilities/rr-heart-rate';
+
 export * from './events/utilities/activity-durability';
 export * from './events/utilities/event.utilities';
 export * from './events/utilities/power-curve-sampling';
@@ -88,8 +80,7 @@ export * from './events/utilities/three-dimensional-impulse-response';
 export * from './events/utilities/three-dimensional-impulse-response-calibration';
 export * from './events/utilities/helpers';
 
-export { GeoLibAdapter } from './geodesy/adapters/geolib.adapter';
-
+export * from './geodesy/adapters/geolib.adapter';
 export * from './id/id.class.interface';
 export * from './intensity-zones/intensity-zones.interface';
 export * from './intensity-zones/intensity-zones.json.interface';
@@ -108,12 +99,10 @@ export * from './stats/stats.class.interface';
 export * from './stats/stats.utilities';
 export * from './streams/compressed.stream.interface';
 export * from './streams/stream.filter.interface';
+export * from './streams/stream';
 
-export { Stream } from './streams/stream';
+export * from './streams/ibi-stream';
 
-export type { NativeStream, StreamJSONInterface, StreamIntervalSupport } from './streams/stream';
-
-export { IBIStream } from './streams/ibi-stream';
 export * from './streams/stream.interface';
 
 export type { NativeObservationsJSON, NativeSampleJSONOverride, NonFiniteSampleJSON, RecordingValuesJSON, StreamProjectionJSON, StreamRecordingJSON, StreamJSONOptions } from './streams/recording-json';
@@ -136,21 +125,9 @@ export * from './users/user';
 export * from './users/user.export-to-csv.settings.interface';
 export * from './users/user.service.meta.interface';
 
-export type {
-  TrainingStressScorePreference,
-  TrainingStressScoreHrAlgorithm,
-  TrainingStressScoreCalibration,
-  TrainingStressScoreReason,
-  TrainingStressScoreEvaluation,
-  TrainingStressScoreEvaluations
-} from './events/utilities/tss/tss-evaluation';
-export { supportsRunningPaceTrainingStressScore } from './events/utilities/tss/tss-eligibility';
-
 export * from './duration/timing-validity';
 
 export type { PowerCoverage } from './activities/power-coverage';
-
-export { isValidTrainingStressScoreHrCalibration } from './events/utilities/tss/tss-evaluation';
 
 export type { ActivityCalculationEvidence, NativeAggregationEvidence, NativePowerCapacityWitness, NativePowerCapacityCurveAssociation, PowerWitnessContribution, ConfirmedPaceExclusion, EvidenceRecordingRevision } from './activities/activity-calculation-evidence';
 

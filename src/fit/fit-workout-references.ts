@@ -22,6 +22,10 @@ import {
   type FITWahooWorkoutReference
 } from './wahoo-workout-references';
 
+export { parseFITWahooWorkoutReferences };
+
+export type { FITWahooWorkoutReference };
+
 /**
  * Native session context. Index is source order, not a consumer activity ID. Enums are FIT codes.
  * Malformed optional fields are omitted individually without discarding valid Guide evidence for that session.

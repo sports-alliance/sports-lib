@@ -11,7 +11,7 @@ import type { DataJSONInterface } from '../data/data.json.interface';
 import type { DataEvent } from '../data/data.event';
 import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change-event';
 import { RiderPosition } from '../data/data.cycling-position';
-import { isTimerEventType, preciseTimerTime, retainTimerTime } from './timer-event-clock';
+import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, retainTimerTime } from './timer-event-clock';
 import { requireJSONRecord } from '../streams/recording-json';
 import type { RecordingWindow } from '../streams/recording-transform';
 
@@ -155,7 +155,7 @@ export function activityEventFromJSON(json: DataJSONInterface, clock?: Recording
 
     const seconds = Number(value.index), timeMs = Number(value.recordingTimeMs);
 
-    if (clock && (timeMs < clock.start || timeMs > clock.end || seconds === 0 && timeMs !== clock.start)) throw new RangeError('Invalid native timer offset');
+    if (clock) requireTimerOffsetOnClock(seconds, timeMs, clock);
 
     // SAFETY: The registered timer types construct DataEvent instances.
     const event = DynamicDataLoader.getDataInstanceFromDataType(type, seconds) as DataEvent;

@@ -248,9 +248,9 @@ export function cloneActivity(source: ActivityInterface): Activity {
 
     return clone;
   }));
+  setRecordingTimeline(target, clock);
   withCalculationPreparation(target, () => target.setAllEvents(source.getAllEvents().map(event => isTimerEventType(event.getType()) ? event : copyEvent(event))));
   target.setDiveSourceRecords(source.getDiveSourceRecords());
-  setRecordingTimeline(target, clock);
   withCalculationPreparation(target, () => target.addStreams(streams));
 
   for (const stream of originals) {
@@ -406,8 +406,8 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     activity.addStreams(streams);
     activity.startDate = startDate;
     activity.endDate = endDate;
-    activity.setAllEvents(events);
     setRecordingTimeline(activity, retainedClock);
+    activity.setAllEvents(events);
 
     if (laps) activity.getLaps().splice(0, activity.getLaps().length, ...laps);
 

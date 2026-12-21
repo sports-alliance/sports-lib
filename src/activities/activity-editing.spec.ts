@@ -689,3 +689,64 @@ it('copies a precise timer object on each standalone addition', () => {
   second.recalculate();
   expect(timerEventTime(second.getStopEvents()[0], 0)).toBe(precise);
 });
+
+
+it('captures standalone generated power-score timing for later direct edits and native restoration', () => {
+  const a = new Activity(new Date(0), new Date(180000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  const power = Stream.fromSamples(DataPower.type, Array.from({ length: 181 }, (_, id) => ({ id, time: id * 1000, value: id >= 60 && id < 90 ? 450 : 200 })));
+
+  a.addStream(power);
+  a.setAllEvents([new DataStopEvent(70), new DataStartEvent(89)]);
+  fileFunctionalThresholdPower.set(a, 250);
+  const first = ActivityUtilities.evaluateTrainingStressScore(a);
+
+  expect(first.automatic.score).toBe(3.4);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  fileFunctionalThresholdPower.set(restored, 250);
+
+  for (const candidate of [a, restored]) {
+    candidate.getStopEvents()[0].setValue(60);
+    candidate.getStartEvents()[0].setValue(90);
+    candidate.recalculate!();
+    expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBe(200);
+    expect(candidate.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(0.8);
+    expect(candidate.getStat(DataTrainingStressScore.type)?.getValue()).toBe(3.2);
+  }
+});
+
+it('detects an out-of-band timer change before intermediate activity and event generation', () => {
+  const { activity, event, power } = workout(90);
+
+  activity.editAndRecalculate(() => power.replaceSamples(power.getSamples().map(sample => ({ ...sample, value: sample.time >= 30000 && sample.time < 60000 ? 450 : 200 }))));
+  expect(activity.getStat(DataPowerWork.type)?.getValue()).toBe(25.5);
+  activity.getAllEvents().push(new DataStopEvent(30), new DataStartEvent(60));
+  EventUtilities.generateStatsForAll(event);
+  expect(activity.powerCurve?.getValue()[0].power.getValue()).toBe(200);
+  expect(activity.getStat(DataPowerWork.type)).toBeUndefined();
+  expect(event.powerCurve).toBe(activity.powerCurve);
+  activity.recalculate();
+  expect(activity.powerCurve?.getValue()[0].power.getValue()).toBe(200);
+  expect(ActivityUtilities.getPowerCoverage(activity).observedWorkKilojoules).toBe(12);
+  expect(event.hasStaleCalculations()).toBe(false);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())));
+
+  expect(restored.powerCurve?.getValue()[0].power.getValue()).toBe(200);
+});
+
+it('rejects incompatible precise timer offsets on both setters without invalidating existing results', () => {
+  const { activity, event } = workout(60);
+  const sourceStop = new DataStopEvent(0), foreignResume = new DataStartEvent(0);
+
+  retainTimerTime(sourceStop, 0.125);
+  retainTimerTime(foreignResume, 60000.125);
+  const before = JSON.stringify(activity.toJSON()), parent = JSON.stringify(event.toJSON());
+
+  for (const timer of [sourceStop, foreignResume]) {
+    expect(() => activity.addEvent(timer)).toThrow('Invalid native timer offset');
+    expect(() => activity.setAllEvents([timer])).toThrow('Invalid native timer offset');
+    expect(JSON.stringify(activity.toJSON())).toBe(before);
+    expect(JSON.stringify(event.toJSON())).toBe(parent);
+    expect(activity.hasStaleCalculations()).toBe(false);
+  }
+});

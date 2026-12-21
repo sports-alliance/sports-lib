@@ -542,10 +542,13 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
 
     const occupancyChanged = journal.changes.size > 0 && !sameGrid(occupancy, activityTimeGrid(activity, 0, [], true));
 
-    if (timerSupport !== undefined && timerSupport !== recordingSupportKey(activeRecordingSegments(activity))) journal.changes.add(DataTimerTime.type);
+    const currentTimerSupport = timerSupport === undefined ? undefined : recordingSupportKey(activeRecordingSegments(activity));
+    const timingChanged = timerSupport !== undefined && currentTimerSupport !== timerSupport;
 
-
+    if (timingChanged) journal.changes.add(DataTimerTime.type);
     invalidate(activity, journal.changes, journal.recordingChanged || occupancyChanged);
+
+    if (timingChanged) state(activity).lastTimerSupport = currentTimerSupport;
     journal.changes.clear();
     journal.recalculating = true;
     recalculate?.();
@@ -612,11 +615,32 @@ export function isEditingRecalculation(activity: ActivityInterface): boolean {
   return journal?.activity === activity && journal.recalculating || !!states.get(activity)?.changed.size;
 }
 
-export function finishActivityCalculation(activity: ActivityInterface): void {
+/** Detect out-of-band timer edits before any calculation can advance its
+ * effective support association. Normal generation reuses this single key. */
+export function prepareTimerCalculation(activity: ActivityInterface): string {
+  assertActivityEditOwner(activity);
+  const owner = state(activity), support = recordingSupportKey(activeRecordingSegments(activity));
+
+  if (owner.lastTimerSupport !== undefined && owner.lastTimerSupport !== support) {
+    if (currentEdit()) {
+      invalidate(activity, new Set([DataTimerTime.type]));
+      owner.lastTimerSupport = support;
+    } else atomicActivityEdit(activity, () => undefined, undefined, false);
+  }
+
+  return support;
+}
+
+/** Standalone evaluation can persist generated NP/IF and score evidence. */
+export function recordTimerCalculation(activity: ActivityInterface, support: string): void {
+  state(activity).lastTimerSupport = support;
+}
+
+export function finishActivityCalculation(activity: ActivityInterface, support?: string): void {
   const owner = state(activity);
   owner.stale = false;
   owner.changed.clear();
-  owner.lastTimerSupport = recordingSupportKey(activeRecordingSegments(activity));
+  recordTimerCalculation(activity, support ?? recordingSupportKey(activeRecordingSegments(activity)));
 }
 
 /** Whole-event summary authority has the former activity window as its scope. */
@@ -665,7 +689,7 @@ export interface SuuntoHeartRateSelectionJSON {
 export function activityCalculationStateToJSON(activity: ActivityInterface): ActivityCalculationStateJSON | undefined {
   const owner = states.get(activity);
 
-  if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size) return undefined;
+  if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && owner.lastTimerSupport === undefined) return undefined;
 
   return { initialized: owner.initialized, stale: owner.stale, changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
 }
@@ -680,12 +704,18 @@ export function suuntoHeartRateSelectionToJSON(activity: ActivityInterface): Suu
   return { selected: owner.rrHeartRateSelected, boundary: { ...boundary, closing: boundary.closing && { ...boundary.closing } } };
 }
 
-export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON, summaryOnly = false): void {
+export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, summaryOnly = false): void {
+  if (!json) {
+    if (hasCalculatedState(activity)) recordTimerCalculation(activity, recordingSupportKey(activeRecordingSegments(activity)));
+
+    return;
+  }
+
   const owner = state(activity);
   owner.initialized = json.initialized;
   owner.stale = json.stale;
   owner.changed = new Set(json.changed);
-  owner.lastTimerSupport = json.initialized ? recordingSupportKey(activeRecordingSegments(activity)) : undefined;
+  recordTimerCalculation(activity, recordingSupportKey(activeRecordingSegments(activity)));
   const available = new Set(activity.getAllStreams().map(stream => stream.type));
 
   if (!summaryOnly && json.generatedStreams.some(type => !available.has(type))) throw new RangeError('Native generated stream has no corresponding recording');

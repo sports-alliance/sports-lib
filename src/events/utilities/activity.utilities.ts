@@ -320,7 +320,7 @@ import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -1027,14 +1027,17 @@ export class ActivityUtilities {
    * Those activities retain valid nonnegative source-imported TSS, including legacy scores without a method.
    */
   public static generateMissingStreamsAndStatsForActivity(activity: ActivityInterface): void {
+    let timerSupport: string | undefined;
     withCalculationPreparation(activity, () => {
       refreshEditedSuuntoHeartRate(activity);
 
       return withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () =>
-        trackActivityGeneration(activity, () => this.generateMissingStreamsAndStatsForActivityInternal(activity),
-          () => normalizeActivityMetricSemanticsForActivity(activity))));
+        trackActivityGeneration(activity, () => this.generateMissingStreamsAndStatsForActivityInternal(activity), () => {
+          timerSupport = prepareTimerCalculation(activity);
+          normalizeActivityMetricSemanticsForActivity(activity);
+        })));
     });
-    finishActivityCalculation(activity);
+    finishActivityCalculation(activity, timerSupport);
   }
 
   private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
@@ -2842,7 +2845,11 @@ export class ActivityUtilities {
    * rejection reports `calculation-unavailable`, including unusable rolling coverage or existing range checks.
    */
   public static evaluateTrainingStressScore(activity: ActivityInterface): TrainingStressScoreEvaluations {
-    return this.evaluateTrainingStressScoreFromCurrentInputs(activity, true);
+    const timerSupport = prepareTimerCalculation(activity);
+    const result = this.evaluateTrainingStressScoreFromCurrentInputs(activity, true);
+    recordTimerCalculation(activity, timerSupport);
+
+    return result;
   }
 
   private static evaluateTrainingStressScoreFromCurrentInputs(activity: ActivityInterface, refreshCalculatedPower = false,

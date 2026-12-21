@@ -1,4 +1,4 @@
-import { isTimerEventType } from './timer-event-clock';
+import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock } from './timer-event-clock';
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
 import { rebuildableActivityStreams } from './activity-json-derived';
 import { calculationEvidence, confirmedPaceExclusions, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
@@ -526,10 +526,18 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     return this.events.filter(event => event instanceof DataRiderPositionChangeEvent) as DataRiderPositionChangeEvent[];
   }
 
+  private copyAttachedTimer(event: DataEvent, clock: ActivityRecordingTimeline): DataEvent {
+    const offset = preciseTimerTime(event);
+
+    if (offset !== undefined) requireTimerOffsetOnClock(event.timestamp, offset, clock);
+
+    return copyEvent(event);
+  }
+
   addEvent(event: DataEvent): this {
     assertActivityEditOwner(this);
 
-    if (isTimerEventType(event.getType())) editActivityTimerEvents(this, () => { this.events.push(copyEvent(event)); });
+    if (isTimerEventType(event.getType())) editActivityTimerEvents(this, () => { this.events.push(this.copyAttachedTimer(event, this.getRecordingTimeline())); });
     else this.events.push(event);
 
     return this;
@@ -539,7 +547,10 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     assertActivityEditOwner(this);
 
     if (this.events.some(event => isTimerEventType(event.getType())) || events.some(event => isTimerEventType(event.getType())))
-      editActivityTimerEvents(this, () => { this.events = events.map(event => isTimerEventType(event.getType()) ? copyEvent(event) : event); });
+      editActivityTimerEvents(this, () => {
+        const clock = this.getRecordingTimeline();
+        this.events = events.map(event => isTimerEventType(event.getType()) ? this.copyAttachedTimer(event, clock) : event);
+      });
     else this.events = events.slice();
 
     return this;

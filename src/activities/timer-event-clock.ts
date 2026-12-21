@@ -1,3 +1,4 @@
+import type { RecordingWindow } from '../streams/recording-transform';
 import type { DataEvent } from '../data/data.event';
 import { DataStartEvent } from '../data/data.start-event';
 import { DataStopEvent } from '../data/data.stop-event';
@@ -42,4 +43,11 @@ export function retainTimerTime(event: DataEvent, timeMs: number): void {
 /** Historic zero-time leg markers resolve to the exact recording start. */
 export function timerEventTime(event: DataEvent, start: number): number {
   return preciseTimerTime(event) ?? (event.timestamp === 0 ? start : milliseconds(event.timestamp));
+}
+
+/** Retained sub-millisecond offsets must belong to the destination leg. A
+ * zero-time inherited marker has the destination's exact initial position. */
+export function requireTimerOffsetOnClock(seconds: number, timeMs: number, clock: RecordingWindow): void {
+  if (!Number.isFinite(clock.start) || !Number.isFinite(clock.end) || timeMs < clock.start || timeMs > clock.end || seconds === 0 && timeMs !== clock.start)
+    throw new RangeError('Invalid native timer offset');
 }

@@ -462,7 +462,7 @@ export class EventImporterJSON {
     });
 
     if (recording) {
-      if (recording.calculationState) restoreActivityCalculationState(activity, recording.calculationState, !!selection || !activity.getAllStreams().length);
+      restoreActivityCalculationState(activity, recording.calculationState, !!selection || !activity.getAllStreams().length);
     }
 
     if (options) {

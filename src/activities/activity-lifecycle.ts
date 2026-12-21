@@ -278,10 +278,9 @@ function timeProjectionEnd(duration: number): number {
   return duration + Math.max(Number.EPSILON, Math.abs(duration) * Number.EPSILON);
 }
 
-function cropStreams(activity: ActivityInterface, originals: readonly StreamInterface[], transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean, rejected?: boolean): StreamInterface[] {
+function cropStreams(activity: ActivityInterface, originals: readonly StreamInterface[], transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean, boundaries?: ReturnType<typeof nativeMovementCropBoundaries>['candidates']): StreamInterface[] {
   const duration = shiftRecordingTime(transform.window!.end, transform.shift);
   const size = Math.ceil(duration / 1000) + 1;
-  const boundaries = precise ? nativeMovementCropBoundaries(activity, transform.window!, rejected) : undefined;
 
   return originals.map(stream => {
     if (precise || isRawIBI(stream)) return transformRecording(stream, transform, size, timeProjectionEnd(duration), undefined, boundaries?.get(stream.type));
@@ -340,9 +339,10 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const transform = { window, shift: -start, rebaseDistance: precise };
   const assessment = precise ? assessCounterBeforeCrop(activity) : undefined;
   const sourceStreams = activity.getAllStreams();
-  const replacedSpeed = precise && !whole ? croppedSpeedOutputsToReplace(activity) : undefined;
+  const movement = precise ? nativeMovementCropBoundaries(activity, window, assessment) : undefined;
+  const replacedSpeed = movement && !whole ? croppedSpeedOutputsToReplace(activity, movement.support) : undefined;
   const retainedStreams = replacedSpeed?.size ? sourceStreams.filter(stream => !replacedSpeed.has(stream.type)) : sourceStreams;
-  const streams = cropStreams(activity, retainedStreams, transform, startDate, endDate, precise, assessment);
+  const streams = cropStreams(activity, retainedStreams, transform, startDate, endDate, precise, movement?.candidates);
 
   validateReplacements(retainedStreams, streams);
   const events = cropEvents(activity, window, clock);

@@ -571,9 +571,10 @@ function clippedPosition(left: DataPositionInterface, right: DataPositionInterfa
 
 /** Retain only the calculated boundary positions of already credible movement
  * intervals. The source stream retains all surviving original sample identities. */
-export function nativeMovementCropBoundaries(activity: ActivityInterface, window: RecordingWindow, rejected = counterMovementSource(activity) === 'geographic'): ReadonlyMap<string, MovementCrop> {
+export function nativeMovementCropBoundaries(activity: ActivityInterface, window: RecordingWindow, rejected = counterMovementSource(activity) === 'geographic') {
   const active = activeRecordingSegments(activity);
   const candidates = new Map<string, MovementCrop>();
+  const support = { counter: false, coordinates: false };
   const range = recordingTimeline(activity);
   const whole = range.start === window.start && range.end === window.end;
   const boundaries = [...new Set([window.start, window.end])];
@@ -661,6 +662,8 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
 
     if (whole) continue;
     cumulativeSteps(stream, active, { retainSteps: false, resolved, visitStep: (left, right) => {
+      if (type === DataDistance.type && Math.max(left.time, window.start) < Math.min(right.time, window.end)) support.counter = true;
+
       for (const time of boundaries) if (left.time < time && time < right.time) {
         const start = left.sample.value!, end = right.sample.value!;
 
@@ -681,19 +684,27 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
     resolve(latitude, recording.latitude, alternatives[0]);
     resolve(longitude, recording.longitude, alternatives[1]);
 
-    if (whole) return candidates;
+    if (whole) return { candidates, support };
     geographicMovement(activity, recording, active, { range, retainSteps: false, retainSamples: false, visitStep: (left, right) => {
+      let usable = Math.max(left.time, window.start) < Math.min(right.time, window.end);
+
       for (const time of boundaries) if (left.time < time && time < right.time) {
         const position = clippedPosition(left.position!, right.position!, fraction(left, right, time));
 
-        if (!position || !right.longitudeSample) continue;
+        if (!position || !right.longitudeSample) {
+          usable = false;
+          continue;
+        }
+
         append(DataLatitudeDegrees.type, time, position.latitudeDegrees, right.sample);
         append(DataLongitudeDegrees.type, time, position.longitudeDegrees, right.longitudeSample);
       }
+
+      support.coordinates ||= usable;
     } });
   }
 
-  return candidates;
+  return { candidates, support };
 }
 
 export interface NativeDistanceRecording {

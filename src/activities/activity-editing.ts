@@ -433,60 +433,88 @@ function movementSourceRemoved(attached: ReadonlySet<string>, source: string, be
     before.attached.has(source) && !before.generated.has(source) && !attached.has(source);
 }
 
+interface MovementOutputDependency {
+  type: string;
+  source: string;
+  disposition: 'available' | 'replaced' | 'removed' | 'detached';
+}
+
+/** Resolve each current output group before invalidating or retaining it.
+ * Explicit measurements in the edited family take precedence over a detached
+ * original source. A removed independent source permits regeneration. */
+function movementOutputDependency(activity: ActivityInterface, owner: ActivityState, type: string, attached: ReadonlySet<string>,
+  changes?: ReadonlySet<string>, before?: MovementBeforeEdit): MovementOutputDependency | undefined {
+  const source = movementOutputSource(owner, type);
+
+  if (!source || !generatedMovementOutputs(activity, owner, type).size) return undefined;
+
+  const counterReplaced = changes?.has(DataDistance.type) && movementSourceAvailable(owner, attached, DataDistance.type, changes);
+
+  const replaced = changes?.has(type) && movementSourceAvailable(owner, attached, type, changes) ||
+    type === DataSpeed.type && source !== DataSpeed.type && counterReplaced;
+
+  const disposition = replaced ? 'replaced' : movementSourceRemoved(attached, source, before) ? 'removed' :
+    movementSourceAvailable(owner, attached, source, changes) ? 'available' : 'detached';
+
+  return { type, source, disposition };
+}
+
 /** An omitted source retains authority while a generated output or summary
  * still depends on it. Do not build a competing movement stream. */
 export function retainsMovementOutput(activity: ActivityInterface, type: string, attached?: ReadonlySet<string>): boolean {
   const owner = states.get(activity);
-  const source = owner && movementOutputSource(owner, type);
 
-  return !!owner && !!source && !movementSourceAvailable(owner, attached ?? new Set(activity.getAllStreams().map(stream => stream.type)), source) &&
-    generatedMovementOutputs(activity, owner, type).size > 0;
+  return !!owner && movementOutputDependency(activity, owner, type, attached ?? new Set(activity.getAllStreams().map(stream => stream.type)))?.disposition === 'detached';
 }
 
-/** On a changed crop, regenerate the whole dependent speed family from an
- * available credible replacement when its preceding source was detached. */
-export function croppedSpeedOutputsToReplace(activity: ActivityInterface): ReadonlySet<string> {
+/** On a changed crop, regenerate the whole dependent speed family only from
+ * credible independent support inside the retained window. */
+export function croppedSpeedOutputsToReplace(activity: ActivityInterface, support: { counter: boolean; coordinates: boolean }): ReadonlySet<string> {
   const owner = states.get(activity);
 
-  if (!owner) return new Set();
+  if (!owner || !retainsMovementOutput(activity, DataSpeed.type)) return new Set();
   const attached = new Set(activity.getAllStreams().map(stream => stream.type));
+  const replacement = support.coordinates || support.counter && independentMovementSource(owner, DataDistance.type) && movementSourceAvailable(owner, attached, DataDistance.type);
 
-  if (!retainsMovementOutput(activity, DataSpeed.type, attached)) return new Set();
-
-  const replacement = movementSourceAvailable(owner, attached, 'coordinates') ||
-    independentMovementSource(owner, DataDistance.type) && movementSourceAvailable(owner, attached, DataDistance.type);
+  if (!replacement && !attached.has(DataSpeed.type) && [...owner.generatedStreams].some(type => speedDependentStreams.has(type) && attached.has(type)))
+    throw new RangeError('Cropping movement support requires an original native speed source');
 
   return new Set(replacement ? [...owner.generatedStreams].filter(type => speedDependentStreams.has(type)) : []);
 }
 
-/** Resolve retained movement dependencies from current generated outputs and
- * actual sources, including detached measurements and deliberate removals. */
 function movementSourceDecision(activity: ActivityInterface, owner: ActivityState, changes: ReadonlySet<string> = new Set(), before?: MovementBeforeEdit) {
   const streams = activity.getAllStreams(), attached = new Set(streams.map(stream => stream.type));
+  const dependencies: MovementOutputDependency[] = [];
 
-  if (disposedMovement(owner, streams, changes, before)) return { dependent: false };
-  let dependent = !!owner.counterMovement || !!owner.geographic?.outputs.length;
+  if (disposedMovement(owner, streams, changes, before)) return { dependent: false, dependencies };
 
   for (const type of independentMovementTypes) {
-    if (!generatedMovementOutputs(activity, owner, type).size) continue;
-    const source = movementOutputSource(owner, type);
+    const dependency = movementOutputDependency(activity, owner, type, attached, changes, before);
 
-    dependent ||= !!source || type === DataSpeed.type || movementSourceAvailable(owner, attached, type, changes);
-
-    if (!source || movementSourceAvailable(owner, attached, source, changes) || movementSourceRemoved(attached, source, before) ||
-      changes.has(type) && movementSourceAvailable(owner, attached, type, changes)) continue;
-    const label = source === 'coordinates' ? 'coordinates' : source === DataDistance.type ? 'distance' : source === DataGNSSDistance.type ? 'GNSS distance' : 'speed';
-
-    return { dependent, missing: `Changing movement support requires the original native ${label}` };
+    if (dependency) dependencies.push(dependency);
   }
 
-  return { dependent };
+  const unavailable = dependencies.find(item => item.disposition === 'detached');
+
+  const dependent = !!owner.counterMovement || !!owner.geographic?.outputs.length || dependencies.length > 0 || independentMovementTypes.some(type =>
+    (type === DataSpeed.type || movementSourceAvailable(owner, attached, type, changes)) && generatedMovementOutputs(activity, owner, type).size > 0);
+
+  const source = unavailable?.source;
+  const label = source === 'coordinates' ? 'coordinates' : source === DataDistance.type ? 'distance' : source === DataGNSSDistance.type ? 'GNSS distance' : 'speed';
+
+  return { dependent, dependencies, missing: unavailable && `Changing movement support requires the original native ${label}` };
 }
 
 /** Only actually disposed original movement inputs or calculated output streams retire movement wholesale. */
 function disposedMovement(owner: ActivityState, streams: readonly StreamInterface[], changes: ReadonlySet<string>, before?: MovementBeforeEdit): boolean {
-  return !streams.length && (GEOGRAPHIC_OUTPUT_TYPES.some(type => changes.has(type)) || coordinateSources.some(type => before?.attached.has(type) && changes.has(type)) ||
-    disposedGeneratedOutputs(owner, streams, changes, before?.generated, type => speedDependentStreams.has(type)));
+  if (streams.length) return false;
+  const attached = new Set<string>();
+
+  return independentMovementTypes.some(type => {
+    const source = movementOutputSource(owner, type);
+
+    return !!source && movementSourceRemoved(attached, source, before);
+  }) || disposedGeneratedOutputs(owner, streams, changes, before?.generated, type => speedDependentStreams.has(type) || GEOGRAPHIC_OUTPUT_TYPES.includes(type));
 }
 
 function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState, changed?: ReadonlySet<string>, before?: MovementBeforeEdit): string | undefined {
@@ -503,7 +531,7 @@ export function requireWholeMovementCropSources(activity: ActivityInterface): vo
 
 /** An actual source replacement retires its previous generation association.
  * Selection is calculation preparation, so it leaves retained ownership intact. */
-function retireMovementOwnership(activity: ActivityInterface, owner: ActivityState, changes: ReadonlySet<string>, before?: MovementBeforeEdit): void {
+function retireMovementOwnership(activity: ActivityInterface, owner: ActivityState, changes: ReadonlySet<string>, retainMovement: readonly string[], before?: MovementBeforeEdit): void {
   const coordinatesChanged = changes.has(DataLatitudeDegrees.type) || changes.has(DataLongitudeDegrees.type);
   const counterChanged = changes.has(DataDistance.type), speedChanged = changes.has(DataSpeed.type);
   const streams = activity.getAllStreams(), attached = new Set(streams.map(stream => stream.type));
@@ -521,9 +549,11 @@ function retireMovementOwnership(activity: ActivityInterface, owner: ActivitySta
   if (cleared) owner.movementSources = undefined;
   else if (owner.movementSources) owner.movementSources = owner.movementSources.filter(type => !movementSourceRemoved(attached, type, before));
 
-  if (owner.geographic && (coordinatesChanged && (coordinatesPresent || coordinatesRemoved) || cleared)) owner.geographic = { ...owner.geographic, outputs: [] };
-  else if (owner.geographic && (counterChanged || speedChanged || speedDisposed || changes.has(DataGNSSDistance.type))) {
-    const outputs = owner.geographic.outputs.filter(type => !changes.has(type) && !((counterChanged || speedDisposed) && type === DataSpeed.type));
+  if (owner.geographic) {
+    const retiredCoordinates = coordinatesChanged && (coordinatesPresent || coordinatesRemoved);
+
+    const outputs = cleared ? [] : owner.geographic.outputs.filter(type => retainMovement.includes(type) ||
+      !retiredCoordinates && !changes.has(type) && !((counterChanged || speedDisposed) && type === DataSpeed.type));
 
     owner.geographic = { ...owner.geographic, outputs };
   }
@@ -538,19 +568,13 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
   const owner = state(activity);
   const affected = affectedStreamAndStatTypes(changes);
 
-  const movementSource = changes.has(DataTimerTime.type) ? unavailableMovementSource(activity, owner, changes, before) : undefined;
-
-  if (movementSource) throw new RangeError(movementSource);
-  const attached = new Set(activity.getAllStreams().map(stream => stream.type));
+  const movement = movementSourceDecision(activity, owner, changes, before);
   const timingChanged = changes.has(DataTimerTime.type);
 
-  const retainMovement = timingChanged ? [] : independentMovementTypes.filter(type => {
-    const source = movementOutputSource(owner, type);
+  if (timingChanged && movement.missing) throw new RangeError(movement.missing);
+  const retainMovement = timingChanged ? [] : movement.dependencies.flatMap(item => item.disposition === 'detached' ? [item.type] : []);
 
-    return !!source && !movementSourceRemoved(attached, source, before) && retainsMovementOutput(activity, type, attached);
-  });
-
-  retireMovementOwnership(activity, owner, changes, before);
+  retireMovementOwnership(activity, owner, changes, retainMovement, before);
 
   withCalculationPreparation(activity, () => {
     for (const type of changes) owner.changed.add(type);

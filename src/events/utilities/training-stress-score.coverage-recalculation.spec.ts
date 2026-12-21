@@ -97,12 +97,13 @@ describe('explicit calculated NP reevaluation', () => {
     expect(activity.getStat(DataPowerNormalized.type)).toBeUndefined();
     expect(activity.getStat(DataPowerIntensityFactor.type)).toBeUndefined();
   });
-  it('recomputes calculated NP on explicit evaluation while the cached getter retains its previous result', async () => {
+  it('invalidates cached calculated score after a timer edit and recomputes NP on explicit evaluation', async () => {
     const activity = await file(() => undefined, { power: true });
     const before = ActivityUtilities.getTrainingStressScoreEvaluations(activity);
     expect(before.automatic.score).toBe(282.8);
     pauseFirstHalf(activity);
-    expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toBe(before);
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: null, score: null, reasons: ['calculation-unavailable'] });
+    expect(activity.getStat(DataPowerNormalized.type)).toBeUndefined();
     expect(evaluate(activity).automatic).toMatchObject({ method: 'POWER', score: 12.5 });
     expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(125);
     expect(activity.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(0.5);
@@ -127,11 +128,24 @@ describe('explicit calculated NP reevaluation', () => {
     expect(activity.getStat(DataPowerNormalized.type)).toBeUndefined();
     expect(activity.getStat(DataPowerIntensityFactor.type)).toBeUndefined();
   });
-  it.each([0, 42.5])('preserves imported score %s and its existing power summaries during explicit evaluation', async imported => {
+  it.each([0, 42.5])('preserves imported score %s and invalidates generated power summaries on a timer edit', async imported => {
     const activity = await file(() => undefined, { power: true, imported });
-    const np = activity.getStat(DataPowerNormalized.type);
+    expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBeGreaterThan(400);
     pauseFirstHalf(activity);
     expect(evaluate(activity).automatic).toMatchObject({ method: 'IMPORTED', score: imported });
+    expect(activity.getStat(DataPowerNormalized.type)).toBeUndefined();
+    activity.recalculate!();
+    expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(125);
+    expect(evaluate(activity).automatic).toMatchObject({ method: 'IMPORTED', score: imported });
+  });
+  it.each([0, 42.5])('preserves imported score %s and independently supplied NP during a timer edit', async imported => {
+    const activity = await file(() => undefined, { power: true, np: 200, imported });
+    const np = activity.getStat(DataPowerNormalized.type);
+
+    pauseFirstHalf(activity);
+    expect(evaluate(activity).automatic).toMatchObject({ method: 'IMPORTED', score: imported });
+    expect(activity.getStat(DataPowerNormalized.type)).toBe(np);
+    activity.recalculate!();
     expect(activity.getStat(DataPowerNormalized.type)).toBe(np);
   });
   it('recomputes caller-owned power streams after explicit replacement, preserving a new zero result', () => {

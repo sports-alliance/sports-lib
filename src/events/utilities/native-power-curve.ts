@@ -1,10 +1,10 @@
-import { acquisitionTimeAt, acquisitionZeroPosition, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
+import { acquisitionTimeAt, acquisitionZeroPosition, exactDecimal, scaledExactDecimal as scaled, type ExactDecimal } from '../../streams/recording-clock';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
-import { exactRatioAsNumber } from './exact-rational';
+import { exactRatioAsNumber } from '../../streams/exact-rational';
 import type { NativeMeasurementInterval, NativeMeasurementTiming } from './native-measurement-timing';
 import { ordinaryDurationOwners } from './native-measurement-support';
 import type { NativePowerCapacityWitness, PowerWitnessContribution } from '../../activities/activity-calculation-evidence';
-import { corroboratedPower, originalPowerKey, originalWork, type PowerProofPiece } from './power-capacity-proof';
+import { capacitySpikeAnchors, exactCapacitySpikeAnchors, corroboratedPower, originalPowerKey, originalWork, type ExactShortPowerAnchors, type PowerProofPiece } from './power-capacity-proof';
 
 /** An original identity can occupy several calculation pieces, but those pieces
  * never establish additional independent observations. */
@@ -218,10 +218,6 @@ export interface NativeCurveEffort {
   estimatedFtpWatts?: number;
 }
 
-function scaled(decimal: ExactDecimal, scale: number): bigint {
-  return decimal.coefficient * BigInt(`1${'0'.repeat(scale - decimal.scale)}`);
-}
-
 function roundFtpRatio(numerator: bigint, denominator: bigint): number {
   const scaledPower = numerator * BigInt(19), scaledDuration = denominator * BigInt(20);
 
@@ -238,9 +234,15 @@ export function estimatedFtpFromValue(watts: number): number {
 
 /** All effort comparisons use exact integer energy in a common time/power
  * scale. Ordinary integer clocks stay on the safe Number fast path. */
+interface NativeCurveCalculation {
+  efforts: NativeCurveEffort[];
+  shortAnchors?: ExactShortPowerAnchors;
+}
+
 function efforts<T extends ExactNumber>(runs: readonly ExactRun<T>[], durations: readonly number[], math: Arithmetic<T>, timeFactor: T,
-  powerScale: number): NativeCurveEffort[] {
+  powerScale: number): NativeCurveCalculation {
   const result: NativeCurveEffort[] = [];
+  const anchorEnergies: bigint[] = [], anchorWatts: number[] = [];
 
   for (const durationSeconds of durations) {
     if (!Number.isSafeInteger(durationSeconds) || durationSeconds <= 0) continue;
@@ -259,13 +261,30 @@ function efforts<T extends ExactNumber>(runs: readonly ExactRun<T>[], durations:
 
       if (durationSeconds === 1200 && energy > BigInt(0)) effort.estimatedFtpWatts = roundFtpRatio(energy, denominator);
       result.push(effort);
+
+      if (durationSeconds <= 3) {
+        anchorEnergies[durationSeconds - 1] = energy;
+        anchorWatts[durationSeconds - 1] = effort.powerWatts;
+      }
     }
   }
 
-  return result;
+  const [one, two, three] = anchorEnergies;
+
+  if (one !== undefined && two !== undefined && three !== undefined && (exactCapacitySpikeAnchors(one, two, three) || capacitySpikeAnchors(anchorWatts[0], anchorWatts[1], anchorWatts[2]))) {
+    const denominator = BigInt(timeFactor) * BigInt(1000) * BigInt(`1${'0'.repeat(powerScale)}`);
+
+    return { efforts: result, shortAnchors: { energies: [one.toString(), two.toString(), three.toString()], denominator: denominator.toString() } };
+  }
+
+  return { efforts: result };
 }
 
 export function nativeCurveEfforts(timing: NativeMeasurementTiming, durations: readonly number[]): NativeCurveEffort[] {
+  return nativeCurveCalculation(timing, durations).efforts;
+}
+
+export function nativeCurveCalculation(timing: NativeMeasurementTiming, durations: readonly number[]): NativeCurveCalculation {
   const runs = curveRuns(timing, curvePowerValues(timing));
 
   if (runs.every(run => run.times.every(Number.isSafeInteger) && run.watts.every(Number.isSafeInteger))) {
@@ -336,8 +355,38 @@ interface WitnessPiece extends PowerProofPiece {
 
 type WitnessWindow = Pick<NativePowerCapacityWitness, 'start' | 'contributions' | 'exactSupport'>;
 
+interface WitnessOwner { index: number; time: number; independent: boolean }
+
+function witnessOwners(timing: NativeMeasurementTiming): Map<NativeSample['id'], WitnessOwner> {
+  const positions = new Map<number | string, number>();
+  const conflicts = new Set<number | string>();
+  const verified = timing.sourceTiming?.acquisitionClock?.verified;
+
+  const positionKey = (sample: NativeSample) => {
+    const position = sample.evidence?.acquisitionPosition;
+
+    return position === undefined ? undefined : verified ? position : JSON.stringify([sample.evidence?.sourceId, sample.evidence?.segmentId, position]);
+  };
+
+  for (const point of timing.observations) {
+    const key = positionKey(point.sample);
+
+    if (key === undefined) continue;
+
+    if (verified && point.position !== point.sample.evidence?.acquisitionPosition) conflicts.add(key);
+
+    const previous = positions.get(key);
+
+    if (previous !== undefined && point.time !== previous) conflicts.add(key);
+    else positions.set(key, point.time);
+  }
+
+  return new Map(ordinaryDurationOwners(timing.observations, point => point.sample.validity).map((point, index) =>
+    [point.sample.id, { index, time: point.time, independent: !conflicts.has(positionKey(point.sample) ?? -1) }]));
+}
+
 /** Inspect just the original intervals touching a candidate winning second. */
-function witnessPieces(run: ExactRun<bigint> & { firstIndex: number }, timing: NativeMeasurementTiming, owners: ReadonlyMap<NativeSample['id'], { index: number; time: number }>,
+function witnessPieces(run: ExactRun<bigint> & { firstIndex: number }, timing: NativeMeasurementTiming, owners: ReadonlyMap<NativeSample['id'], WitnessOwner>,
   start: bigint, duration: bigint, denominator: bigint): WitnessPiece[] {
   const end = start + duration * denominator;
   let first = 0, last = run.watts.length;
@@ -357,7 +406,7 @@ function witnessPieces(run: ExactRun<bigint> & { firstIndex: number }, timing: N
     const clippedStart = left < start ? start : left, clippedEnd = right > end ? end : right;
     const owner = owners.get(sample.id);
 
-    if (!owner || sample.origin !== 'recorded' || sample.evidence?.timestampEdited) return [];
+    if (!owner?.independent || sample.origin !== 'recorded' || sample.evidence?.timestampEdited) return [];
     pieces.push({ interval, start: clippedStart, end: clippedEnd, observationIndex: owner.index, resolvedTime: owner.time, original: originalPowerKey(sample.id, sample.evidence?.sourceRecordId),
       watts: run.watts[index], work: (clippedEnd - clippedStart) * run.watts[index] });
   }
@@ -402,7 +451,7 @@ function interiorPlacement(left: readonly WitnessPiece[], right: readonly Witnes
 }
 
 function witnessWindow(pieces: readonly WitnessPiece[], energy: bigint, unitsPerMs: bigint): WitnessWindow | undefined {
-  if (!pieces.length || !corroboratedPower(pieces, energy)) return undefined;
+  if (!pieces.length || !corroboratedPower(pieces, energy) || pieces.some(piece => piece.interval.sample.evidence?.segmentId !== pieces[0].interval.sample.evidence?.segmentId)) return undefined;
 
   const contributions: PowerWitnessContribution[] = pieces.map(piece => {
     const { id, time, value, evidence } = piece.interval.sample;
@@ -429,7 +478,7 @@ export function corroboratedPowerWindow(timing: NativeMeasurementTiming, expecte
   });
 
   if (best <= BigInt(0) || expectedWatts !== undefined && exactRatioAsNumber(best, duration * BigInt(`1${'0'.repeat(powerScale)}`)) !== expectedWatts) return undefined;
-  const owners = new Map(ordinaryDurationOwners(timing.observations, point => point.sample.validity).map((point, index) => [point.sample.id, { index, time: point.time }]));
+  const owners = witnessOwners(timing);
   let witness: WitnessWindow | undefined;
 
   for (const run of exact) {

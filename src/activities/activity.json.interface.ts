@@ -9,6 +9,7 @@ import { SwimLengthJSONInterface } from '../swim-lengths/swim-length.json.interf
 import type { DiveSourceRecordsJSONInterface } from './dive-source-records';
 import type { ActivityRecordingTimeline } from './activity-recording-timeline';
 import type { RebuildableStreamJSON } from './activity-json-derived';
+import type { NativePowerCapacityCurveAssociation } from './activity-calculation-evidence';
 import type { ActivityCalculationStateJSON } from './activity-editing';
 import type { ActivityParsingOptionsInput } from './activity-parsing-options';
 
@@ -20,6 +21,8 @@ export interface ActivityRecordingJSON extends NativeStatMetadata {
   calculationState?: ActivityCalculationStateJSON;
   rebuildStreams?: RebuildableStreamJSON[];
   powerCurveShared?: true;
+  /** Independent exact short-power association for ratio-relevant generated native curves. */
+  powerCapacityCurve?: NativePowerCapacityCurveAssociation;
   fileActiveDuration?: number | null;
   recordedPoolHeartRate?: true;
   preparedDisplay?: true;

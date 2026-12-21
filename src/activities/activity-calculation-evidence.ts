@@ -1,5 +1,7 @@
-import { corroboratedPowerWindow, nativeCurveEfforts } from '../events/utilities/native-power-curve';
-import { capacitySpikeAnchors, validPowerCapacityProof } from '../events/utilities/power-capacity-proof';
+import { CapacityFingerprint } from '../events/utilities/capacity-fingerprint';
+import { isGeneratedStat } from '../stats/generated-stat-ownership';
+import { corroboratedPowerWindow, nativeCurveCalculation } from '../events/utilities/native-power-curve';
+import { exactAnchorDecision, validPowerCapacityProof, type ExactShortPowerAnchors } from '../events/utilities/power-capacity-proof';
 import { powerIntervals } from '../events/utilities/power-intervals';
 import type { NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 import { hasNativeRecording } from '../streams/stream-views';
@@ -74,6 +76,21 @@ export interface NativePowerCapacityWitness {
   readonly activeSegments?: readonly Readonly<RecordingWindow>[];
 }
 
+/** Independent association of a ratio-relevant generated native curve with
+ * its exact winning short efforts. This is native recording metadata, not a
+ * caller-settable calculation instruction. */
+export interface NativePowerCapacityCurveAssociation {
+  readonly evidenceVersion: 1;
+  readonly policyVersion: 1;
+  readonly activityStartDate: number;
+  readonly timeline: ActivityRecordingTimeline;
+  readonly recordingRevision: number;
+  readonly activeSegments: readonly Readonly<RecordingWindow>[];
+  readonly shortAnchors: { readonly energies: readonly [string, string, string]; readonly denominator: string };
+  readonly curveFingerprint: string;
+  readonly witnessFingerprint?: string;
+}
+
 /** Persisted calculation inputs. O11 witnesses retain the original contributors and exact calculation support. */
 export interface ActivityCalculationEvidence {
   readonly aggregations?: readonly NativeAggregationEvidence[];
@@ -86,6 +103,7 @@ interface ActivityInstructions {
 }
 
 const instructions = sharedWeakMap<ActivityInterface, ActivityInstructions>('native-calculation-instructions');
+const capacityCurves = sharedWeakMap<ActivityInterface, NativePowerCapacityCurveAssociation>('native-capacity-curve-associations');
 const emptyRanges: readonly ConfirmedPaceExclusion[] = Object.freeze([]);
 
 function replace(activity: ActivityInterface, value: ActivityInstructions): void {
@@ -173,18 +191,125 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
   return Object.freeze({ evidenceVersion, calculationVersion, family, provenance, validity, weighting, numerator, denominator, recordings, support });
 }
 
-/** Called only when generating a new native curve with the dual ratio trigger. */
-export function calculatePowerCapacityWitness(activity: ActivityInterface, timing: NativeMeasurementTiming, curve: readonly DataPowerCurvePoint[]): NativePowerCapacityWitness | undefined {
-  const anchors = [1, 2, 3].map(duration => curve.find(point => point.duration.getValue() === duration)?.power.getValue());
+function replaceCapacityCurve(activity: ActivityInterface, value?: NativePowerCapacityCurveAssociation): void {
+  journalWeakMap(capacityCurves, activity);
 
-  if (!capacitySpikeAnchors(anchors[0], anchors[1], anchors[2])) return undefined;
+  if (value) capacityCurves.set(activity, value);
+  else capacityCurves.delete(activity);
+}
+
+function ownedCapacityCurve(activity: ActivityInterface): readonly DataPowerCurvePoint[] | undefined {
+  const curve = activity.powerCurve;
+
+  return curve && curve === activity.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type) && isGeneratedStat(activity, DataPowerCurve.type) ? curve.getValue() : undefined;
+}
+
+function shortCurveWatts(curve: readonly DataPowerCurvePoint[]): readonly [number, number, number] {
+  const powerAt = (duration: number) => curve.find(point => point.duration.getValue() === duration)?.power.getValue() ?? NaN;
+
+  return [powerAt(1), powerAt(2), powerAt(3)];
+}
+
+function curveFingerprint(curve: readonly DataPowerCurvePoint[]): string {
+  const hash = new CapacityFingerprint();
+
+  for (const point of curve) {
+    hash.add('duration', point.duration.getValue());
+    hash.add('power', point.power.getValue());
+  }
+
+  return hash.digest('native-capacity-curve');
+}
+
+function witnessFingerprint(witness: NativePowerCapacityWitness): string {
+  const hash = new CapacityFingerprint();
+
+  hash.add('revision', witness.recordingRevision);
+  hash.add('units', witness.exactSupport?.unitsPerMs);
+  hash.add('boundaries', JSON.stringify(witness.exactSupport?.boundaries));
+
+  for (const item of witness.contributions) hash.add('contribution', JSON.stringify(copyProofContribution(item)));
+
+  return hash.digest('native-capacity-witness');
+}
+
+function capacityCurveDecision(activity: ActivityInterface, association: NativePowerCapacityCurveAssociation): boolean | undefined {
+  const curve = ownedCapacityCurve(activity), clock = recordingTimeline(activity);
+  const timeline = association.timeline;
+
+  if (!curve || association.evidenceVersion !== 1 || association.policyVersion !== 1 || association.activityStartDate !== +activity.startDate || !validRevision(association.recordingRevision) ||
+    !timeline || timeline.start !== clock.start || timeline.end !== clock.end || timeline.originFractionMs !== clock.originFractionMs || association.curveFingerprint !== curveFingerprint(curve)) return undefined;
+  const segments = activeRecordingSegments(activity);
+
+  if (!Array.isArray(association.activeSegments) || association.activeSegments.length !== segments.length || association.activeSegments.some((segment, index) => !segment || segment.start !== segments[index].start || segment.end !== segments[index].end)) return undefined;
+  requireRecordingRevision(activity, { type: DataPower.type, revision: association.recordingRevision });
+
+  return exactAnchorDecision(association.shortAnchors, shortCurveWatts(curve));
+}
+
+/** A current generated curve owns its independent exact ratio association. */
+export function nativePowerCapacityCurve(activity: ActivityInterface): NativePowerCapacityCurveAssociation | undefined {
+  const association = capacityCurves.get(activity);
+
+  try {
+    return association && capacityCurveDecision(activity, association) !== undefined ? association : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function freezeCapacityCurve(input: NativePowerCapacityCurveAssociation): NativePowerCapacityCurveAssociation {
+  const { evidenceVersion, policyVersion, activityStartDate, timeline, recordingRevision, activeSegments, shortAnchors, curveFingerprint, witnessFingerprint } = input;
+
+  return Object.freeze({ evidenceVersion, policyVersion, activityStartDate, recordingRevision, curveFingerprint, witnessFingerprint,
+    timeline: Object.freeze({ start: timeline.start, end: timeline.end, originFractionMs: timeline.originFractionMs }),
+    activeSegments: Object.freeze(activeSegments.map(segment => Object.freeze({ start: segment.start, end: segment.end }))),
+    shortAnchors: Object.freeze({ energies: Object.freeze([shortAnchors.energies[0], shortAnchors.energies[1], shortAnchors.energies[2]] as const), denominator: shortAnchors.denominator }) });
+}
+
+/** Native hydration verifies exact short energies against Power when present.
+ * A summary-only record retains this independent association after selection. */
+export function restorePowerCapacityCurve(activity: ActivityInterface, input: NativePowerCapacityCurveAssociation): void {
+  requireJSONRecord(input);
+  requireJSONArray(input.activeSegments);
+  const decision = capacityCurveDecision(activity, input);
+
+  if (decision === undefined || input.witnessFingerprint !== undefined && (String(input.witnessFingerprint) !== input.witnessFingerprint || !decision)) throw new RangeError('Invalid native power-capacity curve association');
   const stream = activity.getAllStreams().find(item => item.type === DataPower.type);
 
-  if (!stream || !isNativeStream(stream) || !hasNativeRecording(stream)) return undefined;
-  const window = corroboratedPowerWindow(timing, anchors[0]);
+  if (stream) {
+    if (!isNativeStream(stream) || !hasNativeRecording(stream)) throw new RangeError('Native power-capacity curve requires original Power');
+    const calculated = nativeCurveCalculation(powerIntervals(activity).timing, [1, 2, 3]).shortAnchors;
 
-  return window && { evidenceVersion: 1, policyVersion: 1, activityStartDate: +activity.startDate, timeline: recordingTimeline(activity),
-    recordingRevision: stream.getRecordingRevision(), curve: [anchors[0]!, anchors[1]!, anchors[2]!], durationMs: 1000, activeSegments: activeRecordingSegments(activity), ...window };
+    if (!calculated || calculated.denominator !== input.shortAnchors.denominator || calculated.energies.some((energy, index) => energy !== input.shortAnchors.energies[index])) throw new RangeError('Stale native power-capacity short anchors');
+  }
+
+  replaceCapacityCurve(activity, freezeCapacityCurve(input));
+}
+
+/** Record only ratio-relevant generated native curves. Even a triggering curve
+ * with no qualifying witness retains its independently calculated decision. */
+export function calculatePowerCapacityWitness(activity: ActivityInterface, timing: NativeMeasurementTiming, curve: readonly DataPowerCurvePoint[],
+  shortAnchors?: ExactShortPowerAnchors): NativePowerCapacityWitness | undefined {
+  const stream = shortAnchors && activity.getAllStreams().find(item => item.type === DataPower.type);
+
+  if (!shortAnchors || !stream || !isNativeStream(stream) || !hasNativeRecording(stream)) {
+    if (capacityCurves.has(activity)) replaceCapacityCurve(activity);
+
+    return undefined;
+  }
+
+  const anchors = shortCurveWatts(curve), trigger = exactAnchorDecision(shortAnchors, anchors);
+
+  const association = { evidenceVersion: 1 as const, policyVersion: 1 as const, activityStartDate: +activity.startDate, timeline: recordingTimeline(activity),
+    recordingRevision: stream.getRecordingRevision(), activeSegments: activeRecordingSegments(activity) };
+
+  const window = trigger ? corroboratedPowerWindow(timing, anchors[0]) : undefined;
+  const witness: NativePowerCapacityWitness | undefined = window && { ...association, curve: anchors, durationMs: 1000, ...window };
+
+  replaceCapacityCurve(activity, freezeCapacityCurve({ ...association, shortAnchors, curveFingerprint: curveFingerprint(curve), witnessFingerprint: witness && witnessFingerprint(witness) }));
+
+  return witness;
 }
 
 function copyProofContribution(item: PowerWitnessContribution): PowerWitnessContribution {
@@ -194,7 +319,10 @@ function copyProofContribution(item: PowerWitnessContribution): PowerWitnessCont
 }
 
 function copyExactWitness(activity: ActivityInterface, witness: NativePowerCapacityWitness): NativePowerCapacityWitness {
-  if (!validPowerCapacityProof(witness)) throw new RangeError('Invalid power-capacity proof');
+  const association = nativePowerCapacityCurve(activity);
+  const trigger = association && exactAnchorDecision(association.shortAnchors, witness.curve);
+
+  if (trigger !== true || !validPowerCapacityProof(witness, association!.shortAnchors)) throw new RangeError('Invalid power-capacity proof');
   const contributions = Object.freeze(witness.contributions.map(copyProofContribution));
   const support = witness.exactSupport!;
   const exactSupport = Object.freeze({ unitsPerMs: support.unitsPerMs, boundaries: Object.freeze([...support.boundaries]) });
@@ -204,10 +332,9 @@ function copyExactWitness(activity: ActivityInterface, witness: NativePowerCapac
   if (stream) {
     if (!isNativeStream(stream) || !hasNativeRecording(stream)) throw new RangeError('Power-capacity proof requires original measurements');
     const timing = powerIntervals(activity).timing;
-    const anchors = nativeCurveEfforts(timing, [1, 2, 3]);
     const calculated = corroboratedPowerWindow(timing, witness.curve[0]);
 
-    if (anchors.length !== 3 || anchors.some((effort, index) => effort.powerWatts !== witness.curve[index]) || !calculated ||
+    if (!calculated ||
       calculated.start !== witness.start || JSON.stringify(calculated.exactSupport) !== JSON.stringify(exactSupport) ||
       JSON.stringify(calculated.contributions.map(copyProofContribution)) !== JSON.stringify(contributions)) throw new RangeError('Power-capacity proof does not match the original winning effort');
   }
@@ -237,8 +364,12 @@ function validateWitnessAssociation(activity: ActivityInterface, witness: Native
   if (!segments.some(segment => segment.start <= start && segment.end >= end)) throw new RangeError('Power witness crosses a timer pause');
   requireRecordingRevision(activity, { type: DataPower.type, revision: recordingRevision });
 
-  if (witness.exactSupport !== undefined && (!Array.isArray(witness.activeSegments) || witness.activeSegments.length !== segments.length ||
-    witness.activeSegments.some((segment, index) => !segment || segment.start !== segments[index].start || segment.end !== segments[index].end))) throw new RangeError('Stale power-capacity timer association');
+  if (witness.exactSupport !== undefined) {
+    const association = nativePowerCapacityCurve(activity);
+
+    if (!association || association.recordingRevision !== recordingRevision || !association.witnessFingerprint || association.witnessFingerprint !== witnessFingerprint(witness) ||
+      !Array.isArray(witness.activeSegments) || witness.activeSegments.length !== segments.length || witness.activeSegments.some((segment, index) => !segment || segment.start !== segments[index].start || segment.end !== segments[index].end)) throw new RangeError('Stale power-capacity witness association');
+  }
 }
 
 function copyWitness(activity: ActivityInterface, witness: NativePowerCapacityWitness): NativePowerCapacityWitness {
@@ -368,6 +499,7 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
 /** Invalidate affected evidence even if the new recording or timer already
  * makes the previous proof unobservable through its public accessor. */
 export function invalidateCalculationEvidence(activity: ActivityInterface, affectedTypes: ReadonlySet<string>, timingChanged: boolean): void {
+  if ((timingChanged || affectedTypes.has(DataPower.type)) && capacityCurves.has(activity)) replaceCapacityCurve(activity);
   const evidence = instructions.get(activity)?.calculationEvidence;
 
   if (!evidence) return;
@@ -380,10 +512,15 @@ export function invalidateCalculationEvidence(activity: ActivityInterface, affec
 }
 
 /** Capture the immutable inputs before replacing a target recording. Crops and shifts require new calculation evidence. */
-export function prepareCalculationInstructions(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface) => void {
+export function prepareCalculationInstructions(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface, clone: boolean) => void {
   const prior = instructions.get(source);
+  const association = nativePowerCapacityCurve(source);
+  const sourceEvidence = calculationEvidence(source);
 
-  return target => {
+  return (target, clone) => {
+    if (clone && association) replaceCapacityCurve(target, association);
+    else if (transform && capacityCurves.has(target)) replaceCapacityCurve(target);
+
     if (!prior) {
       replace(target, {});
 
@@ -398,7 +535,10 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
       return end > start ? [{ start: shiftRecordingTime(start, transform.shift), end: shiftRecordingTime(end, transform.shift) }] : [];
     }) : ranges;
 
-    const evidence = !transform && +target.startDate === +source.startDate ? prior.calculationEvidence : undefined;
-    replace(target, { confirmedPaceExclusions: copyRanges(shifted, recordingTimeline(target)), calculationEvidence: evidence });
+    const evidence = !transform && +target.startDate === +source.startDate ? sourceEvidence : undefined;
+    let retained = evidence;
+
+    if (!clone && evidence?.powerCapacityWitness?.exactSupport) retained = evidence.aggregations?.length ? { aggregations: evidence.aggregations } : undefined;
+    replace(target, { confirmedPaceExclusions: copyRanges(shifted, recordingTimeline(target)), calculationEvidence: retained });
   };
 }

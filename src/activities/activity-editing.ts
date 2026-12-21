@@ -256,7 +256,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
   return (target, terminal, clone) => {
     const owner = state(target);
-    retainInstructions(target);
+    retainInstructions(target, clone);
     owner.generatedStreams = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.rrHeartRateSelected = selected;
     const time = boundary?.time === undefined ? undefined : shiftRecordingTime(boundary.time, transform?.shift ?? 0);

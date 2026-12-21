@@ -1,13 +1,34 @@
 import type { NativePowerCapacityWitness, PowerWitnessContribution } from '../../activities/activity-calculation-evidence';
 import { compareProducts, exactDecimal } from '../../streams/recording-clock';
 import { validSampleId } from '../../streams/recording-json';
-import { exactRatioAsNumber } from './exact-rational';
+import { exactRatioAsNumber } from '../../streams/exact-rational';
 import type { SampleId } from '../../streams/native-stream';
 
 /** The existing capacity-only dual ratio trigger. */
 export function capacitySpikeAnchors(one: number | undefined, two: number | undefined, three: number | undefined): boolean {
   return one !== undefined && two !== undefined && three !== undefined && Number.isFinite(one) && Number.isFinite(two) && Number.isFinite(three) &&
     one > 0 && two > 0 && three > 0 && compareProducts(one, 5, two, 9) >= 0 && compareProducts(one, 2, three, 5) >= 0;
+}
+
+/** Exact winning energies for 1, 2 and 3 seconds, expressed in the same
+ * integer time/power unit. The denominator converts the one-second energy to watts. */
+export interface ExactShortPowerAnchors {
+  readonly energies: readonly [string, string, string];
+  readonly denominator: string;
+}
+
+export function exactCapacitySpikeAnchors(one: bigint, two: bigint, three: bigint): boolean {
+  return one > BigInt(0) && two > BigInt(0) && three > BigInt(0) && one * BigInt(10) >= two * BigInt(9) && one * BigInt(6) >= three * BigInt(5);
+}
+
+/** Validate the preserved common unit and its numeric anchor association. */
+export function exactAnchorDecision(anchor: ExactShortPowerAnchors, curve: readonly number[]): boolean | undefined {
+  if (!anchor || !Array.isArray(anchor.energies) || anchor.energies.length !== 3 || !anchor.energies.every(isUnsignedInteger) || !isUnsignedInteger(anchor.denominator)) return undefined;
+  const denominator = BigInt(anchor.denominator), [one, two, three] = anchor.energies.map(value => BigInt(value));
+
+  if (denominator <= BigInt(0) || curve.length !== 3 || [one, two, three].some((energy, index) => exactRatioAsNumber(energy, denominator * BigInt(index + 1)) !== curve[index])) return undefined;
+
+  return exactCapacitySpikeAnchors(one, two, three);
 }
 
 export function originalPowerKey(id: SampleId, sourceRecordId?: number): string {
@@ -49,11 +70,12 @@ export function corroboratedPower(pieces: readonly PowerProofPiece[], energy: bi
 /** Validate the self-contained proof before allowing a summary-only witness to
  * affect capacity fitting. Underlying recordings, when present, are checked
  * against the native winning-window calculation by the activity. */
-export function validPowerCapacityProof(witness: NativePowerCapacityWitness): boolean {
+export function validPowerCapacityProof(witness: NativePowerCapacityWitness, anchors?: ExactShortPowerAnchors): boolean {
   const support = witness?.exactSupport;
+  const trigger = anchors ? exactAnchorDecision(anchors, witness.curve) : capacitySpikeAnchors(witness?.curve?.[0], witness?.curve?.[1], witness?.curve?.[2]);
 
   if (!support || witness.evidenceVersion !== 1 || witness.policyVersion !== 1 || witness.durationMs !== 1000 ||
-    !Array.isArray(witness.curve) || witness.curve.length !== 3 || !capacitySpikeAnchors(witness.curve[0], witness.curve[1], witness.curve[2]) ||
+    !Array.isArray(witness.curve) || witness.curve.length !== 3 || !trigger ||
     !Number.isSafeInteger(witness.activityStartDate) || !Number.isSafeInteger(witness.recordingRevision) || witness.recordingRevision < 0 ||
     !witness.timeline || !Number.isFinite(witness.timeline.start) || !Number.isFinite(witness.timeline.end) ||
     witness.timeline.start < 0 || witness.timeline.end < witness.timeline.start || !Number.isFinite(witness.timeline.originFractionMs) ||
@@ -83,7 +105,7 @@ export function validPowerCapacityProof(witness: NativePowerCapacityWitness): bo
   for (const [index, piece] of witness.contributions.entries()) {
     if (!validSampleId(piece.id) || !Number.isFinite(piece.time) || piece.origin !== 'recorded' ||
       piece.sourceId !== undefined && String(piece.sourceId) !== piece.sourceId || piece.sensorId !== undefined && String(piece.sensorId) !== piece.sensorId ||
-      piece.segmentId !== undefined && !validSampleId(piece.segmentId) ||
+      piece.segmentId !== undefined && !validSampleId(piece.segmentId) || piece.segmentId !== witness.contributions[0].segmentId ||
       piece.sourceRecordId !== undefined && (!Number.isSafeInteger(piece.sourceRecordId) || piece.sourceRecordId < 0) ||
       piece.curveWatts !== undefined && piece.curveWatts !== 0 || !Number.isSafeInteger(piece.observationIndex) || piece.observationIndex! < 0 ||
       !Number.isFinite(piece.resolvedTime ?? piece.time) || ticks[index + 1] <= ticks[index] ||
@@ -92,7 +114,8 @@ export function validPowerCapacityProof(witness: NativePowerCapacityWitness): bo
     const location = locations.get(resolved), owner = indexes.get(piece.observationIndex!);
 
     if (owner !== undefined && owner !== piece.id || location !== undefined && location !== piece.observationIndex || prior && (prior.observationIndex !== piece.observationIndex ||
-      prior.time !== piece.time || prior.resolvedTime !== piece.resolvedTime || prior.watts !== piece.watts || prior.sourceRecordId !== piece.sourceRecordId)) return false;
+      prior.time !== piece.time || prior.resolvedTime !== piece.resolvedTime || prior.watts !== piece.watts || prior.sourceRecordId !== piece.sourceRecordId ||
+      prior.curveWatts !== piece.curveWatts || prior.sourceId !== piece.sourceId || prior.sensorId !== piece.sensorId)) return false;
     seen.set(piece.id, piece);
     locations.set(resolved, piece.observationIndex!);
     indexes.set(piece.observationIndex!, piece.id);
@@ -102,7 +125,14 @@ export function validPowerCapacityProof(witness: NativePowerCapacityWitness): bo
     pieces.push({ original: originalPowerKey(piece.id, piece.sourceRecordId), observationIndex: piece.observationIndex!, watts, work });
   }
 
-  return exactRatioAsNumber(energy, duration * BigInt(`1${'0'.repeat(scale)}`)) === witness.curve[0] && corroboratedPower(pieces, energy);
+  const ordered = [...seen.values()].sort((left, right) => left.observationIndex! - right.observationIndex!);
+
+  if (ordered.some((piece, index) => index > 0 && (piece.resolvedTime ?? piece.time) <= (ordered[index - 1].resolvedTime ?? ordered[index - 1].time))) return false;
+
+  const denominator = duration * BigInt(`1${'0'.repeat(scale)}`);
+  const winningEnergy = anchors ? energy * BigInt(anchors.denominator) === BigInt(anchors.energies[0]) * denominator : exactRatioAsNumber(energy, denominator) === witness.curve[0];
+
+  return winningEnergy && corroboratedPower(pieces, energy);
 }
 
 function isUnsignedInteger(value: unknown): value is string {

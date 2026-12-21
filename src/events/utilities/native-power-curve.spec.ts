@@ -1,5 +1,6 @@
 import { Activity } from '../../activities/activity';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityTypes } from '../../activities/activity.types';
 import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
@@ -14,8 +15,9 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { DataWeight } from '../../data/data.weight';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
+import { nativePowerCapacityCurve } from '../../activities/activity-calculation-evidence';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
-import { exactRatioAsNumber } from './exact-rational';
+import { exactRatioAsNumber } from '../../streams/exact-rational';
 import { ActivityUtilities } from './activity.utilities';
 import { corroboratedPowerWindow, nativeCurveEfforts } from './native-power-curve';
 import { capacitySpikeAnchors, validPowerCapacityProof } from './power-capacity-proof';
@@ -409,7 +411,7 @@ it('persists an interior-only winning witness on an independently supported shor
   const proof = context.sourceContext.calculationEvidence.powerCapacityWitness;
 
   proof.contributions[0].observationIndex++;
-  expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('power-capacity proof');
+  expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Stale power-capacity witness association');
 });
 
 it('does not corroborate observations separated by invalid data or a timer stop', () => {
@@ -422,4 +424,130 @@ it('does not corroborate observations separated by invalid data or a timer stop'
   missing.getStream(DataPower.type).updateSample!(10, null, 'invalid');
   expect(corroboratedPowerWindow(powerIntervals(paused).timing)).toBeUndefined();
   expect(corroboratedPowerWindow(powerIntervals(missing).timing)).toBeUndefined();
+});
+
+
+function rejectedAnchors(a: ActivityInterface, owned = true): number {
+  const source = { sourceId: 'synthetic', activityType: a.type, date: '1970-01-01', powerCurve: a.powerCurve!.getValue(), activity: owned ? a : undefined };
+
+  return buildPowerDurationEnvelope([source], { effectiveDate: '1970-01-02' }).rejectedShortPowerSpikePointCount;
+}
+
+it.each([3, 6, 9, 19, 30, 60, 90, 100])('retains the inclusive exact native dual trigger at %s Hz through selective summary reopening', rate => {
+  const q = rate + 3;
+  const energies = [45 * q, 5 * q, 4 * q];
+  const values = energies.flatMap(total => [total - rate + 1, ...Array(rate - 1).fill(1)]);
+
+  const a = activity(3000, values.map((value, acquisitionPosition) => ({ time: Math.round(acquisitionPosition * 1000 / rate), value, evidence: { acquisitionPosition } })),
+    { timestampPrecisionMs: 1, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: rate } });
+
+  generate(a);
+  expect(a.getCalculationEvidence()?.powerCapacityWitness).toBeUndefined();
+  expect(a.toJSON().recording?.powerCapacityCurve?.shortAnchors).toBeDefined();
+  expect(rejectedAnchors(a)).toBe(3);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+  const summary = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+  expect(selected.getAllStreams().some(stream => stream.type === DataPower.type)).toBe(false);
+  expect(rejectedAnchors(selected)).toBe(3);
+  expect(rejectedAnchors(summary)).toBe(3);
+});
+
+it('retains exact native anchors just below the trigger even when the displayed curve rounds to both thresholds', () => {
+  const a = activity(3000, intervals([{ watts: 900, durationMs: 500 }, { watts: 900, durationMs: 500 },
+    { watts: 100.00000000000001, durationMs: 1000 }, { watts: 80, durationMs: 1000 }]));
+
+  generate(a);
+  expect(a.powerCurve?.getValue().slice(0, 3).map(point => point.power.getValue())).toEqual([900, 500, 360]);
+  expect(a.getCalculationEvidence()?.powerCapacityWitness).toBeUndefined();
+  expect(rejectedAnchors(a, false)).toBe(3);
+  expect(rejectedAnchors(a)).toBe(0);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(rejectedAnchors(restored)).toBe(0);
+});
+
+it('uses the same rational terminal projection for native support and a fractional witness', () => {
+  const a = activity(0.2 + 16000 / 3, Array.from({ length: 16 }, (_, acquisitionPosition) => ({ time: Math.round(0.2 + acquisitionPosition * 1000 / 3),
+    value: acquisitionPosition >= 13 ? 800 : 0, evidence: { acquisitionPosition } })),
+  { timestampPrecisionMs: 1, acquisitionClock: { verified: true, startOffsetMs: 0.2, periodNumeratorMs: 1000, periodDenominator: 3 } });
+
+  generate(a);
+  const witness = a.getCalculationEvidence()?.powerCapacityWitness;
+
+  expect(witness).toBeDefined();
+  expect(witness!.contributions[witness!.contributions.length - 1].end).toBeLessThanOrEqual(a.getRecordingTimeline().end);
+  expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON()))).getCalculationEvidence!()?.powerCapacityWitness).toEqual(witness);
+});
+
+it('rejects a conflicting acquisition identity while accepting distinct verified positions on rounded tied timestamps', () => {
+  const conflicting = activity(6000, Array.from({ length: 12 }, (_, index) => ({ time: index * 500, value: index === 4 || index === 5 ? 900 : 0,
+    evidence: { acquisitionPosition: index === 5 ? 4 : index } })), { timestampPrecisionMs: 1,
+    acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 2 } });
+
+  const genuineTies = activity(6000, Array.from({ length: 24 }, (_, index) => ({ time: Math.round(index / 4) * 1000, value: index >= 8 && index < 12 ? genuine[index - 8] : 0,
+    evidence: { acquisitionPosition: index } })), { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 4 } });
+
+  expect(corroboratedPowerWindow(powerIntervals(conflicting).timing)).toBeUndefined();
+  generate(conflicting);
+  generate(genuineTies);
+  expect(conflicting.getCalculationEvidence()?.powerCapacityWitness).toBeUndefined();
+  expect(genuineTies.getCalculationEvidence()?.powerCapacityWitness?.contributions).toHaveLength(4);
+  expect(rejectedAnchors(genuineTies)).toBe(0);
+});
+
+it('rejects contradictory summary-only proof chronology and segment membership', () => {
+  const a = burstActivity(genuine, spike);
+
+  generate(a);
+  const witness = a.getCalculationEvidence()!.powerCapacityWitness!, exact = nativePowerCapacityCurve(a)!.shortAnchors;
+  const summary = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+  const reversed = { ...witness, contributions: witness.contributions.map((piece, index) => ({ ...piece, observationIndex: witness.contributions[witness.contributions.length - 1 - index].observationIndex })) };
+  const segments = { ...witness, contributions: witness.contributions.map((piece, index) => ({ ...piece, segmentId: index })) };
+
+  expect(validPowerCapacityProof(reversed, exact)).toBe(false);
+  expect(validPowerCapacityProof(segments, exact)).toBe(false);
+
+  for (const proof of [reversed, segments]) {
+    const wire = JSON.parse(JSON.stringify(summary.toJSON()));
+
+    wire.streams.find((stream: { role?: string }) => stream.role === 'source-context').sourceContext.calculationEvidence.powerCapacityWitness = proof;
+    expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Stale power-capacity witness association');
+  }
+});
+
+it('cannot attach an earlier qualifying witness to a recalculated summary with the same short-curve values', () => {
+  const a = burstActivity(genuine, spike);
+  const select = (source: ActivityInterface) => EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+
+  generate(a);
+  const earlier = select(a), witness = earlier.getCalculationEvidence!()!.powerCapacityWitness!;
+
+  a.getStream(DataPower.type).updateSample!(witness.contributions[0].id, 799);
+  a.recalculate();
+  const later = select(a);
+
+  expect(later.powerCurve?.getValue().slice(0, 3).map(point => point.power.getValue())).toEqual(witness.curve);
+  expect(rejectedAnchors(later)).toBe(3);
+  expect(() => later.setCalculationEvidence!(earlier.getCalculationEvidence!())).toThrow('Stale power-capacity witness association');
+  later.transferStreamsFrom!(earlier);
+  expect(later.getCalculationEvidence!()?.powerCapacityWitness).toBeUndefined();
+  expect(rejectedAnchors(later)).toBe(3);
+  expect(rejectedAnchors(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(later.toJSON()))))).toBe(3);
+  expect(rejectedAnchors(earlier.clone!())).toBe(0);
+});
+
+it('requires the current shared generated curve even when the replacement has the same short anchors', () => {
+  const a = burstActivity(genuine, spike), replacement = burstActivity(spike);
+
+  generate(a);
+  generate(replacement);
+  expect(rejectedAnchors(a)).toBe(0);
+  expect(replacement.powerCurve?.getValue().slice(0, 3).map(point => point.power.getValue())).toEqual(a.getCalculationEvidence()?.powerCapacityWitness?.curve);
+  a.powerCurve = replacement.powerCurve;
+  expect(rejectedAnchors(a)).toBe(3);
+  expect(a.getCalculationEvidence()?.powerCapacityWitness).toBeUndefined();
+  expect(rejectedAnchors(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON()))))).toBe(3);
+  a.addStat(a.powerCurve!);
+  expect(rejectedAnchors(a)).toBe(3);
 });

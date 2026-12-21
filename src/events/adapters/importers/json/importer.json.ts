@@ -1,5 +1,5 @@
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries } from '../../../../stats/native-stat-metadata';
-import { storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
+import { restorePowerCapacityCurve, storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
 import { setRecordingTimeline, restoreRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
@@ -406,7 +406,7 @@ export class EventImporterJSON {
     let sourceContext: StreamJSONInterface['sourceContext'];
     withCalculationPreparation(activity, () => {
       if (native) {
-        const restored = this.restoreNativeActivityStreams(activity, json.streams, selection);
+        const restored = this.restoreNativeActivityStreams(activity, json.streams, selection, !!recording?.powerCapacityCurve);
         nativeMembers = Array.from(restored.revisions.keys());
         revisions = restored.revisions;
         sourceContext = restored.context;
@@ -447,6 +447,10 @@ export class EventImporterJSON {
         if (recording.rebuildStreams?.length) withImportedSensorFillTimes(activity, () => activity.restoreStreamOrder(restoreRebuildableStreams(activity, order, selection?.importAllowSet)));
       }
 
+      if (recording?.generatedStatTypes) restoreGeneratedStatTypes(activity, recording.generatedStatTypes.filter(type => !!activity.getStat(type)));
+
+      if (recording?.powerCapacityCurve !== undefined) restorePowerCapacityCurve(activity, recording.powerCapacityCurve);
+
       if (sourceContext?.calculationEvidence !== undefined) {
         storeCalculationEvidence(activity, sourceContext.calculationEvidence);
         validateDeclaredEvidenceRevisions(sourceContext.calculationEvidence, revisions);
@@ -454,8 +458,6 @@ export class EventImporterJSON {
     });
 
     if (recording) {
-      if (recording.generatedStatTypes) restoreGeneratedStatTypes(activity, recording.generatedStatTypes.filter(type => !!activity.getStat(type)));
-
       if (recording.calculationState) restoreActivityCalculationState(activity, recording.calculationState, !!selection || !activity.getAllStreams().length);
     }
 
@@ -468,7 +470,7 @@ export class EventImporterJSON {
     return activity;
   }
 
-  private static restoreNativeActivityStreams(activity: ActivityInterface, input: ActivityJSONInterface['streams'], selection: StreamSelection | null): NativeStreamHydration {
+  private static restoreNativeActivityStreams(activity: ActivityInterface, input: ActivityJSONInterface['streams'], selection: StreamSelection | null, capacityCurve: boolean): NativeStreamHydration {
     if (input === undefined) return { revisions: new Map() };
 
     if (!Array.isArray(input)) throw new TypeError('Native activity streams must be an array');
@@ -511,7 +513,7 @@ export class EventImporterJSON {
     const witness = context?.calculationEvidence?.powerCapacityWitness;
 
     for (const stream of primary) {
-      if (selection && !selection.importAllowSet.has(stream.type) && !(witness && stream.type === DataPower.type)) {
+      if (selection && !selection.importAllowSet.has(stream.type) && !((witness || capacityCurve) && stream.type === DataPower.type)) {
         if (selectedHR && stream.type === DataIBI.type && stream.recording?.kind === 'raw-ibi') {
           const beats = this.getStreamFromJSON(stream);
 

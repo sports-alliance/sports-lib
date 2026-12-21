@@ -1,8 +1,9 @@
+import { CapacityFingerprint } from './capacity-fingerprint';
 import { ActivityTypesHelper, type ActivityTypes } from '../../activities/activity.types';
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { calculationEvidence } from '../../activities/activity-calculation-evidence';
+import { calculationEvidence, nativePowerCapacityCurve } from '../../activities/activity-calculation-evidence';
 import { DataPowerCurve, type DataPowerCurvePoint } from '../../data/data.power-curve';
-import { capacitySpikeAnchors } from './power-capacity-proof';
+import { capacitySpikeAnchors, exactAnchorDecision } from './power-capacity-proof';
 import type { PowerCurveSampleLike } from './power-curve-sampling';
 import type { ThreeParameterCriticalPowerModel } from './three-dimensional-impulse-response';
 
@@ -609,7 +610,10 @@ function normalizePowerCurve(pointsInput: readonly PowerCurveSampleLike[], date:
 
   const one = strongestByDuration.get(1), two = strongestByDuration.get(2), three = strongestByDuration.get(3);
 
-  const rejectedShortPowerSpikePointCount = capacitySpikeAnchors(one, two, three) && !qualifyingWitness(activity, pointsInput, date, activityType, [one!, two!, three!])
+  const nativeDecision = ownedShortPowerDecision(activity, pointsInput, date, activityType, [one!, two!, three!]);
+  const triggered = nativeDecision?.trigger ?? capacitySpikeAnchors(one, two, three);
+
+  const rejectedShortPowerSpikePointCount = triggered && !nativeDecision?.qualified
     ? normalizedPoints.filter(point => point.durationSeconds <= 3).length
     : 0;
   return {
@@ -621,19 +625,23 @@ function normalizePowerCurve(pointsInput: readonly PowerCurveSampleLike[], date:
   };
 }
 
-function qualifyingWitness(activity: ActivityInterface | undefined, points: readonly PowerCurveSampleLike[], date: string | null, type: ActivityTypes | null,
-  anchors: readonly number[]): boolean {
-  if (!activity || !date || !type) return false;
+function ownedShortPowerDecision(activity: ActivityInterface | undefined, points: readonly PowerCurveSampleLike[], date: string | null, type: ActivityTypes | null,
+  anchors: readonly number[]): { trigger: boolean; qualified: boolean } | undefined {
+  if (!activity || !date || !type) return undefined;
 
   try {
     const curve = activity.powerCurve ?? activity.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
 
-    if (curve?.getValue() !== points || normalizeActivityType(activity.type) !== type || activity.startDate.toISOString().slice(0, 10) !== date) return false;
-    const witness = calculationEvidence(activity)?.powerCapacityWitness;
+    if (curve?.getValue() !== points || normalizeActivityType(activity.type) !== type || activity.startDate.toISOString().slice(0, 10) !== date) return undefined;
+    const association = nativePowerCapacityCurve(activity);
+    const trigger = association && exactAnchorDecision(association.shortAnchors, anchors);
 
-    return !!witness?.exactSupport && witness.curve.every((watts, index) => watts === anchors[index]);
+    if (trigger === undefined) return undefined;
+    const witness = trigger ? calculationEvidence(activity)?.powerCapacityWitness : undefined;
+
+    return { trigger, qualified: !!witness?.exactSupport && witness.curve.every((watts, index) => watts === anchors[index]) };
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -1047,36 +1055,6 @@ function calculateCapacityFingerprint(
     });
   });
   return hash.digest();
-}
-
-class CapacityFingerprint {
-  private first = 0x811c9dc5;
-  private second = 0x9e3779b9;
-
-  add(label: string, value: unknown): void {
-    const encodedValue =
-      typeof value === 'number' && Number.isFinite(value)
-        ? `n:${value};`
-        : `s:${String(value).length}:${String(value)};`;
-    this.update(`${label.length}:${label}${encodedValue}`);
-  }
-
-  digest(): string {
-    return `three-dimensional-capacity:${toHex(this.first)}${toHex(this.second)}`;
-  }
-
-  private update(value: string): void {
-    for (let index = 0; index < value.length; index += 1) {
-      const code = value.charCodeAt(index);
-      this.first = Math.imul(this.first ^ code, 0x01000193);
-      this.second = Math.imul(this.second ^ code, 0x85ebca6b);
-      this.second ^= this.second >>> 13;
-    }
-  }
-}
-
-function toHex(value: number): string {
-  return (value >>> 0).toString(16).padStart(8, '0');
 }
 
 function createEmptyDiagnostics(envelope: PowerDurationEnvelope): ThreeDimensionalCapacityDiagnostics {

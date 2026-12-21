@@ -122,7 +122,8 @@ For each source curve:
 2. When a duration is duplicated, the strongest power is retained.
 3. A 1–3-second sequence is removed when its ratios match the arithmetic decay of one isolated recorded power sample
    surrounded by zero power (`P1/P2 >= 1.8` and `P1/P3 >= 2.5`). Decimal cross-products preserve both inclusive
-   ratio boundaries. The points are retained when a qualifying native witness proves that an exactly winning,
+   boundaries for supplied numeric curves. Ratio-relevant generated native curves retain exact winning energies in a common
+   integer unit, including when no witness qualifies, so fitting does not change the trigger at a rounded ratio boundary. The points are retained when a qualifying native witness proves that an exactly winning,
    uninterrupted second contains a neighboring independent original observation at least two-thirds of peak power,
    with no original observation contributing more than two-thirds of the work. The native calculation checks all
    exact boundary ties and analytically evaluates constant-power interiors if necessary.
@@ -144,7 +145,7 @@ calculation applies the same isolated-sample safeguard to a copy of the input va
 power stream. The curve-level ratio check remains necessary because callers may supply historical curves without the
 continuous source stream. Supply the current owning activity to capacity fitting, including after trustworthy summary-only reconstruction.
 The fitter validates its retained evidence against the current recording revision, active timer support, UTC date
-and curve. Detached curves remain eligible for ordinary conservative filtering; missing, stale or unqualified evidence retains the conservative ratio filter. This exception changes only
+and full shared generated curve. Native recording metadata binds the exact ratio and any qualifying proof to that curve. Detached curves remain eligible for ordinary conservative filtering; missing, stale or unqualified evidence retains the conservative ratio filter. This exception changes only
 capacity anchor selection and has no direct effect on measured work, ordinary curves, FTP or strain formulas.
 
 `sourceCount` is the number of curves with at least one usable standard-duration anchor. It is not the number of

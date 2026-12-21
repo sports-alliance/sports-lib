@@ -137,6 +137,6 @@ export type { PowerCoverage } from './activities/power-coverage';
 
 export { isValidTrainingStressScoreHrCalibration } from './events/utilities/tss/tss-evaluation';
 
-export type { ActivityCalculationEvidence, NativeAggregationEvidence, NativePowerCapacityWitness, PowerWitnessContribution, ConfirmedPaceExclusion, EvidenceRecordingRevision } from './activities/activity-calculation-evidence';
+export type { ActivityCalculationEvidence, NativeAggregationEvidence, NativePowerCapacityWitness, NativePowerCapacityCurveAssociation, PowerWitnessContribution, ConfirmedPaceExclusion, EvidenceRecordingRevision } from './activities/activity-calculation-evidence';
 
 export type { NativeStatMetadata } from './stats/native-stat-metadata';

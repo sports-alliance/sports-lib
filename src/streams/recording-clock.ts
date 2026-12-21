@@ -1,4 +1,5 @@
 import type { NativeTimingEvidence } from './native-stream';
+import { exactRatioAsNumber } from './exact-rational';
 
 /** Rebase finite decimal millisecond offsets on the existing Number clock.
  * Integer clocks use ordinary addition. When a timestamp is immediately beside
@@ -82,9 +83,21 @@ export function acquisitionZeroPosition(clock: NonNullable<NativeTimingEvidence[
 
 export function acquisitionTimeAt(clock: NonNullable<NativeTimingEvidence['acquisitionClock']>, position: number): number {
   const zero = acquisitionZeroPosition(clock);
+  const offset = zero === undefined ? clock.startOffsetMs : 0, relative = position - (zero ?? 0);
+  const denominator = clock.periodDenominator;
+  const start = offset * denominator, elapsed = relative * clock.periodNumeratorMs;
 
-  return zero === undefined ? shiftRecordingTime(clock.startOffsetMs, position * clock.periodNumeratorMs / clock.periodDenominator) :
-    (position - zero) * clock.periodNumeratorMs / clock.periodDenominator;
+  if (Number.isSafeInteger(offset) && Number.isSafeInteger(clock.periodNumeratorMs) && Number.isSafeInteger(start) && Number.isSafeInteger(elapsed) && Number.isSafeInteger(start + elapsed)) return (start + elapsed) / denominator;
+  const a = exactDecimal(offset), b = exactDecimal(clock.periodNumeratorMs);
+  const scale = Math.max(0, a.scale, b.scale);
+  const units = BigInt(`1${'0'.repeat(scale)}`) * BigInt(denominator);
+  const ticks = scaledExactDecimal(a, scale) * BigInt(denominator) + scaledExactDecimal(b, scale) * (BigInt(position) - BigInt(zero ?? 0));
+
+  return ticks < BigInt(0) ? -exactRatioAsNumber(-ticks, units) : exactRatioAsNumber(ticks, units);
+}
+
+export function scaledExactDecimal(decimal: ExactDecimal, scale: number): bigint {
+  return decimal.coefficient * BigInt(`1${'0'.repeat(scale - decimal.scale)}`);
 }
 
 /** Compare decimal quantities in a common unit without rounding the products. */

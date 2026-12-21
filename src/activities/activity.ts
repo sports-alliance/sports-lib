@@ -1,7 +1,7 @@
 import { isTimerEventType } from './timer-event-clock';
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
 import { rebuildableActivityStreams } from './activity-json-derived';
-import { calculationEvidence, confirmedPaceExclusions, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { calculationEvidence, confirmedPaceExclusions, nativePowerCapacityCurve, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
 import { localRecordingTimeline, recordingRowBounds, type ActivityRecordingTimeline } from './activity-recording-timeline';
@@ -697,6 +697,9 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       Object.assign(activityJSON.recording, nativeStatMetadata(this, stats));
 
       if (this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) activityJSON.recording.powerCurveShared = true;
+      const powerCapacityCurve = nativePowerCapacityCurve(this);
+
+      if (powerCapacityCurve) activityJSON.recording.powerCapacityCurve = powerCapacityCurve;
 
       if (fileActiveDuration.has(this)) activityJSON.recording.fileActiveDuration = fileActiveDuration.get(this);
 

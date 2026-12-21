@@ -17,7 +17,7 @@ import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, getHeartRateSamplesWithCoverage } from './tss/hr-observation-coverage';
 import { normalizeIntervals } from './normalized-intervals';
-import { estimatedFtpFromValue, nativeCurveEfforts } from './native-power-curve';
+import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { calculatePowerCapacityWitness, calculationEvidence, storeCalculationEvidence } from '../../activities/activity-calculation-evidence';
 import { resolvedScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
@@ -2389,7 +2389,9 @@ export class ActivityUtilities {
     // Sort durations to ensure consistent processing order, though not strictly necessary
     const sortedDurations = [...durations].sort((a, b) => a - b);
 
-    for (const effort of nativeCurveEfforts(analysis.timing, sortedDurations)) {
+    const calculated = nativeCurveCalculation(analysis.timing, sortedDurations);
+
+    for (const effort of calculated.efforts) {
       const duration = effort.durationSeconds, maxAvgPower = effort.powerWatts;
 
       const point: DataPowerCurvePoint = {
@@ -2408,7 +2410,7 @@ export class ActivityUtilities {
       if (effort.estimatedFtpWatts !== undefined) ftpWatts = effort.estimatedFtpWatts;
     }
 
-    return { curve: new DataPowerCurve(curvePoints), ftpWatts };
+    return { curve: new DataPowerCurve(curvePoints), ftpWatts, shortAnchors: calculated.shortAnchors };
   }
 
   private static estimateFtpWatts(activity: ActivityInterface, power: PowerIntervals | null): number | null {
@@ -4075,7 +4077,7 @@ export class ActivityUtilities {
     if (generatedCurve) {
       activity.addStat(generatedCurve.curve);
       activity.powerCurve = generatedCurve.curve;
-      const witness = calculatePowerCapacityWitness(activity, power!.timing, generatedCurve.curve.getValue());
+      const witness = calculatePowerCapacityWitness(activity, power!.timing, generatedCurve.curve.getValue(), generatedCurve.shortAnchors);
       const prior = calculationEvidence(activity);
 
       if (witness || prior?.powerCapacityWitness) storeCalculationEvidence(activity, { aggregations: prior?.aggregations, powerCapacityWitness: witness });

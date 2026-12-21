@@ -1,3 +1,4 @@
+import type { NativeSpeedRecording } from './native-speed';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
 import { activeRecordingSegments } from '../../activities/active-recording-timeline';
@@ -19,7 +20,7 @@ import type { MovementCrop, RecordingWindow } from '../../streams/recording-tran
 import { acquisitionPoint, type NativeTimingIssue } from './native-point-timing';
 import { firstOverlappingSegment, mergeRecordingWindows } from './native-measurement-support';
 import { CompensatedSum } from './compensated-sum';
-import { isGeneratedActivityStream, prepareGeographicCalculation, recordGeographicCalculation, selectedGeographicPolicy } from '../../activities/activity-editing';
+import { isGeneratedActivityStream, ownsGeographicOutput, prepareGeographicCalculation, recordGeographicCalculation, selectedGeographicPolicy } from '../../activities/activity-editing';
 import { GEOGRAPHIC_DISTANCE_SOURCE, GEOGRAPHIC_SPEED_SOURCE, GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy, geographicStreamSource } from '../../activities/geographic-policy';
 import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { smoothGeographicSection, type GeographicCoordinate } from './geographic-smoothing';
@@ -439,6 +440,18 @@ export function nativeGeographicDistance(activity: ActivityInterface, range?: Re
   return selectedGeometry(raw, policy, false).distance;
 }
 
+function hasLengthDistance(activity: ActivityInterface, source: NonNullable<ReturnType<typeof nativeStream>>): boolean {
+  if (ActivityTypesHelper.getActivityGroupForActivityType(activity.type) !== ActivityTypeGroups.SwimmingGroup) return false;
+  const sourceId = source.getNativeTimingEvidence()?.sourceId;
+  let lengthDerived = false;
+
+  source.forEachSample((_value, _time, _id, _validity, origin, evidence) => {
+    lengthDerived ||= isLengthDerivedSample(origin, evidence, sourceId);
+  });
+
+  return lengthDerived;
+}
+
 /** First and last original cumulative observations, independent of the chart. */
 export function nativeCumulativeDistance(activity: ActivityInterface, type: string): number | undefined {
   const source = nativeStream(activity, type);
@@ -449,13 +462,7 @@ export function nativeCumulativeDistance(activity: ActivityInterface, type: stri
   // a raw counter needs the same supported endpoints as its derived rates.
   const timing = source.getNativeTimingEvidence();
   const geographic = geographicStreamPolicy(timing?.sourceId) !== undefined;
-  let lengthDerived = false;
-
-  if (ActivityTypesHelper.getActivityGroupForActivityType(activity.type) === ActivityTypeGroups.SwimmingGroup) {
-    source.forEachSample((_value, _time, _id, _validity, origin, evidence) => {
-      lengthDerived ||= isLengthDerivedSample(origin, evidence, timing?.sourceId);
-    });
-  }
+  const lengthDerived = hasLengthDistance(activity, source);
 
   if (!geographic && !lengthDerived) return cumulativeSteps(source, activeRecordingSegments(activity), false).distance;
   const range = recordingTimeline(activity);
@@ -490,12 +497,12 @@ interface CounterSteps {
   plateau?: { start: number; end: number; total: number; jumpEnd: number };
 }
 
-function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, active: readonly RecordingWindow[], retainSteps = true, visitStep?: (left: Endpoint, right: Endpoint) => void, resolved = clockSamples(movementClock(source))): CounterSteps {
+function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, active: readonly RecordingWindow[], retainSteps = true, visitStep?: (left: Endpoint, right: Endpoint) => void, resolved = clockSamples(movementClock(source)), lengthOnly = false): CounterSteps {
   const timing = source.getNativeTimingEvidence(), breaks = mergeRecordingWindows([...(timing?.discontinuities ?? [])]), extents = sourceExtents(timing);
   const points: Endpoint[] = [];
 
   for (const sample of resolved) {
-    if (sample.validity === 'missing' || isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId)) continue;
+    if (sample.validity === 'missing' || isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId) !== lengthOnly) continue;
 
     const point = { time: sample.time, sample, source: sample.evidence?.sourceId ?? timing?.sourceId,
       sensor: sample.evidence?.sensorId ?? timing?.sensorId, breakBefore: sample.evidence?.discontinuityBefore };
@@ -649,17 +656,34 @@ export interface NativeDistanceRecording {
   steps: readonly MovementStep[];
   bounds: RecordingWindow;
   geographic: boolean;
+  lengthDerived?: boolean;
 }
 
 /** Retain ordered credible cumulative intervals for missing activity/lap totals. */
-export function nativeDistanceRecording(activity: ActivityInterface, active: readonly RecordingWindow[] = activeRecordingSegments(activity)): NativeDistanceRecording | null {
-  const source = nativeStream(activity, DataDistance.type);
+export function nativeDistanceRecording(activity: ActivityInterface, active: readonly RecordingWindow[] = activeRecordingSegments(activity), speed?: NativeSpeedRecording | null): NativeDistanceRecording | null {
+  const distance = nativeStream(activity, DataDistance.type);
 
-  if (!source) return null;
-  const timing = source.getNativeTimingEvidence();
-  const { steps } = cumulativeSteps(source, active);
+  if (!distance) return null;
+  const bounds = recordingTimeline(activity), lengthDerived = hasLengthDistance(activity, distance);
+  const speedSource = nativeStream(activity, DataSpeed.type)?.getNativeTimingEvidence()?.sourceId;
+  const gnss = nativeStream(activity, DataGNSSDistance.type);
 
-  return steps.length ? { steps, bounds: recordingTimeline(activity), geographic: geographicStreamPolicy(timing?.sourceId) !== undefined } : null;
+  // When geometry corroborated a defective counter, the selected geographic
+  // cumulative path already holds the full-precision displacement of its rates.
+  const fallback = !lengthDerived && speedSource?.startsWith(GEOGRAPHIC_COUNTER_FALLBACK_SOURCE) && geographicStreamPolicy(speedSource) !== undefined;
+  const selected = fallback && gnss && ownsGeographicOutput(activity, DataGNSSDistance.type) && geographicStreamPolicy(gnss.getNativeTimingEvidence()?.sourceId) !== undefined ? gnss : distance;
+
+  if (fallback && selected === distance && speed) {
+    const steps = speed.timing.intervals.map(({ start, end, sample }) => ({ start, end, id: sample.id, meters: sample.value! * secondsFromMilliseconds(shiftRecordingTime(end, -start)) }));
+
+    return steps.length ? { steps, bounds, geographic: true } : null;
+  }
+
+  const timing = selected.getNativeTimingEvidence();
+
+  const { steps } = cumulativeSteps(selected, lengthDerived ? [bounds] : active, true, undefined, undefined, lengthDerived);
+
+  return steps.length ? { steps, bounds, geographic: geographicStreamPolicy(timing?.sourceId) !== undefined, lengthDerived } : null;
 }
 
 export function nativeDistanceWithin(recording: NativeDistanceRecording, range = recording.bounds): number | null {

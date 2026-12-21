@@ -1,3 +1,4 @@
+import { shiftRecordingTime } from '../../../../streams/recording-clock';
 import { recordingRowBounds, setRecordingTimeline, setRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
 import { parseXMLPointTime } from '../xml-native-records';
 import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.error';
@@ -211,7 +212,7 @@ export class EventImporterTCX {
       // Append duration to whole activity
       if (lapDuration && lapDuration.getValue() > 0) {
         const duration = activity.getDuration() ?? new DataDuration(0);
-        duration.setValue(duration.getValue() + lapDuration.getValue());
+        duration.setValue(shiftRecordingTime(duration.getValue(), lapDuration.getValue()));
         activity.setDuration(duration);
       }
 
@@ -219,7 +220,7 @@ export class EventImporterTCX {
       const lapTimer = lap.getTimer();
       if (lapTimer && lapTimer.getValue() > 0) {
         const timer = activity.getTimer() ?? new DataTimerTime(0);
-        timer.setValue(timer.getValue() + lapTimer.getValue());
+        timer.setValue(shiftRecordingTime(timer.getValue(), lapTimer.getValue()));
         activity.setTimer(timer);
       }
 
@@ -415,7 +416,13 @@ export class EventImporterTCX {
       if (Number.isFinite(lastTime)) elapsedTime = Math.max(0, (lastTime - +startDate) / 1000);
 
       // Active or rest lap?
-      const isActiveLap = this.isActiveLap(lapElement);
+      const distance = ownedNonnegative(lapElement, 'DistanceMeters');
+      const maximumSpeed = ownedNonnegative(lapElement, 'MaximumSpeed');
+      const lapAvgSpeed = ownedAverageSpeed(lapElement);
+      const isActiveLap = this.isActiveLap(lapElement) || (lapAvgSpeed ?? 0) > 0;
+
+      const inferredPoolMovement = (activityType === ActivityTypes.Swimming || activityType === ActivityTypes.OpenWaterSwimming) &&
+        distance === null && maximumSpeed === null && lapAvgSpeed === null;
 
       // If elapsed time not defined or lower than timer time then use timer time as elapsed time
       if (!elapsedTime || timerTime > elapsedTime) {
@@ -437,17 +444,16 @@ export class EventImporterTCX {
 
       // Add elapsed, active duration and timer stats to lap
       const roundedElapsedTime = Math.round(elapsedTime * 10) / 10;
-      const roundedTimerTime = Math.round(timerTime * 10) / 10;
       lap.addStat(new DataElapsedTime(roundedElapsedTime));
-      lap.addStat(new DataDuration(roundedTimerTime));
-      lap.addStat(new DataTimerTime(roundedTimerTime));
+      lap.addStat(new DataDuration(timerTime));
+      lap.addStat(new DataTimerTime(timerTime));
 
       // Pause TIME on Object (activity, lap...)
       const pause = elapsedTime > timerTime ? Math.round((elapsedTime - timerTime) * 100) / 100 : 0;
       lap.setPause(new DataPause(pause));
 
       // Assign is active lap status
-      lap.addStat(new DataActiveLap(isActiveLap));
+      if (!inferredPoolMovement) lap.addStat(new DataActiveLap(isActiveLap));
 
       if (lapElement.getElementsByTagName('TriggerMethod')[0]) {
         lap.type = LapTypes[<keyof typeof LapTypes>lapElement.getElementsByTagName('TriggerMethod')[0].textContent];
@@ -456,9 +462,6 @@ export class EventImporterTCX {
       if (lapElement.getElementsByTagName('Calories')[0]) {
         lap.addStat(new DataEnergy(Number(lapElement.getElementsByTagName('Calories')[0].textContent)));
       }
-
-      const distance = ownedNonnegative(lapElement, 'DistanceMeters');
-      const maximumSpeed = ownedNonnegative(lapElement, 'MaximumSpeed');
 
       if (distance !== null) lap.addStat(new DataDistance(distance));
 
@@ -488,8 +491,6 @@ export class EventImporterTCX {
       if (lapCadence !== null) {
         lap.addStat(new DataCadence(lapCadence));
       }
-
-      const lapAvgSpeed = ownedAverageSpeed(lapElement);
 
       if (lapAvgSpeed !== null) lap.addStat(new DataSpeedAvg(lapAvgSpeed));
 

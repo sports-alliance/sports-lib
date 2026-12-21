@@ -113,6 +113,12 @@ export function isGeneratedActivityStream(activity: ActivityInterface, type: str
   return states.get(activity)?.generatedStreams.has(type) ?? false;
 }
 
+/** The active generation pass can establish geographic ownership before its
+ * generated stream set is finalized. */
+export function ownsGeographicOutput(activity: ActivityInterface, type: string): boolean {
+  return states.get(activity)?.geographic?.outputs.includes(type) ?? false;
+}
+
 /** An absent override retains the applied path of an imported or transferred recording. */
 export function selectedGeographicPolicy(activity: ActivityInterface): GeographicSmoothing {
   const policy = activity.parseOptions?.streams?.smooth?.geographicSmoothing ?? states.get(activity)?.geographic?.policy ?? 'raw';

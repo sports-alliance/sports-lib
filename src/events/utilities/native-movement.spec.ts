@@ -1,3 +1,5 @@
+import { Lap } from '../../laps/lap';
+import { LapTypes } from '../../laps/lap.types';
 import { Activity } from '../../activities/activity';
 import { activeRecordingDurationMs } from '../../activities/active-recording-timeline';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
@@ -498,4 +500,40 @@ it.each([false, true])('crops resolved acquisition positions without overwriting
   restored.editAndRecalculate(() => restored.setAllEvents([]));
   expect(restored.getStat(DataDistance.type)?.getValue()).toBe(11.5);
   expect(restored.getStat(DataMovingTime.type)?.getValue()).toBe(5.75);
+});
+
+it('uses length-owned cumulative distance even when an empty lap requests native support', () => {
+  for (const withLap of [false, true]) {
+    const a = new Activity(new Date(0), new Date(20000), ActivityTypes.Swimming, new Creator('Synthetic'));
+
+    const points: NativeSampleInput[] = [
+      { time: 0, value: 0, origin: 'calculated', evidence: { sourceId: 'fit:length' } },
+      { time: 0, value: 0, evidence: { sourceId: 'fit:record:distance' } },
+      { time: 20000, value: 25, origin: 'calculated', evidence: { sourceId: 'fit:length' } },
+      { time: 20000, value: 11, evidence: { sourceId: 'fit:record:distance' } }
+    ];
+
+    if (withLap) a.addLap(new Lap(new Date(0), new Date(20000), 1, LapTypes.Manual));
+    a.addStream(Stream.fromSamples(DataDistance.type, points));
+    generate(a);
+    expect(a.getStat(DataDistance.type)?.getValue()).toBe(25);
+
+    if (withLap) expect(a.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(25);
+  }
+});
+
+it('uses selected geographic rate support for missing laps when GNSS distance is independently recorded', () => {
+  const a = activity(120000);
+  const times = [0, 276, ...Array.from({ length: 120 }, (_, index) => (index + 1) * 1000)];
+
+  coordinates(a, times.map(time => ({ time, value: 0 })), times.map(time => ({ time, value: longitudeForMeters(time * 10790.3 / 120000) })));
+  a.addStream(Stream.fromSamples(DataDistance.type, times.map(time => ({ time, value: time === 0 ? 0 : 10790 }))));
+  a.addStream(Stream.fromSamples(DataGNSSDistance.type, [{ time: 0, value: 0 }, { time: 120000, value: 5 }]));
+  a.setDistance(new DataDistance(10790));
+  a.addLap(new Lap(new Date(0), new Date(60000), 1, LapTypes.Manual));
+  a.addLap(new Lap(new Date(60000), new Date(120000), 2, LapTypes.Manual));
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(10790);
+  expect(a.getStat(DataGNSSDistance.type)?.getValue()).toBe(5);
+  expect(a.getLaps().map(row => row.getStat(DataDistance.type)?.getValue())).toEqual([5395.15, 5395.15]);
 });

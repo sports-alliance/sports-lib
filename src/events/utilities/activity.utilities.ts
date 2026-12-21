@@ -1052,7 +1052,7 @@ export class ActivityUtilities {
     const needHeartRateAverage = !activity.getStat(DataHeartRateAvg.type) || activity.getLaps().some(lap => !lap.getStat(DataHeartRateAvg.type));
     const heart = heartRateRecording(activity, needHeartRateAverage, power?.active);
     const speed = nativeSpeedRecording(activity, power?.active ?? heart?.active);
-    const distance = activity.getLaps().some(lap => !lap.getStat(DataDistance.type)) ? nativeDistanceRecording(activity, power?.active ?? heart?.active) : null;
+    const distance = activity.getLaps().some(lap => !lap.getStat(DataDistance.type)) ? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null;
 
     this.generateMissingStatsForActivity(activity, power, heart, speed, distance);
     hydrateMissingSpeedDerivedStats(activity);
@@ -1129,11 +1129,17 @@ export class ActivityUtilities {
 
       hydrateMissingSpeedDerivedStats(lap);
 
-      if ((activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming) && lap.getStat(DataActiveLap.type)?.getValue()) {
-        const cadence = lap.getStat<number>(DataCadenceAvg.type)?.getValue() ?? lap.getStat<number>(DataStrokeRateAvg.type)?.getValue();
+      if (activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming) {
+        const distance = lap.getStat<number>(DataDistance.type)?.getValue();
         const average = lap.getStat<number>(DataSpeedAvg.type)?.getValue();
+        const maximum = lap.getStat<number>(DataSpeedMax.type)?.getValue();
 
-        if (cadence && cadence > 0 && average && average > 0) {
+        if (!lap.getStat(DataActiveLap.type) && [distance, average, maximum].some(value => value !== undefined))
+          lap.addStat(new DataActiveLap((distance ?? 0) > 0 || (average ?? 0) > 0 || (maximum ?? 0) > 0));
+
+        const cadence = lap.getStat<number>(DataCadenceAvg.type)?.getValue() ?? lap.getStat<number>(DataStrokeRateAvg.type)?.getValue();
+
+        if (lap.getStat(DataActiveLap.type)?.getValue() && cadence && cadence > 0 && average && average > 0) {
           const pace = convertSpeedToSwimPace(average);
 
           if (!lap.getStat(DataSWOLF25m.type)) lap.addStat(new DataSWOLF25m(this.computeSwimSwolf(pace, cadence, 25)));
@@ -4052,14 +4058,12 @@ export class ActivityUtilities {
         return stream ? intervalAverage(stream) : undefined;
       }
     });
-    // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.
-    const activityDistanceStat = activity.getStat(DataDistance.type);
-    const nativeDistanceInput = activity.getAllStreams().some(stream => (stream.type === DataDistance.type || stream.type === DataLatitudeDegrees.type || stream.type === DataLongitudeDegrees.type) && hasNativeRecording(stream));
 
-    if (!activityDistanceStat || activityDistanceStat.getValue() === 0 && !isEditingRecalculation(activity) && !nativeDistanceInput) {
+    // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.
+    if (!activity.getStat(DataDistance.type)) {
       let distance = 0;
       if (activity.hasStreamData(DataDistance.type)) {
-        const native = distanceSupport ? nativeDistanceWithin(distanceSupport) ?? 0 : nativeCumulativeDistance(activity, DataDistance.type);
+        const native = distanceSupport && !distanceSupport.lengthDerived ? nativeDistanceWithin(distanceSupport) ?? 0 : nativeCumulativeDistance(activity, DataDistance.type);
 
         if (native !== undefined) distance = native;
         else {

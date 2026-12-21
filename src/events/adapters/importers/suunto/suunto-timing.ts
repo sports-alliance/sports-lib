@@ -1,3 +1,4 @@
+import { secondsFromMilliseconds, shiftRecordingTime } from '../../../../streams/recording-clock';
 import { parseXMLPointTime } from '../xml-native-records';
 import { isNumberOrString } from '../../../utilities/helpers';
 
@@ -206,16 +207,18 @@ export function resolveSuuntoTiming(
 
   if (!timer.malformed && !timer.uncertain && source.firstActivity <= start && end <= source.lastSample &&
     source.pauses.some(p => p.paused !== null && (p.time > source.firstActivity || p.time === source.firstActivity && p.fraction >= source.firstActivityFraction) && p.time <= source.lastSample)) {
-    const elapsed = (bounds.end - bounds.start) / 1000;
-    const pause = (timer.ranges ?? []).reduce((total, range) => total + range.end - range.start, 0) / 1000;
+    const elapsedMs = shiftRecordingTime(bounds.end, -bounds.start);
+    const pauseMs = (timer.ranges ?? []).reduce((total, range) => shiftRecordingTime(total, shiftRecordingTime(range.end, -range.start)), 0);
 
-    return { elapsed, active: elapsed - pause, pause };
+    return { elapsed: secondsFromMilliseconds(elapsedMs), active: secondsFromMilliseconds(shiftRecordingTime(elapsedMs, -pauseMs)), pause: secondsFromMilliseconds(pauseMs) };
   }
 
   if (!ambiguousWindow && !timer.malformed && !timer.uncertain && window?.Duration === undefined && !hasPause) {
     // Preserve the existing samples-only compatibility fallback. A present but
     // invalid/conflicting summary must not enter this missing-input branch.
-    return { elapsed: span, active: span, pause: 0 };
+    const elapsed = secondsFromMilliseconds(shiftRecordingTime(bounds.end, -bounds.start));
+
+    return { elapsed, active: elapsed, pause: 0 };
   }
   return unavailable;
 }

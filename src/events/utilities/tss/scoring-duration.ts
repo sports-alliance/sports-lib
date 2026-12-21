@@ -15,10 +15,10 @@ function finiteStat(activity: ActivityInterface, type: string): number | null {
   return value !== undefined && Number.isFinite(value) ? value : null;
 }
 
-/** Resolve the existing scoring duration independently of the located active
- * timeline. A validated unusable or entirely paused source has no score time. */
-export function resolvedScoringDuration(activity: ActivityInterface): number {
-  if (fileActiveDuration.get(activity) === null) return 0;
+/** Independently supplied score timing, before the native elapsed fallback.
+ * Undefined means the activity has no independently supplied duration. */
+export function independentScoringDuration(activity: ActivityInterface): number | null | undefined {
+  if (fileActiveDuration.get(activity) === null) return null;
   const timer = finiteStat(activity, DataTimerTime.type);
 
   if (timer !== null && timer > 0) return timer;
@@ -37,6 +37,16 @@ export function resolvedScoringDuration(activity: ActivityInterface): number {
 
     return unpaused > 0 ? unpaused : duration;
   }
+
+  return undefined;
+}
+
+/** Resolve scoring duration independently of the located active timeline. A
+ * validated unusable or entirely paused source has no score time. */
+export function resolvedScoringDuration(activity: ActivityInterface): number {
+  const independent = independentScoringDuration(activity);
+
+  if (independent !== undefined) return independent ?? 0;
 
   if (!Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate) return 0;
   const clock = recordingTimeline(activity);

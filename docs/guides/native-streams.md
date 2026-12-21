@@ -170,7 +170,9 @@ start and end offsets relative to its original timestamp when support is clipped
 Raw IBI stays a beat array with original beat-ending identities. Existing one-second interval weights represent only durations
 that fit unambiguous exact grid cells. Fractional or tied cells cannot donate a weight to a different projected value; the native
 calculation engine will use the fractional evidence directly. Timer state at the start,
-recording breaks, acquisition clocks, sensor counters and detached importer evidence retain their transformed positions.
+recording breaks, acquisition clocks, sensor counters and detached importer evidence retain their transformed positions. A partial
+precise crop resolves its active duration only when the original located timer support agrees with independently supplied timing,
+or when no independent timing contradicts the located support. A redundant start event cannot locate an unreported pause.
 Partial laps and incomplete swim lengths retain their original rows as `sourceLap` and `sourceLength`; the partial rows do not
 inherit whole-window summary totals. Whole-range crops retain the original summary authority. Exact lap and length endpoints
 are retained independently of Date rounding through repeated sub-millisecond crops and clones. Pool length identity and stroke

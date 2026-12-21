@@ -259,3 +259,20 @@ describe('Suunto scoped elapsed and active timing', () => {
     expect(resolveSuuntoTiming(origin, origin + 600000, { Duration: 600.1 }, source).active).toBeNull();
   });
 });
+
+it('reconciles an independently reconstructed fractional timer before precise crop and native reopening', async () => {
+  const data = payload(6000);
+
+  data.DeviceLog.Header.Duration = 6000;
+  data.DeviceLog.Header.PauseDuration = 0;
+  data.DeviceLog.Samples.push({ TimeISO8601: time(590).replace('.000Z', '.000125Z'), Events: [{ Pause: { State: true } }] });
+  const activity = (await parse(data)).getFirstActivity();
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())));
+
+  for (const candidate of [activity, restored]) {
+    expect(candidate.getTimer()?.getValue()).toBe(590.000125);
+    candidate.cropPrecise!({ start: 0.125, end: 595000.125 });
+    expect(candidate.getTimer()?.getValue()).toBe(590);
+    expect(candidate.getPause()?.getValue()).toBe(5);
+  }
+});

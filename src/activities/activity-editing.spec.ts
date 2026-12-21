@@ -33,6 +33,7 @@ import { DataSpeed } from '../data/data.speed';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { fileFunctionalThresholdPower } from '../events/utilities/tss/tss-evaluation';
+import { isGeneratedStat } from '../stats/generated-stat-ownership';
 
 function workout(seconds=1201) {
   const start=new Date(0),end=new Date(seconds*1000), creator=new Creator('Synthetic');
@@ -542,4 +543,31 @@ it('rolls back timer edits and recalculation failures with their original witnes
     expect(JSON.stringify(activity.toJSON())).toBe(before);
     expect(JSON.stringify(event.toJSON())).toBe(parent);
   } finally { spy.mockRestore(); }
+});
+
+
+it('clones an already recalculated timer timeline together with its generated curve and lap ownership', () => {
+  const { activity, lap } = burstWorkout();
+  const supplied = new DataPowerAvg(123);
+
+  activity.addStat(supplied);
+  activity.editAndRecalculate(() => activity.setAllEvents([new DataStopEvent(9), new DataStartEvent(10)]));
+  const witness = activity.getCalculationEvidence()?.powerCapacityWitness;
+  const source = activity.toJSON();
+  const clone = activity.clone();
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(clone.toJSON())));
+
+  expect(witness).toBeDefined();
+  expect(isGeneratedStat(activity, DataPowerCurve.type)).toBe(true);
+  expect(clone.getCalculationEvidence()?.powerCapacityWitness).toEqual(witness);
+  expect(clone.powerCurve).toBe(clone.getStat(DataPowerCurve.type));
+  expect(clone.getStat(DataPowerAvg.type)?.getValue()).toBe(123);
+  expect(isGeneratedStat(clone, DataPowerAvg.type)).toBe(false);
+  expect(isGeneratedStat(clone, DataPowerCurve.type)).toBe(true);
+  expect(isGeneratedStat(clone.getLaps()[0], DataPowerMax.type)).toBe(isGeneratedStat(lap, DataPowerMax.type));
+  expect(clone.toJSON()).toEqual(source);
+  expect(restored.getCalculationEvidence!()?.powerCapacityWitness).toEqual(witness);
+  expect(isGeneratedStat(restored, DataPowerCurve.type)).toBe(true);
+  expect(clone.hasStaleCalculations()).toBe(false);
+  expect(activity.toJSON()).toEqual(source);
 });

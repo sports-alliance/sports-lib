@@ -21,7 +21,7 @@ import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
 import { normalizeIntervals } from './normalized-intervals';
 import { powerIntervals } from './power-intervals';
-import { fileFunctionalThresholdPower } from './tss/tss-evaluation';
+import { fileActiveDuration, fileFunctionalThresholdPower } from './tss/tss-evaluation';
 
 const sequence = (count: number, period: number, start = 0) => Array.from({ length: count }, (_, index) => start + index * period);
 const points = (times: readonly number[], value = 250): NativeSampleInput[] => times.map(time => ({ time, value }));
@@ -399,4 +399,71 @@ it('retains the exact 80% threshold after a fractional precise crop', () => {
   a.cropPrecise({ start: 250, end: 60250.004 });
   expect(coverage(a)).toMatchObject({ durationSeconds: 60.000004, coveredDurationSeconds: 48.0000032 });
   expect(evaluate(a).automatic).toMatchObject({ method: 'POWER', estimated: true, score: 1.7 });
+});
+
+
+it.each(['timer', 'duration-pause', 'moving'] as const)('does not turn unresolved %s summaries into precise crop time', mode => {
+  const a = activity(65000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 65000 } } }]);
+
+  a.removeStat(DataTimerTime.type);
+
+  if (mode === 'timer') a.addStat(new DataTimerTime(55));
+  else if (mode === 'duration-pause') {
+    a.addStat(new DataDuration(65));
+    a.addStat(new DataPause(10));
+  } else a.addStat(new DataMovingTime(55));
+
+  for (const events of [[], [new DataStartEvent(0)], [new DataStopEvent(20), new DataStartEvent(25)]]) {
+    const source = a.clone();
+
+    source.setAllEvents(events);
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())));
+
+    for (const candidate of [source, restored]) {
+      candidate.cropPrecise!({ start: 0, end: 60000 });
+      expect(candidate.getStat(DataTimerTime.type)).toBeUndefined();
+      expect(candidate.getStat(DataPowerWork.type)).toBeUndefined();
+      expect(fileActiveDuration.get(candidate)).toBeNull();
+      expect(evaluate(candidate).automatic.method).not.toBe('POWER');
+      const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+      expect(fileActiveDuration.get(reopened)).toBeNull();
+      expect(reopened.getStat(DataPowerWork.type)).toBeUndefined();
+    }
+  }
+});
+
+it.each(['timer', 'duration-pause'] as const)('reconciles an independently supplied %s total with genuinely located pauses', mode => {
+  const a = activity(65000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 65000 } } }]);
+
+  a.removeStat(DataTimerTime.type);
+
+  if (mode === 'timer') a.addStat(new DataTimerTime(55));
+  else {
+    a.addStat(new DataDuration(65));
+    a.addStat(new DataPause(10));
+  }
+
+  a.setAllEvents([new DataStartEvent(0), new DataStopEvent(20), new DataStartEvent(30)]);
+  a.cropPrecise({ start: 0, end: 60000 });
+  expect(a.getStat(DataTimerTime.type)?.getValue()).toBe(50);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(12.5);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'POWER', estimated: false });
+});
+
+it('retains a verified entirely paused crop and an unresolved file-specific duration independently', () => {
+  const paused = activity(65000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 65000 } } }], undefined, 0);
+  const contradictory = activity(65000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 65000 } } }]);
+
+  paused.addEvent(new DataStopEvent(0));
+  fileActiveDuration.set(paused, 0);
+  contradictory.addEvent(new DataStartEvent(0));
+  fileActiveDuration.set(contradictory, null);
+  paused.cropPrecise({ start: 0, end: 60000 });
+  contradictory.cropPrecise({ start: 0, end: 60000 });
+  expect(paused.getStat(DataTimerTime.type)?.getValue()).toBe(0);
+  expect(fileActiveDuration.get(paused)).toBe(0);
+  expect(coverage(paused).coveredDurationSeconds).toBe(0);
+  expect(fileActiveDuration.get(contradictory)).toBeNull();
+  expect(contradictory.getStat(DataTimerTime.type)).toBeUndefined();
 });

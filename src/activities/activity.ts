@@ -1,7 +1,8 @@
 import { isTimerEventType } from './timer-event-clock';
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
 import { rebuildableActivityStreams } from './activity-json-derived';
-import { calculationEvidence, confirmedPaceExclusions, nativePowerCapacityCurve, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { calculationEvidence, confirmedPaceExclusions, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { nativePowerCapacityCurve } from './activity-power-capacity-evidence';
 import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, copyEvent, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
 import { localRecordingTimeline, recordingRowBounds, type ActivityRecordingTimeline } from './activity-recording-timeline';

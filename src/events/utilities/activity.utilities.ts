@@ -18,7 +18,7 @@ import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, getHeartRateSamplesWithCoverage } from './tss/hr-observation-coverage';
 import { normalizeIntervals } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
-import { calculatePowerCapacityWitness, calculationEvidence, storeCalculationEvidence } from '../../activities/activity-calculation-evidence';
+import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
 import { resolvedScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { getHeartRateSamplesWithoutPauses } from './tss/hr-tss-samples';
@@ -4077,10 +4077,7 @@ export class ActivityUtilities {
     if (generatedCurve) {
       activity.addStat(generatedCurve.curve);
       activity.powerCurve = generatedCurve.curve;
-      const witness = calculatePowerCapacityWitness(activity, power!.timing, generatedCurve.curve.getValue(), generatedCurve.shortAnchors);
-      const prior = calculationEvidence(activity);
-
-      if (witness || prior?.powerCapacityWitness) storeCalculationEvidence(activity, { aggregations: prior?.aggregations, powerCapacityWitness: witness });
+      storeGeneratedPowerCapacity(activity, power!.timing, generatedCurve.curve.getValue(), generatedCurve.shortAnchors);
     }
 
     if (!activity.getStat(DataFTP.type)) {

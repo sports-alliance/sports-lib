@@ -1,7 +1,8 @@
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { ActivityTypesHelper, type ActivityTypes } from '../../activities/activity.types';
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { calculationEvidence, nativePowerCapacityCurve } from '../../activities/activity-calculation-evidence';
+import { calculationEvidence } from '../../activities/activity-calculation-evidence';
+import { nativePowerCapacityCurve } from '../../activities/activity-power-capacity-evidence';
 import { DataPowerCurve, type DataPowerCurvePoint } from '../../data/data.power-curve';
 import { capacitySpikeAnchors, exactAnchorDecision } from './power-capacity-proof';
 import type { PowerCurveSampleLike } from './power-curve-sampling';

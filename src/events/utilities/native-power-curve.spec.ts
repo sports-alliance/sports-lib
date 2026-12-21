@@ -15,7 +15,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { DataWeight } from '../../data/data.weight';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
-import { nativePowerCapacityCurve } from '../../activities/activity-calculation-evidence';
+import { nativePowerCapacityCurve } from '../../activities/activity-power-capacity-evidence';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { exactRatioAsNumber } from '../../streams/exact-rational';
 import { ActivityUtilities } from './activity.utilities';
@@ -550,4 +550,54 @@ it('requires the current shared generated curve even when the replacement has th
   expect(rejectedAnchors(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON()))))).toBe(3);
   a.addStat(a.powerCurve!);
   expect(rejectedAnchors(a)).toBe(3);
+});
+
+
+it('retains the destination proof across an unchanged summary-only transfer and native reopen', () => {
+  const a = burstActivity(genuine, spike);
+
+  generate(a);
+  const summary = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+  const clone = summary.clone!();
+  const witness = clone.getCalculationEvidence!()?.powerCapacityWitness;
+
+  expect(witness).toBeDefined();
+  clone.transferStreamsFrom!(summary);
+  expect(clone.getCalculationEvidence!()?.powerCapacityWitness).toEqual(witness);
+  expect(rejectedAnchors(clone)).toBe(0);
+  expect(rejectedAnchors(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(clone.toJSON()))))).toBe(0);
+});
+
+it('rejects altered exact short-anchor energies in a summary without a qualifying witness', () => {
+  const a = activity(3000, intervals([{ watts: 1700.0000000000002, durationMs: 500 }, { watts: 99.9999999999998, durationMs: 500 },
+    { watts: 100, durationMs: 1000 }, { watts: 80, durationMs: 1000 }]));
+
+  generate(a);
+  expect(a.getCalculationEvidence()?.powerCapacityWitness).toBeUndefined();
+  expect(rejectedAnchors(a)).toBe(3);
+  const summary = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+  const wire = JSON.parse(JSON.stringify(summary.toJSON()));
+  const energies = wire.recording.powerCapacityCurve.shortAnchors.energies;
+
+  energies[1] = (BigInt(energies[1]) + BigInt(1)).toString();
+  expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native power-capacity curve association');
+});
+
+it('keeps the original proof and compact association independent of the number of located pauses', () => {
+  const a = burstActivity(genuine, spike);
+  const events = Array.from({ length: 500 }, (_, index) => [new DataStopEvent(9 + index * 0.004), new DataStartEvent(9.001 + index * 0.004)]).flat();
+
+  a.setAllEvents(events);
+  generate(a);
+  const witness = a.getCalculationEvidence()?.powerCapacityWitness, association = a.toJSON().recording?.powerCapacityCurve;
+
+  expect(witness).toBeDefined();
+  expect(association).toBeDefined();
+  expect(JSON.stringify({ association, witness }).length).toBeLessThan(1500);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+  const summary = JSON.parse(JSON.stringify(selected.toJSON()));
+
+  expect(rejectedAnchors(selected)).toBe(0);
+  summary.events.push({ [DataStopEvent.type]: 11.5 });
+  expect(() => EventImporterJSON.getActivityFromJSON(summary)).toThrow('Invalid native power-capacity curve association');
 });

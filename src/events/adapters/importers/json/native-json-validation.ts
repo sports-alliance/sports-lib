@@ -88,7 +88,7 @@ function nativeStreamValueCount(stream: StreamJSONInterface): number {
     stream.recording?.timing?.coordinateAccuracy, stream.recording?.timing?.recordingSegments, stream.recording?.timing?.discontinuities,
     stream.sourceContext?.fillTimes?.indices, stream.sourceContext?.fillTimes?.independentHeartRateIndices, stream.sourceContext?.confirmedPaceExclusions,
     stream.sourceContext?.calculationEvidence?.aggregations, stream.sourceContext?.calculationEvidence?.powerCapacityWitness?.contributions,
-    stream.sourceContext?.calculationEvidence?.powerCapacityWitness?.activeSegments, stream.sourceContext?.calculationEvidence?.powerCapacityWitness?.exactSupport?.boundaries]) {
+    stream.sourceContext?.calculationEvidence?.powerCapacityWitness?.exactSupport?.boundaries]) {
     if (array === undefined) continue;
     requireJSONArray(array);
     count += array.length;
@@ -129,7 +129,6 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
     requireJSONRecord(recording.powerCapacityCurve);
     requireJSONRecord(recording.powerCapacityCurve.shortAnchors);
     requireJSONArray(recording.powerCapacityCurve.shortAnchors.energies, 3);
-    requireJSONArray(recording.powerCapacityCurve.activeSegments);
   }
 
   if (recording.rebuildStreams !== undefined) requireJSONArray(recording.rebuildStreams, 1024);
@@ -152,7 +151,7 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
     if (rows !== undefined) requireJSONArray(rows, 1_000_000);
   }
 
-  let count = recording.powerCapacityCurve?.activeSegments.length ?? 0;
+  let count = 0;
 
   for (const stream of streams) {
     count += nativeStreamValueCount(stream);

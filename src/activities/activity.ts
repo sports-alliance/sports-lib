@@ -1,4 +1,4 @@
-import { isTimerEventType, preciseTimerTime } from './timer-event-clock';
+import { isTimerEventType } from './timer-event-clock';
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
 import { rebuildableActivityStreams } from './activity-json-derived';
 import { calculationEvidence, confirmedPaceExclusions, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
@@ -43,7 +43,7 @@ import { DataTime } from '../data/data.time';
 import { DataIBI } from '../data/data.ibi';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, invalidateTimingCalculationEvidence } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, finishActivityCalculation, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents } from './activity-editing';
 import { currentEdit, assertActivityEditOwner, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -528,19 +528,19 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   addEvent(event: DataEvent): this {
     assertActivityEditOwner(this);
 
-    if (isTimerEventType(event.getType())) invalidateTimingCalculationEvidence(this);
-    this.events.push(event);
+    if (isTimerEventType(event.getType())) editActivityTimerEvents(this, () => { this.events.push(event); });
+    else this.events.push(event);
+
     return this;
   }
 
   setAllEvents(events: DataEvent[]): this {
     assertActivityEditOwner(this);
 
-    const timing = (items: DataEvent[]) => items.flatMap(event => isTimerEventType(event.getType()) ? [[event.getType(), event.timestamp, preciseTimerTime(event)]] : []);
+    if (this.events.some(event => isTimerEventType(event.getType())) || events.some(event => isTimerEventType(event.getType())))
+      editActivityTimerEvents(this, () => { this.events = events; });
+    else this.events = events;
 
-    if (JSON.stringify(timing(this.events)) !== JSON.stringify(timing(events))) invalidateTimingCalculationEvidence(this);
-
-    this.events = events;
     return this;
   }
 

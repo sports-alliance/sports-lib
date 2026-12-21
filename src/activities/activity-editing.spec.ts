@@ -571,3 +571,67 @@ it('clones an already recalculated timer timeline together with its generated cu
   expect(clone.hasStaleCalculations()).toBe(false);
   expect(activity.toJSON()).toEqual(source);
 });
+
+
+it('detects an in-place timer edit from the independent pre-edit timeline', () => {
+  const { activity, event, power } = workout(90);
+
+  activity.editAndRecalculate(() => power.replaceSamples(power.getSamples().map(sample => ({ ...sample, value: sample.time >= 30000 && sample.time < 60000 ? 450 : 200 }))));
+  activity.editAndRecalculate(() => activity.setAllEvents([new DataStopEvent(40), new DataStartEvent(59)]));
+  expect(activity.powerCurve?.getValue()[0].power.getValue()).toBe(450);
+  activity.editAndRecalculate(() => {
+    activity.getStopEvents()[0].setValue(30);
+    activity.getStartEvents()[0].setValue(60);
+    activity.setAllEvents(activity.getAllEvents());
+  });
+  expect(activity.powerCurve?.getValue()[0].power.getValue()).toBe(200);
+  expect(event.powerCurve).toBe(activity.powerCurve);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())));
+
+  expect(restored.powerCurve?.getValue()[0].power.getValue()).toBe(200);
+  expect(activity.hasStaleCalculations()).toBe(false);
+});
+
+it('leaves ineffective timer markers alone in summary-only activities', () => {
+  const { activity } = workout(90);
+  const summary = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+
+  const before = [summary.getStat(DataPowerWork.type), summary.getStat(DataPowerNormalized.type), summary.powerCurve,
+    summary.getLaps()[0].getStat(DataPowerAvg.type)];
+
+  expect(before.every(stat => stat !== undefined)).toBe(true);
+  expect(summary.getAllStreams().some(stream => stream.type === DataPower.type)).toBe(false);
+  summary.addEvent(new DataStartEvent(0));
+  summary.addEvent(new DataStopEvent(100));
+  expect(summary.hasStaleCalculations!()).toBe(false);
+  summary.recalculate!();
+  expect([summary.getStat(DataPowerWork.type), summary.getStat(DataPowerNormalized.type), summary.powerCurve,
+    summary.getLaps()[0].getStat(DataPowerAvg.type)]).toEqual(before);
+  summary.setAllEvents([new DataStartEvent(1), new DataStopEvent(100)]);
+  expect(summary.hasStaleCalculations!()).toBe(false);
+});
+
+it('treats a same-time stop and restart as a real support split', () => {
+  const { activity } = workout(90);
+
+  expect(activity.powerCurve?.getValue().some(point => point.duration.getValue() === 60)).toBe(true);
+  activity.editAndRecalculate(() => activity.setAllEvents([new DataStopEvent(45), new DataStartEvent(45)]));
+  expect(activity.powerCurve?.getValue().some(point => point.duration.getValue() === 60)).toBe(false);
+  expect(ActivityUtilities.getPowerCoverage(activity).coveredDurationSeconds).toBe(90);
+});
+
+it('restores activity, lap and event results when standalone timer insertion fails', () => {
+  const { activity, event, lap } = burstWorkout();
+  const before = JSON.stringify(activity.toJSON()), parent = JSON.stringify(event.toJSON());
+  const witness = activity.getCalculationEvidence()?.powerCapacityWitness;
+  const maximum = lap.getStat(DataPowerMax.type);
+
+  Object.freeze(activity.getAllEvents());
+  expect(() => activity.addEvent(new DataStopEvent(2.5))).toThrow();
+  expect(JSON.stringify(activity.toJSON())).toBe(before);
+  expect(JSON.stringify(event.toJSON())).toBe(parent);
+  expect(activity.getCalculationEvidence()?.powerCapacityWitness).toBe(witness);
+  expect(lap.getStat(DataPowerMax.type)).toBe(maximum);
+  expect(activity.hasStaleCalculations()).toBe(false);
+  expect(event.hasStaleCalculations()).toBe(false);
+});

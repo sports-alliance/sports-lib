@@ -25,6 +25,7 @@ import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
+import { activeRecordingSegments } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
@@ -526,6 +527,9 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
   try {
     snapshotActivity(journal, activity);
     const occupancy = activityTimeGrid(activity, 0, [], true);
+    // Snapshot effective timer support before any in-place event edits. An
+    // uncalculated import has no generated results to invalidate.
+    const timerSupport = hasCalculatedState(activity) ? activeRecordingSegments(activity) : undefined;
     const result = work();
 
     if (result && 'then' in Object(result)) {
@@ -534,6 +538,14 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
     }
 
     const occupancyChanged = journal.changes.size > 0 && !sameGrid(occupancy, activityTimeGrid(activity, 0, [], true));
+
+    if (timerSupport) {
+      const current = activeRecordingSegments(activity);
+
+      if (current.length !== timerSupport.length || current.some((segment, index) => segment.start !== timerSupport[index].start || segment.end !== timerSupport[index].end))
+        journal.changes.add(DataTimerTime.type);
+    }
+
 
     invalidate(activity, journal.changes, journal.recordingChanged || occupancyChanged);
     journal.changes.clear();
@@ -582,9 +594,14 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
   else atomicActivityEdit(activity, apply, undefined, false);
 }
 
-/** Located timer edits use the same dependency and transaction path as recording edits. */
-export function invalidateTimingCalculationEvidence(activity: ActivityInterface): void {
-  recordingEdited(activity, DataTimerTime.type, false);
+/** Standalone timer writes and coordinated edits share the same effective
+ * support comparison and rollback boundary. Initial attachment needs no edit. */
+export function editActivityTimerEvents(activity: ActivityInterface, work: () => void): void {
+  assertActivityEditOwner(activity);
+  const owner = states.get(activity);
+
+  if (currentEdit() || owner?.depth || !hasCalculatedState(activity, owner)) work();
+  else atomicActivityEdit(activity, work, undefined, false);
 }
 
 export function pendingRecordingChanges(activity: ActivityInterface): ReadonlySet<string> {

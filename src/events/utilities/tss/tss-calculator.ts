@@ -1,4 +1,4 @@
-import { millisecondsFromSeconds, shiftRecordingTime } from '../../../streams/recording-clock';
+import { addExact, exactDecimal, millisecondsFromSeconds, shiftRecordingTime, type ExactDecimal } from '../../../streams/recording-clock';
 import { CompensatedSum } from '../compensated-sum';
 import { TrainingStressScoreMethod } from '../../../data/data.training-stress-score-method';
 import type { DataEvent } from '../../../data/data.event';
@@ -182,7 +182,8 @@ export class TssCalculator {
       }
 
       return rates[band];
-    });
+    }, true);
+
     return this.applyRangeCheck({ calculationMethod: TrainingStressScoreMethod.HR,
       trainingStressScore: weightedMs / 3600000, hrAlgorithm: 'THRESHOLD' });
   }
@@ -242,17 +243,34 @@ export class TssCalculator {
     });
   }
 
-  /** Integrate the existing load weights in the recording millisecond unit.
-   * Adjacent equal weights share one elapsed span, retaining decimal products
-   * through the final hours conversion at score rounding boundaries. */
-  private static accumulateHeartRateMilliseconds(samples: TssSample[], weightForSample: (sample: TssSample) => number): number {
+  /** Integrate existing load weights in the recording millisecond unit.
+   * Adjacent equal weights share one elapsed span. Integer threshold rates
+   * also admit exact decimal products when the source clock is fractional. */
+  private static accumulateHeartRateMilliseconds(samples: TssSample[], weightForSample: (sample: TssSample) => number, integerWeights = false): number {
     let previousDuration: number | null = null;
     let start = 0, end = 0, weight: number | undefined;
     let covered = false;
     const sum = new CompensatedSum();
+    let exact: ExactDecimal | undefined;
 
     const flush = () => {
-      if (weight !== undefined) sum.add(weight * millisecondsFromSeconds(shiftRecordingTime(end, -start)));
+      if (weight === undefined) return;
+
+      if (!integerWeights) sum.add(weight * millisecondsFromSeconds(shiftRecordingTime(end, -start)));
+      else {
+        const left = start * 1000, right = end * 1000;
+        const product = (right - left) * weight;
+
+        if (!exact && Number.isSafeInteger(left) && Number.isSafeInteger(right) && left / 1000 === start && right / 1000 === end &&
+          Number.isSafeInteger(product) && Number.isSafeInteger(sum.value + product)) sum.add(product);
+        else {
+          const from = exactDecimal(start), to = exactDecimal(end);
+          const span = addExact(to, { coefficient: -from.coefficient, scale: from.scale });
+
+          exact = addExact(exact ?? exactDecimal(sum.value), { coefficient: span.coefficient * BigInt(weight), scale: span.scale - 3 });
+        }
+      }
+
       weight = undefined;
     };
 
@@ -286,7 +304,9 @@ export class TssCalculator {
     flush();
 
     // Fully observed resting-HR intervals legitimately sum to zero.
-    return covered ? sum.value : NaN;
+    if (!covered) return NaN;
+
+    return exact ? Number(`${exact.coefficient}e${-exact.scale}`) : sum.value;
   }
 
   private static resolveSampleGrade(sample: TssSample, speed: number): number | null {

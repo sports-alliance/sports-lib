@@ -336,3 +336,25 @@ it('preserves fractional score ties on the native HR clock through JSON', () => 
     }
   }
 });
+
+it.each([[10002000, 43801200, 120, 160, 1.1], [5940006, 44125716, 160, 173, 1.7]])(
+  'retains exact fractional mixed-band threshold score ties after reopening and transfer', (middle, total, first, last, rounded) => {
+    for (const delta of [-1, 0, 1]) {
+      const end = (total + delta) / 1000;
+      const a = activity(Math.floor(end), [{ time: 0, value: first }, { time: middle / 1000, value: first }, { time: end, value: last }]);
+
+      setRecordingTimeline(a, { originFractionMs: 0, start: 0, end });
+      generate(a);
+      const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+      const target = activity(Math.floor(end), []);
+
+      setRecordingTimeline(target, { originFractionMs: 0, start: 0.125, end: end + 0.125 });
+      target.transferStreamsFrom(reopened, { alignment: 'relative' });
+      const expected = delta < 0 ? (Math.round(rounded * 10) - 1) / 10 : rounded;
+
+      for (const candidate of [a, reopened, target]) {
+        fileHeartRateCalibration.set(candidate, { lactateThresholdHR: 160 });
+        expect(evaluate(candidate).hr?.score).toBe(expected);
+      }
+    }
+  });

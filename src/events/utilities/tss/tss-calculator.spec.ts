@@ -85,6 +85,24 @@ describe('TssCalculator', () => {
     }
   });
 
+  it.each([[10002000, 43801200, 120, 160, 1.1], [5940006, 44125716, 160, 173, 1.7]])(
+    'integrates mixed threshold bands at an exact half-tie and preserves microsecond neighbours', (middle, end, lower, upper, rounded) => {
+      for (const count of [1, 9, 90]) {
+        for (const delta of [-1, 0, 1]) {
+          const duration = (end + delta) / 1000000;
+          const first = middle / 1000000;
+
+          const samples = [{ duration: 0, hr: lower },
+            ...Array.from({ length: count }, (_, index) => ({ duration: index + 1 === count ? first : first * (index + 1) / count, hr: lower })),
+            ...Array.from({ length: count }, (_, index) => ({ duration: index + 1 === count ? duration : first + (duration - first) * (index + 1) / count, hr: upper }))];
+
+          const score = TssCalculator.calculateThresholdHrTss({ totalDurationWithoutPauses: duration, lactateThresholdHR: 160, samples })!;
+
+          expect(Math.round(score.trainingStressScore * 10) / 10).toBe(delta < 0 ? (Math.round(rounded * 10) - 1) / 10 : rounded);
+        }
+      }
+    });
+
   it('requires positive eligible activity duration even when HR samples are present', () => {
     expect(TssCalculator.calculateHrTss({ totalDurationWithoutPauses: 0,
       maxHeartRate: 190, restingHeartRate: 55, lactateThresholdHR: 165,

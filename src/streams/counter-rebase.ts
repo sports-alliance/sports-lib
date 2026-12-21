@@ -26,17 +26,15 @@ function* counterGroups(ordered: readonly NativeSample[], source: CounterSource,
   }
 }
 
-function rebasedCounter(sample: NativeSample, offset: number | undefined, rebased: boolean, boundary?: 'source' | 'reset'): NativeSample {
-  if (offset === undefined && !boundary && !sample.evidence?.counterResetBefore) return sample;
+function rebasedCounter(sample: NativeSample, offset: number | undefined, rebased: boolean, resetBefore = false): NativeSample {
+  if (offset === undefined && !resetBefore && !sample.evidence?.counterResetBefore) return sample;
 
   const sourceValue = sample.evidence?.cropBoundary ? undefined : sample.evidence?.sourceValue ?? (!rebased && Number.isFinite(sample.value) ? sample.value! : undefined);
 
   const relativeCounterValue = rebased && sample.origin === 'edited' && sourceValue === undefined && !sample.evidence?.cropBoundary && eligibleCumulativeSample(sample) ?
     sample.evidence?.relativeCounterValue ?? sample.value : undefined;
 
-  const evidence = { ...sample.evidence, sourceValue, relativeCounterValue, counterResetBefore: boundary === 'reset' ? true as const : undefined };
-
-  if (boundary === 'source') evidence.discontinuityBefore = true;
+  const evidence = { ...sample.evidence, sourceValue, relativeCounterValue, counterResetBefore: resetBefore ? true as const : undefined };
 
   return { ...sample, value: offset === undefined ? sample.value : sample.value! - offset, evidence };
 }
@@ -71,17 +69,17 @@ export function rebaseCounterSections(retained: readonly NativeSample[], source:
       const same = previous && sameCounterSource(previous, basis, source);
       const originalA = previous?.evidence?.sourceValue, originalB = basis.evidence?.sourceValue;
       const reset = !!same && (originalA !== undefined && originalB !== undefined ? originalB < originalA : basis.value < previous!.value || !!ordered[first].evidence?.counterResetBefore);
-      const boundary = ordered[first].evidence?.discontinuityBefore ? 'source' : reset ? 'reset' : undefined;
+      const declaredBreak = !!ordered[first].evidence?.discontinuityBefore;
 
-      if (!same || boundary) offset = basis.value;
-      let mark: 'source' | 'reset' | undefined = boundary;
+      if (!same || declaredBreak || reset) offset = basis.value;
+      let markReset = reset && !declaredBreak;
 
       for (let index = first; index < next; index++) {
         const sample = ordered[index], supplied = sample.validity !== 'missing';
 
-        rebased.set(sample.id, rebasedCounter(sample, eligible(sample) ? offset : undefined, previouslyRebased, supplied ? mark : undefined));
+        rebased.set(sample.id, rebasedCounter(sample, eligible(sample) ? offset : undefined, previouslyRebased, supplied && markReset));
 
-        if (supplied) mark = undefined;
+        if (supplied) markReset = false;
       }
 
       previous = basis;

@@ -2958,3 +2958,84 @@ it.each([DataDistance.type, DataGNSSDistance.type])('assigns the declared tied b
     expect(samples(restored, type).filter(sample => sample.evidence?.discontinuityBefore).map(sample => sample.id)).toEqual([order[0]]);
   }
 });
+
+it.each([false, true])('transfers unrelated HR without moving detached source or destination movement ownership (shifted=%s)', shifted => {
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+  const reopen = (value: ActivityInterface) => EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(value.toJSON())));
+
+  const create = (counter: boolean, source = false) => {
+    const a = activity(source && shifted ? 3000 : 4000);
+    const readings = source && shifted ? points.slice(0, -1) : points;
+
+    a.addStream(Stream.fromSamples(DataHeartRate.type, readings.map(point => ({ ...point, value: source ? 150 : 125 }))));
+
+    if (counter) a.addStream(Stream.fromSamples(DataDistance.type, readings.map(point => ({ ...point, value: point.value * (source ? 2 : 1) }))));
+    a.addLap(new Lap(new Date(0), a.endDate, 1, LapTypes.Manual));
+    generate(a);
+
+    return EventImporterJSON.getActivityFromJSON(a.toJSON(), selection);
+  };
+
+  const pause = [new DataStopEvent(1), new DataStartEvent(3)];
+
+  for (const sourceCounter of [false, true]) for (const targetCounter of [false, true]) {
+    const source = create(sourceCounter, true), target = create(targetCounter);
+
+    if (!(target instanceof Activity)) throw new Error('Expected native activity');
+    target.transferStreamsFrom(source, { alignment: shifted ? { offsetMs: 500 } : 'relative' });
+    let restored = target;
+
+    for (let round = 0; round < 3; round++) {
+      if (targetCounter) {
+        expect(restored.getStat(DataDistance.type)?.getValue()).toBe(8);
+        expect(restored.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+        expect(restored.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(8);
+        expect(restored.getLaps()[0].getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+        const before = restored.toJSON();
+
+        expect(() => restored.editAndRecalculate(() => restored.setAllEvents(pause))).toThrow('requires the original native distance');
+        expect(restored.toJSON()).toEqual(before);
+      } else {
+        expect(restored.getStat(DataSpeedAvg.type)).toBeUndefined();
+        restored.editAndRecalculate(() => restored.setAllEvents(pause));
+        restored.editAndRecalculate(() => restored.setAllEvents([]));
+      }
+
+      const opened = reopen(restored);
+
+      if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+      restored = opened;
+    }
+  }
+});
+
+it.each([DataDistance.type, DataSpeed.type])('accepts a transferred independent %s after selection detached the destination counter', type => {
+  const target = activity(4000), source = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+
+  target.addStream(Stream.fromSamples(DataDistance.type, points));
+  target.addStream(Stream.fromSamples(DataHeartRate.type, points.map(point => ({ ...point, value: 125 }))));
+  generate(target);
+  const selected = EventImporterJSON.getActivityFromJSON(target.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  source.addStream(Stream.fromSamples(type, points.map(point => ({ ...point, value: type === DataSpeed.type ? 3 : point.value * 1.5 }))));
+  generate(source);
+  selected.transferStreamsFrom(source, { alignment: 'relative' });
+  expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBe(3);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  expect(opened.getStat(DataSpeedAvg.type)?.getValue()).toBe(3);
+
+  if (type === DataDistance.type) {
+    opened.editAndRecalculate(() => opened.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]));
+    expect(opened.getStat(DataDistance.type)?.getValue()).toBe(6);
+  } else {
+    // Measured speed replaces the speed family, but the omitted distance is
+    // still independently needed for the retained destination distance total.
+    expect(opened.getStat(DataDistance.type)?.getValue()).toBe(8);
+    expect(() => opened.editAndRecalculate(() => opened.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]))).toThrow('requires the original native distance');
+  }
+});

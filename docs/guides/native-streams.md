@@ -204,7 +204,9 @@ activity start to the target activity start; `{ offsetMs }` locates that start r
 must place the complete source timeline inside the destination. An overlapping-only transfer requires an explicit crop first.
 Whole-timeline transfers preserve source timer events, usable source duration evidence and detached sensor evidence. Partial
 transfers retain the destination's timer timeline and carry original source pauses, recording bounds and discontinuities in the
-transferred recording. The target's own unrelated summary authority remains independent. A failed transfer restores its prior
+transferred recording. The target's own unrelated summary authority remains independent, including source requirements for
+retained movement summaries when their recordings were omitted during selection. Transfer attaches movement calculation
+associations only for applicable incoming recording streams. A failed transfer restores its prior
 streams, summaries, revisions, aliases and cached views. Structural providers without the library-owned transaction capability
 can still use their historical stream APIs.
 

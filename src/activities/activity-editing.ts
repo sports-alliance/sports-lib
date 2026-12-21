@@ -28,7 +28,7 @@ import { DataStrokeRate } from '../data/data.stroke-rate';
 import { ActivityTypes } from './activity.types';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat, speedDependentStreams } from './activity-edit-dependencies';
-import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, dependentMovementStream, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, independentMovementInputs, movementFamilies, movementSourceDecisions, movementSummaryFields, ownsMovementSource, reconcileMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
+import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, dependentMovementStream, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, independentMovementInputs, movementFamilies, movementSourceDecisions, movementSummaryFields, ownsMovementSource, reconcileMovementOwnership, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
@@ -175,13 +175,14 @@ export function recordCounterAssessment(activity: ActivityInterface, rejected: b
  * their recording columns are detached. */
 export function recordIndependentMovementSources(activity: ActivityInterface, omitted: readonly string[]): void {
   const owner = state(activity);
+  const actualInputs = independentMovementInputs(activity.getAllStreams(), owner.generatedStreams);
+
+  for (const type of omitted) if (movementFamilies.includes(type) && !owner.generatedStreams.has(type)) actualInputs.add(type);
   const independent = declaredIndependentInputs(owner.movement);
 
-  for (const type of independentMovementInputs(activity.getAllStreams(), owner.generatedStreams)) independent.add(type);
+  for (const type of actualInputs) independent.add(type);
 
-  for (const type of omitted) if (movementFamilies.includes(type) && !owner.generatedStreams.has(type)) independent.add(type);
-
-  owner.movement = reconcileMovementOwnership(owner.movement, generatedMovementFamilies(activity, owner), independent);
+  owner.movement = reconcileMovementOwnership(owner.movement, { families: generatedMovementFamilies(activity, owner), independent, actualInputs });
 }
 
 /** An import with no original movement can derive an activity speed from
@@ -319,11 +320,12 @@ export function trackActivityGeneration<T>(activity: ActivityInterface, work: ()
         if (previousOutputs?.has(output)) retainedFamilies.add(family);
       }
 
-      const independent = independentMovementInputs(currentStreams, owner.generatedStreams);
+      const actualInputs = independentMovementInputs(currentStreams, owner.generatedStreams);
+      const independent = new Set(actualInputs);
 
       for (const type of retainedFamilies) if (owner.movement?.sources?.get(type) === type) independent.add(type);
 
-      owner.movement = reconcileMovementOwnership(owner.movement, currentFamilies, independent);
+      owner.movement = reconcileMovementOwnership(owner.movement, { families: currentFamilies, independent, actualInputs });
       owner.initialized = true;
 
       return result;
@@ -558,8 +560,9 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     if (!clone && pending) throw new RangeError(pending);
     const owner = state(target);
     retainInstructions(target, clone);
-    owner.generatedStreams = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
-    owner.movement = movement;
+    const incomingGenerated = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
+    owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated);
+    owner.generatedStreams = incomingGenerated;
 
     if (clone || source === target) owner.summaryOnlySpeed = summaryOnlySpeed;
     owner.rrHeartRateSelected = selected;
@@ -1035,7 +1038,11 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: staleCalculationState(activity, owner) || pending !== undefined,
     changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
 
-  const ownership = owner.movement && reconcileMovementOwnership(owner.movement, generatedMovementFamilies(activity, owner), declaredIndependentInputs(owner.movement));
+  const ownership = owner.movement && reconcileMovementOwnership(owner.movement, {
+    families: generatedMovementFamilies(activity, owner), independent: declaredIndependentInputs(owner.movement),
+    actualInputs: independentMovementInputs(activity.getAllStreams(), owner.generatedStreams)
+  });
+
   const counter = counterMovementForWire(ownership);
 
   if (streams && counter) json.counterMovement = counterMovementAssociation(streams, counter, owner.generatedStreams);
@@ -1111,7 +1118,8 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
 
   if (counter?.kind === 'counter-speed' && !sources.has(DataSpeed.type)) sources.set(DataSpeed.type, DataDistance.type);
 
-  const independent = independentMovementInputs(activity.getAllStreams(), owner.generatedStreams);
+  const actualInputs = independentMovementInputs(activity.getAllStreams(), owner.generatedStreams);
+  const independent = new Set(actualInputs);
 
   for (const type of json.movementSources ?? []) {
     if (!movementFamilies.includes(type)) throw new RangeError('Invalid native movement source');
@@ -1120,9 +1128,12 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
 
   const originalTypes = streams === undefined ? json.counterMovement?.inputs.map(input => input.type) ?? [] : streams.filter(stream => stream.role === undefined).map(stream => stream.type);
 
-  for (const type of originalTypes) if (movementFamilies.includes(type) && !json.generatedStreams.includes(type)) independent.add(type);
+  for (const type of originalTypes) if (movementFamilies.includes(type) && !json.generatedStreams.includes(type)) {
+    actualInputs.add(type);
+    independent.add(type);
+  }
 
-  owner.movement = reconcileMovementOwnership({ ...owner.movement, sources, counter: counter && { kind: counter.kind === 'geographic' ? 'geographic' : 'counter', retained: counter.retained } }, families, independent);
+  owner.movement = reconcileMovementOwnership({ ...owner.movement, sources, counter: counter && { kind: counter.kind === 'geographic' ? 'geographic' : 'counter', retained: counter.retained } }, { families, independent, actualInputs });
   owner.summaryOnlySpeed = json.summaryOnlySpeed;
 }
 

@@ -59,7 +59,7 @@ export class EventImporterGPX {
       // bounds for later lifecycle operations while keeping legacy summaries.
       if (!source.multipleSegments && (source.firstFraction !== 0 || source.lastFraction !== 0))
         fileActiveDuration.set(activity, secondsFromMilliseconds(shiftRecordingTime(shiftRecordingTime(source.last - source.first, source.lastFraction), -source.firstFraction)));
-      activity.addStat(new DataElapsedTime(elapsedTime));
+      addGeneratedStat(activity, new DataElapsedTime(elapsedTime));
       addGeneratedStat(activity, new DataDuration(elapsedTime));
       addGeneratedStat(activity, new DataTimerTime(elapsedTime));
       activities.push(activity);

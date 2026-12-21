@@ -19,7 +19,7 @@ import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, g
 import { normalizeIntervals } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
-import { resolvedScoringDuration } from './tss/scoring-duration';
+import { legacyCropTimingToJSON, reconstructedActiveDuration, resolvedScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { getHeartRateSamplesWithoutPauses } from './tss/hr-tss-samples';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
@@ -4816,6 +4816,8 @@ export class ActivityUtilities {
     if (fileActiveDuration.get(activity) === null) {
       // Contradictory file timing is unavailable, not zero or elapsed time. This
       // survives repeated same-instance generation without persisting evidence.
+      const legacyHistory = legacyCropTimingToJSON(activity) !== undefined;
+
       for (const type of [
         DataDuration.type,
         DataTimerTime.type,
@@ -4823,21 +4825,22 @@ export class ActivityUtilities {
         DataMovingTime.type,
         DataPowerWork.type
       ]) {
-        activity.removeStat(type);
+        if (!legacyHistory || isGeneratedStat(activity, type)) activity.removeStat(type);
       }
       return;
     }
 
+    const reconstructed = reconstructedActiveDuration(activity);
     let durationStat = activity.getDuration();
     if (!durationStat) {
       const clock = recordingTimeline(activity);
-      durationStat = new DataDuration(secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start)));
+      durationStat = new DataDuration(reconstructed ?? secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start)));
       activity.setDuration(durationStat);
     }
 
     // If timer time not set, then assign elapsed time by default (e.g. GPX file dont support timer time)
     if (!activity.getStat(DataTimerTime.type)) {
-      activity.addStat(new DataTimerTime(this.round(durationStat.getValue(), 2)));
+      activity.addStat(new DataTimerTime(reconstructed ?? this.round(durationStat.getValue(), 2)));
     }
 
     // Preserve recorded moving time; use complete nonoverlapping source laps or observed speed intervals.
@@ -4884,7 +4887,9 @@ export class ActivityUtilities {
             : 0;
       }
 
-      activity.addStat(new DataPause(this.round(Math.max(pauseTime, 0), 2)));
+      const clock = recordingTimeline(activity);
+      const exactPause = reconstructed === undefined ? undefined : shiftRecordingTime(secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start)), -reconstructed);
+      activity.addStat(new DataPause(exactPause === undefined ? this.round(Math.max(pauseTime, 0), 2) : Math.max(exactPause, 0)));
     }
   }
 }

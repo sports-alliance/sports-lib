@@ -18,6 +18,10 @@ import { DataIBI } from '../data/data.ibi';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataTimerTime } from '../data/data.timer-time';
+import { DataDuration } from '../data/data.duration';
+import { DataElapsedTime } from '../data/data.elapsed-time';
+import { DataPause } from '../data/data.pause';
+import { refreshReconstructedTiming } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
@@ -171,7 +175,9 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
     for (const type of changes) owner.changed.add(type);
 
     const canonicalTypes = new Set(Array.from(affected.types, canonicalRecordingType));
-    invalidateCalculationEvidence(activity, canonicalTypes, changes.has(DataTimerTime.type));
+    const timingChanged = changes.has(DataTimerTime.type);
+    invalidateCalculationEvidence(activity, canonicalTypes, timingChanged);
+    const reconstructed = timingChanged && refreshReconstructedTiming(activity);
 
     for (const stream of activity.getAllStreams()) {
       const type = stream.type;
@@ -199,6 +205,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
 
     for (const event of parents(activity)) {
       removeGeneratedStats(event, affected);
+
+      if (reconstructed) for (const type of [DataTimerTime.type, DataDuration.type, DataElapsedTime.type, DataPause.type]) removeGeneratedStat(event, type);
       eventStale.set(event, true);
     }
   });

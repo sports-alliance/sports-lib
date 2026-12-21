@@ -577,3 +577,178 @@ it.each(['timer', 'pause'] as const)('uses newly supplied %s evidence following 
   expect(a.getTimer()?.getValue()).toBe(50);
   expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(12.5);
 });
+
+
+it('does not subtract a prior crop pause from its already active duration', () => {
+  const a = activity(75000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 75000 } } }], undefined, 65);
+
+  a.setAllEvents([new DataStopEvent(20), new DataStartEvent(30)]);
+  a.cropPrecise({ start: 0, end: 70000 });
+  expect(a.getDuration()?.getValue()).toBe(60);
+  expect(isGeneratedStat(a, DataDuration.type)).toBe(true);
+  a.removeStat(DataTimerTime.type);
+  a.recalculate();
+  a.cropPrecise({ start: 0, end: 60000 });
+  expect(a.getTimer()?.getValue()).toBe(50);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(12.5);
+});
+
+it.each(['timer', 'duration-pause', 'elapsed-pause'] as const)('reconciles original located support identically through direct and mixed crops (%s)', mode => {
+  for (const pause of [[2, 12], [20, 30], [55, 65], [65, 75], [0, 10], []]) {
+    const a = activity(75000, points(sequence(76, 1000)), undefined, pause.length ? 65 : 75);
+
+    if (mode !== 'timer') {
+      a.removeStat(DataTimerTime.type);
+      a.addStat(mode === 'duration-pause' ? new DataDuration(75) : new DataElapsedTime(75));
+      a.addStat(new DataPause(pause.length ? 10 : 0));
+    }
+
+    a.setAllEvents(pause.length ? [new DataStopEvent(pause[0]), new DataStartEvent(pause[1])] : [new DataStartEvent(0)]);
+    generate(a);
+    const overlap = pause.length ? Math.max(0, Math.min(60, pause[1]) - Math.max(10, pause[0])) : 0;
+    const expected = 50 - overlap;
+
+    for (const legacyCount of [0, 1, 2]) {
+      const clone = a.clone();
+
+      if (legacyCount === 2) ActivityUtilities.cropTime(clone, new Date(2000), new Date(73000));
+
+      if (legacyCount) ActivityUtilities.cropTime(clone, new Date(5000), new Date(70000));
+      const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(clone.toJSON())));
+
+      for (const candidate of [clone, restored]) {
+        candidate.cropPrecise!({ start: legacyCount ? 5000 : 10000, end: legacyCount ? 55000 : 60000 });
+        expect(candidate.getTimer()?.getValue()).toBe(expected);
+        expect(candidate.getStat(DataPowerWork.type)?.getValue()).toBe(expected / 4);
+        expect(fileActiveDuration.get(candidate)).toBe(expected);
+      }
+    }
+  }
+});
+
+it.each(['timer', 'duration-pause', 'elapsed-pause'] as const)('does not make a formerly contradictory timer valid by shortening the legacy window (%s)', mode => {
+  const a = activity(75000, points(sequence(76, 1000)), undefined, 65);
+
+  if (mode !== 'timer') {
+    a.removeStat(DataTimerTime.type);
+    a.addStat(mode === 'duration-pause' ? new DataDuration(75) : new DataElapsedTime(75));
+    a.addStat(new DataPause(10));
+  }
+
+  generate(a);
+  ActivityUtilities.cropTime(a, new Date(0), new Date(65000));
+  expect(fileActiveDuration.get(a)).toBeNull();
+
+  if (mode === 'timer') expect(a.getTimer()?.getValue()).toBe(65);
+  a.recalculate();
+
+  if (mode === 'timer') expect(a.getTimer()?.getValue()).toBe(65);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const candidate of [a, restored]) {
+    candidate.cropPrecise!({ start: 0, end: 60000 });
+    expect(fileActiveDuration.get(candidate)).toBeNull();
+    expect(candidate.getStat(DataPowerWork.type)).toBeUndefined();
+  }
+});
+
+it('preserves destination legacy timing proof across an unrelated partial-aligned recording transfer', () => {
+  const a = activity(75000, points(sequence(76, 1000)), undefined, 75);
+  const source = activity(64000, points(sequence(65, 1000)), undefined, 64);
+
+  ActivityUtilities.cropTime(a, new Date(0), new Date(65000));
+  a.transferStreamsFrom(source, { alignment: 'relative' });
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const candidate of [a, restored]) {
+    candidate.cropPrecise!({ start: 0, end: 60000 });
+    expect(candidate.getTimer()?.getValue()).toBe(60);
+    expect(candidate.getStat(DataPowerWork.type)?.getValue()).toBe(15);
+  }
+});
+
+it.each([[[]], [[20, 25]], [[25, 35]]])('refreshes crop-generated timing and power after replacing located pauses (%j)', (stops: number[]) => {
+  const source = activity(90000, points(sequence(91, 1000)));
+
+  source.removeStat(DataTimerTime.type);
+  generate(source);
+  source.cropPrecise({ start: 0, end: 80000 });
+  const events = (range: number[]) => range.length ? [new DataStopEvent(range[0]), new DataStartEvent(range[1])] : [];
+
+  source.editAndRecalculate(() => source.setAllEvents(events([20, 25])));
+  expect(source.getTimer()?.getValue()).toBe(75);
+  expect(source.getStat(DataPowerWork.type)?.getValue()).toBe(18.75);
+  expect(evaluate(source).automatic).toMatchObject({ method: 'POWER', score: 2.1, estimated: false });
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())));
+  const paused = stops.length ? stops[1] - stops[0] : 0;
+
+  for (const candidate of [source, source.clone(), restored]) {
+    candidate.editAndRecalculate!(() => candidate.setAllEvents(events(stops)));
+    expect(candidate.getTimer()?.getValue()).toBe(80 - paused);
+    expect(candidate.getDuration()?.getValue()).toBe(80 - paused);
+    expect(candidate.getStat(DataPause.type)?.getValue()).toBe(paused);
+    expect(candidate.getStat(DataPowerWork.type)?.getValue()).toBe((80 - paused) / 4);
+
+    for (const type of [DataTimerTime.type, DataDuration.type, DataElapsedTime.type, DataPause.type]) expect(isGeneratedStat(candidate, type)).toBe(true);
+
+    candidate.cropPrecise!({ start: 0, end: 70000 });
+    expect(candidate.getTimer()?.getValue()).toBe(70 - paused);
+    expect(candidate.getStat(DataPowerWork.type)?.getValue()).toBe((70 - paused) / 4);
+  }
+});
+
+it('keeps precise crop summaries historical through a subsequent legacy crop', () => {
+  const a = activity(90000, points(sequence(91, 1000)), undefined, 80);
+
+  a.setAllEvents([new DataStopEvent(20), new DataStartEvent(30)]);
+  a.cropPrecise({ start: 0, end: 80000 });
+  expect(a.getTimer()?.getValue()).toBe(70);
+  ActivityUtilities.cropTime(a, new Date(5000), new Date(70000));
+  expect(a.getTimer()?.getValue()).toBe(70);
+  expect(fileActiveDuration.get(a)).toBe(55);
+  a.cropPrecise({ start: 0, end: 60000 });
+  expect(a.getTimer()?.getValue()).toBe(50);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(12.5);
+});
+
+it('refreshes a generated zero active crop when all-paused timer state is removed', () => {
+  const a = activity(90000, points(sequence(91, 1000)));
+
+  a.removeStat(DataTimerTime.type);
+  a.addEvent(new DataStopEvent(0));
+  a.cropPrecise({ start: 0, end: 80000 });
+  expect(a.getTimer()?.getValue()).toBe(0);
+  expect(fileActiveDuration.get(a)).toBe(0);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const candidate of [a, reopened]) {
+    candidate.editAndRecalculate!(() => candidate.setAllEvents([]));
+    expect(candidate.getTimer()?.getValue()).toBe(80);
+    expect(fileActiveDuration.get(candidate)).toBe(80);
+    expect(candidate.getStat(DataPowerWork.type)?.getValue()).toBe(20);
+  }
+});
+
+it('retains independently replaced timing across a pause edit and can regenerate a removed timer', () => {
+  const a = activity(90000, points(sequence(91, 1000)));
+
+  a.removeStat(DataTimerTime.type);
+  a.cropPrecise({ start: 0, end: 80000 });
+  const timer = new DataTimerTime(70);
+
+  a.setTimer(timer);
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(20), new DataStartEvent(25)]));
+  expect(a.getTimer()).toBe(timer);
+  expect(isGeneratedStat(a, DataTimerTime.type)).toBe(false);
+  expect(a.getDuration()?.getValue()).toBe(75);
+  expect(fileActiveDuration.get(a)).toBe(75);
+  const contradictory = a.clone();
+
+  contradictory.cropPrecise({ start: 0, end: 70000 });
+  expect(fileActiveDuration.get(contradictory)).toBeNull();
+  a.removeStat(DataTimerTime.type);
+  a.recalculate();
+  expect(a.getTimer()?.getValue()).toBe(75);
+  expect(isGeneratedStat(a, DataTimerTime.type)).toBe(true);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(18.75);
+});

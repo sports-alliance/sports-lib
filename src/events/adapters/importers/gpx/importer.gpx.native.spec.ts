@@ -1,4 +1,5 @@
 import { DOMParser } from '@xmldom/xmldom';
+import { secondsFromMilliseconds, shiftRecordingTime } from '../../../../streams/recording-clock';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { ActivityInterface } from '../../../../activities/activity.interface';
 import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
@@ -420,4 +421,24 @@ it.each([false, true])('reconciles newly supplied pause evidence after a fractio
   a.cropPrecise!({ start: 0, end: 60000 });
   expect(a.getStat(DataTimerTime.type)?.getValue()).toBe(located ? 50 : undefined);
   expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(located ? 12.5 : undefined);
+});
+
+
+it('does not promote a fractional GPX elapsed projection over newly supplied located pause evidence', async () => {
+  const start = Date.UTC(2026, 0, 1, 10, 0, 0);
+
+  const xml = gpx(Array.from({ length: 66 }, (_, index) => point(new Date(start + index * 1000).toISOString().replace('.000Z', index === 65 ? '.000040Z' : '.000005Z'),
+    'lat="1" lon="2"', '', '<power>250</power>')));
+
+  const a = await activity(xml, [DataPower.type]);
+
+  fileFunctionalThresholdPower.set(a, 250);
+  a.addStat(new DataPause(10));
+  const origin = a.getRecordingTimeline!().start;
+
+  a.setAllEvents([new DataStopEvent(secondsFromMilliseconds(shiftRecordingTime(origin, 20000))),
+    new DataStartEvent(secondsFromMilliseconds(shiftRecordingTime(origin, 30000)))]);
+  a.cropPrecise!({ start: 0, end: 60000 });
+  expect(a.getTimer()?.getValue()).toBe(50);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(12.5);
 });

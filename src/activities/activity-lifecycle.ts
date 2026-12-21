@@ -42,7 +42,7 @@ import type { LapInterface } from '../laps/lap.interface';
 import { SwimLength } from '../swim-lengths/swim-length';
 import type { SwimLengthInterface } from '../swim-lengths/swim-length.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
-import { isGeneratedStat, markGeneratedStat } from '../stats/generated-stat-ownership';
+import { addGeneratedStat, isGeneratedStat, markGeneratedStat } from '../stats/generated-stat-ownership';
 
 /** A precise crop is relative to the exact activity start, in milliseconds. */
 export interface PreciseCropOptions { start: number; end: number }
@@ -186,7 +186,8 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
       else fileActiveDuration.delete(target);
     }
 
-    restoreLegacyCropTiming(target, whole ? legacyTiming : undefined);
+    if (whole) restoreLegacyCropTiming(target, legacyTiming);
+    else if (source === target) restoreLegacyCropTiming(target);
     const previousPool = recordedPoolHeartRate.has(target);
     currentEdit()?.undo.push(() => previousPool ? recordedPoolHeartRate.add(target) : recordedPoolHeartRate.delete(target));
 
@@ -299,22 +300,18 @@ function clearWindowStats(activity: ActivityInterface): void {
   }
 }
 
-function setCroppedTiming(activity: ActivityInterface, duration: number, sourceActive: number | null | undefined, sourceLocatedMs: number): void {
+function setCroppedTiming(activity: ActivityInterface, duration: number, timer: number | null): void {
   const elapsed = secondsFromMilliseconds(duration);
-  activity.addStat(new DataElapsedTime(elapsed));
-  const independent = sourceActive === undefined || sourceActive !== null && sourceActive === secondsFromMilliseconds(sourceLocatedMs);
-
-  if (!independent) {
-    fileActiveDuration.set(activity, null);
-
-    return;
-  }
-
-  const timer = secondsFromMilliseconds(activeRecordingDurationMs(activeRecordingSegments(activity)));
+  addGeneratedStat(activity, new DataElapsedTime(elapsed));
   fileActiveDuration.set(activity, timer);
-  activity.addStat(new DataDuration(timer));
-  activity.addStat(new DataTimerTime(timer));
-  activity.addStat(new DataPause(shiftRecordingTime(elapsed, -timer)));
+
+  if (timer === null) return;
+
+  // All cropped timing fields derive from the retained active window. The
+  // validated source association supplies score time independently of rounding.
+  addGeneratedStat(activity, new DataDuration(timer));
+  addGeneratedStat(activity, new DataTimerTime(timer));
+  addGeneratedStat(activity, new DataPause(shiftRecordingTime(elapsed, -timer)));
 }
 
 /** Legacy grid crop and precise crop use the same validated before-replacement path. */
@@ -335,14 +332,11 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const events = cropEvents(activity, window, clock);
   const evidence = prepareEvidence(activity, transform);
 
-  const independent = independentCropDuration(activity);
-  const active = precise || independent !== undefined ? independent : activity.getTimer()?.getValue() ?? activity.getDuration()?.getValue();
-
-  const sourceLocatedMs = precise ? activeRecordingDurationMs(activeRecordingSegments(activity)) : 0;
+  const active = independentCropDuration(activity);
+  const located = secondsFromMilliseconds(activeRecordingDurationMs(activeRecordingSegments(activity)));
+  const resolved = active === undefined || active !== null && active === located;
+  const hadLegacyTiming = legacyCropTimingToJSON(activity) !== undefined;
   const dive = precise ? activity.getDiveSourceRecords() : undefined;
-
-  const hadTimers = precise ? ownedEvents(activity, clock).some(({ event, time }) => isTimerEventType(event.getType()) && Number.isFinite(time)) :
-    activity.getAllEvents().some(event => isTimerEventType(event.getType()));
 
   const whole = start === clock.start && end === clock.end;
   const retainedStart = shiftRecordingTime(Math.max(start, clock.start), -start);
@@ -409,6 +403,10 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     setRecordingTimeline(activity, retainedClock);
     activity.setAllEvents(events);
 
+    // The source proof was reconciled before replacement. The retained clock
+    // gets its own proof in finish, after invalidating the former calculations.
+    if (!whole) fileActiveDuration.delete(activity);
+
     if (laps) activity.getLaps().splice(0, activity.getLaps().length, ...laps);
 
     if (lengths) activity.setSwimLengths(lengths);
@@ -426,15 +424,19 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
 
     if (end === clock.end) preserveClosingDisplay(sourceStreams, activity, Math.round(duration / 1000));
 
-    if (precise && !whole) {
-      setCroppedTiming(activity, duration, active, sourceLocatedMs);
-      requalifyCroppedHeartRate(activity);
-    } else if (!whole && !hadTimers && active === secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start))) {
-      // Legacy cropping preserves its historical summaries. Retain the known
-      // continuous timer separately so a later precise crop uses the new bounds.
-      const retained = recordingTimeline(activity);
-      fileActiveDuration.set(activity, secondsFromMilliseconds(shiftRecordingTime(retained.end, -retained.start)));
-      retainLegacyCropTiming(activity);
+    if (!whole) {
+      const timer = resolved ? secondsFromMilliseconds(activeRecordingDurationMs(activeRecordingSegments(activity))) : null;
+
+      if (precise) {
+        setCroppedTiming(activity, duration, timer);
+        requalifyCroppedHeartRate(activity);
+      } else {
+        // Both crop modes reconcile on the original timeline. Legacy keeps
+        // its public former-window totals and records only the retained proof.
+        fileActiveDuration.set(activity, timer);
+
+        if (resolved || active !== null || hadLegacyTiming) retainLegacyCropTiming(activity);
+      }
     }
 
     recalculate?.();
@@ -520,6 +522,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
     target.addStreams(streams);
 
     if (events) {
+      fileActiveDuration.delete(target);
       target.setAllEvents(events);
       target.setDiveSourceRecords(source.getDiveSourceRecords());
 

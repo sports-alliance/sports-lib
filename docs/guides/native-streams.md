@@ -146,7 +146,7 @@ The native calculation engine and versioned persistence remain subsequent milest
 
 `ActivityUtilities.cropTime(activity, startDate, endDate)` retains the historical inclusive one-second convention. A fractional
 start advances to the first retained grid slot. This operation keeps the legacy display projection and invalidates generated
-results when necessary. Independent historical summaries are still available to the caller for the legacy crop path. Native metadata identifies unchanged former-window timing summaries when the source proved continuous, allowing a later precise crop to use the current elapsed clock. Newly supplied timer or pause evidence remains authoritative for reconciliation.
+results when necessary. Independent historical summaries are still available to the caller for the legacy crop path. Native metadata identifies unchanged former-window timing summaries and retains the reconciled active duration of the current window, including located pauses. Newly supplied timer or pause evidence remains authoritative for reconciliation.
 
 ```typescript
 activity.cropPrecise?.({ start: 1250.125, end: 40250.5 });
@@ -172,7 +172,7 @@ that fit unambiguous exact grid cells. Fractional or tied cells cannot donate a 
 calculation engine will use the fractional evidence directly. Timer state at the start,
 recording breaks, acquisition clocks, sensor counters and detached importer evidence retain their transformed positions. A partial
 precise crop resolves its active duration only when the original located timer support agrees with independently supplied timing,
-or when no independent timing contradicts the located support. A redundant start event cannot locate an unreported pause.
+or when no independent timing contradicts the located support. A redundant start event cannot locate an unreported pause. A legacy crop retains unresolved timing when the source totals contradict the original timer support. Generated crop Timer, Duration, Elapsed and Pause values are tracked separately from subsequent independently supplied evidence. Effective timer edits refresh these generated totals from the retained native clock.
 Partial laps and incomplete swim lengths retain their original rows as `sourceLap` and `sourceLength`; the partial rows do not
 inherit whole-window summary totals. Whole-range crops retain the original summary authority. Exact lap and length endpoints
 are retained independently of Date rounding through repeated sub-millisecond crops and clones. Pool length identity and stroke

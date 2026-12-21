@@ -192,3 +192,27 @@ it('keeps independently owned explicit lengths meeting at the same timestamp', (
   expect(a.getStat(DataSpeedAvg.type)?.getValue()).toBe(1.5);
   expect(a.getStat(DataSpeedMax.type)?.getValue()).toBe(2);
 });
+
+it.each(['fit:length', 'fit:record'])('uses surviving recorded sensor evidence after cropping away the explicit length (%s)', sourceId => {
+  const a = new Activity(new Date(0), new Date(60000), ActivityTypes.Swimming, new Creator('Synthetic'));
+
+  const samples = (lengthValue: number, sensorValue: number): NativeSampleInput[] => [
+    { time: 0, value: lengthValue, origin: 'calculated', evidence: { sourceId: 'fit:length', interval: { direction: 'starting', durationMs: 20000 } } },
+    ...Array.from({ length: 31 }, (_, index): NativeSampleInput => ({ time: 30000 + index * 1000, value: sensorValue, origin: 'recorded', evidence: { sourceId: 'fit:record' } }))
+  ];
+
+  a.addStream(Stream.fromSamples(DataSpeed.type, samples(1, 2), { sourceId }));
+  a.addStream(Stream.fromSamples(DataHeartRate.type, samples(120, 160), { sourceId }));
+  a.setTimer(new DataTimerTime(60));
+  generate(a);
+  expect(a.getStat(DataSpeedAvg.type)?.getValue()).toBe(1);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
+  a.cropPrecise({ start: 30000, end: 60000 });
+  expect(a.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(160);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(swimmingSpeedSummary(nativeSwimmingSpeed(reopened)!).average).toBe(2);
+  expect(heartRateScoringSamples(heartRateRecording(reopened)!)).toHaveLength(31);
+  expect(reopened.getStat(DataHeartRateAvg.type)?.getValue()).toBe(160);
+});

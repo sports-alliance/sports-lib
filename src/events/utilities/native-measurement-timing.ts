@@ -200,8 +200,8 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   const timing = stream.getNativeTimingEvidence();
   const original = stream.getSamples();
 
-  const lengthDerived = timing?.sourceId === 'fit:length' || (stream.type === DataSpeed.type || stream.type === DataHeartRate.type) &&
-    original.some(sample => !!sample.evidence?.interval && isLengthDerivedSample(sample.origin, sample.evidence));
+  const lengthDerived = (stream.type === DataSpeed.type || stream.type === DataHeartRate.type) &&
+    original.some(sample => !!sample.evidence?.interval && isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId));
 
   const issues: NativeTimingIssue[] = [];
   const scoped = lengthDerived ? original.filter(sample => !!sample.evidence?.interval && isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId)) : original;

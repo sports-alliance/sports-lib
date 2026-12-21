@@ -161,19 +161,17 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
     prefix.push(shiftRecordingTime(prefix[index], shiftRecordingTime(segment.end, -segment.start)));
   }
 
-  if (timing?.sourceId === 'fit:length') return lengthHeartRateRecording(activity, stream, active, prefix, bounds);
-
   const breaks = structuralBreaks(active, timing?.discontinuities ?? []);
   const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
   const pool = recordedPoolHeartRate.has(activity);
   const omissions = new Map(pool ? undefined : timing?.omittedMeasurements?.map(group => [group.segmentId, group.times]));
   const missing = new Map<SampleId | undefined, number[]>();
   const points: HeartRatePoint[] = [];
-  let pendingBreak = false, mixedLength = false;
+  let pendingBreak = false, lengthDerived = false;
 
   const add = (value: number | null, time: number, validity: SampleValidity, origin: SampleOrigin, evidence?: SampleEvidence) => {
-    if (evidence?.interval && isLengthDerivedSample(origin, evidence)) {
-      mixedLength = true;
+    if (evidence?.interval && isLengthDerivedSample(origin, evidence, timing?.sourceId)) {
+      lengthDerived = true;
 
       return;
     }
@@ -236,7 +234,7 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
     for (const { time, sample } of resolved) add(sample.value, time, sample.validity, sample.origin, sample.evidence);
   } else stream.forEachSample((value, time, _id, validity, origin, evidence) => add(value, time, validity, origin, evidence));
 
-  if (mixedLength) return lengthHeartRateRecording(activity, stream, active, prefix, bounds);
+  if (lengthDerived) return lengthHeartRateRecording(activity, stream, active, prefix, bounds);
 
   for (const [section, rows] of missing) omissions.set(section, [...new Set([...(omissions.get(section) ?? []), ...rows])].sort((a, b) => a - b));
 

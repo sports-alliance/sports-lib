@@ -926,3 +926,16 @@ it.each(['relative', 'absolute'] as const)('keeps independently imported NP and 
   expect(target.getStat(DataTrainingStressScore.type)).toBe(score);
   expect(evaluate(target).automatic).toMatchObject({ method: 'IMPORTED', score: 42.5 });
 });
+
+it('keeps ordinary recorded power support independent of an unrelated length source default', () => {
+  const a = activity(60000, sequence(61, 1000).map(time => ({ time, value: 200, origin: 'recorded', evidence: { sourceId: 'fit:record:power' } })),
+    { sourceId: 'fit:length' });
+
+  generate(a);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(12);
+  expect(a.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(powerIntervals(reopened).coveredDurationMs).toBe(60000);
+  expect(reopened.getStat(DataPowerWork.type)?.getValue()).toBe(12);
+});

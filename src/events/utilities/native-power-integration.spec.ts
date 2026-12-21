@@ -516,3 +516,64 @@ it('reconciles the exact 65.1 minus 10.2 second elapsed/pause summary before cro
   expect(a.getTimer()?.getValue()).toBe(53.9);
   expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(13.475);
 });
+
+
+it.each([false, true])('preserves legacy-crop timing history and honors a subsequently supplied timer (changed=%s)', changed => {
+  const a = activity(70000, points(sequence(71, 1000)), undefined, 70);
+
+  generate(a);
+  ActivityUtilities.cropTime(a, new Date(0), new Date(65000));
+  expect(a.getTimer()?.getValue()).toBe(70);
+  expect(fileActiveDuration.get(a)).toBe(65);
+  expect(a.toJSON().recording?.legacyCropTiming?.some(item => item.type === DataTimerTime.type && item.value === 70)).toBe(true);
+
+  if (changed) a.setTimer(new DataTimerTime(55));
+  const clone = a.clone();
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const candidate of [a, clone, reopened]) {
+    candidate.cropPrecise!({ start: 0, end: 60000 });
+    expect(fileActiveDuration.get(candidate)).toBe(changed ? null : 60);
+    expect(candidate.getTimer()?.getValue()).toBe(changed ? undefined : 60);
+    expect(candidate.getStat(DataPowerWork.type)?.getValue()).toBe(changed ? undefined : 15);
+  }
+});
+
+it('does not mistake a new timer object with the former legacy value for a historical timing summary', () => {
+  const a = activity(70000, points(sequence(71, 1000)), undefined, 70);
+
+  ActivityUtilities.cropTime(a, new Date(0), new Date(65000));
+  a.setTimer(new DataTimerTime(70));
+  a.cropPrecise({ start: 0, end: 60000 });
+  expect(fileActiveDuration.get(a)).toBeNull();
+});
+
+it.each([false, true])('uses current pause evidence after removing a precise crop timer (located=%s)', located => {
+  const a = activity(70000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 70000 } } }]);
+
+  a.cropPrecise({ start: 0, end: 65000 });
+  a.removeStat(DataTimerTime.type);
+  a.addStat(new DataPause(10));
+
+  if (located) a.setAllEvents([new DataStopEvent(20), new DataStartEvent(30)]);
+  a.recalculate();
+  expect(isGeneratedStat(a, DataTimerTime.type)).toBe(true);
+  a.cropPrecise({ start: 0, end: 60000 });
+  expect(fileActiveDuration.get(a)).toBe(located ? 50 : null);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(located ? 12.5 : undefined);
+});
+
+
+it.each(['timer', 'pause'] as const)('uses newly supplied %s evidence following legacy timing retention when pauses are located', field => {
+  const a = activity(70000, points(sequence(71, 1000)), undefined, 70);
+
+  generate(a);
+  ActivityUtilities.cropTime(a, new Date(0), new Date(65000));
+
+  if (field === 'timer') a.setTimer(new DataTimerTime(55));
+  else a.addStat(new DataPause(10));
+  a.setAllEvents([new DataStopEvent(20), new DataStartEvent(30)]);
+  a.cropPrecise({ start: 0, end: 60000 });
+  expect(a.getTimer()?.getValue()).toBe(50);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(12.5);
+});

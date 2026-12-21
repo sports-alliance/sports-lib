@@ -10,7 +10,7 @@ import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
-import { independentCropDuration } from '../events/utilities/tss/scoring-duration';
+import { independentCropDuration, legacyCropTimingToJSON, restoreLegacyCropTiming, retainLegacyCropTiming } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
 import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime } from './timer-event-clock';
@@ -165,6 +165,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
   const retainOwnership = prepareLifecycleCalculationState(source, transform);
   const ftp = fileFunctionalThresholdPower.get(source), hr = fileHeartRateCalibration.get(source), active = fileActiveDuration.get(source);
   const evaluations = trainingStressScoreEvaluations.get(source), pool = recordedPoolHeartRate.has(source);
+  const legacyTiming = legacyCropTimingToJSON(source);
 
   return (target: ActivityInterface, terminal: number, clone: boolean, whole: boolean): void => {
     retainSource(target);
@@ -185,6 +186,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
       else fileActiveDuration.delete(target);
     }
 
+    restoreLegacyCropTiming(target, whole ? legacyTiming : undefined);
     const previousPool = recordedPoolHeartRate.has(target);
     currentEdit()?.undo.push(() => previousPool ? recordedPoolHeartRate.add(target) : recordedPoolHeartRate.delete(target));
 
@@ -333,8 +335,8 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const events = cropEvents(activity, window, clock);
   const evidence = prepareEvidence(activity, transform);
 
-  const active = precise ? independentCropDuration(activity) : fileActiveDuration.has(activity) ? fileActiveDuration.get(activity) :
-    activity.getTimer()?.getValue() ?? activity.getDuration()?.getValue();
+  const independent = independentCropDuration(activity);
+  const active = precise || independent !== undefined ? independent : activity.getTimer()?.getValue() ?? activity.getDuration()?.getValue();
 
   const sourceLocatedMs = precise ? activeRecordingDurationMs(activeRecordingSegments(activity)) : 0;
   const dive = precise ? activity.getDiveSourceRecords() : undefined;
@@ -432,6 +434,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
       // continuous timer separately so a later precise crop uses the new bounds.
       const retained = recordingTimeline(activity);
       fileActiveDuration.set(activity, secondsFromMilliseconds(shiftRecordingTime(retained.end, -retained.start)));
+      retainLegacyCropTiming(activity);
     }
 
     recalculate?.();

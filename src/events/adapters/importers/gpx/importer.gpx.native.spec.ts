@@ -6,6 +6,9 @@ import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataPower } from '../../../../data/data.power';
 import { DataPowerWork } from '../../../../data/data.power-work';
+import { DataPause } from '../../../../data/data.pause';
+import { DataStartEvent } from '../../../../data/data.start-event';
+import { DataStopEvent } from '../../../../data/data.stop-event';
 import { DataTimerTime } from '../../../../data/data.timer-time';
 import { fileFunctionalThresholdPower } from '../../../utilities/tss/tss-evaluation';
 import { DataSpeed, DataSpeedKilometersPerHour } from '../../../../data/data.speed';
@@ -396,4 +399,25 @@ it('preserves verified continuous GPX timing with long fractional endpoints thro
   expect(ActivityUtilities.getPowerCoverage(a)).toMatchObject({ durationSeconds: 58, coveredDurationSeconds: 58, coverageRatio: 1 });
   expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(14.5);
   expect(ActivityUtilities.getTrainingStressScoreEvaluations(a).automatic).toMatchObject({ method: 'POWER', estimated: false });
+});
+
+
+it.each([false, true])('reconciles newly supplied pause evidence after a fractional GPX crop (located=%s)', async located => {
+  const start = Date.UTC(2026, 0, 1, 10, 0, 0);
+
+  const xml = gpx(Array.from({ length: 71 }, (_, index) => point(new Date(start + index * 1000).toISOString().replace('.000Z', index === 70 ? '.000010Z' : '.000005Z'),
+    'lat="1" lon="2"', '', '<power>250</power>')));
+
+  const a = await activity(xml, [DataPower.type]);
+
+  fileFunctionalThresholdPower.set(a, 250);
+  a.cropPrecise!({ start: 0, end: 65000 });
+  a.removeStat(DataTimerTime.type);
+  a.addStat(new DataPause(10));
+
+  if (located) a.setAllEvents([new DataStopEvent(20), new DataStartEvent(30)]);
+  a.recalculate!();
+  a.cropPrecise!({ start: 0, end: 60000 });
+  expect(a.getStat(DataTimerTime.type)?.getValue()).toBe(located ? 50 : undefined);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(located ? 12.5 : undefined);
 });

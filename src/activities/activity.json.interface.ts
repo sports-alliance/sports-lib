@@ -24,6 +24,8 @@ export interface ActivityRecordingJSON extends NativeStatMetadata {
   /** Independent exact short-power association for ratio-relevant generated native curves. */
   powerCapacityCurve?: NativePowerCapacityCurveAssociation;
   fileActiveDuration?: number | null;
+  /** Former-window timing summaries retained by a legacy crop. */
+  legacyCropTiming?: readonly { readonly type: string; readonly value: number }[];
   recordedPoolHeartRate?: true;
   preparedDisplay?: true;
 }

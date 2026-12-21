@@ -13,6 +13,7 @@ import { NATIVE_JSON_VERSION } from '../streams/recording-json';
 import type { EventJSONOptions } from '../events/event-json-options';
 import { importedSourceEvidenceToJSON } from '../events/utilities/imported-source-evidence';
 import { importedFillTimesToJSON } from '../events/utilities/imported-sensor-fill-times';
+import { legacyCropTimingToJSON } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration } from '../events/utilities/tss/tss-evaluation';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
 import { ActivityInterface } from './activity.interface';
@@ -702,6 +703,9 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       if (powerCapacityCurve) activityJSON.recording.powerCapacityCurve = powerCapacityCurve;
 
       if (fileActiveDuration.has(this)) activityJSON.recording.fileActiveDuration = fileActiveDuration.get(this);
+      const legacyTiming = legacyCropTimingToJSON(this);
+
+      if (legacyTiming) activityJSON.recording.legacyCropTiming = legacyTiming;
 
       if (recordedPoolHeartRate.has(this)) activityJSON.recording.recordedPoolHeartRate = true;
 

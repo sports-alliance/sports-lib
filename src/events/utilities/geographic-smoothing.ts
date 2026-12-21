@@ -18,6 +18,16 @@ function longitudeDifference(left: number, right: number): number {
   return delta > 180 ? delta - 360 : delta < -180 ? delta + 360 : delta;
 }
 
+/** Equivalent longitude representations and the exact poles identify the
+ * same geographic position without a numerical displacement tolerance. */
+export function sameGeographicPosition(left: DataPositionInterface, right: DataPositionInterface): boolean {
+  return left.latitudeDegrees === right.latitudeDegrees && (Math.abs(left.latitudeDegrees) === 90 || longitudeDifference(left.longitudeDegrees, right.longitudeDegrees) === 0);
+}
+
+export function geographicDisplacement(left: DataPositionInterface, right: DataPositionInterface): number {
+  return sameGeographicPosition(left, right) ? 0 : geodesy.getDistance([left, right], false, 0);
+}
+
 /** A coherent turn has one curvature direction. Alternating local turns
  * supply independent evidence of oscillation before fitting the candidate. */
 function oscillates(points: readonly GeographicCoordinate[], start: number, end: number): boolean {
@@ -90,7 +100,7 @@ export function smoothGeographicSection(points: readonly GeographicCoordinate[],
         while (shiftRecordingTime(time, -points[left].time) > WINDOW_MS) left++;
 
         while (right < last && shiftRecordingTime(points[right + 1].time, -time) <= WINDOW_MS) right++;
-        const chord = geodesy.getDistance([points[left].position, points[right].position], false, 0);
+        const chord = geographicDisplacement(points[left].position, points[right].position);
         const path = points[right].distance - points[left].distance;
 
         windows.push({ start: left, end: right, excess: chord > 0 && (path - chord) / chord > fraction });

@@ -243,7 +243,7 @@ export function prepareGeographicCalculation(activity: ActivityInterface): Geogr
 
   if (!applied || policy === applied) return policy;
   const attached = new Map(activity.getAllStreams().map(stream => [stream.type, stream]));
-  const affected = geographicFamilies(owner.movement).filter(type => !attached.has(type) || owner.generatedStreams.has(type));
+  const affected = geographicFamilies(owner.movement);
 
   if (affected.length) {
     const latitude = attached.get(DataLatitudeDegrees.type), longitude = attached.get(DataLongitudeDegrees.type);
@@ -254,10 +254,10 @@ export function prepareGeographicCalculation(activity: ActivityInterface): Geogr
       for (const type of affected) {
         const stream = attached.get(type);
 
-        if (stream) activity.removeStream(stream);
+        if (stream && owner.generatedStreams.has(type)) activity.removeStream(stream);
       }
 
-      invalidate(activity, new Set(affected));
+      invalidate(activity, new Set(affected), { sourceChanges: new Set() });
     });
   }
 
@@ -267,8 +267,9 @@ export function prepareGeographicCalculation(activity: ActivityInterface): Geogr
 }
 
 export function recordGeographicCalculation(activity: ActivityInterface, policy: GeographicSmoothing, outputs: readonly string[]): void {
-  if (!outputs.length) return;
   const owner = state(activity);
+
+  if (!outputs.length && !geographicFamilies(owner.movement).length) return;
   restoreGeographicSources(owner, { policy, outputs: [...outputs] });
 
   if (outputs.includes(DataDistance.type) && owner.movement?.counter?.kind === 'counter' && owner.movement.sources?.get(DataSpeed.type) !== DataDistance.type) owner.movement = { ...owner.movement, counter: undefined };
@@ -407,18 +408,25 @@ export function requireWholeMovementCropSources(activity: ActivityInterface): vo
   if (unavailable) throw new RangeError(unavailable);
 }
 
-function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, clearSharedFill = false, before?: MovementBeforeEdit): void {
+interface InvalidationOptions {
+  clearSharedFill?: boolean;
+  before?: MovementBeforeEdit;
+  /** Actual input edits can differ from invalidated output families. */
+  sourceChanges?: ReadonlySet<string>;
+}
+
+function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, { clearSharedFill = false, before, sourceChanges = changes }: InvalidationOptions = {}): void {
   if (!changes.size) return;
   const owner = state(activity);
   const attached = new Set(activity.getAllStreams().map(stream => stream.type));
-  const movement = movementSourceDecisions(activity, owner, { changed: changes, before, attached });
+  const movement = movementSourceDecisions(activity, owner, { changed: sourceChanges, before, attached });
   const timingChanged = changes.has(DataTimerTime.type);
 
   if (timingChanged && movement.missing) throw new RangeError(movement.missing);
   const retainMovement = movement.families.flatMap(item => item.retain ? [item.family] : []);
   const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]));
 
-  owner.movement = editedMovementOwnership(owner, movement, attached, changes, before);
+  owner.movement = editedMovementOwnership(owner, movement, attached, sourceChanges, before);
 
   withCalculationPreparation(activity, () => {
     for (const type of changes) owner.changed.add(type);
@@ -577,7 +585,7 @@ function recordingEdited(activity: ActivityInterface, type: string, recording = 
 
   if (hasCalculatedState(activity, owner)) {
     atomicActivityEdit(activity, () => {
-      invalidate(activity, new Set([type]), recording && type !== DataIBI.type);
+      invalidate(activity, new Set([type]), { clearSharedFill: recording && type !== DataIBI.type });
     }, undefined, false);
   }
 }
@@ -838,7 +846,7 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
     if (timingChanged) journal.changes.add(DataTimerTime.type);
 
     if (movementBefore) movementBefore.cleared = journal.clearedStreams;
-    invalidate(activity, journal.changes, journal.recordingChanged || occupancyChanged, movementBefore);
+    invalidate(activity, journal.changes, { clearSharedFill: journal.recordingChanged || occupancyChanged, before: movementBefore });
 
     if (timingChanged) state(activity).lastTimerSupport = currentTimerSupport;
     journal.changes.clear();

@@ -1,6 +1,6 @@
 import { compatibilityGridLength } from '../../activities/activity-recording-timeline';
 import { cropActivity } from '../../activities/activity-lifecycle';
-import { recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
+import { recordingDateRange, recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
@@ -313,7 +313,7 @@ import {
   ActivityTypesHelper,
   ActivityTypesMoving
 } from '../../activities/activity.types';
-import { type ActivityParsingTssOverridesOptions } from '../../activities/activity-parsing-options';
+import { type ActivityParsingTssOverridesOptions, type GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
 import { hydrateMissingSpeedDerivedStats } from '../../stats/speed-derived-stats';
@@ -326,7 +326,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -1048,8 +1048,9 @@ export class ActivityUtilities {
 
   private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
     if (!isEditingRecalculation(activity) || pendingRecordingChanges(activity).has(DataPower.type) || pendingRecordingChanges(activity).has(DataTimerTime.type)) this.invalidateCalculatedPower(activity);
+    const geographicPolicy = prepareGeographicCalculation(activity);
     const needDistance = !activity.getStat(DataDistance.type) || activity.getLaps().some(lap => !lap.getStat(DataDistance.type));
-    const generatedDistance = this.generateMissingStreamsInternal(activity, needDistance);
+    const generatedDistance = this.generateMissingStreamsInternal(activity, needDistance, geographicPolicy);
 
     this.fixAbnormalStreamData(activity);
     const power = activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null;
@@ -1239,9 +1240,9 @@ export class ActivityUtilities {
     trackActivityGeneration(activity, () => withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsInternal(activity))));
   }
 
-  private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false): NativeDistanceRecording | null {
+  private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false, geographicPolicy = prepareGeographicCalculation(activity)): NativeDistanceRecording | null {
     // Compute missing streams and share the selected displacement calculation.
-    const distance = this.generateMissingStreamsForActivityInternal(activity, needDistance);
+    const distance = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy);
 
     // Always include derived base streams (like Pace), but conditionally include unit variants
     const includeUnitVariants = !activity.parseOptions || activity.parseOptions.generateUnitStreams;
@@ -3395,7 +3396,7 @@ export class ActivityUtilities {
     startDate?: Date,
     endDate?: Date
   ): number {
-    const range = recordingRowBounds(activity, { startDate: startDate ?? activity.startDate, endDate: endDate ?? activity.endDate });
+    const range = recordingDateRange(activity, startDate, endDate);
 
     const native = nativeGeographicDistance(activity, range);
 
@@ -3620,7 +3621,7 @@ export class ActivityUtilities {
     })));
   }
 
-  private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false): NativeDistanceRecording | null {
+  private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false, geographicPolicy: GeographicSmoothing = prepareGeographicCalculation(activity)): NativeDistanceRecording | null {
     // Create derived primitive streams which will be needed for others streams & stats computations
     this.createDerivedStreams(activity);
 
@@ -3632,7 +3633,7 @@ export class ActivityUtilities {
     // Fill supported non-distance display streams.
     this.addMissingDataToStreams(activity);
 
-    const movement = generateNativeMovement(activity, needDistance);
+    const movement = generateNativeMovement(activity, needDistance, geographicPolicy);
     const coordinates = activity.hasStreamData(DataLatitudeDegrees.type) && activity.hasStreamData(DataLongitudeDegrees.type);
     const recordedDistance = activity.hasStreamData(DataDistance.type) ? activity.getStream(DataDistance.type) : undefined;
 

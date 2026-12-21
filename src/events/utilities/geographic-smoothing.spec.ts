@@ -8,6 +8,8 @@ import { ActivityParsingOptions, type GeographicSmoothing } from '../../activiti
 import { ActivityTypes } from '../../activities/activity.types';
 import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
+import { Lap } from '../../laps/lap';
+import { LapTypes } from '../../laps/lap.types';
 import { DataDistance } from '../../data/data.distance';
 import { DataGNSSDistance } from '../../data/data.gnss-distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
@@ -374,4 +376,113 @@ it.each(['raw', 0.05, 0.1] as const)('integrates the same full selected path for
     expect(nativeGeographicDistance(a, range)).toBeCloseTo(expected, 9);
     expect(ActivityUtilities.calculateTotalDistanceForActivity(a, new Date(start), new Date(end))).toBeCloseTo(expected, 9);
   }
+});
+
+
+it.each([0.05, 0.1] as const)('protects an equivalent date-line hold during opt-in %s fitting', policy => {
+  const a = new Activity(new Date(0), new Date(3000), ActivityTypes.Running, new Creator('Synthetic'), options(policy));
+  const latitude: NativeSampleInput[] = [], longitude: NativeSampleInput[] = [];
+
+  for (let index = 0; index <= 30; index++) {
+    const distance = (index - 10 - Number(index > 10)) * .5;
+    const x = degrees(distance) + 180;
+    const time = index * 100;
+
+    latitude.push({ time, value: index === 10 || index === 11 ? 0 : degrees(index % 2 ? .3 : -.3) });
+    longitude.push({ time, value: index === 11 ? -180 : x > 180 ? x - 360 : x });
+  }
+
+  a.addStream(Stream.fromSamples(DataLatitudeDegrees.type, latitude));
+  a.addStream(Stream.fromSamples(DataLongitudeDegrees.type, longitude));
+  generate(a);
+  expect(native(a, DataSpeed.type).getSamples().find(sample => sample.time === 1100)?.value).toBe(0);
+  expect(nativeGeographicDistance(a, { start: 1000, end: 1100 })).toBe(0);
+  expect(native(a, DataLongitudeDegrees.type).getSamples().map(sample => sample.value)).toEqual(longitude.map(sample => sample.value));
+  const fitted = a.getDistance().getValue();
+  a.editAndRecalculate(() => a.parseOptions = options('raw'));
+  expect(a.getDistance().getValue()).toBeGreaterThan(fitted);
+  expect(native(a, DataSpeed.type).getSamples().find(sample => sample.time === 1100)?.value).toBe(0);
+});
+
+it.each([0.05, 0.1] as const)('regenerates missing lap distances in the first fitted calculation (%s)', policy => {
+  for (const supplied of [false, true]) {
+    const withLaps = (path: GeographicSmoothing) => {
+      const a = noisy(.5, path);
+      a.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+      a.addLap(new Lap(new Date(5000), new Date(10000), 2, LapTypes.Manual));
+
+      if (supplied) a.getLaps()[0].addStat(new DataDistance(30));
+      generate(a);
+
+      return a;
+    };
+
+    const a = withLaps('raw'), fresh = withLaps(policy);
+    const expected = fresh.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue());
+
+    expect(expected.every(value => value !== undefined)).toBe(true);
+    a.editAndRecalculate(() => a.parseOptions = options(policy));
+    expect(a.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue())).toEqual(expected);
+    expect(a.hasStaleCalculations()).toBe(false);
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    expect(reopened.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue())).toEqual(expected);
+    a.recalculate();
+    expect(a.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue())).toEqual(expected);
+  }
+});
+
+it.each(['raw', 0.05, 0.1] as const)('maps a fractional terminal Date to the same native boundary in all queries (%s)', policy => {
+  const a = new Activity(new Date(0), new Date(500), ActivityTypes.Running, new Creator('Synthetic'), options(policy));
+  const coordinates = Array.from({ length: 51 }, (_, index) => ({ time: index * 10, value: degrees(index) }));
+
+  a.addStream(Stream.fromSamples(DataLatitudeDegrees.type, coordinates.map(point => ({ ...point, value: 0 }))));
+  a.addStream(Stream.fromSamples(DataLongitudeDegrees.type, coordinates));
+  generate(a);
+  a.cropPrecise({ start: .375, end: 499.75 });
+  const calculate = ActivityUtilities.calculateTotalDistanceForActivity.bind(ActivityUtilities);
+  const total = calculate(a);
+
+  expect(total).toBeCloseTo(49.9375, 10);
+  expect(calculate(a, a.startDate, a.endDate)).toBe(total);
+  expect(calculate(a, a.endDate, a.endDate)).toBe(0);
+  expect(calculate(a, a.endDate, new Date(+a.endDate + 1))).toBe(0);
+  expect(calculate(a, a.startDate, new Date(250)) + calculate(a, new Date(250), a.endDate)).toBeCloseTo(total, 10);
+});
+
+it('keeps the complete submillisecond geographic range even when both public Dates coincide', () => {
+  const a = new Activity(new Date(0), new Date(0), ActivityTypes.Running, new Creator('Synthetic'), options('raw'));
+  setRecordingTimeline(a, { originFractionMs: .1, start: 0, end: .75 });
+  a.addStream(Stream.fromSamples(DataLatitudeDegrees.type, [{ time: 0, value: 0 }, { time: .75, value: 0 }]));
+  a.addStream(Stream.fromSamples(DataLongitudeDegrees.type, [{ time: 0, value: 0 }, { time: .75, value: degrees(1) }]));
+  const calculate = ActivityUtilities.calculateTotalDistanceForActivity.bind(ActivityUtilities);
+
+  expect(calculate(a)).toBeCloseTo(1, 12);
+  expect(calculate(a, a.startDate, a.endDate)).toBeCloseTo(1, 12);
+  expect(calculate(a, new Date(-1), new Date(0)) + calculate(a, new Date(0), new Date(1))).toBeCloseTo(1, 12);
+});
+
+it('regenerates the selected geographic distance summary while preserving its rejected raw counter and independent speed', () => {
+  const a = noisy(.5, 'raw');
+  const total = Math.round(nativeGeographicDistance(a)!);
+  const counter = Stream.fromSamples(DataDistance.type, [{ time: 0, value: 0 }, ...Array.from({ length: 40 }, (_, index) => ({ time: (index + 1) * 250, value: total }))]);
+  const speed = Stream.fromSamples(DataSpeed.type, Array.from({ length: 11 }, (_, index) => ({ time: index * 1000, value: 4 })));
+
+  a.addStream(counter);
+  a.addStream(speed);
+  a.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+  a.addLap(new Lap(new Date(5000), new Date(10000), 2, LapTypes.Manual));
+  generate(a);
+  const before = a.getDistance().getValue();
+  const original = native(a, DataDistance.type).getSamples();
+
+  a.editAndRecalculate(() => a.parseOptions = options(.05));
+  expect(a.getDistance().getValue()).toBeLessThan(before);
+  expect(a.getDistance().getValue()).toBeCloseTo(nativeGeographicDistance(a)!, 2);
+  expect(a.getLaps().every(lap => lap.getStat(DataDistance.type)?.getValue() !== undefined)).toBe(true);
+  expect(native(a, DataDistance.type).getSamples()).toEqual(original);
+  expect(a.getStream(DataSpeed.type)).toBe(speed);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(a.getStat(DataDistance.type)?.getValue());
 });

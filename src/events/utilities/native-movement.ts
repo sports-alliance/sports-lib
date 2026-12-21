@@ -10,7 +10,6 @@ import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import type { DataPositionInterface } from '../../data/data.position.interface';
 import { DataSpeed } from '../../data/data.speed';
-import { GeoLibAdapter } from '../../geodesy/adapters/geolib.adapter';
 import { cumulativeContinuity, cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeSampleInput, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { projectIntervalSupport } from '../../streams/stream-internal';
@@ -22,14 +21,11 @@ import { acquisitionPoint, type NativeTimingIssue } from './native-point-timing'
 import { firstOverlappingSegment, mergeRecordingWindows } from './native-measurement-support';
 import { CompensatedSum } from './compensated-sum';
 import { nativeMovementRateSource } from '../../activities/activity-movement-ownership';
-import { ownsGeographicOutput, prepareGeographicCalculation, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput } from '../../activities/activity-editing';
+import { ownsGeographicOutput, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput } from '../../activities/activity-editing';
 import { GEOGRAPHIC_DISTANCE_SOURCE, GEOGRAPHIC_SPEED_SOURCE, GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy, geographicStreamSource } from '../../activities/geographic-policy';
 import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
-import { smoothGeographicSection, type GeographicCoordinate } from './geographic-smoothing';
+import { geographicDisplacement, sameGeographicPosition, smoothGeographicSection, type GeographicCoordinate } from './geographic-smoothing';
 import { coordinateClockCandidates, sameSection, visitCoordinates, type CoordinateTiming, type Endpoint, type MovementSample, type MovementAlternativeOwners } from './native-coordinate-rows';
-
-const geodesy = new GeoLibAdapter();
-
 
 interface CoordinateRecording extends CoordinateTiming {
   latitude: readonly MovementSample[];
@@ -315,7 +311,7 @@ function geographicMovement(activity: ActivityInterface, recording: CoordinateRe
     let stationaryBefore: true | undefined;
 
     if (connected && previous?.position) {
-      const meters = geodesy.getDistance([previous.position, point.position], false, 0);
+      const meters = geographicDisplacement(previous.position, point.position);
       sum.add(meters);
       stationaryBefore = meters === 0 ? true : undefined;
       visitStep?.(previous, point);
@@ -353,7 +349,7 @@ function selectedGeometry(raw: GeographicMovement, policy: GeographicSmoothing, 
       const sample = raw.samples[sampleIndex++];
 
       if (index > 0) {
-        const meters = geodesy.getDistance([positions[index - 1], positions[index]], false, 0);
+        const meters = section[index].stationaryBefore ? 0 : geographicDisplacement(positions[index - 1], positions[index]);
         sum.add(meters);
 
         if (retainSteps) steps.push({ start: section[index - 1].time, end: sample.time, meters, id: sample.id!, breakBefore: index === 1 });
@@ -549,7 +545,7 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
 function clippedPosition(left: DataPositionInterface, right: DataPositionInterface, fraction: number): DataPositionInterface | undefined {
   const longitudeDelta = Math.abs(left.longitudeDegrees - right.longitudeDegrees);
 
-  if (left.latitudeDegrees === right.latitudeDegrees && (longitudeDelta === 0 || longitudeDelta === 360)) return left;
+  if (sameGeographicPosition(left, right)) return left;
 
   if (left.latitudeDegrees === -right.latitudeDegrees && longitudeDelta === 180) return undefined;
   const radians = Math.PI / 180;
@@ -906,8 +902,7 @@ function speedFromSteps(steps: readonly MovementStep[], sourceId: string, range:
 /** Generate native distance and ending speed before projection. A recorded
  * distance or speed stream retains its independent authority. Returns which
  * native inputs were available so legacy callers can preserve their grid path. */
-export function generateNativeMovement(activity: ActivityInterface, captureDistance = false) {
-  const policy = prepareGeographicCalculation(activity);
+export function generateNativeMovement(activity: ActivityInterface, captureDistance: boolean, policy: GeographicSmoothing) {
   const latitude = nativeStream(activity, DataLatitudeDegrees.type), longitude = nativeStream(activity, DataLongitudeDegrees.type);
   const coordinates = !!latitude && !!longitude;
   const recordedDistance = nativeStream(activity, DataDistance.type);

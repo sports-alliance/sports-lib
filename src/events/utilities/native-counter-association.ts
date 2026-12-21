@@ -31,7 +31,7 @@ function compactMetadata(recording: StreamRecordingJSON): string {
     (_key, item) => Object.prototype.toString.call(item) === '[object Object]' ? Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]])) : item);
 }
 
-function sourceFingerprints(streams: readonly StreamJSONInterface[], generated: ReadonlySet<string>, state: CounterMovementState): CounterMovementAssociation['inputs'] {
+function sourceFingerprints(streams: readonly StreamJSONInterface[], generated: ReadonlySet<string>): CounterMovementAssociation['inputs'] {
   const inputs: CounterMovementAssociation['inputs'] = [];
 
   for (const type of sourceTypes) {
@@ -41,7 +41,6 @@ function sourceFingerprints(streams: readonly StreamJSONInterface[], generated: 
 
     if (!stream || recording?.kind !== 'observations' || fallback !== generated.has(type)) continue;
 
-    if (fallback && state.kind !== 'geographic' && (state.kind !== 'counter-speed' || type !== DataSpeed.type)) continue;
     const hash = new CapacityFingerprint();
     const observations = recording.observations;
 
@@ -66,21 +65,21 @@ function associationFingerprint(state: CounterMovementState, inputs: CounterMove
 }
 
 export function counterMovementAssociation(streams: readonly StreamJSONInterface[], state: CounterMovementState, generated: ReadonlySet<string>): CounterMovementAssociation {
-  const inputs = sourceFingerprints(streams, generated, state);
+  const inputs = sourceFingerprints(streams, generated);
 
   return { ...state, inputs, fingerprint: associationFingerprint(state, inputs) };
 }
 
 /** Validate the wire columns before discarded channels can affect the decision.
  * Selectively saved recordings bind only their retained independent and generated inputs. */
-export function validateCounterMovementAssociation(streams: readonly StreamJSONInterface[], association: CounterMovementAssociation, generated: ReadonlySet<string>): CounterMovementState {
+export function validateCounterMovementAssociation(streams: readonly StreamJSONInterface[], association: CounterMovementAssociation, generated: ReadonlySet<string>, summaryOnly: boolean): CounterMovementState {
   const { kind, retained, inputs, fingerprint } = association;
-  const actual = sourceFingerprints(streams, generated, association);
+  const actual = sourceFingerprints(streams, generated);
 
   if (!['counter', 'counter-speed', 'geographic'].includes(kind) || retained !== undefined && retained !== true || inputs.length > sourceTypes.length ||
     inputs.some((source, index) => !sourceTypes.includes(source.type) || inputs.slice(0, index).some(previous => previous.type === source.type) ||
       String(source.fingerprint) !== source.fingerprint || !/^native-counter-source:[0-9a-f]{16}$/.test(source.fingerprint)) || fingerprint !== associationFingerprint(association, inputs) ||
-    actual.length !== inputs.length || actual.some(source => !inputs.some(original => original.type === source.type && original.fingerprint === source.fingerprint)))
+    !summaryOnly && actual.length !== inputs.length || actual.some(source => !inputs.some(original => original.type === source.type && original.fingerprint === source.fingerprint)))
     throw new RangeError('Invalid native counter movement association');
 
   return { kind, retained };

@@ -4,7 +4,7 @@ import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -334,6 +334,9 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
 
   if (!Number.isFinite(start) || !Number.isFinite(end) || start > end || !Number.isFinite(+startDate) || !Number.isFinite(+endDate))
     throw new RangeError('Crop must retain a finite activity interval');
+  const whole = start === clock.start && end === clock.end;
+
+  if (precise && whole) requireWholeMovementCropSources(activity);
   const transform = { window, shift: -start, rebaseDistance: precise };
   const assessment = precise ? assessCounterBeforeCrop(activity) : undefined;
   const streams = cropStreams(activity, transform, startDate, endDate, precise, assessment);
@@ -347,7 +350,6 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const resolved = active === undefined || active !== null && active === located;
   const dive = precise ? activity.getDiveSourceRecords() : undefined;
 
-  const whole = start === clock.start && end === clock.end;
   const retainedStart = shiftRecordingTime(Math.max(start, clock.start), -start);
   const retainedEnd = shiftRecordingTime(Math.min(end, clock.end), -start);
   const retainedClock = { originFractionMs: shiftRecordingTime(absoluteStart, -(+startDate - base)), start: retainedStart, end: Math.max(retainedStart, retainedEnd) };

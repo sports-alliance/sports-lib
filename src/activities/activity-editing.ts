@@ -118,9 +118,8 @@ function staleCalculationState(activity: ActivityInterface, owner?: ActivityStat
  * survives persistence until a pending change is recomputed or reversed. */
 function pendingMovementTimerSupport(activity: ActivityInterface, owner?: ActivityState): string | undefined {
   if (owner?.lastTimerSupport === undefined) return undefined;
-  const movementSummary = (target: StatsClassInterface) => [DataMovingTime.type, DataSpeedAvg.type, DataSpeedMin.type, DataSpeedMax.type].some(type => isGeneratedStat(target, type));
 
-  if (!owner.counterMovement && !owner.geographic?.outputs.length && !movementSummary(activity) && !activity.getLaps().some(movementSummary)) return undefined;
+  if (!owner.counterMovement && !owner.geographic?.outputs.length && !hasGeneratedMovementSummary(activity)) return undefined;
 
   return owner.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(activity)) ? owner.lastTimerSupport : undefined;
 }
@@ -361,6 +360,30 @@ function unavailableMovementSource(activity: ActivityInterface, owner: ActivityS
   if (owner.counterMovement?.kind === 'counter-speed' && !hasNative(DataDistance.type) && retained(DataSpeed.type)) return 'Changing timer support requires the original native distance';
 
   return undefined;
+}
+
+function hasGeneratedMovementSummary(activity: ActivityInterface): boolean {
+  const movementSummary = (target: StatsClassInterface) => [DataMovingTime.type, DataSpeedAvg.type, DataSpeedMin.type, DataSpeedMax.type].some(type => isGeneratedStat(target, type));
+
+  return movementSummary(activity) || activity.getLaps().some(movementSummary);
+}
+
+/** A whole crop must retain the sources of unchanged movement summaries. A
+ * selected alternate source cannot silently replace an unavailable original. */
+export function requireWholeMovementCropSources(activity: ActivityInterface): void {
+  const owner = states.get(activity);
+
+  if (!owner) return;
+  const unavailable = unavailableMovementSource(activity, owner);
+
+  if (unavailable) throw new RangeError(unavailable);
+  const types = new Set(activity.getAllStreams().map(stream => stream.type));
+
+  if (owner.counterMovement && owner.counterMovement.kind !== 'geographic' && !types.has(DataDistance.type))
+    throw new RangeError('Cropping requires the original native distance');
+
+  if (!types.has(DataSpeed.type) && !owner.summaryOnlySpeed && !owner.geographic?.outputs.includes(DataSpeed.type) && owner.counterMovement?.kind !== 'counter-speed' && hasGeneratedMovementSummary(activity))
+    throw new RangeError('Cropping requires the original native speed');
 }
 
 /** An actual source replacement retires its previous generation association.
@@ -1026,7 +1049,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   const inferredCounter = speedSource === 'calculated:cumulative-distance' ? 'counter-speed' :
     speedSource?.startsWith('calculated:geographic-speed:counter-fallback') && geographicStreamPolicy(speedSource) !== undefined ? 'geographic' : undefined;
 
-  const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams, json.counterMovement, new Set(json.generatedStreams));
+  const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams, json.counterMovement, new Set(json.generatedStreams), summaryOnly);
 
   if (declaredCounter && inferredCounter && declaredCounter.kind !== inferredCounter || declaredCounter?.kind === 'counter-speed' && speed && !inferredCounter)
     throw new RangeError('Invalid native counter movement association');

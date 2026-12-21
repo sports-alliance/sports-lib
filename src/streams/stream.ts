@@ -512,7 +512,10 @@ export class Stream implements StreamInterface {
     const index = samples.findIndex(sample => sample.id === id);
 
     if (index < 0) throw new RangeError('Unknown sample identity');
-    samples[index] = { ...samples[index], value, validity, origin: 'edited' };
+    const prior = samples[index];
+    const evidence = prior.evidence?.sourceValue === undefined ? prior.evidence : { ...prior.evidence, sourceValue: undefined };
+
+    samples[index] = { ...prior, value, validity, origin: 'edited', evidence };
     this.commitSampleEdit(samples, this.nextEditId, false);
 
     return this;
@@ -588,8 +591,11 @@ export class Stream implements StreamInterface {
       const sameValue = samePosition && Object.is(prior?.value, input.value);
       const validity = input.validity ?? (sameValue ? prior!.validity : this.editedValidity(input.value));
 
+      const evidence = samePosition ? prior?.evidence : { ...(prior?.evidence ?? input.evidence), interval: prior ? undefined : input.evidence?.interval, timestampEdited: true as const };
+      const changedValue = prior && (!Object.is(prior.value, input.value) || validity !== prior.validity);
+
       return { ...input, id, validity, origin: sameValue && validity === prior?.validity ? prior.origin : 'edited' as const,
-        evidence: samePosition ? prior?.evidence : { ...(prior?.evidence ?? input.evidence), interval: prior ? undefined : input.evidence?.interval, timestampEdited: true } };
+        evidence: changedValue && evidence?.sourceValue !== undefined ? { ...evidence, sourceValue: undefined } : evidence };
     });
 
     const changesClock = samples.length !== priorSamples.length || samples.some((sample, index) => sample.id !== priorSamples[index]?.id || sample.time !== priorSamples[index]?.time);

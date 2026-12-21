@@ -15,6 +15,7 @@ import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { DataSpeed } from '../../data/data.speed';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataSpeedMax } from '../../data/data.speed-max';
+import { DataSpeedMin } from '../../data/data.speed-min';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { DataStartPosition } from '../../data/data.start-position';
 import { DataEndPosition } from '../../data/data.end-position';
@@ -1278,7 +1279,10 @@ it.each([false, true])('protects retained movement source through separate pace 
   lapOnly.addStat(new DataDistance(12));
   lapOnly.addStat(new DataSpeedAvg(3));
   lapOnly.addStat(new DataSpeedMax(3));
+  lapOnly.addStat(new DataSpeedMin(3));
   lapOnly.addStat(new DataMovingTime(4));
+
+  if (geographic) lapOnly.addStat(new DataGNSSDistance(12));
   const pause = [new DataStopEvent(1), new DataStartEvent(3)];
   const priorLap = JSON.parse(JSON.stringify(lapOnly.toJSON()));
 
@@ -1289,4 +1293,84 @@ it.each([false, true])('protects retained movement source through separate pace 
 
   expect(() => summary.editAndRecalculate(() => summary.setAllEvents(pause))).toThrow('requires the original native');
   expect(JSON.parse(JSON.stringify(summary.toJSON()))).toEqual(prior);
+});
+
+it('reconstructs an intentional summary-only counter activity without its original stream payload', () => {
+  const a = activity(4000);
+
+  a.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2 }))));
+  generate(a);
+  const json = JSON.parse(JSON.stringify(a.toJSON()));
+
+  delete json.streams;
+  const summary = EventImporterJSON.getActivityFromJSON(json);
+
+  expect(summary.getAllStreams()).toHaveLength(0);
+  expect(summary.getStat(DataDistance.type)?.getValue()).toBe(8);
+  expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(summary.toJSON()))).getStat(DataDistance.type)?.getValue()).toBe(8);
+});
+
+it('distinguishes a pre-rebase counter edit from independent replacement of the rebased origin', () => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2) }));
+
+  coordinates(a, points.map(sample => ({ ...sample, value: 0 })), points);
+  a.addStream(Stream.fromSamples(DataDistance.type, [101, 108, 108, 108, 108].map((value, index) => ({ time: index * 1000, value }))));
+  generate(a);
+  const counter = a.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  const first = counter.getSamples()[0].id;
+
+  a.editAndRecalculate(() => counter.updateSample?.(first, 100));
+  a.cropPrecise({ start: 0, end: 4000 });
+  expect(samples(a, DataDistance.type)[0]).toMatchObject({ id: first, value: 0, origin: 'edited', evidence: { sourceValue: 100 } });
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  const retained = opened.getStream(DataDistance.type);
+
+  if (!isNativeStream(retained)) throw new Error('Expected native counter');
+  expect(opened.getStat(DataSpeedMax.type)?.getValue()).toBe(8);
+  opened.editAndRecalculate(() => retained.updateSample?.(first, 0));
+  expect(samples(opened, DataDistance.type)[0].evidence?.sourceValue).toBeUndefined();
+  expect(opened.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(2, 10);
+});
+
+it('binds an ordinary-counter retained GNSS path and protects independently selected whole-crop summaries', () => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2 }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  coordinates(a, points.map(sample => ({ ...sample, value: 0 })), points.map(sample => ({ ...sample, value: longitudeForMeters(sample.value * 1.5) })));
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map(sample => ({ ...sample, value: 4 }))));
+  generate(a);
+  const json = JSON.parse(JSON.stringify(a.toJSON()));
+  const gnss = EventImporterJSON.getActivityFromJSON(json, new ActivityParsingOptions({ streams: { includeTypes: [DataGNSSDistance.type] } }));
+  const retained = JSON.parse(JSON.stringify(gnss.toJSON()));
+
+  expect(retained.recording.calculationState.counterMovement.inputs.map((input: { type: string }) => input.type)).toContain(DataGNSSDistance.type);
+  retained.streams.find((stream: { type: string }) => stream.type === DataGNSSDistance.type).data[2] = 100;
+  expect(() => EventImporterJSON.getActivityFromJSON(retained)).toThrow('counter movement association');
+
+  for (const types of [[DataLatitudeDegrees.type, DataLongitudeDegrees.type], [DataDistance.type]]) {
+    const selected = EventImporterJSON.getActivityFromJSON(json, new ActivityParsingOptions({ streams: { includeTypes: types } }));
+
+    if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+    const before = JSON.parse(JSON.stringify(selected.toJSON()));
+
+    expect(() => selected.cropPrecise({ start: 0, end: 4000 })).toThrow('requires the original native');
+    expect(JSON.parse(JSON.stringify(selected.toJSON()))).toEqual(before);
+  }
+
+  const rejected = frontLoadedCounter(false, true);
+
+  generate(rejected);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(rejected.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type, DataGNSSDistance.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const before = JSON.parse(JSON.stringify(selected.toJSON()));
+
+  expect(() => selected.cropPrecise({ start: 0, end: 120000 })).toThrow('requires the original native coordinates');
+  expect(JSON.parse(JSON.stringify(selected.toJSON()))).toEqual(before);
 });

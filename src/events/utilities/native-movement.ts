@@ -830,6 +830,8 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const lengthDerived = !!recordedDistance && hasLengthDistance(activity, recordedDistance);
   const assess = !!recordedDistance && coordinates && !geographicDistance && !lengthDerived && !counterMovementSource(activity);
 
+  if (recordedDistance && !coordinates && !geographicDistance && !lengthDerived && !counterMovementSource(activity)) recordCounterAssessment(activity, false);
+
   if ((!coordinates || !needDistance && !needGnss) && !needSpeed && !assess && !captureDistance)
     return { geography: !!latitude || !!longitude, speed: false, distance: null };
 

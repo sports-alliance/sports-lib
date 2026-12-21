@@ -25,6 +25,7 @@ import { generateNativeMovement, nativeGeographicDistance, nativePositionEndpoin
 import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
 import { ActivityInterface } from '../../activities/activity.interface';
@@ -4964,18 +4965,10 @@ export class ActivityUtilities {
 
     // Preserve recorded moving time; use complete nonoverlapping source laps or observed speed intervals.
     if (!activity.getStat(DataMovingTime.type)) {
-      const timerTime = reconstructed === undefined ? activity.getTimer()?.getValue() ?? NaN : resolvedScoringDuration(activity);
-      const laps = activity.getLaps().slice().sort((a, b) => +a.startDate - +b.startDate);
-      const completeLaps = laps.length > 0 && +laps[0].startDate === +activity.startDate &&
-        +laps[laps.length - 1].endDate === +activity.endDate && laps.every((lap, index) => {
-        const value = lap.getStat(DataMovingTime.type)?.getValue();
-        return typeof value === 'number' && Number.isFinite(value) && value >= 0 &&
-          value <= (+lap.endDate - +lap.startDate) / 1000 &&
-          (index === 0 || +lap.startDate === +laps[index - 1].endDate);
-      });
-      let movingTime: number | null = completeLaps
-        ? laps.reduce((sum, lap) => sum + (lap.getStat(DataMovingTime.type)!.getValue() as number), 0) : null;
-      if (movingTime === null || movingTime > timerTime) {
+      const timerTime = movingTimeLimit(activity);
+      let movingTime = lapMovingSummary(activity, timerTime)?.seconds ?? null;
+
+      if (movingTime === null) {
         const threshold = ActivityTypesMoving.getSpeedThreshold(activity.type);
         const source = activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
 

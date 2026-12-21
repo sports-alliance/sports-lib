@@ -77,7 +77,11 @@ function alternative(sample: NativeSample): boolean {
 }
 
 function fieldOwner(samples: readonly MovementSample[]): MovementSample | undefined {
-  return samples.reduce<MovementSample | undefined>(cumulativeSampleOwner, undefined) ?? samples[0];
+  const owner = samples.reduce<MovementSample | undefined>(cumulativeSampleOwner, undefined) ?? samples[0];
+
+  if (!owner || owner.evidence?.discontinuityBefore || !samples.some(sample => sample.evidence?.discontinuityBefore && sample.evidence.acquisitionPosition === owner.evidence?.acquisitionPosition)) return owner;
+
+  return { ...owner, evidence: { ...owner.evidence, discontinuityBefore: true } };
 }
 
 /** Pair once on the original raw timestamp and row order. Identified records

@@ -186,7 +186,7 @@ assessed from the complete independent originals before cropping. Retained gener
 distance when coordinates are excluded; an independently edited speed cannot substitute for that evidence. Editing a generated
 distance stream makes its new values an independent counter. Complete counter assessments are rechecked on reopening, including after a
 whole-window crop. All counter associations bind the encoded original native observations and any retained generated fallback
-movement. A crop that cannot reconstruct credible movement from its retained inputs fails atomically. Located timer, moving and power coverage durations share
+movement. A crop that cannot reconstruct credible movement from its retained inputs fails atomically. Deliberate stream selection records which independent distance, GNSS-distance, or speed inputs were excluded. Activity and lap movement summaries retain their source requirements through native reopening and cloning. An unchanged bulk replacement of identified samples preserves the existing recording revision and calculation ownership. Located timer, moving and power coverage durations share
 the same exact sum of their supported intervals. Coverage thresholds retain the reconstructed native duration unit for
 active or elapsed time and compare independently supplied durations in their original seconds. Native swimming summaries distinguish cycle-and-timer estimates, activity lap
 aggregates and independent recorded cadence. Movement changes refresh dependent estimates and lap aggregates, and retained

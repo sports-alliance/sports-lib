@@ -145,6 +145,8 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
     validateNativeTypeList(changed);
     validateNativeTypeList(generatedStreams);
 
+    if (recording.calculationState.omittedMovementSources !== undefined) validateNativeTypeList(recording.calculationState.omittedMovementSources);
+
     if (counterMovement !== undefined) {
       requireJSONRecord(counterMovement);
       requireJSONArray(counterMovement.inputs, 5);

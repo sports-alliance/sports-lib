@@ -1374,3 +1374,151 @@ it('binds an ordinary-counter retained GNSS path and protects independently sele
   expect(() => selected.cropPrecise({ start: 0, end: 120000 })).toThrow('requires the original native coordinates');
   expect(JSON.parse(JSON.stringify(selected.toJSON()))).toEqual(before);
 });
+
+it.each([false, true])('preserves breaks from genuine duplicate coordinate fields sharing an original row (verified=%s)', verified => {
+  const a = activity(4000);
+  const original = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2), evidence: { sourceRecordId: index, acquisitionPosition: index } }));
+  const longitude: NativeSampleInput[] = original.slice();
+  const timing = verified ? { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } } : undefined;
+
+  longitude.splice(2, 0, { ...original[2], evidence: { ...original[2].evidence, discontinuityBefore: true } });
+  coordinates(a, original.map(sample => ({ ...sample, value: 0 })), longitude, timing);
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(6);
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(3);
+});
+
+it.each([false, true])('protects omitted independent counter or speed through both activity and lap generated summaries (supplied distance=%s)', suppliedDistance => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2 }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map(sample => ({ ...sample, value: 4 }))));
+  a.addStream(Stream.fromSamples(DataHeartRate.type, points.map(sample => ({ ...sample, value: 120 }))));
+  const row = new Lap(new Date(0), new Date(4000), 1, LapTypes.Manual);
+
+  a.addLap(row);
+
+  if (suppliedDistance) a.setDistance(new DataDistance(40));
+  else for (const target of [a, row]) {
+    target.addStat(new DataSpeedAvg(4));
+    target.addStat(new DataSpeedMin(4));
+    target.addStat(new DataSpeedMax(4));
+    target.addStat(new DataMovingTime(4));
+  }
+
+  generate(a);
+  const summary = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  if (!(summary instanceof Activity)) throw new Error('Expected native activity');
+  const before = JSON.parse(JSON.stringify(summary.toJSON()));
+  const pause = [new DataStopEvent(1), new DataStartEvent(3)];
+
+  expect(() => summary.editAndRecalculate(() => summary.setAllEvents(pause))).toThrow('requires the original native');
+  expect(JSON.parse(JSON.stringify(summary.toJSON()))).toEqual(before);
+  summary.editAndRecalculate(() => {
+    summary.addStream(cloneRecording(a.getStream(DataDistance.type)));
+    summary.addStream(cloneRecording(a.getStream(DataSpeed.type)));
+    summary.setAllEvents(pause);
+  });
+  expect(summary.getStat(DataDistance.type)?.getValue()).toBe(suppliedDistance ? 40 : 4);
+  expect(summary.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(4);
+  a.getAllEvents().push(...pause);
+  expect(a.hasStaleCalculations()).toBe(true);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  opened.recalculate();
+  expect(opened.getStat(DataDistance.type)?.getValue()).toBe(suppliedDistance ? 40 : 4);
+});
+
+it.each([false, true])('does not interpret replacing generated pace with its clone as disposing movement (geography=%s)', geographic => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2 }));
+
+  if (geographic) coordinates(a, points.map(sample => ({ ...sample, value: 0 })), points.map(sample => ({ ...sample, value: longitudeForMeters(sample.value) })));
+  else a.addStream(Stream.fromSamples(DataDistance.type, points));
+  a.addStream(Stream.fromSamples(DataHeartRate.type, points.map(sample => ({ ...sample, value: 120 }))));
+  a.addLap(new Lap(new Date(0), new Date(4000), 1, LapTypes.Manual));
+  generate(a);
+  const summary = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type, DataPace.type] } }));
+
+  if (!(summary instanceof Activity)) throw new Error('Expected native activity');
+  const pace = cloneRecording(summary.getStream(DataPace.type)), before = JSON.parse(JSON.stringify(summary.toJSON()));
+
+  expect(() => summary.editAndRecalculate(() => {
+    summary.removeStream(DataPace.type);
+    summary.addStream(pace);
+    summary.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  })).toThrow('requires the original native');
+  expect(JSON.parse(JSON.stringify(summary.toJSON()))).toEqual(before);
+});
+
+it('allows whole crops on complete independent lap moving time without any original speed source', () => {
+  const a = activity(4000);
+  const row = new Lap(new Date(0), new Date(4000), 1, LapTypes.Manual);
+
+  row.addStat(new DataMovingTime(3));
+  a.addLap(row);
+  a.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: 0, value: 120 }, { time: 4000, value: 120 }]));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 4000 });
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(3);
+});
+
+it('preserves an unchanged identified bulk replacement on a clipped rejected counter', () => {
+  const a = frontLoadedCounter(false, true);
+
+  generate(a);
+  a.cropPrecise({ start: 1000, end: 4000 });
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  const counter = opened.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  const prior = JSON.parse(JSON.stringify(opened.toJSON()));
+
+  opened.editAndRecalculate(() => counter.replaceSamples?.(counter.getSamples()));
+  expect(opened.getStat(DataDistance.type)?.getValue()).toBe(prior.stats[DataDistance.type]);
+  expect(counter.getRecordingRevision()).toBe(prior.streams.find((stream: { type: string }) => stream.type === DataDistance.type).recording.revision);
+});
+
+it('rejects supplied wire counter grids even when hydration chooses another metric', () => {
+  const a = frontLoadedCounter(false, true);
+
+  generate(a);
+  const json = JSON.parse(JSON.stringify(a.toJSON()));
+
+  for (const type of [DataDistance.type, DataLatitudeDegrees.type, DataLongitudeDegrees.type]) {
+    const altered = JSON.parse(JSON.stringify(json));
+    const index = altered.streams.findIndex((stream: { type: string }) => stream.type === type);
+
+    altered.streams[index] = new Stream(type, [0, 100, 200, 300, 400]).toJSON({ format: 'native' });
+    expect(() => EventImporterJSON.getActivityFromJSON(altered, new ActivityParsingOptions({ streams: { includeTypes: [type] } }))).toThrow('counter movement association');
+  }
+
+  const empty = { ...json, streams: [] };
+
+  expect(() => EventImporterJSON.getActivityFromJSON(empty)).toThrow('counter movement association');
+});
+
+it.each([[2, .3], [10, 1]] as const)('compares exact independent lap moving time to the supplied timer (%s laps)', (count, timer) => {
+  const a = activity(count * 1000);
+
+  for (let index = 0; index < count; index++) {
+    const lap = new Lap(new Date(index * 1000), new Date((index + 1) * 1000), index + 1, LapTypes.Manual);
+
+    lap.addStat(new DataMovingTime(count === 2 && index === 1 ? .2 : .1));
+    a.addLap(lap);
+  }
+
+  a.setTimer(new DataTimerTime(timer));
+  const shorter = a.clone();
+
+  shorter.setTimer(new DataTimerTime(timer === 1 ? .9999999999999999 : .29999999999999993));
+  generate(a);
+  generate(shorter);
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(timer);
+  expect(shorter.getStat(DataMovingTime.type)).toBeUndefined();
+});

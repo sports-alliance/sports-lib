@@ -464,7 +464,7 @@ export class EventImporterJSON {
     });
 
     if (recording) {
-      restoreActivityCalculationState(activity, recording.calculationState, Array.isArray(json.streams) ? json.streams : [], !!selection || !activity.getAllStreams().length);
+      restoreActivityCalculationState(activity, recording.calculationState, Array.isArray(json.streams) ? json.streams : undefined, !!selection || !activity.getAllStreams().length);
       verifyOriginalCounterAssessment(activity, recording.calculationState?.counterMovement);
     }
 

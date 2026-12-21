@@ -599,6 +599,8 @@ export class Stream implements StreamInterface {
     });
 
     const changesClock = samples.length !== priorSamples.length || samples.some((sample, index) => sample.id !== priorSamples[index]?.id || sample.time !== priorSamples[index]?.time);
+
+    if (!changesClock && samples.every((sample, index) => Object.is(sample.value, priorSamples[index].value) && sample.validity === priorSamples[index].validity)) return this;
     this.commitSampleEdit(samples, next, changesClock, ids);
 
     return this;

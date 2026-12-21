@@ -197,7 +197,7 @@ function resolveScoringTime(activity: ActivityInterface, activeMs?: number): Sco
   if (independent !== undefined) return { seconds: independent ?? 0 };
   const reconstructed = reconstructedActiveDuration(activity);
 
-  if (reconstructed !== undefined) return { seconds: reconstructed, nativeMs: activeMs };
+  if (reconstructed !== undefined) return { seconds: activeMs === undefined ? reconstructed : secondsFromMilliseconds(activeMs), nativeMs: activeMs };
 
   if (!Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate) return { seconds: 0 };
   const clock = recordingTimeline(activity);

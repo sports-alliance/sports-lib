@@ -325,6 +325,11 @@ it.each(['raw', 0.05, 0.1] as const)('rejects effective timer changes atomically
       expect(variant.hasStaleCalculations()).toBe(true);
       expect(() => variant.recalculate()).toThrow('original native coordinates');
       expect(variant.getAllStreams()).toEqual(streams);
+      const pending = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON())));
+
+      if (!(pending instanceof Activity)) throw new Error('Expected native activity');
+      expect(pending.hasStaleCalculations()).toBe(true);
+      expect(() => pending.recalculate()).toThrow('original native coordinates');
     }
   }
 });

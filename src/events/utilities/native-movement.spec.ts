@@ -1,3 +1,4 @@
+import { DataPace } from '../../data/data.pace';
 import { Lap } from '../../laps/lap';
 import { LapTypes } from '../../laps/lap.types';
 import { Activity } from '../../activities/activity';
@@ -536,4 +537,95 @@ it('uses selected geographic rate support for missing laps when GNSS distance is
   expect(a.getStat(DataDistance.type)?.getValue()).toBe(10790);
   expect(a.getStat(DataGNSSDistance.type)?.getValue()).toBe(5);
   expect(a.getLaps().map(row => row.getStat(DataDistance.type)?.getValue())).toEqual([5395.15, 5395.15]);
+});
+
+it.each(['missing', 'repaired'] as const)('does not combine complementary tied coordinate rows (%s)', kind => {
+  const a = activity(4000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
+  const original = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2), evidence: { acquisitionPosition: index } }));
+  const alternative: NativeSampleInput = kind === 'missing' ? { time: 2000, value: null, validity: 'missing' } : { time: 2000, value: 0, origin: 'repaired' };
+  const latitude: NativeSampleInput[] = original.map(sample => ({ ...sample, value: 0 }));
+  const longitude: NativeSampleInput[] = original.slice();
+
+  latitude.splice(2, 1, { time: 2000, value: 0, evidence: { acquisitionPosition: 2 } }, alternative);
+  longitude.splice(2, 1, alternative, { time: 2000, value: longitudeForMeters(100), evidence: { acquisitionPosition: 2 } });
+  coordinates(a, latitude, longitude, timing);
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
+  expect(nativeSpeedSummary(nativeSpeedRecording(a)!).extrema[1]).toBeCloseTo(2, 10);
+});
+
+it('retains the original row association even when conflicting component positions refine to the same time', () => {
+  const a = activity(4000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 500, periodDenominator: 1 } };
+  const points = Array.from({ length: 9 }, (_, index) => ({ time: Math.round(index / 2) * 1000, value: longitudeForMeters(index), evidence: { acquisitionPosition: index } }));
+  const lat: NativeSampleInput[] = points.map(sample => ({ ...sample, value: 0 }));
+  const lon: NativeSampleInput[] = points.slice();
+
+  lat.splice(1, 2, { time: 1000, value: 0, evidence: { acquisitionPosition: 1 } }, { time: 1000, value: null, evidence: { acquisitionPosition: 2 } });
+  lon.splice(1, 2, { time: 1000, value: null, evidence: { acquisitionPosition: 2 } }, { time: 1000, value: longitudeForMeters(100), evidence: { acquisitionPosition: 1 } });
+  coordinates(a, lat, lon, timing);
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(5);
+  expect(nativeSpeedSummary(nativeSpeedRecording(a)!).extrema[1]).toBeCloseTo(2);
+});
+
+it('retires old geographic ownership when original coordinates are replaced by an independent native counter', () => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2) }));
+
+  coordinates(a, points.map(point => ({ ...point, value: 0 })), points);
+  generate(a);
+  a.editAndRecalculate(() => {
+    a.removeStream(DataLatitudeDegrees.type);
+    a.removeStream(DataLongitudeDegrees.type);
+    a.removeStream(DataDistance.type);
+    a.addStream(Stream.fromSamples(DataDistance.type, points.map((point, index) => ({ time: point.time, value: index * 3 }))));
+  });
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(12);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const variant of [a, opened]) {
+    if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+    variant.editAndRecalculate(() => variant.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]));
+    expect(variant.getStat(DataDistance.type)?.getValue()).toBe(6);
+    variant.clearStreams().recalculate();
+    expect(() => variant.setAllEvents([])).not.toThrow();
+  }
+});
+
+it('protects retained counter-derived Pace through selective transfer and pending timer serialization', () => {
+  const full = activity(4000);
+
+  full.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2 }))));
+  generate(full);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(full.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataPace.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const absolute = activity(4000), relative = new Activity(new Date(1000), new Date(5000), ActivityTypes.Running, new Creator('Synthetic'));
+
+  absolute.transferStreamsFrom(selected, { alignment: 'absolute' });
+  relative.transferStreamsFrom(selected, { alignment: 'relative' });
+
+  for (const variant of [selected.clone(), EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON()))), absolute, relative]) {
+    if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+    const prior = JSON.parse(JSON.stringify(variant.toJSON()));
+
+    expect(variant.getAllStreams().map(stream => stream.type)).toContain(DataPace.type);
+    expect(() => variant.addEvent(new DataStopEvent(1))).toThrow('original native distance');
+    expect(JSON.parse(JSON.stringify(variant.toJSON()))).toEqual(prior);
+    variant.getAllEvents().push(new DataStopEvent(1));
+    expect(variant.hasStaleCalculations()).toBe(true);
+    expect(() => variant.recalculate()).toThrow('original native distance');
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON())));
+
+    if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+    expect(restored.hasStaleCalculations()).toBe(true);
+    expect(() => restored.recalculate()).toThrow('original native distance');
+    expect(restored.hasStreamData(DataPace.type)).toBe(true);
+    restored.getAllEvents().pop();
+    restored.recalculate();
+    expect(restored.hasStaleCalculations()).toBe(false);
+    expect(restored.hasStreamData(DataPace.type)).toBe(true);
+  }
 });

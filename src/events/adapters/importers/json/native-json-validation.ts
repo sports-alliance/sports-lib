@@ -138,9 +138,10 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
   if (recording.calculationState !== undefined) {
     requireJSONRecord(recording.calculationState);
-    const { initialized, stale, changed, generatedStreams, geographic } = recording.calculationState;
+    const { initialized, stale, changed, generatedStreams, geographic, counterSpeed, pendingTimerSupport } = recording.calculationState;
 
-    if (initialized !== true && initialized !== false || stale !== true && stale !== false) throw new RangeError('Invalid native calculation state');
+    if (initialized !== true && initialized !== false || stale !== true && stale !== false || counterSpeed !== undefined && counterSpeed !== true ||
+      pendingTimerSupport !== undefined && (String(pendingTimerSupport) !== pendingTimerSupport || !stale)) throw new RangeError('Invalid native calculation state');
     validateNativeTypeList(changed);
     validateNativeTypeList(generatedStreams);
 

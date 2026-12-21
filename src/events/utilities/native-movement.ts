@@ -20,7 +20,7 @@ import type { MovementCrop, RecordingWindow } from '../../streams/recording-tran
 import { acquisitionPoint, type NativeTimingIssue } from './native-point-timing';
 import { firstOverlappingSegment, mergeRecordingWindows } from './native-measurement-support';
 import { CompensatedSum } from './compensated-sum';
-import { isGeneratedActivityStream, ownsGeographicOutput, prepareGeographicCalculation, recordGeographicCalculation, selectedGeographicPolicy } from '../../activities/activity-editing';
+import { isGeneratedActivityStream, ownsGeographicOutput, prepareGeographicCalculation, recordGeographicCalculation, recordCounterSpeedCalculation, selectedGeographicPolicy } from '../../activities/activity-editing';
 import { GEOGRAPHIC_DISTANCE_SOURCE, GEOGRAPHIC_SPEED_SOURCE, GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy, geographicStreamSource } from '../../activities/geographic-policy';
 import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { smoothGeographicSection, type GeographicCoordinate } from './geographic-smoothing';
@@ -31,6 +31,9 @@ const geodesy = new GeoLibAdapter();
 interface MovementSample extends NativeSample {
   /** Calculation-only section around unresolved clock groups. */
   clockSection?: number;
+  /** Calculation-only identity of an original tied coordinate row. */
+  coordinateRow?: number;
+  rawTime?: number;
 }
 
 interface Endpoint {
@@ -111,9 +114,9 @@ function movementClockCandidates(samples: readonly NativeSample[], timing: Nativ
 
 /** A contrary declaration invalidates refinement of its original tied group.
  * Retain those wall-clock observations while resolving unaffected groups. */
-function movementClock(stream: NonNullable<ReturnType<typeof nativeStream>>): MovementClock {
-  const samples = stream.getSamples(), timing = stream.getNativeTimingEvidence();
-  const original = timing?.acquisitionClock?.verified ? movementClockCandidates(samples, timing) : samples;
+function movementClock(stream: NonNullable<ReturnType<typeof nativeStream>>, paired?: readonly NativeSample[]): MovementClock {
+  const samples = paired ?? stream.getSamples(), timing = stream.getNativeTimingEvidence();
+  const original = paired ?? (timing?.acquisitionClock?.verified ? movementClockCandidates(samples, timing) : samples);
   const issues: NativeTimingIssue[] = [], conflicted = new Map<SampleId | undefined, Set<number>>();
 
   const conflict = (sample: NativeSample) => {
@@ -149,7 +152,7 @@ function movementClock(stream: NonNullable<ReturnType<typeof nativeStream>>): Mo
 
     if (issues.length !== before) conflict(sample);
 
-    return time === sample.time ? sample : { ...sample, time };
+    return time === sample.time ? sample : { ...sample, time, rawTime: sample.time };
   });
 
   return { original, refined, conflicted, issues };
@@ -197,6 +200,16 @@ function clockSamples(clock: MovementClock, groups = conflictGroups([clock])): r
 export function nativeMovementClockIssues(activity: ActivityInterface, type: string): readonly NativeTimingIssue[] {
   const stream = nativeStream(activity, type);
 
+  if (stream && (type === DataLatitudeDegrees.type || type === DataLongitudeDegrees.type)) {
+    const latitude = nativeStream(activity, DataLatitudeDegrees.type), longitude = nativeStream(activity, DataLongitudeDegrees.type);
+
+    if (latitude && longitude) {
+      const { left, right } = coordinateClocks(latitude, longitude);
+
+      return (type === DataLatitudeDegrees.type ? left : right).issues;
+    }
+  }
+
   return stream ? movementClock(stream).issues : [];
 }
 
@@ -204,9 +217,16 @@ function sourceExtents(timing?: NativeTimingEvidence): Map<SampleId, RecordingWi
   return new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
 }
 
-function coordinateRecording(latitude: NonNullable<ReturnType<typeof nativeStream>>, longitude: NonNullable<ReturnType<typeof nativeStream>>): CoordinateRecording {
+function coordinateClocks(latitude: NonNullable<ReturnType<typeof nativeStream>>, longitude: NonNullable<ReturnType<typeof nativeStream>>) {
   const latitudeTiming = latitude.getNativeTimingEvidence(), longitudeTiming = longitude.getNativeTimingEvidence();
-  const left = movementClock(latitude), right = movementClock(longitude);
+  const [latitudeRows, longitudeRows] = coordinateClockCandidates(latitude.getSamples(), longitude.getSamples(), { latitudeTiming, longitudeTiming });
+  const left = movementClock(latitude, latitudeRows), right = movementClock(longitude, longitudeRows);
+
+  return { latitudeTiming, longitudeTiming, left, right };
+}
+
+function coordinateRecording(latitude: NonNullable<ReturnType<typeof nativeStream>>, longitude: NonNullable<ReturnType<typeof nativeStream>>): CoordinateRecording {
+  const { latitudeTiming, longitudeTiming, left, right } = coordinateClocks(latitude, longitude);
   const conflicted = conflictGroups([left, right]);
 
   return { latitude: clockSamples(left, conflicted), longitude: clockSamples(right, conflicted), latitudeTiming, longitudeTiming,
@@ -226,7 +246,7 @@ function coordinateValue(sample: NativeSample, maximum: number): sample is Nativ
     value !== null && Number.isFinite(value) && Math.abs(value) <= maximum && String(fix).toLowerCase() !== 'none';
 }
 
-function pairCoordinate(latitude: MovementSample | undefined, longitude: MovementSample | undefined, recording: CoordinateRecording): Endpoint | undefined {
+function pairCoordinate(latitude: MovementSample | undefined, longitude: MovementSample | undefined, recording: Pick<CoordinateRecording, 'latitudeTiming' | 'longitudeTiming'>): Endpoint | undefined {
   const sample = latitude ?? longitude;
 
   if (!sample || (!latitude || latitude.validity === 'missing') && (!longitude || longitude.validity === 'missing')) return undefined;
@@ -237,12 +257,134 @@ function pairCoordinate(latitude: MovementSample | undefined, longitude: Movemen
   const otherSensor = right?.sensorId ?? recording.longitudeTiming?.sensorId;
 
   const matched = latitude && longitude && source === otherSource && left?.sourceRecordId === right?.sourceRecordId &&
-    left?.segmentId === right?.segmentId && sensor === otherSensor && latitude.clockSection === longitude.clockSection && !!left?.cropBoundary === !!right?.cropBoundary;
+    left?.segmentId === right?.segmentId && sensor === otherSensor && latitude.clockSection === longitude.clockSection && !!left?.cropBoundary === !!right?.cropBoundary &&
+    (left?.sourceRecordId !== undefined || (latitude.rawTime ?? latitude.time) === (longitude.rawTime ?? longitude.time) && latitude.coordinateRow === longitude.coordinateRow);
 
   const position = matched && coordinateValue(latitude, 90) && coordinateValue(longitude, 180) ?
     { latitudeDegrees: latitude.value, longitudeDegrees: longitude.value } : undefined;
 
   return { time: sample.time, sample, source, sensor, breakBefore: !!left?.discontinuityBefore || !!right?.discontinuityBefore, position, longitudeSample: longitude };
+}
+
+type CoordinateRow = [MovementSample | undefined, MovementSample | undefined];
+
+/** Pair tied rows using the same evidence before and after clock refinement.
+ * Without row identities, equal-sized timestamp groups preserve their ordinal
+ * association. Unequal groups require an independent matching identity. */
+function pairedCoordinateRows(a: readonly MovementSample[], b: readonly MovementSample[]): CoordinateRow[] {
+  const all = [...a, ...b];
+
+  if (all.every(sample => sample.evidence?.sourceRecordId !== undefined)) {
+    const byRecord = new Map<number, CoordinateRow>();
+
+    for (const [component, samples] of [a, b].entries()) for (const sample of samples) {
+      const id = sample.evidence!.sourceRecordId!;
+      const pair = byRecord.get(id) ?? [undefined, undefined];
+
+      if (sample.validity !== 'missing' || !pair[component]) pair[component] = sample;
+      byRecord.set(id, pair);
+    }
+
+    return [...byRecord].sort((x, y) => x[0] - y[0]).map(([, row]) => row);
+  }
+
+  if (a.length === b.length && all.every(sample => sample.coordinateRow === undefined)) return a.map((sample, index) => [sample, b[index]]);
+
+  const known = new Map<string, [MovementSample[], MovementSample[]]>();
+  const unpaired: CoordinateRow[] = [];
+
+  for (const [component, samples] of [a, b].entries()) for (const sample of samples) {
+    const record = sample.evidence?.sourceRecordId, position = sample.evidence?.acquisitionPosition;
+
+    const key = record !== undefined ? `record:${record}` : sample.coordinateRow !== undefined ? `row:${sample.rawTime ?? sample.time}:${sample.coordinateRow}` :
+      position !== undefined ? `position:${position}` : undefined;
+
+    if (key === undefined) {
+      unpaired.push(component === 0 ? [sample, undefined] : [undefined, sample]);
+      continue;
+    }
+
+    const pair = known.get(key) ?? [[], []];
+    pair[component].push(sample);
+    known.set(key, pair);
+  }
+
+  const rows: CoordinateRow[] = [];
+
+  for (const [left, right] of known.values()) {
+    if (left.length === 1 && right.length === 1) rows.push([left[0], right[0]]);
+    else {
+      for (const sample of left) rows.push([sample, undefined]);
+
+      for (const sample of right) rows.push([undefined, sample]);
+    }
+  }
+
+  return [...rows, ...unpaired];
+}
+
+/** Remove an omitted/repaired alternative only when a complete original pair
+ * in the same tied group already owns its acquisition. Filtering each scalar
+ * separately could combine complementary fields from different original rows. */
+function coordinateClockCandidates(latitude: readonly NativeSample[], longitude: readonly NativeSample[],
+  timing: Pick<CoordinateRecording, 'latitudeTiming' | 'longitudeTiming'>): [readonly NativeSample[], readonly NativeSample[]] {
+  const alternative = (sample?: NativeSample) => sample?.validity === 'missing' || sample?.origin === 'repaired';
+  const hasTies = (samples: readonly NativeSample[]) => samples.some((sample, index) => samples[index - 1]?.time === sample.time);
+
+  if (!(timing.latitudeTiming?.acquisitionClock?.verified || timing.longitudeTiming?.acquisitionClock?.verified) ||
+    !hasTies(latitude) && !hasTies(longitude)) return [latitude, longitude];
+  const removed = [new Set<SampleId>(), new Set<SampleId>()];
+  const paired = [new Map<SampleId, number>(), new Map<SampleId, number>()];
+  let left = 0, right = 0;
+
+  const compatible = (sample: NativeSample | undefined, owner: NativeSample | undefined, source?: NativeTimingEvidence): boolean => !sample || !!owner &&
+    sample.evidence?.segmentId === owner.evidence?.segmentId && (sample.evidence?.sourceId ?? source?.sourceId) === (owner.evidence?.sourceId ?? source?.sourceId) &&
+    (sample.evidence?.sensorId ?? source?.sensorId) === (owner.evidence?.sensorId ?? source?.sensorId) &&
+    (sample.evidence?.acquisitionPosition === undefined || sample.evidence.acquisitionPosition === owner.evidence?.acquisitionPosition);
+
+  while (left < latitude.length || right < longitude.length) {
+    const time = Math.min(latitude[left]?.time ?? Infinity, longitude[right]?.time ?? Infinity);
+    let nextLeft = left, nextRight = right;
+
+    while (latitude[nextLeft]?.time === time) nextLeft++;
+
+    while (longitude[nextRight]?.time === time) nextRight++;
+
+    if (nextLeft - left > 1 || nextRight - right > 1) {
+      const rows = pairedCoordinateRows(latitude.slice(left, nextLeft), longitude.slice(right, nextRight));
+      const supplied = rows.filter(([a, b]) => !a?.evidence?.cropBoundary && !b?.evidence?.cropBoundary && pairCoordinate(a, b, timing)?.position);
+
+      rows.forEach((row, index) => {
+        const replaceable = row.some(alternative) && !row.some(sample => sample?.validity === 'invalid' || sample?.evidence?.discontinuityBefore);
+        const covered = replaceable && supplied.some(owner => compatible(row[0], owner[0], timing.latitudeTiming) && compatible(row[1], owner[1], timing.longitudeTiming));
+
+        row.forEach((sample, component) => {
+          if (!sample) return;
+
+          if (covered) removed[component].add(sample.id);
+          else if (sample.evidence?.sourceRecordId === undefined) paired[component].set(sample.id, index);
+        });
+      });
+    }
+
+    left = nextLeft;
+    right = nextRight;
+  }
+
+  const candidateRows = (samples: readonly NativeSample[], component: number): readonly MovementSample[] => {
+    const retained: MovementSample[] = [];
+
+    for (const sample of samples) {
+      if (removed[component].has(sample.id)) continue;
+      const coordinateRow = paired[component].get(sample.id);
+
+      retained.push(coordinateRow === undefined ? sample : { ...sample, coordinateRow });
+    }
+
+    return retained;
+  };
+
+  return [candidateRows(latitude, 0), candidateRows(longitude, 1)];
 }
 
 function sameSection(left: Endpoint, right: Endpoint): boolean {
@@ -281,29 +423,7 @@ function visitCoordinates(recording: CoordinateRecording, visit: (point: Endpoin
       pending = point;
     };
 
-    const a = latitude.slice(left, nextLeft), b = longitude.slice(right, nextRight);
-    const all = [...a, ...b];
-
-    if (all.every(sample => sample.evidence?.sourceRecordId !== undefined)) {
-      // Record identity, rather than component order, pairs tied source rows.
-      const byRecord = new Map<number, [MovementSample | undefined, MovementSample | undefined]>();
-
-      for (const [component, samples] of [a, b].entries()) {
-        for (const sample of samples) {
-          const id = sample.evidence!.sourceRecordId!;
-          const pair = byRecord.get(id) ?? [undefined, undefined];
-
-          if (sample.validity !== 'missing' || !pair[component]) pair[component] = sample;
-          byRecord.set(id, pair);
-        }
-      }
-
-      for (const [, pair] of [...byRecord].sort((x, y) => x[0] - y[0])) emit(pairCoordinate(pair[0], pair[1], recording));
-    } else if (a.length === b.length) {
-      for (let index = 0; index < a.length; index++) emit(pairCoordinate(a[index], b[index], recording));
-    } else if (all.some(sample => sample.validity !== 'missing')) {
-      emit({ time, sample: all[all.length - 1] });
-    }
+    for (const [a, b] of pairedCoordinateRows(latitude.slice(left, nextLeft), longitude.slice(right, nextRight))) emit(pairCoordinate(a, b, recording));
 
     if (pending) visit(pending);
     left = nextLeft;
@@ -795,6 +915,7 @@ export function generateNativeMovement(activity: ActivityInterface) {
       activity.addStream(speedFromSteps(steps, sourceId, range, length, projectionEnd));
 
       if (useGeometry || geographicDistance) outputs.push(DataSpeed.type);
+      else recordCounterSpeedCalculation(activity);
     }
   }
 

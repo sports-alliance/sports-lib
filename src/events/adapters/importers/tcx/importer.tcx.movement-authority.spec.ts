@@ -1,3 +1,4 @@
+import { DataPace } from '../../../../data/data.pace';
 import { DOMParser } from '@xmldom/xmldom';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { Activity } from '../../../../activities/activity';
@@ -193,4 +194,15 @@ it('weights summary-only lap speeds by original timer precision independently of
 
     expect(restored.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(4 * 1.06 / 2.1, 12);
   }
+});
+
+it('retains the selected counter-derived Pace when timer changes cannot be reconstructed', async () => {
+  const a = await importActivity([lap(2, [point(0, 0), point(1, 2), point(2, 4)])], '', [DataPace.type]);
+
+  if (!(a instanceof Activity)) throw new Error('Expected native activity');
+  const prior = JSON.parse(JSON.stringify(a.toJSON()));
+
+  expect(a.hasStreamData(DataPace.type)).toBe(true);
+  expect(() => a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(1)]))).toThrow('original native distance');
+  expect(JSON.parse(JSON.stringify(a.toJSON()))).toEqual(prior);
 });

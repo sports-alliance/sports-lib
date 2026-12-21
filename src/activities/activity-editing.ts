@@ -16,6 +16,10 @@ import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataDistance } from '../data/data.distance';
 import { DataSpeed } from '../data/data.speed';
+import { DataSpeedAvg } from '../data/data.speed-avg';
+import { DataSpeedMax } from '../data/data.speed-max';
+import { DataSpeedMin } from '../data/data.speed-min';
+import { DataMovingTime } from '../data/data.moving-time';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
@@ -37,7 +41,7 @@ import { activeRecordingSegments, recordingSupportKey } from './active-recording
 import { sameGrid } from '../streams/stream-internal';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
-import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, markGeneratedStat, removeGeneratedStat } from '../stats/generated-stat-ownership';
+import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, markGeneratedStat, removeGeneratedStat } from '../stats/generated-stat-ownership';
 
 export interface ImportedHeartRateBoundary {
   time?: number;
@@ -57,6 +61,7 @@ interface ActivityState {
   heartRateBoundary?: ImportedHeartRateBoundary;
   lastTimerSupport?: string;
   geographic?: ActivityCalculationStateJSON['geographic'];
+  counterSpeed?: true;
 }
 
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
@@ -99,7 +104,7 @@ export function hasStaleCalculations(activity: ActivityInterface): boolean {
   const requested = activity.parseOptions?.streams?.smooth?.geographicSmoothing;
 
   return !!owner?.stale || journal?.activity === activity && journal.changes.size > 0 ||
-    owner?.geographic !== undefined && requested !== undefined && requested !== owner.geographic.policy ||
+    !!owner?.geographic?.outputs.length && requested !== undefined && requested !== owner.geographic.policy ||
     owner?.lastTimerSupport !== undefined && !!unavailableMovementSource(activity, owner) &&
       owner.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(activity));
 }
@@ -117,6 +122,20 @@ export function isGeneratedActivityStream(activity: ActivityInterface, type: str
  * generated stream set is finalized. */
 export function ownsGeographicOutput(activity: ActivityInterface, type: string): boolean {
   return states.get(activity)?.geographic?.outputs.includes(type) ?? false;
+}
+
+/** Remember a generated counter-derived speed source even when selection
+ * retains only one of its dependent unit streams. */
+export function recordCounterSpeedCalculation(activity: ActivityInterface): void {
+  const owner = state(activity);
+
+  owner.counterSpeed = true;
+
+  if (owner.geographic?.outputs.includes(DataSpeed.type)) {
+    const outputs = owner.geographic.outputs.filter(type => type !== DataSpeed.type);
+
+    owner.geographic = { ...owner.geographic, outputs };
+  }
 }
 
 /** An absent override retains the applied path of an imported or transferred recording. */
@@ -189,6 +208,8 @@ export function recordGeographicCalculation(activity: ActivityInterface, policy:
   const owner = state(activity), current = owner.geographic;
 
   owner.geographic = { policy, outputs: [...new Set([...(current?.policy === policy ? current.outputs : []), ...outputs])] };
+
+  if (outputs.includes(DataSpeed.type)) owner.counterSpeed = undefined;
 }
 
 /** Preparation may add derived values but never reports those writes as consumer edits. */
@@ -262,31 +283,58 @@ function removeGeneratedTiming(event: EventInterface): void {
 /** Selective recordings can retain derived movement for display and summaries.
  * Their original source must be present before changing its eligible timing. */
 function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState, replaced: ReadonlySet<string> = new Set()): string | undefined {
-  if (!owner.geographic && !owner.generatedStreams.has(DataSpeed.type)) return undefined;
+  if (!owner.geographic && !owner.counterSpeed) return undefined;
+  const attached = activity.getAllStreams();
+  const hasNative = (type: string) => attached.some(stream => stream.type === type && hasNativeRecording(stream));
 
-  const native = activity.getAllStreams().filter(stream => isNativeStream(stream) && hasNativeRecording(stream));
-  const replacedMovement = GEOGRAPHIC_OUTPUT_TYPES.some(type => replaced.has(type));
+  const retained = (type: string): boolean => {
+    if (replaced.has(type)) return false;
+    const streamTypes = type === DataSpeed.type ? affectedStreamAndStatTypes(new Set([type])).types : new Set([type]);
+    const summaries = type === DataSpeed.type ? [DataSpeedAvg.type, DataSpeedMax.type, DataSpeedMin.type, DataMovingTime.type] : [type];
 
-  const retainedGeographic = owner.geographic?.outputs.some(type => !replaced.has(type) &&
-    (owner.generatedStreams.has(type) && native.some(stream => stream.type === type) || !replacedMovement && !native.some(stream => stream.type === type)));
+    return attached.some(stream => streamTypes.has(stream.type) && !replaced.has(stream.type) && owner.generatedStreams.has(stream.type)) ||
+      summaries.some(summary => isGeneratedStat(activity, summary));
+  };
 
-  if (retainedGeographic && (!native.some(stream => stream.type === DataLatitudeDegrees.type) || !native.some(stream => stream.type === DataLongitudeDegrees.type)))
+  if (owner.geographic && (!hasNative(DataLatitudeDegrees.type) || !hasNative(DataLongitudeDegrees.type)) && owner.geographic.outputs.some(retained))
     return 'Changing timer support requires the original native coordinates';
 
-  const speed = native.find(stream => stream.type === DataSpeed.type);
-
-  const derivedFromCounter = owner.generatedStreams.has(DataSpeed.type) && !replaced.has(DataSpeed.type) &&
-    speed && isNativeStream(speed) && speed.getNativeTimingEvidence()?.sourceId === 'calculated:cumulative-distance';
-
-  if (derivedFromCounter && !native.some(stream => stream.type === DataDistance.type)) return 'Changing timer support requires the original native distance';
+  if (owner.counterSpeed && !hasNative(DataDistance.type) && retained(DataSpeed.type)) return 'Changing timer support requires the original native distance';
 
   return undefined;
+}
+
+/** An actual source replacement retires its previous generation association.
+ * Selection is calculation preparation, so it leaves retained ownership intact. */
+function retireMovementOwnership(activity: ActivityInterface, owner: ActivityState, changes: ReadonlySet<string>): void {
+  const coordinatesChanged = changes.has(DataLatitudeDegrees.type) || changes.has(DataLongitudeDegrees.type);
+  const counterChanged = changes.has(DataDistance.type), speedChanged = changes.has(DataSpeed.type);
+  const attached = activity.getAllStreams();
+  const needsSpeedAssociation = owner.counterSpeed || owner.geographic?.outputs.includes(DataSpeed.type);
+
+  const speedTypes = needsSpeedAssociation ? affectedStreamAndStatTypes(new Set([DataSpeed.type])).types : undefined;
+
+  const speedDisposed = !!speedTypes && !attached.some(stream => speedTypes.has(stream.type) && owner.generatedStreams.has(stream.type)) &&
+    Array.from(changes).some(type => speedTypes.has(type) && type !== DataTimerTime.type);
+
+  const cleared = !attached.length && GEOGRAPHIC_OUTPUT_TYPES.some(type => changes.has(type));
+
+  if (owner.geographic && (coordinatesChanged || cleared)) owner.geographic = { ...owner.geographic, outputs: [] };
+  else if (owner.geographic && (counterChanged || speedChanged || speedDisposed || changes.has(DataGNSSDistance.type))) {
+    const outputs = owner.geographic.outputs.filter(type => !changes.has(type) && !((counterChanged || speedDisposed) && type === DataSpeed.type));
+
+    owner.geographic = { ...owner.geographic, outputs };
+  }
+
+  if (counterChanged || speedChanged || cleared || speedDisposed) owner.counterSpeed = undefined;
 }
 
 function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, clearSharedFill = false): void {
   if (!changes.size) return;
   const owner = state(activity);
   const affected = affectedStreamAndStatTypes(changes);
+
+  retireMovementOwnership(activity, owner, changes);
   const movementSource = changes.has(DataTimerTime.type) ? unavailableMovementSource(activity, owner, changes) : undefined;
 
   if (movementSource) throw new RangeError(movementSource);
@@ -383,12 +431,17 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const selected = prior?.rrHeartRateSelected;
   const boundary = prior?.heartRateBoundary;
   const geographic = prior?.geographic && { policy: prior.geographic.policy, outputs: prior.geographic.outputs.slice() };
+  const counterSpeed = prior?.counterSpeed;
+  const unavailable = prior && unavailableMovementSource(source, prior);
+  const pending = unavailable && prior?.lastTimerSupport !== undefined && prior.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(source)) ? unavailable : undefined;
 
   return (target, terminal, clone) => {
+    if (!clone && pending) throw new RangeError(pending);
     const owner = state(target);
     retainInstructions(target, clone);
     owner.generatedStreams = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.geographic = geographic && { policy: geographic.policy, outputs: geographic.outputs.slice() };
+    owner.counterSpeed = counterSpeed;
     owner.rrHeartRateSelected = selected;
     const time = boundary?.time === undefined ? undefined : shiftRecordingTime(boundary.time, transform?.shift ?? 0);
     owner.heartRateBoundary = boundary && (time === terminal || !transform ? { ...boundary, time, index: time === undefined ? boundary.index : Math.round(time / 1000) } : {
@@ -822,6 +875,10 @@ export interface ActivityCalculationStateJSON {
   generatedStreams: string[];
   /** Applied geographic policy and its independently generated output families. */
   geographic?: { policy: GeographicSmoothing; outputs: string[] };
+  /** Counter-derived speed ownership may outlive the selected source stream. */
+  counterSpeed?: true;
+  /** Prior support is retained only when an unsupported direct timer mutation is pending. */
+  pendingTimerSupport?: string;
 }
 
 export interface SuuntoHeartRateSelectionJSON {
@@ -835,6 +892,11 @@ export function activityCalculationStateToJSON(activity: ActivityInterface): Act
   if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && owner.lastTimerSupport === undefined) return undefined;
 
   const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: hasStaleCalculations(activity), changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
+
+  if (owner.counterSpeed) json.counterSpeed = true;
+
+  if (owner.lastTimerSupport !== undefined && unavailableMovementSource(activity, owner) && owner.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(activity)))
+    json.pendingTimerSupport = owner.lastTimerSupport;
 
   if (owner.geographic) {
     const attached = new Set(activity.getAllStreams().map(stream => stream.type));
@@ -867,7 +929,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   owner.initialized = json.initialized;
   owner.stale = json.stale;
   owner.changed = new Set(json.changed);
-  recordTimerCalculation(activity, recordingSupportKey(activeRecordingSegments(activity)));
+  recordTimerCalculation(activity, json.pendingTimerSupport ?? recordingSupportKey(activeRecordingSegments(activity)));
   const available = new Set(activity.getAllStreams().map(stream => stream.type));
 
   if (!summaryOnly && json.generatedStreams.some(type => !available.has(type))) throw new RangeError('Native generated stream has no corresponding recording');
@@ -877,6 +939,11 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   if (json.geographic && (inferred && (json.geographic.policy !== inferred.policy || inferred.outputs.some(type => !json.geographic!.outputs.includes(type))) ||
     json.geographic.outputs.some(type => available.has(type) && !owner.generatedStreams.has(type)))) throw new RangeError('Invalid native geographic calculation association');
   owner.geographic = json.geographic ? { policy: json.geographic.policy, outputs: json.geographic.outputs.slice() } : inferred;
+  const speed = activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
+  const counterSpeed = speed && isNativeStream(speed) && owner.generatedStreams.has(DataSpeed.type) && speed.getNativeTimingEvidence()?.sourceId === 'calculated:cumulative-distance';
+
+  if (json.counterSpeed && speed && !counterSpeed) throw new RangeError('Invalid native counter speed association');
+  owner.counterSpeed = json.counterSpeed || counterSpeed ? true : undefined;
 }
 
 export function restoreEventStaleState(event: EventInterface, stale: boolean): void {

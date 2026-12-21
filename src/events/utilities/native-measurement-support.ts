@@ -21,7 +21,7 @@ export function ordinaryDurationOwners(samples: readonly NativeSample[]): Native
 
 /** Find the first active segment with positive possible overlap. A point at a
  * shared stop/restart belongs to the new segment for forward ownership. */
-function firstOverlappingSegment(segments: readonly RecordingWindow[], time: number): number {
+export function firstOverlappingSegment(segments: readonly RecordingWindow[], time: number): number {
   let left = 0, right = segments.length;
 
   while (left < right) {
@@ -53,9 +53,24 @@ export function measurementSupport(sample: NativeSample, segments: readonly Reco
     return end > sample.time ? [{ start: sample.time, end }] : [];
   }
 
+  const bounds = explicitMeasurementBounds(sample);
+
+  return bounds ? clipMeasurementWindow(bounds, segments) : [];
+}
+
+/** Retained interval bounds are relative to the original measurement clock. */
+export function explicitMeasurementBounds(sample: NativeSample, time = sample.time): RecordingWindow | undefined {
+  const interval = sample.evidence?.interval;
+
+  if (!interval) return undefined;
   const offset = interval.direction === 'ending' ? -interval.durationMs : 0;
-  const start = shiftRecordingTime(sample.time, interval.support?.startOffsetMs ?? offset);
-  const end = shiftRecordingTime(sample.time, interval.support?.endOffsetMs ?? offset + interval.durationMs);
+
+  return { start: shiftRecordingTime(time, interval.support?.startOffsetMs ?? offset),
+    end: shiftRecordingTime(time, interval.support?.endOffsetMs ?? offset + interval.durationMs) };
+}
+
+export function clipMeasurementWindow(window: RecordingWindow, segments: readonly RecordingWindow[]): RecordingWindow[] {
+  const { start, end } = window;
   const supported: RecordingWindow[] = [];
 
   for (let index = firstOverlappingSegment(segments, start); index < segments.length && segments[index].start < end; index++) {

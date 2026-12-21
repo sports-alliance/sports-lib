@@ -63,6 +63,12 @@ It reconciles neighbouring irregularities together. When independent settled obs
 calculation support is distributed equally across the actual original observations through the following settled timestamp.
 Complete source-payload repetition is retained as diagnostic evidence, with the original measurements still available.
 
+Verified acquisition positions use their rational source clock for exact calculation endpoints, separately from nominal
+sampling declarations. Explicit recording breaks divide support without reducing timer-active duration. A credible recent
+period can support an ordinary terminal point for at most one period and one second, clipped by the active recording boundary.
+Unresolved timing, invalid evidence and ambiguous overlapping intervals leave unknown support. The shared timing results
+retain the original observation identity and split contiguous runs at those boundaries before duration-based calculations.
+
 ## Compatibility and custom views
 
 Existing `getData()` and `activity.getStreamData(type)` keep the legacy nearest-second grid. The boolean filtering

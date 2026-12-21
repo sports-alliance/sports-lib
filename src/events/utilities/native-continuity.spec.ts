@@ -144,3 +144,22 @@ it('separates a settled genuine loss from a later independently recovered delive
   expect(loss).toEqual({ end: 11, recovered: false, missingCount: 1 });
   expect(recovery).toEqual({ end: 23, recovered: true, missingCount: 0 });
 });
+
+
+it.each([1000, 250, 10])('closes longer genuine loss independently of long-recovery context at %s ms', period => {
+  for (const gap of [4, 8, 32]) {
+    for (const count of [9, 41]) {
+      const before = sequence(count, period);
+      const lossStart = before.length - 1;
+      const between = sequence(9, period, before[lossStart] + gap * period);
+      const resumeStart = lossStart + between.length;
+      const anchor = between[between.length - 1];
+
+      const times = timesOf(recording([...before, ...between, anchor + 3.1 * period, anchor + 3.101 * period, anchor + 3.102 * period,
+        ...sequence(20, period, anchor + 4 * period)]));
+
+      expect(deliveryBlock(times, lossStart, period)).toEqual({ end: lossStart + 1, recovered: false, missingCount: gap - 1 });
+      expect(deliveryBlock(times, resumeStart, period)).toEqual({ end: resumeStart + 4, recovered: true, missingCount: 0 });
+    }
+  }
+});

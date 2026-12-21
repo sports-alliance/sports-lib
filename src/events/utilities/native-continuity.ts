@@ -132,6 +132,15 @@ export function deliveryBlock(times: readonly number[], start: number, period: n
       }
     } else following++;
 
+    // A genuine loss needs the ordinary surrounding clock, even when a
+    // possible long recovery would require substantially more evidence.
+    if (context > CLOCK_CONTEXT && following === CLOCK_CONTEXT &&
+      settledClock(times, start, -1, CLOCK_CONTEXT, period) && settledClock(times, lastIrregular + 1, 1, CLOCK_CONTEXT, period)) {
+      const missing = clockDisplacement(times, start, lastIrregular + 1, CLOCK_CONTEXT, period);
+
+      if (missing > 0 && missing <= apparentMissing) return { end: lastIrregular + 1, recovered: false, missingCount: missing };
+    }
+
     // Settle the post-anomaly phase using the representative clock on both
     // sides. Close corroborated losses before a later independent burst can
     // absorb them. Compute the median once per settled neighbourhood.

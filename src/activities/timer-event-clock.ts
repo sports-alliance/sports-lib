@@ -12,19 +12,23 @@ export function isTimerEventType(type: string): boolean {
   return type === DataStartEvent.type || type === DataStopEvent.type || type === DataStopAllEvent.type;
 }
 
-/** A resolved timestamp edit retires the former source association. The
- * edit journal restores it if the surrounding calculation rolls back. */
+/** Reads reflect the current event without changing its retained source state. */
 function currentTimerMetadata(event: DataEvent) {
   const retained = preciseTimes.get(event);
 
-  if (retained && retained.seconds !== event.timestamp) {
+  return retained?.seconds === event.timestamp ? retained : undefined;
+}
+
+/** A completed timestamp edit retires former source evidence. Within a
+ * coordinated edit, the journal restores it if recalculation fails. */
+export function retireEditedTimerMetadata(events: readonly DataEvent[]): void {
+  for (const event of events) {
+    const retained = preciseTimes.get(event);
+
+    if (!retained || retained.seconds === event.timestamp) continue;
     journalWeakMap(preciseTimes, event);
     preciseTimes.delete(event);
-
-    return undefined;
   }
-
-  return retained;
 }
 
 export function preciseTimerTime(event: DataEvent): number | undefined {

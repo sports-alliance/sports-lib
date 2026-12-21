@@ -46,6 +46,7 @@ import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidence
 import { activityTimeGrid } from './activity-time-grid';
 import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
+import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
 import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, markGeneratedStat, removeGeneratedStat } from '../stats/generated-stat-ownership';
@@ -905,6 +906,7 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
       throw new TypeError('An editing callback must be synchronous');
     }
 
+    retireEditedTimerMetadata(activity.getAllEvents());
     const occupancyChanged = journal.changes.size > 0 && !sameGrid(occupancy, activityTimeGrid(activity, 0, [], true));
 
     const currentTimerSupport = timerSupport === undefined ? undefined : activityTimerSupportKey(activity);
@@ -1007,6 +1009,7 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
 
 /** Standalone evaluation can persist generated NP/IF and score evidence. */
 export function recordTimerCalculation(activity: ActivityInterface, support: string): void {
+  retireEditedTimerMetadata(activity.getAllEvents());
   state(activity).lastTimerSupport = support;
 }
 

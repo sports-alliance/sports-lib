@@ -581,3 +581,28 @@ it.each([false, true])('retires observed endpoint provenance after a resolved re
     expect(retainedTimerBoundary(event)).toBe(false);
   }
 });
+
+it.each([false, true].flatMap(resume => ['none', 'stale', 'json'].map(read => ({ resume, read }))))('keeps interim reads pure when one coordinated edit restores a timer boundary (resume=$resume, read=$read)', ({ resume, read }) => {
+  const a = activity(4000, [{ time: 1000, value: resume ? 125 : 190 }, { time: 2000, value: 210 }, { time: 3000, value: resume ? 190 : 125 }]);
+
+  a.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  generate(a);
+  a.cropPrecise(resume ? { start: 0, end: 3000 } : { start: 1000, end: 4000 });
+  const marker = a.getAllEvents().find(event => event.getType() === (resume ? DataStartEvent.type : DataStopEvent.type))!;
+  const initial = marker.timestamp;
+
+  a.editAndRecalculate(() => {
+    marker.setValue(resume ? 2.5 : .5);
+
+    if (read === 'stale') a.hasStaleCalculations();
+    else if (read === 'json') a.toJSON();
+    marker.setValue(initial);
+  });
+  expect(retainedTimerBoundary(marker)).toBe(true);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(158);
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(reopened.getStat(DataHeartRateAvg.type)?.getValue()).toBe(158);
+  expect(reopened.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+});

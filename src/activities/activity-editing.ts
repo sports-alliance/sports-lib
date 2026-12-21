@@ -326,6 +326,13 @@ function removeGeneratedTiming(event: EventInterface): void {
   for (const type of TIMING_STAT_TYPES) removeGeneratedStat(event, type);
 }
 
+/** Only a previously attached generated output can be explicitly disposed. */
+function disposedGeneratedOutputs(owner: ActivityState, attached: readonly StreamInterface[], changes: ReadonlySet<string>,
+  originalGenerated: ReadonlySet<string> | undefined, includes: (type: string) => boolean): boolean {
+  return [...originalGenerated ?? []].some(type => includes(type) && changes.has(type) && !owner.generatedStreams.has(type)) &&
+    !attached.some(stream => includes(stream.type) && !changes.has(stream.type) && owner.generatedStreams.has(stream.type));
+}
+
 /** Selective recordings can retain derived movement for display and summaries.
  * Their original source must be present before changing its eligible timing. */
 function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState, replaced: ReadonlySet<string> = new Set(), originalGenerated?: ReadonlySet<string>): string | undefined {
@@ -334,8 +341,7 @@ function unavailableMovementSource(activity: ActivityInterface, owner: ActivityS
   const hasNative = (type: string) => attached.some(stream => stream.type === type && hasNativeRecording(stream));
   const movementStream = (type: string) => GEOGRAPHIC_OUTPUT_TYPES.includes(type) || speedDependentStreams.has(type);
 
-  const disposed = [...originalGenerated ?? []].some(type => movementStream(type) && replaced.has(type) && !owner.generatedStreams.has(type)) &&
-    !attached.some(stream => movementStream(stream.type) && !replaced.has(stream.type) && owner.generatedStreams.has(stream.type));
+  const disposed = disposedGeneratedOutputs(owner, attached, replaced, originalGenerated, movementStream);
 
   const retained = (type: string): boolean => {
     if (replaced.has(type)) return false;
@@ -343,7 +349,7 @@ function unavailableMovementSource(activity: ActivityInterface, owner: ActivityS
     const summaries = type === DataSpeed.type ? [DataSpeedAvg.type, DataSpeedMax.type, DataSpeedMin.type, DataMovingTime.type] : [type];
 
     return attached.some(stream => streamTypes.has(stream.type) && !replaced.has(stream.type) && owner.generatedStreams.has(stream.type)) ||
-      !disposed && summaries.some(summary => isGeneratedStat(activity, summary));
+      !disposed && summaries.some(summary => isGeneratedStat(activity, summary) || activity.getLaps().some(lap => isGeneratedStat(lap, summary)));
   };
 
   if (owner.geographic && (!hasNative(DataLatitudeDegrees.type) || !hasNative(DataLongitudeDegrees.type)) && owner.geographic.outputs.some(retained))
@@ -359,7 +365,7 @@ function unavailableMovementSource(activity: ActivityInterface, owner: ActivityS
 
 /** An actual source replacement retires its previous generation association.
  * Selection is calculation preparation, so it leaves retained ownership intact. */
-function retireMovementOwnership(activity: ActivityInterface, owner: ActivityState, changes: ReadonlySet<string>): void {
+function retireMovementOwnership(activity: ActivityInterface, owner: ActivityState, changes: ReadonlySet<string>, originalGenerated?: ReadonlySet<string>): void {
   const coordinatesChanged = changes.has(DataLatitudeDegrees.type) || changes.has(DataLongitudeDegrees.type);
   const counterChanged = changes.has(DataDistance.type), speedChanged = changes.has(DataSpeed.type);
   const attached = activity.getAllStreams();
@@ -367,8 +373,7 @@ function retireMovementOwnership(activity: ActivityInterface, owner: ActivitySta
 
   const speedTypes = needsSpeedAssociation ? speedDependentStreams : undefined;
 
-  const speedDisposed = !!speedTypes && !attached.some(stream => speedTypes.has(stream.type) && owner.generatedStreams.has(stream.type)) &&
-    Array.from(changes).some(type => speedTypes.has(type) && type !== DataTimerTime.type);
+  const speedDisposed = !!speedTypes && disposedGeneratedOutputs(owner, attached, changes, originalGenerated, type => speedTypes.has(type));
 
   const cleared = !attached.length && GEOGRAPHIC_OUTPUT_TYPES.some(type => changes.has(type));
 
@@ -392,7 +397,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
   const movementSource = changes.has(DataTimerTime.type) ? unavailableMovementSource(activity, owner, changes, originalGenerated) : undefined;
 
   if (movementSource) throw new RangeError(movementSource);
-  retireMovementOwnership(activity, owner, changes);
+  retireMovementOwnership(activity, owner, changes, originalGenerated);
 
   withCalculationPreparation(activity, () => {
     for (const type of changes) owner.changed.add(type);

@@ -1217,3 +1217,76 @@ it('rejects a whole-window crop atomically when a rejected counter is the only r
   expect(() => selected.cropPrecise({ start: 0, end: 120000 })).toThrow('requires the original native coordinates');
   expect(JSON.parse(JSON.stringify(selected.toJSON()))).toEqual(before);
 });
+
+it.each([false, true])('preserves actual raw mixed-identity coordinate order (complete=%s)', complete => {
+  const a = activity(4000);
+  const original = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2) }));
+  const latitude: NativeSampleInput[] = original.map(sample => ({ ...sample, value: 0 }));
+  const longitude: NativeSampleInput[] = original.slice();
+
+  latitude.splice(2, 1, { time: 2000, value: 0 }, { time: 2000, value: complete ? 0 : null, evidence: { sourceRecordId: 5 } });
+  longitude.splice(2, 1, complete ? { time: 2000, value: longitudeForMeters(100) } : { time: 2000, value: null, evidence: { sourceRecordId: 4 } },
+    complete ? { time: 2000, value: longitudeForMeters(4), evidence: { sourceRecordId: 5 } } : { time: 2000, value: longitudeForMeters(100) });
+  coordinates(a, latitude, longitude);
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(complete ? 8 : 4);
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(2, 10);
+});
+
+it.each([false, true])('discards all repeated missing row members while retaining original breaks (break=%s)', broken => {
+  const a = activity(4000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
+  const original = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2), evidence: { acquisitionPosition: index, sourceRecordId: 2 * index } }));
+  const latitude: NativeSampleInput[] = original.map(sample => ({ ...sample, value: 0 })), longitude: NativeSampleInput[] = original.slice();
+  const empty = { time: 2000, value: null, evidence: { acquisitionPosition: 2, sourceRecordId: 3, discontinuityBefore: broken } };
+
+  latitude.splice(2, 0, empty, empty);
+  longitude.splice(2, 0, empty, empty);
+  coordinates(a, latitude, longitude, timing);
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(broken ? 6 : 8);
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(broken ? 3 : 4);
+});
+
+it('retains the original complete coordinate against wall-clock repair alternatives', () => {
+  const a = activity(4000);
+  const original = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2) }));
+  const latitude: NativeSampleInput[] = original.map(sample => ({ ...sample, value: 0 })), longitude: NativeSampleInput[] = original.slice();
+
+  latitude.splice(3, 0, { time: 2000, value: 0, origin: 'repaired' });
+  longitude.splice(3, 0, { time: 2000, value: longitudeForMeters(100), origin: 'repaired' });
+  coordinates(a, latitude, longitude);
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(8);
+  expect(a.getStat(DataSpeedMax.type)?.getValue()).toBeCloseTo(2, 10);
+});
+
+it.each([false, true])('protects retained movement source through separate pace addition and lap-only summaries (geography=%s)', geographic => {
+  const a = activity(4000);
+  const original = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 3 }));
+
+  if (geographic) coordinates(a, original.map(sample => ({ ...sample, value: 0 })), original.map(sample => ({ ...sample, value: longitudeForMeters(sample.value) })));
+  else a.addStream(Stream.fromSamples(DataDistance.type, original));
+  a.addStream(Stream.fromSamples(DataHeartRate.type, original.map(sample => ({ ...sample, value: 120 }))));
+  a.addLap(new Lap(new Date(0), new Date(4000), 1, LapTypes.Manual));
+  generate(a);
+  const summary = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  if (!(summary instanceof Activity)) throw new Error('Expected native activity');
+  const lapOnly = summary.clone();
+
+  lapOnly.addStat(new DataDistance(12));
+  lapOnly.addStat(new DataSpeedAvg(3));
+  lapOnly.addStat(new DataSpeedMax(3));
+  lapOnly.addStat(new DataMovingTime(4));
+  const pause = [new DataStopEvent(1), new DataStartEvent(3)];
+  const priorLap = JSON.parse(JSON.stringify(lapOnly.toJSON()));
+
+  expect(() => lapOnly.editAndRecalculate(() => lapOnly.setAllEvents(pause))).toThrow('requires the original native');
+  expect(JSON.parse(JSON.stringify(lapOnly.toJSON()))).toEqual(priorLap);
+  summary.editAndRecalculate(() => summary.addStream(Stream.fromSamples(DataPace.type, original.map(sample => ({ ...sample, value: 500 })))));
+  const prior = JSON.parse(JSON.stringify(summary.toJSON()));
+
+  expect(() => summary.editAndRecalculate(() => summary.setAllEvents(pause))).toThrow('requires the original native');
+  expect(JSON.parse(JSON.stringify(summary.toJSON()))).toEqual(prior);
+});

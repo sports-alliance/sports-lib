@@ -15,6 +15,9 @@ it('seeds from adjacent medians and excludes four-step spans that include probab
   expect(guardedPeriod(times, 0, times.length - 1)?.periodMs).toBe(1000);
   expect(guardedPeriod([0, 250, 500], 0, 2)?.periodMs).toBe(250);
   expect(guardedPeriod([0, 250, 501], 0, 2)).toBeUndefined();
+  expect(guardedPeriod([0.003, 1000.003, 2000.003], 0, 2)).toEqual({ periodMs: 1000, intervals: 2 });
+  expect(initialPeriod([0.003, 1000.003, 2000.003])?.periodMs).toBe(1000);
+  expect(guardedPeriod([0.003, 1000.003, 2000.004], 0, 2)).toBeUndefined();
   expect(guardedPeriod([0, 250], 0, 1)).toBeUndefined();
   expect(initialPeriod([0, 250, 500, 750, 1750, 2750, 3750])?.periodMs).toBe(250);
 });
@@ -82,4 +85,43 @@ it('identifies repeated complete Suunto snapshots from distinct original record 
 
   expect(repeatedSnapshots(original, 0, original.length)).toEqual([{ first: 1, end: 4, count: 3 }]);
   expect(stream.getSamples()).toEqual(original);
+});
+
+
+it('tests agreement over the entire recovered neighbourhood, including the surrounding clock phase', () => {
+  const lost = timesOf(recording([...sequence(10, 1000), 10260, 12260, 12740, 13740, ...sequence(20, 1000, 15000)]));
+  const delayed = timesOf(recording([...sequence(10, 1000), 9740, 11260, 12260, ...sequence(20, 1000, 13000)]));
+
+  expect(deliveryBlock(lost, 10, 1000)).toEqual({ end: 12, recovered: false, missingCount: 1 });
+  const recovery = deliveryBlock(delayed, 10, 1000);
+
+  expect(recovery).toEqual({ end: 14, recovered: true, missingCount: 0 });
+  expect(recoveredSupport(delayed, 10, recovery.end).map(interval => interval.end)).toEqual([10805, 11870, 12935, 14000]);
+});
+
+it('finds a gradually recovered endpoint after ordinary-looking neighbouring intervals', () => {
+  const times = timesOf(recording([...sequence(11, 1000), 11750, 12375, ...sequence(20, 1000, 13000)]));
+  const block = deliveryBlock(times, 10, 1000);
+
+  expect(block).toEqual({ end: 13, recovered: true, missingCount: 0 });
+  expect(recoveredSupport(times, 10, block.end)).toEqual([
+    { start: 10000, end: 11000 }, { start: 11000, end: 12000 }, { start: 12000, end: 13000 }
+  ]);
+});
+
+it.each([1000, 250, 100, 50, 20, 10])('keeps recovery and paired deletion distinct over short and long bursts at %s ms', period => {
+  for (const count of [2, 3, 4, 12, 40, 100, 300]) {
+    const context = count + 40;
+    const previous = sequence(context, period);
+    const index = previous.length - 1, start = previous[index];
+    const burst = Array.from({ length: count }, (_, position) => start + (count + 0.1) * period + position * period / 1000);
+    const following = sequence(context, period, start + (count + 1) * period);
+    const times = timesOf(recording([...previous, ...burst, ...following]));
+    const recovered = deliveryBlock(times, index, period);
+
+    expect(recovered).toEqual({ end: index + count + 1, recovered: true, missingCount: 0 });
+    const removed = times.filter((_, position) => position !== index + 1);
+
+    expect(deliveryBlock(removed, index, period)).toMatchObject({ recovered: false, missingCount: 1 });
+  }
 });

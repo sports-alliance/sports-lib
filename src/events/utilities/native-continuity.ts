@@ -27,7 +27,7 @@ export function periodCount(elapsed: number, period: number): number {
 export function guardedPeriod(times: readonly number[], first: number, last: number): PeriodEstimate | undefined {
   const adjacent: number[] = [];
 
-  for (let index = first; index < last; index++) adjacent.push(times[index + 1] - times[index]);
+  for (let index = first; index < last; index++) adjacent.push(shiftRecordingTime(times[index + 1], -times[index]));
 
   if (adjacent.length < 2) return undefined;
 
@@ -43,7 +43,7 @@ export function guardedPeriod(times: readonly number[], first: number, last: num
   const spans: number[] = [];
 
   for (let index = 0; index + 4 <= adjacent.length; index++) {
-    const span = times[first + index + 4] - times[first + index];
+    const span = shiftRecordingTime(times[first + index + 4], -times[first + index]);
 
     if (periodCount(span, seed) !== 4) continue;
 
@@ -57,12 +57,14 @@ export function guardedPeriod(times: readonly number[], first: number, last: num
  * initial one-sided estimator; otherwise use the guarded local context. */
 export function initialPeriod(times: readonly number[]): PeriodEstimate | undefined {
   const limit = Math.min(times.length - 1, PERIOD_CONTEXT);
-  const first = times[1] - times[0];
+
+  if (limit < 2) return undefined;
+  const first = shiftRecordingTime(times[1], -times[0]);
   let prefix = 0;
 
-  while (prefix < limit && times[prefix + 1] - times[prefix] === first && first > 0) prefix++;
+  while (prefix < limit && shiftRecordingTime(times[prefix + 1], -times[prefix]) === first && first > 0) prefix++;
 
-  if (prefix >= 2 && (prefix === limit || periodCount(times[prefix + 1] - times[prefix], first) !== 1))
+  if (prefix >= 2 && (prefix === limit || periodCount(shiftRecordingTime(times[prefix + 1], -times[prefix]), first) !== 1))
     return { periodMs: first, intervals: prefix };
 
   return guardedPeriod(times, 0, limit);
@@ -73,10 +75,10 @@ export function initialPeriod(times: readonly number[]): PeriodEstimate | undefi
 export function settledClock(times: readonly number[], anchor: number, direction: -1 | 1, intervals: number, period: number): boolean {
   const boundary = anchor + direction * intervals;
 
-  if (boundary < 0 || boundary >= times.length || periodCount(Math.abs(times[boundary] - times[anchor]), period) !== intervals) return false;
+  if (boundary < 0 || boundary >= times.length || periodCount(Math.abs(shiftRecordingTime(times[boundary], -times[anchor])), period) !== intervals) return false;
 
   for (let index = Math.min(boundary, anchor); index < Math.max(boundary, anchor); index++) {
-    if (periodCount(times[index + 1] - times[index], period) !== 1) return false;
+    if (periodCount(shiftRecordingTime(times[index + 1], -times[index]), period) !== 1) return false;
   }
 
   return true;
@@ -95,12 +97,12 @@ export interface DeliveryBlock {
  * clock, independently confirmed on both sides. Long bursts increase the
  * required context without imposing a maximum recoverable delay. */
 export function deliveryBlock(times: readonly number[], start: number, period: number): DeliveryBlock {
-  const beginsWithDelay = periodCount(times[start + 1] - times[start], period) > 1;
+  const beginsWithDelay = periodCount(shiftRecordingTime(times[start + 1], -times[start]), period) > 1;
   let context = CLOCK_CONTEXT, precedingSettled = false;
   let lastIrregular = start, following = 0;
 
   for (let index = start; index + 1 < times.length; index++) {
-    const count = periodCount(times[index + 1] - times[index], period);
+    const count = periodCount(shiftRecordingTime(times[index + 1], -times[index]), period);
 
     if (count !== 1) {
       lastIrregular = index;
@@ -113,22 +115,32 @@ export function deliveryBlock(times: readonly number[], start: number, period: n
       }
     } else following++;
 
-    const q = index + 1, e = q + 1;
+    // Test a closing candidate only after its complete following clock is
+    // available. This is one check per observation even during a long burst.
+    if (precedingSettled && following > context) {
+      const e = index + 1 - context, q = e - 1;
+      const left = start - context, right = e + context;
 
-    if (precedingSettled && index === lastIrregular && q > start + 1 && e < times.length &&
-      periodCount(times[q] - times[start], period) === q - start &&
-      periodCount(times[e] - times[q], period) === 1 && periodCount(times[e] - times[start], period) === e - start &&
-      settledClock(times, e, 1, context, period)) return { end: e, recovered: true, missingCount: 0 };
+      if (q > start + 1 && periodCount(shiftRecordingTime(times[q], -times[start]), period) === q - start &&
+        periodCount(shiftRecordingTime(times[e], -times[start]), period) === e - start &&
+        periodCount(shiftRecordingTime(times[right], -times[e]), period) === context &&
+        periodCount(shiftRecordingTime(times[right], -times[left]), period) === right - left)
+        return { end: e, recovered: true, missingCount: 0 };
+    }
 
-    // A longer delay requires a correspondingly longer settled neighbourhood.
-    if (following >= context) break;
+    // A longer delay requires a correspondingly longer corroboration window.
+    // Continue checking the phase within that window after the final irregular step.
+    if (following > 2 * context) break;
   }
 
   const end = lastIrregular + 1;
-  const count = periodCount(times[end] - times[start], period) - (end - start);
-  const confirmed = count >= 0 && settledClock(times, start, -1, CLOCK_CONTEXT, period) && settledClock(times, end, 1, CLOCK_CONTEXT, period);
+  const left = start - CLOCK_CONTEXT, right = end + CLOCK_CONTEXT;
+  const confirmed = settledClock(times, start, -1, CLOCK_CONTEXT, period) && settledClock(times, end, 1, CLOCK_CONTEXT, period);
 
-  return confirmed ? { end, recovered: false, missingCount: count } : { end, recovered: false };
+  if (!confirmed) return { end, recovered: false };
+  const count = periodCount(shiftRecordingTime(times[right], -times[left]), period) - (right - left);
+
+  return count >= 0 ? { end, recovered: false, missingCount: count } : { end, recovered: false };
 }
 
 /** R2 assigns equal calculation support up to the verified settled endpoint,

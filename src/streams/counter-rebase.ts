@@ -29,7 +29,7 @@ function* counterGroups(ordered: readonly NativeSample[], source: CounterSource,
 function rebasedCounter(sample: NativeSample, offset: number | undefined, rebased: boolean, boundary?: 'source' | 'reset'): NativeSample {
   if (offset === undefined && !boundary && !sample.evidence?.counterResetBefore) return sample;
 
-  const sourceValue = sample.evidence?.cropBoundary ? undefined : sample.evidence?.sourceValue ?? (rebased ? undefined : sample.value ?? undefined);
+  const sourceValue = sample.evidence?.cropBoundary ? undefined : sample.evidence?.sourceValue ?? (!rebased && Number.isFinite(sample.value) ? sample.value! : undefined);
 
   const relativeCounterValue = rebased && sample.origin === 'edited' && sourceValue === undefined && !sample.evidence?.cropBoundary && eligibleCumulativeSample(sample) ?
     sample.evidence?.relativeCounterValue ?? sample.value : undefined;
@@ -183,13 +183,39 @@ function restoredCounterSection(section: readonly NativeSample[], offsets: Reado
   return restored;
 }
 
+/** An explicit source boundary belongs to its surviving tied group. Deleting
+ * the row that first carried it must not connect that group to its predecessor. */
+function retainDeclaredCounterBreaks(samples: readonly NativeSample[], original: readonly NativeSample[], source: CounterSource,
+  position: (sample: NativeSample) => number): readonly NativeSample[] {
+  const ordered = [...original].sort((a, b) => position(a) - position(b)), current = new Map(samples.map(sample => [sample.id, sample]));
+  const replacements = new Map<SampleId, NativeSample>();
+
+  for (const { first, next } of counterGroups(ordered, source, position)) {
+    const carrier = ordered[first];
+
+    if (!carrier.evidence?.discontinuityBefore || next - first < 2 || current.get(carrier.id)?.time === carrier.time) continue;
+
+    for (let index = first + 1; index < next; index++) {
+      const prior = ordered[index], survivor = current.get(prior.id);
+
+      if (!survivor || survivor.time !== prior.time) continue;
+
+      if (!survivor.evidence?.discontinuityBefore) replacements.set(survivor.id, { ...survivor, evidence: { ...survivor.evidence, discontinuityBefore: true, counterResetBefore: undefined } });
+      break;
+    }
+  }
+
+  return replacements.size ? samples.map(sample => replacements.get(sample.id) ?? sample) : samples;
+}
+
 /** Inferred resets and offsets separated by a previously invalid owner can
  * change when original owners are edited. Independently supplied breaks are
  * preserved, and an unresolved section cannot block other safe sections. */
 export function reconcileCounterResets(samples: readonly NativeSample[], original: readonly NativeSample[], timing: NativeTimingEvidence | undefined, clockChanged: boolean): readonly NativeSample[] {
-  if (!original.some(sample => sample.evidence?.sourceValue !== undefined) || !original.some(sample => sample.evidence?.counterResetBefore ||
-    cumulativeContinuity(sample) === 'interruption')) return samples;
+  const preserveBreaks = clockChanged && original.some(sample => sample.evidence?.discontinuityBefore);
+  const reconcile = original.some(sample => sample.evidence?.sourceValue !== undefined) && original.some(sample => sample.evidence?.counterResetBefore || cumulativeContinuity(sample) === 'interruption');
 
+  if (!preserveBreaks && !reconcile) return samples;
   const source = timing ?? {};
 
   const verifiedPosition = (sample: NativeSample) => {
@@ -197,6 +223,10 @@ export function reconcileCounterResets(samples: readonly NativeSample[], origina
 
     return projection && projection.agrees ? projection.expected : sample.time;
   };
+
+  if (preserveBreaks) samples = retainDeclaredCounterBreaks(samples, original, source, verifiedPosition);
+
+  if (!reconcile) return samples;
 
   const position = clockChanged ? (sample: NativeSample) => sample.time : verifiedPosition;
   const offsets = previousCounterOffsets(original, source, verifiedPosition);

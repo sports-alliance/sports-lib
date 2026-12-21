@@ -2849,3 +2849,57 @@ it('replaces omitted measured speed consistently for a complete lap inside a cha
     expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON()))).getLaps()[0].getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('preserves nonfinite edited tied counter readings without assigning finite source evidence (%s)', type => {
+  for (const value of [NaN, Infinity, -Infinity]) for (const bulk of [false, true]) {
+    const a = activity(3000);
+    const values = [100, 102, 2, 4, 6], times = [0, 1000, 1000, 2000, 3000];
+
+    a.addStream(Stream.fromSamples(type, values.map((reading, index) => ({ id: index, time: times[index], value: reading }))));
+    generate(a);
+    const counter = a.getStream(type);
+
+    if (!isNativeStream(counter)) throw new Error('Expected native counter');
+    a.editAndRecalculate(() => bulk ? counter.replaceSamples?.(counter.getSamples().map(sample => sample.id === 1 ? { ...sample, value, validity: 'invalid' } : sample)) : counter.updateSample?.(1, value));
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+    reopened.cropPrecise({ start: 0, end: 3000 });
+    expect(reopened.getStat(type)?.getValue()).toBe(4);
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened.toJSON())));
+    const invalid = samples(restored, type).find(sample => sample.id === 1)!;
+
+    expect(Object.is(invalid.value, value)).toBe(true);
+    expect(invalid.validity).toBe('invalid');
+    expect(invalid.origin).toBe('edited');
+    expect(invalid.evidence?.sourceValue).toBeUndefined();
+  }
+});
+
+it.each([DataDistance.type, DataGNSSDistance.type])('preserves a declared section when its first tied carrier is deleted before or after a crop (%s)', type => {
+  for (const cropFirst of [false, true]) for (const bulk of [false, true]) {
+    const a = activity(3000);
+    const values = [100, 102, 105, 107, 109], times = [0, 1000, 1000, 2000, 3000];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, index) => ({ id: index, time: times[index], value,
+      evidence: index === 1 ? { discontinuityBefore: true } : undefined }))));
+    generate(a);
+
+    if (cropFirst) a.cropPrecise({ start: 0, end: 3000 });
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+    const counter = reopened.getStream(type);
+
+    if (!isNativeStream(counter)) throw new Error('Expected native counter');
+    reopened.editAndRecalculate(() => bulk ? counter.replaceSamples?.(counter.getSamples().filter(sample => sample.id !== 1)) : counter.removeSample?.(1));
+    expect(reopened.getStat(type)?.getValue()).toBe(4);
+    expect(counter.getSamples().find(sample => sample.id === 2)?.evidence?.discontinuityBefore).toBe(true);
+    reopened.cropPrecise({ start: 0, end: 3000 });
+    expect(reopened.getStat(type)?.getValue()).toBe(4);
+    const again = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened.toJSON())));
+
+    expect(again.getStat(type)?.getValue()).toBe(4);
+    expect(samples(again, type).find(sample => sample.id === 2)?.evidence?.discontinuityBefore).toBe(true);
+  }
+});

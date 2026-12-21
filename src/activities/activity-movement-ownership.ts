@@ -82,8 +82,37 @@ export function generatedMovementFamilies(activity: ActivityInterface, owner: Mo
   return families;
 }
 
-export function hasIndependentMovementSource(owner: MovementOwner, type: string): boolean {
-  return type !== DataDistance.type || owner.movement?.counter?.kind !== 'geographic';
+/** Direct independent recording types, regardless of counter credibility. */
+export function independentMovementInputs(streams: readonly StreamInterface[], generated: ReadonlySet<string>): Set<string> {
+  return new Set(streams.flatMap(stream => movementFamilies.includes(stream.type) && !generated.has(stream.type) ? [stream.type] : []));
+}
+
+/** Finalize associations only for surviving generated results. A confirmed
+ * defective raw counter uses geographic evidence. All other independent
+ * inputs are owned directly; derived outputs retain their explicit source.
+ * Selection and native hydration supply the same independent associations as
+ * generation, without inferring generated output ownership from an assessment. */
+export function reconcileMovementOwnership(ownership: MovementOwnership | undefined, families: ReadonlySet<string>, independent: ReadonlySet<string>): MovementOwnership | undefined {
+  const sources = new Map<string, string>();
+
+  for (const type of families) {
+    const source = ownership?.sources?.get(type);
+
+    if (type === DataDistance.type && ownership?.counter?.kind === 'geographic' && (independent.has(type) || source === 'coordinates')) sources.set(type, 'coordinates');
+    else if (independent.has(type)) sources.set(type, type);
+    else if (source && source !== type) sources.set(type, source);
+  }
+
+  const counter = ownership?.counter;
+  const policy = [...sources.values()].includes('coordinates') ? ownership?.policy : undefined;
+
+  return sources.size || counter ? { sources, counter, policy } : undefined;
+}
+
+/** Own-source associations that can be retained during selection or persisted
+ * with the same generated outputs. */
+export function declaredIndependentInputs(ownership?: MovementOwnership): Set<string> {
+  return new Set([...ownership?.sources ?? []].flatMap(([family, source]) => family === source ? [family] : []));
 }
 
 export function counterMovementSourceOf(ownership?: MovementOwnership): CounterMovementSource | undefined {
@@ -148,7 +177,7 @@ export function movementSourceDecisions(activity: ActivityInterface, owner: Move
   { changed = new Set(), before, attached = new Set(activity.getAllStreams().map(stream => stream.type)) }: MovementDecisionOptions = {}) {
   const results = generatedMovementFamilies(activity, owner);
   const counterEdited = changed.has(DataDistance.type) && available(owner, attached, DataDistance.type, changed);
-  const cleared = !!before?.cleared && !attached.size;
+  const cleared = !!before?.cleared;
   const families: MovementFamilyDecision[] = [];
 
   for (const family of movementFamilies) {
@@ -159,8 +188,7 @@ export function movementSourceDecisions(activity: ActivityInterface, owner: Move
     const replacement = changed.has(family) && available(owner, attached, family, changed) ? family :
       family === DataSpeed.type && source !== DataSpeed.type && counterEdited ? DataDistance.type : undefined;
 
-    const disposedOutput = !attached.size && [...before?.generated ?? []].some(type => dependentMovementStream(family, type) && changed.has(type) && !attached.has(type));
-    const disposed = cleared || sourceRemoved || disposedOutput;
+    const disposed = cleared || sourceRemoved;
     const nextSource = replacement === family ? family : replacement || disposed ? undefined : source;
     const retain = hasOutputs && !!source && !replacement && !disposed && !available(owner, attached, source, changed);
     const missing = retain ? `Changing movement support requires the original native ${source === 'coordinates' ? 'coordinates' : source === DataDistance.type ? 'distance' : source === DataGNSSDistance.type ? 'GNSS distance' : 'speed'}` : undefined;
@@ -188,7 +216,7 @@ export function editedMovementOwnership(owner: MovementOwner, decisions: ReturnT
   const reassess = counterChanged || coordinatesChanged && available(owner, attached, DataDistance.type, changed) &&
     (counter?.kind !== 'geographic' || !counter.retained && available(owner, attached, 'coordinates', changed));
 
-  const retainCounter = counter && !reassess && !(before?.cleared && !attached.size);
+  const retainCounter = counter && !reassess && !before?.cleared;
   const policy = [...sources.values()].includes('coordinates') ? prior?.policy : undefined;
 
   return sources.size || retainCounter ? { sources, counter: retainCounter ? counter : undefined, policy } : undefined;

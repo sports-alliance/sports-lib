@@ -486,3 +486,40 @@ it('regenerates the selected geographic distance summary while preserving its re
 
   expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(a.getStat(DataDistance.type)?.getValue());
 });
+
+it('retains the path policy for a generated geo distance summary with no generated geographic stream', () => {
+  const a = noisy(.5, 'raw');
+  const total = Math.round(nativeGeographicDistance(a)!);
+  const counter = Stream.fromSamples(DataDistance.type, [{ time: 0, value: 0 }, ...Array.from({ length: 40 }, (_, index) => ({ time: (index + 1) * 250, value: total }))]);
+  const speed = Stream.fromSamples(DataSpeed.type, Array.from({ length: 11 }, (_, i) => ({ time: i * 1000, value: 4 })));
+  const independentGNSS = Stream.fromSamples(DataGNSSDistance.type, [{ time: 0, value: 0 }, { time: 10000, value: 40 }]);
+
+  a.addStreams([counter, speed, independentGNSS]);
+  a.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+  a.addLap(new Lap(new Date(5000), new Date(10000), 2, LapTypes.Manual));
+  generate(a);
+  const raw = a.getDistance().getValue();
+  const rawLaps = a.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue());
+  const reopenedRaw = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(reopenedRaw instanceof Activity)) throw new Error('Expected native activity');
+  a.editAndRecalculate(() => a.parseOptions = options(.05));
+  const fitted = a.getDistance().getValue(), fittedLaps = a.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue());
+
+  expect(fitted).toBeLessThan(raw);
+  reopenedRaw.parseOptions = options(.05);
+  expect(reopenedRaw.hasStaleCalculations()).toBe(true);
+  reopenedRaw.recalculate();
+  expect(reopenedRaw.getDistance().getValue()).toBe(fitted);
+  expect(reopenedRaw.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue())).toEqual(fittedLaps);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopenedRaw.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  reopened.parseOptions = options('raw');
+  expect(reopened.hasStaleCalculations()).toBe(true);
+  reopened.recalculate();
+  expect(reopened.getDistance().getValue()).toBe(raw);
+  expect(reopened.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue())).toEqual(rawLaps);
+  expect(reopened.getStat(DataGNSSDistance.type)?.getValue()).toBe(40);
+  expect(reopened.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+});

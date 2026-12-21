@@ -28,7 +28,7 @@ import { DataStrokeRate } from '../data/data.stroke-rate';
 import { ActivityTypes } from './activity.types';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat, speedDependentStreams } from './activity-edit-dependencies';
-import { counterMovementForWire, counterMovementSourceOf, dependentMovementStream, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, hasIndependentMovementSource, movementFamilies, movementSourceDecisions, movementSummaryFields, ownsMovementSource, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
+import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, dependentMovementStream, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, independentMovementInputs, movementFamilies, movementSourceDecisions, movementSummaryFields, ownsMovementSource, reconcileMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
@@ -175,12 +175,13 @@ export function recordCounterAssessment(activity: ActivityInterface, rejected: b
  * their recording columns are detached. */
 export function recordIndependentMovementSources(activity: ActivityInterface, omitted: readonly string[]): void {
   const owner = state(activity);
-  const sources = new Map(owner.movement?.sources);
-  const generated = generatedMovementFamilies(activity, owner);
+  const independent = declaredIndependentInputs(owner.movement);
 
-  for (const type of omitted) if (movementFamilies.includes(type) && !owner.generatedStreams.has(type) && hasIndependentMovementSource(owner, type) && generated.has(type) && !sources.has(type)) sources.set(type, type);
+  for (const type of independentMovementInputs(activity.getAllStreams(), owner.generatedStreams)) independent.add(type);
 
-  if (sources.size) owner.movement = { ...owner.movement, sources };
+  for (const type of omitted) if (movementFamilies.includes(type) && !owner.generatedStreams.has(type)) independent.add(type);
+
+  owner.movement = reconcileMovementOwnership(owner.movement, generatedMovementFamilies(activity, owner), independent);
 }
 
 /** An import with no original movement can derive an activity speed from
@@ -318,19 +319,11 @@ export function trackActivityGeneration<T>(activity: ActivityInterface, work: ()
         if (previousOutputs?.has(output)) retainedFamilies.add(family);
       }
 
-      const sources = new Map(owner.movement?.sources);
+      const independent = independentMovementInputs(currentStreams, owner.generatedStreams);
 
-      for (const type of movementFamilies) {
-        const source = sources.get(type);
-        const independent = hasIndependentMovementSource(owner, type) && currentStreams.some(stream => stream.type === type && !owner.generatedStreams.has(type));
+      for (const type of retainedFamilies) if (owner.movement?.sources?.get(type) === type) independent.add(type);
 
-        if (!currentFamilies.has(type)) sources.delete(type);
-        else if (independent) sources.set(type, type);
-        else if (type === DataDistance.type && owner.movement?.counter?.kind === 'geographic') sources.set(type, 'coordinates');
-        else if (source === type && !retainedFamilies.has(type)) sources.delete(type);
-      }
-
-      owner.movement = sources.size || owner.movement?.counter ? { ...owner.movement, sources } : undefined;
+      owner.movement = reconcileMovementOwnership(owner.movement, currentFamilies, independent);
       owner.initialized = true;
 
       return result;
@@ -384,16 +377,24 @@ export function retainsMovementOutput(activity: ActivityInterface, type: string,
 
 /** A changed crop needs actual support from the input that generation will
  * select. A retained measured speed interval can itself be safely clipped. */
-export function croppedSpeedOutputsToReplace(activity: ActivityInterface, replacementSupport: boolean): ReadonlySet<string> {
+export function croppedSpeedOutputsToReplace(activity: ActivityInterface, replacementSupport: boolean): ReadonlySet<string> | undefined {
   const owner = states.get(activity);
 
-  if (!owner || !retainedMovementOutputs(activity).has(DataSpeed.type)) return new Set();
+  if (!owner || !retainedMovementOutputs(activity).has(DataSpeed.type)) return undefined;
   const attached = new Set(activity.getAllStreams().map(stream => stream.type));
 
   if (!replacementSupport && !attached.has(DataSpeed.type) && [...owner.generatedStreams].some(type => speedDependentStreams.has(type) && attached.has(type)))
     throw new RangeError('Cropping movement support requires an original native speed source');
 
-  return new Set(replacementSupport ? [...owner.generatedStreams].filter(type => speedDependentStreams.has(type)) : []);
+  return replacementSupport ? new Set([...owner.generatedStreams].filter(type => speedDependentStreams.has(type))) : undefined;
+}
+
+/** A crop replacing the upstream speed input must also retire generated
+ * summaries on fully retained laps before the new support is calculated. */
+export function invalidateCroppedSpeedSummaries(activity: ActivityInterface): void {
+  const affected = affectedStreamAndStatTypes(new Set([DataSpeed.type])).types;
+
+  for (const lap of activity.getLaps()) for (const type of affected) removeGeneratedStat(lap, type);
 }
 
 function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState): string | undefined {
@@ -1017,22 +1018,22 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: staleCalculationState(activity, owner) || pending !== undefined,
     changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
 
-  const counter = counterMovementForWire(owner.movement);
+  const ownership = owner.movement && reconcileMovementOwnership(owner.movement, generatedMovementFamilies(activity, owner), declaredIndependentInputs(owner.movement));
+  const counter = counterMovementForWire(ownership);
 
   if (streams && counter) json.counterMovement = counterMovementAssociation(streams, counter, owner.generatedStreams);
 
   if (owner.summaryOnlySpeed) json.summaryOnlySpeed = true;
-  const independent = [...owner.movement?.sources ?? []].flatMap(([family, source]) => family === source ? [family] : []);
+  const independent = declaredIndependentInputs(ownership);
 
-  if (independent.length) json.movementSources = independent;
+  if (independent.size) json.movementSources = [...independent];
 
   if (pending !== undefined) json.pendingTimerSupport = pending;
 
-  if (owner.movement?.policy) {
-    const attached = new Set(activity.getAllStreams().map(stream => stream.type));
-    const outputs = geographicFamilies(owner.movement).filter(type => !attached.has(type) || owner.generatedStreams.has(type));
+  if (ownership?.policy) {
+    const outputs = geographicFamilies(ownership);
 
-    if (outputs.length) json.geographic = { policy: owner.movement.policy, outputs };
+    if (outputs.length) json.geographic = { policy: ownership.policy, outputs };
   }
 
   return json;
@@ -1066,10 +1067,17 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
 
   if (!summaryOnly && json.generatedStreams.some(type => !available.has(type))) throw new RangeError('Native generated stream has no corresponding recording');
   owner.generatedStreams = new Set(json.generatedStreams.filter(type => available.has(type)));
+  const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams ?? [], json.counterMovement, new Set(json.generatedStreams), streams === undefined);
+  const families = generatedMovementFamilies(activity, owner);
   const inferred = appliedGeographicPolicy(activity, owner.generatedStreams);
 
+  const canAssessCounter = () => [DataDistance.type, DataLatitudeDegrees.type, DataLongitudeDegrees.type].every(type =>
+    activity.getAllStreams().some(stream => stream.type === type && hasNativeRecording(stream)));
+
   if (json.geographic && (inferred && (json.geographic.policy !== inferred.policy || inferred.outputs.some(type => !json.geographic!.outputs.includes(type))) ||
-    json.geographic.outputs.some(type => available.has(type) && !owner.generatedStreams.has(type)))) throw new RangeError('Invalid native geographic calculation association');
+    json.geographic.outputs.some(type => available.has(type) && !owner.generatedStreams.has(type) &&
+      !(type === DataDistance.type && families.has(type) && (declaredCounter?.kind === 'geographic' || !declaredCounter && canAssessCounter()))))) throw new RangeError('Invalid native geographic calculation association');
+
   restoreGeographicSources(owner, json.geographic ?? inferred);
   const speed = activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
   const speedSource = speed && isNativeStream(speed) && owner.generatedStreams.has(DataSpeed.type) ? speed.getNativeTimingEvidence()?.sourceId : undefined;
@@ -1077,31 +1085,28 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   const inferredCounter = speedSource === 'calculated:cumulative-distance' ? 'counter-speed' :
     speedSource?.startsWith('calculated:geographic-speed:counter-fallback') && geographicStreamPolicy(speedSource) !== undefined ? 'geographic' : undefined;
 
-  const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams ?? [], json.counterMovement, new Set(json.generatedStreams), streams === undefined);
-
   if (declaredCounter && inferredCounter && declaredCounter.kind !== inferredCounter || declaredCounter?.kind === 'counter-speed' && speed && !inferredCounter)
     throw new RangeError('Invalid native counter movement association');
 
-  if (!declaredCounter && inferredCounter === 'geographic' && ![DataDistance.type, DataLatitudeDegrees.type, DataLongitudeDegrees.type].every(type =>
-    activity.getAllStreams().some(stream => stream.type === type && hasNativeRecording(stream)))) throw new RangeError('Missing native counter movement association');
+  if (!declaredCounter && inferredCounter === 'geographic' && !canAssessCounter()) throw new RangeError('Missing native counter movement association');
   const counter = declaredCounter ?? (inferredCounter === 'counter-speed' ? { kind: inferredCounter } : undefined);
   const sources = new Map(owner.movement?.sources);
 
-  if (counter) {
-    sources.set(DataDistance.type, counter.kind === 'geographic' ? 'coordinates' : DataDistance.type);
+  if (counter?.kind === 'counter-speed' && !sources.has(DataSpeed.type)) sources.set(DataSpeed.type, DataDistance.type);
 
-    if (counter.kind === 'counter-speed') sources.set(DataSpeed.type, DataDistance.type);
+  const independent = independentMovementInputs(activity.getAllStreams(), owner.generatedStreams);
+
+  for (const type of json.movementSources ?? []) {
+    if (!movementFamilies.includes(type)) throw new RangeError('Invalid native movement source');
+    independent.add(type);
   }
 
-  const independent = json.movementSources ?? [];
+  const originalTypes = streams === undefined ? json.counterMovement?.inputs.map(input => input.type) ?? [] : streams.filter(stream => stream.role === undefined).map(stream => stream.type);
 
-  if (independent.some(type => !movementFamilies.includes(type))) throw new RangeError('Invalid native movement source');
+  for (const type of originalTypes) if (movementFamilies.includes(type) && !json.generatedStreams.includes(type)) independent.add(type);
 
-  for (const type of independent) if (type !== DataDistance.type || counter?.kind !== 'geographic') sources.set(type, type);
-  owner.movement = sources.size || counter ? { ...owner.movement, sources, counter: counter && { kind: counter.kind === 'geographic' ? 'geographic' : 'counter', retained: counter.retained } } : undefined;
+  owner.movement = reconcileMovementOwnership({ ...owner.movement, sources, counter: counter && { kind: counter.kind === 'geographic' ? 'geographic' : 'counter', retained: counter.retained } }, families, independent);
   owner.summaryOnlySpeed = json.summaryOnlySpeed;
-  const excluded = streams === undefined ? json.counterMovement?.inputs.map(input => input.type) ?? [] : streams.filter(stream => stream.role === undefined).map(stream => stream.type);
-  recordIndependentMovementSources(activity, excluded.filter(type => !available.has(type) && !json.generatedStreams.includes(type)));
 }
 
 export function restoreEventStaleState(event: EventInterface, stale: boolean): void {

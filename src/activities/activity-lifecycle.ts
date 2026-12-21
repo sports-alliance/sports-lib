@@ -4,7 +4,7 @@ import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, croppedSpeedOutputsToReplace } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, croppedSpeedOutputsToReplace, invalidateCroppedSpeedSummaries } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -410,7 +410,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   }) : undefined;
 
   const replace = (): void => {
-    activity.clearStreams();
+    withCalculationPreparation(activity, () => activity.clearStreams());
     activity.addStreams(streams);
     activity.startDate = startDate;
     activity.endDate = endDate;
@@ -429,6 +429,8 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
 
     if (precise && !whole) {
       clearWindowStats(activity);
+
+      if (replacedSpeed) invalidateCroppedSpeedSummaries(activity);
       invalidateCroppedParentSummaries(activity, retainedStatTypes);
     }
   };
@@ -532,7 +534,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   const events = whole ? ownedEvents(source, from).map(({ event, time }) => shiftEvent(event, time, shift, to.start)) : undefined;
 
   atomicActivityEdit(target, () => {
-    target.clearStreams();
+    withCalculationPreparation(target, () => target.clearStreams());
     target.addStreams(streams);
 
     if (events) {

@@ -2718,3 +2718,134 @@ it.each([DataDistance.type, DataGNSSDistance.type])('reconciles separated counte
     }
   }
 });
+
+it.each([1, 4])('preserves actual geographic Distance and detached counter Speed associations through two round trips at %s Hz', hz => {
+  const a = activity(4000);
+  const points = Array.from({ length: 4 * hz + 1 }, (_, index) => ({ time: index * 1000 / hz, value: index * 2 / hz }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.cropPrecise({ start: 500, end: 3500 });
+  const fixes = Array.from({ length: 3 * hz + 1 }, (_, index) => ({ time: index * 1000 / hz, value: longitudeForMeters(index * 3 / hz) }));
+
+  selected.editAndRecalculate(() => coordinates(selected, fixes.map(point => ({ ...point, value: 0 })), fixes));
+  expect(selected.getStat(DataDistance.type)?.getValue()).toBe(9);
+  expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+  const reopenedTwice = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened.toJSON())));
+
+  expect(reopenedTwice.getStat(DataDistance.type)?.getValue()).toBe(9);
+  expect(reopenedTwice.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+  expect(samples(reopenedTwice, DataSpeed.type)).toEqual(samples(selected, DataSpeed.type));
+});
+
+it.each([1, 4])('does not fabricate a counter distance dependency when reopening a measured Speed-only crop at %s Hz', hz => {
+  const a = activity(4000);
+  const points = Array.from({ length: 4 * hz + 1 }, (_, index) => ({ time: index * 1000 / hz, value: index * 2 / hz }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map(point => ({ ...point, value: 4 }))));
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.cropPrecise({ start: 1000, end: 3000 });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+  const openedTwice = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened.toJSON())));
+
+  const resultingSupport: (number | undefined)[][] = [];
+
+  for (const variant of [selected, reopened, openedTwice]) {
+    if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+    const withFixes = variant.clone();
+    const points = Array.from({ length: 2 * hz + 1 }, (_, i) => ({ time: i * 1000 / hz, value: longitudeForMeters(i * 3 / hz) }));
+
+    withFixes.editAndRecalculate(() => coordinates(withFixes, points.map(point => ({ ...point, value: 0 })), points));
+    expect(withFixes.getStat(DataDistance.type)?.getValue()).toBe(6);
+    expect(withFixes.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+    variant.editAndRecalculate(() => variant.setAllEvents([new DataStopEvent(.5), new DataStartEvent(1.5)]));
+    expect(variant.hasStaleCalculations()).toBe(false);
+    resultingSupport.push([variant.getStat<number>(DataSpeedAvg.type)?.getValue(), variant.getStat<number>(DataMovingTime.type)?.getValue()]);
+  }
+
+  expect(resultingSupport[1]).toEqual(resultingSupport[0]);
+  expect(resultingSupport[2]).toEqual(resultingSupport[0]);
+});
+
+it.each([false, true])('preserves detached source summaries when a single generated output is removed independently of other attachments (geographic=%s)', geographic => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+
+  if (geographic) coordinates(a, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })));
+  else a.addStream(Stream.fromSamples(DataDistance.type, points));
+  a.addStream(Stream.fromSamples(DataHeartRate.type, points.map(point => ({ ...point, value: 125 }))));
+  a.addLap(new Lap(new Date(0), new Date(4000), 1, LapTypes.Manual));
+  a.setDistance(new DataDistance(8));
+  a.getLaps()[0].addStat(new DataDistance(8));
+  generate(a);
+
+  for (const type of geographic ? [DataPace.type, DataSpeed.type, DataDistance.type] : [DataPace.type, DataSpeed.type]) for (const withHR of [false, true]) {
+    const retained = withHR ? [type, DataHeartRate.type] : [type];
+    const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: retained } }));
+
+    if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+    selected.editAndRecalculate(() => selected.removeStream(type));
+    const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
+
+    if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+    opened.editAndRecalculate(() => opened.addStream(Stream.fromSamples(DataLatitudeDegrees.type, points.map(point => ({ ...point, value: 0 })))));
+    expect(opened.getStat<number>(DataSpeedAvg.type)?.getValue()).toBeCloseTo(2, 10);
+    expect(opened.getStat(DataMovingTime.type)?.getValue()).toBe(4);
+    expect(opened.getLaps()[0].getStat<number>(DataSpeedAvg.type)?.getValue()).toBeCloseTo(2, 10);
+    expect(() => opened.editAndRecalculate(() => opened.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]))).toThrow('requires the original native');
+  }
+});
+
+it.each([false, true])('treats a deliberate clear followed by unrelated reattachment equivalently in a batch or sequentially (batch=%s)', batch => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataPace.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const addHR = () => selected.addStream(Stream.fromSamples(DataHeartRate.type, points.map(point => ({ ...point, value: 125 }))));
+  const pause = () => selected.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+
+  if (batch) selected.editAndRecalculate(() => { selected.clearStreams(); addHR(); pause(); });
+  else {
+    selected.editAndRecalculate(() => selected.clearStreams());
+    selected.editAndRecalculate(addHR);
+    selected.editAndRecalculate(pause);
+  }
+
+  expect(selected.getStat(DataSpeedAvg.type)).toBeUndefined();
+  expect(selected.getStat(DataMovingTime.type)).toBeUndefined();
+  expect(selected.hasStaleCalculations()).toBe(false);
+  expect(() => EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())))).not.toThrow();
+});
+
+it('replaces omitted measured speed consistently for a complete lap inside a changed crop', () => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+
+  a.addStream(Stream.fromSamples(DataDistance.type, points));
+  a.addStream(Stream.fromSamples(DataSpeed.type, points.map(point => ({ ...point, value: 4 }))));
+  a.addLap(new Lap(new Date(0), new Date(2000), 1, LapTypes.Manual));
+  a.addLap(new Lap(new Date(2000), new Date(4000), 2, LapTypes.Manual));
+  generate(a);
+
+  for (const types of [[DataDistance.type], [DataDistance.type, DataPace.type]]) {
+    const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: types } }));
+
+    if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+    selected.cropPrecise({ start: 2000, end: 4000 });
+    expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+    expect(selected.getLaps()[0].getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+    expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON()))).getLaps()[0].getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+  }
+});

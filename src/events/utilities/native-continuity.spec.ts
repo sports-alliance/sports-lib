@@ -1,0 +1,85 @@
+import { Stream } from '../../streams/stream';
+import { deliveryBlock, guardedPeriod, initialPeriod, recoveredSupport, repeatedSnapshots } from './native-continuity';
+
+function recording(times: readonly number[]) {
+  return Stream.fromSamples('Power', times.map((time, index) => ({ time, value: index === 10 ? 900 : 150 })));
+}
+
+const timesOf = (stream: ReturnType<typeof recording>) => stream.getSamples().map(sample => sample.time);
+const sequence = (count: number, period: number, start = 0) => Array.from({ length: count }, (_, index) => start + index * period);
+
+it('seeds from adjacent medians and excludes four-step spans that include probable losses', () => {
+  const samples = recording([0, 1000, 2000, 3000, 4000, 6000, 7000, 8000, 9000, 10000]);
+  const times = timesOf(samples);
+
+  expect(guardedPeriod(times, 0, times.length - 1)?.periodMs).toBe(1000);
+  expect(guardedPeriod([0, 250, 500], 0, 2)?.periodMs).toBe(250);
+  expect(guardedPeriod([0, 250, 501], 0, 2)).toBeUndefined();
+  expect(guardedPeriod([0, 250], 0, 1)).toBeUndefined();
+  expect(initialPeriod([0, 250, 500, 750, 1750, 2750, 3750])?.periodMs).toBe(250);
+});
+
+it.each([1000, 250, 100, 10])('reconciles an independently settled missing period at %s ms', period => {
+  const times = timesOf(recording(sequence(40, period).filter((_, index) => index !== 10)));
+
+  expect(deliveryBlock(times, 9, period)).toEqual({ end: 10, recovered: false, missingCount: 1 });
+});
+
+it('allocates R2 equally from the last stable reading up to the next settled observation', () => {
+  const stream = recording([...sequence(11, 1000), 13100, 13101, 13102, ...sequence(12, 1000, 14000)]);
+  const original = stream.getSamples();
+  const times = timesOf(stream);
+  const block = deliveryBlock(times, 10, 1000);
+
+  expect(block).toEqual({ end: 14, recovered: true, missingCount: 0 });
+  expect(recoveredSupport(times, 10, block.end)).toEqual([
+    { start: 10000, end: 11000 }, { start: 11000, end: 12000 }, { start: 12000, end: 13000 }, { start: 13000, end: 14000 }
+  ]);
+  expect(stream.getSamples()).toEqual(original);
+});
+
+it.each([1000, 250, 10])('recovers long delivery bursts at %s ms only with adaptive surrounding context', period => {
+  const previous = sequence(80, period);
+  const i = previous.length - 1, start = previous[i];
+  const delayed = Array.from({ length: 12 }, (_, index) => start + 12.1 * period + index * period / 1000);
+  const following = sequence(65, period, start + 13 * period);
+  const times = timesOf(recording([...previous, ...delayed, ...following]));
+  const recovered = deliveryBlock(times, i, period);
+
+  expect(recovered).toEqual({ recovered: true, end: i + 13, missingCount: 0 });
+  const intervals = recoveredSupport(times, i, recovered.end);
+
+  expect(intervals[intervals.length - 1].end).toBe(start + 13 * period);
+  const removed = times.filter((_, index) => index !== i + 3);
+
+  expect(deliveryBlock(removed, i, period)).toMatchObject({ recovered: false, missingCount: 1 });
+  expect(deliveryBlock(times.slice(65), i - 65, period).recovered).toBe(false);
+});
+
+it('reconciles neighbouring irregular intervals once without inventing a recovered block', () => {
+  const times = timesOf(recording([...sequence(11, 1000), 12000, 13999, 14002, ...sequence(12, 1000, 15000)]));
+
+  expect(deliveryBlock(times, 10, 1000)).toEqual({ end: 13, recovered: false, missingCount: 1 });
+});
+
+it('requires a closing settled observation and corroboration on both sides of recovery', () => {
+  const times = timesOf(recording([...sequence(11, 1000), 13100, 13101, 13102]));
+
+  expect(deliveryBlock(times, 10, 1000).recovered).toBe(false);
+  expect(deliveryBlock([10000, 13100, 13101, 13102, ...sequence(12, 1000, 14000)], 0, 1000).recovered).toBe(false);
+});
+
+it('identifies repeated complete Suunto snapshots from distinct original record identities', () => {
+  const stream = Stream.fromSamples('Power', [
+    { time: 10000, value: 900, evidence: { sourceRecordId: 10, sourceSnapshotId: 10 } },
+    { time: 13100, value: 150, evidence: { sourceRecordId: 11, sourceSnapshotId: 11 } },
+    { time: 13101, value: 150, evidence: { sourceRecordId: 12, sourceSnapshotId: 11 } },
+    { time: 13102, value: 150, evidence: { sourceRecordId: 13, sourceSnapshotId: 11 } },
+    { time: 14000, value: 150 }, { time: 15000, value: 150 }
+  ]);
+
+  const original = stream.getSamples();
+
+  expect(repeatedSnapshots(original, 0, original.length)).toEqual([{ first: 1, end: 4, count: 3 }]);
+  expect(stream.getSamples()).toEqual(original);
+});

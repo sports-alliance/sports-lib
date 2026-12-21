@@ -21,6 +21,9 @@ import {
 } from './native-stream';
 import { matchesPoolLengthProjection } from './pool-length-projection';
 import { acquisitionProjection, retainedSupportUsesAcquisitionClock } from './recording-clock';
+import { reconcileCounterResets } from './counter-rebase';
+import { DataDistance } from '../data/data.distance';
+import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { sampleBuckets, samplingRequest } from './stream-sampling';
 import { compatibilityCell, copyGrid, matchesProjectedIntervalSupport, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
@@ -643,6 +646,7 @@ export class Stream implements StreamInterface {
   private commitSampleEdit(samples: readonly NativeSample[], next: number | undefined, changesClock: boolean, ids = this.issuedIds): void {
     const timing = this.getNativeTimingEvidence();
 
+    if (this.type === DataDistance.type || this.type === DataGNSSDistance.type) samples = reconcileCounterResets(samples, this.getSamples(), timing, changesClock);
     const revokeClock = changesClock && timing?.acquisitionClock;
     const segments = revokeClock && timing.recordingSegments?.length ? new Map(timing.recordingSegments.map(segment => [segment.id, segment])) : undefined;
 

@@ -488,10 +488,17 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
     const last = points[points.length - 1];
 
     if (last && last.time === point.time && sameSection(last, point) && !point.breakBefore) {
-      if (cumulativeSampleOwner(last.sample, sample) === last.sample) continue;
-      point.breakBefore = last.breakBefore;
+      if (cumulativeSampleOwner(last.sample, sample) === last.sample) {
+        last.breakBefore ||= !!sample.evidence?.counterResetBefore;
+        continue;
+      }
+
+      point.breakBefore = last.breakBefore || !!sample.evidence?.counterResetBefore;
       points[points.length - 1] = point;
-    } else points.push(point);
+    } else {
+      point.breakBefore ||= !!sample.evidence?.counterResetBefore;
+      points.push(point);
+    }
   }
 
   const steps: MovementStep[] = [], sum = new CompensatedSum();

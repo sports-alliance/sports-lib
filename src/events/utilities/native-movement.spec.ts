@@ -2184,3 +2184,76 @@ it('retains a verified clipped interval across an aligned fractional transfer an
     expect(target.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(1.49875, 12);
   }
 });
+
+it.each([false, true])('reconciles an inferred counter reset when deleting the original tied owner (bulk=%s)', bulk => {
+  const a = activity(2000);
+
+  a.addStream(Stream.fromSamples(DataDistance.type, [100, 108, 105, 107].map((value, i) => ({ time: Math.max(0, i - 1) * 1000, value }))));
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(2);
+  a.cropPrecise({ start: 0, end: 2000 });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  const counter = reopened.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  const original = counter.getSamples();
+  expect(original[2].evidence?.counterResetBefore).toBe(true);
+  expect(original[2].evidence?.discontinuityBefore).toBeUndefined();
+  reopened.editAndRecalculate(() => bulk ? counter.replaceSamples?.(original.filter(sample => sample.id !== original[1].id)) : counter.removeSample?.(original[1].id));
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(7);
+  expect(reopened.getStat(DataMovingTime.type)?.getValue()).toBe(2);
+  expect(counter.getSamples().map(sample => sample.evidence?.sourceValue)).toEqual([100, 105, 107]);
+  expect(counter.getSamples().every(sample => sample.evidence?.counterResetBefore === undefined)).toBe(true);
+  const second = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopened.toJSON())));
+
+  if (!(second instanceof Activity)) throw new Error('Expected native activity');
+  second.cropPrecise({ start: 100, end: 2000 });
+  expect(second.getStat(DataDistance.type)?.getValue()).toBeCloseTo(6.5, 12);
+});
+
+it.each([false, true])('keeps a genuine reset or supplied source break after tied-owner removal (supplied=%s)', supplied => {
+  const a = activity(2000);
+  const values = supplied ? [100, 108, 105, 107] : [100, 108, 5, 7];
+
+  a.addStream(Stream.fromSamples(DataDistance.type, values.map((value, i) => ({ time: Math.max(0, i - 1) * 1000, value, evidence: supplied && i === 2 ? { discontinuityBefore: true } : undefined }))));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 2000 });
+  const counter = a.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  a.editAndRecalculate(() => counter.removeSample?.(counter.getSamples()[1].id));
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(2);
+  expect(counter.getSamples()[1].evidence?.discontinuityBefore).toBe(supplied ? true : undefined);
+  expect(counter.getSamples()[1].evidence?.counterResetBefore).toBe(supplied ? undefined : true);
+});
+
+it.each([
+  { times: [0, 1, 1, 2, 3, 3, 4, 5], values: [0, 2, 9, 4, 5, 11, 7, 10] },
+  { times: [0, 1, 2, 2, 3], values: [0, 6, 8, 3, 11] }
+])('preserves current original counter ownership in every section after a whole crop', ({ times, values }) => {
+  const end = times[times.length - 1] * 1000;
+  const original = activity(end);
+
+  original.addStream(Stream.fromSamples(DataDistance.type, times.map((second, i) => ({ id: i, time: second * 1000, value: 50 + values[i] }))));
+  generate(original);
+
+  for (let removed = 0; removed < times.length; removed++) {
+    const direct = original.clone(), cropped = original.clone();
+    const directCounter = direct.getStream(DataDistance.type);
+
+    if (!isNativeStream(directCounter)) throw new Error('Expected native counter');
+    direct.editAndRecalculate(() => directCounter.removeSample?.(removed));
+    cropped.cropPrecise({ start: 0, end });
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(cropped.toJSON())));
+
+    if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+    const counter = reopened.getStream(DataDistance.type);
+
+    if (!isNativeStream(counter)) throw new Error('Expected native counter');
+    reopened.editAndRecalculate(() => counter.removeSample?.(removed));
+    expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(direct.getStat(DataDistance.type)?.getValue());
+    expect(reopened.getStat(DataMovingTime.type)?.getValue()).toBe(direct.getStat(DataMovingTime.type)?.getValue());
+  }
+});

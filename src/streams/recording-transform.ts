@@ -4,8 +4,9 @@ import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { isLengthDerivedSample } from './pool-length-projection';
 import { IBIStream } from './ibi-stream';
-import { cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
+import { type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
 import { Stream, StreamIntervalSupport } from './stream';
+import { rebaseCounterSections, rebaseUnsegmentedCounter } from './counter-rebase';
 import { projectIntervalSupport } from './stream-internal';
 import type { StreamInterface } from './stream.interface';
 import { cloneRecording, isInternalStream, isNativeStream, isRawIBI, nativeIBI, recordedGrid, unfilledGrid, legacyIntervalSupport } from './stream-views';
@@ -164,71 +165,6 @@ function retainedInterval(sample: NativeSample, transform: RecordingTransform, c
   return { ...interval, support: { startOffsetMs, endOffsetMs, preciseBounds } };
 }
 
-function rebasedCounter(sample: NativeSample, offset: number | undefined, boundary = false): NativeSample {
-  if (offset === undefined && !boundary) return sample;
-  const evidence = { ...sample.evidence, sourceValue: sample.evidence?.cropBoundary ? undefined : sample.evidence?.sourceValue ?? sample.value ?? undefined };
-
-  if (boundary) evidence.discontinuityBefore = true;
-
-  return { ...sample, value: offset === undefined ? sample.value : sample.value! - offset, evidence };
-}
-
-/** Retaining raw distance does not turn a reset into a negative counter or
- * connect the last point before a reset to its newly rebased start. */
-function rebaseCounterSections(retained: readonly NativeSample[], source: NonNullable<MovementCrop['counterSource']>, position: (sample: NativeSample) => number, movement: MovementCrop): NativeSample[] {
-  const resolved = movement.resolvedTimes;
-  const boundaries = new Set(movement.boundarySamples.map(sample => sample.id));
-
-  const eligible = (sample?: NativeSample): sample is NativeSample & { value: number } => eligibleCumulativeSample(sample) ||
-    !!sample && boundaries.has(sample.id) && sample.validity === 'valid' && sample.value !== null;
-
-  const ordered = retained.filter(sample => !resolved || resolved.has(sample.id) || sample.evidence?.cropBoundary).sort((a, b) => position(a) - position(b));
-  const rebased = new Map<SampleId, NativeSample>();
-
-  const sameSource = (a: NativeSample, b: NativeSample) => a.evidence?.segmentId === b.evidence?.segmentId &&
-    (a.evidence?.sourceId ?? source.sourceId) === (b.evidence?.sourceId ?? source.sourceId) &&
-    (a.evidence?.sensorId ?? source.sensorId) === (b.evidence?.sensorId ?? source.sensorId);
-
-  let previous: NativeSample & { value: number } | undefined, offset = 0;
-
-  for (let first = 0; first < ordered.length;) {
-    let next = first + 1, owner = cumulativeSampleOwner(undefined, ordered[first]);
-
-    while (next < ordered.length && position(ordered[next]) === position(ordered[first]) && sameSource(ordered[first], ordered[next]) && !ordered[next].evidence?.discontinuityBefore)
-      owner = cumulativeSampleOwner(owner, ordered[next++]);
-
-    // A nonnegative original tied alternative establishes the numeric baseline
-    // even when an invalid last-supplied field currently owns the timestamp.
-    let basis = owner;
-
-    if (!eligible(basis)) for (let index = first; index < next; index++) {
-      if (eligible(ordered[index])) basis = ordered[index];
-    }
-
-    if (eligible(basis)) {
-      const same = previous && sameSource(previous, basis);
-      const reset = !!same && basis.value < previous!.value;
-      const boundary = reset || !!ordered[first].evidence?.discontinuityBefore;
-
-      if (!same || boundary) offset = basis.value;
-      let mark = boundary;
-
-      for (let index = first; index < next; index++) {
-        const sample = ordered[index], supplied = sample.validity !== 'missing';
-
-        rebased.set(sample.id, rebasedCounter(sample, eligible(sample) ? offset : undefined, mark && supplied));
-
-        if (supplied) mark = false;
-      }
-
-      previous = basis;
-    } else if (owner || ordered[first].evidence?.discontinuityBefore) previous = undefined;
-    first = next;
-  }
-
-  return retained.map(sample => rebased.get(sample.id) ?? sample);
-}
-
 interface SampleTransformOptions {
   movement?: MovementCrop;
   sourceTiming?: NativeTimingEvidence;
@@ -291,12 +227,9 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
       return resolved === undefined ? sample.time : shiftRecordingTime(resolved, shift);
     };
 
-    if (movementCrop?.counterSource) return rebaseCounterSections(retained, movementCrop.counterSource, position, movementCrop);
-    let first: NativeSample & { value: number } | undefined;
+    if (movementCrop?.counterSource) return rebaseCounterSections(retained, movementCrop.counterSource, position, movementCrop.resolvedTimes, movementCrop.boundarySamples);
 
-    for (const sample of retained) if (eligibleCumulativeSample(sample) && (!first || position(sample) < position(first))) first = sample;
-
-    if (first) return retained.map(sample => rebasedCounter(sample, eligibleCumulativeSample(sample) ? first!.value : undefined));
+    return rebaseUnsegmentedCounter(retained, position);
   }
 
   return retained;

@@ -92,7 +92,7 @@ export function sampleBuckets(
 
       if (firstTimes) {
         const structural =
-          evidence?.discontinuityBefore ||
+          evidence?.discontinuityBefore || evidence?.counterResetBefore ||
           (segment !== undefined && evidence?.segmentId !== undefined && evidence.segmentId !== segment);
 
         if (structural) structuralRuns.push(barriers.length);

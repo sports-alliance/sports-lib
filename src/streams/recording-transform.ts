@@ -4,7 +4,7 @@ import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { isLengthDerivedSample } from './pool-length-projection';
 import { IBIStream } from './ibi-stream';
-import { type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
+import { type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
 import { Stream, StreamIntervalSupport } from './stream';
 import { rebaseCounterSections, rebaseUnsegmentedCounter } from './counter-rebase';
 import { projectIntervalSupport } from './stream-internal';
@@ -20,7 +20,7 @@ export interface RecordingTransform {
   rebaseDistance?: boolean;
   sourceBounds?: RecordingWindow;
   targetBounds?: RecordingWindow;
-  sourceDiscontinuities?: readonly RecordingWindow[];
+  sourceDiscontinuities?: readonly NativeRecordingBreak[];
 }
 
 /** Calculation-only positions used to select and add credible crop endpoints. */
@@ -49,8 +49,15 @@ function transformRange<T extends RecordingWindow>(range: T, { window, shift }: 
 }
 
 /** Retain genuine point breaks, but do not turn a clipped-away gap into one. */
-function transformDiscontinuity(range: RecordingWindow, transform: RecordingTransform): RecordingWindow[] {
-  return transformRange(range, transform).filter(retained => range.start === range.end || retained.start < retained.end);
+function transformDiscontinuity(range: NativeRecordingBreak, transform: RecordingTransform): NativeRecordingBreak[] {
+  const [retained] = transformRange(range, transform);
+
+  if (!retained || range.start < range.end && retained.start === retained.end) return [];
+  const original = range.originalBounds ?? range;
+  const start = original.start === null ? null : shiftRecordingTime(original.start, transform.shift);
+  const end = original.end === null ? null : shiftRecordingTime(original.end, transform.shift);
+
+  return [{ start: retained.start, end: retained.end, originalBounds: start === retained.start && end === retained.end ? undefined : { start, end } }];
 }
 
 /** A second crop cannot extend the timing bounds of an already retained recording. */
@@ -70,10 +77,11 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
   const discontinuities = timing?.discontinuities?.flatMap(range => transformDiscontinuity(range, transform)) ?? [];
 
   if (transform.sourceDiscontinuities?.length) {
-    const keys = new Set(discontinuities.map(range => `${range.start}:${range.end}`));
+    const keyOf = (range: NativeRecordingBreak) => `${range.start}:${range.end}:${range.originalBounds ? range.originalBounds.start : range.start}:${range.originalBounds ? range.originalBounds.end : range.end}`;
+    const keys = new Set(discontinuities.map(keyOf));
 
     for (const pause of transform.sourceDiscontinuities) for (const range of transformDiscontinuity(pause, transform)) {
-      const key = `${range.start}:${range.end}`;
+      const key = keyOf(range);
 
       if (!keys.has(key)) {
         keys.add(key);

@@ -13,7 +13,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { Stream } from '../../streams/stream';
 import { transformRecording, type RecordingWindow } from '../../streams/recording-transform';
 import { isNativeStream } from '../../streams/stream-views';
-import { firstOverlappingSegment, measurementSupport, mergeRecordingWindows, ordinaryDurationOwners } from './native-measurement-support';
+import { firstOverlappingSegment, measurementSupport, mergeRecordingWindows, ordinaryDurationOwners, recordingGapInteriors } from './native-measurement-support';
 
 const activity = (durationMs: number, startMs = 0) => new Activity(new Date(startMs), new Date(startMs + durationMs), ActivityTypes.Cycling, new Creator('Synthetic'));
 const duration = (segments: readonly RecordingWindow[]) => segments.reduce((sum, segment) => sum + segment.end - segment.start, 0);
@@ -209,4 +209,15 @@ it('unions positive gaps while preserving their strict interiors and outer point
   expect(original).toContainEqual({ start: 5, end: 5 });
   expect(mergeRecordingWindows([{ start: 2, end: 6 }, { start: 6, end: 8 }])).toEqual([{ start: 2, end: 8 }]);
   expect(mergeRecordingWindows([{ start: 3, end: 3 }, { start: 1, end: 1 }])).toEqual([{ start: 1, end: 1 }, { start: 3, end: 3 }]);
+});
+
+
+it('separates strict original gap interiors from a touching duration union', () => {
+  const ranges = [{ start: 0, end: 1000, originalBounds: { start: -250, end: 1000 } }, { start: 1000, end: 2000 }, { start: 1000, end: 1000 }];
+  const interiors = recordingGapInteriors(ranges);
+
+  expect(interiors).toEqual([{ start: -250, end: 1000 }, { start: 1000, end: 2000 }]);
+  expect(interiors[firstOverlappingSegment(interiors, 0)]).toEqual({ start: -250, end: 1000 });
+  expect(interiors[firstOverlappingSegment(interiors, 1000)]).toEqual({ start: 1000, end: 2000 });
+  expect(recordingGapInteriors([...ranges, { start: 950, end: 1050 }])).toEqual([{ start: -250, end: 2000 }]);
 });

@@ -3,6 +3,7 @@ import { nativeStatMetadata } from '../stats/native-stat-metadata';
 import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
+import type { NativeRecordingBreak } from '../streams/native-stream';
 import { ActivityParsingOptions } from './activity-parsing-options';
 import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, croppedMovementOutputs, invalidateCroppedMovementSummaries } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
@@ -502,19 +503,20 @@ function alignedShift(source: ActivityInterface, target: ActivityInterface, from
   return shift;
 }
 
-function explicitSourcePauses(source: ActivityInterface, from: ActivityRecordingTimeline): RecordingWindow[] | undefined {
+function explicitSourcePauses(source: ActivityInterface, from: ActivityRecordingTimeline): NativeRecordingBreak[] | undefined {
   if (!source.getAllEvents().some(event => isTimerEventType(event.getType()))) return undefined;
   const segments = activeRecordingSegments(source);
-  const pauses: RecordingWindow[] = [];
+  const pauses: NativeRecordingBreak[] = [];
   let cursor = from.start;
 
   for (const [index, segment] of segments.entries()) {
     // Equal adjacent active endpoints still describe a stop/restart boundary.
-    if (segment.start > cursor || index > 0) pauses.push({ start: cursor, end: segment.start });
+    if (segment.start > cursor || index > 0) pauses.push({ start: cursor, end: segment.start,
+      originalBounds: index === 0 ? { start: null, end: segment.start } : undefined });
     cursor = segment.end;
   }
 
-  if (cursor < from.end) pauses.push({ start: cursor, end: from.end });
+  if (cursor < from.end) pauses.push({ start: cursor, end: from.end, originalBounds: { start: segments.length ? cursor : null, end: null } });
 
   return pauses;
 }

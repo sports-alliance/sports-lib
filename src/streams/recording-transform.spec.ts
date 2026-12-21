@@ -18,7 +18,7 @@ it('retains original interval endpoints and clips support across repeated fracti
   if (!isNativeStream(twice)) throw new Error('Expected native recording');
   expect(twice.getSamples()).toEqual([expect.objectContaining({ id: 'rate', time: 2499.75, value: 3, origin: 'calculated',
     evidence: expect.objectContaining({ interval: { direction: 'ending', durationMs: 4000, support: { startOffsetMs: -2499.75, endOffsetMs: -999.75 } } }) })]);
-  expect(twice.getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 999.75 }]);
+  expect(twice.getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 999.75, originalBounds: { start: -.25, end: 999.75 } }]);
   expect(twice.getNativeTimingEvidence()?.acquisitionClock?.startOffsetMs).toBe(-1500.25);
   expect(Object.isFrozen(twice.getSamples()[0].evidence?.interval?.support)).toBe(true);
   expect(twice.getData()).toEqual([null, null, null]);
@@ -247,4 +247,18 @@ it('rejects relative counter evidence outside an actual edited counter recording
   expect(() => Stream.fromSamples('Distance', [sample])).toThrow('relative counter measurement');
   expect(() => Stream.fromSamples('Distance', [{ ...sample, origin: 'recorded' }], timing)).toThrow('relative counter measurement');
   expect(() => Stream.fromSamples('Distance', [{ ...sample, evidence: { ...sample.evidence, sourceValue: 103 } }], timing)).toThrow('relative counter measurement');
+});
+
+it('validates original gap bounds without treating an unobserved pause endpoint as a measured position', () => {
+  const source = Stream.fromSamples('Heart Rate', [{ time: 0, value: 190 }, { time: 2000, value: 125 }], {
+    discontinuities: [{ start: 0, end: 1000, originalBounds: { start: null, end: 1000 } }]
+  });
+
+  const wire = JSON.parse(JSON.stringify(source.toJSON({ format: 'native' })));
+  const reopened = EventImporterJSON.getStreamFromJSON(wire);
+
+  if (!isNativeStream(reopened)) throw new Error('Expected native measurement');
+  expect(reopened.getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 1000, originalBounds: { start: null, end: 1000 } }]);
+  wire.recording.timing.discontinuities[0].originalBounds.start = .1;
+  expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('Invalid original discontinuity bounds');
 });

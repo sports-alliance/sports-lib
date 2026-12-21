@@ -10,7 +10,7 @@ import type { SampleEvidence, SampleId, SampleOrigin, SampleValidity } from '../
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { compareProducts, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
-import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, legacyClosingValue } from './native-measurement-support';
+import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, recordingGapInteriors, legacyClosingValue } from './native-measurement-support';
 import { guardedPeriod, PERIOD_CONTEXT } from './native-continuity';
 import { acquisitionPoint } from './native-point-timing';
 import { nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval } from './native-measurement-timing';
@@ -162,6 +162,7 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
   }
 
   const breaks = structuralBreaks(active, timing?.discontinuities ?? []);
+  const interiors = recordingGapInteriors(timing?.discontinuities ?? []);
   const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
   const pool = recordedPoolHeartRate.has(activity);
   const omissions = new Map(pool ? undefined : timing?.omittedMeasurements?.map(group => [group.segmentId, group.times]));
@@ -181,7 +182,7 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
     const segmentIndex = firstOverlappingSegment(active, time);
     const activeTime = activePosition(active, prefix, time, false, segmentIndex);
     const section = evidence?.segmentId, extent = section === undefined ? undefined : extents.get(section);
-    const gap = breaks[firstOverlappingSegment(breaks, time)];
+    const gap = interiors[firstOverlappingSegment(interiors, time)];
 
     if (activeTime === undefined || time < (timing?.activityBounds?.start ?? bounds.start) || time > (timing?.activityBounds?.end ?? bounds.end) ||
       extent && (time < extent.start || time > extent.end) || gap && gap.start < time && time < gap.end) return;

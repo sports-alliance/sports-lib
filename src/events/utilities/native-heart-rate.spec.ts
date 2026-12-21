@@ -388,3 +388,51 @@ it.each([0, 2000.375])('keeps a paused HR reading unavailable after transfer wit
     expect(stream.getNativeTimingEvidence()?.discontinuities).toEqual(expect.arrayContaining([{ start: 3000, end: 3000 }, { start: 2000, end: 4000 }]));
   }
 });
+
+
+it.each([0, 2000.375])('preserves the genuine HR endpoint between touching source gaps after transfer (%s ms)', offset => {
+  const source = activity(4000, [{ time: 1000, value: 125 }, { time: 2000, value: 190 }, { time: 3000, value: 125 }],
+    { discontinuities: [{ start: 1000, end: 2000 }, { start: 2000, end: 2000 }] });
+
+  source.setAllEvents([new DataStopEvent(2), new DataStartEvent(3)]);
+  generate(source);
+  expect(source.getStat(DataHeartRateAvg.type)?.getValue()).toBe(147);
+  expect(source.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+  const target = activity(10000, []);
+
+  target.transferStreamsFrom(source, { alignment: { offsetMs: offset } });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+  for (const variant of [target, reopened]) {
+    if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+    expect(variant.getStat(DataHeartRateAvg.type)?.getValue()).toBe(147);
+    expect(variant.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+    variant.cropPrecise({ start: offset, end: offset + 4000 });
+    expect(variant.getStat(DataHeartRateAvg.type)?.getValue()).toBe(147);
+    expect(variant.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
+  }
+});
+
+it.each([0, 2000.375].flatMap(offset => [0, 2000].flatMap(start => [false, true].map(cropFirst => ({ offset, start, cropFirst })))))('preserves original gap-interior HR eligibility (offset=$offset, start=$start, cropFirst=$cropFirst)', ({ offset, start, cropFirst }) => {
+  const source = activity(4000, [{ time: 1000, value: 125 }, { time: 2000, value: 190 }, { time: 3000, value: 125 }]);
+  source.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  generate(source);
+
+  if (cropFirst) source.cropPrecise({ start, end: start + 2000 });
+  const target = activity(10000, []);
+
+  target.transferStreamsFrom(source, { alignment: { offsetMs: offset } });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+  for (const variant of [target, reopened]) {
+    if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+    const begin = cropFirst ? offset : offset + start;
+
+    variant.cropPrecise({ start: begin, end: begin + 2000 });
+    expect(variant.getStat(DataHeartRateAvg.type)?.getValue()).toBe(125);
+    expect(variant.getStat(DataHeartRateMax.type)?.getValue()).toBe(125);
+    const roundTrip = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON())));
+
+    expect(roundTrip.getStat(DataHeartRateMax.type)?.getValue()).toBe(125);
+  }
+});

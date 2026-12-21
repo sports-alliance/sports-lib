@@ -67,7 +67,7 @@ it('crops fractional ordered samples, rebases distance and retains genuine overl
     ['first', 0.125, 200], ['zero', 0.125, 0], ['last', 1449.875, 210]
   ]);
   expect(native(source, 'Power').getSamples()[0].evidence).toMatchObject({ sourceRecordId: 7, sourceClockTimeMs: 0.375 });
-  expect(native(source, 'Power').getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 749.875 }]);
+  expect(native(source, 'Power').getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 749.875, originalBounds: { start: -250.125, end: 749.875 } }]);
   expect(native(source, 'Power').getNativeTimingEvidence()?.counterObservations).toEqual([{ time: 1249.875, value: 700 }]);
   expect(native(source, 'Distance').getSamples().map(s => [s.id, s.value, s.evidence?.sourceValue])).toEqual([[9, 0, 100], [10, 15, 115]]);
   expect(native(source, 'Speed').getSamples().map(s => [s.time, s.evidence?.interval])).toEqual([

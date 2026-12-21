@@ -1,7 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { NativeStreamInterface } from '../../streams/stream.interface';
 import type { Stream } from '../../streams/stream';
-import type { NativeSample, SampleValidity } from '../../streams/native-stream';
+import type { NativeRecordingBreak, NativeSample, SampleValidity } from '../../streams/native-stream';
 import { explicitMeasurementBounds } from '../../streams/recording-clock';
 import type { RecordingWindow } from '../../streams/recording-transform';
 
@@ -37,24 +37,30 @@ export function firstOverlappingSegment(segments: readonly RecordingWindow[], ti
   return left;
 }
 
+/** Union positive gaps on a sorted clock. Touching gaps may share a duration
+ * boundary, but neither proves that a point on that boundary lies inside it. */
+function positiveGapUnion(sorted: readonly RecordingWindow[], joinTouching: boolean): RecordingWindow[] {
+  const gaps: RecordingWindow[] = [];
+
+  for (const range of sorted) {
+    if (range.start === range.end) continue;
+    const previous = gaps[gaps.length - 1];
+
+    if (previous && (range.start < previous.end || joinTouching && range.start === previous.end)) previous.end = Math.max(previous.end, range.end);
+    else gaps.push({ ...range });
+  }
+
+  return gaps;
+}
+
 /** Union positive gaps without creating apparent endpoints inside an
  * unavailable range. A declared point at an outer gap boundary still has
  * independent arrival semantics. The original source evidence keeps all points. */
 export function mergeRecordingWindows(windows: RecordingWindow[]): RecordingWindow[] {
   windows.sort((left, right) => left.start - right.start || left.end - right.end);
-  const gaps: RecordingWindow[] = [], points: number[] = [];
+  const gaps = positiveGapUnion(windows, true), points: number[] = [];
 
-  for (const range of windows) {
-    if (range.start === range.end) {
-      if (points[points.length - 1] !== range.start) points.push(range.start);
-      continue;
-    }
-
-    const previous = gaps[gaps.length - 1];
-
-    if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
-    else gaps.push({ ...range });
-  }
+  for (const range of windows) if (range.start === range.end && points[points.length - 1] !== range.start) points.push(range.start);
 
   if (!points.length) return gaps;
   const merged: RecordingWindow[] = [];
@@ -74,6 +80,16 @@ export function mergeRecordingWindows(windows: RecordingWindow[]): RecordingWind
   for (; index < points.length; index++) merged.push({ start: points[index], end: points[index] });
 
   return merged;
+}
+
+/** Original positive-gap interiors establish eligible recorded point positions
+ * independently of the duration union. Clipping cannot create an original
+ * endpoint, and touching positive ranges preserve their shared endpoint. */
+export function recordingGapInteriors(windows: readonly NativeRecordingBreak[]): RecordingWindow[] {
+  const original = windows.map(range => range.originalBounds ? { start: range.originalBounds.start ?? -Infinity, end: range.originalBounds.end ?? Infinity } : range)
+    .sort((left, right) => left.start - right.start || left.end - right.end);
+
+  return positiveGapUnion(original, false);
 }
 
 /** Clip supported measurements to ordered active recording segments. The caller

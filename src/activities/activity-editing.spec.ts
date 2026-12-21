@@ -24,6 +24,10 @@ import { DataStopEvent } from '../data/data.stop-event';
 import { DataTimerTime } from '../data/data.timer-time';
 import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
 import { DataDuration } from '../data/data.duration';
+import { DataElapsedTime } from '../data/data.elapsed-time';
+import { DataMovingTime } from '../data/data.moving-time';
+import { DataPause } from '../data/data.pause';
+import { TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
@@ -791,4 +795,54 @@ it.each(['push', 'splice', 'unshift', 'replace'] as const)('rolls back incompati
 
   expect(timerEventTime(reopened.getStopEvents()[0], 0)).toBe(30000.000000000073);
   expect(ActivityUtilities.getPowerCoverage(reopened)).toEqual(ActivityUtilities.getPowerCoverage(activity));
+});
+
+it.each([
+  ['relative', false], ['relative', true], ['absolute', false], ['absolute', true]
+] as const)('refreshes generated parent timing after a %s whole transfer (streams=%s)', (alignment, streams) => {
+  for (const moving of [75, 0, undefined]) {
+    const target = new Activity(new Date(0), new Date(80000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const offset = alignment === 'relative' ? 5000 : 0;
+    const source = new Activity(new Date(offset), new Date(offset + 80000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    const event = new Event('Synthetic', target.startDate, target.endDate, FileType.FIT);
+
+    for (const stat of [new DataDuration(60), new DataTimerTime(60), new DataElapsedTime(90), new DataMovingTime(60), new DataPause(30)]) target.addStat(stat);
+
+    for (const stat of [new DataDuration(75), new DataTimerTime(75), new DataElapsedTime(80), new DataPause(5)]) source.addStat(stat);
+
+    if (moving !== undefined) source.addStat(new DataMovingTime(moving));
+
+    for (const activity of [target, source]) {
+      activity.addEvent(new DataStartEvent(0));
+
+      if (streams) activity.addStream(Stream.fromSamples(DataPower.type, Array.from({ length: 81 }, (_, index) => ({ time: index * 1000, value: 250 }))));
+    }
+
+    event.addActivity(target);
+    EventUtilities.generateStatsForAll(event);
+    expect(TIMING_STAT_TYPES.every(type => isGeneratedStat(event, type))).toBe(true);
+    target.transferStreamsFrom(source, { alignment });
+    const reopened = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event.toJSON())));
+
+    expect(event.hasStaleCalculations()).toBe(false);
+
+    for (const candidate of [event, reopened]) {
+      expect(candidate.getStat(DataDuration.type)?.getValue()).toBe(75);
+      expect(candidate.getStat(DataTimerTime.type)?.getValue()).toBe(75);
+      expect(candidate.getStat(DataElapsedTime.type)?.getValue()).toBe(80);
+      expect(candidate.getStat(DataPause.type)?.getValue()).toBe(5);
+      expect(candidate.getStat(DataMovingTime.type)?.getValue()).toBe(moving);
+    }
+
+    const supplied = [new DataDuration(123), new DataTimerTime(124), new DataElapsedTime(125), new DataMovingTime(126), new DataPause(127)];
+
+    for (const stat of supplied) event.addStat(stat);
+    target.transferStreamsFrom(source, { alignment });
+    expect(event.hasStaleCalculations()).toBe(false);
+
+    for (const stat of supplied) {
+      expect(event.getStat(stat.getType())).toBe(stat);
+      expect(isGeneratedStat(event, stat.getType())).toBe(false);
+    }
+  }
 });

@@ -18,10 +18,7 @@ import { DataIBI } from '../data/data.ibi';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataTimerTime } from '../data/data.timer-time';
-import { DataDuration } from '../data/data.duration';
-import { DataElapsedTime } from '../data/data.elapsed-time';
-import { DataPause } from '../data/data.pause';
-import { refreshReconstructedTiming } from '../events/utilities/tss/scoring-duration';
+import { refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
@@ -166,6 +163,10 @@ function removeGeneratedStats(target: StatsClassInterface, affected: ReturnType<
   }
 }
 
+function removeGeneratedTiming(event: EventInterface): void {
+  for (const type of TIMING_STAT_TYPES) removeGeneratedStat(event, type);
+}
+
 function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, clearSharedFill = false): void {
   if (!changes.size) return;
   const owner = state(activity);
@@ -206,7 +207,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
     for (const event of parents(activity)) {
       removeGeneratedStats(event, affected);
 
-      if (reconstructed) for (const type of [DataTimerTime.type, DataDuration.type, DataElapsedTime.type, DataPause.type]) removeGeneratedStat(event, type);
+      if (reconstructed) removeGeneratedTiming(event);
       eventStale.set(event, true);
     }
   });
@@ -658,6 +659,15 @@ export function invalidateCroppedParentSummaries(activity: ActivityInterface, re
   for (const event of parents(activity)) {
     for (const type of event.getStats().keys()) if (!retainedTypes.has(type)) event.removeStat(type);
     event.powerCurve = undefined;
+    eventStale.set(event, true);
+  }
+}
+
+/** Whole-recording transfer installs independent source timing even if no
+ * timer marker or stream changed. Refresh the generated parent timing too. */
+export function invalidateTransferredParentTiming(activity: ActivityInterface): void {
+  for (const event of parents(activity)) {
+    removeGeneratedTiming(event);
     eventStale.set(event, true);
   }
 }

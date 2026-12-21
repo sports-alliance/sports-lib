@@ -4,7 +4,7 @@ import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -545,7 +545,11 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   }, () => {
     evidence(target, to.end, false, whole);
 
-    if (whole) preserveClosingDisplay(originals, target, Math.round(to.end / 1000));
+    if (whole) {
+      preserveClosingDisplay(originals, target, Math.round(to.end / 1000));
+      invalidateTransferredParentTiming(target);
+    }
+
     recalculate();
     revalidateCalculationEvidence(target);
   });

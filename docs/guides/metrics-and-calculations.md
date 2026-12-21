@@ -792,7 +792,8 @@ with `Stream.setData` still changes their inputs. Existing filters remain attach
 At a fractional lap start, power extrema also include the preceding reading when part of its measurement interval
 supports active time inside that lap. For example, 300 W followed by 100 W gives a 200 W average over 0.5–1.5 seconds,
 with a 100 W minimum and 300 W maximum. Missing readings and a timer pause cannot provide that leading support.
-Exact boundaries keep their half-open ownership, and a terminal lap retains the endpoint for extrema only.
+Exact boundaries keep their half-open ownership, and an eligible terminal lap retains the endpoint for extrema only.
+Paused point observations cannot supply power extrema; explicit intervals retain their actual supported overlap.
 Supplied lap summaries keep priority; other sensors retain their existing sample-boundary rules.
 
 Computed power TSS uses the larger of the located active span and the resolved scoring duration as its coverage
@@ -800,7 +801,7 @@ denominator. At least 80% coverage is required before rounding. The TSS formula 
 
 The coverage result contains:
 
-- `durationSeconds`: located active interval duration, or the larger explicit activity timer duration when supplied.
+- `durationSeconds`: the larger of the located active interval duration and resolved scoring duration.
 - `coveredDurationSeconds` and `coverageRatio`: time supported by observed power, including recorded zeroes.
 - `observedAveragePowerWatts`: duration-weighted mean over supported intervals, or `null` without support.
 - `observedWorkKilojoules`: sum of observed watts multiplied by supported seconds, divided by 1000.

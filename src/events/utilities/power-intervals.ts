@@ -3,7 +3,6 @@ import { activeRecordingSegments } from '../../activities/active-recording-timel
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { isTimerEventType, timerEventTime } from '../../activities/timer-event-clock';
 import { DataStartEvent } from '../../data/data.start-event';
-import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPower } from '../../data/data.power';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { Stream } from '../../streams/stream';
@@ -11,19 +10,23 @@ import type { PowerCoverage } from '../../activities/power-coverage';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import { activeDistanceSegments } from './distance-intervals';
-import { nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
+import { nativeExtremaWithin, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
 import { firstOverlappingSegment } from './native-measurement-support';
+import { resolvedScoringDuration } from './tss/scoring-duration';
+import { secondsFromMilliseconds } from './tss/coverage-comparison';
 
 export interface PowerIntervals {
   timing: NativeMeasurementTiming;
+  bounds: RecordingWindow;
   active: readonly RecordingWindow[];
   timerStops: readonly number[];
+  coveredDurationMs: number;
   coverage: PowerCoverage;
 }
 
 /** Integrate each supported piece once. Join adjacent pieces for the duration
  * sum so subdivisions cannot accumulate artificial gaps or coverage. */
-function coverageWithin(timing: NativeMeasurementTiming, start: number, end: number, activeDuration: number, suppliedDurationSeconds = 0): PowerCoverage {
+function coverageWithin(timing: NativeMeasurementTiming, start: number, end: number, activeDuration: number, scoringDurationSeconds = 0) {
   let covered = 0, energy = 0, previousStart = 0, previousEnd = -Infinity;
   const intervals = timing.intervals;
 
@@ -44,12 +47,12 @@ function coverageWithin(timing: NativeMeasurementTiming, start: number, end: num
 
   if (Number.isFinite(previousEnd)) covered = shiftRecordingTime(covered, shiftRecordingTime(previousEnd, -previousStart));
 
-  const durationSeconds = Math.max(activeDuration / 1000, suppliedDurationSeconds);
-  const coveredDurationSeconds = covered / 1000;
+  const durationSeconds = Math.max(secondsFromMilliseconds(activeDuration), scoringDurationSeconds);
+  const coveredDurationSeconds = secondsFromMilliseconds(covered);
 
-  return { durationSeconds, coveredDurationSeconds,
+  return { coveredDurationMs: covered, coverage: { durationSeconds, coveredDurationSeconds,
     coverageRatio: durationSeconds > 0 ? coveredDurationSeconds / durationSeconds : 0,
-    observedAveragePowerWatts: covered > 0 ? energy / covered : null, observedWorkKilojoules: energy / 1000000 };
+    observedAveragePowerWatts: covered > 0 ? energy / covered : null, observedWorkKilojoules: energy / 1000000 } };
 }
 
 /** Resolve native power once per calculation. Historical grid inputs retain
@@ -63,8 +66,6 @@ export function powerIntervals(activity: ActivityInterface): PowerIntervals {
     new Stream(DataPower.type, stream ? recordedGrid(stream, true) : [], stream && legacyIntervalSupport(stream));
 
   const timing = nativeMeasurementTiming(activity, source, active, value => value >= 0);
-  const timer = activity.getStat<number>(DataTimerTime.type)?.getValue();
-  const supplied = timer !== undefined && Number.isFinite(timer) && timer > 0 ? timer : 0;
 
   const timerStops = activity.getAllEvents().flatMap(event => {
     if (!isTimerEventType(event.getType()) || event.getType() === DataStartEvent.type) return [];
@@ -73,7 +74,7 @@ export function powerIntervals(activity: ActivityInterface): PowerIntervals {
     return time >= clock.start && time <= clock.end ? [time] : [];
   }).sort((left, right) => left - right);
 
-  return { timing, active, timerStops, coverage: coverageWithin(timing, -Infinity, Infinity, timing.activeDurationMs, supplied) };
+  return { timing, bounds: clock, active, timerStops, ...coverageWithin(timing, -Infinity, Infinity, timing.activeDurationMs, resolvedScoringDuration(activity)) };
 }
 
 /** Lap queries reuse the full activity timing; only locally overlapping pieces
@@ -81,58 +82,20 @@ export function powerIntervals(activity: ActivityInterface): PowerIntervals {
 export function powerCoverageWithin(power: PowerIntervals, range: RecordingWindow): PowerCoverage {
   let activeDuration = 0;
 
-  if (range.end <= range.start) return coverageWithin(power.timing, range.start, range.start, 0);
+  if (range.end <= range.start) return coverageWithin(power.timing, range.start, range.start, 0).coverage;
 
   for (let index = firstOverlappingSegment(power.active, range.start); index < power.active.length && power.active[index].start < range.end; index++) {
     const segment = power.active[index];
     activeDuration = shiftRecordingTime(activeDuration, shiftRecordingTime(Math.min(segment.end, range.end), -Math.max(segment.start, range.start)));
   }
 
-  return coverageWithin(power.timing, range.start, range.end, activeDuration);
+  return coverageWithin(power.timing, range.start, range.end, activeDuration).coverage;
 }
 
-/** Original readings for extrema, including an independently supported reading
- * which overlaps a fractional lap boundary and a terminal observation. */
-export function powerExtremaWithin(activity: ActivityInterface, power: PowerIntervals, range?: RecordingWindow): readonly (number | null)[] {
-  const stream = activity.getStream(DataPower.type);
-
-  if (!range) {
-    if (!isNativeStream(stream) || !hasNativeRecording(stream)) return recordedGrid(stream, true);
-
-    const clock = recordingTimeline(activity);
-    const values: (number | null)[] = [];
-
-    stream.forEachSample((value, time, _id, validity) => {
-      if (validity === 'valid' && value !== null && value >= 0 && time <= clock.end) values.push(value);
-    }, { start: clock.start });
-
-    return values;
-  }
-
-  if (range.end <= range.start) return [];
-  const terminal = range.end >= recordingTimeline(activity).end;
-  const values: (number | null)[] = [];
-
-  if (isNativeStream(stream) && hasNativeRecording(stream)) {
-    stream.forEachSample((value, time, _id, validity) => {
-      if (validity === 'valid' && value !== null && value >= 0 && (time < range.end || terminal && time === range.end)) values.push(value);
-    }, terminal ? { start: range.start } : { start: range.start, end: range.end });
-  } else {
-    const from = Math.ceil(range.start / 1000), to = terminal ? Math.floor(range.end / 1000) + 1 : Math.ceil(range.end / 1000);
-    const grid = recordedGrid(stream, true);
-
-    for (let index = from; index < Math.min(to, grid.length); index++) values.push(grid[index]);
-  }
-
-  const intervals = power.timing.intervals;
-
-  for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
-    const interval = intervals[index];
-
-    if (interval.sample.time < range.start || interval.sample.time >= range.end) values.push(interval.sample.value);
-  }
-
-  return values;
+/** Activity and lap extrema use the same resolved original ownership, active
+ * timeline and clipped support. Explicit measurements retain supported overlap. */
+export function powerExtremaWithin(power: PowerIntervals, range = power.bounds): readonly number[] {
+  return nativeExtremaWithin(power.timing, power.bounds, range, value => value >= 0);
 }
 
 /** Historical whole-second curve input remains isolated until exact curve

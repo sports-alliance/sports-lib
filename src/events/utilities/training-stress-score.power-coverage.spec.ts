@@ -13,24 +13,24 @@ import { hasNativeRecording, isInternalStream } from '../../streams/stream-views
 
 type Format = 'FIT' | 'TCX' | 'GPX';
 
-type Coverage = 'complete' | 'single' | 'short' | 'thirty' | 'gappy' | 'sparse-source' | 'one-gap' | 'coasting' | 'zero' | 'duplicate-missing';
+type Coverage = 'complete' | 'single' | 'short' | 'thirty' | 'gappy' | 'sparse-source' | 'sparse-terminal-omitted' | 'one-gap' | 'coasting' | 'zero' | 'duplicate-missing';
 
 const field = (number: number, value: number, baseType = FitBaseType.Uint8) => ({ number, value, baseType,
   size: baseType === FitBaseType.Uint32 ? 4 : baseType === FitBaseType.Uint16 ? 2 : 1 });
 
 async function parse(format: Format, coverage: Coverage, extras: { np?: number; imported?: number; powerOnly?: boolean } = {}) {
-  const duration = coverage === 'single' ? 3600 : 60;
+  const duration = coverage === 'single' ? 3600 : coverage === 'sparse-terminal-omitted' ? 30 : 60;
   const origin = new Date('2026-01-01T10:00:00Z');
   const time = (second: number) => new Date(+origin + second * 1000).toISOString();
   const samples: { second: number; power?: number }[] = Array.from({ length: duration + 1 }, (_, second) => ({ second,
     power: coverage === 'zero' ? 0 : coverage === 'coasting' ? second < 30 ? 250 : 0 :
       coverage === 'complete' || coverage === 'single' && second === 0 || coverage === 'short' && second < 29 ||
       (coverage === 'thirty' || coverage === 'duplicate-missing') && second < 30 ||
-      (coverage === 'gappy' || coverage === 'sparse-source') && second % 2 === 0 || coverage === 'one-gap' && second !== 30 ? 250 : undefined }));
+      (coverage === 'gappy' || coverage === 'sparse-source') && second % 2 === 0 || coverage === 'sparse-terminal-omitted' && second < duration && second % 2 === 0 || coverage === 'one-gap' && second !== 30 ? 250 : undefined }));
 
   if (coverage === 'duplicate-missing') samples.splice(16, 0, { second: 15 });
 
-  if (coverage === 'sparse-source') {
+  if (coverage === 'sparse-source' || coverage === 'sparse-terminal-omitted') {
     for (let index = samples.length - 2; index > 0; index -= 2) samples.splice(index, 1);
   }
 
@@ -59,7 +59,8 @@ async function parse(format: Format, coverage: Coverage, extras: { np?: number; 
       <Track>${samples.map(sample => `<Trackpoint><Time>${time(sample.second)}</Time><HeartRateBpm><Value>165</Value></HeartRateBpm>
       ${sample.power === undefined ? '' : `<Extensions><TPX xmlns="http://www.garmin.com/xmlschemas/ActivityExtension/v2"><Watts>${sample.power}</Watts></TPX></Extensions>`}
       </Trackpoint>`).join('')}</Track></Lap></Activity></Activities></TrainingCenterDatabase>`;
-    return (await EventImporterTCX.getFromXML(new xmldom.DOMParser().parseFromString(xml, 'application/xml') as unknown as Document, options)).getFirstActivity();
+
+    return (await EventImporterTCX.getFromXML(new xmldom.DOMParser().parseFromString(xml, 'application/xml'), options)).getFirstActivity();
   }
   const xml = `<gpx version="1.1" creator="Synthetic" xmlns="http://www.topografix.com/GPX/1/1"
     xmlns:gpxtpx="http://www.garmin.com/xmlschemas/TrackPointExtension/v1"><trk><type>cycling</type><trkseg>${samples.map(sample =>
@@ -150,6 +151,17 @@ describe.each(['FIT', 'TCX', 'GPX'] as const)('%s recorded positive-power covera
       }
     }
   });
+  it.each([false, true])('keeps the one-second terminal cap at an omitted endpoint (power only=%s)', async powerOnly => {
+    const source = await parse(format, 'sparse-terminal-omitted', { powerOnly });
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())));
+
+    for (const item of [source, restored]) {
+      expect(ActivityUtilities.getPowerCoverage(item)).toMatchObject({ coveredDurationSeconds: 29, observedWorkKilojoules: 7.25 });
+      expect(item.getStat(DataPowerNormalized.type)).toBeUndefined();
+      expect(evaluate(item).automatic.method).not.toBe('POWER');
+    }
+  });
+
   it('retains real recorded coasting zeros in the rolling workload', async () => {
     const activity = await parse(format, 'coasting');
     const values = [...Array(30).fill(250), ...Array(30).fill(0)];
@@ -174,4 +186,34 @@ describe('authoritative FIT power summaries', () => {
     expect(evaluate(activity).automatic).toMatchObject({ method: 'IMPORTED', score: imported });
     expect(activity.getStat(DataPowerNormalized.type)).toBeUndefined();
   });
+});
+
+
+it.each(['GPX', 'TCX'] as const)('does not borrow omitted row clock context across a structural %s break', async format => {
+  const origin = Date.UTC(2026, 0, 1);
+  const time = (second: number) => new Date(origin + second * 1000).toISOString();
+  const rows = [[0, 250], [30, null], [60, null], [90, 100], [120, 100], [150, 100]] as const;
+  const options = new ActivityParsingOptions({ generateUnitStreams: false });
+
+  for (const powerOnly of [false, true]) {
+    const parseOptions = powerOnly ? new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes: [DataPower.type] } }) : options;
+    const groups = [rows.slice(0, 2), rows.slice(2)];
+    let source;
+
+    if (format === 'GPX') {
+      const segments = groups.map(group => `<trkseg>${group.map(([second, power]) => `<trkpt lat="60" lon="24"><time>${time(second)}</time>${power === null ? '' : `<extensions><power>${power}</power></extensions>`}</trkpt>`).join('')}</trkseg>`).join('');
+      source = (await EventImporterGPX.getFromString(`<gpx version="1.1" creator="Synthetic" xmlns="http://www.topografix.com/GPX/1/1"><trk><type>cycling</type>${segments}</trk></gpx>`, xmldom.DOMParser, parseOptions)).getFirstActivity();
+    } else {
+      const tracks = groups.map(group => `<Track>${group.map(([second, power]) => `<Trackpoint><Time>${time(second)}</Time><HeartRateBpm><Value>120</Value></HeartRateBpm>${power === null ? '' : `<Extensions><TPX xmlns="http://www.garmin.com/xmlschemas/ActivityExtension/v2"><Watts>${power}</Watts></TPX></Extensions>`}</Trackpoint>`).join('')}</Track>`).join('');
+      const xml = `<TrainingCenterDatabase xmlns="http://www.garmin.com/xmlschemas/TrainingCenterDatabase/v2"><Activities><Activity Sport="Biking"><Id>${time(0)}</Id><Lap StartTime="${time(0)}"><TotalTimeSeconds>150</TotalTimeSeconds><DistanceMeters>1000</DistanceMeters><Calories>7</Calories><Intensity>Active</Intensity><TriggerMethod>Manual</TriggerMethod>${tracks}</Lap></Activity></Activities></TrainingCenterDatabase>`;
+      source = (await EventImporterTCX.getFromXML(new xmldom.DOMParser().parseFromString(xml, 'application/xml'), parseOptions)).getFirstActivity();
+    }
+
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())));
+
+    for (const item of [source, restored]) {
+      expect(ActivityUtilities.getPowerCoverage(item)).toMatchObject({ coveredDurationSeconds: 60, observedWorkKilojoules: 6 });
+      expect(item.getStat(DataPowerNormalized.type)?.getValue()).toBe(100);
+    }
+  }
 });

@@ -82,3 +82,27 @@ export function clipMeasurementWindow(window: RecordingWindow, segments: readonl
 
   return supported;
 }
+
+
+/** An ordinary point belongs to an active half-open segment. The genuine
+ * activity endpoint may remain an extremum without owning forward duration. */
+export function activeObservation(time: number, segments: readonly RecordingWindow[], terminal: number): boolean {
+  const index = firstOverlappingSegment(segments, time);
+  const segment = segments[index];
+
+  return !!segment && time >= segment.start || time === terminal && index > 0 && segments[index - 1].end === terminal;
+}
+
+/** First observation with a time at or beyond this half-open boundary. */
+export function firstObservationAtOrAfter(observations: readonly { time: number }[], time: number): number {
+  let left = 0, right = observations.length;
+
+  while (left < right) {
+    const middle = Math.floor((left + right) / 2);
+
+    if (observations[middle].time < time) left = middle + 1;
+    else right = middle;
+  }
+
+  return left;
+}

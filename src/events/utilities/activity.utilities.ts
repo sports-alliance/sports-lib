@@ -16,6 +16,8 @@ import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, getHeartRateSamplesWithCoverage } from './tss/hr-observation-coverage';
 import { normalizeIntervals } from './normalized-intervals';
+import { resolvedScoringDuration } from './tss/scoring-duration';
+import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { getHeartRateSamplesWithoutPauses } from './tss/hr-tss-samples';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
@@ -427,7 +429,7 @@ export class ActivityUtilities {
   }
 
   private static geoLibAdapter = new GeoLibAdapter();
-  private static readonly MINIMUM_COMPUTED_POWER_TSS_COVERAGE = 0.8;
+  private static readonly MINIMUM_COMPUTED_POWER_TSS_COVERAGE_PERCENT = 80;
   private static readonly FTP_DURATION_SECONDS = 1200;
   private static readonly FTP_FACTOR = 0.95;
   private static readonly INTENSITY_FACTOR_DECIMALS = 3;
@@ -1084,7 +1086,7 @@ export class ActivityUtilities {
           }
           const stream = activity.getStream(streamType);
 
-          if (streamType === DataPower.type) return power && lapPower ? powerExtremaWithin(activity, power, powerRange) : undefined;
+          if (streamType === DataPower.type) return power && lapPower ? powerExtremaWithin(power, powerRange) : undefined;
 
           return intervalValues(stream, (lapStart - activityStart) / 1000, (Math.min(lapEnd, activityEnd) - activityStart) / 1000)
             ?? filteredGrid(stream).slice(startIndex, endIndex);
@@ -2496,40 +2498,6 @@ export class ActivityUtilities {
     return this.round(averagePower / weight, 2);
   }
 
-  private static getDurationSecondsWithoutPauses(activity: ActivityInterface): number {
-    if (fileActiveDuration.get(activity) === null) return 0;
-    const timerTime = this.getFiniteStatValue(activity, DataTimerTime.type);
-    if (timerTime !== null && timerTime > 0) {
-      return timerTime;
-    }
-    // A validated all-paused file has no eligible duration. Preserve the legacy
-    // fallback for unproven zero summaries, including restored Activity JSON.
-    if (timerTime === 0 && fileActiveDuration.get(activity) === 0) {
-      return 0;
-    }
-
-    const movingTime = this.getFiniteStatValue(activity, DataMovingTime.type);
-    if (movingTime !== null && movingTime > 0) {
-      return movingTime;
-    }
-
-    const duration = this.getFiniteStatValue(activity, DataDuration.type);
-    if (duration !== null && duration > 0) {
-      const pause = this.getFiniteStatValue(activity, DataPause.type);
-      if (pause !== null && pause >= 0 && duration - pause > 0) {
-        return duration - pause;
-      }
-      return duration;
-    }
-
-    const fallbackDurationSeconds = (activity.endDate.getTime() - activity.startDate.getTime()) / 1000;
-    if (Number.isFinite(fallbackDurationSeconds) && fallbackDurationSeconds > 0) {
-      return fallbackDurationSeconds;
-    }
-
-    return 0;
-  }
-
   private static getTssOverrideValue(
     activity: ActivityInterface,
     key: keyof ActivityParsingTssOverridesOptions
@@ -2682,7 +2650,7 @@ export class ActivityUtilities {
   }
 
   private static calculatePowerTss(activity: ActivityInterface,
-    ftp = this.resolveFunctionalThresholdPower(activity), persist = true, power?: PowerIntervals | null): TssCandidate & { coverage?: PowerCoverage | null } {
+    ftp = this.resolveFunctionalThresholdPower(activity), persist = true, power?: PowerIntervals | null): TssCandidate & { estimated?: boolean } {
     if (ftp === null) {
       return { result: null, reason: 'missing-power-inputs' };
     }
@@ -2692,27 +2660,24 @@ export class ActivityUtilities {
 
     const analysis = computed ? power ?? (activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null) : null;
     const normalizedPower = this.resolveNormalizedPower(activity, persist, analysis);
-    const durationSeconds = this.getDurationSecondsWithoutPauses(activity);
+    const durationSeconds = resolvedScoringDuration(activity);
+
     if (normalizedPower === null || !(durationSeconds > 0)) {
       return { result: null, reason: 'missing-power-inputs' };
     }
 
-    const coverage = computed ? (analysis ?? powerIntervals(activity)).coverage : null;
+    const supported = computed ? analysis ?? powerIntervals(activity) : null;
 
-    if (coverage) {
-      const denominator = Math.max(coverage.durationSeconds, durationSeconds);
-
-      if (!(denominator > 0) || coverage.coveredDurationSeconds / denominator < this.MINIMUM_COMPUTED_POWER_TSS_COVERAGE) {
-        return { result: null, reason: 'calculation-unavailable' };
-      }
-    }
+    if (supported && !meetsCoverageRequirement(supported.coveredDurationMs, supported.timing.activeDurationMs,
+      durationSeconds, this.MINIMUM_COMPUTED_POWER_TSS_COVERAGE_PERCENT)) return { result: null, reason: 'calculation-unavailable' };
+    const estimated = !!supported && !meetsCoverageRequirement(supported.coveredDurationMs, supported.timing.activeDurationMs, durationSeconds, 100);
 
     return { ...this.calculatedTssCandidate(TssCalculator.calculatePowerTss({
       totalDurationWithoutPauses: durationSeconds,
       functionalThresholdPower: ftp,
       normalizedPower,
       samples: []
-    })), coverage };
+    })), estimated };
   }
 
   private static getHrTssSamples(activity: ActivityInterface): Array<{ duration: number; hr: number }> {
@@ -2736,7 +2701,7 @@ export class ActivityUtilities {
     }
 
     return TssCalculator.calculateHrTss({
-      totalDurationWithoutPauses: this.getDurationSecondsWithoutPauses(activity),
+      totalDurationWithoutPauses: resolvedScoringDuration(activity),
       lactateThresholdHR: lactateThresholdHR ?? undefined,
       maxHeartRate,
       restingHeartRate: restingHeartRate ?? undefined,
@@ -2804,7 +2769,8 @@ export class ActivityUtilities {
           sample !== null
       );
 
-    const durationSeconds = this.getDurationSecondsWithoutPauses(activity);
+    const durationSeconds = resolvedScoringDuration(activity);
+
     if (!samples.length || samples.length !== speedSamples.length || !(durationSeconds > 0)) {
       return { result: null, reason: 'missing-pace-inputs' };
     }
@@ -2822,7 +2788,9 @@ export class ActivityUtilities {
     if (thresholdSwimSpeed === null) {
       return { result: null, reason: 'missing-swim-threshold' };
     }
-    const durationSeconds = this.getDurationSecondsWithoutPauses(activity);
+
+    const durationSeconds = resolvedScoringDuration(activity);
+
     if (swimSpeed === null || !(durationSeconds > 0)) {
       return { result: null, reason: 'missing-pace-inputs' };
     }
@@ -2836,7 +2804,8 @@ export class ActivityUtilities {
   }
 
   private static calculateMetTss(activity: ActivityInterface, bodyMassKg?: number): TssCandidate {
-    const durationSeconds = this.getDurationSecondsWithoutPauses(activity);
+    const durationSeconds = resolvedScoringDuration(activity);
+
     if (durationSeconds <= 0) {
       return { result: null, reason: 'missing-met-inputs' };
     }
@@ -2976,7 +2945,7 @@ export class ActivityUtilities {
       if (!eligible || hrReason) return null;
       return algorithm === 'BANISTER' ? banister ? this.calculateHrTss(activity, hrSamples, banister) : null
         : thresholdHR === null ? null : TssCalculator.calculateThresholdHrTss({
-          totalDurationWithoutPauses: this.getDurationSecondsWithoutPauses(activity),
+          totalDurationWithoutPauses: resolvedScoringDuration(activity),
           lactateThresholdHR: thresholdHR, samples: hrSamples });
     };
     const primaryAlgorithm = requestedAlgorithm ?? (fileBanister ? 'BANISTER' : 'THRESHOLD');
@@ -3013,9 +2982,8 @@ export class ActivityUtilities {
       }
       if (!automatic) automaticReasons.push(metCandidate?.reason ?? 'missing-met-inputs');
     }
-    const powerCoverage = powerCandidate?.coverage;
-    const estimatedPower = !!powerCoverage && powerCoverage.coveredDurationSeconds <
-      Math.max(powerCoverage.durationSeconds, this.getDurationSecondsWithoutPauses(activity));
+
+    const estimatedPower = powerCandidate?.estimated ?? false;
 
     const resolve = (preference: TrainingStressScorePreference): TrainingStressScoreEvaluation => {
       const preferred = preference === 'HR' ? hr : preference === 'MET' ? met
@@ -3138,7 +3106,7 @@ export class ActivityUtilities {
       this.setCalculatedNormalizedPower(activity, powerTss.normalizedPower as number);
     }
 
-    if (Number.isFinite(powerTss.intensityFactor) && (!isEditingRecalculation(activity) || !activity.getStat(DataPowerIntensityFactor.type))) {
+    if (Number.isFinite(powerTss.intensityFactor) && (!activity.getStat(DataPowerIntensityFactor.type) || isGeneratedStat(activity, DataPowerIntensityFactor.type))) {
       addGeneratedStat(activity, new DataPowerIntensityFactor(this.round(Number(powerTss.intensityFactor), this.INTENSITY_FACTOR_DECIMALS)));
     }
   }
@@ -3992,9 +3960,9 @@ export class ActivityUtilities {
   private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null) {
     if (power) {
       const c = power.coverage;
-      const timer = this.getDurationSecondsWithoutPauses(activity);
-      if (!activity.getStat(DataPowerWork.type) && c.durationSeconds > 0 && timer > 0 &&
-        c.durationSeconds === timer && c.coveredDurationSeconds === c.durationSeconds) {
+      const timer = resolvedScoringDuration(activity);
+
+      if (!activity.getStat(DataPowerWork.type) && completeScoringCoverage(power.coveredDurationMs, power.timing.activeDurationMs, timer)) {
         activity.addStat(new DataPowerWork(c.observedWorkKilojoules));
       }
     }
@@ -4005,7 +3973,7 @@ export class ActivityUtilities {
       readStream: streamType => {
         const stream = activity.getAllStreams().find(item => item.type === streamType);
 
-        return stream && (streamType === DataPower.type && power ? powerExtremaWithin(activity, power) : filteredGrid(stream));
+        return stream && (streamType === DataPower.type && power ? powerExtremaWithin(power) : filteredGrid(stream));
       },
       readAverage: streamType => {
         if (streamType === DataPower.type) return power?.coverage.observedAveragePowerWatts ?? null;

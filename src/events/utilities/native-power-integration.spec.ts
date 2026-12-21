@@ -5,6 +5,7 @@ import { Creator } from '../../creators/creator';
 import { DataPower } from '../../data/data.power';
 import { DataPowerAvg } from '../../data/data.power-avg';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
+import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerWork } from '../../data/data.power-work';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
@@ -12,7 +13,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
-import { addGeneratedStat } from '../../stats/generated-stat-ownership';
+import { addGeneratedStat, isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
 import { normalizeIntervals } from './normalized-intervals';
@@ -229,4 +230,65 @@ it('requires power coverage for generated NP preserved without its source stream
   expect(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(a, { functionalThresholdPower: 250 }).automatic.method).not.toBe('POWER');
   a.addStat(new DataPowerNormalized(250));
   expect(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(a, { functionalThresholdPower: 250 }).automatic).toMatchObject({ method: 'POWER', estimated: false });
+});
+
+
+it.each([40800, 40800 - 1e-8])('evaluates the exact 80%% threshold before division and after native restoration (%s ms)', supported => {
+  const a = activity(51000, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: supported } } }]);
+
+  generate(a);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  fileFunctionalThresholdPower.set(restored, 250);
+
+  for (const item of [a, restored]) {
+    expect(coverage(item).durationSeconds).toBe(51);
+    expect(coverage(item).coveredDurationSeconds).toBe(supported / 1000);
+    expect(ActivityUtilities.evaluateTrainingStressScore(item).automatic.method === 'POWER').toBe(supported === 40800);
+  }
+});
+
+
+it.each([{ endpoint: 51000, timer: 51, covered: 40800 }, { endpoint: 51000.125, timer: 51.000125, covered: 40800.1 },
+  { endpoint: 60000.005, timer: 60.000005, covered: 48000.004 }, { endpoint: 50000.025, timer: 50.000025, covered: 40000.02 },
+  { endpoint: 51234.5, timer: 51.2345, covered: 40987.6 }])('compares exact fractional 80% of $endpoint ms', ({ endpoint, timer, covered }) => {
+  for (const adjustment of [0, -0.0000001, 0.0000001]) {
+    const a = activity(endpoint, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: covered + adjustment } } }], undefined, timer);
+
+    generate(a);
+    expect(evaluate(a).automatic.method === 'POWER').toBe(adjustment >= 0);
+  }
+});
+
+it.each([0, -0.0000001])('preserves exact complete fractional work and estimation (%s ms shortfall)', adjustment => {
+  const a = activity(60000.005, [{ time: 0, value: 250, evidence: { interval: { direction: 'starting', durationMs: 60000.005 + adjustment } } }], undefined, 60.000005);
+
+  generate(a);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  fileFunctionalThresholdPower.set(restored, 250);
+  generate(restored);
+
+  for (const item of [a, restored]) {
+    expect(coverage(item).durationSeconds).toBe(60.000005);
+    expect(item.getStat(DataPowerWork.type)?.getValue()).toBe(adjustment === 0 ? 15.00000125 : undefined);
+    expect(evaluate(item).automatic).toMatchObject({ method: 'POWER', estimated: adjustment !== 0 });
+  }
+});
+
+it('retains supplied intensity factor independently of generated native power TSS and native JSON', () => {
+  const a = activity(60000, points(sequence(31, 2000)));
+
+  a.addStat(new DataPowerIntensityFactor(0.84));
+  generate(a);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  fileFunctionalThresholdPower.set(restored, 250);
+  generate(restored);
+
+  for (const item of [a, restored]) {
+    expect(evaluate(item).automatic).toMatchObject({ method: 'POWER', score: 1.7 });
+    expect(item.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(0.84);
+    expect(isGeneratedStat(item, DataPowerIntensityFactor.type)).toBe(false);
+  }
 });

@@ -36,11 +36,19 @@ function rowIndex(times: readonly number[], time: number): number {
 
 /** Independent original row timing can corroborate a sparse field's local
  * measurement period. Bound the evidence by the uninterrupted recording clock. */
-export function sourceRowPeriod(clock: NonNullable<ReturnType<typeof sourceRowClock>>, segments: readonly RecordingWindow[], time: number): number | undefined {
-  const { times, missing } = clock;
+export function sourceRowBounds(segments: readonly RecordingWindow[], time: number, extent?: RecordingWindow): RecordingWindow | undefined {
   const segment = segments[firstOverlappingSegment(segments, time)];
 
   if (!segment || time < segment.start) return undefined;
+  const start = Math.max(segment.start, extent?.start ?? -Infinity), end = Math.min(segment.end, extent?.end ?? Infinity);
+
+  return start <= time && time <= end ? { start, end } : undefined;
+}
+
+export function sourceRowPeriod(clock: NonNullable<ReturnType<typeof sourceRowClock>>, segment: RecordingWindow, time: number): number | undefined {
+  const { times, missing } = clock;
+
+  if (time < segment.start || time > segment.end) return undefined;
   const index = rowIndex(times, time);
   const first = Math.max(rowIndex(times, segment.start), index - PERIOD_CONTEXT);
   const beyond = rowIndex(times, segment.end);

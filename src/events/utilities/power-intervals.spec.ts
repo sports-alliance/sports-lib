@@ -370,3 +370,106 @@ it.each([0, 20, 40])('does not split efforts on a repeated start or an endpoint 
   a.addEvent(new DataStartEvent(second));
   expect(ActivityUtilities.calculateMeanMaxPower(a, [40]).toJSON()).toEqual({ PowerCurve: [{ duration: 40, power: 200 }] });
 });
+
+it.each([false, true])('excludes paused and filled power from activity and lap extrema (native=%s)', native => {
+  const values = Array(61).fill(200);
+  values[25] = 950;
+  values[32] = 3;
+  values[60] = 310;
+  const a = create(values, 60);
+
+  if (native) {
+    a.removeStream(DataPower.type);
+    a.addStream(Stream.fromSamples(DataPower.type, values.map((value, index) => ({ time: index * 1000, value }))));
+  }
+
+  a.addEvent(new DataStopEvent(20.5));
+  a.addEvent(new DataStartEvent(40.5));
+  a.addStat(new DataTimerTime(40));
+  a.addLap(new Lap(new Date(0), new Date(20500), 1, LapTypes.Manual));
+  a.addLap(new Lap(new Date(20500), new Date(40500), 2, LapTypes.Manual));
+  a.addLap(new Lap(new Date(40500), new Date(60000), 3, LapTypes.Manual));
+  a.getStream(DataPower.type).useFilter({ filterData: data => data.map(() => 999) });
+  generate(a);
+  expect(coverage(a)).toMatchObject({ coveredDurationSeconds: 39.5, observedWorkKilojoules: 7.9 });
+  const stats = [a, ...a.getLaps()].map(row => [DataPowerMin.type, DataPowerMax.type, DataPowerAvg.type].map(type => row.getStat(type)?.getValue()));
+
+  expect(stats).toEqual([[200, 310, 200], [200, 200, 200], [undefined, undefined, undefined], [200, 310, 200]]);
+});
+
+it('retains eligible tied extrema and a supported explicit interval whose endpoint is paused', () => {
+  const a = create([], 60);
+
+  a.removeStream(DataPower.type);
+  a.addStream(Stream.fromSamples(DataPower.type, [
+    { time: 0, value: 200 }, { time: 1000, value: 950 }, { time: 1000, value: 0 }, { time: 1000, value: null },
+    { time: 2000, value: 200 }, { time: 3000, value: 999 }, { time: 3000, value: null, validity: 'invalid' },
+    { time: 30000, value: 400, evidence: { interval: { direction: 'ending', durationMs: 11000 } } },
+    { time: 32000, value: 950 }, { time: 41000, value: 200 }, { time: 42000, value: 200 }, { time: 43000, value: 200 }, { time: 60000, value: 310 }
+  ]));
+  a.addEvent(new DataStopEvent(20.5));
+  a.addEvent(new DataStartEvent(40.5));
+  a.addStat(new DataTimerTime(40));
+  a.addLap(new Lap(new Date(19000), new Date(20500), 1, LapTypes.Manual));
+  a.addLap(new Lap(new Date(21000), new Date(40000), 2, LapTypes.Manual));
+  generate(a);
+  expect(a.getStat(DataPowerMin.type)?.getValue()).toBe(0);
+  expect(a.getStat(DataPowerMax.type)?.getValue()).toBe(999);
+  expect(a.getLaps()[0].getStat(DataPowerMax.type)?.getValue()).toBe(400);
+  expect(a.getLaps()[1].getStat(DataPowerMax.type)).toBeUndefined();
+});
+
+it('places extrema on a verified acquisition clock rather than its rounded timestamps', () => {
+  const a = create([], 2);
+
+  a.removeStream(DataPower.type);
+  a.addStream(Stream.fromSamples(DataPower.type, [0, 1, 2, 3, 4, 5, 6, 7].map(position => ({ time: Math.round(position / 4) * 1000,
+    value: 100 + position * 10, evidence: { acquisitionPosition: position } })),
+  { acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 250, periodDenominator: 1 }, timestampPrecisionMs: 1000 }));
+  a.addLap(new Lap(new Date(0), new Date(750), 1, LapTypes.Manual));
+  a.addLap(new Lap(new Date(750), new Date(2000), 2, LapTypes.Manual));
+  generate(a);
+  expect(a.getLaps().map(lap => [lap.getStat(DataPowerMin.type)?.getValue(), lap.getStat(DataPowerMax.type)?.getValue()])).toEqual([[100, 120], [130, 170]]);
+});
+
+it('does not use a point at the activity endpoint when the timer is stopped', () => {
+  const a = create([...Array(60).fill(200), 950], 60);
+
+  a.addEvent(new DataStopEvent(40));
+  a.addStat(new DataTimerTime(40));
+  generate(a);
+  expect(a.getStat(DataPowerMax.type)?.getValue()).toBe(200);
+});
+
+it.each([{ supplied: undefined, denominator: 60, expectedScore: 1.7, estimated: true },
+  { supplied: 55, denominator: 55, expectedScore: 1.5, estimated: false }, { supplied: 65, denominator: 65, expectedScore: 1.8, estimated: true },
+  { supplied: 50, denominator: 55, expectedScore: 1.4, estimated: false }])('uses max(T,S) with supplied or fallback duration ($supplied)', ({ supplied, denominator, expectedScore, estimated }) => {
+  const a = create(Array(61).fill(250), 60);
+
+  a.removeStat(DataTimerTime.type);
+
+  if (supplied !== undefined) a.addStat(new DataTimerTime(supplied));
+  a.addEvent(new DataStopEvent(20));
+  a.addEvent(new DataStartEvent(25));
+  expect(coverage(a)).toMatchObject({ durationSeconds: denominator, coveredDurationSeconds: 55, coverageRatio: 55 / denominator });
+  generate(a);
+  expect(coverage(a)).toMatchObject({ durationSeconds: denominator, coveredDurationSeconds: 55, coverageRatio: 55 / denominator });
+  expect(a.getStat(DataTimerTime.type)?.getValue()).toBe(supplied ?? 60);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(supplied === 55 ? 13.75 : undefined);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'POWER', score: expectedScore, estimated });
+});
+
+
+it('keeps the original 197 W duplicate for extrema and uses the final 192 W owner for duration', () => {
+  const a = create([], 3);
+
+  a.removeStream(DataPower.type);
+  a.addStream(Stream.fromSamples(DataPower.type, [{ time: 0, value: 100 }, { time: 1000, value: 197 }, { time: 1000, value: 192 },
+    { time: 2000, value: 100 }, { time: 3000, value: 100 }]));
+  a.addLap(new Lap(new Date(1000), new Date(2000), 1, LapTypes.Manual));
+  generate(a);
+  expect(a.getStat(DataPowerMax.type)?.getValue()).toBe(197);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(0.392);
+  expect(a.getLaps()[0].getStat(DataPowerMax.type)?.getValue()).toBe(197);
+  expect(a.getLaps()[0].getStat(DataPowerAvg.type)?.getValue()).toBe(192);
+});

@@ -7,9 +7,9 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
-import { clipMeasurementWindow, firstOverlappingSegment, ordinaryDurationOwners } from './native-measurement-support';
+import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, ordinaryDurationOwners } from './native-measurement-support';
 import { acquisitionPoint, pointIntervalBounds, pointRunSupport, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
-import { sourceRowClock, sourceRowPeriod } from './native-source-row-timing';
+import { sourceRowBounds, sourceRowClock, sourceRowPeriod } from './native-source-row-timing';
 
 export interface NativeMeasurementInterval extends RecordingWindow {
   /** Original observation identity and provenance, even for recovered delivery. */
@@ -20,6 +20,10 @@ export interface NativeMeasurementInterval extends RecordingWindow {
 }
 
 export interface NativeMeasurementTiming {
+  /** Original observations on the resolved clock, including eligible duplicate and zero-duration observations. */
+  observations: readonly TimingPoint[];
+  /** Located support segments, independent of the presence of measurements. */
+  supportSegments: readonly RecordingWindow[];
   intervals: NativeMeasurementInterval[];
   issues: NativeTimingIssue[];
   activeDurationMs: number;
@@ -253,8 +257,11 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
     if (points.length) {
       const limit = Math.min(boundary, finalBound);
 
-      const rowContext = rows && { initialPeriod: sourceRowPeriod(rows, rowSegments, points[0].time),
-        terminalPeriod: sourceRowPeriod(rows, rowSegments, points[points.length - 1].time), endsAtOmission: rows.missing.has(limit) };
+      const sourceExtent = pointSegment === undefined ? undefined : extents.get(pointSegment);
+      const rowBounds = rows && sourceRowBounds(rowSegments, points[0].time, sourceExtent);
+
+      const rowContext = rows && rowBounds && { initialPeriod: sourceRowPeriod(rows, rowBounds, points[0].time),
+        terminalPeriod: sourceRowPeriod(rows, rowBounds, points[points.length - 1].time), endsAtOmission: limit < rowBounds.end && rows.missing.has(limit) };
 
       pointRunSupport(points, limit, timing, legacyPeriod, issues, (sample, start, end, periodMs) => {
         const right = Math.min(end, limit);
@@ -330,5 +337,38 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   flush(finalBound);
   corroborateSnapshots(activity, issues);
 
-  return { intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: active.reduce((sum, segment) => shiftRecordingTime(sum, shiftRecordingTime(segment.end, -segment.start)), 0), sourceTiming: timing };
+  return { observations: resolved, supportSegments: segments, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: active.reduce((sum, segment) => shiftRecordingTime(sum, shiftRecordingTime(segment.end, -segment.start)), 0), sourceTiming: timing };
+}
+
+
+/** Eligible original point extrema and actual interval overlap share the
+ * resolved clock. Return just the two extrema for summary aggregation. */
+export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: RecordingWindow, range = bounds,
+  eligible: (value: number) => boolean = () => true): number[] {
+  let minimum = Infinity, maximum = -Infinity;
+  const terminal = range.end === bounds.end;
+
+  const include = (sample: NativeSample) => {
+    if (!validValue(sample, eligible)) return;
+    minimum = Math.min(minimum, sample.value!);
+    maximum = Math.max(maximum, sample.value!);
+  };
+
+  if (range.end <= range.start) return [];
+  const points = timing.observations;
+
+  for (let index = firstObservationAtOrAfter(points, range.start); index < points.length; index++) {
+    const { sample, time } = points[index];
+
+    if (time > range.end || time === range.end && !terminal) break;
+
+    if (!sample.evidence?.interval && (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') &&
+      activeObservation(time, timing.supportSegments, bounds.end)) include(sample);
+  }
+
+  const intervals = timing.intervals;
+
+  for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) include(intervals[index].sample);
+
+  return minimum <= maximum ? [minimum, maximum] : [];
 }

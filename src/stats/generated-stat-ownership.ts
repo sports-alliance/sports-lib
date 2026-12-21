@@ -6,7 +6,7 @@ import { currentEdit, journalWeakMap, sharedWeakMap } from '../streams/recording
 interface GeneratedStat {
   stat: DataInterface<unknown>;
   value: unknown;
-  method?: 'cycles';
+  method?: 'cycles' | 'laps';
 }
 
 const generated = sharedWeakMap<StatsClassInterface, Map<string, GeneratedStat>>('generated-stat-ownership');
@@ -88,13 +88,13 @@ export function generatedStatTypes(target: StatsClassInterface): string[] {
   return Array.from(generatedStatOwnership(target)?.keys() ?? []).filter(type => isGeneratedStat(target, type));
 }
 
-export function restoreGeneratedStatTypes(target: StatsClassInterface, types: readonly string[], cycleDerivedStrokeRate?: true): void {
-  if (cycleDerivedStrokeRate !== undefined && (cycleDerivedStrokeRate !== true || !types.includes(DataStrokeRateAvg.type))) throw new RangeError('Invalid native cycle-derived stroke rate');
+export function restoreGeneratedStatTypes(target: StatsClassInterface, types: readonly string[], strokeRateMethod?: GeneratedStat['method']): void {
+  if (strokeRateMethod !== undefined && (!['cycles', 'laps'].includes(strokeRateMethod) || !types.includes(DataStrokeRateAvg.type))) throw new RangeError('Invalid native generated stroke rate method');
 
   for (const type of types) {
     const stat = target.getStat(type);
 
     if (!stat) throw new RangeError('Native generated stat has no corresponding value');
-    markGeneratedStat(target, type, stat, cycleDerivedStrokeRate && type === DataStrokeRateAvg.type ? 'cycles' : undefined);
+    markGeneratedStat(target, type, stat, type === DataStrokeRateAvg.type ? strokeRateMethod : undefined);
   }
 }

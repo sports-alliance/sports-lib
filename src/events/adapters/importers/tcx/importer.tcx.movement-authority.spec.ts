@@ -414,4 +414,35 @@ it.each([false, true])('preserves independent recorded stroke rate after a selec
     expect(row.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(20);
     expect(row.getStat(DataSWOLF25m.type)?.getValue()).toBe(23.8);
   }
+
+  restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+  expect(restored.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(20);
+  restored.editAndRecalculate(() => restored.setAllEvents([]));
+  expect(restored.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(20);
+  expect(restored.getStat(DataSWOLF25m.type)?.getValue()).toBe(23.8);
+});
+
+
+it('regenerates a lap-derived activity stroke rate when a stationary cycle lap becomes eligible', async () => {
+  const cycleSummary = (cycles: number) => `<Extensions><ae:LX><ae:Steps>${cycles}</ae:Steps></ae:LX></Extensions>`;
+  const a = await importActivity([lap(10, [point(0, 0), point(10, 10)], cycleSummary(5)), lap(10, [point(10, 10), point(20, 10)], cycleSummary(10), 10)], '', undefined, 'Swimming');
+
+  if (!(a instanceof Activity)) throw new Error('Expected native activity');
+  a.getLaps()[0].addStat(new DataStrokeRateAvg(30));
+  a.removeStat(DataStrokeRateAvg.type);
+  a.recalculate();
+  expect(a.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(30);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const counter = selected.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  const terminal = counter.getSamples().find(sample => sample.time === 20000)!;
+
+  selected.editAndRecalculate(() => counter.updateSample?.(terminal.id, 20));
+  expect(selected.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(45);
+  expect(selected.getStat(DataSWOLF25m.type)?.getValue()).toBe(43.8);
+  selected.editAndRecalculate(() => counter.updateSample?.(terminal.id, 10));
+  expect(selected.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(30);
 });

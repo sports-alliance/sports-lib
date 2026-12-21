@@ -8,8 +8,8 @@ import { requireJSONArray, requireJSONRecord } from '../streams/recording-json';
 /** Native JSON preserves summary authority and explicit nonfinite scalar values without putting non-JSON numbers in stats. */
 export interface NativeStatMetadata {
   generatedStatTypes?: string[];
-  /** Generated stroke rate estimated from active swim-lap cycles and timer. */
-  cycleDerivedStrokeRate?: true;
+  /** Generated stroke rate from active-lap cycles or activity lap rates. */
+  strokeRateMethod?: 'cycles' | 'laps';
   nonFiniteStats?: { type: string; value: 'NaN' | 'Infinity' | '-Infinity' }[];
 }
 
@@ -29,7 +29,11 @@ export function nativeStatMetadata(target: StatsClassInterface, serialized: Data
 
   if (generated.length) metadata.generatedStatTypes = generated;
 
-  if (generated.includes(DataStrokeRateAvg.type) && generatedStatOwnership(target)?.get(DataStrokeRateAvg.type)?.method === 'cycles') metadata.cycleDerivedStrokeRate = true;
+  if (generated.includes(DataStrokeRateAvg.type)) {
+    const method = generatedStatOwnership(target)?.get(DataStrokeRateAvg.type)?.method;
+
+    if (method) metadata.strokeRateMethod = method;
+  }
 
   if (nonFinite.length) metadata.nonFiniteStats = nonFinite;
 

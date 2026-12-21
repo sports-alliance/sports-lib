@@ -2,7 +2,7 @@ import { compatibilityGridLength } from '../../activities/activity-recording-tim
 import { cropActivity } from '../../activities/activity-lifecycle';
 import { recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
-import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
+import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import { withImportedSensorFillTimes } from './imported-sensor-fill-times';
@@ -1169,9 +1169,7 @@ export class ActivityUtilities {
 
       if (rates.length) {
         const rate = Math.round(this.getAverage(rates));
-        const estimate = activity.getLaps().some(lap => isGeneratedStat(lap, DataStrokeRateAvg.type) && generatedStatOwnership(lap)?.get(DataStrokeRateAvg.type)?.method === 'cycles');
-
-        addGeneratedStat(activity, new DataStrokeRateAvg(rate), estimate ? 'cycles' : undefined);
+        addGeneratedStat(activity, new DataStrokeRateAvg(rate), 'laps');
         this.hydrateMissingSwolf(activity, activity.getStat<number>(DataSpeedAvg.type)?.getValue(), rate);
       }
     }

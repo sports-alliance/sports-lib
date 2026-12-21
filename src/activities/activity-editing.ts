@@ -25,6 +25,9 @@ import { DataSpeedMin } from '../data/data.speed-min';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
+import { DataCadence } from '../data/data.cadence';
+import { DataStrokeRate } from '../data/data.stroke-rate';
+import { ActivityTypes } from './activity.types';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat, speedDependentStreams } from './activity-edit-dependencies';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
@@ -302,11 +305,13 @@ export function trackEventGeneration<T>(event: EventInterface, work: () => T): T
   return result;
 }
 
-function removeGeneratedStats(target: StatsClassInterface, affected: ReturnType<typeof affectedStreamAndStatTypes>, removed?: Set<string>): void {
+function removeGeneratedStats(target: StatsClassInterface, affected: ReturnType<typeof affectedStreamAndStatTypes>, { removed, retainSensorStrokeRate = false }: { removed?: Set<string>; retainSensorStrokeRate?: boolean } = {}): void {
   for (const [type, witness] of generatedStatOwnership(target) ?? []) {
-    const cycleEstimate = witness.method === 'cycles' && affected?.types.has(DataActiveLap.type);
+    const lapDependentStrokeRate = witness.method !== undefined && affected.types.has(DataActiveLap.type);
 
-    if (affected && !cycleEstimate && !isAffectedGeneratedStat(type, affected)) continue;
+    if (retainSensorStrokeRate && type === DataStrokeRateAvg.type && !witness.method) continue;
+
+    if (affected && !lapDependentStrokeRate && !isAffectedGeneratedStat(type, affected)) continue;
     const current = target.getStat(type);
 
     if (removeGeneratedStat(target, type)) {
@@ -411,12 +416,19 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
     const calibratedFtp = activity.getStat(DataFTP.type);
 
     if (calibratedFtp && calibratedFtp.getValue() === fileFunctionalThresholdPower.get(activity)) forgetGeneratedStat(activity, DataFTP.type);
-    removeGeneratedStats(activity, affected, owner.changed);
+    // Current sensor stroke summaries use their independently recorded values.
+    // In a selective recording an unrelated timer or movement edit cannot
+    // replace them with a cycle estimate just because those values were omitted.
+    const swim = activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming;
+    const strokeSources = [DataCadence.type, DataStrokeRate.type];
+    const retainSensorStrokeRate = swim && !strokeSources.some(type => changes.has(type) || activity.getAllStreams().some(stream => stream.type === type));
+
+    removeGeneratedStats(activity, affected, { removed: owner.changed, retainSensorStrokeRate });
 
     if (affected.types.has(DataThreeDimensionalStrainEvidence.type)) activity.removeStat(DataThreeDimensionalStrainEvidence.type);
 
     if (affected.types.has(DataDurabilityEvidence.type)) activity.removeStat(DataDurabilityEvidence.type);
-    activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected));
+    activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected, { retainSensorStrokeRate }));
 
     if (affected.types.has(DataTrainingStressScore.type) && trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
     owner.stale = true;

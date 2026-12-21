@@ -17,7 +17,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { DataFTP } from '../../data/data.ftp';
 import { ActivityUtilities } from './activity.utilities';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
-import { powerIntervals } from './power-intervals';
+import { powerCoverageWithin, powerIntervals } from './power-intervals';
 import { fileFunctionalThresholdPower } from './tss/tss-evaluation';
 
 const create = (watts: (number | null)[], duration = watts.length) => {
@@ -485,4 +485,33 @@ it('preserves explicit original interval duplicates for active extrema without d
   expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(0.392);
   expect(a.getLaps()[0].getStat(DataPowerMax.type)?.getValue()).toBe(197);
   expect(a.getLaps()[0].getStat(DataPowerAvg.type)?.getValue()).toBe(192);
+});
+
+
+it('shares exact disjoint native support duration with located timers and clipped lap coverage', () => {
+  const a = create([], 8);
+
+  a.removeStream(DataPower.type);
+  a.addStream(Stream.fromSamples(DataPower.type, Array.from({ length: 8 }, (_, index) => ({ time: index * 1000, value: 250, evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } } }))));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 7000 });
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(1.6666666666666665), new DataStartEvent(2.6666666666666665)]));
+  const power = powerIntervals(a);
+
+  expect(power.coveredDurationMs).toBe(6000);
+  expect(power.coverage.coverageRatio).toBe(1);
+  expect(powerCoverageWithin(power, { start: 0, end: 7000 }).coverageRatio).toBe(1);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(1.5);
+});
+
+it('retains the exact 80% power gate across separated fractional runs', () => {
+  const a = create([], 42);
+
+  a.removeStream(DataPower.type);
+  a.addStream(Stream.fromSamples(DataPower.type, Array.from({ length: 33 }, (_, index) => ({ time: index * 1000, value: 250, evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } } }))));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 41000 });
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(.857142857142857), new DataStartEvent(1.857142857142857)]));
+  expect(powerIntervals(a).coverage.coverageRatio).toBe(.8);
+  expect(evaluate(a).automatic.method).toBe('POWER');
 });

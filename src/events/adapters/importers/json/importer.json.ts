@@ -357,9 +357,9 @@ export class EventImporterJSON {
 
         if (lapJSON.recordingBounds) restoreRowRecordingBounds(activity, lap, lapJSON.recordingBounds);
 
-        if (lapJSON.generatedStatTypes || lapJSON.cycleDerivedStrokeRate !== undefined) {
+        if (lapJSON.generatedStatTypes || lapJSON.strokeRateMethod !== undefined) {
           validateNativeTypeList(lapJSON.generatedStatTypes ?? []);
-          restoreGeneratedStatTypes(lap, lapJSON.generatedStatTypes ?? [], lapJSON.cycleDerivedStrokeRate);
+          restoreGeneratedStatTypes(lap, lapJSON.generatedStatTypes ?? [], lapJSON.strokeRateMethod);
         }
 
         if (lapJSON.sourceLap) {
@@ -450,8 +450,8 @@ export class EventImporterJSON {
         if (recording.rebuildStreams?.length) withImportedSensorFillTimes(activity, () => activity.restoreStreamOrder(restoreRebuildableStreams(activity, order, selection?.importAllowSet)));
       }
 
-      if (recording && (recording.generatedStatTypes || recording.cycleDerivedStrokeRate !== undefined))
-        restoreGeneratedStatTypes(activity, (recording.generatedStatTypes ?? []).filter(type => !!activity.getStat(type)), recording.cycleDerivedStrokeRate);
+      if (recording && (recording.generatedStatTypes || recording.strokeRateMethod !== undefined))
+        restoreGeneratedStatTypes(activity, (recording.generatedStatTypes ?? []).filter(type => !!activity.getStat(type)), recording.strokeRateMethod);
 
       if (recording?.powerCapacityCurve !== undefined) restorePowerCapacityCurve(activity, recording.powerCapacityCurve);
 

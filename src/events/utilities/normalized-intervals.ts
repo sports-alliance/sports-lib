@@ -1,3 +1,5 @@
+import { activeRecordingDurationMs } from '../../activities/active-recording-timeline';
+import type { RecordingWindow } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import type { NativeMeasurementInterval } from './native-measurement-timing';
 import type { SampleId } from '../../streams/native-stream';
@@ -84,7 +86,8 @@ function mayShiftFinalWindow(intervals: readonly NativeMeasurementInterval[], fi
  * one-second cadence. Also expose their union and fourth-power sum for the
  * shared power and graded-speed scoring policies. */
 export function normalizeIntervals(intervals: readonly NativeMeasurementInterval[], timerStops: readonly number[] = []): RollingNormalization {
-  let fourthSum = 0, windowCount = 0, representedDurationMs = 0;
+  let fourthSum = 0, windowCount = 0;
+  const represented: RecordingWindow[] = [];
 
   for (let first = 0; first < intervals.length;) {
     let limit = first + 1;
@@ -114,9 +117,9 @@ export function normalizeIntervals(intervals: readonly NativeMeasurementInterval
       if (shifted) break;
     }
 
-    representedDurationMs = shiftRecordingTime(representedDurationMs, shiftRecordingTime(representedEnd, -start));
+    if (representedEnd > start) represented.push({ start, end: representedEnd });
     first = limit;
   }
 
-  return { value: windowCount ? Math.pow(fourthSum / windowCount, 0.25) : null, fourthSum, windowCount, representedDurationMs };
+  return { value: windowCount ? Math.pow(fourthSum / windowCount, 0.25) : null, fourthSum, windowCount, representedDurationMs: activeRecordingDurationMs(represented) };
 }

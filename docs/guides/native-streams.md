@@ -186,10 +186,10 @@ assessed from the complete independent originals before cropping. Retained gener
 distance when coordinates are excluded; an independently edited speed cannot substitute for that evidence. Editing a generated
 distance stream makes its new values an independent counter. Complete counter assessments are rechecked on reopening, including after a
 whole-window crop. All counter associations bind the encoded original native observations and any retained generated fallback
-movement. A crop that cannot reconstruct credible movement from its retained inputs fails atomically. Located timer duration and moving duration share
-the same exact sum of their supported intervals. Native swimming summaries distinguish a generated cycle-and-timer stroke-rate
-estimate from independent recorded cadence, so movement edits refresh the former and retain recorded sensor authority even after
-selective reopening.
+movement. A crop that cannot reconstruct credible movement from its retained inputs fails atomically. Located timer, moving and power coverage durations share
+the same exact sum of their supported intervals. Native swimming summaries distinguish cycle-and-timer estimates, activity lap
+aggregates and independent recorded cadence. Movement changes refresh dependent estimates and lap aggregates, and retained
+recorded sensor authority survives selective reopening.
 
 Cloning preserves independently applicable source statistics, calibration, original recordings, recorded intervals, laps,
 lengths and timer events. A merged event independently owns its cloned activities. Each keeps its native timeline and original

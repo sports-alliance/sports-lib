@@ -1,5 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { isTimerEventType, timerEventTime } from '../../activities/timer-event-clock';
 import { DataStartEvent } from '../../data/data.start-event';
@@ -26,7 +26,8 @@ export interface PowerIntervals {
 /** Integrate each supported piece once. Join adjacent pieces for the duration
  * sum so subdivisions cannot accumulate artificial gaps or coverage. */
 function coverageWithin(timing: NativeMeasurementTiming, start: number, end: number, activeDuration: number, scoringDurationSeconds = 0) {
-  let covered = 0, energy = 0, previousStart = 0, previousEnd = -Infinity;
+  let energy = 0, previousStart = 0, previousEnd = -Infinity;
+  const runs: RecordingWindow[] = [];
   const intervals = timing.intervals;
 
   for (let index = firstOverlappingSegment(intervals, start); index < intervals.length && intervals[index].start < end; index++) {
@@ -37,15 +38,16 @@ function coverageWithin(timing: NativeMeasurementTiming, start: number, end: num
     energy += interval.sample.value! * shiftRecordingTime(right, -left);
 
     if (previousEnd !== left) {
-      if (Number.isFinite(previousEnd)) covered = shiftRecordingTime(covered, shiftRecordingTime(previousEnd, -previousStart));
+      if (Number.isFinite(previousEnd)) runs.push({ start: previousStart, end: previousEnd });
       previousStart = left;
     }
 
     previousEnd = right;
   }
 
-  if (Number.isFinite(previousEnd)) covered = shiftRecordingTime(covered, shiftRecordingTime(previousEnd, -previousStart));
+  if (Number.isFinite(previousEnd)) runs.push({ start: previousStart, end: previousEnd });
 
+  const covered = activeRecordingDurationMs(runs);
   const durationSeconds = Math.max(secondsFromMilliseconds(activeDuration), scoringDurationSeconds);
   const coveredDurationSeconds = secondsFromMilliseconds(covered);
 
@@ -82,16 +84,16 @@ export function powerIntervals(activity: ActivityInterface): PowerIntervals {
 /** Lap queries reuse the full activity timing; only locally overlapping pieces
  * and active time are clipped, with no second period inference at a lap edge. */
 export function powerCoverageWithin(power: PowerIntervals, range: RecordingWindow): PowerCoverage {
-  let activeDuration = 0;
+  const active: RecordingWindow[] = [];
 
   if (range.end <= range.start) return coverageWithin(power.timing, range.start, range.start, 0).coverage;
 
   for (let index = firstOverlappingSegment(power.active, range.start); index < power.active.length && power.active[index].start < range.end; index++) {
     const segment = power.active[index];
-    activeDuration = shiftRecordingTime(activeDuration, shiftRecordingTime(Math.min(segment.end, range.end), -Math.max(segment.start, range.start)));
+    active.push({ start: Math.max(segment.start, range.start), end: Math.min(segment.end, range.end) });
   }
 
-  return coverageWithin(power.timing, range.start, range.end, activeDuration).coverage;
+  return coverageWithin(power.timing, range.start, range.end, activeRecordingDurationMs(active)).coverage;
 }
 
 /** Activity and lap extrema use the same resolved original ownership, active

@@ -210,7 +210,7 @@ its protected original grid. Custom caching retains at most four views of at mos
 larger than that is served without retention. Replacement invalidates cached views and legacy interval weights.
 
 Standalone `stream.toJSON()` retains its historical shape and is a projected, lossy representation of a manually created
-native stream. Use `stream.toJSON({ format: 'native' })` for schema version 1 recording data and reopen it with `EventImporterJSON.getStreamFromJSON`. Native data values retain their own timestamps, identities, validity, original source metadata and current revision. Any source-specific compatibility projection is labelled separately; active filters and prepared display fills are omitted. Raw IBI preserves its beat-ending clock or historical cumulative timing rather than becoming a regular chart. Native power scoring uses original measurement support. GPX route calculation semantics retain their established behavior.
+native stream. Use `stream.toJSON({ format: 'native' })` for schema version 1 recording data and reopen it with `EventImporterJSON.getStreamFromJSON`. Native data values retain their own timestamps, identities, validity, original source metadata and current revision. Any source-specific compatibility projection is labelled separately; active filters and prepared display fills are omitted. Raw IBI preserves its beat-ending clock or historical cumulative timing rather than becoming a regular chart. Native power scoring uses original measurement support. Legacy grid power extrema retain the rounded closing slot on an active endpoint, without extending measurement duration. GPX route calculation semantics retain their established behavior.
 
 
 ### Activity and event JSON

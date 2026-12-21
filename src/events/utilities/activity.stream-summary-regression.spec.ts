@@ -21,6 +21,7 @@ import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataLegStiffness } from '../../data/data.leg-stiffness';
 import { DataNumberOfSatellites } from '../../data/data.number-of-satellites';
 import { DataPower } from '../../data/data.power';
+import { DataStopEvent } from '../../data/data.stop-event';
 import { DataPaceAvg } from '../../data/data.pace-avg';
 import { DataSwimPaceAvg, DataSwimPaceAvgMinutesPer100Yard } from '../../data/data.swim-pace-avg';
 import {
@@ -397,6 +398,22 @@ describe('lap stream-summary derivation', () => {
     expect(lap.getStat(DynamicDataLoader.dataTypeMinDataType[DataPower.type])?.getValue()).toBe(3);
     expect(lap.getStat(DynamicDataLoader.dataTypeMaxDataType[DataPower.type])?.getValue()).toBe(100);
     expect(lap.getStat(DynamicDataLoader.dataTypeAvgDataType[DataPower.type])?.getValue()).toBe(3.8);
+  });
+
+  it.each([false, true])('excludes foreign or paused closing observations from endpoint extrema (native=%s)', native => {
+    const activity = new Activity(new Date(0), new Date(4500), ActivityTypes.Running, new Creator('Synthetic'), defaultOptions);
+    const lap = new Lap(new Date(2000), activity.endDate, 1, LapTypes.Manual);
+    const values = [1, 2, 3, 4, 5, 100];
+
+    activity.addLap(lap);
+    activity.addStream(native ? Stream.fromSamples(DataPower.type, values.map((value, index) => ({ time: index * 1000, value }))) : new Stream(DataPower.type, values));
+
+    if (!native) activity.addEvent(new DataStopEvent(4.25));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    expect(activity.getStat(DynamicDataLoader.dataTypeMaxDataType[DataPower.type])?.getValue()).toBe(5);
+    expect(lap.getStat(DynamicDataLoader.dataTypeMaxDataType[DataPower.type])?.getValue()).toBe(5);
+    expect(ActivityUtilities.getPowerCoverage(activity).coveredDurationSeconds).toBe(native ? 4.5 : 4.25);
+    expect(ActivityUtilities.getPowerCoverage(activity).observedWorkKilojoules).toBe(native ? 0.0125 : 0.01125);
   });
 
   it('calculates overlapping laps independently', () => {

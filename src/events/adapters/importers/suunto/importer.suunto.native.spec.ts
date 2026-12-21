@@ -594,11 +594,11 @@ it('clears a closing display overlay on independent attachment but preserves sta
   }
 });
 
-it.each([false,true])('orders precise pause events identically in either file order (multisport=%s)', async multisport=>{
+it.each([[false, false], [true, false], [false, true], [true, true]])('orders precise pause events identically in either file order (multisport=%s, corroborated pre-pause=%s)', async (multisport, corroborated)=>{
   const pause=record(1000,{TimeISO8601:'2026-01-01T10:00:01.000100Z',Events:[{Pause:{State:true}}]});
   const resume=record(1000,{TimeISO8601:'2026-01-01T10:00:01.000600Z',Events:[{Pause:{State:false}}]});
 
-  const fixture=(reverse:boolean)=>source([activityStart(0),record(0,{Power:200}),record(1000,{Power:200}),...(reverse?[resume,pause]:[pause,resume]),
+  const fixture=(reverse:boolean)=>source([activityStart(0),record(0,{Power:200}),...(corroborated?[250,500,750].map(ms=>record(ms,{Power:200})):[]),record(1000,{Power:200}),...(reverse?[resume,pause]:[pause,resume]),
     ...(multisport?[activityStart(2000,2)]:[]),record(2000,{Power:200}),record(3000,{Power:200}),record(4000,{Power:200}),stop(5000)],6);
 
   for(const include of [undefined,[DataPower.type]]){
@@ -609,8 +609,15 @@ it.each([false,true])('orders precise pause events identically in either file or
     for(let i=0;i<ordered.length;i++){
       const a=ActivityUtilities.getPowerCoverage(ordered[i]),b=ActivityUtilities.getPowerCoverage(reversed[i]);
       expect(b).toEqual(a);
-      expect(b.coverageRatio).toBeCloseTo(1,4);
-      expect(b.observedWorkKilojoules).toBeCloseTo((multisport?i===0?2:3:5)*0.2,3);
+      // A lone pre-pause interval does not establish a native period. The
+      // additional quarter-second observations independently corroborate it.
+      const prePause = corroborated ? 1.0001 : 0;
+      const supported = multisport ? i === 0 ? prePause : 3 : prePause + 3;
+      const active = multisport ? i === 0 ? 1.9995 : 3 : 4.9995;
+      expect(b.coveredDurationSeconds).toBeCloseTo(supported, 9);
+      expect(b.durationSeconds).toBeCloseTo(active, 9);
+      expect(b.coverageRatio).toBeCloseTo(supported / active, 9);
+      expect(b.observedWorkKilojoules).toBeCloseTo(supported * 0.2, 9);
     }
   }
 });

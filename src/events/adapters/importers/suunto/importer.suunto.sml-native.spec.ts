@@ -295,7 +295,7 @@ it.each([false,true])('keeps independently located pauses when contradictory sta
       expect(activity.getAllEvents().map(value=>[value.timestamp,value.getType()])).toEqual([[1.000125,DataStopEvent.type],[3.000125,DataStartEvent.type]]);
       expect(native(activity,DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual([{start:1000.125,end:3000.125}]);
       expect(activity.getTimer()?.getValue()).toBeCloseTo(4);
-      expect(ActivityUtilities.getPowerCoverage(activity).observedWorkKilojoules).toBeCloseTo(0.8);
+      expect(ActivityUtilities.getPowerCoverage(activity)).toMatchObject({ coveredDurationSeconds: 3, observedWorkKilojoules: 0.6 });
     }
   }
 });

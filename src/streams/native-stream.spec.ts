@@ -724,7 +724,7 @@ describe('M1 maintainer review regressions', () => {
     expect(stroke.getData()[0]).toBe(50);
   });
 
-  it('separates invalid finite power from zero and ordinary occupancy in both layouts', () => {
+  it.each([false, true])('separates invalid finite power from zero and occupancy with independent support=%s', explicit => {
     for (const [invalidTime, missingTime] of [
       [1000, 2000],
       [1125, 2000]
@@ -732,7 +732,7 @@ describe('M1 maintainer review regressions', () => {
       const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
 
       const stream = Stream.fromSamples('Power', [
-        { time: 0, value: 0 },
+        { time: 0, value: 0, evidence: explicit ? { interval: { direction: 'starting', durationMs: 1000 } } : undefined },
         { time: invalidTime, value: 999, validity: 'invalid' },
         { time: missingTime, value: null }
       ]);
@@ -742,8 +742,8 @@ describe('M1 maintainer review regressions', () => {
       expect(stream.getData()).toEqual([0, null, null]);
       expect(activity.generateTimeStream().getData()).toEqual([0, null, null, null]);
       expect(ActivityUtilities.getPowerCoverage(activity)).toMatchObject({
-        coveredDurationSeconds: 1,
-        observedAveragePowerWatts: 0
+        coveredDurationSeconds: explicit ? 1 : 0,
+        observedAveragePowerWatts: explicit ? 0 : null
       });
       stream.useFilter({
         filterData: values => {
@@ -753,7 +753,7 @@ describe('M1 maintainer review regressions', () => {
         }
       });
       expect(activity.generateTimeStream().getData()).toEqual([0, null, null, null]);
-      expect(ActivityUtilities.getPowerCoverage(activity).coveredDurationSeconds).toBe(1);
+      expect(ActivityUtilities.getPowerCoverage(activity).coveredDurationSeconds).toBe(explicit ? 1 : 0);
     }
   });
 

@@ -171,6 +171,22 @@ function cropEvents(activity: ActivityInterface, window: RecordingWindow, clock:
   return retained;
 }
 
+/** Install whole-source timing after stream replacement invalidates former
+ * destination results. The copied stats keep their independent/generated authority. */
+function copyTransferredTiming(source: ActivityInterface, target: ActivityInterface): void {
+  for (const type of TIMING_STAT_TYPES) {
+    const stat = source.getStat(type);
+    target.removeStat(type);
+
+    if (stat) {
+      const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copySerializableMetadata(stat.toJSON()[type]));
+      target.addStat(copy);
+
+      if (isGeneratedStat(source, type)) markGeneratedStat(target, type, copy, generatedStatOwnership(source)?.get(type)?.method);
+    }
+  }
+}
+
 function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform) {
   const retainSource = prepareSourceEvidence(source, transform), retainFill = prepareImportedFillTimes(source, transform);
   const retainOwnership = prepareLifecycleCalculationState(source, transform);
@@ -182,6 +198,8 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
     retainSource(target);
     retainFill(target);
     retainOwnership(target, terminal, clone);
+
+    if (whole && !clone && source !== target) copyTransferredTiming(source, target);
     journalWeakMap(fileFunctionalThresholdPower, target);
     journalWeakMap(fileHeartRateCalibration, target);
     journalWeakMap(fileActiveDuration, target);
@@ -557,18 +575,6 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
       fileActiveDuration.delete(target);
       target.setAllEvents(events);
       target.setDiveSourceRecords(source.getDiveSourceRecords());
-
-      for (const type of TIMING_STAT_TYPES) {
-        const stat = source.getStat(type);
-        target.removeStat(type);
-
-        if (stat) {
-          const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copySerializableMetadata(stat.toJSON()[type]));
-          target.addStat(copy);
-
-          if (isGeneratedStat(source, type)) markGeneratedStat(target, type, copy, generatedStatOwnership(source)?.get(type)?.method);
-        }
-      }
     }
   }, () => {
     evidence(target, to.end, false, whole);

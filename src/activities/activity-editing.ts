@@ -413,15 +413,20 @@ export function croppedMovementOutputs(activity: ActivityInterface,
   return { replaceStreams, refreshFamilies, retainFamilies };
 }
 
-/** Recompute dependent summaries on retained whole laps from the same source
- * decision that selected their changed or safely clipped recording support. */
-export function invalidateCroppedMovementSummaries(activity: ActivityInterface, decision: CroppedMovementDecision): void {
-  if (!decision.refreshFamilies.size) return;
-  const affected = affectedStreamAndStatTypes(decision.refreshFamilies).types;
+/** Invalidate exactly the affected generated summaries for a replacement
+ * family, respecting other retained movement dependencies. */
+function invalidateMovementSummaries(targets: readonly StatsClassInterface[], { refreshFamilies, retainFamilies }: Pick<CroppedMovementDecision, 'refreshFamilies' | 'retainFamilies'>): void {
+  if (!refreshFamilies.size) return;
+  const affected = affectedStreamAndStatTypes(refreshFamilies).types;
 
-  for (const lap of activity.getLaps()) for (const type of affected) {
-    if (!decision.retainFamilies.some(family => movementSummaryFields(family).includes(type))) removeGeneratedStat(lap, type);
+  for (const target of targets) for (const type of affected) {
+    if (!retainFamilies.some(family => movementSummaryFields(family).includes(type))) removeGeneratedStat(target, type);
   }
+}
+
+/** A crop also replaces generated summaries on complete retained laps. */
+export function invalidateCroppedMovementSummaries(activity: ActivityInterface, decision: CroppedMovementDecision): void {
+  invalidateMovementSummaries(activity.getLaps(), decision);
 }
 
 function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState): string | undefined {
@@ -588,8 +593,16 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     const owner = state(target);
     retainInstructions(target, clone);
     const incomingGenerated = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
-    owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated);
+    const transfer = clone || source === target ? undefined : transferredMovementOwnership(target, owner, movement, incomingGenerated);
+    owner.movement = transfer ? transfer.ownership : movement;
     owner.generatedStreams = incomingGenerated;
+
+    if (transfer?.replacedFamilies.size) {
+      const refreshFamilies = transfer.replacedFamilies;
+      const retainFamilies = movementSourceDecisions(target, owner).families.flatMap(item => item.retain && !refreshFamilies.has(item.family) ? [item.family] : []);
+
+      invalidateMovementSummaries([target, ...target.getLaps(), ...parents(target)], { refreshFamilies, retainFamilies });
+    }
 
     if (clone || source === target) owner.summaryOnlySpeed = summaryOnlySpeed;
     owner.rrHeartRateSelected = selected;

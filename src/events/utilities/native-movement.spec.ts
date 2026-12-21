@@ -17,7 +17,7 @@ import { DataDistance } from '../../data/data.distance';
 import { DataGNSSDistance } from '../../data/data.gnss-distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
-import { DataSpeed } from '../../data/data.speed';
+import { DataSpeed, DataSpeedKilometersPerHour } from '../../data/data.speed';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataSpeedMax } from '../../data/data.speed-max';
 import { DataSpeedMin } from '../../data/data.speed-min';
@@ -3098,5 +3098,63 @@ it.each([DataDistance.type, DataGNSSDistance.type])('keeps the original source b
     reopened.cropPrecise({ start: 0, end: 3000 });
     expect(reopened.getStat(type)?.getValue()).toBe(4);
     expect(samples(reopened, type).filter(sample => sample.evidence?.discontinuityBefore).map(sample => sample.id)).toEqual([1]);
+  }
+});
+
+it.each([false, true].flatMap(partial => [false, true].map(supplied => ({ partial, supplied }))))('retires detached generated speed summaries on unit replacement (partial=$partial, supplied=$supplied)', ({ partial, supplied }) => {
+  const source = activity(4000), target = activity(partial ? 6000 : 4000);
+  source.parseOptions!.generateUnitStreams = true;
+  source.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i }))));
+  target.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: partial ? 7 : 5 }, (_, i) => ({ time: i * 1000, value: i * 4 }))));
+  target.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: 0, value: 125 }, { time: 4000, value: 125 }]));
+  target.addLap(new Lap(new Date(0), target.endDate, 1, LapTypes.Manual));
+  generate(source);
+  generate(target);
+
+  if (supplied) {
+    target.addStat(new DataSpeedAvg(4));
+    target.getLaps()[0].addStat(new DataSpeedAvg(4));
+  }
+
+  const unitOnly = EventImporterJSON.getActivityFromJSON(source.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeedKilometersPerHour.type] } }));
+  const selected = EventImporterJSON.getActivityFromJSON(target.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+  selected.transferStreamsFrom(unitOnly, { alignment: partial ? { offsetMs: 1000 } : 'relative' });
+  let candidate: ActivityInterface = selected;
+
+  for (let round = 0; round < 3; round++) {
+    expect(samples(candidate, DataSpeedKilometersPerHour.type).every(sample => sample.value === 3.6)).toBe(true);
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 4 : undefined);
+    expect(candidate.getLaps()[0].getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 4 : undefined);
+    expect(candidate.getStat(DataDistance.type)?.getValue()).toBe(partial ? 24 : 16);
+    candidate = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+  }
+});
+
+it.each([false, true])('installs incoming calculated or supplied moving time after removed target streams invalidate their summaries (supplied=%s)', supplied => {
+  const source = activity(4000);
+  source.addStream(Stream.fromSamples(DataSpeed.type, Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: 2 }))));
+  source.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: 0, value: 125 }, { time: 4000, value: 125 }]));
+  generate(source);
+
+  if (supplied) source.addStat(new DataMovingTime(3));
+  const hrOnly = EventImporterJSON.getActivityFromJSON(source.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  for (const withSpeed of [false, true]) {
+    const target = activity(4000);
+    target.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: 0, value: 125 }, { time: 4000, value: 125 }]));
+
+    if (withSpeed) target.addStream(Stream.fromSamples(DataSpeed.type, [{ time: 0, value: 3 }, { time: 1000, value: 0 }, { time: 4000, value: 0 }]));
+    generate(target);
+    target.transferStreamsFrom(hrOnly, { alignment: 'relative' });
+    let candidate: ActivityInterface = target;
+
+    for (let round = 0; round < 3; round++) {
+      expect(candidate.getStat(DataMovingTime.type)?.getValue()).toBe(supplied ? 3 : 4);
+      expect(candidate.getStat(DataSpeedAvg.type)).toBeUndefined();
+      candidate = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+    }
   }
 });

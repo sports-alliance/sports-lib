@@ -120,7 +120,7 @@ export function reconcileMovementOwnership(ownership: MovementOwnership | undefi
  * for incoming measurements or calculated recording outputs. A source's
  * detached summary alone cannot become destination measurement ownership. */
 export function transferredMovementOwnership(activity: ActivityInterface, owner: MovementOwner, incoming: MovementOwnership | undefined,
-  generated: ReadonlySet<string>): MovementOwnership | undefined {
+  generated: ReadonlySet<string>) {
   const streams = activity.getAllStreams(), attached = new Set(streams.map(stream => stream.type));
   const actualInputs = independentMovementInputs(streams, generated);
   const surviving = generatedMovementFamilies(activity, owner);
@@ -159,7 +159,7 @@ export function transferredMovementOwnership(activity: ActivityInterface, owner:
 
   for (const type of actualInputs) independent.add(type);
 
-  return reconcileMovementOwnership(combined, { families, independent, actualInputs });
+  return { ownership: reconcileMovementOwnership(combined, { families, independent, actualInputs }), replacedFamilies: incomingOutputs };
 }
 
 /** Own-source associations that can be retained during selection or persisted

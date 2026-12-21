@@ -302,8 +302,13 @@ it.each([false, true])('preserves ordinary provenance but finds the genuinely co
   const options = { effectiveDate: '1970-01-02' };
 
   expect(buildPowerDurationEnvelope([source], options).rejectedShortPowerSpikePointCount).toBe(3);
-  expect(buildPowerDurationEnvelope([{ ...source, powerCapacityWitness: witness }], options).rejectedShortPowerSpikePointCount).toBe(0);
-  expect(buildPowerDurationEnvelope([{ ...source, powerCapacityWitness: { ...witness!, curve: [876, witness!.curve[1], witness!.curve[2]] } }], options).rejectedShortPowerSpikePointCount).toBe(3);
+  expect(buildPowerDurationEnvelope([{ ...source, activity: a }], options).rejectedShortPowerSpikePointCount).toBe(0);
+  const detached = { ...source, powerCapacityWitness: witness };
+  const unrelated = burstActivity(reversed ? genuine : spike, reversed ? spike : genuine);
+
+  generate(unrelated);
+  expect(buildPowerDurationEnvelope([detached], options).rejectedShortPowerSpikePointCount).toBe(3);
+  expect(buildPowerDurationEnvelope([{ ...source, activity: unrelated }], options).rejectedShortPowerSpikePointCount).toBe(3);
   const json = JSON.parse(JSON.stringify(a.toJSON()));
   const restored = EventImporterJSON.getActivityFromJSON(json);
   const selected = EventImporterJSON.getActivityFromJSON(json, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
@@ -314,6 +319,7 @@ it.each([false, true])('preserves ordinary provenance but finds the genuinely co
   const summary = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON())));
 
   expect(summary.getCalculationEvidence!()?.powerCapacityWitness).toEqual(witness);
+  expect(buildPowerDurationEnvelope([{ ...source, powerCurve: summary.powerCurve!.getValue(), activity: summary }], options).rejectedShortPowerSpikePointCount).toBe(0);
   const transferred = new Activity(new Date(0), new Date(12000), ActivityTypes.Cycling, new Creator('Synthetic'));
 
   transferred.transferStreamsFrom(a);
@@ -328,10 +334,17 @@ it.each([false, true])('preserves ordinary provenance but finds the genuinely co
 
   native.updateSample!(id, 799);
   expect(a.getCalculationEvidence()?.powerCapacityWitness).toBeUndefined();
+  expect(buildPowerDurationEnvelope([{ ...source, activity: a }], options).rejectedShortPowerSpikePointCount).toBe(3);
   a.recalculate();
   expect(curve(a, [1, 2, 3]).map(point => point.power)).toEqual(witness!.curve);
   expect(a.getCalculationEvidence()?.powerCapacityWitness).toBeUndefined();
   expect(restored.getCalculationEvidence!()?.powerCapacityWitness).toEqual(witness);
+  expect(buildPowerDurationEnvelope([{ ...source, powerCurve: a.powerCurve!.getValue(), activity: a }], options).rejectedShortPowerSpikePointCount).toBe(3);
+  const summaryCurve = summary.powerCurve!.getValue();
+
+  summary.getAllEvents().push(new DataStopEvent(11.5));
+  expect(summary.getCalculationEvidence!()?.powerCapacityWitness).toBeUndefined();
+  expect(buildPowerDurationEnvelope([{ ...source, powerCurve: summaryCurve, activity: summary }], options).rejectedShortPowerSpikePointCount).toBe(3);
 });
 
 it('rejects a stronger spike, an apparent rounded tie, and a single dominant original', () => {

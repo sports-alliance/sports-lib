@@ -487,3 +487,19 @@ it.each([undefined, [DataHeartRate.type]])('preserves both authoritative elapsed
     }
   }
 });
+
+it('retains the synthetic independent sparse TCX peak across exact one-, two- and three-second windows', async () => {
+  const seconds = (value: number) => value.toFixed(3).padStart(6, '0');
+
+  const rows = [...Array.from({ length: 10 }, (_, index) => [index * 1.5, 100]), [15, 748], [16.5, 692], [17.5, 494], [19, 90],
+    ...Array.from({ length: 10 }, (_, index) => [22 + index * 1.5, 100])];
+
+  const laps = [lap('00', track(...rows.map(([time, watts]) => point(seconds(time), power(watts)))))];
+
+  for (const include of [undefined, [DataPower.type]]) {
+    const recorded = await activity(laps, include);
+    const curve = ActivityUtilities.calculateMeanMaxPower(recorded, [1, 2, 3]).toJSON().PowerCurve;
+
+    expect(curve.map(item => item.power)).toEqual([748, 734, 687]);
+  }
+});

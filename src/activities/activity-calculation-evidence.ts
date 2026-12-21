@@ -70,6 +70,8 @@ export interface NativePowerCapacityWitness {
   readonly contributions: readonly PowerWitnessContribution[];
   /** Exact common time unit and successive clipped support boundaries (integer strings). */
   readonly exactSupport?: { readonly unitsPerMs: string; readonly boundaries: readonly string[] };
+  /** Located active support when the winning-window proof was calculated. */
+  readonly activeSegments?: readonly Readonly<RecordingWindow>[];
 }
 
 /** Persisted calculation inputs. O11 witnesses retain the original contributors and exact calculation support. */
@@ -182,13 +184,11 @@ export function calculatePowerCapacityWitness(activity: ActivityInterface, timin
   const window = corroboratedPowerWindow(timing, anchors[0]);
 
   return window && { evidenceVersion: 1, policyVersion: 1, activityStartDate: +activity.startDate, timeline: recordingTimeline(activity),
-    recordingRevision: stream.getRecordingRevision(), curve: [anchors[0]!, anchors[1]!, anchors[2]!], durationMs: 1000, ...window };
+    recordingRevision: stream.getRecordingRevision(), curve: [anchors[0]!, anchors[1]!, anchors[2]!], durationMs: 1000, activeSegments: activeRecordingSegments(activity), ...window };
 }
 
 function copyProofContribution(item: PowerWitnessContribution): PowerWitnessContribution {
   const { id, time, watts, origin, sourceId, sensorId, segmentId, sourceRecordId, observationIndex, resolvedTime, curveWatts, start, end } = item;
-
-  if (sourceId !== undefined && String(sourceId) !== sourceId || sensorId !== undefined && String(sensorId) !== sensorId || segmentId !== undefined && !validSampleId(segmentId)) throw new RangeError('Invalid power witness source');
 
   return Object.freeze({ id, time, watts, origin, sourceId, sensorId, segmentId, sourceRecordId, observationIndex, resolvedTime, curveWatts, start, end });
 }
@@ -198,6 +198,7 @@ function copyExactWitness(activity: ActivityInterface, witness: NativePowerCapac
   const contributions = Object.freeze(witness.contributions.map(copyProofContribution));
   const support = witness.exactSupport!;
   const exactSupport = Object.freeze({ unitsPerMs: support.unitsPerMs, boundaries: Object.freeze([...support.boundaries]) });
+  const activeSegments = copyRanges(witness.activeSegments!, recordingTimeline(activity));
   const stream = activity.getAllStreams().find(item => item.type === DataPower.type);
 
   if (stream) {
@@ -213,27 +214,37 @@ function copyExactWitness(activity: ActivityInterface, witness: NativePowerCapac
 
   return Object.freeze({ evidenceVersion: witness.evidenceVersion, policyVersion: witness.policyVersion, activityStartDate: witness.activityStartDate,
     timeline: Object.freeze({ ...recordingTimeline(activity) }), recordingRevision: witness.recordingRevision,
-    curve: Object.freeze([witness.curve[0], witness.curve[1], witness.curve[2]] as const), start: witness.start, durationMs: witness.durationMs, contributions, exactSupport });
+    curve: Object.freeze([witness.curve[0], witness.curve[1], witness.curve[2]] as const), start: witness.start, durationMs: witness.durationMs, contributions, exactSupport, activeSegments });
 }
 
-function copyWitness(activity: ActivityInterface, witness: NativePowerCapacityWitness): NativePowerCapacityWitness {
+function validateWitnessAssociation(activity: ActivityInterface, witness: NativePowerCapacityWitness): void {
   requireJSONRecord(witness);
   const { evidenceVersion, policyVersion, activityStartDate, recordingRevision, timeline, start, durationMs } = witness;
   const clock = recordingTimeline(activity);
   requireJSONRecord(timeline);
   requireJSONArray(witness.curve, 3);
-  const curve = activity.powerCurve ?? activity.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
-  const points = curve?.getValue();
+  const curves = [activity.powerCurve, activity.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)].filter(curve => curve !== undefined);
   requireJSONArray(witness.contributions);
   const end = witness.exactSupport ? witness.contributions[witness.contributions.length - 1]?.end : start + durationMs;
 
   if (evidenceVersion !== 1 || policyVersion !== 1 || activityStartDate !== +activity.startDate || !validRevision(recordingRevision) ||
     timeline.start !== clock.start || timeline.end !== clock.end || timeline.originFractionMs !== clock.originFractionMs || durationMs !== 1000 ||
     !validRange({ start, end }, clock) || witness.curve.length !== 3 || witness.curve.some((watts, index) => !Number.isFinite(watts) || watts < 0 ||
-      !points?.some(point => point.duration.getValue() === index + 1 && point.power.getValue() === watts))) throw new RangeError('Invalid or stale power-capacity witness');
+      (!curves.length || curves.some(curve => !curve!.getValue().some(point => point.duration.getValue() === index + 1 && point.power.getValue() === watts))))) throw new RangeError('Invalid or stale power-capacity witness');
 
-  if (!activeRecordingSegments(activity).some(segment => segment.start <= start && segment.end >= end)) throw new RangeError('Power witness crosses a timer pause');
+  const segments = activeRecordingSegments(activity);
+
+  if (!segments.some(segment => segment.start <= start && segment.end >= end)) throw new RangeError('Power witness crosses a timer pause');
   requireRecordingRevision(activity, { type: DataPower.type, revision: recordingRevision });
+
+  if (witness.exactSupport !== undefined && (!Array.isArray(witness.activeSegments) || witness.activeSegments.length !== segments.length ||
+    witness.activeSegments.some((segment, index) => !segment || segment.start !== segments[index].start || segment.end !== segments[index].end))) throw new RangeError('Stale power-capacity timer association');
+}
+
+function copyWitness(activity: ActivityInterface, witness: NativePowerCapacityWitness): NativePowerCapacityWitness {
+  validateWitnessAssociation(activity, witness);
+  const { evidenceVersion, policyVersion, activityStartDate, recordingRevision, start, durationMs } = witness;
+  const clock = recordingTimeline(activity);
 
   if (witness.exactSupport !== undefined) return copyExactWitness(activity, witness);
   const power = activity.getAllStreams().find(stream => stream.type === DataPower.type);
@@ -292,7 +303,11 @@ export function calculationEvidence(activity: ActivityInterface): ActivityCalcul
   if (!evidence?.powerCapacityWitness) return evidence;
 
   try {
-    copyWitness(activity, evidence.powerCapacityWitness);
+    // A stored exact proof was checked against its full original recording at
+    // admission. Immutable support, the current recording revision and located
+    // timer/curve association suffice for subsequent reads.
+    if (evidence.powerCapacityWitness.exactSupport) validateWitnessAssociation(activity, evidence.powerCapacityWitness);
+    else copyWitness(activity, evidence.powerCapacityWitness);
 
     return evidence;
   } catch (_error) {

@@ -1,6 +1,8 @@
 import { ActivityTypesHelper, type ActivityTypes } from '../../activities/activity.types';
-import type { NativePowerCapacityWitness } from '../../activities/activity-calculation-evidence';
-import { capacitySpikeAnchors, validPowerCapacityProof } from './power-capacity-proof';
+import type { ActivityInterface } from '../../activities/activity.interface';
+import { calculationEvidence } from '../../activities/activity-calculation-evidence';
+import { DataPowerCurve, type DataPowerCurvePoint } from '../../data/data.power-curve';
+import { capacitySpikeAnchors } from './power-capacity-proof';
 import type { PowerCurveSampleLike } from './power-curve-sampling';
 import type { ThreeParameterCriticalPowerModel } from './three-dimensional-impulse-response';
 
@@ -45,8 +47,9 @@ export interface DatedActivityPowerCurve {
   date: string;
   /** Mean-max power points for this activity. */
   powerCurve: readonly PowerCurveSampleLike[];
-  /** Optional qualifying native evidence associated with this activity and curve. */
-  powerCapacityWitness?: NativePowerCapacityWitness;
+  /** Optional owning activity. Supply its current powerCurve.getValue() as
+   * powerCurve to permit validation of a native capacity witness. */
+  activity?: ActivityInterface;
 }
 
 /** Options shared by envelope construction and capacity fitting. */
@@ -446,7 +449,7 @@ function buildPowerDurationEnvelopeInternal(
           hasInvalidActivityType = true;
         }
 
-        const normalizedPoints = normalizePowerCurve(curveInput.powerCurve, date, curveInput.powerCapacityWitness);
+        const normalizedPoints = normalizePowerCurve(curveInput.powerCurve, date, activityType, curveInput.activity);
         rejectedPointCount += normalizedPoints.rejectedPointCount;
         rejectedShortPowerSpikePointCount += normalizedPoints.rejectedShortPowerSpikePointCount;
         const hasOnlyRejectedShortSpikePoints =
@@ -581,7 +584,7 @@ function normalizeActivityType(value: unknown): ActivityTypes | null {
   }
 }
 
-function normalizePowerCurve(pointsInput: readonly PowerCurveSampleLike[], date: string | null, witness?: NativePowerCapacityWitness): {
+function normalizePowerCurve(pointsInput: readonly PowerCurveSampleLike[], date: string | null, activityType: ActivityTypes | null, activity?: ActivityInterface): {
   points: readonly NormalizedCurvePoint[];
   rejectedPointCount: number;
   rejectedShortPowerSpikePointCount: number;
@@ -606,7 +609,7 @@ function normalizePowerCurve(pointsInput: readonly PowerCurveSampleLike[], date:
 
   const one = strongestByDuration.get(1), two = strongestByDuration.get(2), three = strongestByDuration.get(3);
 
-  const rejectedShortPowerSpikePointCount = capacitySpikeAnchors(one, two, three) && !qualifyingWitness(witness, date, [one!, two!, three!])
+  const rejectedShortPowerSpikePointCount = capacitySpikeAnchors(one, two, three) && !qualifyingWitness(activity, pointsInput, date, activityType, [one!, two!, three!])
     ? normalizedPoints.filter(point => point.durationSeconds <= 3).length
     : 0;
   return {
@@ -618,12 +621,17 @@ function normalizePowerCurve(pointsInput: readonly PowerCurveSampleLike[], date:
   };
 }
 
-function qualifyingWitness(witness: NativePowerCapacityWitness | undefined, date: string | null, anchors: readonly number[]): boolean {
-  if (!witness || !date) return false;
+function qualifyingWitness(activity: ActivityInterface | undefined, points: readonly PowerCurveSampleLike[], date: string | null, type: ActivityTypes | null,
+  anchors: readonly number[]): boolean {
+  if (!activity || !date || !type) return false;
 
   try {
-    return new Date(witness.activityStartDate).toISOString().slice(0, 10) === date && validPowerCapacityProof(witness) &&
-      witness.curve.every((watts, index) => watts === anchors[index]);
+    const curve = activity.powerCurve ?? activity.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
+
+    if (curve?.getValue() !== points || normalizeActivityType(activity.type) !== type || activity.startDate.toISOString().slice(0, 10) !== date) return false;
+    const witness = calculationEvidence(activity)?.powerCapacityWitness;
+
+    return !!witness?.exactSupport && witness.curve.every((watts, index) => watts === anchors[index]);
   } catch {
     return false;
   }

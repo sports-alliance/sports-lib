@@ -103,7 +103,7 @@ Each `DatedActivityPowerCurve` supplies:
 - one exact canonical activity type;
 - a UTC date in `YYYY-MM-DD` form;
 - one activity's mean-max power curve;
-- optionally, the activity's validated `getCalculationEvidence()?.powerCapacityWitness`.
+- optionally, the owning `activity`, with `powerCurve` taken directly from its `powerCurve.getValue()`.
 
 All sources must precede `effectiveDate`. Aliases are canonicalized, but distinct canonical types are never pooled.
 For example, `Cycling`, `Indoor Cycling`, `Running`, and `Rowing` require separate histories even when an application
@@ -142,9 +142,9 @@ separately in `rejectedShortPowerSpikePointCount`.
 Newly calculated default power curves include the 720-second point required by the sustained anchor policy. Their
 calculation applies the same isolated-sample safeguard to a copy of the input values; it never mutates the activity's
 power stream. The curve-level ratio check remains necessary because callers may supply historical curves without the
-continuous source stream. Evidence obtained with a native activity can accompany its curve through summary-only
-reconstruction and capacity fitting. Recordings, curve anchors and the UTC activity date must correspond to the
-witness; missing, stale or unqualified evidence retains the conservative ratio filter. This exception changes only
+continuous source stream. Supply the current owning activity to capacity fitting, including after trustworthy summary-only reconstruction.
+The fitter validates its retained evidence against the current recording revision, active timer support, UTC date
+and curve. Detached curves remain eligible for ordinary conservative filtering; missing, stale or unqualified evidence retains the conservative ratio filter. This exception changes only
 capacity anchor selection and has no direct effect on measured work, ordinary curves, FTP or strain formulas.
 
 `sourceCount` is the number of curves with at least one usable standard-duration anchor. It is not the number of

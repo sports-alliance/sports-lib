@@ -28,7 +28,7 @@ import { DataStrokeRate } from '../data/data.stroke-rate';
 import { ActivityTypes } from './activity.types';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat, speedDependentStreams } from './activity-edit-dependencies';
-import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, dependentMovementStream, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, independentMovementInputs, movementFamilies, movementSourceDecisions, movementSummaryFields, ownsMovementSource, reconcileMovementOwnership, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
+import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, dependentMovementStream, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, independentMovementInputs, movementFamilies, movementSourceDecisions, movementSummaryFields, ownsMovementSource, reconcileMovementOwnership, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
@@ -573,10 +573,11 @@ export function refreshEditedSuuntoHeartRate(activity: ActivityInterface): void 
 }
 
 /** Copy calculation ownership without sharing mutable state or retaining source activity objects. */
-export function prepareLifecycleCalculationState(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface, terminal: number, clone: boolean) => void {
+export function prepareLifecycleCalculationState(source: ActivityInterface, transform?: RecordingTransform) {
   const prior = states.get(source);
   const retainInstructions = prepareCalculationInstructions(source, transform);
   const generated = new Set(prior?.generatedStreams);
+  const refreshFamilies = transferredGeneratedMovementFamilies(source.getAllStreams(), generated);
   const changed = new Set(prior?.changed);
   const initialized = prior?.initialized ?? false, stale = prior?.stale ?? false;
   const selected = prior?.rrHeartRateSelected;
@@ -588,21 +589,24 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const unavailable = prior && unavailableMovementSource(source, prior);
   const pending = unavailable && timerSupportChange(prior?.lastTimerSupport, activityTimerSupportKey(source)) === 'duration' ? unavailable : undefined;
 
-  return (target, terminal, clone) => {
+  const retireTransferred = (target: ActivityInterface) => {
+    if (!refreshFamilies.size) return;
+    const owner = state(target);
+    const retainFamilies = movementSourceDecisions(target, owner).families.flatMap(item => item.retain && !refreshFamilies.has(item.family) ? [item.family] : []);
+
+    invalidateMovementSummaries([target, ...target.getLaps(), ...parents(target)], { refreshFamilies, retainFamilies });
+    const replacements = [...refreshFamilies];
+
+    for (const type of owner.generatedStreams) if (replacements.some(family => dependentMovementStream(family, type))) owner.generatedStreams.delete(type);
+  };
+
+  const restore = (target: ActivityInterface, terminal: number, clone: boolean) => {
     if (!clone && pending) throw new RangeError(pending);
     const owner = state(target);
     retainInstructions(target, clone);
     const incomingGenerated = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
-    const transfer = clone || source === target ? undefined : transferredMovementOwnership(target, owner, movement, incomingGenerated);
-    owner.movement = transfer ? transfer.ownership : movement;
+    owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated, refreshFamilies);
     owner.generatedStreams = incomingGenerated;
-
-    if (transfer?.replacedFamilies.size) {
-      const refreshFamilies = transfer.replacedFamilies;
-      const retainFamilies = movementSourceDecisions(target, owner).families.flatMap(item => item.retain && !refreshFamilies.has(item.family) ? [item.family] : []);
-
-      invalidateMovementSummaries([target, ...target.getLaps(), ...parents(target)], { refreshFamilies, retainFamilies });
-    }
 
     if (clone || source === target) owner.summaryOnlySpeed = summaryOnlySpeed;
     owner.rrHeartRateSelected = selected;
@@ -618,6 +622,8 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
       owner.changed = new Set(changed);
     }
   };
+
+  return { retireTransferred, restore };
 }
 
 /** A changed cropped interval must requalify the importer-selected HR source. */

@@ -115,24 +115,29 @@ export function reconcileMovementOwnership(ownership: MovementOwnership | undefi
   return sources.size || counter ? { sources, counter, policy } : undefined;
 }
 
+/** Actual incoming generated streams replace their associated output families. */
+export function transferredGeneratedMovementFamilies(streams: readonly StreamInterface[], generated: ReadonlySet<string>): Set<string> {
+  const families = new Set<string>();
+
+  for (const stream of streams) {
+    const family = movementFamily(stream.type);
+
+    if (family && generated.has(stream.type)) families.add(family);
+  }
+
+  return families;
+}
+
 /** A transfer has already removed or replaced the destination's actual inputs.
  * Preserve surviving generated families and attach source associations only
  * for incoming measurements or calculated recording outputs. A source's
  * detached summary alone cannot become destination measurement ownership. */
 export function transferredMovementOwnership(activity: ActivityInterface, owner: MovementOwner, incoming: MovementOwnership | undefined,
-  generated: ReadonlySet<string>) {
+  generated: ReadonlySet<string>, incomingOutputs: ReadonlySet<string>): MovementOwnership | undefined {
   const streams = activity.getAllStreams(), attached = new Set(streams.map(stream => stream.type));
   const actualInputs = independentMovementInputs(streams, generated);
   const surviving = generatedMovementFamilies(activity, owner);
   const sources = new Map(owner.movement?.sources);
-  const incomingOutputs = new Set<string>();
-
-  for (const stream of streams) {
-    const family = movementFamily(stream.type);
-
-    if (family && generated.has(stream.type)) incomingOutputs.add(family);
-  }
-
   let receivedGeography = false;
 
   for (const family of movementFamilies) {
@@ -159,7 +164,7 @@ export function transferredMovementOwnership(activity: ActivityInterface, owner:
 
   for (const type of actualInputs) independent.add(type);
 
-  return { ownership: reconcileMovementOwnership(combined, { families, independent, actualInputs }), replacedFamilies: incomingOutputs };
+  return reconcileMovementOwnership(combined, { families, independent, actualInputs });
 }
 
 /** Own-source associations that can be retained during selection or persisted

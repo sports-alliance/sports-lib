@@ -194,10 +194,10 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
   const evaluations = trainingStressScoreEvaluations.get(source), pool = recordedPoolHeartRate.has(source);
   const timing = timingReconstructionToJSON(source);
 
-  return (target: ActivityInterface, terminal: number, clone: boolean, whole: boolean): void => {
+  const restore = (target: ActivityInterface, terminal: number, clone: boolean, whole: boolean): void => {
     retainSource(target);
     retainFill(target);
-    retainOwnership(target, terminal, clone);
+    retainOwnership.restore(target, terminal, clone);
 
     if (whole && !clone && source !== target) copyTransferredTiming(source, target);
     journalWeakMap(fileFunctionalThresholdPower, target);
@@ -232,6 +232,8 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
 
     if (clone && evaluations) trainingStressScoreEvaluations.set(target, copySerializableMetadata(evaluations));
   };
+
+  return { retireTransferred: retainOwnership.retireTransferred, restore };
 }
 
 function preserveClosingDisplay(source: readonly StreamInterface[], target: ActivityInterface, index?: number): void {
@@ -297,7 +299,7 @@ export function cloneActivity(source: ActivityInterface): Activity {
   }
 
   preserveClosingDisplay(originals, target);
-  prepareEvidence(source)(target, clock.end, true, true);
+  prepareEvidence(source).restore(target, clock.end, true, true);
 
   return target;
 }
@@ -470,7 +472,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   };
 
   const finish = (): void => {
-    evidence(activity, duration, false, whole);
+    evidence.restore(activity, duration, false, whole);
 
     if (assessment !== undefined) recordCounterAssessment(activity, assessment, whole ? undefined : true);
 
@@ -570,6 +572,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
 
   atomicActivityEdit(target, () => {
     replaceActivityStreams(target, streams);
+    evidence.retireTransferred(target);
 
     if (events) {
       fileActiveDuration.delete(target);
@@ -577,7 +580,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
       target.setDiveSourceRecords(source.getDiveSourceRecords());
     }
   }, () => {
-    evidence(target, to.end, false, whole);
+    evidence.restore(target, to.end, false, whole);
 
     if (whole) {
       preserveClosingDisplay(originals, target, Math.round(to.end / 1000));

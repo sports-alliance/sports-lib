@@ -3188,3 +3188,43 @@ it.each([DataDistance.type, DataGNSSDistance.type])('recovers original counter b
     expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(opened.toJSON()))).getStat(type)?.getValue()).toBe(expected);
   }
 });
+
+it.each([DataSpeedKilometersPerHour.type, DataPace.type])('retires replaced speed before validating an incoming pause, preserving other detached requirements (%s)', type => {
+  const source = activity(4000);
+  source.parseOptions!.generateUnitStreams = true;
+  source.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i }))));
+  source.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+  generate(source);
+  const incoming = EventImporterJSON.getActivityFromJSON(source.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [type] } }));
+
+  for (const withDistance of [false, true]) for (const selective of [false, true]) {
+    const target = activity(4000);
+    target.addStream(Stream.fromSamples(DataSpeed.type, Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: 4 }))));
+    target.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: 0, value: 125 }, { time: 4000, value: 125 }]));
+
+    if (withDistance) target.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 4 }))));
+    generate(target);
+    const candidate = selective ? EventImporterJSON.getActivityFromJSON(target.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } })) : target;
+
+    if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+
+    if (withDistance && selective) {
+      const previous = candidate.toJSON();
+      expect(() => candidate.transferStreamsFrom(incoming, { alignment: 'relative' })).toThrow('requires the original native distance');
+      expect(candidate.toJSON()).toEqual(previous);
+      continue;
+    }
+
+    candidate.transferStreamsFrom(incoming, { alignment: 'relative' });
+    expect(candidate.getStat(DataSpeedAvg.type)).toBeUndefined();
+    expect(candidate.getStat(DataMovingTime.type)?.getValue()).toBe(2);
+    let opened: ActivityInterface = candidate;
+
+    for (let round = 0; round < 2; round++) {
+      opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(opened.toJSON())));
+      expect(opened.getStat(DataMovingTime.type)?.getValue()).toBe(2);
+      expect(opened.getStat(DataSpeedAvg.type)).toBeUndefined();
+      expect(samples(opened, type).every(sample => sample.value === (type === DataPace.type ? 1000 : 3.6))).toBe(true);
+    }
+  }
+});

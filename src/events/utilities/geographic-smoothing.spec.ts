@@ -6,6 +6,7 @@ import { EventImporterGPX } from '../adapters/importers/gpx/importer.gpx';
 import { Activity } from '../../activities/activity';
 import { ActivityParsingOptions, type GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
+import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
 import { DataDistance } from '../../data/data.distance';
 import { DataGNSSDistance } from '../../data/data.gnss-distance';
@@ -331,5 +332,46 @@ it.each(['raw', 0.05, 0.1] as const)('rejects effective timer changes atomically
       expect(pending.hasStaleCalculations()).toBe(true);
       expect(() => pending.recalculate()).toThrow('original native coordinates');
     }
+  }
+});
+
+
+it.each([0.05, 0.1] as const)('protects a genuine 400ms stationary hold beside dense noisy movement (%s)', policy => {
+  const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Running, new Creator('Synthetic'), options(policy));
+  const timing = { timestampPrecisionMs: 1, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 100, periodDenominator: 1 } };
+
+  const points = Array.from({ length: 51 }, (_, index) => {
+    const position = index >= 20 && index <= 24 ? 20 : index > 24 ? index - 4 : index;
+
+    return { time: index * 100, latitude: degrees(position % 2 ? .25 : -.25), longitude: degrees(position * .5), evidence: { acquisitionPosition: index } };
+  });
+
+  a.addStream(Stream.fromSamples(DataLatitudeDegrees.type, points.map(sample => ({ time: sample.time, value: sample.latitude, evidence: sample.evidence })), timing));
+  a.addStream(Stream.fromSamples(DataLongitudeDegrees.type, points.map(sample => ({ time: sample.time, value: sample.longitude, evidence: sample.evidence })), timing));
+  generate(a);
+  const speed = nativeSpeedRecording(a)!;
+  const still = speed.timing.intervals.filter(interval => interval.start >= 2000 && interval.end <= 2400);
+
+  expect(still).toHaveLength(4);
+  expect(still.map(interval => interval.sample.value)).toEqual([0, 0, 0, 0]);
+  expect(nativeGeographicDistance(a, { start: 2000, end: 2400 })).toBe(0);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(nativeGeographicDistance(reopened, { start: 2000, end: 2400 })).toBe(0);
+});
+
+it.each(['raw', 0.05, 0.1] as const)('integrates the same full selected path for native and Date subranges (%s)', policy => {
+  const a = noisy(.5, policy, true);
+
+  setRecordingTimeline(a, { start: 0, end: 10000, originFractionMs: .375 });
+  generate(a);
+  const speed = nativeSpeedRecording(a)!;
+
+  for (const [start, end] of [[125, 1875], [200, 201], [1301, 8475], [7500, 9250]]) {
+    const range = { start: start - .375, end: end - .375 };
+    const expected = speed.timing.intervals.reduce((sum, interval) => sum + interval.sample.value! * Math.max(0, Math.min(range.end, interval.end) - Math.max(range.start, interval.start)) / 1000, 0);
+
+    expect(nativeGeographicDistance(a, range)).toBeCloseTo(expected, 9);
+    expect(ActivityUtilities.calculateTotalDistanceForActivity(a, new Date(start), new Date(end))).toBeCloseTo(expected, 9);
   }
 });

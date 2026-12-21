@@ -3395,10 +3395,7 @@ export class ActivityUtilities {
     startDate?: Date,
     endDate?: Date
   ): number {
-    const bounds = recordingTimeline(activity);
-
-    const range = { start: startDate && +startDate !== +activity.startDate ? +startDate - +activity.startDate : bounds.start,
-      end: endDate && +endDate !== +activity.endDate ? +endDate - +activity.startDate : bounds.end };
+    const range = recordingRowBounds(activity, { startDate: startDate ?? activity.startDate, endDate: endDate ?? activity.endDate });
 
     const native = nativeGeographicDistance(activity, range);
 

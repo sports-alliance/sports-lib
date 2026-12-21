@@ -292,10 +292,12 @@ function geographicMovement(activity: ActivityInterface, recording: CoordinateRe
     }
 
     const connected = previous && continuous(previous, point, active, recording.breaks);
+    let stationaryBefore: true | undefined;
 
     if (connected && previous?.position) {
       const meters = geodesy.getDistance([previous.position, point.position], false, 0);
       sum.add(meters);
+      stationaryBefore = meters === 0 ? true : undefined;
       visitStep?.(previous, point);
 
       if (retainSteps) steps.push({ start: previous.time, end: point.time, meters, id: point.sample.id, breakBefore: !previousConnected,
@@ -307,7 +309,7 @@ function geographicMovement(activity: ActivityInterface, recording: CoordinateRe
 
     if (sections) {
       if (!connected) sections.push([]);
-      sections[sections.length - 1].push({ time: point.time, position: point.position, distance: sum.value });
+      sections[sections.length - 1].push({ time: point.time, position: point.position, distance: sum.value, stationaryBefore });
     }
 
     previous = point;
@@ -367,10 +369,12 @@ export function nativeGeographicDistance(activity: ActivityInterface, range?: Re
   const latitude = nativeStream(activity, DataLatitudeDegrees.type), longitude = nativeStream(activity, DataLongitudeDegrees.type);
 
   if (!latitude || !longitude) return latitude || longitude ? 0 : undefined;
-  const policy = selectedGeographicPolicy(activity);
-  const raw = geographicMovement(activity, coordinateRecording(latitude, longitude), activeRecordingSegments(activity), { range, retainSteps: false, retainSamples: false, captureSections: policy !== 'raw' });
+  const policy = selectedGeographicPolicy(activity), bounds = recordingTimeline(activity);
+  const partial = !!range && (range.start > bounds.start || range.end < bounds.end);
+  const raw = geographicMovement(activity, coordinateRecording(latitude, longitude), activeRecordingSegments(activity), { retainSteps: partial && policy === 'raw', retainSamples: false, captureSections: policy !== 'raw' });
+  const selected = selectedGeometry(raw, policy, partial);
 
-  return selectedGeometry(raw, policy, false).distance;
+  return partial ? distanceWithinSteps(selected.steps, range!) ?? 0 : selected.distance;
 }
 
 function hasLengthDistance(activity: ActivityInterface, source: NonNullable<ReturnType<typeof nativeStream>>): boolean {
@@ -696,8 +700,8 @@ export function nativeDistanceRecording(activity: ActivityInterface, active: rea
   return steps.length ? { steps, bounds, geographic: ownsGeographicOutput(activity, DataDistance.type), lengthDerived } : null;
 }
 
-export function nativeDistanceWithin(recording: NativeDistanceRecording, range = recording.bounds): number | null {
-  const sum = new CompensatedSum(), { steps } = recording;
+function distanceWithinSteps(steps: readonly MovementStep[], range: RecordingWindow): number | null {
+  const sum = new CompensatedSum();
   let covered = false;
 
   for (let index = firstOverlappingSegment(steps, range.start); index < steps.length && steps[index].start < range.end; index++) {
@@ -709,7 +713,13 @@ export function nativeDistanceWithin(recording: NativeDistanceRecording, range =
     sum.add(step.meters * (overlap / shiftRecordingTime(step.end, -step.start)));
   }
 
-  return covered ? recording.geographic ? Math.round(sum.value * 100) / 100 : sum.value : null;
+  return covered ? sum.value : null;
+}
+
+export function nativeDistanceWithin(recording: NativeDistanceRecording, range = recording.bounds): number | null {
+  const distance = distanceWithinSteps(recording.steps, range);
+
+  return distance !== null && recording.geographic ? Math.round(distance * 100) / 100 : distance;
 }
 
 /** Confirm a front-loaded counter only when independent geometry accounts for

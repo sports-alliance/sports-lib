@@ -9,6 +9,7 @@ export interface GeographicCoordinate {
   time: number;
   position: DataPositionInterface;
   distance: number;
+  stationaryBefore?: true;
 }
 
 function longitudeDifference(left: number, right: number): number {
@@ -70,14 +71,14 @@ function fittedPosition(points: readonly GeographicCoordinate[], center: number,
 
 /** Compare path excess over real, bounded neighboring windows. Four dense
  * intervals establish a section. Three of five excess windows corroborate
- * fitting, with original section endpoints retained. This is opt-in only. */
+ * fitting, with original section endpoints and stationary holds retained. This is opt-in only. */
 export function smoothGeographicSection(points: readonly GeographicCoordinate[], fraction: 0.05 | 0.1): readonly DataPositionInterface[] {
   const positions = points.map(point => point.position);
 
   for (let first = 0; first < points.length;) {
     let last = first;
 
-    while (last + 1 < points.length && shiftRecordingTime(points[last + 1].time, -points[last].time) <= WINDOW_MS) last++;
+    while (last + 1 < points.length && !points[last + 1].stationaryBefore && shiftRecordingTime(points[last + 1].time, -points[last].time) <= WINDOW_MS) last++;
 
     if (last - first >= 4) {
       const windows: { start: number; end: number; excess: boolean }[] = [];

@@ -594,7 +594,8 @@ Swim Pace (sec/100m) = 100 / Speed(m/s)
   support, including omission evidence. Moving time sums the exact represented endpoints of eligible moving runs before the final seconds conversion. No universal speed ceiling, displacement cutoff or gap duration is applied. Existing saved results can be
   regenerated from retained native inputs; the new speed averages and moving time use supported elapsed duration.
 - Geographic fitting is experimental and opt-in through `streams.smooth.geographicSmoothing` in `ActivityParsingOptions`.
-  Select `0.05` or `0.1` for the path-excess comparisons. The candidate uses four consecutive intervals of at most
+  Select `0.05` or `0.1` for the path-excess comparisons. Genuine zero-displacement holds separate fitting neighborhoods
+  and retain their original endpoints. Range queries integrate actual overlap with the full selected movement path. The candidate uses four consecutive intervals of at most
   500 ms, three of five excess windows, and a local fit bounded to 500 ms on either side of the original timestamp.
   Coherent turns, unchanged coordinates and original section endpoints are retained. The selected path is used for
   generated geographic distance and speed, while recorded coordinates and device summaries remain intact. Native JSON

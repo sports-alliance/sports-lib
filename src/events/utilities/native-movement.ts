@@ -250,7 +250,7 @@ function coordinateValue(sample: NativeSample, maximum: number): sample is Nativ
 function pairCoordinate(latitude: MovementSample | undefined, longitude: MovementSample | undefined, recording: Pick<CoordinateRecording, 'latitudeTiming' | 'longitudeTiming'>): Endpoint | undefined {
   const sample = latitude ?? longitude;
 
-  if (!sample || (!latitude || latitude.validity === 'missing') && (!longitude || longitude.validity === 'missing')) return undefined;
+  if (!sample || (!latitude || latitude.validity === 'missing') && (!longitude || longitude.validity === 'missing') && !latitude?.evidence?.discontinuityBefore && !longitude?.evidence?.discontinuityBefore) return undefined;
   const source = coordinateSource(latitude?.evidence?.sourceId ?? recording.latitudeTiming?.sourceId);
   const otherSource = coordinateSource(longitude?.evidence?.sourceId ?? recording.longitudeTiming?.sourceId);
   const left = latitude?.evidence, right = longitude?.evidence;
@@ -272,25 +272,12 @@ type CoordinateRow = [MovementSample | undefined, MovementSample | undefined];
 /** Pair tied rows using the same evidence before and after clock refinement.
  * Without row identities, equal-sized timestamp groups preserve their ordinal
  * association. Unequal groups require an independent matching identity. */
-function pairedCoordinateRows(a: readonly MovementSample[], b: readonly MovementSample[]): CoordinateRow[] {
+function pairedCoordinateRows(a: readonly MovementSample[], b: readonly MovementSample[],
+  onResolved?: (row: CoordinateRow, members: readonly [MovementSample[], MovementSample[]]) => void): CoordinateRow[] {
   const all = [...a, ...b];
 
-  if (all.every(sample => sample.evidence?.sourceRecordId !== undefined)) {
-    const byRecord = new Map<number, CoordinateRow>();
-
-    for (const [component, samples] of [a, b].entries()) for (const sample of samples) {
-      const id = sample.evidence!.sourceRecordId!;
-      const pair = byRecord.get(id) ?? [undefined, undefined];
-
-      if (sample.validity !== 'missing' || !pair[component]) pair[component] = sample;
-      byRecord.set(id, pair);
-    }
-
-    return [...byRecord].sort((x, y) => x[0] - y[0]).map(([, row]) => row);
-  }
-
-  if (a.length === b.length && all.every(sample => sample.coordinateRow === undefined)) return a.map((sample, index) => [sample, b[index]]);
-
+  if (a.length === b.length && all.every(sample => sample.evidence?.sourceRecordId === undefined && sample.coordinateRow === undefined))
+    return a.map((sample, index) => [sample, b[index]]);
   const known = new Map<string, [MovementSample[], MovementSample[]]>();
   const unpaired: CoordinateRow[] = [];
 
@@ -311,13 +298,38 @@ function pairedCoordinateRows(a: readonly MovementSample[], b: readonly Movement
   }
 
   const rows: CoordinateRow[] = [];
+  const keys = [...known.keys()];
 
-  for (const [left, right] of known.values()) {
-    if (left.length === 1 && right.length === 1) rows.push([left[0], right[0]]);
-    else {
-      for (const sample of left) rows.push([sample, undefined]);
+  if (keys.every(key => key.startsWith('record:'))) keys.sort((left, right) => Number(left.slice(7)) - Number(right.slice(7)));
 
-      for (const sample of right) rows.push([undefined, sample]);
+  for (const key of keys) {
+    const members = known.get(key)!;
+    const identifiedRow = !key.startsWith('position:');
+
+    const componentOwner = (samples: MovementSample[]): MovementSample | undefined => {
+      if (!samples.length) return undefined;
+      const supplied = samples.filter(sample => sample.validity !== 'missing' && sample.origin !== 'repaired');
+
+      const owner = identifiedRow ? samples.reduce<MovementSample | undefined>(cumulativeSampleOwner, undefined) ?? samples[0] :
+        samples.length === 1 ? samples[0] : supplied.length === 1 ? supplied[0] : undefined;
+
+      if (!owner || owner.evidence?.discontinuityBefore || !samples.some(sample => sample.evidence?.discontinuityBefore)) return owner;
+
+      return { ...owner, evidence: { ...owner.evidence, discontinuityBefore: true } };
+    };
+
+    // Without an identified row, multiple candidates on both components can
+    // be complementary half rows. Never synthesize a complete pair from them.
+    const a = componentOwner(members[0]), b = componentOwner(members[1]);
+
+    if (a && b && (identifiedRow || members[0].length === 1 || members[1].length === 1)) {
+      const row: CoordinateRow = [a, b];
+      rows.push(row);
+      onResolved?.(row, members);
+    } else {
+      for (const sample of members[0]) rows.push([sample, undefined]);
+
+      for (const sample of members[1]) rows.push([undefined, sample]);
     }
   }
 
@@ -336,12 +348,17 @@ function coordinateClockCandidates(latitude: readonly NativeSample[], longitude:
     !hasTies(latitude) && !hasTies(longitude)) return [latitude, longitude];
   const removed = [new Set<SampleId>(), new Set<SampleId>()];
   const paired = [new Map<SampleId, number>(), new Map<SampleId, number>()];
+  const inheritedBreaks = [new Set<SampleId>(), new Set<SampleId>()];
   let left = 0, right = 0;
 
-  const compatible = (sample: NativeSample | undefined, owner: NativeSample | undefined, source?: NativeTimingEvidence): boolean => !sample || !!owner &&
-    sample.evidence?.segmentId === owner.evidence?.segmentId && (sample.evidence?.sourceId ?? source?.sourceId) === (owner.evidence?.sourceId ?? source?.sourceId) &&
-    (sample.evidence?.sensorId ?? source?.sensorId) === (owner.evidence?.sensorId ?? source?.sensorId) &&
-    (sample.evidence?.acquisitionPosition === undefined || sample.evidence.acquisitionPosition === owner.evidence?.acquisitionPosition);
+  const componentKey = (sample: NativeSample | undefined, source: NativeTimingEvidence | undefined, includePosition: boolean) => sample ?
+    JSON.stringify([sample.evidence?.segmentId, sample.evidence?.sourceId ?? source?.sourceId, sample.evidence?.sensorId ?? source?.sensorId,
+      includePosition ? sample.evidence?.acquisitionPosition : undefined]) : '';
+
+  const candidateKey = (row: CoordinateRow) => JSON.stringify([
+    componentKey(row[0], timing.latitudeTiming, row[0]?.evidence?.acquisitionPosition !== undefined),
+    componentKey(row[1], timing.longitudeTiming, row[1]?.evidence?.acquisitionPosition !== undefined)
+  ]);
 
   while (left < latitude.length || right < longitude.length) {
     const time = Math.min(latitude[left]?.time ?? Infinity, longitude[right]?.time ?? Infinity);
@@ -352,18 +369,44 @@ function coordinateClockCandidates(latitude: readonly NativeSample[], longitude:
     while (longitude[nextRight]?.time === time) nextRight++;
 
     if (nextLeft - left > 1 || nextRight - right > 1) {
-      const rows = pairedCoordinateRows(latitude.slice(left, nextLeft), longitude.slice(right, nextRight));
-      const supplied = rows.filter(([a, b]) => !a?.evidence?.cropBoundary && !b?.evidence?.cropBoundary && pairCoordinate(a, b, timing)?.position);
+      const rows = pairedCoordinateRows(latitude.slice(left, nextLeft), longitude.slice(right, nextRight), (row, members) => {
+        if (!pairCoordinate(row[0], row[1], timing)?.position) return;
+
+        for (const [component, samples] of members.entries()) for (const sample of samples) {
+          const owner = row[component]!;
+
+          if (sample.id === owner.id || !alternative(sample) || sample.evidence?.acquisitionPosition !== undefined && sample.evidence.acquisitionPosition !== owner.evidence?.acquisitionPosition) continue;
+          removed[component].add(sample.id);
+
+          if (sample.evidence?.discontinuityBefore) inheritedBreaks[component].add(owner.id);
+        }
+      });
+
+      const suppliedKeys = new Set<string>();
+
+      if (rows.some(row => row.some(alternative))) for (const row of rows) {
+        if (row[0]?.evidence?.cropBoundary || row[1]?.evidence?.cropBoundary || !pairCoordinate(row[0], row[1], timing)?.position) continue;
+
+        const keys = [row[0], row[1]].map((sample, component) => {
+          const source = component === 0 ? timing.latitudeTiming : timing.longitudeTiming;
+
+          return ['', componentKey(sample, source, false), componentKey(sample, source, true)];
+        });
+
+        for (const a of keys[0]) for (const b of keys[1]) suppliedKeys.add(JSON.stringify([a, b]));
+      }
 
       rows.forEach((row, index) => {
         const replaceable = row.some(alternative) && !row.some(sample => sample?.validity === 'invalid' || sample?.evidence?.discontinuityBefore);
-        const covered = replaceable && supplied.some(owner => compatible(row[0], owner[0], timing.latitudeTiming) && compatible(row[1], owner[1], timing.longitudeTiming));
+        const covered = replaceable && suppliedKeys.has(candidateKey(row));
 
         row.forEach((sample, component) => {
           if (!sample) return;
 
           if (covered) removed[component].add(sample.id);
           else if (sample.evidence?.sourceRecordId === undefined) paired[component].set(sample.id, index);
+
+          if (sample.evidence?.discontinuityBefore) inheritedBreaks[component].add(sample.id);
         });
       });
     }
@@ -379,7 +422,9 @@ function coordinateClockCandidates(latitude: readonly NativeSample[], longitude:
       if (removed[component].has(sample.id)) continue;
       const coordinateRow = paired[component].get(sample.id);
 
-      retained.push(coordinateRow === undefined ? sample : { ...sample, coordinateRow });
+      const evidence = inheritedBreaks[component].has(sample.id) ? { ...sample.evidence, discontinuityBefore: true } : sample.evidence;
+
+      retained.push(coordinateRow === undefined && evidence === sample.evidence ? sample : { ...sample, coordinateRow, evidence });
     }
 
     return retained;
@@ -645,13 +690,21 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
   { retainSteps = true, visitStep, resolved = clockSamples(movementClock(source)), lengthOnly = false }: CounterOptions = {}): CounterSteps {
   const timing = source.getNativeTimingEvidence(), breaks = mergeRecordingWindows([...(timing?.discontinuities ?? [])]), extents = sourceExtents(timing);
   const points: Endpoint[] = [];
+  let pendingBreak: Endpoint | undefined;
 
   for (const sample of resolved) {
-    if (sample.validity === 'missing' || isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId) !== lengthOnly) continue;
+    if (isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId) !== lengthOnly) continue;
 
     const point = { time: sample.time, sample, source: sample.evidence?.sourceId ?? timing?.sourceId,
       sensor: sample.evidence?.sensorId ?? timing?.sensorId, breakBefore: sample.evidence?.discontinuityBefore };
 
+    if (sample.validity === 'missing') {
+      if (point.breakBefore) pendingBreak = point;
+      continue;
+    }
+
+    if (pendingBreak && sameSection(pendingBreak, point)) point.breakBefore = true;
+    pendingBreak = undefined;
     const last = points[points.length - 1];
 
     if (last && last.time === point.time && sameSection(last, point) && !point.breakBefore) {

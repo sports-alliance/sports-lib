@@ -20,7 +20,7 @@ import { DataEndPosition } from '../../data/data.end-position';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { Stream } from '../../streams/stream';
-import { isNativeStream } from '../../streams/stream-views';
+import { cloneRecording, isNativeStream } from '../../streams/stream-views';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
 import { nativeSpeedRecording, nativeSpeedSummary } from './native-speed';
@@ -919,4 +919,87 @@ it('still rejects moving time genuinely longer than a supplied positive timer', 
   a.setTimer(new DataTimerTime(.9999999999999999));
   generate(a);
   expect(a.getStat(DataMovingTime.type)).toBeUndefined();
+});
+
+it.each([false, true])('preserves a complete tied coordinate row with an extra missing or repaired field (record identity=%s)', identified => {
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2), evidence: { acquisitionPosition: index, sourceRecordId: identified ? index : undefined } }));
+
+  for (const repaired of [false, true]) for (const before of [false, true]) {
+    const a = activity(4000);
+    const latitude = points.map(sample => ({ ...sample, value: 0 }));
+    const longitude: NativeSampleInput[] = points.slice();
+    const evidence = { acquisitionPosition: 2, sourceRecordId: identified ? 2 : undefined };
+
+    longitude.splice(before ? 2 : 3, 0, repaired ? { time: 2000, value: longitudeForMeters(100), origin: 'repaired', evidence } : { time: 2000, value: null, evidence });
+    coordinates(a, latitude, longitude, timing);
+    generate(a);
+    expect(a.getStat(DataDistance.type)?.getValue()).toBe(8);
+    expect(nativeSpeedSummary(nativeSpeedRecording(a)!).extrema[1]).toBeCloseTo(2, 10);
+    expect(samples(a, DataLongitudeDegrees.type)).toHaveLength(6);
+    expect(nativeMovementClockIssues(a, DataLongitudeDegrees.type)).toHaveLength(0);
+  }
+});
+
+it.each([false, true])('interrupts support on a missing field carrying an explicit source break (geography=%s)', geographic => {
+  const a = activity(4000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2, evidence: { acquisitionPosition: index } }));
+  const raw: NativeSampleInput[] = points.slice();
+
+  raw.splice(2, 0, { time: 2000, value: null, evidence: { acquisitionPosition: 2, discontinuityBefore: true } });
+
+  if (geographic) coordinates(a, points.map(sample => ({ ...sample, value: 0 })), raw.map(sample => ({ ...sample, value: sample.value == null ? null : longitudeForMeters(sample.value) })), timing);
+  else a.addStream(Stream.fromSamples(DataDistance.type, raw, timing));
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(6);
+  expect(a.getStat(DataMovingTime.type)?.getValue()).toBe(3);
+});
+
+it.each([DataSpeed.type, DataPace.type])('requires full geographic source restoration before an effective timer edit of selected %s', type => {
+  const original = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2) }));
+
+  coordinates(original, points.map(sample => ({ ...sample, value: 0 })), points);
+  generate(original);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(original.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const prior = JSON.parse(JSON.stringify(selected.toJSON()));
+  const latitude = original.getStream(DataLatitudeDegrees.type), longitude = original.getStream(DataLongitudeDegrees.type);
+  const pause = [new DataStopEvent(1), new DataStartEvent(3)];
+
+  expect(() => selected.editAndRecalculate(() => {
+    selected.addStream(cloneRecording(latitude));
+    selected.setAllEvents(pause);
+  })).toThrow('original native coordinates');
+  expect(JSON.parse(JSON.stringify(selected.toJSON()))).toEqual(prior);
+  const disposed = selected.clone();
+
+  disposed.editAndRecalculate(() => disposed.clearStreams().setAllEvents(pause));
+  expect(disposed.hasStaleCalculations()).toBe(false);
+  selected.editAndRecalculate(() => {
+    selected.addStream(cloneRecording(latitude));
+    selected.addStream(cloneRecording(longitude));
+    selected.setAllEvents(pause);
+  });
+  expect(selected.getStat(DataDistance.type)?.getValue()).toBe(4);
+});
+
+it('preserves a pending full-source timer edit across native JSON before recalculation', () => {
+  const a = activity(4000);
+  const points = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: longitudeForMeters(index * 2) }));
+
+  coordinates(a, points.map(sample => ({ ...sample, value: 0 })), points);
+  generate(a);
+  a.getAllEvents().push(new DataStopEvent(1), new DataStartEvent(3));
+  expect(a.hasStaleCalculations()).toBe(true);
+  const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+  expect(opened.hasStaleCalculations()).toBe(true);
+  opened.recalculate();
+  expect(opened.getStat(DataDistance.type)?.getValue()).toBe(4);
+  expect(opened.getStat(DataMovingTime.type)?.getValue()).toBe(2);
+  expect(opened.hasStaleCalculations()).toBe(false);
 });

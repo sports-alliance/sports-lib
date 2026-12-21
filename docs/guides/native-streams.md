@@ -178,6 +178,10 @@ inherit whole-window summary totals. Whole-range crops retain the original summa
 are retained independently of Date rounding through repeated sub-millisecond crops and clones. Pool length identity and stroke
 classification remain available. Historical JSON support
 for this new in-memory source evidence is part of the upcoming versioned native serialization slice.
+For native movement, tied coordinate components retain atomic row ownership even when an extra missing or repaired field
+is present. An explicit source break still interrupts support when its field is missing. A timer edit affecting retained
+generated movement requires complete movement evidence or explicit disposal of those outputs. Pending edits to the
+mutable timer event list remain marked stale across native serialization until successfully recalculated.
 
 Cloning preserves independently applicable source statistics, calibration, original recordings, recorded intervals, laps,
 lengths and timer events. A merged event independently owns its cloned activities. Each keeps its native timeline and original

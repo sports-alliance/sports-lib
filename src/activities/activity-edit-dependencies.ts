@@ -9,6 +9,7 @@ import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { DataPowerWattsPerKg } from '../data/data.power-watts-per-kg';
 import { DataFTP } from '../data/data.ftp';
 import { DataSpeed } from '../data/data.speed';
+import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DataDuration } from '../data/data.duration';
 import { DataTimerTime } from '../data/data.timer-time';
@@ -44,6 +45,11 @@ import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataTrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { DataDurabilityEvidence } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence } from '../data/data.three-dimensional-strain-evidence';
+
+const speedBases = [DataSpeed.type, DataGradeAdjustedSpeed.type, ...DynamicDataLoader.speedDerivedDataTypes];
+
+/** The generated horizontal speed families and their actual unit streams. */
+export const speedDependentStreams: ReadonlySet<string> = new Set(speedBases.flatMap(type => [type, ...Object.keys(DynamicDataLoader.dataTypeUnitGroups[type] ?? {})]));
 
 const powerDerivedStats = [DataPowerCurve.type, DataPowerWork.type, DataPowerNormalized.type, DataFTP.type, DataPowerIntensityFactor.type, DataPowerWattsPerKg.type, DataThreeDimensionalStrainEvidence.type];
 const scoringStats = [DataTrainingStressScore.type, DataTrainingStressScoreMethod.type, DataDurabilityEvidence.type];

@@ -23,7 +23,7 @@ import { DataSpeedMax } from '../data/data.speed-max';
 import { DataSpeedMin } from '../data/data.speed-min';
 import { DataMovingTime } from '../data/data.moving-time';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
-import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
+import { affectedStreamAndStatTypes, isAffectedGeneratedStat, speedDependentStreams } from './activity-edit-dependencies';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
@@ -100,16 +100,26 @@ export function setEventMembership(activity: ActivityInterface, event: EventInte
   else eventParents.delete(activity);
 }
 
-export function hasStaleCalculations(activity: ActivityInterface): boolean {
-  const journal = currentEdit();
-
-  const owner = states.get(activity);
-  const requested = activity.parseOptions?.streams?.smooth?.geographicSmoothing;
+function staleCalculationState(activity: ActivityInterface, owner?: ActivityState): boolean {
+  const journal = currentEdit(), requested = activity.parseOptions?.streams?.smooth?.geographicSmoothing;
 
   return !!owner?.stale || journal?.activity === activity && journal.changes.size > 0 ||
-    !!owner?.geographic?.outputs.length && requested !== undefined && requested !== owner.geographic.policy ||
-    owner?.lastTimerSupport !== undefined && !!unavailableMovementSource(activity, owner) &&
-      owner.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(activity));
+    !!owner?.geographic?.outputs.length && requested !== undefined && requested !== owner.geographic.policy;
+}
+
+/** Only calculations with timing-dependent movement need this explicit check
+ * for historical mutable-event-list callers. The last successful baseline
+ * survives persistence until a pending change is recomputed or reversed. */
+function pendingMovementTimerSupport(activity: ActivityInterface, owner?: ActivityState): string | undefined {
+  if (owner?.lastTimerSupport === undefined || !owner.counterMovement && !owner.geographic?.outputs.length && !isGeneratedStat(activity, DataMovingTime.type)) return undefined;
+
+  return owner.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(activity)) ? owner.lastTimerSupport : undefined;
+}
+
+export function hasStaleCalculations(activity: ActivityInterface): boolean {
+  const owner = states.get(activity);
+
+  return staleCalculationState(activity, owner) || pendingMovementTimerSupport(activity, owner) !== undefined;
 }
 
 export function hasStaleEventCalculations(event: EventInterface): boolean {
@@ -306,17 +316,19 @@ function removeGeneratedTiming(event: EventInterface): void {
 /** Selective recordings can retain derived movement for display and summaries.
  * Their original source must be present before changing its eligible timing. */
 function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState, replaced: ReadonlySet<string> = new Set()): string | undefined {
-  if (!owner.geographic && owner.counterMovement?.kind !== 'counter-speed' && owner.counterMovement?.kind !== 'geographic') return undefined;
+  if (!owner.geographic?.outputs.length && owner.counterMovement?.kind !== 'counter-speed' && owner.counterMovement?.kind !== 'geographic') return undefined;
   const attached = activity.getAllStreams();
   const hasNative = (type: string) => attached.some(stream => stream.type === type && hasNativeRecording(stream));
+  const movementStream = (type: string) => GEOGRAPHIC_OUTPUT_TYPES.includes(type) || speedDependentStreams.has(type);
+  const disposed = Array.from(replaced).some(movementStream) && !attached.some(stream => movementStream(stream.type) && !replaced.has(stream.type) && owner.generatedStreams.has(stream.type));
 
   const retained = (type: string): boolean => {
     if (replaced.has(type)) return false;
-    const streamTypes = type === DataSpeed.type ? affectedStreamAndStatTypes(new Set([type])).types : new Set([type]);
+    const streamTypes = type === DataSpeed.type ? speedDependentStreams : new Set([type]);
     const summaries = type === DataSpeed.type ? [DataSpeedAvg.type, DataSpeedMax.type, DataSpeedMin.type, DataMovingTime.type] : [type];
 
     return attached.some(stream => streamTypes.has(stream.type) && !replaced.has(stream.type) && owner.generatedStreams.has(stream.type)) ||
-      summaries.some(summary => isGeneratedStat(activity, summary));
+      !disposed && summaries.some(summary => isGeneratedStat(activity, summary));
   };
 
   if (owner.geographic && (!hasNative(DataLatitudeDegrees.type) || !hasNative(DataLongitudeDegrees.type)) && owner.geographic.outputs.some(retained))
@@ -338,7 +350,7 @@ function retireMovementOwnership(activity: ActivityInterface, owner: ActivitySta
   const attached = activity.getAllStreams();
   const needsSpeedAssociation = owner.counterMovement?.kind === 'counter-speed' || owner.geographic?.outputs.includes(DataSpeed.type);
 
-  const speedTypes = needsSpeedAssociation ? affectedStreamAndStatTypes(new Set([DataSpeed.type])).types : undefined;
+  const speedTypes = needsSpeedAssociation ? speedDependentStreams : undefined;
 
   const speedDisposed = !!speedTypes && !attached.some(stream => speedTypes.has(stream.type) && owner.generatedStreams.has(stream.type)) &&
     Array.from(changes).some(type => speedTypes.has(type) && type !== DataTimerTime.type);
@@ -362,10 +374,10 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, c
   const owner = state(activity);
   const affected = affectedStreamAndStatTypes(changes);
 
-  retireMovementOwnership(activity, owner, changes);
   const movementSource = changes.has(DataTimerTime.type) ? unavailableMovementSource(activity, owner, changes) : undefined;
 
   if (movementSource) throw new RangeError(movementSource);
+  retireMovementOwnership(activity, owner, changes);
 
   withCalculationPreparation(activity, () => {
     for (const type of changes) owner.changed.add(type);
@@ -926,14 +938,16 @@ export function activityCalculationStateToJSON(activity: ActivityInterface): Act
 
   if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && owner.lastTimerSupport === undefined) return undefined;
 
-  const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: hasStaleCalculations(activity), changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
+  const pending = pendingMovementTimerSupport(activity, owner);
+
+  const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: staleCalculationState(activity, owner) || pending !== undefined,
+    changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
 
   if (owner.counterMovement) json.counterMovement = counterMovementAssociation(activity, owner.counterMovement, owner.generatedStreams);
 
   if (owner.summaryOnlySpeed) json.summaryOnlySpeed = true;
 
-  if (owner.lastTimerSupport !== undefined && unavailableMovementSource(activity, owner) && owner.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(activity)))
-    json.pendingTimerSupport = owner.lastTimerSupport;
+  if (pending !== undefined) json.pendingTimerSupport = pending;
 
   if (owner.geographic) {
     const attached = new Set(activity.getAllStreams().map(stream => stream.type));

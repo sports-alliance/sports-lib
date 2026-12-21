@@ -19,7 +19,7 @@ import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, g
 import { normalizeIntervals } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
-import { legacyCropTimingToJSON, reconstructedActiveDuration, resolvedScoringDuration } from './tss/scoring-duration';
+import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { getHeartRateSamplesWithoutPauses } from './tss/hr-tss-samples';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
@@ -4816,7 +4816,7 @@ export class ActivityUtilities {
     if (fileActiveDuration.get(activity) === null) {
       // Contradictory file timing is unavailable, not zero or elapsed time. This
       // survives repeated same-instance generation without persisting evidence.
-      const legacyHistory = legacyCropTimingToJSON(activity) !== undefined;
+      const reconstructed = hasTimingReconstruction(activity);
 
       for (const type of [
         DataDuration.type,
@@ -4825,7 +4825,7 @@ export class ActivityUtilities {
         DataMovingTime.type,
         DataPowerWork.type
       ]) {
-        if (!legacyHistory || isGeneratedStat(activity, type)) activity.removeStat(type);
+        if (!reconstructed || isGeneratedStat(activity, type)) activity.removeStat(type);
       }
       return;
     }
@@ -4845,7 +4845,7 @@ export class ActivityUtilities {
 
     // Preserve recorded moving time; use complete nonoverlapping source laps or observed speed intervals.
     if (!activity.getStat(DataMovingTime.type)) {
-      const timerTime = (<DataTimerTime>activity.getStat(DataTimerTime.type))?.getValue();
+      const timerTime = reconstructed === undefined ? activity.getTimer()?.getValue() ?? NaN : resolvedScoringDuration(activity);
       const laps = activity.getLaps().slice().sort((a, b) => +a.startDate - +b.startDate);
       const completeLaps = laps.length > 0 && +laps[0].startDate === +activity.startDate &&
         +laps[laps.length - 1].endDate === +activity.endDate && laps.every((lap, index) => {

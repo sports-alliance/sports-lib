@@ -627,7 +627,7 @@ export function isEditingRecalculation(activity: ActivityInterface): boolean {
  * effective support association. Normal generation reuses this single key. */
 export function prepareTimerCalculation(activity: ActivityInterface): string {
   assertActivityEditOwner(activity);
-  const owner = state(activity), support = recordingSupportKey(activeRecordingSegments(activity));
+  const owner = state(activity), segments = activeRecordingSegments(activity), support = recordingSupportKey(segments);
 
   if (owner.lastTimerSupport !== undefined && owner.lastTimerSupport !== support) {
     if (currentEdit()) {
@@ -635,6 +635,8 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
       owner.lastTimerSupport = support;
     } else atomicActivityEdit(activity, () => undefined, undefined, false);
   }
+
+  if (fileActiveDuration.get(activity) === null) refreshReconstructedTiming(activity, segments);
 
   return support;
 }

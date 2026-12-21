@@ -1,5 +1,6 @@
 import { Activity } from '../../activities/activity';
 import { ActivityTypes } from '../../activities/activity.types';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
 import { DataPower } from '../../data/data.power';
@@ -525,7 +526,7 @@ it.each([false, true])('preserves legacy-crop timing history and honors a subseq
   ActivityUtilities.cropTime(a, new Date(0), new Date(65000));
   expect(a.getTimer()?.getValue()).toBe(70);
   expect(fileActiveDuration.get(a)).toBe(65);
-  expect(a.toJSON().recording?.legacyCropTiming?.some(item => item.type === DataTimerTime.type && item.value === 70)).toBe(true);
+  expect(a.toJSON().recording?.timingReconstruction).toEqual(expect.arrayContaining([{ type: DataTimerTime.type, value: 70 }]));
 
   if (changed) a.setTimer(new DataTimerTime(55));
   const clone = a.clone();
@@ -751,4 +752,78 @@ it('retains independently replaced timing across a pause edit and can regenerate
   expect(a.getTimer()?.getValue()).toBe(75);
   expect(isGeneratedStat(a, DataTimerTime.type)).toBe(true);
   expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(18.75);
+});
+
+it.each([false, true])('refreshes current legacy crop proof after timer edits and independent replacement=%s', supplied => {
+  const a = activity(90000, points(sequence(91, 1000)));
+
+  generate(a);
+  ActivityUtilities.cropTime(a, new Date(0), new Date(80000));
+  const historical = a.getTimer();
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const candidate of [a, a.clone(), restored]) {
+    fileFunctionalThresholdPower.set(candidate, 250);
+    const timer = supplied ? new DataTimerTime(75) : candidate.getTimer();
+
+    if (supplied) candidate.setTimer(timer!);
+    candidate.editAndRecalculate!(() => candidate.setAllEvents([new DataStopEvent(20), new DataStartEvent(25)]));
+    expect(candidate.getTimer()).toBe(timer);
+    expect(fileActiveDuration.get(candidate)).toBe(75);
+    expect(candidate.getStat(DataPowerWork.type)?.getValue()).toBe(18.75);
+    expect(evaluate(candidate).automatic).toMatchObject({ method: 'POWER', score: 2.1, estimated: false });
+    candidate.cropPrecise!({ start: 0, end: 70000 });
+    expect(candidate.getTimer()?.getValue()).toBe(65);
+    expect(candidate.getStat(DataPowerWork.type)?.getValue()).toBe(16.25);
+  }
+
+  expect(historical?.getValue()).toBe(90);
+});
+
+it.each([75, 74])('preserves new independent current-window summaries on an unresolved crop (supplied timer=%s)', supplied => {
+  const a = activity(90000, points(sequence(91, 1000)), undefined, 85);
+
+  a.cropPrecise({ start: 0, end: 80000 });
+  expect(fileActiveDuration.get(a)).toBeNull();
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const candidate of [a, a.clone(), restored]) {
+    fileFunctionalThresholdPower.set(candidate, 250);
+    const timer = new DataTimerTime(supplied), work = new DataPowerWork(9.75);
+    candidate.setTimer(timer);
+    candidate.addStat(work);
+    candidate.editAndRecalculate!(() => candidate.setAllEvents([new DataStopEvent(20), new DataStartEvent(25)]));
+    expect(candidate.getTimer()).toBe(timer);
+    expect(candidate.getStat(DataPowerWork.type)).toBe(work);
+    expect(fileActiveDuration.get(candidate)).toBe(supplied === 75 ? 75 : null);
+    expect(isGeneratedStat(candidate, DataTimerTime.type)).toBe(false);
+    expect(isGeneratedStat(candidate, DataPowerWork.type)).toBe(false);
+    expect(evaluate(candidate).automatic.method === 'POWER').toBe(supplied === 75);
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+    expect(reopened.getTimer()?.getValue()).toBe(supplied);
+    expect(reopened.getStat(DataPowerWork.type)?.getValue()).toBe(9.75);
+    expect(fileActiveDuration.get(reopened)).toBe(supplied === 75 ? 75 : null);
+  }
+});
+
+it.each([false, true])('rejects mismatched reconstructed active duration after native restoration (legacy=%s)', legacy => {
+  const a = activity(90000, points(sequence(91, 1000)));
+
+  if (legacy) ActivityUtilities.cropTime(a, new Date(0), new Date(80000));
+  else a.cropPrecise({ start: 0, end: 80000 });
+  const json = JSON.parse(JSON.stringify(a.toJSON()));
+
+  expect(fileActiveDuration.get(EventImporterJSON.getActivityFromJSON(json))).toBe(80);
+  const summaryOptions = new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } });
+
+  expect(fileActiveDuration.get(EventImporterJSON.getActivityFromJSON(json, summaryOptions))).toBe(80);
+  json.recording.fileActiveDuration = 75;
+  expect(() => EventImporterJSON.getActivityFromJSON(json, summaryOptions)).toThrow('Reconstructed timer disagrees with active recording support');
+  expect(() => EventImporterJSON.getActivityFromJSON(json)).toThrow('Reconstructed timer disagrees with active recording support');
+  a.setTimer(new DataTimerTime(75));
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(restored.getTimer()?.getValue()).toBe(75);
+  expect(fileActiveDuration.get(restored)).toBe(80);
 });

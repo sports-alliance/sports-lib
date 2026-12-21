@@ -120,7 +120,7 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
   if (recording.fileActiveDuration !== undefined && recording.fileActiveDuration !== null && (!Number.isFinite(recording.fileActiveDuration) || recording.fileActiveDuration < 0))
     throw new RangeError('Invalid native file timer evidence');
 
-  if (recording.legacyCropTiming !== undefined) requireJSONArray(recording.legacyCropTiming, 5);
+  if (recording.timingReconstruction !== undefined && recording.timingReconstruction !== 'current') requireJSONArray(recording.timingReconstruction, 5);
 
   if (recording.preparedDisplay !== undefined && recording.preparedDisplay !== true || recording.recordedPoolHeartRate !== undefined && recording.recordedPoolHeartRate !== true || recording.powerCurveShared !== undefined && recording.powerCurveShared !== true)
     throw new RangeError('Invalid native activity marker');

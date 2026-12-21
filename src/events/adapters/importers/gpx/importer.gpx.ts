@@ -1,6 +1,6 @@
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../../../streams/recording-clock';
 import { addGeneratedStat } from '../../../../stats/generated-stat-ownership';
-import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
+import { setReconstructedTiming } from '../../../utilities/tss/scoring-duration';
 import { Activity } from '../../../../activities/activity';
 import { ActivityInterface } from '../../../../activities/activity.interface';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
@@ -57,8 +57,8 @@ export class EventImporterGPX {
 
       // A continuous GPX track uses elapsed timer time. Preserve its exact
       // bounds for later lifecycle operations while keeping legacy summaries.
-      if (!source.multipleSegments && (source.firstFraction !== 0 || source.lastFraction !== 0))
-        fileActiveDuration.set(activity, secondsFromMilliseconds(shiftRecordingTime(shiftRecordingTime(source.last - source.first, source.lastFraction), -source.firstFraction)));
+      if (!source.multipleSegments)
+        setReconstructedTiming(activity, secondsFromMilliseconds(shiftRecordingTime(shiftRecordingTime(source.last - source.first, source.lastFraction), -source.firstFraction)));
       addGeneratedStat(activity, new DataElapsedTime(elapsedTime));
       addGeneratedStat(activity, new DataDuration(elapsedTime));
       addGeneratedStat(activity, new DataTimerTime(elapsedTime));

@@ -9,6 +9,7 @@ import { DataPause } from '../../../data/data.pause';
 import { DataTimerTime } from '../../../data/data.timer-time';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../../activities/active-recording-timeline';
 import { recordingTimeline } from '../../../activities/activity-recording-timeline';
+import type { RecordingWindow } from '../../../streams/recording-transform';
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../../streams/recording-clock';
 import { addGeneratedStat, isGeneratedStat } from '../../../stats/generated-stat-ownership';
 import { fileActiveDuration } from './tss-evaluation';
@@ -19,34 +20,54 @@ interface LegacyTimingValue { readonly type: string; readonly value: number }
 
 interface RetainedLegacyTiming extends LegacyTimingValue { readonly stat: DataInterface<number> }
 
-const legacyTiming = sharedWeakMap<ActivityInterface, readonly RetainedLegacyTiming[]>('legacy-crop-timing');
+/** A current reconstructed clock or the independent former-window summaries
+ * still exposed on a legacy crop. The file duration holds the resolved value
+ * (or null when the original active time could not be located). */
+export type TimingReconstructionJSON = 'current' | readonly LegacyTimingValue[];
+
+const reconstruction = sharedWeakMap<ActivityInterface, 'current' | readonly RetainedLegacyTiming[]>('timing-reconstruction');
+
+export function hasTimingReconstruction(activity: ActivityInterface): boolean {
+  return reconstruction.has(activity);
+}
+
+function historicalTiming(activity: ActivityInterface): readonly RetainedLegacyTiming[] | undefined {
+  const retained = reconstruction.get(activity);
+
+  return retained === 'current' ? undefined : retained;
+}
 
 function isRetainedLegacyTiming(activity: ActivityInterface, item: RetainedLegacyTiming): boolean {
-  return fileActiveDuration.has(activity) && activity.getStat<number>(item.type) === item.stat && item.stat.getValue() === item.value && !isGeneratedStat(activity, item.type);
+  return activity.getStat<number>(item.type) === item.stat && item.stat.getValue() === item.value && !isGeneratedStat(activity, item.type);
 }
 
-/** Legacy public summaries remain available, but unchanged former-window
- * timing cannot become independently supplied timing for a later precise crop. */
-export function legacyCropTimingToJSON(activity: ActivityInterface): readonly LegacyTimingValue[] | undefined {
-  const retained = legacyTiming.get(activity)?.filter(item => isRetainedLegacyTiming(activity, item)).map(({ type, value }) => ({ type, value }));
+export function timingReconstructionToJSON(activity: ActivityInterface): TimingReconstructionJSON | undefined {
+  const retained = reconstruction.get(activity);
 
-  return retained;
+  return retained === 'current' ? retained : retained?.filter(item => isRetainedLegacyTiming(activity, item)).map(({ type, value }) => ({ type, value }));
 }
 
-export function restoreLegacyCropTiming(activity: ActivityInterface, input?: readonly LegacyTimingValue[], strict = false): void {
+export function restoreTimingReconstruction(activity: ActivityInterface, input?: TimingReconstructionJSON, strict = false): void {
+  journalWeakMap(reconstruction, activity);
+
   if (input === undefined) {
-    if (legacyTiming.has(activity)) {
-      journalWeakMap(legacyTiming, activity);
-      legacyTiming.delete(activity);
-    }
+    reconstruction.delete(activity);
+
+    return;
+  }
+
+  const sourceActive = fileActiveDuration.get(activity);
+
+  if (strict && (sourceActive === undefined || sourceActive !== null && sourceActive !== secondsFromMilliseconds(activeRecordingDurationMs(activeRecordingSegments(activity)))))
+    throw new RangeError('Reconstructed timer disagrees with active recording support');
+
+  if (input === 'current') {
+    reconstruction.set(activity, input);
 
     return;
   }
 
   requireJSONArray(input, timingTypes.length);
-  const sourceActive = fileActiveDuration.get(activity);
-
-  if (strict && (sourceActive === undefined || sourceActive !== null && (!Number.isFinite(sourceActive) || sourceActive < 0))) throw new RangeError('Historical timer summary lacks current duration evidence');
   const seen = new Set<string>(), retained: RetainedLegacyTiming[] = [];
 
   for (const item of input) {
@@ -60,24 +81,27 @@ export function restoreLegacyCropTiming(activity: ActivityInterface, input?: rea
     else if (strict) throw new RangeError('Stale historical timer summary');
   }
 
-  journalWeakMap(legacyTiming, activity);
-
-  legacyTiming.set(activity, retained);
+  reconstruction.set(activity, retained);
 }
 
-export function retainLegacyCropTiming(activity: ActivityInterface): void {
-  const values = timingTypes.flatMap(type => {
+/** Assign the retained clock's duration independently of the public
+ * compatibility fields, which are kept untouched for legacy crops. */
+export function setReconstructedTiming(activity: ActivityInterface, active: number | null, legacy = false): void {
+  journalWeakMap(fileActiveDuration, activity);
+  fileActiveDuration.set(activity, active);
+
+  const input = legacy ? timingTypes.flatMap(type => {
     const stat = activity.getStat<number>(type);
     const value = stat?.getValue();
 
     return value !== undefined && Number.isFinite(value) && !isGeneratedStat(activity, type) ? [{ type, value }] : [];
-  });
+  }) : 'current';
 
-  restoreLegacyCropTiming(activity, values);
+  restoreTimingReconstruction(activity, input);
 }
 
-function finiteStat(activity: ActivityInterface, type: string, cropping: boolean): number | null {
-  if (isGeneratedStat(activity, type) || cropping && legacyTiming.get(activity)?.some(item => item.type === type && isRetainedLegacyTiming(activity, item))) return null;
+function finiteStat(activity: ActivityInterface, type: string): number | null {
+  if (isGeneratedStat(activity, type) || historicalTiming(activity)?.some(item => item.type === type && isRetainedLegacyTiming(activity, item))) return null;
   const value = activity.getStat<number>(type)?.getValue();
 
   return value !== undefined && Number.isFinite(value) ? value : null;
@@ -86,19 +110,19 @@ function finiteStat(activity: ActivityInterface, type: string, cropping: boolean
 /** Independently supplied score timing, before the native elapsed fallback.
  * Undefined means the activity has no independently supplied duration. */
 function independentDuration(activity: ActivityInterface, cropping: boolean): number | null | undefined {
-  if (fileActiveDuration.get(activity) === null && (!cropping || !legacyTiming.has(activity))) return null;
-  const timer = finiteStat(activity, DataTimerTime.type, cropping);
+  if (fileActiveDuration.get(activity) === null && !hasTimingReconstruction(activity)) return null;
+  const timer = finiteStat(activity, DataTimerTime.type);
 
   if (timer !== null && timer > 0) return timer;
 
   if (timer === 0 && fileActiveDuration.get(activity) === 0) return 0;
-  const moving = finiteStat(activity, DataMovingTime.type, cropping);
+  const moving = finiteStat(activity, DataMovingTime.type);
 
   if (moving !== null && moving > 0) return moving;
-  const duration = finiteStat(activity, DataDuration.type, cropping);
+  const duration = finiteStat(activity, DataDuration.type);
 
   if (duration !== null && duration > 0) {
-    const pause = finiteStat(activity, DataPause.type, cropping);
+    const pause = finiteStat(activity, DataPause.type);
 
     const unpaused = pause !== null && pause >= 0 ? shiftRecordingTime(duration, -pause) : duration;
 
@@ -107,8 +131,8 @@ function independentDuration(activity: ActivityInterface, cropping: boolean): nu
     return unpaused > 0 ? unpaused : duration;
   }
 
-  if (cropping) {
-    const elapsed = finiteStat(activity, DataElapsedTime.type, cropping), pause = finiteStat(activity, DataPause.type, cropping);
+  if (cropping || hasTimingReconstruction(activity)) {
+    const elapsed = finiteStat(activity, DataElapsedTime.type), pause = finiteStat(activity, DataPause.type);
 
     if (pause !== null && pause >= 0) {
       const clock = recordingTimeline(activity);
@@ -129,23 +153,28 @@ export function independentCropDuration(activity: ActivityInterface): number | n
   return independent === undefined ? fileActiveDuration.get(activity) : independent;
 }
 
-/** Generator ownership and a validated source/crop proof retain exact
- * reconstructed active time independently of rounded compatibility timers. */
+/** A reconstructed clock supplies exact active time independently of rounded
+ * compatibility fields. An unresolved crop retains its uncertainty. */
 export function reconstructedActiveDuration(activity: ActivityInterface): number | undefined {
   const active = fileActiveDuration.get(activity);
 
-  return active != null && !legacyTiming.has(activity) && [DataElapsedTime.type, DataTimerTime.type, DataDuration.type].some(type => isGeneratedStat(activity, type)) ? active : undefined;
+  return active != null && hasTimingReconstruction(activity) ? active : undefined;
 }
 
-/** An effective timer edit revises the generated timing from its validated
- * recording clock. Independently supplied timing keeps its own authority. */
-export function refreshReconstructedTiming(activity: ActivityInterface): boolean {
-  if (reconstructedActiveDuration(activity) === undefined) return false;
-  const clock = recordingTimeline(activity);
-  const elapsed = secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start));
-  const active = secondsFromMilliseconds(activeRecordingDurationMs(activeRecordingSegments(activity)));
+/** Effective timer edits refresh current reconstructed timing. An unresolved
+ * crop can become resolved when independently supplied current-window timing
+ * agrees with located support. Historical source values stay untouched. */
+export function refreshReconstructedTiming(activity: ActivityInterface, segments?: readonly RecordingWindow[]): boolean {
+  if (!hasTimingReconstruction(activity) || fileActiveDuration.get(activity) === undefined) return false;
+  const active = secondsFromMilliseconds(activeRecordingDurationMs(segments ?? activeRecordingSegments(activity)));
+
+  if (fileActiveDuration.get(activity) === null && independentDuration(activity, true) !== active) return false;
   journalWeakMap(fileActiveDuration, activity);
   fileActiveDuration.set(activity, active);
+
+  if (historicalTiming(activity)) return false;
+  const clock = recordingTimeline(activity);
+  const elapsed = secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start));
 
   for (const stat of [new DataDuration(active), new DataTimerTime(active), new DataPause(shiftRecordingTime(elapsed, -active)), new DataElapsedTime(elapsed)]) {
     if (!activity.getStat(stat.getType()) || isGeneratedStat(activity, stat.getType())) addGeneratedStat(activity, stat);
@@ -157,6 +186,7 @@ export function refreshReconstructedTiming(activity: ActivityInterface): boolean
 /** Resolve scoring duration independently of the located active timeline. A
  * validated unusable or entirely paused source has no score time. */
 export function resolvedScoringDuration(activity: ActivityInterface): number {
+  if (fileActiveDuration.get(activity) === null) return 0;
   const independent = independentDuration(activity, false);
 
   if (independent !== undefined) return independent ?? 0;

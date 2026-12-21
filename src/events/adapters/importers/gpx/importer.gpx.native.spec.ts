@@ -17,6 +17,7 @@ import { DataCadence } from '../../../../data/data.cadence';
 import { hasNativeRecording, isInternalStream } from '../../../../streams/stream-views';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { EventImporterGPX } from './importer.gpx';
+import { EventImporterJSON } from '../json/importer.json';
 
 const date = '2026-01-01T10:00:';
 
@@ -441,4 +442,27 @@ it('does not promote a fractional GPX elapsed projection over newly supplied loc
   a.cropPrecise!({ start: 0, end: 60000 });
   expect(a.getTimer()?.getValue()).toBe(50);
   expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(12.5);
+});
+
+it.each(['.000Z', '.000125Z'])('reconstructs the same continuous GPX timer after a located pause at precision %s', async fraction => {
+  const start = Date.UTC(2026, 0, 1, 10, 0, 0);
+
+  const xml = gpx(Array.from({ length: 66 }, (_, index) => point(new Date(start + index * 1000).toISOString().replace('.000Z', fraction),
+    'lat="1" lon="2"', '', '<power>250</power>')));
+
+  const a = await activity(xml, [DataPower.type]);
+
+  fileFunctionalThresholdPower.set(a, 250);
+  const origin = a.getRecordingTimeline!().start;
+  a.editAndRecalculate!(() => a.setAllEvents([new DataStopEvent(secondsFromMilliseconds(shiftRecordingTime(origin, 20000))),
+    new DataStartEvent(secondsFromMilliseconds(shiftRecordingTime(origin, 25000)))]));
+  expect(a.getTimer()?.getValue()).toBe(60);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBe(15);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(a).automatic).toMatchObject({ method: 'POWER', score: 1.7, estimated: false });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(reopened.getTimer()?.getValue()).toBe(60);
+  reopened.cropPrecise!({ start: 0, end: 60000 });
+  expect(reopened.getTimer()?.getValue()).toBe(55);
+  expect(reopened.getStat(DataPowerWork.type)?.getValue()).toBe(13.75);
 });

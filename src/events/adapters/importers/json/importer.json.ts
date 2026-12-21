@@ -1,4 +1,4 @@
-import { restoreLegacyCropTiming } from '../../../utilities/tss/scoring-duration';
+import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-duration';
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries } from '../../../../stats/native-stat-metadata';
 import { storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
@@ -453,7 +453,7 @@ export class EventImporterJSON {
 
       if (recording?.powerCapacityCurve !== undefined) restorePowerCapacityCurve(activity, recording.powerCapacityCurve);
 
-      if (recording?.legacyCropTiming !== undefined) restoreLegacyCropTiming(activity, recording.legacyCropTiming, true);
+      if (recording?.timingReconstruction !== undefined) restoreTimingReconstruction(activity, recording.timingReconstruction, true);
 
       if (sourceContext?.calculationEvidence !== undefined) {
         storeCalculationEvidence(activity, sourceContext.calculationEvidence);

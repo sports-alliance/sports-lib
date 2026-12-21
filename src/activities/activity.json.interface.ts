@@ -11,6 +11,7 @@ import type { ActivityRecordingTimeline } from './activity-recording-timeline';
 import type { RebuildableStreamJSON } from './activity-json-derived';
 import type { NativePowerCapacityCurveAssociation } from './activity-calculation-evidence';
 import type { ActivityCalculationStateJSON } from './activity-editing';
+import type { TimingReconstructionJSON } from '../events/utilities/tss/scoring-duration';
 import type { ActivityParsingOptionsInput } from './activity-parsing-options';
 
 export interface ActivityRecordingJSON extends NativeStatMetadata {
@@ -24,8 +25,8 @@ export interface ActivityRecordingJSON extends NativeStatMetadata {
   /** Independent exact short-power association for ratio-relevant generated native curves. */
   powerCapacityCurve?: NativePowerCapacityCurveAssociation;
   fileActiveDuration?: number | null;
-  /** Former-window timing summaries retained by a legacy crop. */
-  legacyCropTiming?: readonly { readonly type: string; readonly value: number }[];
+  /** Current reconstructed clock or independent former-window timing summaries. */
+  timingReconstruction?: TimingReconstructionJSON;
   recordedPoolHeartRate?: true;
   preparedDisplay?: true;
 }

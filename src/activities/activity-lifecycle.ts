@@ -10,7 +10,7 @@ import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
-import { independentCropDuration, legacyCropTimingToJSON, restoreLegacyCropTiming, retainLegacyCropTiming } from '../events/utilities/tss/scoring-duration';
+import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
 import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime } from './timer-event-clock';
@@ -165,7 +165,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
   const retainOwnership = prepareLifecycleCalculationState(source, transform);
   const ftp = fileFunctionalThresholdPower.get(source), hr = fileHeartRateCalibration.get(source), active = fileActiveDuration.get(source);
   const evaluations = trainingStressScoreEvaluations.get(source), pool = recordedPoolHeartRate.has(source);
-  const legacyTiming = legacyCropTimingToJSON(source);
+  const timing = timingReconstructionToJSON(source);
 
   return (target: ActivityInterface, terminal: number, clone: boolean, whole: boolean): void => {
     retainSource(target);
@@ -186,8 +186,15 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
       else fileActiveDuration.delete(target);
     }
 
-    if (whole) restoreLegacyCropTiming(target, legacyTiming);
-    else if (source === target) restoreLegacyCropTiming(target);
+    if (whole) {
+      restoreTimingReconstruction(target, timing);
+
+      if (timing !== undefined && active != null) {
+        const segments = activeRecordingSegments(target);
+
+        if (active !== secondsFromMilliseconds(activeRecordingDurationMs(segments))) refreshReconstructedTiming(target, segments);
+      }
+    } else if (source === target) restoreTimingReconstruction(target);
     const previousPool = recordedPoolHeartRate.has(target);
     currentEdit()?.undo.push(() => previousPool ? recordedPoolHeartRate.add(target) : recordedPoolHeartRate.delete(target));
 
@@ -303,7 +310,7 @@ function clearWindowStats(activity: ActivityInterface): void {
 function setCroppedTiming(activity: ActivityInterface, duration: number, timer: number | null): void {
   const elapsed = secondsFromMilliseconds(duration);
   addGeneratedStat(activity, new DataElapsedTime(elapsed));
-  fileActiveDuration.set(activity, timer);
+  setReconstructedTiming(activity, timer);
 
   if (timer === null) return;
 
@@ -335,7 +342,6 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const active = independentCropDuration(activity);
   const located = secondsFromMilliseconds(activeRecordingDurationMs(activeRecordingSegments(activity)));
   const resolved = active === undefined || active !== null && active === located;
-  const hadLegacyTiming = legacyCropTimingToJSON(activity) !== undefined;
   const dive = precise ? activity.getDiveSourceRecords() : undefined;
 
   const whole = start === clock.start && end === clock.end;
@@ -433,9 +439,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
       } else {
         // Both crop modes reconcile on the original timeline. Legacy keeps
         // its public former-window totals and records only the retained proof.
-        fileActiveDuration.set(activity, timer);
-
-        if (resolved || active !== null || hadLegacyTiming) retainLegacyCropTiming(activity);
+        setReconstructedTiming(activity, timer, true);
       }
     }
 

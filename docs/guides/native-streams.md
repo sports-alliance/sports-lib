@@ -184,8 +184,9 @@ generated movement requires complete movement evidence or explicit disposal of t
 mutable timer event list remain marked stale across native serialization until successfully recalculated. A corroborated counter defect is
 assessed from the complete independent originals before cropping. Retained generated GNSS movement can preserve the selected
 distance when coordinates are excluded; an independently edited speed cannot substitute for that evidence. Editing a generated
-distance stream makes its new values an independent counter. Ordinary complete counter assessments are rechecked on reopening;
-exceptional or cropped assessments retain the source-observation association. Located timer duration and moving duration share
+distance stream makes its new values an independent counter. Complete counter assessments are rechecked on reopening, including after a
+whole-window crop. All counter associations bind the encoded original native observations and any retained generated fallback
+movement. A crop that cannot reconstruct credible movement from its retained inputs fails atomically. Located timer duration and moving duration share
 the same exact sum of their supported intervals. Native swimming summaries distinguish a generated cycle-and-timer stroke-rate
 estimate from independent recorded cadence, so movement edits refresh the former and retain recorded sensor authority even after
 selective reopening.

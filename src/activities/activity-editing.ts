@@ -4,6 +4,7 @@ import { shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform } from '../streams/recording-transform';
 import type { SampleValidity } from '../streams/native-stream';
 import type { ActivityInterface } from './activity.interface';
+import type { StreamJSONInterface } from '../streams/stream';
 import type { EventInterface } from '../events/event.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
 import type { DurationClassInterface } from '../duration/duration.class.interface';
@@ -483,7 +484,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const boundary = prior?.heartRateBoundary;
   const geographic = prior?.geographic && { policy: prior.geographic.policy, outputs: prior.geographic.outputs.slice() };
   const sourceClock = recordingTimeline(source);
-  const clipped = !!transform?.rebaseDistance || !!transform?.targetBounds || !!transform?.window && (transform.window.start !== sourceClock.start || transform.window.end !== sourceClock.end);
+  const clipped = !!transform?.targetBounds || !!transform?.window && (transform.window.start !== sourceClock.start || transform.window.end !== sourceClock.end);
   const counterMovement: CounterMovementState | undefined = prior?.counterMovement && { ...prior.counterMovement, retained: clipped ? true : prior.counterMovement.retained };
   const summaryOnlySpeed = prior?.summaryOnlySpeed;
   const unavailable = prior && unavailableMovementSource(source, prior);
@@ -945,7 +946,7 @@ export interface SuuntoHeartRateSelectionJSON {
   boundary: ImportedHeartRateBoundary;
 }
 
-export function activityCalculationStateToJSON(activity: ActivityInterface): ActivityCalculationStateJSON | undefined {
+export function activityCalculationStateToJSON(activity: ActivityInterface, streams?: readonly StreamJSONInterface[]): ActivityCalculationStateJSON | undefined {
   const owner = states.get(activity);
 
   if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && owner.lastTimerSupport === undefined) return undefined;
@@ -955,7 +956,7 @@ export function activityCalculationStateToJSON(activity: ActivityInterface): Act
   const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: staleCalculationState(activity, owner) || pending !== undefined,
     changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
 
-  if (owner.counterMovement) json.counterMovement = counterMovementAssociation(activity, owner.counterMovement, owner.generatedStreams);
+  if (streams && owner.counterMovement) json.counterMovement = counterMovementAssociation(streams, owner.counterMovement, owner.generatedStreams);
 
   if (owner.summaryOnlySpeed) json.summaryOnlySpeed = true;
 
@@ -981,7 +982,7 @@ export function suuntoHeartRateSelectionToJSON(activity: ActivityInterface): Suu
   return { selected: owner.rrHeartRateSelected, boundary: { ...boundary, closing: boundary.closing && { ...boundary.closing } } };
 }
 
-export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, summaryOnly = false): void {
+export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[], summaryOnly = false): void {
   if (!json) {
     if (hasCalculatedState(activity)) recordTimerCalculation(activity, recordingSupportKey(activeRecordingSegments(activity)));
 
@@ -1008,7 +1009,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   const inferredCounter = speedSource === 'calculated:cumulative-distance' ? 'counter-speed' :
     speedSource?.startsWith('calculated:geographic-speed:counter-fallback') && geographicStreamPolicy(speedSource) !== undefined ? 'geographic' : undefined;
 
-  const declaredCounter = json.counterMovement && validateCounterMovementAssociation(activity, json.counterMovement, owner.generatedStreams, summaryOnly);
+  const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams, json.counterMovement, new Set(json.generatedStreams));
 
   if (declaredCounter && inferredCounter && declaredCounter.kind !== inferredCounter || declaredCounter?.kind === 'counter-speed' && speed && !inferredCounter)
     throw new RangeError('Invalid native counter movement association');

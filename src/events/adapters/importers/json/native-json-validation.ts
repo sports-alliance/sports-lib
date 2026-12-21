@@ -147,7 +147,7 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
     if (counterMovement !== undefined) {
       requireJSONRecord(counterMovement);
-      requireJSONArray(counterMovement.inputs, 3);
+      requireJSONArray(counterMovement.inputs, 5);
 
       for (const source of counterMovement.inputs) requireJSONRecord(source);
     }

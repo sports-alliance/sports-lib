@@ -698,7 +698,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       activityJSON.recording = { timeline: this.getRecordingTimeline(), calculationVersion: 1, options: {
         streams: { smooth: { ...options.streams.smooth }, fixAbnormal: { ...options.streams.fixAbnormal }, includeTypes: options.streams.includeTypes && Array.from(new Set(options.streams.includeTypes)) },
         generateUnitStreams: options.generateUnitStreams, maxActivityDurationDays: options.maxActivityDurationDays, deviceInfoMode: options.deviceInfoMode
-      }, calculationState: activityCalculationStateToJSON(this) };
+      }, calculationState: activityCalculationStateToJSON(this, streams) };
 
       if (activityJSON.recording.calculationState) {
         activityJSON.recording.calculationState.generatedStreams = Array.from(new Set(activityJSON.recording.calculationState.generatedStreams.map(type => wireNames.get(type) ?? canonicalRecordingType(type))));

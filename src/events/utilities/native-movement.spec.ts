@@ -1154,3 +1154,66 @@ it('retains the pending timer key for recorded speed even with independently sup
   expect(opened.getStat(DataSpeedMax.type)?.getValue()).toBe(2);
   expect(opened.getStat(DataMovingTime.type)?.getValue()).toBe(7);
 });
+
+
+it('reassesses a complete original counter even after a whole-window precise crop and reopening', () => {
+  const a = frontLoadedCounter(false, true);
+
+  generate(a);
+  a.cropPrecise({ start: 0, end: 120000 });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  const longitude = reopened.getStream(DataLongitudeDegrees.type);
+
+  if (!isNativeStream(longitude)) throw new Error('Expected native coordinates');
+  reopened.editAndRecalculate(() => {
+    reopened.removeStream(DataLongitudeDegrees.type);
+    reopened.addStream(Stream.fromSamples(DataLongitudeDegrees.type, longitude.getSamples().map(sample => ({ ...sample, value: 0 }))));
+  });
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(10790);
+});
+
+it('binds ordinary distance and retained alternate movement to their encoded observation columns', () => {
+  const original = (rate: number) => {
+    const a = activity(4000);
+
+    a.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * rate }))));
+    generate(a);
+
+    return JSON.parse(JSON.stringify(a.toJSON()));
+  };
+
+  const a = original(2), b = original(3);
+  const distanceIndex = a.streams.findIndex((stream: { type: string }) => stream.type === DataDistance.type);
+
+  a.streams[distanceIndex] = b.streams.find((stream: { type: string }) => stream.type === DataDistance.type);
+  expect(() => EventImporterJSON.getActivityFromJSON(a)).toThrow('counter movement association');
+  const rejected = frontLoadedCounter(false, true);
+
+  generate(rejected);
+  const json = JSON.parse(JSON.stringify(rejected.toJSON()));
+
+  for (const type of [DataGNSSDistance.type, DataSpeed.type]) {
+    const selected = EventImporterJSON.getActivityFromJSON(json, new ActivityParsingOptions({ streams: { includeTypes: [type] } }));
+    const retained = JSON.parse(JSON.stringify(selected.toJSON()));
+
+    expect(retained.recording.calculationState.counterMovement.inputs.map((input: { type: string }) => input.type)).toContain(type);
+    expect(() => EventImporterJSON.getActivityFromJSON(retained)).not.toThrow();
+    retained.streams.find((stream: { type: string }) => stream.type === type).data[0] = 100;
+    expect(() => EventImporterJSON.getActivityFromJSON(retained)).toThrow('counter movement association');
+  }
+});
+
+it('rejects a whole-window crop atomically when a rejected counter is the only retained movement', () => {
+  const a = frontLoadedCounter(false, true);
+
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const before = JSON.parse(JSON.stringify(selected.toJSON()));
+
+  expect(() => selected.cropPrecise({ start: 0, end: 120000 })).toThrow('requires the original native coordinates');
+  expect(JSON.parse(JSON.stringify(selected.toJSON()))).toEqual(before);
+});

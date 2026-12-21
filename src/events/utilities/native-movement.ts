@@ -776,7 +776,7 @@ function cumulativeSteps(source: NonNullable<ReturnType<typeof nativeStream>>, a
     previousConnected = !!connected;
   }
 
-  const plateau = continuousRecord && positive === 1 && first?.value === 0 && firstStep && !firstStep.calculatedBoundary && firstStep.meters > 0 && stepCount >= 3 && lastMeters === 0 ?
+  const plateau = continuousRecord && positive === 1 && first?.value === 0 && (first.origin === 'edited' || !first.evidence?.sourceValue) && firstStep && !firstStep.calculatedBoundary && firstStep.meters > 0 && stepCount >= 3 && lastMeters === 0 ?
     { start: firstStep.start, end: lastEnd, total: firstStep.meters, jumpEnd: firstStep.end } : undefined;
 
   return { steps, plateau, distance: sum.value };
@@ -877,7 +877,7 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
 
   const latitude = nativeStream(activity, DataLatitudeDegrees.type), longitude = nativeStream(activity, DataLongitudeDegrees.type);
 
-  if (!whole && rejected && !(latitude && longitude) && !ownsRetainedGeographicDistance(activity) && !ownsRetainedFallbackSpeed(activity))
+  if (rejected && !(latitude && longitude) && !ownsRetainedGeographicDistance(activity) && !ownsRetainedFallbackSpeed(activity))
     throw new RangeError('Cropping rejected counter movement requires the original native coordinates or retained generated movement');
 
   if (latitude && longitude) {

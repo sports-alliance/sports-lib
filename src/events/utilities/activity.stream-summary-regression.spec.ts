@@ -43,6 +43,7 @@ import { LapTypes } from '../../laps/lap.types';
 import { Stream } from '../../streams/stream';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
+import { powerExtremaWithin, powerIntervals } from './power-intervals';
 
 interface StreamSummaryRegressionCase {
   name: string;
@@ -414,6 +415,35 @@ describe('lap stream-summary derivation', () => {
     expect(lap.getStat(DynamicDataLoader.dataTypeMaxDataType[DataPower.type])?.getValue()).toBe(5);
     expect(ActivityUtilities.getPowerCoverage(activity).coveredDurationSeconds).toBe(native ? 4.5 : 4.25);
     expect(ActivityUtilities.getPowerCoverage(activity).observedWorkKilojoules).toBe(native ? 0.0125 : 0.01125);
+  });
+
+  it.each([
+    { direction: 'starting' as const, durations: [1, 1, 1, 1, 1, null], expected: 5 },
+    { direction: 'starting' as const, durations: [1, 1, 1, 1, 1, 1], expected: 5 },
+    { direction: 'ending' as const, durations: [null, 1, 1, 1, 1, null], expected: 5 },
+    { direction: 'ending' as const, durations: [null, 1, 1, 1, 1, 1], expected: 100 },
+    { direction: undefined, durations: undefined, expected: 100 },
+    { direction: undefined, durations: undefined, nullClosing: true, expected: 5 },
+    { direction: undefined, durations: undefined, paused: true, expected: 5 }
+  ])('uses only eligible $direction closing observations with $durations', ({ direction, durations, expected, nullClosing, paused }) => {
+    const activity = new Activity(new Date(0), new Date(4500), ActivityTypes.Cycling, new Creator('Synthetic'), defaultOptions);
+    const lap = new Lap(new Date(2000), activity.endDate, 1, LapTypes.Manual);
+
+    activity.addLap(lap);
+    activity.addStream(new Stream(DataPower.type, [1, 2, 3, 4, 5, nullClosing ? null : 100, null], direction && durations ? { direction, durations: [...durations, null] } : undefined));
+
+    if (paused) activity.addEvent(new DataStopEvent(4.25));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())));
+
+    for (const candidate of [activity, activity.clone(), reopened]) {
+      const power = powerIntervals(candidate);
+
+      expect(powerExtremaWithin(power)[1]).toBe(expected);
+      expect(powerExtremaWithin(power, { start: 2000, end: 4500 })[1]).toBe(expected);
+      expect(candidate.getStat(DynamicDataLoader.dataTypeMaxDataType[DataPower.type])?.getValue()).toBe(expected);
+      expect(candidate.getLaps()[0].getStat(DynamicDataLoader.dataTypeMaxDataType[DataPower.type])?.getValue()).toBe(expected);
+    }
   });
 
   it('calculates overlapping laps independently', () => {

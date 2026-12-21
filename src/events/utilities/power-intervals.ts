@@ -78,7 +78,7 @@ export function powerIntervals(activity: ActivityInterface): PowerIntervals {
       const point = timing.observations[firstObservationAtOrAfter(timing.observations, projectedEnd)];
       const sample = point?.sample;
 
-      if (point?.time === projectedEnd && sample?.validity === 'valid' && sample.value !== null && Number.isFinite(sample.value) && sample.value >= 0)
+      if (point?.time === projectedEnd && sample?.origin === 'unknown' && sample.validity === 'valid' && sample.value !== null && Number.isFinite(sample.value) && sample.value >= 0)
         legacyClosingValue = sample.value;
     }
   }

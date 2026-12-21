@@ -10,7 +10,7 @@ import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
-import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming } from '../events/utilities/tss/scoring-duration';
+import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
 import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime } from './timer-event-clock';
@@ -530,7 +530,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
       target.setAllEvents(events);
       target.setDiveSourceRecords(source.getDiveSourceRecords());
 
-      for (const type of [DataDuration.type, DataElapsedTime.type, DataTimerTime.type, DataPause.type]) {
+      for (const type of TIMING_STAT_TYPES) {
         const stat = source.getStat(type);
         target.removeStat(type);
 

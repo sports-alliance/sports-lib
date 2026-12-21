@@ -16,6 +16,7 @@ import { DataDuration } from '../../data/data.duration';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { DataPause } from '../../data/data.pause';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
+import { DataTrainingStressScoreMethod } from '../../data/data.training-stress-score-method';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { addGeneratedStat, isGeneratedStat } from '../../stats/generated-stat-ownership';
@@ -24,6 +25,7 @@ import { ActivityUtilities } from './activity.utilities';
 import { normalizeIntervals } from './normalized-intervals';
 import { powerIntervals } from './power-intervals';
 import { fileActiveDuration, fileFunctionalThresholdPower } from './tss/tss-evaluation';
+import { resolvedScoringDuration } from './tss/scoring-duration';
 
 const sequence = (count: number, period: number, start = 0) => Array.from({ length: count }, (_, index) => start + index * period);
 const points = (times: readonly number[], value = 250): NativeSampleInput[] => times.map(time => ({ time, value }));
@@ -826,4 +828,101 @@ it.each([false, true])('rejects mismatched reconstructed active duration after n
 
   expect(restored.getTimer()?.getValue()).toBe(75);
   expect(fileActiveDuration.get(restored)).toBe(80);
+});
+
+it.each([false, true])('honors a reconciled zero active crop before duration fallback (imported score=%s)', imported => {
+  const a = activity(90000, points(sequence(91, 1000)), undefined, 85);
+
+  a.cropPrecise({ start: 0, end: 80000 });
+  expect(fileActiveDuration.get(a)).toBeNull();
+  const np = new DataPowerNormalized(250);
+  const score = new DataTrainingStressScore(42.5);
+
+  a.addStat(np);
+  a.addStat(new DataDuration(80));
+  a.addStat(new DataPause(80));
+
+  if (imported) {
+    a.addStat(score);
+    a.addStat(new DataTrainingStressScoreMethod('IMPORTED'));
+  }
+
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(0)]));
+  expect(fileActiveDuration.get(a)).toBe(0);
+  expect(a.getStat(DataPowerNormalized.type)).toBe(np);
+  expect(a.getTimer()?.getValue()).toBe(0);
+  expect(a.getStat(DataPowerWork.type)?.getValue()).toBeUndefined();
+  expect(evaluate(a).automatic).toMatchObject({ method: imported ? 'IMPORTED' : null, score: imported ? 42.5 : null });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  fileFunctionalThresholdPower.set(reopened, 250);
+  expect(fileActiveDuration.get(reopened)).toBe(0);
+  expect(evaluate(reopened).automatic).toMatchObject({ method: imported ? 'IMPORTED' : null, score: imported ? 42.5 : null });
+
+  if (!imported) {
+    a.setTimer(new DataTimerTime(10));
+    expect(resolvedScoringDuration(a)).toBe(10);
+    expect(a.getStat(DataPowerNormalized.type)).toBe(np);
+    expect(isGeneratedStat(a, DataPowerNormalized.type)).toBe(false);
+    expect(fileFunctionalThresholdPower.get(a)).toBe(250);
+    expect(ActivityUtilities.evaluateTrainingStressScore(a).automatic).toMatchObject({ method: 'POWER', score: 0.3 });
+  }
+});
+
+it.each([
+  ['relative', 'none'], ['relative', 'current'], ['relative', 'current-mismatch'], ['relative', 'legacy'],
+  ['absolute', 'none'], ['absolute', 'current'], ['absolute', 'current-mismatch'], ['absolute', 'legacy']
+] as const)('transfers %s timing including %s moving-time authority and preserves a second crop', (alignment, mode) => {
+  const target = activity(90000, points(sequence(91, 1000)));
+
+  target.addStat(new DataMovingTime(90));
+  ActivityUtilities.cropTime(target, new Date(0), new Date(80000));
+  const source = activity(mode === 'legacy' ? 90000 : 80000, points(sequence(mode === 'legacy' ? 91 : 81, 1000)), undefined, 75);
+
+  if (mode !== 'none') source.removeStat(DataTimerTime.type);
+
+  if (mode === 'legacy') {
+    source.addStat(new DataMovingTime(90));
+    generate(source);
+    ActivityUtilities.cropTime(source, new Date(0), new Date(80000));
+  } else if (mode === 'current' || mode === 'current-mismatch') source.addStat(new DataMovingTime(mode === 'current' ? 75 : 74));
+
+  if (alignment === 'relative') {
+    source.startDate = new Date(5000);
+    source.endDate = new Date(85000);
+  }
+
+  source.setAllEvents([new DataStopEvent(20), new DataStartEvent(25)]).recalculate();
+  target.transferStreamsFrom(source, { alignment });
+  expect(target.getStat(DataMovingTime.type)?.getValue()).toBe(mode === 'legacy' ? 90 : mode === 'current' ? 75 : mode === 'current-mismatch' ? 74 : undefined);
+  expect(target.getStat(DataPowerWork.type)?.getValue()).toBe(mode === 'current-mismatch' ? undefined : 18.75);
+  expect(evaluate(target).automatic).toMatchObject({ method: 'POWER', score: 2.1, estimated: false });
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+  for (const candidate of [target, restored]) {
+    candidate.cropPrecise!({ start: 0, end: 70000 });
+    expect(candidate.getTimer()?.getValue()).toBe(mode === 'current-mismatch' ? undefined : 65);
+    expect(candidate.getStat(DataPowerWork.type)?.getValue()).toBe(mode === 'current-mismatch' ? undefined : 16.25);
+    expect(fileActiveDuration.get(candidate)).toBe(mode === 'current-mismatch' ? null : 65);
+  }
+});
+
+it.each(['relative', 'absolute'] as const)('keeps independently imported NP and score across %s whole transfer timing reconciliation', alignment => {
+  const target = activity(90000, points(sequence(91, 1000)));
+
+  target.addStat(new DataMovingTime(90));
+  ActivityUtilities.cropTime(target, new Date(0), new Date(80000));
+  const np = new DataPowerNormalized(234), score = new DataTrainingStressScore(42.5);
+
+  target.addStat(np);
+  target.addStat(score);
+  target.addStat(new DataTrainingStressScoreMethod('IMPORTED'));
+  const source = activity(80000, points(sequence(81, 1000)), undefined, 75);
+
+  source.setAllEvents([new DataStopEvent(20), new DataStartEvent(25)]);
+  target.transferStreamsFrom(source, { alignment });
+  expect(target.getStat(DataMovingTime.type)).toBeUndefined();
+  expect(target.getStat(DataPowerNormalized.type)).toBe(np);
+  expect(target.getStat(DataTrainingStressScore.type)).toBe(score);
+  expect(evaluate(target).automatic).toMatchObject({ method: 'IMPORTED', score: 42.5 });
 });

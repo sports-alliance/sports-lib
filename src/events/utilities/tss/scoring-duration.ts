@@ -14,7 +14,7 @@ import { secondsFromMilliseconds, shiftRecordingTime } from '../../../streams/re
 import { addGeneratedStat, isGeneratedStat } from '../../../stats/generated-stat-ownership';
 import { fileActiveDuration } from './tss-evaluation';
 
-const timingTypes = [DataTimerTime.type, DataDuration.type, DataMovingTime.type, DataElapsedTime.type, DataPause.type];
+export const TIMING_STAT_TYPES = [DataTimerTime.type, DataDuration.type, DataMovingTime.type, DataElapsedTime.type, DataPause.type] as const;
 
 interface LegacyTimingValue { readonly type: string; readonly value: number }
 
@@ -67,13 +67,13 @@ export function restoreTimingReconstruction(activity: ActivityInterface, input?:
     return;
   }
 
-  requireJSONArray(input, timingTypes.length);
+  requireJSONArray(input, TIMING_STAT_TYPES.length);
   const seen = new Set<string>(), retained: RetainedLegacyTiming[] = [];
 
   for (const item of input) {
     requireJSONRecord(item);
 
-    if (!timingTypes.includes(item.type) || !Number.isFinite(item.value) || seen.has(item.type)) throw new RangeError('Invalid historical timer summary');
+    if (!TIMING_STAT_TYPES.some(type => type === item.type) || !Number.isFinite(item.value) || seen.has(item.type)) throw new RangeError('Invalid historical timer summary');
     seen.add(item.type);
     const stat = activity.getStat<number>(item.type);
 
@@ -90,7 +90,7 @@ export function setReconstructedTiming(activity: ActivityInterface, active: numb
   journalWeakMap(fileActiveDuration, activity);
   fileActiveDuration.set(activity, active);
 
-  const input = legacy ? timingTypes.flatMap(type => {
+  const input = legacy ? TIMING_STAT_TYPES.flatMap(type => {
     const stat = activity.getStat<number>(type);
     const value = stat?.getValue();
 
@@ -115,7 +115,7 @@ function independentDuration(activity: ActivityInterface, cropping: boolean): nu
 
   if (timer !== null && timer > 0) return timer;
 
-  if (timer === 0 && fileActiveDuration.get(activity) === 0) return 0;
+  if (fileActiveDuration.get(activity) === 0 && (timer === 0 || hasTimingReconstruction(activity))) return 0;
   const moving = finiteStat(activity, DataMovingTime.type);
 
   if (moving !== null && moving > 0) return moving;

@@ -219,3 +219,22 @@ it('drops empty gap intersections without dropping declared point breaks', () =>
 
   expect(cropped.getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 1000, end: 1000 }, { start: 2000, end: 2000 }]);
 });
+
+
+it.each(['starting', 'ending'] as const)('retains a clipped %s interval independently of a missing measurement and its outside anchor', direction => {
+  const source = Stream.fromSamples('Power', [{ id: 'interval', time: direction === 'starting' ? 0 : 1000, value: null,
+    evidence: { interval: { direction, durationMs: 1000 } } }]);
+
+  const cropped = transformRecording(source, { window: { start: 250, end: 750 }, shift: -250 }, 2, 500.001);
+
+  if (!isNativeStream(cropped)) throw new Error('Expected native measurement');
+  const sample = cropped.getSamples()[0];
+
+  expect(sample).toMatchObject({ id: 'interval', value: null, validity: 'missing', evidence: { interval: { direction, durationMs: 1000,
+    support: { startOffsetMs: direction === 'starting' ? 250 : -750, endOffsetMs: direction === 'starting' ? 750 : -250 } } } });
+  const reopened = EventImporterJSON.getStreamFromJSON(JSON.parse(JSON.stringify(cropped.toJSON({ format: 'native' }))));
+
+  if (!isNativeStream(reopened)) throw new Error('Expected native measurement');
+  reopened.updateSample?.('interval', 250);
+  expect(reopened.getSamples()[0].evidence?.interval).toEqual(sample.evidence?.interval);
+});

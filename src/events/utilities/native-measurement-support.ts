@@ -37,15 +37,26 @@ export function firstOverlappingSegment(segments: readonly RecordingWindow[], ti
   return left;
 }
 
-/** Sort and merge recording breaks, retaining isolated zero-width boundaries. */
+/** Union positive gaps independently from supplied point breaks. Keep the
+ * result ordered by both endpoints, including points at a gap boundary. */
 export function mergeRecordingWindows(windows: RecordingWindow[]): RecordingWindow[] {
   windows.sort((left, right) => left.start - right.start || left.end - right.end);
   const merged: RecordingWindow[] = [];
+  let lastPoint: number | undefined;
 
   for (const range of windows) {
     const previous = merged[merged.length - 1];
 
-    if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+    if (range.start === range.end) {
+      if (lastPoint === range.start) continue;
+      lastPoint = range.start;
+
+      if (previous && previous.end > range.start) {
+        const end = previous.end;
+        previous.end = range.start;
+        merged.push({ ...range }, { start: range.start, end });
+      } else merged.push({ ...range });
+    } else if (previous && previous.start < previous.end && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
     else merged.push({ ...range });
   }
 

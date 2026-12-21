@@ -127,8 +127,6 @@ function retainedInterval(sample: NativeSample, transform: RecordingTransform, c
 
   if (!interval || !window && !interval.support || !window && shift === 0) return interval;
 
-  if (window && sample.validity !== 'valid') return undefined;
-
   const bounds = explicitMeasurementBounds(sample, projection?.agrees ? projection.expected : sample.time,
     projection?.agrees ? projection.position : undefined, sourceTiming?.acquisitionClock)!;
 
@@ -214,7 +212,7 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
 
     const interval = retainedInterval(sample, transform, { projection, sourceTiming: timing, targetTiming: options.targetTiming, extent: window ? segment : undefined, pointAnchor });
 
-    if (window && (sample.evidence?.interval && sample.validity === 'valid' ? !interval : !contains(position, window))) continue;
+    if (window && (sample.evidence?.interval ? !interval : !contains(position, window))) continue;
     const movementCropRole = movementCrop?.conflicted?.has(sample.id) ? 'clock-conflict' : movementCrop?.nonOwners?.has(sample.id) ? 'non-owner' : sample.evidence?.movementCropRole;
     const evidence = sample.evidence || movementCropRole ? { ...sample.evidence, interval, movementCropRole } : undefined;
 

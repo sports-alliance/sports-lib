@@ -2583,3 +2583,75 @@ it.each([1, 4])('requires usable priority-source support before replacing omitte
     expect(variant.toJSON()).toEqual(before);
   }
 });
+
+it.each([false, true])('preserves a terminal point break independently of a trailing transfer gap (geographic=%s)', geographic => {
+  const source = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+  const timing = { discontinuities: [{ start: 4000, end: 4000 }] };
+
+  if (geographic) coordinates(source, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })), timing);
+  else source.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+  generate(source);
+  expect(source.getStat(DataDistance.type)?.getValue()).toBe(6);
+  const target = activity(10000);
+
+  target.transferStreamsFrom(source, { alignment: { offsetMs: 2000.375 } });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+  for (const variant of [target, reopened]) {
+    if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+    expect(variant.getStat(DataDistance.type)?.getValue()).toBe(6);
+    expect(variant.getStat(DataMovingTime.type)?.getValue()).toBe(3);
+    variant.cropPrecise({ start: 2000.375, end: 6000.375 });
+    expect(variant.getStat(DataDistance.type)?.getValue()).toBe(6);
+    expect(variant.getStat(DataMovingTime.type)?.getValue()).toBe(3);
+  }
+});
+
+it.each([null, NaN])('restores explicit interval support equally before or after an aligned recrop (%s)', unavailable => {
+  const source = activity(4000);
+  const rows = Array.from({ length: 4 }, (_, index) => ({ id: index + 1, time: (index + 1) * 1000, evidence: { interval: { direction: 'ending' as const, durationMs: 1000 } } }));
+  const types = [DataPower.type, DataSpeed.type];
+
+  for (const [index, type] of types.entries()) source.addStream(Stream.fromSamples(type, rows.map(row => ({ ...row, value: index === 0 ? 250 : 2 }))));
+  generate(source);
+  source.editAndRecalculate(() => {
+    for (const type of types) {
+      const stream = source.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native measurement');
+      stream.updateSample?.(4, unavailable);
+    }
+  });
+  const target = activity(10000);
+  target.transferStreamsFrom(source, { alignment: { offsetMs: 2000.375 } });
+  const reloaded = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+  if (!(reloaded instanceof Activity)) throw new Error('Expected native activity');
+
+  for (const restoreBeforeCrop of [false, true]) {
+    const variant = reloaded.clone();
+
+    const restore = () => variant.editAndRecalculate(() => {
+      for (const [index, type] of types.entries()) {
+        const stream = variant.getStream(type);
+
+        if (!isNativeStream(stream)) throw new Error('Expected native measurement');
+        stream.updateSample?.(4, index === 0 ? 250 : 2);
+      }
+    });
+
+    if (restoreBeforeCrop) restore();
+    variant.cropPrecise({ start: 2000.375, end: 6000.375 });
+
+    if (!restoreBeforeCrop) {
+      expect(variant.getStat(DataMovingTime.type)?.getValue()).toBe(3);
+      expect(variant.getStat(DataPowerWork.type)).toBeUndefined();
+      restore();
+    }
+
+    expect(variant.getStat(DataMovingTime.type)?.getValue()).toBe(4);
+    expect(variant.getStat(DataPowerWork.type)?.getValue()).toBe(1);
+    expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON()))).getStat(DataPowerWork.type)?.getValue()).toBe(1);
+  }
+});

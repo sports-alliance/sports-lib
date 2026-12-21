@@ -13,7 +13,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { Stream } from '../../streams/stream';
 import { transformRecording, type RecordingWindow } from '../../streams/recording-transform';
 import { isNativeStream } from '../../streams/stream-views';
-import { measurementSupport, ordinaryDurationOwners } from './native-measurement-support';
+import { firstOverlappingSegment, measurementSupport, mergeRecordingWindows, ordinaryDurationOwners } from './native-measurement-support';
 
 const activity = (durationMs: number, startMs = 0) => new Activity(new Date(startMs), new Date(startMs + durationMs), ActivityTypes.Cycling, new Creator('Synthetic'));
 const duration = (segments: readonly RecordingWindow[]) => segments.reduce((sum, segment) => sum + segment.end - segment.start, 0);
@@ -194,4 +194,15 @@ it('assigns a shared ordinary boundary point only to the succeeding leg for forw
   if (!isNativeStream(left) || !isNativeStream(right)) throw new Error('Expected native observations');
   expect(measurementSupport(left.getSamples()[0], activeRecordingSegments(first), 31000)).toEqual([]);
   expect(measurementSupport(right.getSamples()[0], activeRecordingSegments(second), 1000)).toEqual([{ start: 0, end: 1000 }]);
+});
+
+
+it('unions positive gaps while retaining ordered and separately meaningful point breaks', () => {
+  const breaks = mergeRecordingWindows([{ start: 2, end: 6 }, { start: 2, end: 2 }, { start: 4, end: 8 }, { start: 5, end: 5 },
+    { start: 8, end: 8 }, { start: 1, end: 1 }, { start: 2, end: 2 }, { start: 10, end: 11 }]);
+
+  expect(breaks).toEqual([{ start: 1, end: 1 }, { start: 2, end: 2 }, { start: 2, end: 5 }, { start: 5, end: 5 },
+    { start: 5, end: 8 }, { start: 8, end: 8 }, { start: 10, end: 11 }]);
+  expect(breaks[firstOverlappingSegment(breaks, 1.5)]).toEqual({ start: 2, end: 2 });
+  expect(breaks[firstOverlappingSegment(breaks, 2)]).toEqual({ start: 2, end: 5 });
 });

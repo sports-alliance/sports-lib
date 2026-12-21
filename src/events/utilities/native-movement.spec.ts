@@ -31,7 +31,7 @@ import { cloneRecording, isNativeStream } from '../../streams/stream-views';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
 import { nativeSpeedRecording, nativeSpeedSummary } from './native-speed';
-import { nativeGeographicDistance, nativeMovementClockIssues } from './native-movement';
+import { nativeCumulativeDistance, nativeGeographicDistance, nativeMovementClockIssues } from './native-movement';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 
@@ -2414,4 +2414,83 @@ it.each([false, true])('retains the final movement interval on exact recrop afte
     expect(variant.getStat(DataMovingTime.type)?.getValue()).toBe(4);
     expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON()))).getStat(DataDistance.type)?.getValue()).toBe(8);
   }
+});
+
+it.each([DataDistance.type, DataGNSSDistance.type])('preserves the current counter basis across repeated crops and relative edits (%s)', type => {
+  for (const section of ['continuous', 'explicit', 'reset']) for (const partial of [false, true]) for (const bulk of [false, true]) {
+    const a = activity(6000);
+    const values = section === 'reset' ? [50, 52, 54, 1, 3, 5, 7] : [50, 52, 54, 56, 58, 60, 62];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, index) => ({ id: index, time: index * 1000, value,
+      evidence: section === 'explicit' && index === 3 ? { discontinuityBefore: true } : undefined }))));
+    generate(a);
+    const span = partial ? 5999.5 : 6000;
+
+    a.cropPrecise(partial ? { start: .125, end: 5999.625 } : { start: 0, end: span });
+    const counter = a.getStream(type);
+
+    if (!isNativeStream(counter)) throw new Error('Expected native counter');
+    const before = nativeCumulativeDistance(a, type)!;
+    const edited = counter.getSamples().find(sample => sample.id === 1)!;
+
+    a.editAndRecalculate(() => bulk ? counter.replaceSamples?.(counter.getSamples().map(sample => sample.id === edited.id ? { ...sample, value: 2.25 } : sample)) : counter.updateSample?.(edited.id, 2.25));
+    expect(samples(a, type).find(sample => sample.id === 1)?.evidence?.sourceValue).toBeUndefined();
+    const initial = a.getStat(type)?.getValue();
+    const reloaded = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    if (!(reloaded instanceof Activity)) throw new Error('Expected native activity');
+
+    for (let i = 0; i < 2; i++) {
+      reloaded.cropPrecise({ start: 0, end: span });
+      expect(reloaded.getStat(type)?.getValue()).toBe(initial);
+      expect(nativeCumulativeDistance(reloaded, type)!).toBeCloseTo(before, 8);
+      expect(samples(reloaded, type).find(sample => sample.id === 1)?.evidence?.sourceValue).toBeUndefined();
+    }
+  }
+});
+
+it.each([false, true])('reconciles an earlier reset independently of insertion in a subsequent declared section (new basis=%s)', newSection => {
+  const a = activity(4000);
+  const values = [100, 108, 105, 107, 0, 2], times = [0, 0, 1000, 2000, 3000, 4000];
+
+  a.addStream(Stream.fromSamples(DataDistance.type, values.map((value, index) => ({ id: index, time: times[index], value, evidence: index === 4 ? { discontinuityBefore: true } : undefined }))));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 4000 });
+  const counter = a.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  const previous = counter.getSamples();
+
+  const subsequent = newSection ? [{ time: 3000, value: 0, evidence: { discontinuityBefore: true } }, { time: 3500, value: 1 }, { time: 4000, value: 2 }] :
+    [previous[4], { time: 3500, value: 1 }, previous[5]];
+
+  a.editAndRecalculate(() => counter.replaceSamples?.([previous[0], previous[2], previous[3], ...subsequent]));
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(9);
+  expect(counter.getSamples().find(sample => sample.time === 3000)?.evidence?.discontinuityBefore).toBe(true);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  reopened.cropPrecise({ start: 0, end: 4000 });
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(9);
+});
+
+it.each(['invalid', 'negative', 'repaired'])('reconciles a separated counter basis when the intervening %s observation is removed', kind => {
+  const a = activity(3000);
+
+  const second: NativeSampleInput = kind === 'invalid' ? { time: 1000, value: null, validity: 'invalid' } :
+    kind === 'negative' ? { time: 1000, value: -2 } : { time: 1000, value: 250, origin: 'repaired' };
+
+  a.addStream(Stream.fromSamples(DataDistance.type, [{ time: 0, value: 100 }, second, { time: 2000, value: 105 }, { time: 3000, value: 107 }]));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 3000 });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  const counter = reopened.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  reopened.editAndRecalculate(() => counter.removeSample?.(counter.getSamples()[1].id));
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(7);
+  reopened.cropPrecise({ start: 0, end: 3000 });
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(7);
 });

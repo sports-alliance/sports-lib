@@ -232,9 +232,13 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
       return resolved === undefined ? sample.time : shiftRecordingTime(resolved, shift);
     };
 
-    if (movementCrop?.counterSource) return rebaseCounterSections(retained, movementCrop.counterSource, position, movementCrop.resolvedTimes, movementCrop.boundarySamples);
+    const rebased = samples.some(sample => sample.evidence?.sourceValue !== undefined || sample.evidence?.counterResetBefore ||
+      sample.evidence?.cropBoundary && !movementCrop?.boundarySamples.some(boundary => boundary.id === sample.id));
 
-    return rebaseUnsegmentedCounter(retained, position);
+    if (movementCrop?.counterSource) return rebaseCounterSections(retained, movementCrop.counterSource, position,
+      { resolved: movementCrop.resolvedTimes, boundarySamples: movementCrop.boundarySamples, rebased });
+
+    return rebaseUnsegmentedCounter(retained, position, rebased);
   }
 
   return retained;

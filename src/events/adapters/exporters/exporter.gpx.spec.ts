@@ -1,6 +1,8 @@
 import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
 import { EventImporterFIT } from '../importers/fit/fit-importer';
 import { isNativeStream } from '../../../streams/stream-views';
+import type { NativeSample, SampleId } from '../../../streams/native-stream';
+import type { EventInterface } from '../../event.interface';
 import { ActivityParsingOptions } from '../../../activities/activity-parsing-options';
 import { setRecordingTimeline } from '../../../activities/activity-recording-timeline';
 import { DataAltitude } from '../../../data/data.altitude';
@@ -427,10 +429,30 @@ it.each(['second', 'exact'] as const)('omits nonpositive legacy HR while retaini
   }
 });
 
+function originalLatitudeIds(event: EventInterface) {
+  const latitude = event.getFirstActivity().getStream(DataLatitudeDegrees.type);
+
+  if (!isNativeStream(latitude)) throw new Error('Expected native coordinates');
+
+  return latitude.getSamples().map(sample => sample.id);
+}
+
+/** A movement crop supplies an interpolated boundary for calculations, but
+ * GPX exports the retained original coordinates in their original order. */
+function retainedCoordinateRows(samples: readonly NativeSample[], originalIds: readonly SampleId[]) {
+  const originals = samples.filter(sample => !sample.evidence?.cropBoundary);
+
+  expect(samples.filter(sample => sample.evidence?.cropBoundary)).toMatchObject([{ time: 0, origin: 'calculated', evidence: { cropBoundary: true } }]);
+  expect(originals.map(sample => sample.id)).toEqual(originalIds);
+
+  return originals;
+}
+
 it.each([false, true])('preserves the activity-relative second boundary after fractional rebasing (selective=%s)', async selective => {
   const xml = `<gpx version="1.1" creator="Synthetic" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>${['00.000000', '00.400000', '01.000300'].map((time, index) => `<trkpt lat="${index}" lon="${index + 1}"><time>2020-01-01T00:00:${time}Z</time>${index === 1 ? '<extensions><power>123</power></extensions>' : ''}</trkpt>`).join('')}</trkseg></trk></gpx>`;
   const options = new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes: selective ? [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataPower.type] : undefined } });
   let event = await EventImporterGPX.getFromString(xml, xmldom.DOMParser, options);
+  const originalIds = originalLatitudeIds(event).slice(1);
 
   for (const start of [0.1, 0.2]) {
     const activity = event.getFirstActivity(), clock = activity.getRecordingTimeline!();
@@ -441,8 +463,9 @@ it.each([false, true])('preserves the activity-relative second boundary after fr
   const activity = event.getFirstActivity(), latitude = activity.getStream(DataLatitudeDegrees.type);
 
   if (!isNativeStream(latitude)) throw new Error('Expected native coordinates');
+  const [, terminal] = retainedCoordinateRows(latitude.getSamples(), originalIds);
   // An exactly coincident reading may have no independent precision declaration.
-  activity.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: latitude.getSamples()[1].time, value: 140 }]));
+  activity.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: terminal.time, value: 140 }]));
 
   for (const timing of ['second', 'exact'] as const) {
     for (const input of [event, EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)))]) {
@@ -563,6 +586,7 @@ it.each(['03:20:00.000123', '03:20:00.000000'])('keeps decimal UTC on a short fi
 it.each(['update', 'replace'] as const)('retains the fractional second boundary after a value-only coordinate edit (%s)', async operation => {
   const xml = `<gpx version="1.1" creator="Synthetic" xmlns="http://www.topografix.com/GPX/1/1"><trk><trkseg>${['00.000000', '00.400000', '01.000300'].map((time, index) => `<trkpt lat="${index}" lon="${index + 1}"><time>2020-01-01T00:00:${time}Z</time>${index === 1 ? '<extensions><power>123</power></extensions>' : ''}</trkpt>`).join('')}</trkseg></trk></gpx>`;
   let event = await EventImporterGPX.getFromString(xml, xmldom.DOMParser, new ActivityParsingOptions({ generateUnitStreams: false }));
+  const originalIds = originalLatitudeIds(event).slice(1);
 
   for (const start of [0.1, 0.2]) {
     const activity = event.getFirstActivity(), clock = activity.getRecordingTimeline!();
@@ -573,10 +597,10 @@ it.each(['update', 'replace'] as const)('retains the fractional second boundary 
   const latitude = event.getFirstActivity().getStream(DataLatitudeDegrees.type);
 
   if (!isNativeStream(latitude)) throw new Error('Expected native coordinates');
-  const samples = latitude.getSamples();
+  const [, terminal] = retainedCoordinateRows(latitude.getSamples(), originalIds);
 
-  if (operation === 'update') latitude.updateSample!(samples[1].id, 3);
-  else latitude.replaceSamples!([samples[0], { ...samples[1], value: 3 }]);
+  if (operation === 'update') latitude.updateSample!(terminal.id, 3);
+  else latitude.replaceSamples!(latitude.getSamples().map(sample => sample.id === terminal.id ? { ...sample, value: 3 } : sample));
 
   for (const input of [event, EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event)))]) {
     for (const timing of ['second', 'exact'] as const) {
@@ -644,12 +668,15 @@ it.each([1000.2999999999998, 1000.3, 1000.3000000000001])('rebases an intentiona
   for (const reopen of [false, true]) {
     let event = await EventImporterGPX.getFromString(xml, xmldom.DOMParser, new ActivityParsingOptions({ generateUnitStreams: false }));
     const activity = event.getFirstActivity();
+    const originalIds = originalLatitudeIds(event).slice(1);
 
     for (const type of [DataLatitudeDegrees.type, DataLongitudeDegrees.type]) {
       const stream = activity.getStream(type);
 
       if (!isNativeStream(stream)) throw new Error('Expected native coordinates');
-      stream.replaceSamples!(stream.getSamples().map((sample, index) => index === 2 ? { ...sample, time: moved } : sample));
+      const original = stream.getSamples(), terminal = original[2];
+
+      stream.replaceSamples!(original.map(sample => sample.id === terminal.id ? { ...sample, time: moved } : sample));
     }
 
     for (const start of [0.1, 0.2]) {
@@ -662,7 +689,8 @@ it.each([1000.2999999999998, 1000.3, 1000.3000000000001])('rebases an intentiona
     const latitude = event.getFirstActivity().getStream(DataLatitudeDegrees.type);
 
     if (!isNativeStream(latitude)) throw new Error('Expected native coordinates');
-    expect(latitude.getSamples()[1].time).toBe(elapsed);
+    const [, terminal] = retainedCoordinateRows(latitude.getSamples(), originalIds);
+    expect(terminal.time).toBe(elapsed);
     const exact = xmlPoints(await new EventExporterGPX({ timing: 'exact' }).getAsString(event));
     expect(exact.map(point => text(point, 'power'))).toEqual(['123', undefined]);
     const grouped = xmlPoints(await new EventExporterGPX().getAsString(event));

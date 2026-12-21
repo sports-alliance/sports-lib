@@ -114,14 +114,14 @@ export function recordingRowBounds(activity: ActivityInterface, row: DateBounds,
 /** Date queries share the same projection of each known boundary regardless
  * of whether that date is the requested beginning or end. An entire activity
  * shorter than one millisecond can project both endpoints to the same date. */
-export function recordingDateRange(activity: ActivityInterface, startDate = activity.startDate, endDate = activity.endDate): RecordingWindow {
+export function recordingDateRange(activity: ActivityInterface, startDate?: Date, endDate?: Date): RecordingWindow {
   const clock = recordingTimeline(activity);
   const base = +activity.startDate, terminal = +activity.endDate;
 
-  if (+startDate === base && +endDate === terminal) return { start: clock.start, end: clock.end };
+  if ((startDate === undefined || +startDate === base) && (endDate === undefined || +endDate === terminal)) return { start: clock.start, end: clock.end };
   const position = (date: Date) => +date === base ? clock.start : +date === terminal ? clock.end : shiftRecordingTime(+date - base, -clock.originFractionMs);
 
-  return { start: position(startDate), end: position(endDate) };
+  return { start: startDate === undefined ? clock.start : position(startDate), end: endDate === undefined ? clock.end : position(endDate) };
 }
 
 /** Date rounding remains a legacy representation and never erases exact row bounds. */

@@ -460,6 +460,10 @@ it('keeps the complete submillisecond geographic range even when both public Dat
   expect(calculate(a)).toBeCloseTo(1, 12);
   expect(calculate(a, a.startDate, a.endDate)).toBeCloseTo(1, 12);
   expect(calculate(a, new Date(-1), new Date(0)) + calculate(a, new Date(0), new Date(1))).toBeCloseTo(1, 12);
+  expect(calculate(a, new Date(-1))).toBeCloseTo(1, 12);
+  expect(calculate(a, undefined, new Date(1))).toBeCloseTo(1, 12);
+  expect(calculate(a, a.startDate)).toBeCloseTo(1, 12);
+  expect(calculate(a, undefined, a.endDate)).toBeCloseTo(1, 12);
 });
 
 it('regenerates the selected geographic distance summary while preserving its rejected raw counter and independent speed', () => {
@@ -522,4 +526,20 @@ it('retains the path policy for a generated geo distance summary with no generat
   expect(reopened.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue())).toEqual(rawLaps);
   expect(reopened.getStat(DataGNSSDistance.type)?.getValue()).toBe(40);
   expect(reopened.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+});
+
+
+it('retains the exact omitted end of a fractional fragment whose projected endpoints coincide', () => {
+  const a = new Activity(new Date(0), new Date(20), ActivityTypes.Running, new Creator('Synthetic'), options('raw'));
+  a.addStream(Stream.fromSamples(DataLatitudeDegrees.type, [{ time: 0, value: 0 }, { time: 10, value: 0 }, { time: 20, value: 0 }]));
+  a.addStream(Stream.fromSamples(DataLongitudeDegrees.type, [{ time: 0, value: 0 }, { time: 10, value: degrees(1) }, { time: 20, value: degrees(2) }]));
+  generate(a);
+  a.cropPrecise({ start: 1.125, end: 1.875 });
+  const calculate = ActivityUtilities.calculateTotalDistanceForActivity.bind(ActivityUtilities);
+
+  expect(+a.startDate).toBe(+a.endDate);
+  expect(calculate(a)).toBeCloseTo(.075, 12);
+  expect(calculate(a, new Date(0))).toBeCloseTo(.075, 12);
+  expect(calculate(a, undefined, new Date(2))).toBeCloseTo(.075, 12);
+  expect(calculate(a, a.startDate, a.endDate)).toBeCloseTo(.075, 12);
 });

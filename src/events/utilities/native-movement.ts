@@ -64,10 +64,54 @@ interface MovementClock {
   issues: readonly NativeTimingIssue[];
 }
 
+/** Missing field rows and compatibility repairs do not contradict an original
+ * supplied acquisition at the same time. Independently positioned observations
+ * and explicit breaks still participate in clock resolution. */
+function movementClockCandidates(samples: readonly NativeSample[], timing: NativeTimingEvidence): readonly NativeSample[] {
+  const alternative = (sample: NativeSample) => (sample.validity === 'missing' || sample.origin === 'repaired') && !sample.evidence?.discontinuityBefore;
+
+  if (!samples.some((sample, index) => alternative(sample) && (samples[index - 1]?.time === sample.time || samples[index + 1]?.time === sample.time))) return samples;
+  const retained: NativeSample[] = [];
+  const sourceKey = (sample: NativeSample) => JSON.stringify([sample.evidence?.segmentId, sample.evidence?.sourceId ?? timing.sourceId, sample.evidence?.sensorId ?? timing.sensorId]);
+  let first = 0;
+
+  while (first < samples.length) {
+    let next = first + 1;
+
+    while (samples[next]?.time === samples[first].time) next++;
+
+    if (next === first + 1) retained.push(samples[first]);
+    else {
+      const group = samples.slice(first, next), supplied = new Map<string, Set<number | undefined>>();
+
+      for (const sample of group) {
+        if (sample.validity === 'missing' || sample.origin === 'repaired') continue;
+        const source = sourceKey(sample);
+        let positions = supplied.get(source);
+
+        if (!positions) supplied.set(source, positions = new Set());
+        positions.add(sample.evidence?.acquisitionPosition);
+      }
+
+      for (const sample of group) {
+        const positions = alternative(sample) ? supplied.get(sourceKey(sample)) : undefined;
+        const position = sample.evidence?.acquisitionPosition;
+
+        if (!positions || position !== undefined && !positions.has(position)) retained.push(sample);
+      }
+    }
+
+    first = next;
+  }
+
+  return retained;
+}
+
 /** A contrary declaration invalidates refinement of its original tied group.
  * Retain those wall-clock observations while resolving unaffected groups. */
 function movementClock(stream: NonNullable<ReturnType<typeof nativeStream>>): MovementClock {
-  const original = stream.getSamples(), timing = stream.getNativeTimingEvidence();
+  const samples = stream.getSamples(), timing = stream.getNativeTimingEvidence();
+  const original = timing?.acquisitionClock?.verified ? movementClockCandidates(samples, timing) : samples;
   const issues: NativeTimingIssue[] = [], conflicted = new Map<SampleId | undefined, Set<number>>();
 
   const conflict = (sample: NativeSample) => {

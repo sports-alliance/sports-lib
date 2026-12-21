@@ -360,3 +360,56 @@ it('retains independently calculated pool-length distance without inferring an u
   expect(a.getStat(DataDistance.type)?.getValue()).toBe(25);
   expect(a.hasStreamData(DataSpeed.type)).toBe(false);
 });
+
+it.each(['missing', 'repaired'] as const)('ignores a tied %s alternative without independent acquisition evidence', kind => {
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
+  const recorded = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 3.5, evidence: { acquisitionPosition: index } }));
+  const alternative: NativeSampleInput = kind === 'missing' ? { time: 2000, value: null, validity: 'missing' } : { time: 2000, value: 100, origin: 'repaired' };
+
+  for (const geographic of [false, true]) for (const before of [false, true]) {
+    const a = activity(4000);
+    const row = recorded.slice();
+    const observations: NativeSampleInput[] = [...row.slice(0, before ? 2 : 3), alternative, ...row.slice(before ? 2 : 3)];
+
+    if (geographic) coordinates(a, recorded.map(point => ({ ...point, value: 0 })), observations.map(point => ({ ...point, value: point.value == null ? null : longitudeForMeters(point.value) })), timing);
+    else a.addStream(Stream.fromSamples(DataDistance.type, observations, timing));
+    generate(a);
+    expect(a.getStat(DataDistance.type)?.getValue()).toBe(14);
+    expect(nativeSpeedSummary(nativeSpeedRecording(a)!).average).toBeCloseTo(3.5, 10);
+    const source = geographic ? DataLongitudeDegrees.type : DataDistance.type;
+
+    expect(nativeMovementClockIssues(a, source)).toHaveLength(0);
+    expect(samples(a, source)).toHaveLength(6);
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    expect(restored.getStat(DataDistance.type)?.getValue()).toBe(14);
+  }
+});
+
+it('retains explicit invalid clock boundaries despite tied valid observations', () => {
+  const a = activity(4000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
+  const observations: NativeSampleInput[] = Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 3.5, evidence: { acquisitionPosition: index } }));
+
+  observations.splice(3, 0, { time: 2000, value: null, validity: 'invalid' });
+  a.addStream(Stream.fromSamples(DataDistance.type, observations, timing));
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(7);
+  expect(nativeMovementClockIssues(a, DataDistance.type).length).toBeGreaterThan(0);
+});
+
+it('does not discard the only retained counter-derived speed on an effective timer edit', () => {
+  const a = activity(4000);
+
+  a.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 2 }))));
+  generate(a);
+  const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+
+  const before = selected.toJSON();
+
+  expect(() => selected.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)])).toThrow('original native distance');
+  expect(selected.toJSON()).toEqual(before);
+  expect(selected.hasStaleCalculations()).toBe(false);
+});

@@ -296,3 +296,35 @@ it.each([0.05, 0.1] as const)('regenerates fitted distance and speed on both tim
   a.editAndRecalculate(() => a.setAllEvents([]));
   expect(a.getDistance().getValue()).toBe(original);
 });
+
+it.each(['raw', 0.05, 0.1] as const)('rejects effective timer changes atomically when %s movement was selectively retained', policy => {
+  const source = noisy(0.5, policy);
+
+  generate(source);
+
+  for (const types of [[DataSpeed.type], [DataDistance.type], [DataGNSSDistance.type], [DataSpeed.type, DataDistance.type]]) {
+    const retained = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: types } }));
+    const target = new Activity(new Date(1000), new Date(11000), ActivityTypes.Running, new Creator('Synthetic'), options(policy));
+
+    if (!(retained instanceof Activity)) throw new Error('Expected native activity');
+    target.transferStreamsFrom(retained, { alignment: 'relative' });
+
+    for (const variant of [retained.clone(), EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(retained.toJSON()))), target]) {
+      if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+      const original = JSON.parse(JSON.stringify(variant.toJSON()));
+      const streams = variant.getAllStreams().slice();
+
+      expect(() => variant.addEvent(new DataStopEvent(3.125))).toThrow('original native coordinates');
+      expect(() => variant.editAndRecalculate(() => variant.setAllEvents([new DataStopEvent(3.125), new DataStartEvent(6.7)]))).toThrow('original native coordinates');
+      expect(JSON.parse(JSON.stringify(variant.toJSON()))).toEqual(original);
+      expect(variant.getAllStreams()).toEqual(streams);
+      expect(variant.hasStaleCalculations()).toBe(false);
+      variant.addEvent(new DataStartEvent(0));
+      expect(variant.hasStaleCalculations()).toBe(false);
+      variant.getAllEvents().push(new DataStopEvent(3.125));
+      expect(variant.hasStaleCalculations()).toBe(true);
+      expect(() => variant.recalculate()).toThrow('original native coordinates');
+      expect(variant.getAllStreams()).toEqual(streams);
+    }
+  }
+});

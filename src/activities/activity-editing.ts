@@ -14,6 +14,8 @@ import { GEOGRAPHIC_OUTPUT_TYPES, geographicStreamPolicy, validGeographicSmoothi
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
+import { DataDistance } from '../data/data.distance';
+import { DataSpeed } from '../data/data.speed';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
@@ -97,7 +99,9 @@ export function hasStaleCalculations(activity: ActivityInterface): boolean {
   const requested = activity.parseOptions?.streams?.smooth?.geographicSmoothing;
 
   return !!owner?.stale || journal?.activity === activity && journal.changes.size > 0 ||
-    owner?.geographic !== undefined && requested !== undefined && requested !== owner.geographic.policy;
+    owner?.geographic !== undefined && requested !== undefined && requested !== owner.geographic.policy ||
+    owner?.lastTimerSupport !== undefined && !!unavailableMovementSource(activity, owner) &&
+      owner.lastTimerSupport !== recordingSupportKey(activeRecordingSegments(activity));
 }
 
 export function hasStaleEventCalculations(event: EventInterface): boolean {
@@ -249,10 +253,37 @@ function removeGeneratedTiming(event: EventInterface): void {
   for (const type of TIMING_STAT_TYPES) removeGeneratedStat(event, type);
 }
 
+/** Selective recordings can retain derived movement for display and summaries.
+ * Their original source must be present before changing its eligible timing. */
+function unavailableMovementSource(activity: ActivityInterface, owner: ActivityState, replaced: ReadonlySet<string> = new Set()): string | undefined {
+  if (!owner.geographic && !owner.generatedStreams.has(DataSpeed.type)) return undefined;
+
+  const native = activity.getAllStreams().filter(stream => isNativeStream(stream) && hasNativeRecording(stream));
+  const replacedMovement = GEOGRAPHIC_OUTPUT_TYPES.some(type => replaced.has(type));
+
+  const retainedGeographic = owner.geographic?.outputs.some(type => !replaced.has(type) &&
+    (owner.generatedStreams.has(type) && native.some(stream => stream.type === type) || !replacedMovement && !native.some(stream => stream.type === type)));
+
+  if (retainedGeographic && (!native.some(stream => stream.type === DataLatitudeDegrees.type) || !native.some(stream => stream.type === DataLongitudeDegrees.type)))
+    return 'Changing timer support requires the original native coordinates';
+
+  const speed = native.find(stream => stream.type === DataSpeed.type);
+
+  const derivedFromCounter = owner.generatedStreams.has(DataSpeed.type) && !replaced.has(DataSpeed.type) &&
+    speed && isNativeStream(speed) && speed.getNativeTimingEvidence()?.sourceId === 'calculated:cumulative-distance';
+
+  if (derivedFromCounter && !native.some(stream => stream.type === DataDistance.type)) return 'Changing timer support requires the original native distance';
+
+  return undefined;
+}
+
 function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, clearSharedFill = false): void {
   if (!changes.size) return;
   const owner = state(activity);
   const affected = affectedStreamAndStatTypes(changes);
+  const movementSource = changes.has(DataTimerTime.type) ? unavailableMovementSource(activity, owner, changes) : undefined;
+
+  if (movementSource) throw new RangeError(movementSource);
 
   withCalculationPreparation(activity, () => {
     for (const type of changes) owner.changed.add(type);

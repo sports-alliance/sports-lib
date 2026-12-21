@@ -136,17 +136,19 @@ export function addGPXRecordedStreams(activity: ActivityInterface, source: GPXTr
     if (eligible) eligibleTimes.push(new Date(timestamp));
   }
 
-  const powerRowsByGroup = new Map<number, number[]>();
+  const rowsByGroup = new Map<number, number[]>();
+  const needsSourceRows = [DataPower.type, DataHeartRate.type].some(type => recordings.get(type)?.hasValid);
 
-  if (multipleSegments && recordings.get(DataPower.type)?.hasValid) {
+  if (multipleSegments && needsSourceRows) {
     for (const point of points) {
-      let rows = powerRowsByGroup.get(point.segment);
+      let rows = rowsByGroup.get(point.segment);
 
-      if (!rows) powerRowsByGroup.set(point.segment, rows = []);
+      if (!rows) rowsByGroup.set(point.segment, rows = []);
       rows.push(point.timestamp - first + point.fraction);
     }
   }
 
+  const sourceRows = !multipleSegments && needsSourceRows ? points.map(point => point.timestamp - first + point.fraction) : [];
   const recordingSegments = multipleSegments ? Array.from(segments, ([id, extent]) => ({ id, ...extent })) : undefined;
 
   for (const { dataType } of GPXSampleMapper) {
@@ -155,8 +157,8 @@ export function addGPXRecordedStreams(activity: ActivityInterface, source: GPXTr
     if (!recording) continue;
 
     const timing: NativeTimingEvidence = { sourceId: recording.sourceId, timestampPrecisionMs: commonPrecision,
-      recordingSegments, omittedMeasurements: dataType === DataPower.type && recording.hasValid ? multipleSegments ?
-        scopedOmittedMeasurements(powerRowsByGroup, recording.times, recording.evidence) : omittedMeasurements(points.map(point => point.timestamp - first + point.fraction), recording.times) : undefined };
+      recordingSegments, omittedMeasurements: (dataType === DataPower.type || dataType === DataHeartRate.type) && recording.hasValid ? multipleSegments ?
+        scopedOmittedMeasurements(rowsByGroup, recording.times, recording.evidence) : omittedMeasurements(sourceRows, recording.times) : undefined };
 
     const alternative = suppressed.get(dataType);
 

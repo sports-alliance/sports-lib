@@ -11,7 +11,7 @@ import { DataPause } from '../../../../data/data.pause';
 import { DataStartEvent } from '../../../../data/data.start-event';
 import { DataStopEvent } from '../../../../data/data.stop-event';
 import { DataTimerTime } from '../../../../data/data.timer-time';
-import { fileFunctionalThresholdPower } from '../../../utilities/tss/tss-evaluation';
+import { fileFunctionalThresholdPower, fileHeartRateCalibration } from '../../../utilities/tss/tss-evaluation';
 import { DataSpeed, DataSpeedKilometersPerHour } from '../../../../data/data.speed';
 import { DataCadence } from '../../../../data/data.cadence';
 import { hasNativeRecording, isInternalStream } from '../../../../streams/stream-views';
@@ -465,4 +465,35 @@ it.each(['.000Z', '.000125Z'])('reconstructs the same continuous GPX timer after
   reopened.cropPrecise!({ start: 0, end: 60000 });
   expect(reopened.getTimer()?.getValue()).toBe(55);
   expect(reopened.getStat(DataPowerWork.type)?.getValue()).toBe(13.75);
+});
+
+it.each([undefined, [DataHeartRate.type]])('keeps HR omissions and interior scoring independent of GPX selection %j', async selection => {
+  const start = Date.UTC(2026, 0, 1, 10, 0, 0);
+
+  const xml = gpx(Array.from({ length: 5 }, (_, index) => point(new Date(start + index * 60000).toISOString(),
+    'lat="1" lon="2"', '', index === 0 ? '<heartrate>100</heartrate>' : index === 4 ? '<heartrate>160</heartrate>' : '')));
+
+  const a = await activity(xml, selection);
+
+  fileHeartRateCalibration.set(a, { lactateThresholdHR: 160 });
+  expect(native(a, DataHeartRate.type).getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 100], [240000, 160]]);
+  expect(native(a, DataHeartRate.type).getNativeTimingEvidence()?.omittedMeasurements).toEqual([{ times: [60000, 120000, 180000] }]);
+  expect(ActivityUtilities.evaluateTrainingStressScore(a).hr).toMatchObject({ method: 'HR', score: 3.7 });
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  fileHeartRateCalibration.set(restored, { lactateThresholdHR: 160 });
+  expect(ActivityUtilities.evaluateTrainingStressScore(restored).hr).toMatchObject({ method: 'HR', score: 3.7 });
+});
+
+it('preserves displayed 117 bpm as an omission rather than another original observation', async () => {
+  const xml = gpx([point('00.000', 'lat="1" lon="2"', '', '<heartrate>117</heartrate>'),
+    point('01.000'), point('02.000', 'lat="1" lon="2"', '', '<heartrate>121</heartrate>')]);
+
+  const a = await activity(xml);
+
+  expect(a.getStreamData(DataHeartRate.type)).toEqual([117, 117, 121]);
+  const hr = native(a, DataHeartRate.type);
+
+  expect(hr.getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 117], [2000, 121]]);
+  expect(hr.getNativeTimingEvidence()?.omittedMeasurements).toEqual([{ times: [1000] }]);
 });

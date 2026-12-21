@@ -1,6 +1,8 @@
 import type { ActivityInterface } from '../../../activities/activity.interface';
 import type { StreamInterface } from '../../../streams/stream.interface';
 import { currentEdit, journalWeakMap, sharedWeakMap } from '../../../streams/recording-edits';
+import { getHeartRateSamplesWithoutPauses } from './hr-tss-samples';
+import { nativeHeartRateStream } from '../native-heart-rate';
 import { DataHeartRate } from '../../../data/data.heart-rate';
 import { recordedGrid, displayGrid, isNativeStream, hasNativeRecording } from '../../../streams/stream-views';
 
@@ -26,6 +28,13 @@ export function snapshotHeartRateCoverage(activity: ActivityInterface): void {
 
 export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface): void {
   if (!activity.hasStreamData(DataHeartRate.type)) return;
+
+  if (nativeHeartRateStream(activity)) {
+    coverage.delete(activity);
+
+    return;
+  }
+
   const stream = activity.getStream(DataHeartRate.type), data = recordedGrid(stream);
   const prior = coverage.get(activity);
 
@@ -64,7 +73,7 @@ export function retainHeartRateCoverageAfterFill(activity: ActivityInterface): v
   }
 }
 
-export function getHeartRateSamplesWithCoverage(activity: ActivityInterface): Array<{ duration: number; value: number }> {
+export function getLegacyHeartRateSamplesWithCoverage(activity: ActivityInterface): Array<{ duration: number; value: number }> {
   if (!activity.hasStreamData(DataHeartRate.type)) return [];
   const stream = activity.getStream(DataHeartRate.type), data = displayGrid(stream);
   const candidate = coverage.get(activity);
@@ -81,4 +90,46 @@ export function getHeartRateSamplesWithCoverage(activity: ActivityInterface): Ar
 
     return value == null ? [] : [{ duration, value }];
   });
+}
+
+/** Historical grids can retain original occupancy and bounded previous-value
+ * fill, but a display value from a paused reading must never seed that fill. */
+export function legacyHeartRateScoringSamples(activity: ActivityInterface): Array<{ duration: number; hr: number }> {
+  const observations = getLegacyHeartRateSamplesWithCoverage(activity);
+
+  if (!observations.length) return [];
+  const stream = activity.getStream(DataHeartRate.type);
+
+  // Preserve the independent length-derived compatibility policy until its
+  // explicit interval calculation is selected.
+  if (hasNativeRecording(stream)) return getHeartRateSamplesWithoutPauses(observations, activity.getAllEvents()).map(sample => ({ duration: sample.duration, hr: sample.value }));
+  const raw = recordedGrid(stream);
+
+  const eligible = getHeartRateSamplesWithoutPauses(observations.map(sample => ({ ...sample,
+    original: raw[sample.duration] != null || !Number.isFinite(sample.value), value: !Number.isFinite(sample.value) ? sample.value : raw[sample.duration] ?? sample.value
+  })), activity.getAllEvents());
+
+  const samples: Array<{ duration: number; hr: number }> = [];
+  let previous: typeof samples[number] | undefined, omitted: number | undefined;
+
+  for (const point of eligible) {
+    if (!point.original) {
+      if (previous) omitted = point.duration;
+
+      continue;
+    }
+
+    if (!Number.isFinite(point.value) || point.value <= 0) {
+      samples.push({ duration: point.duration, hr: NaN });
+      previous = undefined;
+    } else {
+      if (previous && omitted !== undefined && omitted > previous.duration) samples.push({ duration: omitted, hr: previous.hr });
+      previous = { duration: point.duration, hr: point.value };
+      samples.push(previous);
+    }
+
+    omitted = undefined;
+  }
+
+  return samples;
 }

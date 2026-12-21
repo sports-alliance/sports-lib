@@ -16,7 +16,7 @@ import { DataSpeed } from '../../../../data/data.speed';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
 import { hasNativeRecording, isInternalStream } from '../../../../streams/stream-views';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
-import { getHeartRateSamplesWithCoverage } from '../../../utilities/tss/hr-observation-coverage';
+import { heartRateScoringSamples, heartRateRecording } from '../../../utilities/native-heart-rate';
 import { EventImporterTCX } from './importer.tcx';
 
 const time = (second: string) => `2026-01-01T10:00:${second}Z`;
@@ -320,14 +320,14 @@ it('retains a timed point beyond the last lap bounds without extending compatibi
 });
 
 
-it('pre-start HR evidence cannot extend legacy calculated coverage into a display-filled slot', async () => {
+it('pre-start HR evidence cannot extend native calculated coverage into a display-filled slot', async () => {
   const laps = [lap('01', track(point('00.510',hr(100)),point('01',power(200)),point('02',hr(120)),point('03',hr(121))))];
 
   for (const selection of [undefined, [DataHeartRate.type]]) {
     const result = await activity(laps,selection);
     expect(native(result, DataHeartRate.type).getSamples().map(s => [s.time,s.value])).toEqual([[-490,100],[1000,120],[2000,121]]);
     expect(result.getStreamData(DataHeartRate.type)).toEqual([120,120,121]);
-    expect(getHeartRateSamplesWithCoverage(result)).toEqual([{duration:1,value:120},{duration:2,value:121}]);
+    expect(heartRateScoringSamples(heartRateRecording(result)!)).toEqual([{duration:1,hr:120},{duration:2,hr:121}]);
   }
 });
 

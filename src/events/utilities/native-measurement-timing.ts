@@ -7,7 +7,7 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
-import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, ordinaryDurationOwners } from './native-measurement-support';
+import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, ordinaryDurationOwners } from './native-measurement-support';
 import { acquisitionPoint, pointIntervalBounds, pointRunSupport, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
 import { nextOmittedRow, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
 
@@ -41,16 +41,7 @@ interface Candidate extends NativeMeasurementInterval {
 /** Subtract observed recording breaks without changing timer-active duration.
  * Zero-length discontinuities retain distinct adjacent support segments. */
 function recordingSupportSegments(active: readonly RecordingWindow[], breaks: RecordingWindow[], bounds?: RecordingWindow): RecordingWindow[] {
-  breaks.sort((left, right) => left.start - right.start || left.end - right.end);
-  const merged: RecordingWindow[] = [];
-
-  for (const range of breaks) {
-    const previous = merged[merged.length - 1];
-
-    if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
-    else merged.push({ ...range });
-  }
-
+  const merged = mergeRecordingWindows(breaks);
   const available: RecordingWindow[] = [];
   let first = 0;
 

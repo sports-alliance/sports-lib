@@ -1,3 +1,4 @@
+import { shiftRecordingTime } from '../../../streams/recording-clock';
 import { TrainingStressScoreMethod } from '../../../data/data.training-stress-score-method';
 import type { DataEvent } from '../../../data/data.event';
 import { calculateNormalizedPower } from '../normalized-power';
@@ -247,7 +248,8 @@ export class TssCalculator {
         previousDuration = null;
         return;
       }
-      const dtSeconds = previousDuration === null ? 0 : sample.duration - previousDuration;
+
+      const dtSeconds = previousDuration === null ? 0 : shiftRecordingTime(sample.duration, -previousDuration);
       previousDuration = sample.duration;
       if (!Number.isFinite(dtSeconds) || dtSeconds <= 0) return;
       const loadPerMinute = loadPerMinuteForSample(sample);

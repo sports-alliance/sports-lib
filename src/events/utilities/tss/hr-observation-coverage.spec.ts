@@ -5,7 +5,7 @@ import { DataHeartRate } from '../../../data/data.heart-rate';
 import { Stream } from '../../../streams/stream';
 import type { StreamInterface } from '../../../streams/stream.interface';
 import { ActivityUtilities } from '../activity.utilities';
-import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, getHeartRateSamplesWithCoverage } from './hr-observation-coverage';
+import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, getLegacyHeartRateSamplesWithCoverage } from './hr-observation-coverage';
 
 const make = (values: (number | null)[]) => {
   const activity = new Activity(new Date(0), new Date(10000), ActivityTypes.Walking, new Creator('Synthetic'));
@@ -118,29 +118,29 @@ describe('private HR observation bounds', () => {
     expect(activity.toJSON()).toEqual(before);
     stream.setData([165, 165, 165, 165, 165, 165]);
     retainHeartRateCoverageAfterFill(activity);
-    const observations = getHeartRateSamplesWithCoverage(activity);
+    const observations = getLegacyHeartRateSamplesWithCoverage(activity);
     expect(observations).toEqual([{ duration: 1, value: 165 }, { duration: 2, value: 165 },
       { duration: 3, value: NaN }, { duration: 4, value: 165 }]);
     expect(stream.getData()).toEqual(Array(6).fill(165));
     captureHeartRateCoverageBeforeFill(activity);
-    expect(getHeartRateSamplesWithCoverage(activity)).toEqual(observations);
+    expect(getLegacyHeartRateSamplesWithCoverage(activity)).toEqual(observations);
   });
 
   it('honors replaced caller data and recaptures its bounds on the next fill', () => {
     const { activity, stream } = make([null, 165, null]);
     captureHeartRateCoverageBeforeFill(activity);
     stream.setData([165, 165, 165]); retainHeartRateCoverageAfterFill(activity);
-    expect(getHeartRateSamplesWithCoverage(activity)).toHaveLength(1);
+    expect(getLegacyHeartRateSamplesWithCoverage(activity)).toHaveLength(1);
     stream.setData([165, 165, 165]);
-    expect(getHeartRateSamplesWithCoverage(activity)).toHaveLength(3);
+    expect(getLegacyHeartRateSamplesWithCoverage(activity)).toHaveLength(3);
     captureHeartRateCoverageBeforeFill(activity);
-    expect(getHeartRateSamplesWithCoverage(activity)).toHaveLength(3);
+    expect(getLegacyHeartRateSamplesWithCoverage(activity)).toHaveLength(3);
   });
 
   it('does not infer observations from entirely missing inputs', () => {
     const { activity, stream } = make([null, null, null]);
     captureHeartRateCoverageBeforeFill(activity);
     stream.setData([165, 165, 165]); retainHeartRateCoverageAfterFill(activity);
-    expect(getHeartRateSamplesWithCoverage(activity)).toEqual([]);
+    expect(getLegacyHeartRateSamplesWithCoverage(activity)).toEqual([]);
   });
 });

@@ -15,13 +15,13 @@ import { DataEvent } from '../../data/data.event';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
-import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, getHeartRateSamplesWithCoverage } from './tss/hr-observation-coverage';
+import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, legacyHeartRateScoringSamples } from './tss/hr-observation-coverage';
 import { normalizeIntervals } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
+import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
-import { getHeartRateSamplesWithoutPauses } from './tss/hr-tss-samples';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
 import { ActivityInterface } from '../../activities/activity.interface';
@@ -1046,7 +1046,10 @@ export class ActivityUtilities {
     this.fixAbnormalStreamData(activity);
     const power = activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null;
 
-    this.generateMissingStatsForActivity(activity, power);
+    const needHeartRateAverage = !activity.getStat(DataHeartRateAvg.type) || activity.getLaps().some(lap => !lap.getStat(DataHeartRateAvg.type));
+    const heart = heartRateRecording(activity, needHeartRateAverage, power?.active);
+
+    this.generateMissingStatsForActivity(activity, power, heart);
     hydrateMissingSpeedDerivedStats(activity);
     const clock = recordingTimeline(activity);
 
@@ -1074,12 +1077,15 @@ export class ActivityUtilities {
       const bounds = recordingRowBounds(activity, lap, clock);
       const powerRange = { start: bounds.start, end: Math.min(bounds.end, clock.end) };
       const lapPower = power && powerRange.start >= clock.start ? powerCoverageWithin(power, powerRange) : null;
+      const lapHeart = heart && powerRange.start >= clock.start ? heartRateSummary(heart, powerRange) : null;
 
       addMissingStreamSummaryStats({
         activityType: activity.type,
         target: lap,
         readAverage: streamType => {
           if (streamType === DataPower.type) return lapPower?.observedAveragePowerWatts ?? null;
+
+          if (streamType === DataHeartRate.type && heart) return lapHeart?.average ?? null;
           const stream = activity.getAllStreams().find(item => item.type === streamType);
           return stream ? intervalAverage(stream, (lapStart - activityStart) / 1000,
             (Math.min(lapEnd, activityEnd) - activityStart) / 1000) : undefined;
@@ -1091,6 +1097,8 @@ export class ActivityUtilities {
           const stream = activity.getStream(streamType);
 
           if (streamType === DataPower.type) return power && lapPower ? powerExtremaWithin(power, powerRange) : undefined;
+
+          if (streamType === DataHeartRate.type && heart) return lapHeart?.extrema ?? [];
 
           return intervalValues(stream, (lapStart - activityStart) / 1000, (Math.min(lapEnd, activityEnd) - activityStart) / 1000)
             ?? filteredGrid(stream).slice(startIndex, endIndex);
@@ -2672,9 +2680,12 @@ export class ActivityUtilities {
     })), estimated };
   }
 
-  private static getHrTssSamples(activity: ActivityInterface): Array<{ duration: number; hr: number }> {
-    return getHeartRateSamplesWithoutPauses(getHeartRateSamplesWithCoverage(activity),
-      activity.getAllEvents()).map(sample => ({ duration: sample.duration, hr: sample.value }));
+  private static getHrTssSamples(activity: ActivityInterface, heart?: HeartRateRecording | null): Array<{ duration: number; hr: number }> {
+    const recording = heart === undefined && nativeHeartRateStream(activity) ? heartRateRecording(activity, false) : heart;
+
+    if (recording?.native) return heartRateScoringSamples(recording);
+
+    return legacyHeartRateScoringSamples(activity);
   }
 
   private static calculateHrTss(activity: ActivityInterface,
@@ -2853,7 +2864,7 @@ export class ActivityUtilities {
   }
 
   private static evaluateTrainingStressScoreFromCurrentInputs(activity: ActivityInterface, refreshCalculatedPower = false,
-    calibration?: TrainingStressScoreCalibration, powerIntervalsForActivity?: PowerIntervals | null): TrainingStressScoreEvaluations {
+    calibration?: TrainingStressScoreCalibration, powerIntervalsForActivity?: PowerIntervals | null, heart?: HeartRateRecording | null): TrainingStressScoreEvaluations {
     const walking = [
       ActivityTypes.Walking,
       ActivityTypes.IndoorWalking,
@@ -2931,7 +2942,8 @@ export class ActivityUtilities {
       ? calibration : undefined);
     const hasHrCalibration = !!banister || thresholdHR !== null;
     if (hasHrCalibration) hrReason = null;
-    const hrSamples = hasHrCalibration ? this.getHrTssSamples(activity) : [];
+    const hrSamples = hasHrCalibration ? this.getHrTssSamples(activity, heart) : [];
+
     if (!hrReason && !hrSamples.length) hrReason = 'missing-hr-samples';
     const powerCandidate = eligible && !swimming ? this.calculatePowerTss(activity,
       this.resolveFunctionalThresholdPower(activity) ?? calibration?.functionalThresholdPower ?? null, !calibration, powerIntervalsForActivity) : null;
@@ -3114,10 +3126,10 @@ export class ActivityUtilities {
     activity.addStat(new DataTrainingStressScoreMethod(method));
   }
 
-  private static generateTrainingStressScore(activity: ActivityInterface, power: PowerIntervals | null): void {
+  private static generateTrainingStressScore(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null): void {
     // A cached disposal read may describe the former recording. Reevaluate the
     // current inputs on generation; the evaluator preserves independent scores.
-    const result = this.evaluateTrainingStressScoreFromCurrentInputs(activity, false, undefined, power).automatic;
+    const result = this.evaluateTrainingStressScoreFromCurrentInputs(activity, false, undefined, power, heart).automatic;
     // A failed recalculation must remove a previous calculated result, including its method.
     if (result.score === null || result.method === null) {
       activity.removeStat(DataTrainingStressScore.type);
@@ -3953,7 +3965,7 @@ export class ActivityUtilities {
    * @todo move to factory with next version
    * @param activity
    */
-  private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null) {
+  private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null) {
     if (power) {
       const c = power.coverage;
       const timer = resolvedScoringDuration(activity);
@@ -3963,16 +3975,22 @@ export class ActivityUtilities {
       }
     }
     addMissingRRStats(activity);
+    const hrSummary = heart ? heartRateSummary(heart) : null;
+
     addMissingStreamSummaryStats({
       activityType: activity.type,
       target: activity,
       readStream: streamType => {
         const stream = activity.getAllStreams().find(item => item.type === streamType);
 
+        if (streamType === DataHeartRate.type && heart) return hrSummary?.extrema ?? [];
+
         return stream && (streamType === DataPower.type && power ? powerExtremaWithin(power) : filteredGrid(stream));
       },
       readAverage: streamType => {
         if (streamType === DataPower.type) return power?.coverage.observedAveragePowerWatts ?? null;
+
+        if (streamType === DataHeartRate.type && heart) return hrSummary?.average ?? null;
         const stream = activity.getAllStreams().find(item => item.type === streamType);
         return stream ? intervalAverage(stream) : undefined;
       }
@@ -4105,7 +4123,7 @@ export class ActivityUtilities {
     }
 
     // Training Stress Score (priority: POWER -> HR -> PACE/SWIM_PACE -> MET)
-    this.generateTrainingStressScore(activity, power);
+    this.generateTrainingStressScore(activity, power, heart);
 
     // Battery Consumption Avg
     if (!activity.getStat(DataBatteryConsumption.type) && activity.hasStreamData(DataBatteryCharge.type)) {

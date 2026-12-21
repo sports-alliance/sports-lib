@@ -13,11 +13,12 @@ interface HeartRateSample {
  * cannot supply HR. Removing paused time also handles recordings with no samples
  * during a pause. Invalid readings retain their boundaries for the integrator.
  * Without explicit timer events, retain elapsed-time integration. */
-export function getHeartRateSamplesWithoutPauses(samples: HeartRateSample[], events: DataEvent[]): HeartRateSample[] {
+export function getHeartRateSamplesWithoutPauses<T extends HeartRateSample>(samples: T[], events: DataEvent[]): T[] {
   const timer = events.filter(event => Number.isFinite(event.timestamp) &&
     [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type].includes(event.getType()))
     .slice().sort((a, b) => a.timestamp - b.timestamp);
-  const result: HeartRateSample[] = [];
+
+  const result: T[] = [];
   let running = true, previousTime = 0, activeTime = 0, timerIndex = 0;
   for (const sample of samples.filter(sample => Number.isFinite(sample.duration) && sample.duration >= 0)
     .sort((a, b) => a.duration - b.duration)) {
@@ -32,7 +33,8 @@ export function getHeartRateSamplesWithoutPauses(samples: HeartRateSample[], eve
     }
     if (running) activeTime += sample.duration - previousTime;
     previousTime = sample.duration;
-    if (running || closesActiveInterval) result.push({ duration: activeTime, value: sample.value });
+
+    if (running || closesActiveInterval) result.push({ ...sample, duration: activeTime });
   }
   return result;
 }

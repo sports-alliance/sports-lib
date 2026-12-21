@@ -1,0 +1,287 @@
+import type { ActivityInterface } from '../../activities/activity.interface';
+import { activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { recordingTimeline } from '../../activities/activity-recording-timeline';
+import { DataHeartRate } from '../../data/data.heart-rate';
+import type { NativeStreamInterface } from '../../streams/stream.interface';
+import { Stream } from '../../streams/stream';
+import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
+import type { SampleEvidence, SampleId, SampleOrigin, SampleValidity } from '../../streams/native-stream';
+import type { RecordingWindow } from '../../streams/recording-transform';
+import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
+import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
+import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows } from './native-measurement-support';
+import { guardedPeriod, PERIOD_CONTEXT } from './native-continuity';
+import { acquisitionPoint } from './native-point-timing';
+
+interface HeartRatePoint {
+  time: number;
+  activeTime: number;
+  value?: number;
+  minimum: number;
+  maximum: number;
+  invalid: boolean;
+  breakBefore: boolean;
+  section?: SampleId;
+  pairStart?: number;
+  pairWeight?: number;
+  pairMean?: number;
+}
+
+export interface HeartRateRecording {
+  native: boolean;
+  points: readonly HeartRatePoint[];
+  active: readonly RecordingWindow[];
+  prefix: readonly number[];
+  bounds: RecordingWindow;
+  omissions: ReadonlyMap<SampleId | undefined, readonly number[]>;
+}
+
+/** Length-derived pool HR follows its independent interval policy. */
+export function nativeHeartRateStream(activity: ActivityInterface): NativeStreamInterface | Stream | undefined {
+  const stream = activity.getAllStreams().find(item => item.type === DataHeartRate.type);
+
+  return stream && isNativeStream(stream) && hasNativeRecording(stream) && stream.getNativeTimingEvidence()?.sourceId !== 'fit:length' ? stream : undefined;
+}
+
+/** Map a wall-clock position to the timer clock. A genuine stop-edge sample
+ * can close the preceding active interval; points inside a pause are absent. */
+function activePosition(active: readonly RecordingWindow[], prefix: readonly number[], time: number, close = false): number | undefined {
+  const index = firstOverlappingSegment(active, time), segment = active[index];
+
+  if (segment && time >= segment.start) return shiftRecordingTime(prefix[index], shiftRecordingTime(time, -segment.start));
+
+  if (close) return prefix[index];
+
+  return index > 0 && active[index - 1].end === time ? prefix[index] : undefined;
+}
+
+function structuralBreaks(active: readonly RecordingWindow[], ranges: readonly RecordingWindow[]): RecordingWindow[] {
+  return mergeRecordingWindows(ranges.filter(range => {
+    // FIT and Suunto record located pauses as stream discontinuities as well
+    // as timer events. A separate break in active time interrupts HR coverage.
+    const segment = active[firstOverlappingSegment(active, range.start)];
+
+    return range.start === range.end || !!segment && segment.start < range.end;
+  }));
+}
+
+function periodForPair(times: readonly number[], index: number, verified?: number): number {
+  if (verified !== undefined) return verified;
+  const elapsed = shiftRecordingTime(times[index], -times[index - 1]);
+  const before = index > 1 ? shiftRecordingTime(times[index - 1], -times[index - 2]) : undefined;
+  const after = index + 1 < times.length ? shiftRecordingTime(times[index + 1], -times[index]) : undefined;
+
+  if (elapsed <= 1000 && (before ?? elapsed) * 1.5 > elapsed && (after ?? elapsed) * 1.5 > elapsed) return 1000;
+  const left = guardedPeriod(times, Math.max(0, index - 1 - PERIOD_CONTEXT), index - 1);
+  const right = guardedPeriod(times, index, Math.min(times.length - 1, index + PERIOD_CONTEXT));
+
+  if (left && right) return Math.min(left.periodMs, right.periodMs);
+
+  return left?.periodMs ?? right?.periodMs ?? (elapsed === before || elapsed === after ? elapsed : 1000);
+}
+
+/** Symmetric HR summary weights are independent of later-reading TSS. */
+function weighPairs(points: HeartRatePoint[], verified?: number): void {
+  for (let first = 0; first < points.length;) {
+    if (points[first].invalid || points[first].value === undefined) {
+      first++;
+      continue;
+    }
+
+    let beyond = first + 1;
+
+    while (beyond < points.length && !points[beyond].breakBefore && !points[beyond].invalid && points[beyond].value !== undefined) beyond++;
+    const times = points.slice(first, beyond).map(point => point.time);
+
+    for (let index = first + 1; index < beyond; index++) {
+      const previous = points[index - 1], point = points[index];
+      const elapsed = shiftRecordingTime(point.activeTime, -previous.activeTime);
+
+      if (elapsed <= 0) continue;
+      const period = periodForPair(times, index - first, verified);
+
+      point.pairStart = previous.activeTime;
+      point.pairWeight = elapsed >= 1.5 * period ? period : elapsed;
+      point.pairMean = (previous.value! + point.value!) / 2;
+    }
+
+    first = beyond;
+  }
+}
+
+/** Resolve original HR duplicates on their exact acquisition clock. Missing
+ * fields do not erase an observation. Any explicit invalid tied reading
+ * interrupts scoring, while other eligible tied values remain extrema. */
+export function heartRateRecording(activity: ActivityInterface, summaryWeights = true, timerSegments?: readonly RecordingWindow[]): HeartRateRecording | null {
+  const native = nativeHeartRateStream(activity);
+  const source = native ?? activity.getAllStreams().find(item => item.type === DataHeartRate.type);
+
+  if (!source || !native && (hasNativeRecording(source) || !!legacyIntervalSupport(source))) return null;
+  const stream = native ?? new Stream(DataHeartRate.type, recordedGrid(source));
+  const timing = stream.getNativeTimingEvidence(), bounds = recordingTimeline(activity);
+  const active = timerSegments ?? activeRecordingSegments(activity), prefix = [0];
+
+  for (const segment of active) prefix.push(shiftRecordingTime(prefix[prefix.length - 1], shiftRecordingTime(segment.end, -segment.start)));
+  const breaks = structuralBreaks(active, timing?.discontinuities ?? []);
+  const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
+  const pool = recordedPoolHeartRate.has(activity);
+  const omissions = new Map(pool ? undefined : timing?.omittedMeasurements?.map(group => [group.segmentId, group.times]));
+  const missing = new Map<SampleId | undefined, number[]>();
+  const points: HeartRatePoint[] = [];
+  let pendingBreak = false;
+
+  const add = (value: number | null, time: number, validity: SampleValidity, origin: SampleOrigin, evidence?: SampleEvidence) => {
+    if (origin === 'calculated' || origin === 'repaired') return;
+    pendingBreak ||= !!evidence?.discontinuityBefore;
+    const activeTime = activePosition(active, prefix, time);
+    const section = evidence?.segmentId, extent = section === undefined ? undefined : extents.get(section);
+    const gap = breaks[firstOverlappingSegment(breaks, time)];
+
+    if (activeTime === undefined || time < (timing?.activityBounds?.start ?? bounds.start) || time > (timing?.activityBounds?.end ?? bounds.end) ||
+      extent && (time < extent.start || time > extent.end) || gap && gap.start < time && time < gap.end) return;
+
+    if (validity === 'missing') {
+      if (pool) return;
+      let rows = missing.get(section);
+
+      if (!rows) missing.set(section, rows = []);
+      rows.push(time);
+
+      return;
+    }
+
+    let point = points[points.length - 1];
+
+    if (point?.time !== time) {
+      const crossing = point && breaks[firstOverlappingSegment(breaks, point.time)];
+      const crossed = !!crossing && (crossing.start < time || crossing.start === crossing.end && crossing.start === time);
+      point = { time, activeTime, minimum: Infinity, maximum: -Infinity, invalid: false,
+        breakBefore: pendingBreak || crossed || !!point && point.section !== section, section };
+      points.push(point);
+    } else point.breakBefore ||= pendingBreak || point.section !== section;
+    pendingBreak = false;
+
+    if (validity !== 'valid' || value === null || !Number.isFinite(value) || value <= 0) point.invalid = true;
+    else {
+      point.value = value;
+      point.minimum = Math.min(point.minimum, value);
+      point.maximum = Math.max(point.maximum, value);
+      point.section = section;
+    }
+  };
+
+  const verified = timing?.acquisitionClock?.verified ? timing.acquisitionClock : undefined;
+
+  let verifiedPeriod: number | undefined;
+
+  if (verified) {
+    const issues: Parameters<typeof acquisitionPoint>[2] = [];
+    const resolved = stream.getSamples().map(sample => acquisitionPoint(sample, timing, issues));
+
+    if (resolved.some((point, index) => index > 0 && point.time < resolved[index - 1].time)) resolved.sort((a, b) => a.time - b.time);
+
+    if (!issues.length) verifiedPeriod = verified.periodNumeratorMs / verified.periodDenominator;
+
+
+    for (const { time, sample } of resolved) add(sample.value, time, sample.validity, sample.origin, sample.evidence);
+  } else stream.forEachSample((value, time, _id, validity, origin, evidence) => add(value, time, validity, origin, evidence));
+
+  for (const [section, rows] of missing) omissions.set(section, [...new Set([...(omissions.get(section) ?? []), ...rows])].sort((a, b) => a - b));
+
+  if (summaryWeights) weighPairs(points, verifiedPeriod);
+
+  return { native: !!native, points, active, prefix, bounds, omissions };
+}
+
+/** Lap summaries clip the established symmetric pair weights on the active
+ * clock and retain half-open original extrema, including the terminal point. */
+export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds) {
+  let minimum = Infinity, maximum = -Infinity, total = 0, count = 0, weighted = 0, weight = 0;
+  const { points, active, prefix } = heart;
+  const start = activePosition(active, prefix, range.start, true)!, end = activePosition(active, prefix, range.end, true)!;
+  const terminal = range.end === heart.bounds.end;
+
+  if (range.end <= range.start) return { extrema: [], average: null };
+
+  for (let index = firstObservationAtOrAfter(points, range.start); index < points.length; index++) {
+    const point = points[index];
+
+    if (point.time < range.end || terminal && point.time === range.end) {
+      if (point.value !== undefined) {
+        minimum = Math.min(minimum, point.minimum);
+        maximum = Math.max(maximum, point.maximum);
+        total += point.value;
+        count++;
+      }
+    }
+
+    if (point.pairStart !== undefined && point.pairWeight !== undefined && point.pairMean !== undefined) {
+      const overlap = shiftRecordingTime(Math.min(end, point.activeTime), -Math.max(start, point.pairStart));
+
+      if (overlap > 0) {
+        const local = point.pairWeight * (overlap / shiftRecordingTime(point.activeTime, -point.pairStart));
+        weighted += local * point.pairMean;
+        weight += local;
+      }
+    }
+
+    if (point.time >= range.end) break;
+  }
+
+  return { extrema: count ? [minimum, maximum] : [], average: weight > 0 ? weighted / weight : count ? total / count : null };
+}
+
+/** Preserve previous-value interior fill only at actual omitted source rows.
+ * It is enough to emit the final such row in a valid pair, since their value
+ * is constant. Neither a pause nor a compatibility grid supplies a row. */
+function lastActiveOmission(heart: HeartRateRecording, previous: HeartRatePoint, point: HeartRatePoint): number | undefined {
+  const rows = heart.omissions.get(point.section);
+
+  if (!rows?.length) return undefined;
+  let low = 0, high = rows.length;
+
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2);
+
+    if (rows[mid] < point.time) low = mid + 1;
+    else high = mid;
+  }
+
+  for (let index = low - 1; index >= 0 && rows[index] > previous.time; index--) {
+    const active = activePosition(heart.active, heart.prefix, rows[index]);
+
+    if (active !== undefined) return active;
+  }
+
+  return undefined;
+}
+
+/** HR TSS owns elapsed active time at its later eligible observation. An
+ * invalid or structural boundary starts a fresh sequence without extrapolation. */
+export function heartRateScoringSamples(heart: HeartRateRecording): { duration: number; hr: number }[] {
+  const samples: { duration: number; hr: number }[] = [];
+  let previous: HeartRatePoint | undefined;
+
+  for (const point of heart.points) {
+    const duration = secondsFromMilliseconds(point.activeTime);
+
+    if (point.invalid || point.breakBefore) {
+      samples.push({ duration, hr: NaN });
+      previous = undefined;
+    }
+
+    if (point.invalid || point.value === undefined) continue;
+
+    if (previous) {
+      const omitted = lastActiveOmission(heart, previous, point);
+
+      if (omitted !== undefined && omitted > previous.activeTime && omitted <= point.activeTime)
+        samples.push({ duration: secondsFromMilliseconds(omitted), hr: previous.value! });
+    }
+
+    samples.push({ duration, hr: point.value });
+    previous = point;
+  }
+
+  return samples;
+}

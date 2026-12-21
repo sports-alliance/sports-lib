@@ -361,7 +361,7 @@ export function addFitRecordedStreams(
 
     const timing: NativeTimingEvidence = {
       sourceId: recordingSource, timestampPrecisionMs: 1000, discontinuities: pauses,
-      omittedMeasurements: power && hasValid ? omittedMeasurements(times, sampleTimes) : undefined,
+      omittedMeasurements: (power || heartRate) && hasValid ? omittedMeasurements(times, sampleTimes) : undefined,
       counterObservations: power && counterpart.length ? counterpart : undefined,
       coordinateAccuracy: position && counterpart.length ? counterpart : undefined,
       fractionalCadence: cadence && fractionalCadence.length ? fractionalCadence : undefined,

@@ -34,6 +34,21 @@ export function firstOverlappingSegment(segments: readonly RecordingWindow[], ti
   return left;
 }
 
+/** Sort and merge recording breaks, retaining isolated zero-width boundaries. */
+export function mergeRecordingWindows(windows: RecordingWindow[]): RecordingWindow[] {
+  windows.sort((left, right) => left.start - right.start || left.end - right.end);
+  const merged: RecordingWindow[] = [];
+
+  for (const range of windows) {
+    const previous = merged[merged.length - 1];
+
+    if (previous && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+    else merged.push({ ...range });
+  }
+
+  return merged;
+}
+
 /** Clip supported measurements to ordered active recording segments. The caller
  * supplies any inferred forward endpoint for an ordinary point; explicit
  * measurement intervals (including retained crop support) own their own bounds.

@@ -1,0 +1,210 @@
+import { Activity } from '../../activities/activity';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import { ActivityTypes } from '../../activities/activity.types';
+import { Creator } from '../../creators/creator';
+import { DataHeartRate } from '../../data/data.heart-rate';
+import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
+import { DataHeartRateMin } from '../../data/data.heart-rate-min';
+import { DataHeartRateMax } from '../../data/data.heart-rate-max';
+import { DataStartEvent } from '../../data/data.start-event';
+import { DataStopEvent } from '../../data/data.stop-event';
+import { Lap } from '../../laps/lap';
+import { LapTypes } from '../../laps/lap.types';
+import { Stream } from '../../streams/stream';
+import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
+import { Event } from '../event';
+import { FileType } from '../adapters/file-type.enum';
+import { EventUtilities } from './event.utilities';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { ActivityUtilities } from './activity.utilities';
+import { heartRateScoringSamples, heartRateSummary, heartRateRecording } from './native-heart-rate';
+import { fileHeartRateCalibration } from './tss/tss-evaluation';
+
+const generate = ActivityUtilities.generateMissingStreamsAndStatsForActivity.bind(ActivityUtilities);
+const evaluate = ActivityUtilities.evaluateTrainingStressScore.bind(ActivityUtilities);
+
+function activity(durationMs: number, samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence) {
+  const a = new Activity(new Date(0), new Date(durationMs), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+  a.addStream(Stream.fromSamples(DataHeartRate.type, samples, timing));
+  fileHeartRateCalibration.set(a, { lactateThresholdHR: 160 });
+
+  return a;
+}
+
+it.each([[121, 1000, 3.3], [2, 240000, 6.7]])('retains the approved %s-reading HR score through selection and aligned transfer', (count, period, score) => {
+  const a = activity(600000, Array.from({ length: count }, (_, index) => ({ time: index * period, value: 160 })));
+
+  generate(a);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'HR', score, hrAlgorithm: 'THRESHOLD' });
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+  const transferred = activity(600000, []);
+
+  transferred.transferStreamsFrom(a, { alignment: 'relative' });
+
+  for (const candidate of [restored, transferred, a.clone()]) {
+    fileHeartRateCalibration.set(candidate, { lactateThresholdHR: 160 });
+    expect(evaluate(candidate).automatic).toMatchObject({ method: 'HR', score });
+    expect(candidate.getStat(DataHeartRateAvg.type)?.getValue()).toBe(160);
+  }
+});
+
+it.each([false, true])('interrupts native HR load for conflicting duplicate invalid evidence (invalid last=%s)', invalidLast => {
+  const group = [{ time: 120000, value: 150 }, { time: 120000, value: 0, validity: 'invalid' as const }];
+  const a = activity(240000, [{ time: 0, value: 160 }, ...(invalidLast ? group : group.reverse()), { time: 240000, value: 160 }]);
+
+  generate(a);
+  expect(evaluate(a).automatic.score).toBeNull();
+  expect(a.getStat(DataHeartRateMin.type)?.getValue()).toBe(150);
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
+  expect(heartRateScoringSamples(heartRateRecording(a)!)).toEqual([{ duration: 0, hr: 160 }, { duration: 120, hr: NaN }, { duration: 240, hr: 160 }]);
+});
+
+it('uses last valid exact ties for duration, all valid duplicates for extrema and genuine endpoints', () => {
+  const a = activity(120000, [{ time: 0, value: 140 }, { time: 60000, value: 100 }, { time: 60000, value: 170 },
+    { time: 60000, value: null }, { time: 120000, value: 160 }]);
+
+  generate(a);
+  expect(heartRateScoringSamples(heartRateRecording(a)!)).toEqual([{ duration: 0, hr: 140 }, { duration: 60, hr: 170 }, { duration: 120, hr: 160 }]);
+  expect(evaluate(a).automatic.score).toBe(4);
+  expect(a.getStat(DataHeartRateMin.type)?.getValue()).toBe(100);
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(170);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(160);
+});
+
+it('removes paused measurements before reconstructing interior HR for both score methods', () => {
+  const a = activity(180000, [{ time: 0, value: 160 }, { time: 30000, value: 160 }, { time: 60000, value: 210 },
+    { time: 120000, value: 160 }, { time: 180000, value: 160 }], { omittedMeasurements: [{ times: [50000, 70000, 100000, 110000] }] });
+
+  a.setAllEvents([new DataStopEvent(40), new DataStartEvent(100)]);
+  generate(a);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'HR', score: 3.3, hrAlgorithm: 'THRESHOLD' });
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
+  fileHeartRateCalibration.set(a, { lactateThresholdHR: 160, restingHeartRate: 55, maxHeartRate: 190 });
+  expect(evaluate(a).automatic).toMatchObject({ method: 'HR', score: 3.3, hrAlgorithm: 'BANISTER' });
+});
+
+it('retains stop-edge closure and fractional active clock without extrapolation', () => {
+  const a = activity(10000, [{ time: 0.125, value: 140 }, { time: 2000.375, value: 160 }, { time: 4000, value: 199 },
+    { time: 6000.625, value: 120 }, { time: 8000.875, value: 150 }]);
+
+  a.setAllEvents([new DataStopEvent(2.000375), new DataStartEvent(6.000625)]);
+  generate(a);
+  expect(heartRateScoringSamples(heartRateRecording(a)!)).toEqual([{ duration: 0.000125, hr: 140 }, { duration: 2.000375, hr: 160 },
+    { duration: 2.000375, hr: 120 }, { duration: 4.000625, hr: 150 }]);
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
+});
+
+it('retains the documented two-endpoint symmetric mean and guards a long unsupported pair', () => {
+  const endpoints = activity(301000, [{ time: 1000, value: 120 }, { time: 301000, value: 140 }]);
+
+  const a = activity(105000, [{ time: 0, value: 100 }, { time: 1000, value: 100 }, { time: 2000, value: 100 },
+    { time: 102000, value: 200 }, { time: 103000, value: 200 }, { time: 104000, value: 200 }, { time: 105000, value: 200 }]);
+
+  generate(endpoints);
+  generate(a);
+  expect(endpoints.getStat(DataHeartRateAvg.type)?.getValue()).toBe(130);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(158);
+});
+
+it('clips symmetric weights to native lap boundaries and respects independent summary fields', () => {
+  const a = activity(3000, [100, 120, 140, 160].map((value, index) => ({ time: index * 1000, value })));
+  const lap = new Lap(new Date(500), new Date(2500), 1, LapTypes.Manual);
+  const supplied = new DataHeartRateAvg(123);
+
+  a.addLap(lap);
+  a.addStat(supplied);
+  generate(a);
+  expect(a.getStat(DataHeartRateAvg.type)).toBe(supplied);
+  expect(lap.getStat(DataHeartRateAvg.type)?.getValue()).toBe(130);
+  expect(lap.getStat(DataHeartRateMin.type)?.getValue()).toBe(120);
+  expect(lap.getStat(DataHeartRateMax.type)?.getValue()).toBe(140);
+});
+
+it('never joins structural breaks or fills from another original measurement segment', () => {
+  const a = activity(240000, [{ time: 0, value: 100, evidence: { segmentId: 1 } }, { time: 60000, value: 160, evidence: { segmentId: 1 } },
+    { time: 180000, value: 100, evidence: { segmentId: 2 } }, { time: 240000, value: 160, evidence: { segmentId: 2 } }],
+    { recordingSegments: [{ id: 1, start: 0, end: 60000 }, { id: 2, start: 180000, end: 240000 }], omittedMeasurements: [{ segmentId: 3, times: [30000, 210000] }] });
+
+  generate(a);
+  expect(evaluate(a).automatic.score).toBe(3.3);
+  expect(heartRateSummary(heartRateRecording(a)!)).toMatchObject({ extrema: [100, 160], average: 130 });
+});
+
+it('reconstructs bounded interior previous values from original omitted rows only', () => {
+  const a = activity(300000, [{ time: 0, value: 100 }, { time: 240000, value: 160 }], { omittedMeasurements: [{ times: [60000, 120000, 180000, 300000] }] });
+
+  generate(a);
+  expect(heartRateScoringSamples(heartRateRecording(a)!)).toEqual([{ duration: 0, hr: 100 }, { duration: 180, hr: 100 }, { duration: 240, hr: 160 }]);
+  expect(evaluate(a).automatic.score).toBe(3.7);
+});
+
+it('removes paused legacy grid readings before retaining interior display occupancy', () => {
+  const a = new Activity(new Date(0), new Date(180000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  const values = Array.from({ length: 181 }, (_, index) => [0, 30, 120, 180].includes(index) ? 160 : index === 60 ? 210 : null);
+
+  a.addStream(new Stream(DataHeartRate.type, values));
+  a.addStream(new Stream('Cadence', Array(181).fill(90)));
+  a.setAllEvents([new DataStopEvent(40), new DataStartEvent(100)]);
+  fileHeartRateCalibration.set(a, { lactateThresholdHR: 160 });
+  generate(a);
+  expect(a.getStreamData(DataHeartRate.type)[110]).toBe(210);
+  expect(a.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(160);
+  expect(evaluate(a).automatic).toMatchObject({ method: 'HR', score: 3.3 });
+  fileHeartRateCalibration.set(a, { lactateThresholdHR: 160, restingHeartRate: 55, maxHeartRate: 190 });
+  expect(evaluate(a).automatic).toMatchObject({ method: 'HR', score: 3.3 });
+});
+
+it('refreshes native HR dependencies after an edit and restores original evidence on rollback', () => {
+  const a = activity(120000, Array.from({ length: 121 }, (_, index) => ({ time: index * 1000, value: 160 })));
+  const parent = new Event('Synthetic', a.startDate, a.endDate, FileType.FIT);
+  const supplied = new DataHeartRateMax(177);
+
+  a.addStat(supplied);
+  parent.addActivity(a);
+  EventUtilities.generateStatsForAll(parent);
+  const stream = a.getStream(DataHeartRate.type);
+
+  if (!(stream instanceof Stream)) throw new Error('Expected a library-owned native HR stream');
+  expect(evaluate(a).automatic.score).toBe(3.3);
+  a.editAndRecalculate(() => stream.replaceSamples(stream.getSamples().map(sample => ({ ...sample, value: 120 }))));
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
+  expect(parent.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
+  expect(a.getStat(DataHeartRateMax.type)).toBe(supplied);
+  expect(evaluate(a).automatic.score).toBe(1.3);
+  const before = a.toJSON(), parentBefore = parent.toJSON();
+
+  expect(() => a.editAndRecalculate(() => {
+    stream.replaceSamples(stream.getSamples().map(sample => ({ ...sample, value: 180 })));
+    throw new Error('Synthetic rollback');
+  })).toThrow('Synthetic rollback');
+  expect(a.toJSON()).toEqual(before);
+  expect(parent.toJSON()).toEqual(parentBefore);
+  expect(a.getStat(DataHeartRateMax.type)).toBe(supplied);
+  expect(evaluate(a).automatic.score).toBe(1.3);
+});
+
+it('resolves verified fractional acquisition positions before rounded timestamp duplicates', () => {
+  const a = activity(1000, [100, 120, 140, 160].map((value, index) => ({ time: Math.round(index / 4) * 1000, value, evidence: { acquisitionPosition: index } })),
+    { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 250, periodDenominator: 1 } });
+
+  generate(a);
+  expect(heartRateScoringSamples(heartRateRecording(a)!)).toEqual([{ duration: 0, hr: 100 }, { duration: 0.25, hr: 120 }, { duration: 0.5, hr: 140 }, { duration: 0.75, hr: 160 }]);
+  expect(a.getStat(DataHeartRateAvg.type)?.getValue()).toBe(130);
+});
+
+it('leaves all-invalid original HR summaries and isolated HR scoring unavailable', () => {
+  const invalid = activity(120000, [{ time: 0, value: 0 }, { time: 60000, value: NaN }, { time: 120000, value: 999, validity: 'invalid' }]);
+  const isolated = activity(120000, [{ time: 60000, value: 117 }]);
+
+  isolated.addStream(new Stream('Cadence', Array(121).fill(90)));
+  generate(invalid);
+  generate(isolated);
+  expect(invalid.getStat(DataHeartRateMin.type)).toBeUndefined();
+  expect(invalid.getStat(DataHeartRateMax.type)).toBeUndefined();
+  expect(invalid.getStat(DataHeartRateAvg.type)).toBeUndefined();
+  expect(evaluate(invalid).automatic.score).toBeNull();
+  expect(isolated.getStat(DataHeartRateAvg.type)?.getValue()).toBe(117);
+  expect(evaluate(isolated).automatic.score).toBeNull();
+});

@@ -16,7 +16,7 @@ import { DataAccumulatedPower } from '../../../../data/data.accumulated-power';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { hasNativeRecording, isNativeStream } from '../../../../streams/stream-views';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
-import { getHeartRateSamplesWithCoverage } from '../../../utilities/tss/hr-observation-coverage';
+import { heartRateScoringSamples, heartRateRecording } from '../../../utilities/native-heart-rate';
 import { ActivityInterface } from '../../../../activities/activity.interface';
 
 function native(activity: ActivityInterface, type: string) {
@@ -321,7 +321,7 @@ it.each([[255], [160, 255], [255, 160], [0], [160, 0]])('keeps classified HR bou
       const result = await importActivity(new Uint8Array(encoder.close()).buffer, selection);
 
       for (let repeat = 0; repeat < 2; repeat++) {
-        expect(getHeartRateSamplesWithCoverage(result).find(sample => sample.duration === 120)?.value).toBeNaN();
+        expect(heartRateScoringSamples(heartRateRecording(result)!).find(sample => sample.duration === 120)?.hr).toBeNaN();
         ActivityUtilities.addMissingDataToStreams(result);
       }
     }

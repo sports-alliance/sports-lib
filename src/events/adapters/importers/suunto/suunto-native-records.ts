@@ -14,6 +14,7 @@ import { DataPower } from '../../../../data/data.power';
 import { DataSpeed } from '../../../../data/data.speed';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
 import { DataTemperature } from '../../../../data/data.temperature';
+import { omittedMeasurements } from '../omitted-measurement-times';
 import type { NativeSampleInput, NativeTimingEvidence, SampleEvidence } from '../../../../streams/native-stream';
 import type { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
@@ -306,6 +307,7 @@ export function addSuuntoNativeStreams(
   const recordings = new Map<string, Recording>();
   const rawPositions = new Map<string, Recording>();
   const eligibleTimes: Date[] = [], independentTimes: Date[] = [];
+  const heartRateRows: number[] = [];
   const terminalReadings = new Map<string, Reading>();
   let terminalEligible = false, terminalIndependentEligible = false;
 
@@ -403,6 +405,8 @@ export function addSuuntoNativeStreams(
 
     const selectedEligible = eligible || !overrideHR && heartRateEligible;
 
+    if (!displayOnly && include(DataHeartRate.type) && (eligible || heartRateEligible)) heartRateRows.push(time);
+
     if (displayOnly) {
       terminalEligible ||= selectedEligible;
       terminalIndependentEligible ||= eligible;
@@ -427,7 +431,8 @@ export function addSuuntoNativeStreams(
     const timing: NativeTimingEvidence = {
       sourceId: recording?.sourceId ?? `suunto:${sampleField}`,
       timestampPrecisionMs: commonPrecision,
-      discontinuities: pauses
+      discontinuities: pauses,
+      omittedMeasurements: dataType === DataHeartRate.type && recording?.hasValid ? omittedMeasurements(heartRateRows, recording.times) : undefined
     };
 
     const type = dataType === DataCadence.type && ActivityTypesHelper.usesStrokeRate(activity.type) ? DataStrokeRate.type : dataType;

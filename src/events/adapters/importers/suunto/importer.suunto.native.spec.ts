@@ -732,7 +732,8 @@ it('retains the independent sensor fill clock when derived HR falls below qualif
     const beats = native(activity, DataIBI.type);
     activity.editAndRecalculate?.(() => beats.removeSample(beats.getSamples()[10].id));
     expect(native(activity, DataHeartRate.type).getData().slice(0, 6)).toEqual([120, 120, null, null, null, 126]);
-    expect(activity.getStat('Average Heart Rate')?.getValue()).toBe(122);
+    expect(native(activity, DataHeartRate.type).getSamples().map(sample => [sample.time, sample.value])).toEqual([[0, 120], [5000, 126]]);
+    expect(activity.getStat('Average Heart Rate')?.getValue()).toBe(123);
   }
 
   expect(native(whole, DataHeartRate.type).getSamples()).toEqual(native(selected, DataHeartRate.type).getSamples());

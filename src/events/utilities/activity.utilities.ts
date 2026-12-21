@@ -1135,7 +1135,9 @@ export class ActivityUtilities {
         if (value !== null) lap.addStat(new DataDistance(value));
       }
 
-      if (!lap.getStat(DataMovingTime.type) && speed) {
+      // A rejected source timer leaves the lap active duration unresolved.
+      // Its bounded containment window cannot establish a moving duration.
+      if (!lap.getStat(DataMovingTime.type) && speed && lap.timingValidity?.timerTime === undefined) {
         const moving = nativeMovingSeconds(speed, ActivityTypesMoving.getSpeedThreshold(activity.type), nativeRange);
 
         if (moving !== null) lap.addStat(new DataMovingTime(moving));

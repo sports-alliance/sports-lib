@@ -2,6 +2,9 @@ import { resolveSwimTimingSeconds } from '../../../../duration/timing-validity';
 import { DataDuration } from '../../../../data/data.duration';
 import { DataElapsedTime } from '../../../../data/data.elapsed-time';
 import { DataPause } from '../../../../data/data.pause';
+import { DataMovingTime } from '../../../../data/data.moving-time';
+import { DataTimerTime } from '../../../../data/data.timer-time';
+import { DataSpeed } from '../../../../data/data.speed';
 import { FitBaseType as T, FitEncoder } from 'fit-file-parser/encoder';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { ActivityInterface } from '../../../../activities/activity.interface';
@@ -142,18 +145,18 @@ describe('FIT corroborated pool chronology and source completeness', () => {
     expect(two.getDistance().getValue()).toBe(100);
   });
   it.each([30, 4000000])('withholds impossible timer with elapsed %s through JSON and regeneration', async elapsed => {
-    const activity = (
-      await parse({
-        records: true,
-        completeTimer: true,
-        normal: true,
-        elapsed,
-        timer: 4000000,
-        lapElapsed: 120,
-        lapTimer: 4000000,
-        imported: 0
-      })
-    ).getFirstActivity();
+    const fixture = {
+      records: true,
+      completeTimer: true,
+      normal: true,
+      elapsed,
+      timer: 4000000,
+      lapElapsed: 120,
+      lapTimer: 4000000,
+      imported: 0
+    };
+
+    const activity = (await parse(fixture)).getFirstActivity();
     const length = activity.getSwimLengths()[0];
     expect(activity.getSwimLengths()).toHaveLength(4);
     expect(length.distance?.getValue()).toBe(25);
@@ -163,25 +166,52 @@ describe('FIT corroborated pool chronology and source completeness', () => {
     expect(resolveSwimTimingSeconds(length)).toBeNull();
     const lap = activity.getLaps()[0];
     expect(lap.getStat(DataDuration.type)).toBeUndefined();
+    expect(lap.getStat(DataTimerTime.type)).toBeUndefined();
+    expect(lap.getStat(DataMovingTime.type)).toBeUndefined();
     expect(lap.getStat(DataPause.type)).toBeUndefined();
     expect(lap.getStat(DataElapsedTime.type)?.getValue()).toBe(120);
     expect(+lap.endDate).toBeLessThanOrEqual(+activity.endDate);
     const heartRate = activity.getStreamData(DataHeartRate.type).slice();
     const restored = EventImporterJSON.getActivityFromJSON(activity.toJSON());
-    for (const candidate of [activity, restored]) {
+    const wire = JSON.parse(JSON.stringify(activity.toJSON()));
+    const options = new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes: [DataHeartRate.type, DataSpeed.type] } });
+    const selected = EventImporterJSON.getActivityFromJSON(wire, options);
+    const directlySelected = (await parse(fixture, options)).getFirstActivity();
+    const fromWire = EventImporterJSON.getActivityFromJSON(wire);
+    const summary = JSON.parse(JSON.stringify(wire));
+    delete summary.streams;
+    const summaryOnly = EventImporterJSON.getActivityFromJSON(summary);
+
+    for (const candidate of [activity, restored, fromWire, selected, directlySelected, summaryOnly]) {
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(candidate);
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(candidate);
       expect(resolveSwimTimingSeconds(candidate.getSwimLengths()[0])).toBeNull();
       expect(candidate.getSwimLengths()[0].toJSON().timingValidity).toEqual(length.timingValidity);
-      expect(candidate.getLaps()[0].getStat(DataDuration.type)).toBeUndefined();
+      const retainedLap = candidate.getLaps()[0];
+      expect(retainedLap.getStat(DataDuration.type)).toBeUndefined();
+      expect(retainedLap.getStat(DataTimerTime.type)).toBeUndefined();
+      expect(retainedLap.getStat(DataMovingTime.type)).toBeUndefined();
+      expect(retainedLap.getStat(DataPause.type)).toBeUndefined();
+      expect(retainedLap.getStat(DataElapsedTime.type)?.getValue()).toBe(120);
+
       if (candidate === activity) expect(candidate.getStreamData(DataHeartRate.type)).toEqual(heartRate);
-      // Native JSON does not carry private stream-gap provenance; recorded samples must survive.
-      heartRate.forEach((value, index) => {
+      // Every retained recorded sample remains available after regeneration.
+
+      if (candidate !== summaryOnly) heartRate.forEach((value, index) => {
         if (typeof value === 'number' && Number.isFinite(value))
           expect(candidate.getStreamData(DataHeartRate.type)[index]).toBe(value);
       });
       expect(candidate.getDistance().getValue()).toBe(100);
+      expect(EventImporterJSON.getActivityFromJSON(candidate.toJSON()).getLaps()[0].getStat(DataMovingTime.type)).toBeUndefined();
     }
+  });
+  it('retains independently supported moving time for a credible lap timer', async () => {
+    const activity = (await parse({ records: true, completeTimer: true, normal: true })).getFirstActivity();
+    const lap = activity.getLaps()[0];
+    expect(lap.timingValidity).toBeUndefined();
+    expect(lap.getStat(DataMovingTime.type)?.getValue()).toBe(120);
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())));
+    expect(restored.getLaps()[0].getStat(DataMovingTime.type)?.getValue()).toBe(120);
   });
   it.each([
     { timer: 30, elapsed: 30, expected: 30 },

@@ -2355,3 +2355,63 @@ it.each([1, 4])('retains supported speed when sparse replacement coordinates lie
     expect(() => variant.editAndRecalculate(() => variant.setAllEvents([new DataStopEvent(.5), new DataStartEvent(1.5)]))).toThrow('requires the original native distance');
   }
 });
+
+it.each([null, NaN])('repositions retained precise interval evidence for an unavailable reading on aligned transfer (%s)', unavailable => {
+  const a = activity(6000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 11 } };
+  const points = Array.from({ length: 66 }, (_, index) => ({ id: index + 1, time: Math.round((index + 1) / 11) * 1000, evidence: { acquisitionPosition: index + 1, interval: { direction: 'ending' as const, durationMs: 1000 / 11 } } }));
+  const types = [DataPower.type, DataSpeed.type, DataHeartRate.type];
+
+  for (const [index, type] of types.entries()) a.addStream(Stream.fromSamples(type, points.map(point => ({ ...point, value: [250, 2, 125][index] })), timing));
+  generate(a);
+  a.cropPrecise({ start: .1, end: 5999.85 });
+  a.editAndRecalculate(() => {
+    for (const type of types) {
+      const stream = a.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native intervals');
+      stream.updateSample?.(66, unavailable);
+    }
+  });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const source of [a, reopened]) {
+    const target = activity(10000);
+
+    target.transferStreamsFrom(source, { alignment: { offsetMs: 2000.375 } });
+    const roundTrip = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+    for (const variant of [target, roundTrip]) {
+      for (const type of types) {
+        const last = samples(variant, type).find(sample => sample.id === 66)!;
+        expect(last.time).toBe(8000.275);
+        expect(last.validity).toBe(unavailable === null ? 'missing' : 'invalid');
+        expect(last.evidence?.interval?.support).toBeDefined();
+      }
+
+      expect(nativeSpeedRecording(variant)?.timing.intervals.some(interval => interval.sample.id === 66)).toBe(false);
+      expect(variant.getStat(DataPowerWork.type)).toBeUndefined();
+    }
+  }
+});
+
+it.each([false, true])('retains the final movement interval on exact recrop after an offset transfer (geographic=%s)', geographic => {
+  const source = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));
+
+  if (geographic) coordinates(source, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })));
+  else source.addStream(Stream.fromSamples(DataDistance.type, points));
+  generate(source);
+  const target = activity(10000);
+
+  target.transferStreamsFrom(source, { alignment: { offsetMs: 2000.375 } });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+  for (const variant of [target, reopened]) {
+    if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+    variant.cropPrecise({ start: 2000.375, end: 6000.375 });
+    expect(variant.getStat(DataDistance.type)?.getValue()).toBe(8);
+    expect(variant.getStat(DataMovingTime.type)?.getValue()).toBe(4);
+    expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON()))).getStat(DataDistance.type)?.getValue()).toBe(8);
+  }
+});

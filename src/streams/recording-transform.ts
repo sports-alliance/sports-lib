@@ -48,6 +48,11 @@ function transformRange<T extends RecordingWindow>(range: T, { window, shift }: 
   return start <= end ? [{ ...range, start: shiftRecordingTime(start, shift), end: shiftRecordingTime(end, shift) }] : [];
 }
 
+/** Retain genuine point breaks, but do not turn a clipped-away gap into one. */
+function transformDiscontinuity(range: RecordingWindow, transform: RecordingTransform): RecordingWindow[] {
+  return transformRange(range, transform).filter(retained => range.start === range.end || retained.start < retained.end);
+}
+
 /** A second crop cannot extend the timing bounds of an already retained recording. */
 export function intersectRecordingWindow(timing: NativeTimingEvidence | undefined, transform: RecordingTransform): RecordingTransform {
   const window = transform.window, bounds = timing?.activityBounds;
@@ -62,12 +67,12 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
   const originalBounds = timing?.activityBounds ?? transform.sourceBounds;
   const bounds = window && originalBounds ? { start: Math.max(window.start, originalBounds.start), end: Math.min(window.end, originalBounds.end) } : window ?? originalBounds;
 
-  const discontinuities = timing?.discontinuities?.flatMap(range => transformRange(range, transform)) ?? [];
+  const discontinuities = timing?.discontinuities?.flatMap(range => transformDiscontinuity(range, transform)) ?? [];
 
   if (transform.sourceDiscontinuities?.length) {
     const keys = new Set(discontinuities.map(range => `${range.start}:${range.end}`));
 
-    for (const pause of transform.sourceDiscontinuities) for (const range of transformRange(pause, transform)) {
+    for (const pause of transform.sourceDiscontinuities) for (const range of transformDiscontinuity(pause, transform)) {
       const key = `${range.start}:${range.end}`;
 
       if (!keys.has(key)) {
@@ -122,7 +127,7 @@ function retainedInterval(sample: NativeSample, transform: RecordingTransform, c
 
   if (!interval || !window && !interval.support || !window && shift === 0) return interval;
 
-  if (sample.validity !== 'valid') return window ? undefined : interval;
+  if (window && sample.validity !== 'valid') return undefined;
 
   const bounds = explicitMeasurementBounds(sample, projection?.agrees ? projection.expected : sample.time,
     projection?.agrees ? projection.position : undefined, sourceTiming?.acquisitionClock)!;

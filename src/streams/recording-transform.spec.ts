@@ -205,3 +205,17 @@ it('rejects invented non-owner roles for original supplied scalar fields', () =>
   expect(() => Stream.fromSamples('Distance', [{ time: 1000, value: 2, evidence: { movementCropRole: 'non-owner' } }], timing)).toThrow('retained movement ownership');
   expect(() => Stream.fromSamples('Longitude', [{ time: 1000, value: 2, evidence: { movementCropRole: 'non-owner' } }], timing)).not.toThrow();
 });
+
+it('drops empty gap intersections without dropping declared point breaks', () => {
+  const source = Stream.fromSamples('Speed', [{ time: 2000.375, value: 2 }, { time: 6000.375, value: 2 }], { discontinuities: [
+    { start: 0, end: 2000.375 }, { start: 3000.375, end: 3000.375 }, { start: 6000.375, end: 10000 }
+  ] });
+
+  const cropped = transformRecording(source, { window: { start: 2000.375, end: 6000.375 }, shift: -2000.375, sourceDiscontinuities: [
+    { start: 1000, end: 2000.375 }, { start: 4000.375, end: 4000.375 }, { start: 6000.375, end: 7000 }
+  ] }, 5, 4000.001);
+
+  if (!isNativeStream(cropped)) throw new Error('Expected native speed');
+
+  expect(cropped.getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 1000, end: 1000 }, { start: 2000, end: 2000 }]);
+});

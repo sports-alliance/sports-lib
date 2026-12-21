@@ -1,4 +1,6 @@
 import { ActivityTypesHelper, type ActivityTypes } from '../../activities/activity.types';
+import type { NativePowerCapacityWitness } from '../../activities/activity-calculation-evidence';
+import { capacitySpikeAnchors, validPowerCapacityProof } from './power-capacity-proof';
 import type { PowerCurveSampleLike } from './power-curve-sampling';
 import type { ThreeParameterCriticalPowerModel } from './three-dimensional-impulse-response';
 
@@ -27,8 +29,6 @@ const MAXIMUM_NORMALIZED_RMSE = 0.05;
 const MAXIMUM_CRITICAL_POWER_SPREAD_RATIO = 0.05;
 const MAXIMUM_W_PRIME_SPREAD_RATIO = 0.2;
 const MAXIMUM_MAXIMUM_POWER_SPREAD_RATIO = 0.1;
-const ISOLATED_SPIKE_ONE_TO_TWO_SECOND_RATIO = 1.8;
-const ISOLATED_SPIKE_ONE_TO_THREE_SECOND_RATIO = 2.5;
 const MILLISECONDS_PER_DAY = 86_400_000;
 const NUMERICAL_EPSILON = 1e-12;
 
@@ -45,6 +45,8 @@ export interface DatedActivityPowerCurve {
   date: string;
   /** Mean-max power points for this activity. */
   powerCurve: readonly PowerCurveSampleLike[];
+  /** Optional qualifying native evidence associated with this activity and curve. */
+  powerCapacityWitness?: NativePowerCapacityWitness;
 }
 
 /** Options shared by envelope construction and capacity fitting. */
@@ -443,7 +445,8 @@ function buildPowerDurationEnvelopeInternal(
         if (!activityType) {
           hasInvalidActivityType = true;
         }
-        const normalizedPoints = normalizePowerCurve(curveInput.powerCurve);
+
+        const normalizedPoints = normalizePowerCurve(curveInput.powerCurve, date, curveInput.powerCapacityWitness);
         rejectedPointCount += normalizedPoints.rejectedPointCount;
         rejectedShortPowerSpikePointCount += normalizedPoints.rejectedShortPowerSpikePointCount;
         const hasOnlyRejectedShortSpikePoints =
@@ -578,7 +581,7 @@ function normalizeActivityType(value: unknown): ActivityTypes | null {
   }
 }
 
-function normalizePowerCurve(pointsInput: readonly PowerCurveSampleLike[]): {
+function normalizePowerCurve(pointsInput: readonly PowerCurveSampleLike[], date: string | null, witness?: NativePowerCapacityWitness): {
   points: readonly NormalizedCurvePoint[];
   rejectedPointCount: number;
   rejectedShortPowerSpikePointCount: number;
@@ -600,7 +603,10 @@ function normalizePowerCurve(pointsInput: readonly PowerCurveSampleLike[]): {
   const normalizedPoints = [...strongestByDuration.entries()]
     .map(([durationSeconds, powerWatts]) => ({ durationSeconds, powerWatts }))
     .sort((left, right) => left.durationSeconds - right.durationSeconds);
-  const rejectedShortPowerSpikePointCount = hasIsolatedShortPowerSpikeSignature(normalizedPoints)
+
+  const one = strongestByDuration.get(1), two = strongestByDuration.get(2), three = strongestByDuration.get(3);
+
+  const rejectedShortPowerSpikePointCount = capacitySpikeAnchors(one, two, three) && !qualifyingWitness(witness, date, [one!, two!, three!])
     ? normalizedPoints.filter(point => point.durationSeconds <= 3).length
     : 0;
   return {
@@ -612,18 +618,15 @@ function normalizePowerCurve(pointsInput: readonly PowerCurveSampleLike[]): {
   };
 }
 
-function hasIsolatedShortPowerSpikeSignature(points: readonly NormalizedCurvePoint[]): boolean {
-  const powerByDuration = new Map(points.map(point => [point.durationSeconds, point.powerWatts]));
-  const oneSecondPower = powerByDuration.get(1);
-  const twoSecondPower = powerByDuration.get(2);
-  const threeSecondPower = powerByDuration.get(3);
-  return (
-    isFinitePositive(oneSecondPower) &&
-    isFinitePositive(twoSecondPower) &&
-    isFinitePositive(threeSecondPower) &&
-    oneSecondPower / twoSecondPower >= ISOLATED_SPIKE_ONE_TO_TWO_SECOND_RATIO &&
-    oneSecondPower / threeSecondPower >= ISOLATED_SPIKE_ONE_TO_THREE_SECOND_RATIO
-  );
+function qualifyingWitness(witness: NativePowerCapacityWitness | undefined, date: string | null, anchors: readonly number[]): boolean {
+  if (!witness || !date) return false;
+
+  try {
+    return new Date(witness.activityStartDate).toISOString().slice(0, 10) === date && validPowerCapacityProof(witness) &&
+      witness.curve.every((watts, index) => watts === anchors[index]);
+  } catch {
+    return false;
+  }
 }
 
 function unwrapFiniteNumber(value: unknown, seen = new Set<object>()): number | null {

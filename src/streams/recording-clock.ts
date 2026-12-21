@@ -1,3 +1,5 @@
+import type { NativeTimingEvidence } from './native-stream';
+
 /** Rebase finite decimal millisecond offsets on the existing Number clock.
  * Integer clocks use ordinary addition. When a timestamp is immediately beside
  * a shorter decimal representation, carry that representable difference through
@@ -67,4 +69,30 @@ export function secondsFromMilliseconds(milliseconds: number): number {
   const { coefficient, scale } = exactDecimal(milliseconds);
 
   return Number(`${coefficient}e${-scale - 3}`);
+}
+
+/** Compare a verified rational clock against the actual represented zero.
+ * When a shifted clock projects exactly to zero, subsequent positions must
+ * use that rational anchor rather than adding rounded period multiples. */
+export function acquisitionZeroPosition(clock: NonNullable<NativeTimingEvidence['acquisitionClock']>): number | undefined {
+  const position = Math.round(-clock.startOffsetMs * clock.periodDenominator / clock.periodNumeratorMs);
+
+  return Number.isSafeInteger(position) && clock.startOffsetMs === -(position * clock.periodNumeratorMs / clock.periodDenominator) ? position : undefined;
+}
+
+export function acquisitionTimeAt(clock: NonNullable<NativeTimingEvidence['acquisitionClock']>, position: number): number {
+  const zero = acquisitionZeroPosition(clock);
+
+  return zero === undefined ? shiftRecordingTime(clock.startOffsetMs, position * clock.periodNumeratorMs / clock.periodDenominator) :
+    (position - zero) * clock.periodNumeratorMs / clock.periodDenominator;
+}
+
+/** Compare decimal quantities in a common unit without rounding the products. */
+export function compareProducts(left: number, leftFactor: number, right: number, rightFactor: number): number {
+  const a = exactDecimal(left), b = exactDecimal(right);
+  const scale = Math.max(a.scale, b.scale);
+  const x = a.coefficient * BigInt(leftFactor) * BigInt(`1${'0'.repeat(scale - a.scale)}`);
+  const y = b.coefficient * BigInt(rightFactor) * BigInt(`1${'0'.repeat(scale - b.scale)}`);
+
+  return x < y ? -1 : x > y ? 1 : 0;
 }

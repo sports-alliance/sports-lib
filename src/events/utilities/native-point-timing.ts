@@ -1,6 +1,6 @@
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { shiftRecordingTime } from '../../streams/recording-clock';
+import { acquisitionTimeAt, shiftRecordingTime } from '../../streams/recording-clock';
 import { explicitMeasurementBounds } from './native-measurement-support';
 import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, PERIOD_CONTEXT, recoveredSupport, repeatedSnapshots, settledClock } from './native-continuity';
 
@@ -29,12 +29,6 @@ type AcquisitionClock = NonNullable<NativeTimingEvidence['acquisitionClock']>;
 
 const acquisitionPeriod = (clock: AcquisitionClock) => clock.periodNumeratorMs / clock.periodDenominator;
 
-/** Compute from the original rational clock and a sample position, not from
- * a rounded observation plus one approximate period. */
-function acquisitionTime(clock: AcquisitionClock, position: number): number {
-  return shiftRecordingTime(clock.startOffsetMs, position * clock.periodNumeratorMs / clock.periodDenominator);
-}
-
 /** A verified clock can refine a recorded position only within its stated
  * timestamp precision. The original observation and declaration are retained. */
 export function acquisitionPoint(sample: NativeSample, timing: NativeTimingEvidence | undefined, issues: NativeTimingIssue[]): TimingPoint {
@@ -44,7 +38,7 @@ export function acquisitionPoint(sample: NativeSample, timing: NativeTimingEvide
   const period = acquisitionPeriod(clock);
   const explicit = sample.evidence?.acquisitionPosition;
   const position = explicit ?? Math.round((sample.time - clock.startOffsetMs) / period);
-  const expected = acquisitionTime(clock, position);
+  const expected = acquisitionTimeAt(clock, position);
   const precision = sample.evidence?.precisionMs ?? timing?.timestampPrecisionMs;
 
   const agrees = Number.isFinite(period) && period > 0 && Number.isSafeInteger(position) && Number.isFinite(expected) && !sample.evidence?.timestampEdited &&
@@ -72,7 +66,7 @@ export function pointIntervalBounds(point: TimingPoint, timing?: NativeTimingEvi
   if (!interval || interval.support || position === undefined || !clock?.verified) return explicitMeasurementBounds(point.sample);
 
   if (interval.durationMs === acquisitionPeriod(clock)) return interval.direction === 'starting' ?
-    { start: point.time, end: acquisitionTime(clock, position + 1) } : { start: acquisitionTime(clock, position - 1), end: point.time };
+    { start: point.time, end: acquisitionTimeAt(clock, position + 1) } : { start: acquisitionTimeAt(clock, position - 1), end: point.time };
 
   return explicitMeasurementBounds(point.sample, point.time);
 }
@@ -97,7 +91,7 @@ function verifiedSupport(points: readonly TimingPoint[], boundary: number, clock
     const located = position !== undefined && (next?.position === undefined || next.position > position);
 
     if (!located && position !== undefined) issues.push({ kind: 'source-conflict', start: point.time, end: next.time, periodMs: period });
-    const end = located ? acquisitionTime(clock, position + 1) : shiftRecordingTime(point.time, period);
+    const end = located ? acquisitionTimeAt(clock, position + 1) : shiftRecordingTime(point.time, period);
     const limit = next ? Math.min(next.time, boundary) : Math.min(boundary, shiftRecordingTime(point.time, 1000));
 
     if (located || next) pushSupport(visit, point, point.time, Math.min(end, limit), period);

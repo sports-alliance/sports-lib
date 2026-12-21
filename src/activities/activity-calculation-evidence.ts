@@ -1,3 +1,8 @@
+import { corroboratedPowerWindow, nativeCurveEfforts } from '../events/utilities/native-power-curve';
+import { capacitySpikeAnchors, validPowerCapacityProof } from '../events/utilities/power-capacity-proof';
+import { powerIntervals } from '../events/utilities/power-intervals';
+import type { NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
+import { hasNativeRecording } from '../streams/stream-views';
 import { shiftRecordingTime } from '../streams/recording-clock';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
@@ -41,6 +46,14 @@ export interface PowerWitnessContribution extends Readonly<RecordingWindow> {
   readonly sourceId?: string;
   readonly sensorId?: string;
   readonly segmentId?: SampleId;
+  /** Original source record identity, shared by calculation subdivisions. */
+  readonly sourceRecordId?: number;
+  /** Position among resolved original duration owners. */
+  readonly observationIndex?: number;
+  /** Refined acquisition time when a verified clock differs from the original stored timestamp. */
+  readonly resolvedTime?: number;
+  /** Curve-only B suppression, if the original wattage was replaced by zero. */
+  readonly curveWatts?: 0;
 }
 
 /** Durable O11 input, separate from 3D strain and from ordinary curve calculation. */
@@ -55,9 +68,11 @@ export interface NativePowerCapacityWitness {
   readonly start: number;
   readonly durationMs: 1000;
   readonly contributions: readonly PowerWitnessContribution[];
+  /** Exact common time unit and successive clipped support boundaries (integer strings). */
+  readonly exactSupport?: { readonly unitsPerMs: string; readonly boundaries: readonly string[] };
 }
 
-/** Persisted calculation inputs. M2 stores and validates evidence; scoring is a separate calculation responsibility. */
+/** Persisted calculation inputs. O11 witnesses retain the original contributors and exact calculation support. */
 export interface ActivityCalculationEvidence {
   readonly aggregations?: readonly NativeAggregationEvidence[];
   readonly powerCapacityWitness?: NativePowerCapacityWitness;
@@ -156,6 +171,51 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
   return Object.freeze({ evidenceVersion, calculationVersion, family, provenance, validity, weighting, numerator, denominator, recordings, support });
 }
 
+/** Called only when generating a new native curve with the dual ratio trigger. */
+export function calculatePowerCapacityWitness(activity: ActivityInterface, timing: NativeMeasurementTiming, curve: readonly DataPowerCurvePoint[]): NativePowerCapacityWitness | undefined {
+  const anchors = [1, 2, 3].map(duration => curve.find(point => point.duration.getValue() === duration)?.power.getValue());
+
+  if (!capacitySpikeAnchors(anchors[0], anchors[1], anchors[2])) return undefined;
+  const stream = activity.getAllStreams().find(item => item.type === DataPower.type);
+
+  if (!stream || !isNativeStream(stream) || !hasNativeRecording(stream)) return undefined;
+  const window = corroboratedPowerWindow(timing, anchors[0]);
+
+  return window && { evidenceVersion: 1, policyVersion: 1, activityStartDate: +activity.startDate, timeline: recordingTimeline(activity),
+    recordingRevision: stream.getRecordingRevision(), curve: [anchors[0]!, anchors[1]!, anchors[2]!], durationMs: 1000, ...window };
+}
+
+function copyProofContribution(item: PowerWitnessContribution): PowerWitnessContribution {
+  const { id, time, watts, origin, sourceId, sensorId, segmentId, sourceRecordId, observationIndex, resolvedTime, curveWatts, start, end } = item;
+
+  if (sourceId !== undefined && String(sourceId) !== sourceId || sensorId !== undefined && String(sensorId) !== sensorId || segmentId !== undefined && !validSampleId(segmentId)) throw new RangeError('Invalid power witness source');
+
+  return Object.freeze({ id, time, watts, origin, sourceId, sensorId, segmentId, sourceRecordId, observationIndex, resolvedTime, curveWatts, start, end });
+}
+
+function copyExactWitness(activity: ActivityInterface, witness: NativePowerCapacityWitness): NativePowerCapacityWitness {
+  if (!validPowerCapacityProof(witness)) throw new RangeError('Invalid power-capacity proof');
+  const contributions = Object.freeze(witness.contributions.map(copyProofContribution));
+  const support = witness.exactSupport!;
+  const exactSupport = Object.freeze({ unitsPerMs: support.unitsPerMs, boundaries: Object.freeze([...support.boundaries]) });
+  const stream = activity.getAllStreams().find(item => item.type === DataPower.type);
+
+  if (stream) {
+    if (!isNativeStream(stream) || !hasNativeRecording(stream)) throw new RangeError('Power-capacity proof requires original measurements');
+    const timing = powerIntervals(activity).timing;
+    const anchors = nativeCurveEfforts(timing, [1, 2, 3]);
+    const calculated = corroboratedPowerWindow(timing, witness.curve[0]);
+
+    if (anchors.length !== 3 || anchors.some((effort, index) => effort.powerWatts !== witness.curve[index]) || !calculated ||
+      calculated.start !== witness.start || JSON.stringify(calculated.exactSupport) !== JSON.stringify(exactSupport) ||
+      JSON.stringify(calculated.contributions.map(copyProofContribution)) !== JSON.stringify(contributions)) throw new RangeError('Power-capacity proof does not match the original winning effort');
+  }
+
+  return Object.freeze({ evidenceVersion: witness.evidenceVersion, policyVersion: witness.policyVersion, activityStartDate: witness.activityStartDate,
+    timeline: Object.freeze({ ...recordingTimeline(activity) }), recordingRevision: witness.recordingRevision,
+    curve: Object.freeze([witness.curve[0], witness.curve[1], witness.curve[2]] as const), start: witness.start, durationMs: witness.durationMs, contributions, exactSupport });
+}
+
 function copyWitness(activity: ActivityInterface, witness: NativePowerCapacityWitness): NativePowerCapacityWitness {
   requireJSONRecord(witness);
   const { evidenceVersion, policyVersion, activityStartDate, recordingRevision, timeline, start, durationMs } = witness;
@@ -164,15 +224,18 @@ function copyWitness(activity: ActivityInterface, witness: NativePowerCapacityWi
   requireJSONArray(witness.curve, 3);
   const curve = activity.powerCurve ?? activity.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
   const points = curve?.getValue();
+  requireJSONArray(witness.contributions);
+  const end = witness.exactSupport ? witness.contributions[witness.contributions.length - 1]?.end : start + durationMs;
 
   if (evidenceVersion !== 1 || policyVersion !== 1 || activityStartDate !== +activity.startDate || !validRevision(recordingRevision) ||
     timeline.start !== clock.start || timeline.end !== clock.end || timeline.originFractionMs !== clock.originFractionMs || durationMs !== 1000 ||
-    !validRange({ start, end: start + durationMs }, clock) || witness.curve.length !== 3 || witness.curve.some((watts, index) => !Number.isFinite(watts) || watts < 0 ||
+    !validRange({ start, end }, clock) || witness.curve.length !== 3 || witness.curve.some((watts, index) => !Number.isFinite(watts) || watts < 0 ||
       !points?.some(point => point.duration.getValue() === index + 1 && point.power.getValue() === watts))) throw new RangeError('Invalid or stale power-capacity witness');
 
-  if (!activeRecordingSegments(activity).some(segment => segment.start <= start && segment.end >= start + durationMs)) throw new RangeError('Power witness crosses a timer pause');
+  if (!activeRecordingSegments(activity).some(segment => segment.start <= start && segment.end >= end)) throw new RangeError('Power witness crosses a timer pause');
   requireRecordingRevision(activity, { type: DataPower.type, revision: recordingRevision });
-  requireJSONArray(witness.contributions);
+
+  if (witness.exactSupport !== undefined) return copyExactWitness(activity, witness);
   const power = activity.getAllStreams().find(stream => stream.type === DataPower.type);
 
   const requested = new Set(witness.contributions.map(item => {

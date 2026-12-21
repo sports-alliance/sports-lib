@@ -102,7 +102,8 @@ Each `DatedActivityPowerCurve` supplies:
 - a stable caller-owned source ID;
 - one exact canonical activity type;
 - a UTC date in `YYYY-MM-DD` form;
-- one activity's mean-max power curve.
+- one activity's mean-max power curve;
+- optionally, the activity's validated `getCalculationEvidence()?.powerCapacityWitness`.
 
 All sources must precede `effectiveDate`. Aliases are canonicalized, but distinct canonical types are never pooled.
 For example, `Cycling`, `Indoor Cycling`, `Running`, and `Rowing` require separate histories even when an application
@@ -120,7 +121,11 @@ For each source curve:
 1. Durations and power must be finite and strictly positive.
 2. When a duration is duplicated, the strongest power is retained.
 3. A 1–3-second sequence is removed when its ratios match the arithmetic decay of one isolated recorded power sample
-   surrounded by zero power (`P1/P2 >= 1.8` and `P1/P3 >= 2.5`).
+   surrounded by zero power (`P1/P2 >= 1.8` and `P1/P3 >= 2.5`). Decimal cross-products preserve both inclusive
+   ratio boundaries. The points are retained when a qualifying native witness proves that an exactly winning,
+   uninterrupted second contains a neighboring independent original observation at least two-thirds of peak power,
+   with no original observation contributing more than two-thirds of the work. The native calculation checks all
+   exact boundary ties and analytically evaluates constant-power interiors if necessary.
 4. An exact anchor point is preferred.
 5. A missing anchor may be interpolated linearly in reciprocal-duration (`1/t`) space only when it is bracketed by
    recorded points whose duration ratio is no greater than `1.25`.
@@ -137,7 +142,10 @@ separately in `rejectedShortPowerSpikePointCount`.
 Newly calculated default power curves include the 720-second point required by the sustained anchor policy. Their
 calculation applies the same isolated-sample safeguard to a copy of the input values; it never mutates the activity's
 power stream. The curve-level ratio check remains necessary because callers may supply historical curves without the
-continuous source stream.
+continuous source stream. Evidence obtained with a native activity can accompany its curve through summary-only
+reconstruction and capacity fitting. Recordings, curve anchors and the UTC activity date must correspond to the
+witness; missing, stale or unqualified evidence retains the conservative ratio filter. This exception changes only
+capacity anchor selection and has no direct effect on measured work, ordinary curves, FTP or strain formulas.
 
 `sourceCount` is the number of curves with at least one usable standard-duration anchor. It is not the number of
 activities that determined the fitted envelope. `criticalPowerContributingSourceCount` and

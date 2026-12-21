@@ -25,7 +25,7 @@ import { ownsGeographicOutput, prepareGeographicCalculation, recordGeographicCal
 import { GEOGRAPHIC_DISTANCE_SOURCE, GEOGRAPHIC_SPEED_SOURCE, GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy, geographicStreamSource } from '../../activities/geographic-policy';
 import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { smoothGeographicSection, type GeographicCoordinate } from './geographic-smoothing';
-import { coordinateClockCandidates, sameSection, visitCoordinates, type CoordinateTiming, type Endpoint, type MovementSample } from './native-coordinate-rows';
+import { coordinateClockCandidates, sameSection, visitCoordinates, type CoordinateTiming, type Endpoint, type MovementSample, type MovementAlternativeOwners } from './native-coordinate-rows';
 
 const geodesy = new GeoLibAdapter();
 
@@ -54,7 +54,7 @@ interface MovementClock {
 /** Missing field rows and compatibility repairs do not contradict an original
  * supplied acquisition at the same time. Independently positioned observations
  * and explicit breaks still participate in clock resolution. */
-function movementClockCandidates(samples: readonly NativeSample[], timing: NativeTimingEvidence): readonly NativeSample[] {
+function movementClockCandidates(samples: readonly NativeSample[], timing: NativeTimingEvidence, alternatives?: MovementAlternativeOwners): readonly NativeSample[] {
   const alternative = (sample: NativeSample) => sample.validity === 'missing' || sample.origin === 'repaired';
 
   if (!samples.some((sample, index) => alternative(sample) && (samples[index - 1]?.time === sample.time || samples[index + 1]?.time === sample.time))) return samples;
@@ -71,6 +71,7 @@ function movementClockCandidates(samples: readonly NativeSample[], timing: Nativ
     else {
       const group = samples.slice(first, next), supplied = new Map<string, Map<number | undefined, NativeSample[]>>();
       const discarded = new Set<SampleId>(), breaks = new Set<SampleId>();
+      const ownerIds = new Map<object, readonly SampleId[]>();
 
       for (const sample of group) {
         if (alternative(sample) || sample.evidence?.cropBoundary) continue;
@@ -100,6 +101,18 @@ function movementClockCandidates(samples: readonly NativeSample[], timing: Nativ
         }
 
         discarded.add(sample.id);
+
+        if (alternatives) {
+          const group = owners ?? positions;
+          let ids = ownerIds.get(group);
+
+          if (!ids) {
+            ids = (owners ?? [...positions.values()].flat()).map(item => item.id);
+            ownerIds.set(group, ids);
+          }
+
+          alternatives.set(sample.id, ids);
+        }
       }
 
       for (const sample of group) if (!discarded.has(sample.id)) retained.push(breaks.has(sample.id) ?
@@ -114,9 +127,10 @@ function movementClockCandidates(samples: readonly NativeSample[], timing: Nativ
 
 /** A contrary declaration invalidates refinement of its original tied group.
  * Retain those wall-clock observations while resolving unaffected groups. */
-function movementClock(stream: NonNullable<ReturnType<typeof nativeStream>>, paired?: readonly NativeSample[]): MovementClock {
-  const samples = paired ?? stream.getSamples(), timing = stream.getNativeTimingEvidence();
-  const original = paired ?? (timing?.acquisitionClock?.verified ? movementClockCandidates(samples, timing) : samples);
+function movementClock(stream: NonNullable<ReturnType<typeof nativeStream>>, paired?: readonly NativeSample[], alternatives?: MovementAlternativeOwners): MovementClock {
+  const all = paired ?? stream.getSamples(), timing = stream.getNativeTimingEvidence();
+  const samples = all.some(sample => sample.evidence?.movementCropRole === 'non-owner') ? all.filter(sample => sample.evidence?.movementCropRole !== 'non-owner') : all;
+  const original = paired ? samples : timing?.acquisitionClock?.verified ? movementClockCandidates(samples, timing, alternatives) : samples;
   const issues: NativeTimingIssue[] = [], conflicted = new Map<SampleId | undefined, Set<number>>();
 
   const conflict = (sample: NativeSample) => {
@@ -127,11 +141,16 @@ function movementClock(stream: NonNullable<ReturnType<typeof nativeStream>>, pai
     times.add(sample.time);
   };
 
+  for (const sample of original) if (sample.evidence?.movementCropRole === 'clock-conflict') {
+    conflict(sample);
+    issues.push({ kind: 'source-conflict', start: sample.time, end: sample.time });
+  }
+
   if (!timing?.acquisitionClock?.verified) return { original, refined: original, conflicted, issues };
   const acquisitions = new Map<SampleId | undefined, Map<number, NativeSample>>();
 
   const refined = original.map(sample => {
-    if (sample.evidence?.cropBoundary) return sample;
+    if (sample.evidence?.cropBoundary || sample.evidence?.movementCropRole === 'clock-conflict') return sample;
     const before = issues.length;
     const { time, position } = acquisitionPoint(sample, timing, issues);
     const section = sample.evidence?.segmentId;
@@ -217,16 +236,16 @@ function sourceExtents(timing?: NativeTimingEvidence): Map<SampleId, RecordingWi
   return new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
 }
 
-function coordinateClocks(latitude: NonNullable<ReturnType<typeof nativeStream>>, longitude: NonNullable<ReturnType<typeof nativeStream>>) {
+function coordinateClocks(latitude: NonNullable<ReturnType<typeof nativeStream>>, longitude: NonNullable<ReturnType<typeof nativeStream>>, alternatives?: readonly [MovementAlternativeOwners, MovementAlternativeOwners]) {
   const latitudeTiming = latitude.getNativeTimingEvidence(), longitudeTiming = longitude.getNativeTimingEvidence();
-  const [latitudeRows, longitudeRows] = coordinateClockCandidates(latitude.getSamples(), longitude.getSamples(), { latitudeTiming, longitudeTiming });
+  const [latitudeRows, longitudeRows] = coordinateClockCandidates(latitude.getSamples(), longitude.getSamples(), { latitudeTiming, longitudeTiming }, alternatives);
   const left = movementClock(latitude, latitudeRows), right = movementClock(longitude, longitudeRows);
 
   return { latitudeTiming, longitudeTiming, left, right };
 }
 
-function coordinateRecording(latitude: NonNullable<ReturnType<typeof nativeStream>>, longitude: NonNullable<ReturnType<typeof nativeStream>>): CoordinateRecording {
-  const { latitudeTiming, longitudeTiming, left, right } = coordinateClocks(latitude, longitude);
+function coordinateRecording(latitude: NonNullable<ReturnType<typeof nativeStream>>, longitude: NonNullable<ReturnType<typeof nativeStream>>, alternatives?: readonly [MovementAlternativeOwners, MovementAlternativeOwners]): CoordinateRecording {
+  const { latitudeTiming, longitudeTiming, left, right } = coordinateClocks(latitude, longitude, alternatives);
   const conflicted = conflictGroups([left, right]);
 
   return { latitude: clockSamples(left, conflicted), longitude: clockSamples(right, conflicted), latitudeTiming, longitudeTiming,
@@ -561,11 +580,34 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
     return candidate;
   };
 
-  const resolve = (stream: NonNullable<ReturnType<typeof nativeStream>>, samples: readonly MovementSample[]) => {
+  const resolve = (stream: NonNullable<ReturnType<typeof nativeStream>>, samples: readonly MovementSample[], alternatives: MovementAlternativeOwners) => {
     if (!stream.getNativeTimingEvidence()?.acquisitionClock?.verified) return;
     const result = crop(stream.type);
 
-    result.resolvedTimes = new Map(samples.map(sample => [sample.id, sample.time]));
+    const resolved = new Map(samples.map(sample => [sample.id, sample.time]));
+    result.resolvedTimes = resolved;
+    const retainedOwners = new Map<readonly SampleId[], boolean>();
+    const nonOwners = new Set<SampleId>();
+
+    for (const [id, owners] of alternatives) {
+      let retained = retainedOwners.get(owners);
+
+      if (retained === undefined) {
+        retained = owners.some(owner => {
+          const time = resolved.get(owner);
+
+          return time !== undefined && time >= window.start && time <= window.end;
+        });
+        retainedOwners.set(owners, retained);
+      }
+
+      if (!retained) nonOwners.add(id);
+    }
+
+    if (nonOwners.size) result.nonOwners = nonOwners;
+    const conflicts = samples.filter(sample => sample.clockSection !== undefined && sample.clockSection % 2 === 1);
+
+    if (conflicts.length) result.conflicted = new Set(conflicts.map(sample => sample.id));
     let previous: MovementSample | undefined;
 
     for (const sample of samples) {
@@ -597,9 +639,10 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
     const stream = nativeStream(activity, type);
 
     if (!stream) continue;
-    const resolved = clockSamples(movementClock(stream)), timing = stream.getNativeTimingEvidence();
+    const alternatives: MovementAlternativeOwners = new Map();
+    const resolved = clockSamples(movementClock(stream, undefined, alternatives)), timing = stream.getNativeTimingEvidence();
 
-    resolve(stream, resolved);
+    resolve(stream, resolved, alternatives);
 
     if (type === DataDistance.type && rejected) {
       crop(type).preserveDistance = true;
@@ -625,10 +668,11 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
     throw new RangeError('Cropping rejected counter movement requires the original native coordinates or retained generated movement');
 
   if (latitude && longitude) {
-    const recording = coordinateRecording(latitude, longitude);
+    const alternatives: [MovementAlternativeOwners, MovementAlternativeOwners] = [new Map(), new Map()];
+    const recording = coordinateRecording(latitude, longitude, alternatives);
 
-    resolve(latitude, recording.latitude);
-    resolve(longitude, recording.longitude);
+    resolve(latitude, recording.latitude, alternatives[0]);
+    resolve(longitude, recording.longitude, alternatives[1]);
 
     if (whole) return candidates;
     geographicMovement(activity, recording, active, { range, retainSteps: false, retainSamples: false, visitStep: (left, right) => {

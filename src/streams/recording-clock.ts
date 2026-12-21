@@ -1,6 +1,13 @@
 import type { NativeSample, NativeTimingEvidence } from './native-stream';
 import { exactRatioAsNumber } from './exact-rational';
 
+/** Supported native recording size and maximum single lifecycle shift. */
+export const MAX_JSON_STREAM_VALUES = 10_000_000;
+
+export function validRecordingShift(shift: number): boolean {
+  return Number.isFinite(shift) && Math.abs(shift) <= MAX_JSON_STREAM_VALUES * 1000;
+}
+
 /** Rebase finite decimal millisecond offsets on the existing Number clock.
  * Integer clocks use ordinary addition. When a timestamp is immediately beside
  * a shorter decimal representation, carry that representable difference through

@@ -1,4 +1,4 @@
-import { acquisitionProjection, acquisitionSourceTime, replayRecordingShifts } from './recording-clock';
+import { acquisitionProjection, acquisitionSourceTime, replayRecordingShifts, validRecordingShift } from './recording-clock';
 
 /** Native elapsed times and durations are expressed in milliseconds. */
 export type SampleValidity = 'valid' | 'invalid' | 'missing';
@@ -36,6 +36,8 @@ export interface SampleEvidence {
   readonly sourceValue?: number;
   /** Calculated endpoint of a credible movement interval retained by a precise crop. */
   readonly cropBoundary?: true;
+  /** Original movement ownership retained when another source-row member is clipped away. */
+  readonly movementCropRole?: 'non-owner' | 'clock-conflict';
   readonly interval?: {
     readonly direction: 'starting' | 'ending';
     readonly durationMs: number;
@@ -182,7 +184,7 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   const ownedInterval: SampleEvidence['interval'] = intervalFields && Object.freeze(intervalSupport ? { ...intervalFields, support: intervalSupport } : intervalFields);
 
   const owned = {
-    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'timestampEdited', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue', 'cropBoundary', 'acquisitionSourceTimeMs']),
+    ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'timestampEdited', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue', 'cropBoundary', 'acquisitionSourceTimeMs', 'movementCropRole']),
     interval: ownedInterval,
     coordinateQuality: coordinateQuality && Object.freeze(copyFields(coordinateQuality, ['horizontalAccuracy', 'verticalAccuracy', 'hdop', 'vdop', 'pdop', 'satellites', 'fix']))
   };
@@ -209,6 +211,8 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   if (owned.timestampEdited !== undefined && owned.timestampEdited !== true) throw new RangeError('Invalid timestamp edit evidence');
 
   if (owned.cropBoundary !== undefined && owned.cropBoundary !== true) throw new RangeError('Invalid movement crop boundary');
+
+  if (owned.movementCropRole !== undefined && (!['non-owner', 'clock-conflict'].includes(owned.movementCropRole) || owned.timestampEdited || owned.cropBoundary)) throw new RangeError('Invalid retained movement ownership');
 
   if (owned.precisionMs !== undefined && !positiveFinite(owned.precisionMs))
     throw new RangeError('Invalid sample precision');
@@ -282,7 +286,7 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
 
   const rebase = acquisitionClock?.rebase;
 
-  if (rebase && (!Number.isFinite(rebase.startOffsetMs) || !Array.isArray(rebase.shifts) || !rebase.shifts.length || !rebase.shifts.every(shift => Number.isFinite(shift) && Number.isSafeInteger(Math.trunc(shift))) ||
+  if (rebase && (!Number.isFinite(rebase.startOffsetMs) || !Array.isArray(rebase.shifts) || !rebase.shifts.length || !rebase.shifts.every(validRecordingShift) ||
     replayRecordingShifts(rebase.startOffsetMs, rebase.shifts) !== acquisitionClock!.startOffsetMs)) throw new RangeError('Invalid native acquisition rebasing');
 
   const clock = acquisitionClock && Object.freeze({ ...copyFields(acquisitionClock, ['verified', 'startOffsetMs', 'periodNumeratorMs', 'periodDenominator']),
@@ -349,7 +353,7 @@ class ScalarSampleEvidence {
   constructor(private readonly length: number) {}
 
   add(index: number, evidence: SampleEvidence): boolean {
-    if (evidence.timestampEdited !== undefined || evidence.cropBoundary !== undefined || evidence.acquisitionSourceTimeMs !== undefined) return false;
+    if (evidence.timestampEdited !== undefined || evidence.cropBoundary !== undefined || evidence.acquisitionSourceTimeMs !== undefined || evidence.movementCropRole !== undefined) return false;
     const { sourceCounter, sourceTime128, coordinateQuality, sensorId, sourceTrackId, sourceLapId, segmentId, sourceRecordId, sourceSnapshotId, sourceClockTimeMs } = evidence;
 
     // Ordinary TCX track ownership is dense. Retain the identifiers without a per-observation object.
@@ -516,7 +520,7 @@ export class NativeObservations {
 
         if (evidence?.timestampEdited !== undefined) throw new RangeError('Invalid timestamp edit evidence');
 
-        if (evidence?.cropBoundary !== undefined) throw new RangeError('Invalid movement crop boundary origin');
+        if (evidence?.cropBoundary !== undefined || evidence?.movementCropRole !== undefined) throw new RangeError('Invalid movement crop boundary origin');
 
         if (evidence?.acquisitionSourceTimeMs !== undefined && !this.timing?.acquisitionClock?.rebase || this.timing?.acquisitionClock?.rebase && acquisitionSourceTime({ time, evidence }, this.timing.acquisitionClock) === undefined)
           throw new RangeError('Invalid retained acquisition association');
@@ -609,6 +613,8 @@ export class NativeObservations {
       if (inputEvidence?.timestampEdited !== undefined && origin !== 'edited') throw new RangeError('Invalid timestamp edit evidence');
 
       if (inputEvidence?.cropBoundary && origin !== 'calculated' && origin !== 'edited') throw new RangeError('Invalid movement crop boundary origin');
+
+      if (inputEvidence?.movementCropRole !== undefined && (!this.timing?.activityBounds || !this.timing.acquisitionClock?.verified && !this.timing.acquisitionClock?.rebase)) throw new RangeError('Invalid retained movement ownership');
 
       if (inputEvidence?.acquisitionSourceTimeMs !== undefined && (!this.timing?.acquisitionClock?.rebase || inputEvidence.cropBoundary || inputEvidence.timestampEdited) ||
         this.timing?.acquisitionClock?.rebase && !inputEvidence?.cropBoundary && !inputEvidence?.timestampEdited && acquisitionSourceTime({ time, evidence: inputEvidence }, this.timing.acquisitionClock) === undefined)

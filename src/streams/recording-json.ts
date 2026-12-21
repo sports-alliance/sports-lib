@@ -1,8 +1,10 @@
 import { NativeObservations, NativeSampleInput, NativeSampling, NativeTimingEvidence, SampleEvidence, SampleId, SampleOrigin, SampleValidity, sampleValidity } from './native-stream';
+import { MAX_JSON_STREAM_VALUES, validRecordingShift } from './recording-clock';
+
+export { MAX_JSON_STREAM_VALUES } from './recording-clock';
 
 /** Native JSON has a schema version independent of the package version. */
 export const NATIVE_JSON_VERSION = 1 as const;
-export const MAX_JSON_STREAM_VALUES = 10_000_000;
 
 export interface NativeSampleJSONOverride {
   index: number;
@@ -130,7 +132,7 @@ export function validateTimingJSON(timing?: NativeTimingEvidence): void {
       requireJSONRecord(timing.acquisitionClock.rebase);
       requireJSONArray(timing.acquisitionClock.rebase.shifts);
 
-      if (timing.acquisitionClock.rebase.shifts.some(shift => !Number.isFinite(shift) || Math.abs(shift) > MAX_JSON_STREAM_VALUES * 1000))
+      if (timing.acquisitionClock.rebase.shifts.some(shift => !validRecordingShift(shift)))
         throw new RangeError('Invalid native acquisition rebasing');
     }
 

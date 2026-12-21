@@ -514,7 +514,9 @@ export class Stream implements StreamInterface {
 
     if (index < 0) throw new RangeError('Unknown sample identity');
     const prior = samples[index];
-    const evidence = prior.evidence?.sourceValue === undefined ? prior.evidence : { ...prior.evidence, sourceValue: undefined };
+
+    const evidence = prior.evidence?.sourceValue === undefined && prior.evidence?.movementCropRole !== 'non-owner' ? prior.evidence :
+      { ...prior.evidence, sourceValue: undefined, movementCropRole: prior.evidence?.movementCropRole === 'non-owner' ? undefined : prior.evidence?.movementCropRole };
 
     samples[index] = { ...prior, value, validity, origin: 'edited', evidence };
     this.commitSampleEdit(samples, this.nextEditId, false);
@@ -592,11 +594,12 @@ export class Stream implements StreamInterface {
       const sameValue = samePosition && Object.is(prior?.value, input.value);
       const validity = input.validity ?? (sameValue ? prior!.validity : this.editedValidity(input.value));
 
-      const evidence = samePosition ? prior?.evidence : { ...(prior?.evidence ?? input.evidence), interval: prior ? undefined : input.evidence?.interval, timestampEdited: true as const };
+      const evidence = samePosition ? prior?.evidence : { ...(prior?.evidence ?? input.evidence), interval: prior ? undefined : input.evidence?.interval, movementCropRole: undefined, timestampEdited: true as const };
       const changedValue = prior && (!Object.is(prior.value, input.value) || validity !== prior.validity);
 
       return { ...input, id, validity, origin: sameValue && validity === prior?.validity ? prior.origin : 'edited' as const,
-        evidence: changedValue && evidence?.sourceValue !== undefined ? { ...evidence, sourceValue: undefined } : evidence };
+        evidence: changedValue && (evidence?.sourceValue !== undefined || evidence?.movementCropRole === 'non-owner') ?
+          { ...evidence, sourceValue: undefined, movementCropRole: evidence?.movementCropRole === 'non-owner' ? undefined : evidence?.movementCropRole } : evidence };
     });
 
     const changesClock = samples.length !== priorSamples.length || samples.some((sample, index) => sample.id !== priorSamples[index]?.id || sample.time !== priorSamples[index]?.time);
@@ -643,9 +646,11 @@ export class Stream implements StreamInterface {
     const revokeClock = changesClock && timing?.acquisitionClock;
     const segments = revokeClock && timing.recordingSegments?.length ? new Map(timing.recordingSegments.map(segment => [segment.id, segment])) : undefined;
 
-    const preserveSourceClock = !!segments && samples.some(sample => {
+    const preserveSourceClock = !!revokeClock && samples.some(sample => {
+      if (sample.evidence?.movementCropRole !== undefined) return true;
+
       if (sample.evidence?.timestampEdited || sample.evidence?.segmentId === undefined) return false;
-      const segment = segments.get(sample.evidence.segmentId);
+      const segment = segments?.get(sample.evidence.segmentId);
 
       return !!segment && (sample.time < segment.start || sample.time > segment.end) && !!acquisitionProjection(sample, timing, true)?.agrees;
     });

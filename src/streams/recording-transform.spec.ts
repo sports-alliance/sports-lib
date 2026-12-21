@@ -146,4 +146,31 @@ it('rejects original acquisition rebasing shifts beyond supported recording offs
   wire.recording.timing.acquisitionClock.rebase = { startOffsetMs: 0, shifts: [1e12, -1e12] };
   expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('acquisition rebasing');
   expect(() => Stream.fromSamples('Power', [sample], { timestampPrecisionMs: 100, acquisitionClock: { ...clock, rebase: { startOffsetMs: 0, shifts: [1e19, -1e19] } } })).toThrow('acquisition rebasing');
+  expect(() => Stream.fromSamples('Power', [sample], { timestampPrecisionMs: 100, acquisitionClock: { ...clock, rebase: { startOffsetMs: 0, shifts: [1e12, -1e12] } } })).toThrow('acquisition rebasing');
+});
+
+it.each(['non-owner', 'clock-conflict'] as const)('retains and validates the detached movement role %s through native storage and edits', role => {
+  const timing = { activityBounds: { start: 0, end: 1000 }, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 500, periodDenominator: 1 } };
+  const input = [{ id: 'alternative', time: 500, value: 2, evidence: { sensorId: 'synthetic', movementCropRole: role } }, { id: 'other', time: 1000, value: 3 }];
+  const a = Stream.fromSamples('Distance', input, timing);
+  const wire = JSON.parse(JSON.stringify(a.toJSON({ format: 'native' })));
+  const restored = EventImporterJSON.getStreamFromJSON(wire);
+
+  if (!isNativeStream(restored)) throw new Error('Expected native stream');
+  expect(restored.getSamples()[0].evidence?.movementCropRole).toBe(role);
+  restored.replaceSamples?.(restored.getSamples());
+  expect(restored.getSamples()[0].evidence?.movementCropRole).toBe(role);
+  restored.removeSample?.('other');
+  expect(restored.getNativeTimingEvidence()?.acquisitionClock?.verified).toBe(false);
+  expect(restored.getSamples()[0].evidence?.movementCropRole).toBe(role);
+  const reopened = EventImporterJSON.getStreamFromJSON(JSON.parse(JSON.stringify(restored.toJSON({ format: 'native' }))));
+
+  if (!isNativeStream(reopened)) throw new Error('Expected native stream');
+  reopened.updateSample?.('alternative', 4);
+  expect(reopened.getSamples()[0].evidence?.movementCropRole).toBe(role === 'non-owner' ? undefined : role);
+  reopened.replaceSamples?.([{ id: 'alternative', time: 600, value: 4 }]);
+  expect(reopened.getSamples()[0].evidence?.movementCropRole).toBeUndefined();
+  expect(() => Stream.fromSamples('Distance', input)).toThrow('retained movement ownership');
+  wire.recording.observations.overrides[0].evidence.movementCropRole = 'other';
+  expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained movement ownership');
 });

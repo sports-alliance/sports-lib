@@ -24,6 +24,8 @@ export interface RecordingTransform {
 export interface MovementCrop {
   boundarySamples: NativeSample[];
   resolvedTimes?: ReadonlyMap<SampleId, number>;
+  conflicted?: ReadonlySet<SampleId>;
+  nonOwners?: ReadonlySet<SampleId>;
   /** Original discontinuities identified before a conflicting group can be clipped. */
   discontinuities?: RecordingWindow[];
   /** Original counter streams rebase each independent monotonic section. */
@@ -115,18 +117,24 @@ function retainedInterval(sample: NativeSample, window: RecordingWindow): Sample
   return left === start && right === end ? interval : { ...interval, support: { startOffsetMs: left, endOffsetMs: right } };
 }
 
-function rebasedCounter(sample: NativeSample, offset: number, boundary = false): NativeSample {
-  if (!eligibleCumulativeSample(sample) && !boundary) return sample;
+function rebasedCounter(sample: NativeSample, offset: number | undefined, boundary = false): NativeSample {
+  if (offset === undefined && !boundary) return sample;
   const evidence = { ...sample.evidence, sourceValue: sample.evidence?.cropBoundary ? undefined : sample.evidence?.sourceValue ?? sample.value ?? undefined };
 
   if (boundary) evidence.discontinuityBefore = true;
 
-  return { ...sample, value: eligibleCumulativeSample(sample) ? sample.value - offset : sample.value, evidence };
+  return { ...sample, value: offset === undefined ? sample.value : sample.value! - offset, evidence };
 }
 
 /** Retaining raw distance does not turn a reset into a negative counter or
  * connect the last point before a reset to its newly rebased start. */
-function rebaseCounterSections(retained: readonly NativeSample[], source: NonNullable<MovementCrop['counterSource']>, position: (sample: NativeSample) => number, resolved?: ReadonlyMap<SampleId, number>): NativeSample[] {
+function rebaseCounterSections(retained: readonly NativeSample[], source: NonNullable<MovementCrop['counterSource']>, position: (sample: NativeSample) => number, movement: MovementCrop): NativeSample[] {
+  const resolved = movement.resolvedTimes;
+  const boundaries = new Set(movement.boundarySamples.map(sample => sample.id));
+
+  const eligible = (sample?: NativeSample): sample is NativeSample & { value: number } => eligibleCumulativeSample(sample) ||
+    !!sample && boundaries.has(sample.id) && sample.validity === 'valid' && sample.value !== null;
+
   const ordered = retained.filter(sample => !resolved || resolved.has(sample.id) || sample.evidence?.cropBoundary).sort((a, b) => position(a) - position(b));
   const rebased = new Map<SampleId, NativeSample>();
 
@@ -142,23 +150,31 @@ function rebaseCounterSections(retained: readonly NativeSample[], source: NonNul
     while (next < ordered.length && position(ordered[next]) === position(ordered[first]) && sameSource(ordered[first], ordered[next]) && !ordered[next].evidence?.discontinuityBefore)
       owner = cumulativeSampleOwner(owner, ordered[next++]);
 
-    if (eligibleCumulativeSample(owner)) {
-      const same = previous && sameSource(previous, owner);
-      const reset = !!same && owner.value < previous!.value;
+    // A nonnegative original tied alternative establishes the numeric baseline
+    // even when an invalid last-supplied field currently owns the timestamp.
+    let basis = owner;
+
+    if (!eligible(basis)) for (let index = first; index < next; index++) {
+      if (eligible(ordered[index])) basis = ordered[index];
+    }
+
+    if (eligible(basis)) {
+      const same = previous && sameSource(previous, basis);
+      const reset = !!same && basis.value < previous!.value;
       const boundary = reset || !!ordered[first].evidence?.discontinuityBefore;
 
-      if (!same || boundary) offset = owner.value;
+      if (!same || boundary) offset = basis.value;
       let mark = boundary;
 
       for (let index = first; index < next; index++) {
         const sample = ordered[index], supplied = sample.validity !== 'missing';
 
-        rebased.set(sample.id, rebasedCounter(sample, offset, mark && supplied));
+        rebased.set(sample.id, rebasedCounter(sample, eligible(sample) ? offset : undefined, mark && supplied));
 
         if (supplied) mark = false;
       }
 
-      previous = owner;
+      previous = basis;
     } else if (owner || ordered[first].evidence?.discontinuityBefore) previous = undefined;
     first = next;
   }
@@ -203,7 +219,8 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
     const position = originalPosition ?? (projection?.agrees ? projection.expected : sample.time);
 
     if (window && (sample.evidence?.interval && sample.validity === 'valid' ? !interval : !contains(position, window))) continue;
-    const evidence = sample.evidence && { ...sample.evidence, interval };
+    const movementCropRole = movementCrop?.conflicted?.has(sample.id) ? 'clock-conflict' : movementCrop?.nonOwners?.has(sample.id) ? 'non-owner' : sample.evidence?.movementCropRole;
+    const evidence = sample.evidence || movementCropRole ? { ...sample.evidence, interval, movementCropRole } : undefined;
 
     const shifted = { ...sample, time: shiftRecordingTime(sample.time, shift), evidence: evidence && {
       ...evidence, sourceClockTimeMs: evidence.sourceClockTimeMs === undefined ? undefined : shiftRecordingTime(evidence.sourceClockTimeMs, shift)
@@ -219,12 +236,12 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
       return resolved === undefined ? sample.time : shiftRecordingTime(resolved, shift);
     };
 
-    if (movementCrop?.counterSource) return rebaseCounterSections(retained, movementCrop.counterSource, position, resolvedTimes);
+    if (movementCrop?.counterSource) return rebaseCounterSections(retained, movementCrop.counterSource, position, movementCrop);
     let first: NativeSample & { value: number } | undefined;
 
     for (const sample of retained) if (eligibleCumulativeSample(sample) && (!first || position(sample) < position(first))) first = sample;
 
-    if (first) return retained.map(sample => rebasedCounter(sample, first!.value));
+    if (first) return retained.map(sample => rebasedCounter(sample, eligibleCumulativeSample(sample) ? first!.value : undefined));
   }
 
   return retained;

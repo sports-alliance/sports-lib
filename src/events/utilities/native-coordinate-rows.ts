@@ -1,6 +1,9 @@
 import type { DataPositionInterface } from '../../data/data.position.interface';
 import { cumulativeSampleOwner, type NativeSample, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
 
+/** Crop-only association of an excluded original field with the supplied owners that displaced it. */
+export type MovementAlternativeOwners = Map<SampleId, readonly SampleId[]>;
+
 export interface MovementSample extends NativeSample {
   /** Calculation-only section around unresolved clock groups. */
   clockSection?: number;
@@ -130,9 +133,10 @@ function componentKey(sample: NativeSample | undefined, timing: NativeTimingEvid
 /** Retire only nonauthoritative alternatives to a complete source row. The
  * original sample collection remains unchanged. Each surviving tied member
  * receives the same calculation row identity across clock refinement. */
-function prepareRows(rows: readonly RawRow[], timing: CoordinateTiming): [MovementSample[], MovementSample[]] {
+function prepareRows(rows: readonly RawRow[], timing: CoordinateTiming, alternatives?: readonly [MovementAlternativeOwners, MovementAlternativeOwners]): [MovementSample[], MovementSample[]] {
   const sources = [timing.latitudeTiming, timing.longitudeTiming];
-  const complete = new Map<string, RawRow | null>();
+  const complete = new Map<string, RawRow[]>();
+  const ownerIds = new Map<string, readonly [readonly SampleId[], readonly SampleId[]]>();
   const retained: [MovementSample[], MovementSample[]] = [[], []];
   const breaks = [new Set<SampleId>(), new Set<SampleId>()];
   const discarded = [new Set<SampleId>(), new Set<SampleId>()];
@@ -144,13 +148,16 @@ function prepareRows(rows: readonly RawRow[], timing: CoordinateTiming): [Moveme
     for (const a of keys[0]) for (const b of keys[1]) {
       const key = JSON.stringify([a, b]);
 
-      complete.set(key, complete.has(key) ? null : row);
+      const matches = complete.get(key);
+
+      if (matches) matches.push(row);
+      else complete.set(key, [row]);
     }
   }
 
   for (const row of rows) {
     const key = JSON.stringify(row.owner.map((sample, component) => componentKey(sample, sources[component], sample?.evidence?.acquisitionPosition !== undefined)));
-    const owner = complete.get(key);
+    const matches = complete.get(key), owner = matches?.length === 1 ? matches[0] : undefined;
     const hasAlternative = row.members.some(side => side.some(alternative));
 
     const replaceable = row.members.every((side, component) => side.every(sample => alternative(sample) ||
@@ -158,9 +165,18 @@ function prepareRows(rows: readonly RawRow[], timing: CoordinateTiming): [Moveme
 
     const broken = row.members.some(side => side.some(sample => sample.evidence?.discontinuityBefore));
 
-    if (owner !== row && hasAlternative && replaceable && complete.has(key) && (!!owner || !broken)) {
+    if (owner !== row && hasAlternative && replaceable && matches && (!!owner || !broken)) {
+      let ids = ownerIds.get(key);
+
+      if (alternatives && !ids) {
+        ids = [matches.map(match => match.owner[0]!.id), matches.map(match => match.owner[1]!.id)];
+        ownerIds.set(key, ids);
+      }
+
       for (const [component, members] of row.members.entries()) for (const sample of members) {
         discarded[component].add(sample.id);
+
+        if (alternatives && ids) alternatives[component].set(sample.id, ids[component]);
 
         if (sample.evidence?.discontinuityBefore && owner?.owner[component]) breaks[component].add(owner.owner[component]!.id);
       }
@@ -178,6 +194,8 @@ function prepareRows(rows: readonly RawRow[], timing: CoordinateTiming): [Moveme
       if (field.id === sample.id || !alternative(sample) || componentKey(sample, sources[component], false) !== componentKey(field, sources[component], false) || sample.evidence?.acquisitionPosition !== undefined && sample.evidence.acquisitionPosition !== field.evidence?.acquisitionPosition) continue;
       discarded[component].add(sample.id);
 
+      alternatives?.[component].set(sample.id, [field.id]);
+
       if (sample.evidence?.discontinuityBefore) breaks[component].add(field.id);
     }
   }
@@ -194,7 +212,10 @@ function prepareRows(rows: readonly RawRow[], timing: CoordinateTiming): [Moveme
   return retained;
 }
 
-export function coordinateClockCandidates(latitude: readonly NativeSample[], longitude: readonly NativeSample[], timing: CoordinateTiming): [readonly MovementSample[], readonly MovementSample[]] {
+export function coordinateClockCandidates(latitude: readonly NativeSample[], longitude: readonly NativeSample[], timing: CoordinateTiming, alternatives?: readonly [MovementAlternativeOwners, MovementAlternativeOwners]): [readonly MovementSample[], readonly MovementSample[]] {
+  if (latitude.some(sample => sample.evidence?.movementCropRole === 'non-owner')) latitude = latitude.filter(sample => sample.evidence?.movementCropRole !== 'non-owner');
+
+  if (longitude.some(sample => sample.evidence?.movementCropRole === 'non-owner')) longitude = longitude.filter(sample => sample.evidence?.movementCropRole !== 'non-owner');
   const hasTies = (samples: readonly NativeSample[]) => samples.some((sample, index) => samples[index - 1]?.time === sample.time);
 
   if (!hasTies(latitude) && !hasTies(longitude)) return [latitude, longitude];
@@ -210,7 +231,7 @@ export function coordinateClockCandidates(latitude: readonly NativeSample[], lon
     while (longitude[nextRight]?.time === time) nextRight++;
 
     if (nextLeft - left > 1 || nextRight - right > 1) {
-      const rows = prepareRows(rawRows(latitude.slice(left, nextLeft), longitude.slice(right, nextRight)), timing);
+      const rows = prepareRows(rawRows(latitude.slice(left, nextLeft), longitude.slice(right, nextRight)), timing, alternatives);
 
       for (const [component, samples] of rows.entries()) for (const sample of samples) retained[component].push(sample);
     } else {

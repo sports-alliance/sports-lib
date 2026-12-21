@@ -1543,6 +1543,7 @@ it('rebases only resolved original counter owners despite a repaired tied altern
   expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
   clipped.cropPrecise({ start: 200.5, end: 2000.5 });
   expect(clipped.getStat(DataDistance.type)?.getValue()).toBeCloseTo(3.6, 12);
+  expect(samples(clipped, DataDistance.type).find(sample => sample.origin === 'repaired')?.evidence?.movementCropRole).toBeUndefined();
   expect(samples(clipped, DataDistance.type).some(sample => sample.origin === 'repaired')).toBe(true);
 });
 
@@ -1832,4 +1833,79 @@ it('accepts a canonical fractional lap duration and rejects the next represented
   shorter.getLaps()[0].addStat(new DataMovingTime(timer));
   shorter.recalculate();
   expect(shorter.getStat(DataMovingTime.type)).toBeUndefined();
+});
+
+it.each([false, true])('retains a clipped movement interval when only a non-owner remains at the raw timestamp (geography=%s)', geographic => {
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 100, periodNumeratorMs: 500, periodDenominator: 1 } };
+
+  for (const missing of [false, true]) {
+    const a = activity(2200);
+    const points: NativeSampleInput[] = [0, 1000, 1000, 2000, 2000].map((time, index) => ({ time, value: 100 + index, evidence: { acquisitionPosition: index } }));
+    const alternative = { time: 1000, value: missing ? null : 999, origin: missing ? 'recorded' as const : 'repaired' as const, validity: missing ? 'missing' as const : 'valid' as const };
+
+    points.splice(3, 0, alternative);
+
+    if (geographic) coordinates(a, points.map(point => ({ ...point, value: point.value === null ? null : 0 })), points.map(point => ({ ...point, value: point.value === null ? null : longitudeForMeters(point.value) })), timing);
+    else a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+    generate(a);
+    expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
+    a.cropPrecise({ start: 700, end: 1050 });
+    expect(a.getStat(DataDistance.type)?.getValue()).toBeCloseTo(.7, 10);
+    const type = geographic ? DataLongitudeDegrees.type : DataDistance.type;
+
+    expect(samples(a, type).some(point => point.origin === alternative.origin && point.validity === alternative.validity && point.evidence?.movementCropRole === 'non-owner')).toBe(true);
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+    reopened.editAndRecalculate(() => reopened.setAllEvents([new DataStopEvent(.1), new DataStartEvent(.2)]));
+    reopened.editAndRecalculate(() => reopened.setAllEvents([]));
+    expect(reopened.getStat(DataDistance.type)?.getValue()).toBeCloseTo(.7, 10);
+    expect(reopened.getStat(DataMovingTime.type)?.getValue()).toBe(.35);
+  }
+});
+
+it.each([102, -2])('rebases the current eligible alternate before interpolating a later crop (former owner=%s)', formerOwner => {
+  const a = activity(2000);
+
+  a.addStream(Stream.fromSamples(DataDistance.type, [100, formerOwner, 105, 107].map((value, i) => ({ time: Math.max(0, i - 1) * 1000, value }))));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 2000 });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  const counter = reopened.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  reopened.editAndRecalculate(() => counter.removeSample?.(counter.getSamples()[1].id));
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(7);
+
+  for (const [start, end, expected] of [[0, 250, 1.25], [100, 2000, 6.5]]) {
+    const cropped = reopened.clone();
+
+    cropped.cropPrecise({ start, end });
+    expect(cropped.getStat(DataDistance.type)?.getValue()).toBeCloseTo(expected, 12);
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(cropped.toJSON())));
+
+    expect(restored.getStat(DataDistance.type)?.getValue()).toBeCloseTo(expected, 12);
+  }
+});
+
+it.each([false, true])('does not refine an unresolved acquisition after clipping its later conflicting member (geography=%s)', geographic => {
+  const a = activity(4000);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } };
+  const positions = [0, 1, 1, 2, 3, 4], values = [0, 1, 2, 4, 6, 8];
+  const points = [0, 1100, 1300, 2000, 3000, 4000].map((time, i) => ({ time, value: values[i], evidence: { acquisitionPosition: positions[i] } }));
+
+  if (geographic) coordinates(a, points.map(point => ({ ...point, value: 0 })), points.map(point => ({ ...point, value: longitudeForMeters(point.value) })), timing);
+  else a.addStream(Stream.fromSamples(DataDistance.type, points, timing));
+  generate(a);
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
+  a.cropPrecise({ start: 0, end: 1200 });
+  expect(a.getStat(DataDistance.type)?.getValue()).toBe(0);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  reopened.editAndRecalculate(() => reopened.setAllEvents([new DataStopEvent(.25), new DataStartEvent(.5)]));
+  reopened.editAndRecalculate(() => reopened.setAllEvents([]));
+  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(0);
 });

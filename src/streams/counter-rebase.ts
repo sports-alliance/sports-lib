@@ -221,7 +221,9 @@ function retainDeclaredCounterBreaks(samples: readonly NativeSample[], original:
  * preserved, and an unresolved section cannot block other safe sections. */
 export function reconcileCounterResets(samples: readonly NativeSample[], original: readonly NativeSample[], timing: NativeTimingEvidence | undefined, clockChanged: boolean): readonly NativeSample[] {
   const preserveBreaks = clockChanged && original.some(sample => sample.evidence?.discontinuityBefore);
-  const reconcile = original.some(sample => sample.evidence?.sourceValue !== undefined) && original.some(sample => sample.evidence?.counterResetBefore || cumulativeContinuity(sample) === 'interruption');
+
+  const reconcile = original.some(sample => sample.evidence?.sourceValue !== undefined) &&
+    (clockChanged || original.some(sample => sample.evidence?.counterResetBefore || cumulativeContinuity(sample) === 'interruption'));
 
   if (!preserveBreaks && !reconcile) return samples;
   const source = timing ?? {};

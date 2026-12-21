@@ -3158,3 +3158,33 @@ it.each([false, true])('installs incoming calculated or supplied moving time aft
     }
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('recovers original counter bases when retiming changes section membership (%s)', type => {
+  const cases = [
+    { values: [100, 105, 105, 107, 109], times: [0, 1000, 1000, 2000, 3000], boundary: 1, moved: 1, time: 500, expected: 9 },
+    { values: [100, 102, 105, 107, 109], times: [0, 1000, 2000, 3000, 4000], boundary: 2, moved: 3, time: 1500, expected: 11 },
+    { values: [100, 102, 105, 107, 109], times: [0, 1000, 2000, 3000, 4000], boundary: 2, moved: 1, time: 2500, expected: 7 },
+    { values: [100, 102, 105, 107, 109], times: [0, 1000, 2000, 3000, 4000], boundary: 2, moved: 2, time: 500, expected: 7 },
+    { values: [100, 102, 105, 107, 109], times: [0, 1000, 2000, 3000, 4000], boundary: 2, moved: 2, time: 3500, expected: 11 }
+  ];
+
+  for (const { values, times, boundary, moved, time, expected } of cases) for (const cropFirst of [false, true]) {
+    const end = times[times.length - 1], a = activity(end);
+
+    a.addStream(Stream.fromSamples(type, values.map((value, id) => ({ id, time: times[id], value, evidence: id === boundary ? { discontinuityBefore: true } : undefined }))));
+    generate(a);
+
+    if (cropFirst) a.cropPrecise({ start: 0, end });
+    const opened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    if (!(opened instanceof Activity)) throw new Error('Expected native activity');
+    const stream = opened.getStream(type);
+
+    if (!isNativeStream(stream)) throw new Error('Expected native counter');
+    opened.editAndRecalculate(() => stream.replaceSamples?.(stream.getSamples().map(sample => sample.id === moved ? { ...sample, time } : sample).sort((a, b) => a.time - b.time)));
+    expect(opened.getStat(type)?.getValue()).toBe(expected);
+    opened.cropPrecise({ start: 0, end });
+    expect(opened.getStat(type)?.getValue()).toBe(expected);
+    expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(opened.toJSON()))).getStat(type)?.getValue()).toBe(expected);
+  }
+});

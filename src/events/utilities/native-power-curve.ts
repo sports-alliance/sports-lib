@@ -1,5 +1,6 @@
 import { exactDecimal, shiftRecordingTime, type ExactDecimal } from '../../streams/recording-clock';
-import type { NativeSample } from '../../streams/native-stream';
+import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
+import { exactRatioAsNumber } from './exact-rational';
 import type { NativeMeasurementInterval, NativeMeasurementTiming } from './native-measurement-timing';
 import { ordinaryDurationOwners } from './native-measurement-support';
 
@@ -13,20 +14,34 @@ function sameOriginal(left: NativeSample, right: NativeSample): boolean {
 
 /** Independent original acquisition period before any subdivision. Repeated
  * pieces of one measurement identity do not increase its nominal rate. */
-function originalPeriod(intervals: readonly NativeMeasurementInterval[], first: number, last: number): number {
-  if (last - first === 1) return intervals[first].periodMs;
+function originalAtLeastOneHertz(intervals: readonly NativeMeasurementInterval[], first: number, last: number, clock?: NativeTimingEvidence['acquisitionClock']): boolean {
+  if (last - first === 1) return intervals[first].periodMs <= 1000;
   const ids = new Set<NativeSample['id']>();
-  let period = 0;
+  const verified = clock?.verified ? clock : undefined;
+  const numerator = verified && exactDecimal(verified.periodNumeratorMs);
+  const denominator = verified?.periodDenominator ?? 1;
+  const verifiedPeriod = verified && verified.periodNumeratorMs / denominator;
+  let ticks = 0, scale = Math.max(0, numerator?.scale ?? 0);
+  const decimals: ExactDecimal[] = [];
 
   for (let index = first; index < last; index++) {
     const interval = intervals[index];
 
     if (ids.has(interval.sample.id)) continue;
     ids.add(interval.sample.id);
-    period = shiftRecordingTime(period, interval.periodMs);
+
+    if (interval.periodMs === verifiedPeriod) ticks++;
+    else {
+      const period = exactDecimal(interval.periodMs);
+      decimals.push(period);
+      scale = Math.max(scale, period.scale);
+    }
   }
 
-  return period;
+  const factor = BigInt(denominator);
+  const exact = decimals.reduce((sum, period) => sum + scaled(period, scale) * factor, numerator ? scaled(numerator, scale) * BigInt(ticks) : BigInt(0));
+
+  return exact <= BigInt(1000) * BigInt(`1${'0'.repeat(scale)}`) * factor;
 }
 
 function originalReading(sample: NativeSample): boolean {
@@ -79,7 +94,9 @@ export function curvePowerValues(timing: NativeMeasurementTiming): number[] {
 
     while (rightEnd < intervals.length && intervals[rightEnd].run === entry.run && watts[rightEnd] === 0 && sameOriginal(right.sample, intervals[rightEnd].sample)) rightEnd++;
 
-    if (!singleOriginal || originalPeriod(intervals, leftFirst, first) > 1000 || originalPeriod(intervals, first, last) > 1000 || originalPeriod(intervals, last, rightEnd) > 1000) {
+    const clock = timing.sourceTiming?.acquisitionClock;
+
+    if (!singleOriginal || !originalAtLeastOneHertz(intervals, leftFirst, first, clock) || !originalAtLeastOneHertz(intervals, first, last, clock) || !originalAtLeastOneHertz(intervals, last, rightEnd, clock)) {
       first = last;
       continue;
     }
@@ -201,18 +218,6 @@ function scaled(decimal: ExactDecimal, scale: number): bigint {
   return decimal.coefficient * BigInt(`1${'0'.repeat(scale - decimal.scale)}`);
 }
 
-/** Convert only for the public numeric result. Selection and FTP rounding
- * retain the exact integer ratio throughout. */
-function rationalNumber(numerator: bigint, denominator: bigint): number {
-  const left = Number(numerator), right = Number(denominator);
-
-  if (Number.isFinite(left) && Number.isFinite(right)) return left / right;
-  const a = String(numerator), b = String(denominator);
-  const scale = Math.max(a.length, b.length) - 300;
-
-  return Number(`${a}e-${scale}`) / Number(`${b}e-${scale}`);
-}
-
 function roundFtpRatio(numerator: bigint, denominator: bigint): number {
   const scaledPower = numerator * BigInt(19), scaledDuration = denominator * BigInt(20);
 
@@ -246,7 +251,7 @@ function efforts<T extends ExactNumber>(runs: readonly ExactRun<T>[], durations:
 
     if (best) {
       const energy = BigInt(best.energy), denominator = BigInt(duration) * BigInt(`1${'0'.repeat(powerScale)}`);
-      const effort: NativeCurveEffort = { durationSeconds, start: rationalNumber(BigInt(best.start), BigInt(timeFactor)), powerWatts: rationalNumber(energy, denominator) };
+      const effort: NativeCurveEffort = { durationSeconds, start: exactRatioAsNumber(BigInt(best.start), BigInt(timeFactor)), powerWatts: exactRatioAsNumber(energy, denominator) };
 
       if (durationSeconds === 1200 && energy > BigInt(0)) effort.estimatedFtpWatts = roundFtpRatio(energy, denominator);
       result.push(effort);

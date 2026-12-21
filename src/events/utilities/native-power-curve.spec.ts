@@ -13,6 +13,8 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { DataWeight } from '../../data/data.weight';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { exactRatioAsNumber } from './exact-rational';
 import { ActivityUtilities } from './activity.utilities';
 import { nativeCurveEfforts } from './native-power-curve';
 import { powerIntervals } from './power-intervals';
@@ -211,4 +213,41 @@ it('prefers a verified faster acquisition clock over the nominal source frequenc
     { nominalFrequencyHz: 0.5, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } });
 
   expect(curve(a, [1])).toEqual([{ duration: 1, power: 0 }]);
+});
+
+
+it.each([19, 30, 60, 90])('sums rational subdivisions of one original second exactly at %s Hz', rate => {
+  const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: rate };
+
+  const samples: NativeSampleInput[] = [{ time: 0, value: 0, evidence: { acquisitionPosition: 0, sourceRecordId: 0, interval: { direction: 'starting', durationMs: 1000 } } },
+    ...Array.from({ length: rate }, (_, index) => ({ time: Math.round((rate + index) * 1000 / rate), value: 900,
+      evidence: { acquisitionPosition: rate + index, sourceRecordId: 1, interval: { direction: 'starting' as const, durationMs: 1000 / rate } } })),
+    { time: 2000, value: 0, evidence: { acquisitionPosition: rate * 2, sourceRecordId: 2, interval: { direction: 'starting', durationMs: 1000 } } }];
+
+  const a = activity(3000, samples, { acquisitionClock: clock, timestampPrecisionMs: 1 });
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(curve(a, [1])).toEqual([{ duration: 1, power: 0 }]);
+  expect(ActivityUtilities.calculateMeanMaxPower(restored, [1]).toJSON().PowerCurve).toEqual([{ duration: 1, power: 0 }]);
+  expect(ActivityUtilities.getPowerCoverage(a).observedWorkKilojoules).toBeCloseTo(0.9, 10);
+});
+
+it('retains the W/kg rounding of a large exact ratio at fractional placement', () => {
+  const a = activity(6001, [{ time: 1 / 3, value: 202, evidence: { interval: { direction: 'starting', durationMs: 6000 } } }]);
+
+  a.addStat(new DataWeight(80));
+  expect(curve(a, [5])).toEqual([{ duration: 5, power: 202, wattsPerKg: 2.53 }]);
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  expect(ActivityUtilities.calculateMeanMaxPower(restored, [5]).toJSON().PowerCurve).toEqual([{ duration: 5, power: 202, wattsPerKg: 2.53 }]);
+});
+
+it('rounds a large rational once, including exact halfway cases', () => {
+  const denominator = BigInt('50000000000000000000');
+  const numerator = denominator * BigInt(202);
+
+  expect(Number(numerator) / Number(denominator)).toBe(201.99999999999997);
+  expect(exactRatioAsNumber(numerator, denominator)).toBe(202);
+  expect(exactRatioAsNumber(BigInt('9007199254740993'), BigInt('9007199254740992'))).toBe(1);
+  expect(exactRatioAsNumber(BigInt('9007199254740995'), BigInt('9007199254740992'))).toBe(1 + 2 * Number.EPSILON);
 });

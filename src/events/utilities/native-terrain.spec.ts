@@ -692,3 +692,29 @@ it.each([true, false])('withholds calculated rate summaries without complete dis
     expect(result.getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(4.41);
   }
 });
+
+it.each([4, 10])('reassesses original generated terrain when active fragments cannot form grade pairs at %s Hz', frequency => {
+  const source = make(6), rows = Array.from({ length: 6 * frequency + 1 }, (_, index) => ({ time: index * 1000 / frequency, value: 3 * index / frequency }));
+  source.addStream(Stream.fromSamples('Distance', rows));
+  source.addStream(Stream.fromSamples('Altitude', rows.map(row => ({ time: row.time, value: 100 }))));
+  generate(source);
+  const early = make(11), late = make(11), fresh = make(11);
+  const pause = (activity: Activity) => activity.setAllEvents([new DataStopEvent(2.250125), new DataStartEvent(7.749875)]);
+  pause(early);
+  early.transferStreamsFrom(source, { alignment: { offsetMs: 2000 } });
+  late.transferStreamsFrom(source, { alignment: { offsetMs: 2000 } });
+  late.editAndRecalculate(() => pause(late));
+  pause(fresh);
+  fresh.transferStreamsFrom(reopen(source, ['Distance', 'Altitude']), { alignment: { offsetMs: 2000 } });
+
+  for (const result of [early, late, reopen(early), reopen(late)]) {
+    expect(result.getStat('Moving time')?.getValue()).toBe(fresh.getStat('Moving time')?.getValue());
+    expect(result.getStat('Maximum Grade Adjusted Speed')).toBeUndefined();
+    expect(result.getStat('Average Grade Adjusted Speed')).toBeUndefined();
+    expect(samples(result, 'Grade Smooth')).toEqual(samples(fresh, 'Grade Smooth'));
+    result.editAndRecalculate(() => result.setAllEvents([]));
+    expect(result.getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(3);
+    result.editAndRecalculate(() => pause(result));
+    expect(result.getStat('Maximum Grade Adjusted Speed')).toBeUndefined();
+  }
+});

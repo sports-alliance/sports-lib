@@ -584,7 +584,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   const receivingActive = sourceActive.flatMap(segment => clipMeasurementWindow(segment, targetActive));
   const changedSupport = !whole && recordingSupportKey(sourceActive) !== recordingSupportKey(receivingActive);
 
-  const originals = whole ? source.getAllStreams() : terrainRegenerationStreams(source, source.getAllStreams(),
+  const originals = whole || changedSupport ? source.getAllStreams() : terrainRegenerationStreams(source, source.getAllStreams(),
     onSourceClock(to), { activity: target, active: receivingActive });
 
   if (new Set(originals.map(stream => stream.type)).size !== originals.length) throw new Error('Duplicate transferred stream type');

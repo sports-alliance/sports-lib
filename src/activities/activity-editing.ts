@@ -579,17 +579,15 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const separateMovingTime = owner.movement?.sources?.has(DataMovingTime.type);
   const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]), supportsRunningPaceTrainingStressScore(activity.type));
 
-  const editedAdjustment = () => {
-    const inputChanges = timingChanged ? new Set([...sourceChanges].filter(type => type !== DataTimerTime.type)) : sourceChanges;
-    let inputAffected: ReadonlySet<string> = affected.types;
+  const inputChanges = timingChanged ? new Set([...sourceChanges].filter(type => type !== DataTimerTime.type)) : sourceChanges;
+  let inputAffected: ReadonlySet<string> = affected.types;
 
-    if (timingChanged) inputAffected = inputChanges.size ? affectedStreamAndStatTypes(inputChanges).types : inputChanges;
+  if (timingChanged) inputAffected = inputChanges.size ? affectedStreamAndStatTypes(inputChanges).types : inputChanges;
 
-    return gradeAdjustedInputsChanged(owner, { changed: inputChanges, affected: inputAffected, attached,
-      speed: movement.families.find(item => item.family === DataSpeed.type) });
-  };
+  const editedAdjustment = gradeAdjustedInputsChanged(owner, { changed: inputChanges, affected: inputAffected, attached,
+    speed: movement.families.find(item => item.family === DataSpeed.type) });
 
-  if (!timingChanged && !editedAdjustment()) for (const type of affected.types) if (isGradeAdjustedOutput(type)) affected.types.delete(type);
+  if (!timingChanged && !editedAdjustment) for (const type of affected.types) if (isGradeAdjustedOutput(type)) affected.types.delete(type);
 
   const retainSummary = (type: string, activityMovingTime: boolean) =>
     !isGradeAdjustedOutput(type) && retainedMovementStat(type, retainMovement, activityMovingTime);
@@ -612,7 +610,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   // Keep the historical intervals until actual receiving speed and grade
   // can replace them. Their summaries are refreshed on the edited support.
   const retainAdjusted = timingChanged && owner.generatedStreams.has(DataGradeAdjustedSpeed.type) &&
-    activity.getAllStreams().some(stream => stream.type === DataGradeAdjustedSpeed.type && hasNativeRecording(stream)) && !editedAdjustment();
+    activity.getAllStreams().some(stream => stream.type === DataGradeAdjustedSpeed.type && hasNativeRecording(stream)) && !editedAdjustment;
 
   owner.movement = editedMovementOwnership(owner, movement, attached, sourceChanges, before);
 
@@ -628,7 +626,9 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
       if (!owner.generatedStreams.has(type) || !affected.types.has(type) && !isAffectedGeneratedStat(type, affected)) continue;
 
-      if (!changes.has(type) && (retainAdjusted && isGradeAdjustedOutput(type) || !isGradeAdjustedOutput(type) && retainMovement.some(source => dependentMovementStream(source, type)))) continue;
+      const retainGrade = timingChanged && (type === DataGrade.type || type === DataGradeSmooth.type) && !inputAffected.has(type) && hasNativeRecording(stream);
+
+      if (!changes.has(type) && (retainGrade || retainAdjusted && isGradeAdjustedOutput(type) || !isGradeAdjustedOutput(type) && retainMovement.some(source => dependentMovementStream(source, type)))) continue;
 
       if (!changes.has(type)) activity.removeStream(stream);
       owner.generatedStreams.delete(type);

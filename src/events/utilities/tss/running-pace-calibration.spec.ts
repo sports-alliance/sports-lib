@@ -12,6 +12,7 @@ import { DataStartEvent } from '../../../data/data.start-event';
 import { DataStopEvent } from '../../../data/data.stop-event';
 import { Stream } from '../../../streams/stream';
 import { ActivityUtilities } from '../activity.utilities';
+import { nativeMeasurementTiming } from '../native-measurement-timing';
 import { type TrainingStressScoreCalibration } from './tss-evaluation';
 
 function workout(type = ActivityTypes.Running, seconds = 3600): Activity {
@@ -100,7 +101,7 @@ it.each(['Grade', 'Grade Smooth', 'Vertical Speed'])('invalidates generated runn
   const activity = workout(ActivityTypes.Running, 60);
   activity.getStream(DataSpeed.type).setData(Array(61).fill(4));
   activity.parseOptions = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPace: 4 } } });
-  const rows = (value: number) => Array.from({ length: 60 }, (_, index) => ({ time: index * 1000, value }));
+  const rows = (value: number) => Array.from({ length: 60 }, (_, index) => ({ id: index, time: index * 1000, value }));
   const source = Stream.fromSamples(type, rows(0));
   activity.addStream(source);
   ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
@@ -117,6 +118,32 @@ it.each(['Grade', 'Grade Smooth', 'Vertical Speed'])('invalidates generated runn
   source.replaceSamples(rows(0));
   expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
   expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).runningPace?.provenance).toBe('imported');
+});
+
+it.each(['Grade', 'Grade Smooth', 'Vertical Speed'])('requires interval support for newly inserted %s observations', type => {
+  for (const enableHeuristicFallbacks of [true, false]) for (const explicitIntervals of [true, false]) {
+    const activity = workout(ActivityTypes.Running, 60);
+    activity.getStream(DataSpeed.type).setData(Array(61).fill(4));
+    activity.parseOptions = new ActivityParsingOptions({ tss: { enableHeuristicFallbacks, overrides: { functionalThresholdPace: 4 } } });
+    const rows = (value: number) => Array.from({ length: 60 }, (_, index) => ({ time: index * 1000, value }));
+    const source = Stream.fromSamples(type, rows(0));
+    activity.addStream(source);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(1.7);
+    const previousIds = new Set(source.getSamples().map(sample => sample.id));
+    const replacement = rows(type === 'Vertical Speed' ? .4 : 10);
+
+    source.replaceSamples(explicitIntervals ? replacement.map(row => ({ ...row,
+      evidence: { interval: { direction: 'starting', durationMs: 1000 } } })) : replacement);
+    expect(source.getSamples().every(sample => !previousIds.has(sample.id) && sample.origin === 'edited' && sample.evidence?.timestampEdited)).toBe(true);
+    expect(nativeMeasurementTiming(activity, source).intervals).toHaveLength(explicitIntervals ? 60 : 0);
+    expect(activity.hasStaleCalculations()).toBe(true);
+    expect(activity.getStat(DataTrainingStressScore.type)).toBeUndefined();
+    activity.recalculate();
+    const expected = explicitIntervals ? 4.6 : enableHeuristicFallbacks ? 1.7 : undefined;
+
+    expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(expected);
+  }
 });
 
 it.each([ActivityTypes.Cycling, ActivityTypes.Walking])('preserves independent non-running score calculations in %s after terrain edits', sport => {

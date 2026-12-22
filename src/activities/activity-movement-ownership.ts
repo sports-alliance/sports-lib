@@ -58,21 +58,35 @@ function independentMovementConversion(target: StatsClassInterface, type: string
     (!isGeneratedStat(target, unit.source) || independentMovementConversion(target, unit.source));
 }
 
-/** A transferred aggregate of independent laps keeps that authority after
- * the source lap rows are no longer part of the recording. */
-export function independentLapMoving(activity: ActivityInterface, owner: MovementOwner): boolean {
-  return isGeneratedStat(activity, DataMovingTime.type) && !owner.movement?.sources?.has(DataMovingTime.type) &&
-    (generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method === 'laps' ||
-      lapMovingSummary(activity, movingTimeLimit(activity, activeRecordingDurationMs(activeRecordingSegments(activity))))?.independent === true);
+/** Current independent lap input or the previously transferred aggregate
+ * whose original lap rows are no longer part of this recording. */
+export function independentLapMoving(activity: ActivityInterface, owner: MovementOwner): { seconds: number; detached: boolean } | undefined {
+  if (!isGeneratedStat(activity, DataMovingTime.type) || owner.movement?.sources?.has(DataMovingTime.type)) return undefined;
+
+  if (generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method === 'laps')
+    return { seconds: activity.getStat<number>(DataMovingTime.type)!.getValue(), detached: true };
+
+  if (!activity.getLaps().length) return undefined;
+  const summary = lapMovingSummary(activity, movingTimeLimit(activity, activeRecordingDurationMs(activeRecordingSegments(activity))));
+
+  return summary?.independent ? { seconds: summary.seconds, detached: false } : undefined;
 }
 
-/** A whole transferred moving-time result needs its actual source,
- * even when the original movement columns or lap rows are absent. */
-export function movingTimeSource(activity: ActivityInterface, owner: MovementOwner): string | undefined {
+export type MovingTimeSource = { kind: 'laps'; seconds: number } | { kind: 'recording'; source: string };
+
+/** A whole transferred moving-time result needs its actual source and current
+ * independent aggregate, even when some original inputs are absent. */
+export function movingTimeSource(activity: ActivityInterface, owner: MovementOwner): MovingTimeSource | undefined {
   if (!isGeneratedStat(activity, DataMovingTime.type)) return undefined;
   const transferred = owner.movement?.sources?.get(DataMovingTime.type);
 
-  return transferred ?? (independentLapMoving(activity, owner) ? 'laps' : owner.movement?.sources?.get(DataSpeed.type));
+  if (transferred) return { kind: 'recording', source: transferred };
+  const laps = independentLapMoving(activity, owner);
+
+  if (laps) return { kind: 'laps', seconds: laps.seconds };
+  const source = owner.movement?.sources?.get(DataSpeed.type);
+
+  return source ? { kind: 'recording', source } : undefined;
 }
 
 /** Inspect actual current generated results at both scopes in one pass. */

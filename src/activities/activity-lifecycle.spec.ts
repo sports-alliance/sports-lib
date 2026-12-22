@@ -760,3 +760,41 @@ it.each([0, 8, 7.125])('keeps the independent lap aggregate through subsequent g
 
   expect(donor.toJSON()).toEqual(saved);
 });
+
+
+it.each(['Distance', 'Speed', 'coordinates'])('reconciles current supplied lap values before recalculation or whole transfer (%s)', kind => {
+  const donor = activity(0, 32000), rows = Array.from({ length: 33 }, (_, second) => ({ time: second * 1000, value: Math.min(second, 10) * 3 }));
+  const lap = new Lap(new Date(0), donor.endDate, 1, LapTypes.Manual);
+  lap.addStat(new DataMovingTime(8));
+  donor.addLap(lap);
+
+  if (kind === 'coordinates') {
+    donor.addStream(Stream.fromSamples('Latitude', rows.map(row => ({ time: row.time, value: 0 }))));
+    donor.addStream(Stream.fromSamples('Longitude', rows.map(row => ({ time: row.time, value: row.value * 180 / (Math.PI * 6378137) }))));
+  } else donor.addStream(Stream.fromSamples(kind, kind === 'Speed' ? rows.map(row => ({ time: row.time, value: row.time < 10000 ? 3 : 0 })) : rows));
+  donor.setAllEvents([new DataStopEvent(22), new DataStartEvent(26)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+
+  for (const result of [donor, donor.clone(), EventImporterJSON.getActivityFromJSON(donor.toJSON())]) {
+    if (!(result instanceof Activity)) throw new Error('Expected native activity');
+    const attachedLap = result.getLaps()[0];
+    result.editAndRecalculate(() => attachedLap.addStat(new DataMovingTime(0)));
+    expect(result.getStat(DataMovingTime.type)?.getValue()).toBe(0);
+    attachedLap.getStat<number>(DataMovingTime.type)!.setValue(6.75);
+    const saved = result.toJSON(), receiver = activity(0, 32000);
+    receiver.transferStreamsFrom(result);
+    expect(receiver.getStat(DataMovingTime.type)?.getValue()).toBe(6.75);
+    expect(receiver.toJSON().recording?.calculationState?.movingTimeSource).toBe('laps');
+    expect(result.toJSON()).toEqual(saved);
+    result.recalculate();
+    expect(result.getStat(DataMovingTime.type)?.getValue()).toBe(6.75);
+    expect(receiver.getStat('Pause')?.getValue()).toBe(result.getStat('Pause')?.getValue());
+    const before = result.toJSON();
+
+    expect(() => result.editAndRecalculate(() => {
+      attachedLap.addStat(new DataMovingTime(2));
+      throw new Error('rollback');
+    })).toThrow('rollback');
+    expect(result.toJSON()).toEqual(before);
+  }
+});

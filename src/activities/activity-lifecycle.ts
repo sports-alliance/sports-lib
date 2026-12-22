@@ -20,6 +20,7 @@ import { geographicCounterInput } from '../events/utilities/native-movement-sour
 import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
 import { clipMeasurementWindow } from '../events/utilities/native-measurement-support';
 import { lapMovingSummary, movingTimeLimit } from '../events/utilities/lap-moving-time';
+import type { MovingTimeSource } from './activity-movement-ownership';
 import { hasSupportedCounterMovement } from '../events/utilities/native-movement-intervals';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
 import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
@@ -182,8 +183,9 @@ function cropEvents(activity: ActivityInterface, window: RecordingWindow, clock:
 
 /** Install whole-source timing after stream replacement invalidates former
  * destination results. The copied stats keep their independent/generated authority. */
-function copyTransferredTiming(source: ActivityInterface, target: ActivityInterface, incomingSupportChanged: boolean, movingSource?: string): DataInterface<unknown> | undefined {
+function copyTransferredTiming(source: ActivityInterface, target: ActivityInterface, incomingSupportChanged: boolean, movingSource?: MovingTimeSource): DataInterface<unknown> | undefined {
   let retainedMoving: DataInterface<unknown> | undefined;
+  const movingChanged = movingSource?.kind === 'laps' && source.getStat(DataMovingTime.type)?.getValue() !== movingSource.seconds;
 
   for (const type of TIMING_STAT_TYPES) {
     const stat = source.getStat(type);
@@ -192,20 +194,21 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
     let value = stat?.toJSON()[type];
     let method = generatedStatOwnership(source)?.get(type)?.method;
 
-    if (type === DataMovingTime.type && movingSource === 'laps') method = 'laps';
+    if (type === DataMovingTime.type && movingSource?.kind === 'laps') {
+      value = movingSource.seconds;
+      method = 'laps';
+    }
 
-    if (incomingSupportChanged && generated) {
-      if (type === DataPause.type) continue;
+    if (generated && type === DataPause.type && (incomingSupportChanged || movingChanged)) continue;
 
-      if (type === DataMovingTime.type) {
-        const lapMoving = lapMovingSummary(source, movingTimeLimit(source));
+    if (incomingSupportChanged && generated && type === DataMovingTime.type) {
+      const lapMoving = lapMovingSummary(source, movingTimeLimit(source));
 
-        // The independently supplied laps can still establish moving time,
-        // even if an earlier timer invalidation removed its generated total.
-        if (!lapMoving?.independent) continue;
-        value = lapMoving.seconds;
-        method = 'laps';
-      }
+      // The independently supplied laps can still establish moving time,
+      // even if an earlier timer invalidation removed its generated total.
+      if (!lapMoving?.independent) continue;
+      value = lapMoving.seconds;
+      method = 'laps';
     }
 
     if (value === undefined) continue;

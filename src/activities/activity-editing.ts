@@ -30,6 +30,7 @@ import { DataGrade } from '../data/data.grade';
 import { DataGradeSmooth } from '../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataMovingTime } from '../data/data.moving-time';
+import { DataPause } from '../data/data.pause';
 import { DataSpeed } from '../data/data.speed';
 import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
@@ -63,7 +64,7 @@ import { sameGrid } from '../streams/stream-internal';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
-import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, markGeneratedStat, removeGeneratedStat } from '../stats/generated-stat-ownership';
+import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, markGeneratedStat, removeGeneratedStat, addGeneratedStat } from '../stats/generated-stat-ownership';
 
 export interface ImportedHeartRateBoundary {
   time?: number;
@@ -546,6 +547,24 @@ export function recordGradeAdjustmentSource(activity: ActivityInterface, source:
   state(activity).gradeAdjustmentSource = source;
 }
 
+/** Independently edited attached lap rows may change even without a stream
+ * or timer mutation. Retain the actual generated authority and refresh its
+ * generated parent timing when the current complete aggregate differs. */
+export function refreshAttachedLapMovingTime(activity: ActivityInterface): void {
+  const owner = states.get(activity);
+  const moving = owner && independentLapMoving(activity, owner);
+
+  if (!moving || moving.detached || activity.getStat(DataMovingTime.type)?.getValue() === moving.seconds) return;
+  addGeneratedStat(activity, new DataMovingTime(moving.seconds));
+  removeGeneratedStat(activity, DataPause.type);
+
+  for (const event of parents(activity)) {
+    removeGeneratedStat(event, DataMovingTime.type);
+    removeGeneratedStat(event, DataPause.type);
+    eventStale.set(event, true);
+  }
+}
+
 /** Retire a reassessed generated movement group, including its unit streams
  * and summaries. An already reconciled whole-transfer duration keeps authority. */
 export function retireGeneratedMovementOutputs(activity: ActivityInterface, type: string): void {
@@ -630,7 +649,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
   if (!timingChanged && !editedAdjustment) for (const type of affected.types) if (isGradeAdjustedOutput(type)) affected.types.delete(type);
 
-  const retainLapMoving = !timingChanged && affected.types.has(DataMovingTime.type) && independentLapMoving(activity, owner);
+  const retainLapMoving = !timingChanged && affected.types.has(DataMovingTime.type) && independentLapMoving(activity, owner)?.detached === true;
 
   const retainSummary = (type: string, activityMovingTime: boolean) =>
     !isGradeAdjustedOutput(type) && retainedMovementStat(type, retainMovement, activityMovingTime);
@@ -865,7 +884,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     retainInstructions(target, clone);
     const streams = target.getAllStreams();
     const incomingGenerated = new Set(streams.filter(stream => generated.has(stream.type)).map(stream => stream.type));
-    owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated, refreshFamilies, { wholeTransfer, movingSource: movingSource === 'laps' ? undefined : movingSource });
+    owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated, refreshFamilies, { wholeTransfer, movingSource: movingSource?.kind === 'recording' ? movingSource.source : undefined });
     owner.generatedStreams = incomingGenerated;
 
     if (clone || source === target || [...incomingGenerated].some(isGradeAdjustedOutput)) owner.gradeAdjustmentSource = adjustmentSource;

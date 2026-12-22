@@ -310,3 +310,93 @@ it.each(['counter', 'raw', 0.05, 0.1] as const)('preserves an inherited shared t
     expect(grade(restored)).toEqual(grade(source).map(([time, ...rest]) => [Number(time) + shift, ...rest]));
   }
 });
+
+it.each(['one', 'same-second', 'early-distance', 'early-altitude', 'complete'])('replaces selected adjustments only with paired terrain in the retained window (%s)', kind => {
+  const source = make(12, true);
+  const distance = kind === 'early-distance' ? counter(1) : counter(12);
+
+  const altitude = kind === 'one' ? [{ time: 6000, value: 150 }] : kind === 'same-second' ? [{ time: 5850, value: 150 }, { time: 6100, value: 150 }] :
+    counter(kind === 'early-altitude' ? 1 : 12).map(row => ({ time: row.time, value: 150 }));
+
+  source.addStream(Stream.fromSamples('Distance', distance));
+  source.addStream(Stream.fromSamples('Altitude', altitude));
+  source.addStream(Stream.fromSamples('Speed', counter(12).map(row => ({ time: row.time, value: 4 }))));
+  source.addStream(Stream.fromSamples('Grade Smooth', counter(12).map(row => ({ time: row.time, value: 3.75 }))));
+  generate(source);
+  const selected = reopen(source, ['Altitude', 'Distance', 'Speed', 'Grade Adjusted Speed']);
+  const original = samples(selected, 'Grade Adjusted Speed').filter(row => row.validity === 'valid').map(row => [row.time, row.value]);
+  const crop = reopen(selected), target = make(20, true), onward = make(28, true);
+  const before = selected.toJSON();
+  target.addEvent(new DataStopEvent(1));
+  target.addEvent(new DataStartEvent(4));
+  target.transferStreamsFrom(selected, { alignment: { offsetMs: 2000.125 } });
+  onward.transferStreamsFrom(reopen(target), { alignment: { offsetMs: 3000 } });
+  crop.cropPrecise({ start: 2000.125, end: 10000.125 });
+
+  for (const [result, shift] of [[crop, -2000.125], [target, 2000.125], [onward, 5000.125]] as const) {
+    const restored = reopen(result);
+
+    const interior = kind === 'complete' ? samples(restored, 'Grade Adjusted Speed').filter(row => row.validity === 'valid' && row.time - shift >= 5000 && row.time - shift < 9000).map(row => row.value) :
+      samples(restored, 'Grade Adjusted Speed').filter(row => row.validity === 'valid' && row.time - shift >= 5000 && row.time - shift < 9000).map(row => [row.time - shift, row.value]);
+
+    if (kind === 'complete') {
+      expect(interior.length).toBeGreaterThan(0);
+      expect(interior.every(value => value === 4)).toBe(true);
+    } else expect(interior).toEqual(original.filter(([time]) => Number(time) >= 5000 && Number(time) < 9000));
+    expect(restored.hasStaleCalculations()).toBe(false);
+  }
+
+  expect(selected.toJSON()).toEqual(before);
+});
+
+it('retains existing adjusted evidence until replacement terrain is attached and rolls back an interrupted replacement', () => {
+  const source = make(12, true);
+  source.addStream(Stream.fromSamples('Altitude', [{ time: 6000, value: 150 }]));
+  source.addStream(Stream.fromSamples('Distance', counter(12)));
+  source.addStream(Stream.fromSamples('Speed', counter(12).map(row => ({ time: row.time, value: 4 }))));
+  source.addStream(Stream.fromSamples('Grade Smooth', counter(12).map(row => ({ time: row.time, value: 3.75 }))));
+  generate(source);
+  const selected = reopen(source, ['Altitude', 'Distance', 'Speed', 'Grade Adjusted Speed']);
+  selected.cropPrecise({ start: 2000, end: 10000 });
+  const before = selected.toJSON();
+
+  const replace = () => {
+    if (selected.getAllStreams().some(stream => stream.type === 'Grade Smooth')) selected.removeStream('Grade Smooth');
+    selected.addStream(Stream.fromSamples('Grade Smooth', counter(8).map(row => ({ time: row.time, value: 0 }))));
+  };
+
+  expect(() => selected.editAndRecalculate(() => {
+    replace();
+    throw new Error('interrupted replacement');
+  })).toThrow('interrupted replacement');
+  expect(selected.toJSON()).toEqual(before);
+  selected.editAndRecalculate(replace);
+  expect(samples(reopen(selected), 'Grade Adjusted Speed').filter(row => row.validity === 'valid').map(row => row.value)).toEqual(Array(9).fill(4));
+  selected.editAndRecalculate(() => selected.removeStream('Grade Smooth'));
+  const adjusted = selected.getAllStreams().find(stream => stream.type === 'Grade Adjusted Speed');
+
+  expect(!adjusted || isNativeStream(adjusted) && !adjusted.getSamples().some(row => row.validity === 'valid')).toBe(true);
+});
+
+it.each([
+  { type: ActivityTypes.Running, grade: false, gradeSmooth: true },
+  { type: ActivityTypes.Running, grade: true, gradeSmooth: false },
+  { type: ActivityTypes.Walking, grade: true, gradeSmooth: true }
+])('preserves selected adjustments when the receiving activity cannot regenerate them (%j)', settings => {
+  const source = make(8, true);
+  source.addStream(Stream.fromSamples('Altitude', heights(8)));
+  source.addStream(Stream.fromSamples('Distance', counter(8)));
+  source.addStream(Stream.fromSamples('Speed', counter(8).map(row => ({ time: row.time, value: 4 }))));
+  source.addStream(Stream.fromSamples('Grade Smooth', counter(8).map(row => ({ time: row.time, value: 3.75 }))));
+  generate(source);
+  const donor = reopen(source, ['Altitude', 'Distance', 'Speed', 'Grade Adjusted Speed']);
+
+  const receiver = new Activity(new Date(0), new Date(12000), settings.type, new Creator('Test'), new ActivityParsingOptions({
+    generateUnitStreams: false, streams: { smooth: { grade: settings.grade, gradeSmooth: settings.gradeSmooth } }
+  }));
+
+  receiver.transferStreamsFrom(donor, { alignment: { offsetMs: 2000.125 } });
+  const expected = samples(donor, 'Grade Adjusted Speed').filter(row => row.validity === 'valid').map(row => [row.time + 2000.125, row.value]);
+
+  expect(samples(reopen(receiver), 'Grade Adjusted Speed').filter(row => row.validity === 'valid').map(row => [row.time, row.value])).toEqual(expected);
+});

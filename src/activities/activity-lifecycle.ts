@@ -14,9 +14,10 @@ import { prepareSourceEvidence } from '../events/utilities/imported-source-evide
 import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
 import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoints } from './active-recording-timeline';
-import { assessCounterBeforeCrop, nativeMovementCropBoundaries, hasNativeDistanceSupport } from '../events/utilities/native-movement';
+import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
-import { nativeTerrainInputs } from '../events/utilities/native-terrain';
+import { gradeAdjustedSpeedEligible, hasPairedNativeTerrain, nativeTerrainInputs, terrainGradeEnabled } from '../events/utilities/native-terrain';
+import { clipMeasurementWindow } from '../events/utilities/native-measurement-support';
 import { affectedStreamAndStatTypes } from './activity-edit-dependencies';
 import { DataGrade } from '../data/data.grade';
 import { DataGradeSmooth } from '../data/data.grade-smooth';
@@ -328,27 +329,32 @@ function timeProjectionEnd(duration: number): number {
 
 /** A changed window changes the filter and look-ahead context. Discard
  * generated terrain only when its input recording is still available. */
-function terrainRegenerationStreams(activity: ActivityInterface, streams: readonly StreamInterface[], movement?: ReturnType<typeof nativeMovementCropBoundaries>): readonly StreamInterface[] {
+function terrainRegenerationStreams(activity: ActivityInterface, streams: readonly StreamInterface[], bounds: RecordingWindow,
+  receiver?: { activity: ActivityInterface; active: readonly RecordingWindow[] }): readonly StreamInterface[] {
+  const receiving = receiver?.activity ?? activity;
   const grade = streams.find(stream => stream.type === DataGrade.type);
 
-  if (grade && !isGeneratedActivityStream(activity, grade.type)) return streams;
+  if (!terrainGradeEnabled(receiving) || grade && !isGeneratedActivityStream(activity, grade.type)) return streams;
   const terrain = nativeTerrainInputs(activity);
 
   if (!terrain) return streams;
   const dependencies = affectedStreamAndStatTypes(new Set([DataGrade.type])).types;
-
-  if (!streams.some(stream => dependencies.has(stream.type) && isGeneratedActivityStream(activity, stream.type))) return streams;
-
-  const supported = terrain.legacyDistance ? hasSupportedCounterMovement(terrain.legacyDistance, activeRecordingSegments(activity)) : movement ?
-    movement.replacementSupport.has(DataSpeed.type) || movement.retainedSupport.has(DataDistance.type) : hasNativeDistanceSupport(activity);
-
-  if (!supported) return streams;
   const smooth = streams.find(stream => stream.type === DataGradeSmooth.type);
   const speedAvailable = streams.some(stream => stream.type === DataSpeed.type) || !retainsMovementOutput(activity, DataSpeed.type);
-  const refreshAdjusted = speedAvailable && (!smooth || isGeneratedActivityStream(activity, smooth.type));
+  const refreshSmooth = !!receiving.parseOptions?.streams?.smooth?.gradeSmooth;
+  const refreshAdjusted = speedAvailable && (!smooth || isGeneratedActivityStream(activity, smooth.type)) && refreshSmooth && gradeAdjustedSpeedEligible(receiving);
   const adjusted = affectedStreamAndStatTypes(new Set([DataGradeAdjustedSpeed.type])).types;
 
-  return streams.filter(stream => !dependencies.has(stream.type) || !isGeneratedActivityStream(activity, stream.type) || !refreshAdjusted && adjusted.has(stream.type));
+  const replacements = new Set(streams.filter(stream => dependencies.has(stream.type) && isGeneratedActivityStream(activity, stream.type) &&
+    (refreshSmooth || stream.type !== DataGradeSmooth.type) && (refreshAdjusted || !adjusted.has(stream.type))));
+
+  if (!replacements.size) return streams;
+  const originalActive = activeRecordingSegments(activity);
+  const active = receiver ? originalActive.flatMap(segment => clipMeasurementWindow(segment, receiver.active)) : originalActive;
+
+  if (!hasPairedNativeTerrain(activity, terrain, bounds, active)) return streams;
+
+  return streams.filter(stream => !replacements.has(stream));
 }
 
 function cropStreams(activity: ActivityInterface, originals: readonly StreamInterface[], transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean, boundaries?: ReturnType<typeof nativeMovementCropBoundaries>['candidates']): StreamInterface[] {
@@ -414,7 +420,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const sourceStreams = activity.getAllStreams();
   const movement = precise ? nativeMovementCropBoundaries(activity, window, assessment) : undefined;
   const movementDecision = movement && !whole ? croppedMovementOutputs(activity, movement) : undefined;
-  const terrainStreams = precise && !whole ? terrainRegenerationStreams(activity, sourceStreams, movement) : sourceStreams;
+  const terrainStreams = precise && !whole ? terrainRegenerationStreams(activity, sourceStreams, window) : sourceStreams;
   const retainedStreams = movementDecision?.replaceStreams.size ? terrainStreams.filter(stream => !movementDecision.replaceStreams.has(stream.type)) : terrainStreams;
   const streams = cropStreams(activity, retainedStreams, transform, startDate, endDate, precise, movement?.candidates);
 
@@ -598,7 +604,10 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   const transform: RecordingTransform = { shift, sourceBounds: { start: from.start, end: from.end },
     targetBounds: whole ? undefined : { start: to.start, end: to.end }, sourceDiscontinuities: whole ? undefined : explicitSourcePauses(source, from) };
 
-  const originals = whole ? source.getAllStreams() : terrainRegenerationStreams(source, source.getAllStreams());
+  const onSourceClock = (range: RecordingWindow): RecordingWindow => ({ start: shiftRecordingTime(range.start, -shift), end: shiftRecordingTime(range.end, -shift) });
+
+  const originals = whole ? source.getAllStreams() : terrainRegenerationStreams(source, source.getAllStreams(),
+    onSourceClock(to), { activity: target, active: activeRecordingSegments(target).map(onSourceClock) });
 
   if (new Set(originals.map(stream => stream.type)).size !== originals.length) throw new Error('Duplicate transferred stream type');
   const length = Math.ceil(to.end / 1000) + 1;

@@ -1,4 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
+import { ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
 import { isGeneratedActivityStream } from '../../activities/activity-editing';
 import { activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { compatibilityGridLength, recordingTimeline } from '../../activities/activity-recording-timeline';
@@ -17,11 +18,23 @@ import { isNativeStream, projectIntervalSupport } from '../../streams/stream-int
 import { medianFilter } from './helpers';
 import { LowPassFilter } from './grade-calculator/low-pass-filter';
 import { visitTerrainGrade } from './distance-intervals';
+import { nativeTerrainDistanceRecording } from './native-movement';
 import { CompensatedSum } from './compensated-sum';
 import { inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
 import { continuousMovement, cumulativeSteps, movementEndpoints, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
 import { nativeMovementRecording, sourceExtents, withinSource, type NativeMovementStream } from './native-movement-clock';
 import type { Endpoint } from './native-coordinate-rows';
+
+export function terrainGradeEnabled(activity: ActivityInterface): boolean {
+  return !ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type) && !!activity.parseOptions?.streams?.smooth?.grade;
+}
+
+export function gradeAdjustedSpeedEligible(activity: ActivityInterface): boolean {
+  const group = ActivityTypesHelper.getActivityGroupForActivityType(activity.type);
+
+  return group === ActivityTypeGroups.RunningGroup || group === ActivityTypeGroups.TrailRunningGroup ||
+    group === ActivityTypeGroups.CyclingGroup || group === ActivityTypeGroups.MountainBikingGroup;
+}
 
 export function smoothTerrainAltitude(values: number[]): number[] {
   // SAFETY: Both filters preserve finite numeric entries without introducing nulls.
@@ -113,6 +126,10 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
 
   for (const [index, point] of points.entries()) {
     const { sample, time } = point;
+
+    if (time < bounds.start) continue;
+
+    if (time > bounds.end) break;
     const value = sample.value;
     const interval = sample.evidence?.interval?.support && explicitMeasurementBounds({ time: sample.rawTime ?? time, evidence: sample.evidence });
 
@@ -148,6 +165,22 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
   }
 
   flush();
+}
+
+/** Test the exact paired observations on the retained/receiving clock before
+ * retiring an existing calculation whose inputs may have been selected out. */
+export function hasPairedNativeTerrain(activity: ActivityInterface, terrain: TerrainInputs, bounds: RecordingWindow,
+  active: readonly RecordingWindow[]): boolean {
+  const distance = terrain.legacyDistance ? { steps: cumulativeSteps(terrain.legacyDistance, active).steps, bounds, geographic: false } :
+    nativeTerrainDistanceRecording(activity, active);
+
+  if (!distance) return false;
+  let supported = false;
+  visitTerrainPairs(terrain.source, { ...distance, bounds }, active, pairs => {
+    supported ||= pairs[pairs.length - 1].distance > pairs[0].distance;
+  });
+
+  return supported;
 }
 
 /** Paired terrain is a calculation view on the original clock. Its values

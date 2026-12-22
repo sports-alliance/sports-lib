@@ -330,7 +330,7 @@ import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCa
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
-import { nativeGradeFromDistance, nativeTerrainInputs, smoothTerrainAltitude } from './native-terrain';
+import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, smoothTerrainAltitude, terrainGradeEnabled } from './native-terrain';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
@@ -3634,8 +3634,7 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false, geographicPolicy: GeographicSmoothing = prepareGeographicCalculation(activity)): NativeDistanceRecording | null {
-    const gradeRequested = !ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type) &&
-      !!activity.parseOptions?.streams?.smooth?.grade && !activity.hasStreamData(DataGrade.type);
+    const gradeRequested = terrainGradeEnabled(activity) && !activity.hasStreamData(DataGrade.type);
 
     const terrain = gradeRequested ? nativeTerrainInputs(activity) : undefined;
 
@@ -3705,12 +3704,8 @@ export class ActivityUtilities {
     }
 
     // Get a grade adjusted speed (applies to running and cycling-like activity groups)
-    const activityGroup = ActivityTypesHelper.getActivityGroupForActivityType(activity.type);
     if (
-      (activityGroup === ActivityTypeGroups.RunningGroup ||
-        activityGroup === ActivityTypeGroups.TrailRunningGroup ||
-        activityGroup === ActivityTypeGroups.CyclingGroup ||
-        activityGroup === ActivityTypeGroups.MountainBikingGroup) &&
+      gradeAdjustedSpeedEligible(activity) &&
       !activity.hasStreamData(DataGradeAdjustedSpeed.type) &&
       this.canGenerateDerivedStream(activity, DataGradeAdjustedSpeed.type)
     ) {

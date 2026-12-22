@@ -8,7 +8,8 @@ import { ActivityParsingOptions } from '../../../../activities/activity-parsing-
 import { validRollingTailWindow } from '../../../utilities/normalized-intervals';
 import { DataGradeSmooth } from '../../../../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../../../../data/data.grade-adjusted-speed';
-import { MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONArray, requireJSONIndex, requireJSONRecord } from '../../../../streams/recording-json';
+import { nativeProjectionLength } from '../../../../streams/stream-internal';
+import { MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONArray, requireJSONIndex, requireJSONRecord, validateClosingDisplayJSON } from '../../../../streams/recording-json';
 
 const MAX_EVENT_RECORDING_VALUES = 30_000_000;
 
@@ -99,6 +100,35 @@ function nativeStreamValueCount(stream: StreamJSONInterface): number {
     if (array === undefined) continue;
     requireJSONArray(array);
     count += array.length;
+  }
+
+  const projection = stream.recording?.projection;
+
+  if (projection?.closingPoints !== undefined) {
+    requireJSONRecord(projection);
+
+    if (projection.length !== undefined) requireJSONIndex(projection.length, MAX_JSON_STREAM_VALUES + 1);
+
+    if (projection.end !== undefined && projection.length === undefined) throw new RangeError('Invalid native projection end');
+    const recording = stream.recording!;
+    let length = stream.data.length;
+
+    if (recording.kind === 'observations') {
+      const observations = recording.observations;
+      const sampling = observations?.sampling, lastIndex = stream.data.length - 1;
+      let lastTime: number | undefined;
+
+      if (lastIndex >= 0) {
+        lastTime = sampling?.kind === 'regular' ? sampling.start + lastIndex * sampling.interval : observations?.timestamps?.[lastIndex];
+
+        if (!Number.isFinite(lastTime)) throw new RangeError('Invalid native closing display point');
+      }
+
+      length = nativeProjectionLength(lastTime, projection.length, projection.end);
+    }
+
+    validateClosingDisplayJSON(projection.closingPoints, { length, end: projection.end });
+    count += projection.closingPoints.length;
   }
 
   for (const aggregation of stream.sourceContext?.calculationEvidence?.aggregations ?? []) {

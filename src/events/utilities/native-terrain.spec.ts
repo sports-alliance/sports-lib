@@ -14,6 +14,7 @@ import { Stream } from '../../streams/stream';
 import { isInternalStream, isNativeStream } from '../../streams/stream-internal';
 import { recordedGrid } from '../../streams/stream-views';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { validateNativeActivityJSON } from '../adapters/importers/json/native-json-validation';
 import { ActivityUtilities } from './activity.utilities';
 import { smoothTerrainAltitude } from './distance-intervals';
 
@@ -1019,4 +1020,29 @@ it.each([2, 4, 10])('reprojects generated closing units from their retained %s H
   independent.transferStreamsFrom(reopen(supplied, [speedType, paceType]), { alignment: { offsetMs: 1500.125 } });
   expect(independent.getStreamData(paceType)[14]).toBe(777);
   expect(independent.getStreamData(speedType)[14]).toBe(9);
+});
+
+
+it('validates and counts closing display points before selective native stream admission', () => {
+  const leg = make(5), rows = Array.from({ length: 6 }, (_, index) => ({ time: index * 1000, value: index === 5 ? 9 : 3 }));
+  leg.addStream(Stream.fromSamples('Speed', rows));
+  leg.addStream(Stream.fromSamples('Grade Smooth', rows.slice(0, -1).map(({ time }) => ({ time, value: 0,
+    evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } } }))));
+  generate(leg);
+  const wire = JSON.parse(JSON.stringify(leg.toJSON()));
+  const index = wire.streams.findIndex((stream: { type: string }) => stream.type === 'Grade Adjusted Speed');
+  const less = JSON.parse(JSON.stringify(wire));
+  expect(wire.streams[index].recording.projection.closingPoints).toEqual([{ time: 5000, value: 9 }]);
+  delete less.streams[index].recording.projection.closingPoints;
+  expect(validateNativeActivityJSON(wire) - validateNativeActivityJSON(less)).toBe(1);
+
+  for (const invalid of [null, {}, new Array(1), [{ time: -1, value: 9 }], [{ time: 6000, value: 9 }], [{ time: 5000, value: '9' }],
+    [{ time: 5000, value: 9 }, { time: 4999, value: 9 }]]) {
+    const broken = JSON.parse(JSON.stringify(wire));
+    broken.streams[index].recording.projection.closingPoints = invalid;
+
+    for (const options of [undefined, new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } })]) {
+      expect(() => EventImporterJSON.getActivityFromJSON(broken, options)).toThrow();
+    }
+  }
 });

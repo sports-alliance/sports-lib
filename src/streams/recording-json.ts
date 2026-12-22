@@ -1,5 +1,6 @@
 import { NativeObservations, NativeSampleInput, NativeSampling, NativeTimingEvidence, SampleEvidence, SampleId, SampleOrigin, SampleValidity, sampleValidity } from './native-stream';
 import { MAX_JSON_STREAM_VALUES, validRecordingShift } from './recording-clock';
+import { compatibilityCell } from './stream-internal';
 
 export { MAX_JSON_STREAM_VALUES } from './recording-clock';
 
@@ -87,6 +88,26 @@ export function requireJSONArray<T>(value: T, limit = MAX_JSON_STREAM_VALUES): a
 
 export function requireJSONIndex<T>(value: T, maximum: number): asserts value is T & number {
   if (!Number.isSafeInteger(value) || Number(value) < 0 || Number(value) >= maximum) throw new RangeError('Invalid native JSON index');
+}
+
+/** Sparse display metadata is admitted even when its stream is selected out. */
+export function validateClosingDisplayJSON(points: NonNullable<StreamProjectionJSON['closingPoints']>, bounds: { length?: number; end?: number }): void {
+  requireJSONArray(points);
+
+  if (bounds.length !== undefined) requireJSONIndex(bounds.length, MAX_JSON_STREAM_VALUES + 1);
+
+  if (bounds.end !== undefined && !Number.isFinite(bounds.end)) throw new RangeError('Invalid native closing display point');
+  let previous = -Infinity;
+
+  for (const point of points) {
+    requireJSONRecord(point);
+    const { time, value } = point;
+    const index = compatibilityCell(time, 'valid', bounds.end);
+
+    if (!Number.isFinite(time) || time < 0 || time < previous || index === undefined || bounds.length !== undefined && index >= bounds.length ||
+      !Number.isFinite(value) && value !== 'Infinity' && value !== '-Infinity') throw new RangeError('Invalid native closing display point');
+    previous = time;
+  }
 }
 
 function validateOptionalString(value?: string): void {

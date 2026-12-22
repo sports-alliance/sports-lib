@@ -32,7 +32,7 @@ export function isRawIBI(stream: StreamInterface): stream is RawIBIStream {
   return stream.type === 'IBI' && 'getSampleTimes' in stream && stream.getSampleTimes instanceof Function;
 }
 
-export type StreamReadKind = 'recorded' | 'sensor-source' | 'unfilled' | 'display' | 'filtered' | 'filtered-recorded';
+export type StreamReadKind = 'recorded' | 'sensor-source' | 'unfilled' | 'display' | 'filtered';
 
 interface InternalReader {
   [streamRead](kind: StreamReadKind): readonly (number | null)[];
@@ -101,6 +101,12 @@ export function validateIntervalSupport(
   Object.freeze(owned);
 
   return Object.freeze({ direction, durations: owned });
+}
+
+/** Native observation projections and their pre-allocation wire validation
+ * use the same represented final compatibility cell. */
+export function nativeProjectionLength(lastTime: number | undefined, length?: number, end?: number): number {
+  return end === undefined ? Math.max(length ?? 0, Math.round((lastTime ?? -1000) / 1000) + 1) : length!;
 }
 
 /** The one-second compatibility cell is owned by the last supplied eligible observation. */

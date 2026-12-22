@@ -25,12 +25,12 @@ import { reconcileCounterResets } from './counter-rebase';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { sampleBuckets, samplingRequest } from './stream-sampling';
-import { compatibilityCell, copyGrid, matchesProjectedIntervalSupport, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
+import { compatibilityCell, copyGrid, nativeProjectionLength, matchesProjectedIntervalSupport, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
 import type { ActivityCalculationEvidence, ConfirmedPaceExclusion } from '../activities/activity-calculation-evidence';
 import type { SuuntoHeartRateSelectionJSON } from '../activities/activity-editing';
 import { afterRecordingEdit, beforeRecordingEdit, streamGeneratedGrid, streamSnapshot } from './recording-edits';
-import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONArray, requireJSONIndex, requireJSONRecord, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
+import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, validateClosingDisplayJSON, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
 
 /** The concrete built-in native factory result, including independently cloned recordings. */
 export type NativeStream = { clone(type?: string): NativeStream } & NativeStreamInterface & Stream;
@@ -290,7 +290,7 @@ export class Stream implements StreamInterface {
   /** A source-only projection keeps the same original clock and duplicate
    * ownership rule while omitting untouched calculated observations. */
   private projectNativeGrid(native: NativeObservations, sourceOnly = false): (number | null)[] {
-    const length = this.importedProjectionEnd === undefined ? Math.max(this.importedGridLength ?? 0, Math.round((native.lastTime() ?? -1000) / 1000) + 1) : this.importedGridLength!;
+    const length = nativeProjectionLength(native.lastTime(), this.importedGridLength, this.importedProjectionEnd);
 
     if (length > 10_000_000) throw new RangeError('Compatibility view is too large');
     const values: (number | null)[] = Array(length).fill(null);
@@ -316,12 +316,6 @@ export class Stream implements StreamInterface {
   /** @internal Read-only access for library calculations without a public snapshot. */
   private [streamRead](kind: StreamReadKind, honorOverride = true): readonly (number | null)[] {
     if (kind === 'recorded') return this.getOriginalGrid();
-
-    if (kind === 'filtered-recorded') {
-      const original = this.getOriginalGrid();
-
-      return this.filter ? this.filter.filterData(original.slice()) : original;
-    }
 
     if (kind === 'sensor-source') {
       if (this.native?.hasCalculated) return this.projectNativeGrid(this.native, true);
@@ -1083,15 +1077,8 @@ export class Stream implements StreamInterface {
       }
 
       if (projection.closingPoints !== undefined) {
-        requireJSONArray(projection.closingPoints);
-        this.setClosingDisplayPoints(projection.closingPoints.map(point => {
-          requireJSONRecord(point);
-          const { time, value } = point;
-
-          if (!Number.isFinite(value) && value !== 'Infinity' && value !== '-Infinity') throw new RangeError('Invalid native closing display point');
-
-          return { time, value: Number(value) };
-        }));
+        validateClosingDisplayJSON(projection.closingPoints, { length: this.getOriginalGrid().length, end: projection.end });
+        this.setClosingDisplayPoints(projection.closingPoints.map(({ time, value }) => ({ time, value: Number(value) })));
       }
     }
 

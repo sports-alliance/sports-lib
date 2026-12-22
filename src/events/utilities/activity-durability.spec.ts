@@ -763,12 +763,26 @@ it('keeps native closing adjustment displays outside durability eligibility and 
   expect(analyzeActivityDurability(leg).summary).toEqual(before);
   expect(calculateActivityDurabilitySourceFingerprint(leg)).toBe(fingerprint);
 
-  // Earlier native recordings stored this same extra display cell as a dense transform.
-  adjusted.setClosingDisplayPoints([]);
-  const oldProjection = adjusted.getUnfilteredData().slice();
-  oldProjection[1200] = 9;
-  adjusted.setCompatibilityTransform(oldProjection);
+  ActivityUtilities.shapeStream(DataGradeAdjustedSpeed.type, leg, values => values.map(value => value * 4 / 3));
   expect(adjusted.getData()[1200]).toBe(9);
-  expect(analyzeActivityDurability(leg).summary).toEqual(before);
-  expect(calculateActivityDurabilitySourceFingerprint(leg)).toBe(fingerprint);
+  const transformed = analyzeActivityDurability(leg).summary;
+  expect(transformed?.qualifyingDurationSeconds).toBe(before?.qualifyingDurationSeconds);
+  expect(transformed?.evidence).toMatchObject({ firstHalfOutput: 4, secondHalfOutput: 4 });
+  expect(calculateActivityDurabilitySourceFingerprint(leg)).not.toBe(fingerprint);
+});
+
+
+it('uses a supplied native adjusted-speed shape transform in durability', () => {
+  const length = 3600, leg = new Activity(new Date(0), new Date(length * 1000), ActivityTypes.Running, new Creator('Test'));
+  leg.addStat(new DataDuration(length));
+  leg.addStream(new Stream(DataHeartRate.type, Array(length).fill(130)));
+  const adjusted = Stream.fromSamples(DataGradeAdjustedSpeed.type, Array.from({ length }, (_, index) => ({ time: index * 1000, value: 3 })));
+  leg.addStream(adjusted);
+  const before = analyzeActivityDurability(leg).summary;
+  ActivityUtilities.shapeStream(DataGradeAdjustedSpeed.type, leg, values => values.map(value => value * 4 / 3));
+  const after = analyzeActivityDurability(leg).summary;
+  expect(after?.evidence).toMatchObject({ firstHalfOutput: 4, secondHalfOutput: 4 });
+  expect(after?.sourceFingerprint).not.toBe(before?.sourceFingerprint);
+  expect(after?.qualifyingDurationSeconds).toBe(before?.qualifyingDurationSeconds);
+  expect(adjusted.getSamples().every(row => row.value === 3)).toBe(true);
 });

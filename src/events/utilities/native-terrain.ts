@@ -11,6 +11,7 @@ import { DataGrade } from '../../data/data.grade';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import type { NativeSample } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
+import type { RecordingWindow } from '../../streams/recording-transform';
 import { explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
 import { isNativeStream, projectIntervalSupport } from '../../streams/stream-internal';
 import { medianFilter } from './helpers';
@@ -18,7 +19,7 @@ import { LowPassFilter } from './grade-calculator/low-pass-filter';
 import { visitTerrainGrade } from './distance-intervals';
 import { CompensatedSum } from './compensated-sum';
 import { inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
-import { continuousMovement, cumulativeSteps, movementEndpoints, type NativeDistanceRecording } from './native-movement-intervals';
+import { continuousMovement, cumulativeSteps, movementEndpoints, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
 import { nativeMovementRecording, sourceExtents, withinSource, type NativeMovementStream } from './native-movement-clock';
 import type { Endpoint } from './native-coordinate-rows';
 
@@ -68,12 +69,13 @@ interface TerrainPair {
   id: NativeSample['id'];
 }
 
-function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDistanceRecording, visit: (pairs: TerrainPair[]) => void): void {
+function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDistanceRecording, active: readonly RecordingWindow[], visit: (pairs: TerrainPair[]) => void): void {
   const { steps, bounds } = distance;
   const timing = altitude.getNativeTimingEvidence(), extents = sourceExtents(timing);
   const discontinuities = timing?.discontinuities ?? [];
   const gaps = mergeRecordingWindows([...discontinuities]), interiors = recordingGapInteriors(discontinuities);
-  const points = movementEndpoints(altitude), extent = [bounds];
+  const points = movementEndpoints(altitude);
+  const activeStarts = new Set(active.slice(1).map(segment => segment.start));
   let pairs: TerrainPair[] = [], previous: Endpoint | undefined, stepIndex = 0, sum = new CompensatedSum();
 
   const flush = () => {
@@ -81,12 +83,16 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
     pairs = [];
   };
 
+  // An immediate stop/restart has two active runs sharing one observation.
+  const startsSection = (next: MovementStep, previousStep: MovementStep): boolean =>
+    !!next.breakBefore || next.start !== previousStep.end || activeStarts.has(next.start);
+
   const advance = () => {
     const previousStep = steps[stepIndex++];
     sum.add(previousStep.meters);
     const next = steps[stepIndex];
 
-    if (next && (next.breakBefore || next.start !== previousStep.end)) {
+    if (next && startsSection(next, previousStep)) {
       flush();
       sum = new CompensatedSum();
     }
@@ -119,7 +125,7 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
       continue;
     }
 
-    if (previous && !continuousMovement(previous, point, extent, gaps)) flush();
+    if (previous && !continuousMovement(previous, point, active, gaps)) flush();
     previous = point;
 
     while (stepIndex < steps.length && steps[stepIndex].end < time) advance();
@@ -136,7 +142,7 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
     // next section. A separately supplied tied observation owns that opening.
     const next = steps[stepIndex + 1];
 
-    if (time === step.end && next?.breakBefore && next.start === time) {
+    if (time === step.end && next && next.start === time && startsSection(next, step)) {
       advance();
 
       if (points[index + 1]?.time !== time) pair(point, value);
@@ -150,14 +156,14 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
  * own only the interval ending at the next selected observation. */
 export function nativeGradeFromDistance(activity: ActivityInterface, altitude: TerrainInputs,
   nativeDistance: NativeDistanceRecording | null, smoothGrade: boolean): Stream[] {
-  const bounds = recordingTimeline(activity);
+  const bounds = recordingTimeline(activity), active = activeRecordingSegments(activity);
 
-  const distance = altitude.legacyDistance ? { steps: cumulativeSteps(altitude.legacyDistance, activeRecordingSegments(activity)).steps, bounds, geographic: false } :
+  const distance = altitude.legacyDistance ? { steps: cumulativeSteps(altitude.legacyDistance, active).steps, bounds, geographic: false } :
     nativeDistance ?? { steps: [], bounds, geographic: false };
 
   const raw: NativeSample[] = [], smooth: NativeSample[] = [];
 
-  visitTerrainPairs(altitude.source, distance, pairs => {
+  visitTerrainPairs(altitude.source, distance, active, pairs => {
     if (altitude.smooth) {
       const heights = smoothTerrainAltitude(pairs.map(point => point.altitude));
 

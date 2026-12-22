@@ -124,6 +124,8 @@ it('keeps independently supplied smooth altitude and grade authoritative', () =>
   activity.addStream(Stream.fromSamples('Distance', counter(8)));
   activity.addStream(Stream.fromSamples('Altitude', heights(8)));
   activity.addStream(Stream.fromSamples('Altitude Smooth', counter(8).map(row => ({ time: row.time, value: row.value / 10 }))));
+  activity.addStream(Stream.fromSamples('Grade Smooth', [{ time: 2000, value: -7 }]));
+  activity.addStream(Stream.fromSamples('Grade Adjusted Speed', [{ time: 4000, value: 9 }]));
   generate(activity);
   expect(grade(activity).map(row => row[1])).toEqual(Array(8).fill(10));
 
@@ -133,7 +135,11 @@ it('keeps independently supplied smooth altitude and grade authoritative', () =>
     activity.addStream(supplied);
   });
   activity.cropPrecise({ start: 1000, end: 7000 });
-  expect(samples(reopen(activity), 'Grade').map(row => [row.time, row.value])).toEqual([[1000, 17], [3000, 42]]);
+  const reopened = reopen(activity);
+
+  expect(samples(reopened, 'Grade').map(row => [row.time, row.value])).toEqual([[1000, 17], [3000, 42]]);
+  expect(samples(reopened, 'Grade Smooth').map(row => [row.time, row.value])).toEqual([[1000, -7]]);
+  expect(samples(reopened, 'Grade Adjusted Speed').map(row => [row.time, row.value])).toEqual([[3000, 9]]);
 });
 
 it('uses the receiving clock and timer on a fractional partial transfer', () => {
@@ -189,4 +195,66 @@ it('tests retained explicit altitude support against its original anchor after c
   const last = grades[grades.length - 1];
 
   expect(Number(last[0]) + Number(last[2])).toBeLessThanOrEqual(5250);
+});
+
+it.each([false, true])('closes and restarts terrain at the same timer timestamp (altitude smoothing %s)', smooth => {
+  const build = (start: number, end: number) => {
+    const activity = make(end - start, smooth);
+    const rows = counter(8).slice(start, end + 1);
+    activity.addStream(Stream.fromSamples('Distance', rows.map(row => ({ time: row.time - start * 1000, value: row.value }))));
+    activity.addStream(Stream.fromSamples('Altitude', rows.map(row => ({ time: row.time - start * 1000,
+      value: 100 + .3 * Math.min(row.time / 1000, 6 - row.time / 1000) }))));
+
+    return activity;
+  };
+
+  const closing = build(0, 3), opening = build(3, 8), together = build(0, 8);
+  together.addEvent(new DataStopEvent(3));
+  together.addEvent(new DataStartEvent(3));
+
+  for (const activity of [closing, opening, together]) generate(activity);
+
+  for (const type of ['Grade', 'Grade Smooth']) {
+    const expected = [...grade(closing, type), ...grade(opening, type).map(([time, ...rest]) => [Number(time) + 3000, ...rest])];
+
+    expect(grade(together, type)).toEqual(expected);
+    expect(grade(reopen(together), type)).toEqual(expected);
+  }
+});
+
+it.each(['Grade Smooth', 'Grade Adjusted Speed'])('rebuilds selected %s without requiring the omitted raw grade stream', type => {
+  const source = make(12, true);
+  const rawAltitude = heights(12), rawDistance = counter(12);
+  const rawSpeed = rawDistance.map(row => ({ time: row.time, value: 3 }));
+  source.addStream(Stream.fromSamples('Altitude', rawAltitude));
+  source.addStream(Stream.fromSamples('Distance', rawDistance));
+  source.addStream(Stream.fromSamples('Speed', rawSpeed));
+  generate(source);
+  const select = () => reopen(source, ['Altitude Smooth', 'Distance', 'Speed', type]);
+  const crop = select();
+  expect(crop.getAllStreams().some(stream => stream.type === 'Grade')).toBe(false);
+  crop.cropPrecise({ start: 2000, end: 10000 });
+  const fresh = make(8, true);
+
+  for (const [name, rows] of [['Altitude', rawAltitude], ['Distance', rawDistance], ['Speed', rawSpeed]] as const) {
+    fresh.addStream(Stream.fromSamples(name, rows.slice(2, 11).map(row => ({ time: row.time - 2000, value: row.value }))));
+  }
+
+  generate(fresh);
+  expect(grade(reopen(crop), type)).toEqual(grade(fresh, type));
+  const target = make(16, true), reference = make(16, true);
+
+  for (const activity of [target, reference]) {
+    activity.addEvent(new DataStopEvent(5));
+    activity.addEvent(new DataStartEvent(7));
+  }
+
+  target.transferStreamsFrom(select(), { alignment: { offsetMs: 2000 } });
+
+  for (const [name, rows] of [['Altitude', rawAltitude], ['Distance', rawDistance], ['Speed', rawSpeed]] as const) {
+    reference.addStream(Stream.fromSamples(name, rows.map(row => ({ time: row.time + 2000, value: row.value }))));
+  }
+
+  generate(reference);
+  expect(grade(reopen(target), type)).toEqual(grade(reference, type));
 });

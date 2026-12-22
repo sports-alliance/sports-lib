@@ -326,7 +326,9 @@ function timeProjectionEnd(duration: number): number {
 /** A changed window changes the filter and look-ahead context. Discard
  * generated terrain only when its input recording is still available. */
 function terrainRegenerationStreams(activity: ActivityInterface, streams: readonly StreamInterface[]): readonly StreamInterface[] {
-  if (!isGeneratedActivityStream(activity, DataGrade.type) || !nativeTerrainInputs(activity)) return streams;
+  const grade = streams.find(stream => stream.type === DataGrade.type);
+
+  if (grade && !isGeneratedActivityStream(activity, grade.type) || !nativeTerrainInputs(activity)) return streams;
   const dependencies = affectedStreamAndStatTypes(new Set([DataGrade.type])).types;
 
   return streams.filter(stream => !dependencies.has(stream.type) || !isGeneratedActivityStream(activity, stream.type));

@@ -52,6 +52,17 @@ const BANISTER_K_MALE_OR_UNKNOWN = 1.92;
 const BANISTER_K_FEMALE = 1.67;
 const DEFAULT_MET_THRESHOLD = 10;
 
+/** Equal-energy flat running speed for a supported grade, using the existing Minetti cost clamp. */
+export function gradedRunningSpeed(speed: number, grade: number): number {
+  if (speed === 0) return 0;
+  const slope = Math.min(0.45, Math.max(-0.45, grade));
+
+  const cost = 155.4 * Math.pow(slope, 5) - 30.4 * Math.pow(slope, 4) - 43.3 * Math.pow(slope, 3) +
+    46.3 * Math.pow(slope, 2) + 19.5 * slope + 3.6;
+
+  return Number.isFinite(cost) && cost > 0 ? speed * cost / 3.6 : NaN;
+}
+
 export class TssCalculator {
   private static readonly TSS_MIN = 0;
   private static readonly TSS_MAX = 9999;
@@ -97,20 +108,28 @@ export class TssCalculator {
     const samples = input.samples.slice().sort((left, right) => left.duration - right.duration);
     const adjustedSpeed = samples.map(sample => {
       const speed = sample.speed;
-      if (!Number.isFinite(speed) || (speed as number) < 0) return NaN;
+
+      if (speed === undefined || speed === null || !Number.isFinite(speed) || speed < 0) return NaN;
       // A recorded stationary second remains zero even when grade is unavailable.
       if (speed === 0) return 0;
-      const grade = this.resolveSampleGrade(sample, speed as number);
+      const grade = this.resolveSampleGrade(sample, speed);
+
       if (grade === null) return NaN;
-      const cost = this.runningCostMinetti(this.clamp(grade, -0.45, 0.45));
-      // Cost is energy per distance. Equal-energy flat speed increases with cost.
-      return Number.isFinite(cost) && cost > 0 ? (speed as number) * cost / 3.6 : NaN;
+
+      return gradedRunningSpeed(speed, grade);
     });
     // Pace uses the same fourth-power normalization on the one-second grid as NP:
     // retain zeroes, require complete windows and restart at gaps or timer pauses.
     const normalizedGradedSpeed = calculateNormalizedPower(adjustedSpeed,
       samples.map(sample => sample.duration), input.timerEvents);
-    if (!Number.isFinite(normalizedGradedSpeed) || normalizedGradedSpeed < 0) return null;
+
+    return this.calculateNormalizedPaceTss(normalizedGradedSpeed, thresholdSpeed, durationSeconds);
+  }
+
+  /** @internal Apply the same range and physiological score to the native rolling result. */
+  static calculateNormalizedPaceTss(normalizedGradedSpeed: number | null, thresholdSpeed: number, durationSeconds: number): TssCalculationResult | null {
+    if (normalizedGradedSpeed === null || !Number.isFinite(normalizedGradedSpeed) || normalizedGradedSpeed < 0 ||
+      this.positive(thresholdSpeed) === null || this.positive(durationSeconds) === null) return null;
 
     const intensityFactor = normalizedGradedSpeed / thresholdSpeed;
     return this.applyRangeCheck({
@@ -319,17 +338,6 @@ export class TssCalculator {
     }
 
     return null;
-  }
-
-  private static runningCostMinetti(grade: number): number {
-    return (
-      155.4 * Math.pow(grade, 5) -
-      30.4 * Math.pow(grade, 4) -
-      43.3 * Math.pow(grade, 3) +
-      46.3 * Math.pow(grade, 2) +
-      19.5 * grade +
-      3.6
-    );
   }
 
   private static isFemale(gender?: string): boolean {

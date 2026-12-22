@@ -479,8 +479,7 @@ Calculated HR TSS excludes explicit timer pauses and readings inside them across
 gaps spanning a pause. Without timer events, existing elapsed-time integration remains in use; no pause is guessed from
 aggregate duration. Imported scores remain authoritative.
 
-Running pace TSS uses the corrected Minetti cost ratio, full eligible active duration, recorded zeros and complete
-30-second windows that restart at pauses and recording gaps. Pool FIT files preserve recorded HR, including gaps,
+Running pace TSS integrates Minetti cost over native speed and terrain support, retaining recorded stationary speed and complete 30-second windows that restart at pauses and recording gaps. The represented window union must cover at least 90% of both located active and resolved scoring duration. Pool FIT files preserve recorded HR, including gaps,
 instead of replacing it with lap averages. Multisport initial pauses are retained when session timing unambiguously
 corroborates the prior timer state.
 Adjacent FIT sessions keep their own recorded samples, and session zone durations follow FIT message IDs. Suunto

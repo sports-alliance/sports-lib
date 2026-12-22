@@ -782,7 +782,7 @@ export { EventUtilities } from '../src/events/utilities/event.utilities';
  * complete valid calibration continues to use Banister, with existing method priority and load exclusions unchanged.
  * FIT rejects a complete scoped HRR threshold below its exact six-boundary 50–100% reserve pattern with
  * `invalid-hr-calibration`; custom patterns remain eligible under existing rules and fallbacks are unchanged.
- * Running pace uses grade cost, full eligible duration and complete rolling windows retaining recorded zeros.
+ * Running pace integrates native speed and grade support using grade cost and complete rolling windows retaining recorded zeros. Their represented union must cover at least 90% of both located active and resolved scoring duration.
  * FIT pool imports retain recorded HR and gaps, single-lap data and unambiguous boundary lengths;
  * swim length endpoints respect chronological lap/session bounds, independently of active timer sampling limits.
  * Shared pool timestamps use elapsed endpoints only with consecutive-length corroboration; complete raw lap ranges

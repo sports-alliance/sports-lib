@@ -184,9 +184,7 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
     if (gradeAdjustmentSource !== undefined && gradeAdjustmentSource !== 'terrain' && gradeAdjustmentSource !== 'supplied') throw new RangeError('Invalid native grade adjustment source');
 
-    const tails = recording.calculationState.powerRollingTails;
-
-    if (tails !== undefined) {
+    for (const [metric, tails] of [['power', recording.calculationState.powerRollingTails], ['pace', recording.calculationState.paceRollingTails]] as const) if (tails !== undefined) {
       requireJSONArray(tails);
 
       let previousEnd = -Infinity;
@@ -194,7 +192,7 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
       for (const tail of tails) {
         requireJSONRecord(tail);
 
-        if (!validRollingTailWindow(tail, recording.timeline) || tail.start < previousEnd) throw new RangeError('Invalid native rolling power evidence');
+        if (!validRollingTailWindow(tail, recording.timeline) || tail.start < previousEnd) throw new RangeError(`Invalid native rolling ${metric} evidence`);
         previousEnd = tail.end;
       }
     }

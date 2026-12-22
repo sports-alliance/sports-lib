@@ -16,7 +16,7 @@ import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, legacyHeartRateScoringSamples } from './tss/hr-observation-coverage';
-import { normalizeIntervals, unblockedRollingTails } from './normalized-intervals';
+import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
@@ -25,7 +25,7 @@ import { generateNativeMovement, type NativeMovementGeneration, nativeGeographic
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
 import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
-import { activeRecordingDurationMs, activeRecordingSegments, inheritedTimerStops } from '../../activities/active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, inheritedTimerStops, locatedTimerStops } from '../../activities/active-recording-timeline';
 import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
@@ -325,12 +325,14 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordPowerRollingTails, refreshAttachedLapMovingTime } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordRollingTails, retainsDetachedPaceScore, refreshAttachedLapMovingTime } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
 import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, terrainGradeEnabled } from './native-terrain';
 import { createActivityUnitStreams } from './activity-unit-streams';
+import { runningPaceSupport } from './native-running-pace';
+import type { NativeMeasurementTiming } from './native-measurement-timing';
 import { nativeAdjustedSpeedFromGrade, nativeTerrainTimings, terrainSummaries } from './native-terrain-overlap';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
@@ -344,7 +346,6 @@ import { DataPowerWork } from '../../data/data.power-work';
 import {
   speedFromDistance,
   gradeFromDistance,
-  gradeSamplesForSpeed,
   adjustedSpeedFromGrade,
   intervalAverage,
   intervalValues,
@@ -383,7 +384,7 @@ import {
   normalizeDurabilityEvidenceValue
 } from '../../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence } from '../../data/data.three-dimensional-strain-evidence';
-import { TssCalculator, type TssCalculationResult } from './tss/tss-calculator';
+import { gradedRunningSpeed, TssCalculator, type TssCalculationResult } from './tss/tss-calculator';
 import { supportsCalculatedTrainingStressScore, supportsRunningPaceTrainingStressScore } from './tss/tss-eligibility';
 import {
   analyzeActivityDurability,
@@ -407,6 +408,7 @@ const SPEED_STREAM_STD_DEV_THRESHOLD_MAP = new Map<ActivityTypeGroup, number>([
 interface TssCandidate {
   result: TssCalculationResult | null;
   reason: TrainingStressScoreReason | null;
+  rollingTails?: readonly RollingTailWindow[];
 }
 
 export class ActivityUtilities {
@@ -437,6 +439,7 @@ export class ActivityUtilities {
 
   private static geoLibAdapter = new GeoLibAdapter();
   private static readonly MINIMUM_COMPUTED_POWER_TSS_COVERAGE_PERCENT = 80;
+  private static readonly MINIMUM_COMPUTED_PACE_TSS_COVERAGE_PERCENT = 90;
   private static readonly FTP_DURATION_SECONDS = 1200;
   private static readonly INTENSITY_FACTOR_DECIMALS = 3;
   private static readonly TRAINING_STRESS_SCORE_DECIMALS = 1;
@@ -2620,7 +2623,7 @@ export class ActivityUtilities {
       this.setCalculatedNormalizedPower(activity, computed);
       const inherited = normalization.tailWindows ? inheritedTimerStops(analysis.timing.sourceTiming, analysis.bounds).sort((a, b) => a - b) : [];
 
-      recordPowerRollingTails(activity, normalization.tailWindows ? unblockedRollingTails(normalization.tailWindows, inherited) : []);
+      recordRollingTails(activity, 'power', normalization.tailWindows ? unblockedRollingTails(normalization.tailWindows, inherited) : []);
     }
 
     return computed;
@@ -2808,76 +2811,27 @@ export class ActivityUtilities {
   }
 
   private static calculatePaceTss(activity: ActivityInterface,
-    functionalThresholdPace = this.resolveFunctionalThresholdPace(activity)): TssCandidate {
-    if (functionalThresholdPace === null) {
-      return { result: null, reason: 'missing-pace-inputs' };
-    }
+    functionalThresholdPace = this.resolveFunctionalThresholdPace(activity), speedTiming?: NativeMeasurementTiming): TssCandidate {
+    if (functionalThresholdPace === null) return { result: null, reason: 'missing-pace-inputs' };
+    const support = runningPaceSupport(activity, speedTiming);
 
-    const speedSamples = this.getStreamSamplesByDuration(activity, DataSpeed.type);
-    if (!speedSamples.length) {
-      return { result: null, reason: 'missing-pace-inputs' };
-    }
+    if (!support?.intervals.length) return { result: null, reason: 'missing-pace-inputs' };
+    const scoring = resolvedScoringTiming(activity, support.timing.activeDurationMs);
 
-    const enableHeuristicFallbacks = activity.parseOptions?.tss?.enableHeuristicFallbacks ?? true;
-    const speedStream = activity.getStream(DataSpeed.type);
-    const gradesAtSpeedTimes = (type: string): Map<number, number> => {
-      const result = new Map<number, number>();
-      if (activity.hasStreamData(type)) {
-        gradeSamplesForSpeed(speedStream, activity.getStream(type)).forEach((grade, second) => {
-          if (typeof grade === 'number' && Number.isFinite(grade)) result.set(second, grade / 100);
-        });
-      }
-      return result;
-    };
-    const gradeSmoothByDuration = gradesAtSpeedTimes(DataGradeSmooth.type);
-    const gradeByDuration = gradesAtSpeedTimes(DataGrade.type);
-    const verticalSamples = this.getStreamSamplesByDuration(activity, DataVerticalSpeed.type);
-    const verticalByDuration = new Map<number, number>(verticalSamples.map(sample => [sample.duration, sample.value]));
+    if (!(scoring.seconds > 0)) return { result: null, reason: 'missing-pace-inputs' };
 
-    const samples = speedSamples
-      .map(sample => {
-        const speed = sample.value;
-        const verticalSpeed = verticalByDuration.get(sample.duration);
+    const intervals = support.intervals.map(interval => ({ ...interval, sample: {
+      ...interval.sample, value: gradedRunningSpeed(interval.sample.value!, interval.grade)
+    } }));
 
-        let grade = gradeSmoothByDuration.get(sample.duration);
-        if (grade === undefined) {
-          grade = gradeByDuration.get(sample.duration);
-        }
-        if (grade === undefined && verticalSpeed !== undefined && speed > 0) {
-          grade = verticalSpeed / speed;
-        }
-        if (grade === undefined && speed === 0) grade = 0;
-        if (grade === undefined) {
-          if (!enableHeuristicFallbacks) {
-            return null;
-          }
-          grade = 0;
-        }
+    const stops = [...new Set([...locatedTimerStops(activity), ...support.inheritedStops])].sort((a, b) => a - b);
+    const rolling = normalizeIntervals(intervals, stops);
 
-        return {
-          duration: sample.duration,
-          speed,
-          grade,
-          verticalSpeed: verticalSpeed === undefined ? null : verticalSpeed
-        };
-      })
-      .filter(
-        (sample): sample is { duration: number; speed: number; grade: number; verticalSpeed: number | null } =>
-          sample !== null
-      );
+    if (!meetsCoverageRequirement(rolling.representedDurationMs, support.timing.activeDurationMs, scoring, this.MINIMUM_COMPUTED_PACE_TSS_COVERAGE_PERCENT))
+      return { result: null, reason: 'calculation-unavailable' };
+    const result = TssCalculator.calculateNormalizedPaceTss(rolling.value, functionalThresholdPace, scoring.seconds);
 
-    const durationSeconds = resolvedScoringDuration(activity);
-
-    if (!samples.length || samples.length !== speedSamples.length || !(durationSeconds > 0)) {
-      return { result: null, reason: 'missing-pace-inputs' };
-    }
-
-    return this.calculatedTssCandidate(TssCalculator.calculatePaceTss({
-      totalDurationWithoutPauses: durationSeconds,
-      functionalThresholdPace,
-      samples,
-      timerEvents: activity.getAllEvents()
-    }));
+    return { ...this.calculatedTssCandidate(result), rollingTails: result ? unblockedRollingTails(rolling.tailWindows ?? [], support.inheritedStops) : undefined };
   }
 
   private static calculateSwimPaceTss(activity: ActivityInterface, thresholdSwimSpeed: number | null, nativeAverage?: number | null): TssCandidate {
@@ -2951,14 +2905,14 @@ export class ActivityUtilities {
    */
   public static evaluateTrainingStressScore(activity: ActivityInterface): TrainingStressScoreEvaluations {
     const timerSupport = prepareTimerCalculation(activity);
-    const result = this.evaluateTrainingStressScoreFromCurrentInputs(activity, true);
+    const { evaluations } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, true);
     recordTimerCalculation(activity, timerSupport);
 
-    return result;
+    return evaluations;
   }
 
   private static evaluateTrainingStressScoreFromCurrentInputs(activity: ActivityInterface, refreshCalculatedPower = false,
-    calibration?: TrainingStressScoreCalibration, powerIntervalsForActivity?: PowerIntervals | null, heart?: HeartRateRecording | null, nativeSwimAverage?: number | null): TrainingStressScoreEvaluations {
+    calibration?: TrainingStressScoreCalibration, powerIntervalsForActivity?: PowerIntervals | null, heart?: HeartRateRecording | null, nativeSwimAverage?: number | null, speedTiming?: NativeMeasurementTiming) {
     const walking = [
       ActivityTypes.Walking,
       ActivityTypes.IndoorWalking,
@@ -2973,7 +2927,7 @@ export class ActivityUtilities {
     if (imported) {
       if (!calibration) trainingStressScoreEvaluations.set(activity, imported);
 
-      return imported;
+      return { evaluations: imported, paceTails: undefined };
     }
     if (refreshCalculatedPower) {
       const invalidated = this.invalidateCalculatedPower(activity);
@@ -3057,7 +3011,8 @@ export class ActivityUtilities {
       ? this.resolveThresholdSwimSpeed(activity) ?? calibration?.thresholdSwimSpeed ?? null : null;
     const paceCandidate = needsPace ? swimming
       ? this.calculateSwimPaceTss(activity, swimThreshold, nativeSwimAverage) : running ? this.calculatePaceTss(activity,
-        this.resolveFunctionalThresholdPace(activity) ?? calibration?.thresholdRunningSpeed ?? null) : null : null;
+        this.resolveFunctionalThresholdPace(activity) ?? calibration?.thresholdRunningSpeed ?? null, speedTiming) : null : null;
+
     const pace = paceCandidate?.result ?? null;
     const metCandidate = eligible ? this.calculateMetTss(activity, calibration?.bodyMassKg) : null;
     const met = metCandidate?.result ?? null;
@@ -3110,7 +3065,8 @@ export class ActivityUtilities {
       this.updatePowerOutputsFromPowerTss(activity, automatic);
     }
     if (!calibration) trainingStressScoreEvaluations.set(activity, result);
-    return result;
+
+    return { evaluations: result, paceTails: automatic?.calculationMethod === TrainingStressScoreMethod.PACE ? paceCandidate?.rollingTails : undefined };
   }
 
   /** Independent imported scores can be read without committing any calculation state. */
@@ -3170,7 +3126,8 @@ export class ActivityUtilities {
     // Most consumers have no saved fallbacks. Reuse their file-only result rather
     // than traversing HR/power samples a second time for the same inputs.
     if (cached.automatic.provenance === 'imported' || Object.values(calibration).every(value => value === undefined)) return cached;
-    return this.evaluateTrainingStressScoreFromCurrentInputs(activity, false, calibration);
+
+    return this.evaluateTrainingStressScoreFromCurrentInputs(activity, false, calibration).evaluations;
   }
 
   /** Evaluate a consumer's independent CSS (metres/second) using cached parse-time
@@ -3233,10 +3190,13 @@ export class ActivityUtilities {
     activity.addStat(new DataTrainingStressScoreMethod(method));
   }
 
-  private static generateTrainingStressScore(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, nativeSwimAverage?: number | null): void {
+  private static generateTrainingStressScore(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, nativeSwimAverage?: number | null, speedTiming?: NativeMeasurementTiming): void {
     // A cached disposal read may describe the former recording. Reevaluate the
     // current inputs on generation; the evaluator preserves independent scores.
-    const result = this.evaluateTrainingStressScoreFromCurrentInputs(activity, false, undefined, power, heart, nativeSwimAverage).automatic;
+    const { evaluations, paceTails } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, false, undefined, power, heart, nativeSwimAverage, speedTiming);
+    const result = evaluations.automatic;
+
+    if (retainsDetachedPaceScore(activity)) return;
     // A failed recalculation must remove a previous calculated result, including its method.
     if (result.score === null || result.method === null) {
       activity.removeStat(DataTrainingStressScore.type);
@@ -3247,6 +3207,8 @@ export class ActivityUtilities {
     if (result.provenance !== 'imported' || !activity.getStat(DataTrainingStressScore.type)) activity.addStat(new DataTrainingStressScore(result.score));
 
     if (activity.getStat(DataTrainingStressScoreMethod.type)?.getValue() !== result.method) this.setTrainingStressScoreMethod(activity, result.method);
+
+    if (paceTails) recordRollingTails(activity, 'pace', paceTails);
   }
 
   /**
@@ -4133,7 +4095,7 @@ export class ActivityUtilities {
     }
 
     // Training Stress Score (priority: POWER -> HR -> PACE/SWIM_PACE -> MET)
-    this.generateTrainingStressScore(activity, power, heart, speedSummary?.average);
+    this.generateTrainingStressScore(activity, power, heart, speedSummary?.average, speed?.timing);
 
     // Battery Consumption Avg
     if (!activity.getStat(DataBatteryConsumption.type) && activity.hasStreamData(DataBatteryCharge.type)) {

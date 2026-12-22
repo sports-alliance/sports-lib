@@ -30,6 +30,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { EventImporterFIT } from '../adapters/importers/fit/fit-importer';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { Stream } from '../../streams/stream';
+import { nativeMeasurementTiming, type NativeMeasurementInterval } from './native-measurement-timing';
+import { isNativeStream } from '../../streams/stream-internal';
+import { inheritedTimerStops, locatedTimerStops } from '../../activities/active-recording-timeline';
+import { recordingTimeline } from '../../activities/activity-recording-timeline';
+import { resolvedScoringTiming } from './tss/scoring-duration';
 
 const creator = new Creator('test');
 
@@ -203,6 +209,106 @@ function calculateEnergyCostCorrectedPaceTss(
   if (!means.length) return null;
   const normalizedGradedSpeed = Math.pow(means.reduce((sum, speed) => sum + speed ** 4, 0) / means.length, 0.25);
   return 100 * durationSeconds / 3600 * (normalizedGradedSpeed / thresholdSpeed) ** 2;
+}
+
+/** Independently partition the native fixture clocks, then integrate each
+ * complete window directly. This checks the production overlap and rolling
+ * implementation without using either in the reference calculation. */
+function calculateNativePaceReference(activity: ActivityInterface, threshold: number): number | null {
+  const speed = activity.getStream(DataSpeed.type);
+
+  if (!isNativeStream(speed)) throw new Error('Expected native speed evidence');
+  const timing = nativeMeasurementTiming(activity, speed, undefined, value => value >= 0);
+
+  const layers = [DataGradeSmooth.type, DataGrade.type, DataVerticalSpeed.type].map(type => {
+    const stream = activity.getAllStreams().find(item => item.type === type);
+
+    return stream && isNativeStream(stream) ? nativeMeasurementTiming(activity, stream) : undefined;
+  });
+
+  const bins = layers.map(layer => layer?.intervals ?? []);
+  const boundaries = [...new Set([timing.intervals, ...bins].flatMap(intervals => intervals.flatMap(interval => [interval.start, interval.end])))].sort((a, b) => a - b);
+  const stops = locatedTimerStops(activity, timing.sourceTiming), clock = recordingTimeline(activity);
+
+  const find = (intervals: readonly NativeMeasurementInterval[], time: number) => {
+    let left = 0, right = intervals.length;
+
+    while (left < right) {
+      const middle = (left + right) >>> 1;
+
+      if (intervals[middle].end <= time) left = middle + 1;
+      else right = middle;
+    }
+
+    return intervals[left]?.start <= time ? intervals[left] : undefined;
+  };
+
+  const runs: { start: number; end: number; value: number; rate: NativeMeasurementInterval; layer: number; terrainRun?: number }[][] = [];
+  const used = new Set<number>();
+
+  for (let index = 1; index < boundaries.length; index++) {
+    const start = boundaries[index - 1], end = boundaries[index], rate = find(timing.intervals, start);
+
+    if (!rate) continue;
+    const mps = rate.sample.value!, layer = mps === 0 ? -1 : bins.findIndex(intervals => !!find(intervals, start));
+    const terrain = layer < 0 ? undefined : find(bins[layer], start);
+
+    if (mps > 0 && !terrain && activity.parseOptions?.tss?.enableHeuristicFallbacks === false) continue;
+    const grade = mps === 0 || !terrain ? 0 : Math.max(-0.45, Math.min(0.45, terrain.sample.value! / (layer === 2 ? mps : 100)));
+    const cost = 3.6 + grade * (19.5 + grade * (46.3 + grade * (-43.3 + grade * (-30.4 + 155.4 * grade))));
+    const lastRun = runs[runs.length - 1];
+    const prior = lastRun?.[lastRun.length - 1];
+
+    if (!prior || prior.end !== start || prior.rate.run !== rate.run || layer >= 0 && prior.layer === layer && prior.terrainRun !== terrain?.run) runs.push([]);
+    runs[runs.length - 1].push({ start, end, value: mps * cost / 3.6, rate, layer, terrainRun: terrain?.run });
+
+    if (layer >= 0) used.add(layer);
+  }
+
+  for (const layer of used) stops.push(...inheritedTimerStops(layers[layer]?.sourceTiming, clock));
+  let fourth = 0, count = 0, represented = 0;
+
+  for (const run of runs) {
+    const first = run[0].start, last = run[run.length - 1].end;
+    let edge = first, cursor = 0;
+
+    for (let scheduled = first + 30000; ; scheduled += 1000) {
+      let end = scheduled;
+
+      if (end > last) {
+        const shortfall = end - last, period = run[run.length - 1].rate.periodMs;
+        const originals = new Map(run.map(piece => [piece.rate.sample.id, piece.rate]));
+        const rows = [...originals.values()], records = rows.flatMap(row => row.sample.evidence?.sourceRecordId === undefined ? [] : [row.sample.evidence.sourceRecordId]);
+
+        if (scheduled === first + 30000 || shortfall > 5 || shortfall >= period / 2 || stops.some(stop => stop >= last && stop <= end) ||
+          rows.some(row => !['recorded', 'edited'].includes(row.sample.origin) || row.sample.evidence?.timestampEdited || Math.max(row.periodMs, period) >= 1.5 * Math.min(row.periodMs, period)) ||
+          new Set(records).size !== records.length || rows.length !== Math.round((end - first) / period)) break;
+        end = last;
+      }
+
+      const start = end - 30000;
+      let weighted = 0;
+
+      while (cursor < run.length && run[cursor].end <= start) cursor++;
+
+      for (let index = cursor; index < run.length && run[index].start < end; index++) {
+        const piece = run[index];
+        weighted += piece.value * (Math.min(end, piece.end) - Math.max(start, piece.start));
+      }
+
+      fourth += (weighted / 30000) ** 4;
+      count++;
+      edge = end;
+
+      if (edge === last) break;
+    }
+
+    represented += edge - first;
+  }
+
+  const duration = resolvedScoringTiming(activity, timing.activeDurationMs).seconds;
+
+  return count && 10 * represented >= 9 * Math.max(timing.activeDurationMs, duration * 1000) ? duration / 36 * Math.sqrt(fourth / count) / threshold ** 2 : null;
 }
 
 function removeStreamIfPresent(activity: ActivityInterface, streamType: string): void {
@@ -897,16 +1003,15 @@ describe('Training Stress Score integration', () => {
     expect(current?.trainingStressScore).toBeCloseTo(expected as number, 8);
     const persisted = recomputeFixtureWithPaceTss(activity, thresholdSpeed);
     if (!completeTerrain) {
-      // The strict integration policy requires terrain for every speed observation. Sparse grade
-      // no longer invents flat slope without supported terrain to satisfy that policy.
+      // The compatibility grid is sparse even though the native intervals meet the rolling coverage gate.
       expect(samples.length).toBeLessThan(getFiniteStreamSamples(activity, DataSpeed.type).length);
-      expect(persisted).toBeUndefined();
-      expect(activity.getStat(DataTrainingStressScoreMethod.type)).toBeUndefined();
-      expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.reasons).toContain('missing-pace-inputs');
-      return;
     }
+
+    const nativeExpected = calculateNativePaceReference(activity, thresholdSpeed);
+
+    expect(nativeExpected).not.toBeNull();
     expect(activity.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(TrainingStressScoreMethod.PACE);
-    expect(persisted).toBeCloseTo(expected as number, 1);
+    expect(persisted).toBeCloseTo(nativeExpected!, 1);
   });
 
   it.each([ActivityTypes.Running, ActivityTypes.TrailRunning, ActivityTypes.Treadmill, ActivityTypes.TrackAndField])(
@@ -940,6 +1045,68 @@ describe('Training Stress Score integration', () => {
     activity.addStat(new DataWeight(70));
     expect(ActivityUtilities.evaluateTrainingStressScore(activity).automatic).toMatchObject({ method: 'MET', score: 9,
       reasons: expect.arrayContaining(['calculation-unavailable']) });
+  });
+
+  it.each([60000, 60001])('uses the represented native rolling union at the exact pace coverage gate (%s ms)', duration => {
+    const activity = new Activity(new Date(0), new Date(duration), ActivityTypes.Running, creator, new ActivityParsingOptions({
+      tss: { enableHeuristicFallbacks: false, overrides: { functionalThresholdPace: 3 } } }));
+
+    activity.addStream(Stream.fromSamples(DataSpeed.type, [{ time: 54000, value: 3,
+      evidence: { interval: { direction: 'ending', durationMs: 54000 } } }]));
+    activity.addStream(Stream.fromSamples(DataGradeSmooth.type, [{ time: 0, value: 0,
+      evidence: { interval: { direction: 'starting', durationMs: 54000 } } }]));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const expected = duration === 60000 ? 1.7 : null;
+
+    for (const result of [activity, activity.clone(), EventImporterJSON.getActivityFromJSON(activity.toJSON())]) {
+      ActivityUtilities.getTrainingStressScoreEvaluations(result);
+      const pace = ActivityUtilities.evaluateTrainingStressScoreWithCalibration(result, { thresholdRunningSpeed: 3 }).runningPace;
+      expect(pace).toMatchObject({ score: expected, method: expected === null ? null : 'PACE' });
+      const stream = result.getStream(DataSpeed.type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native speed evidence');
+      expect(stream.getSamples()).toHaveLength(1);
+    }
+  });
+
+  it('keeps stationary speed support independent of structural gaps in unused grade', () => {
+    const activity = new Activity(new Date(0), new Date(60000), ActivityTypes.Running, creator, new ActivityParsingOptions({
+      tss: { enableHeuristicFallbacks: false, overrides: { functionalThresholdPace: 3 } } }));
+
+    activity.addStream(Stream.fromSamples(DataSpeed.type, [{ time: 0, value: 0,
+      evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+    activity.addStream(Stream.fromSamples(DataGradeSmooth.type, [0, 20000].map(time => ({ time, value: 10,
+      evidence: { interval: { direction: 'starting' as const, durationMs: time === 0 ? 20000 : 40000 } } })),
+      { discontinuities: [{ start: 20000, end: 20000 }] }));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    expect(activity.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe('PACE');
+    expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
+  });
+
+  it.each([0, 1, 5, 6])('retains the actual terminal pace-window evidence through a selective reopen (%s ms)', shortfall => {
+    const end = 31000 - shortfall;
+
+    const activity = new Activity(new Date(0), new Date(end), ActivityTypes.Running, creator, new ActivityParsingOptions({
+      tss: { overrides: { functionalThresholdPace: 1 } } }));
+
+    activity.addStream(Stream.fromSamples(DataSpeed.type, Array.from({ length: 31 }, (_, second) => ({ time: second * 1000, value: second < 30 ? 1 : 4 }))));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const tail = shortfall === 1 || shortfall === 5;
+    const expected = tail ? [{ start: 0, end, scheduledEnd: 31000 }] : [];
+    const wire = activity.toJSON();
+    expect(wire.recording?.calculationState?.paceRollingTails).toEqual(expected);
+    const selected = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+
+    if (!(selected instanceof Activity)) throw new Error('Expected activity');
+    const before = selected.getStat(DataTrainingStressScore.type)?.getValue();
+    expect(before).toBeDefined();
+    selected.editAndRecalculate(() => selected.addEvent(new DataStopEvent(end / 1000)));
+    expect(selected.getStat(DataTrainingStressScore.type)?.getValue()).toBe(tail ? undefined : before);
+
+    if (tail) {
+      wire.recording!.calculationState!.paceRollingTails = [];
+      expect(() => EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }))).toThrow('Invalid native rolling pace evidence');
+    }
   });
 
   it('keeps TSS unset when no method inputs are available', () => {

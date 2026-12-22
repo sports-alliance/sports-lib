@@ -18,7 +18,7 @@ import { Lap } from '../../laps/lap';
 import { LapTypes } from '../../laps/lap.types';
 import { ActivityUtilities } from './activity.utilities';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
-import { TssCalculator } from './tss/tss-calculator';
+import { runningPaceSupport } from './native-running-pace';
 import {
   adjustedSpeedFromGrade,
   gradeFromDistance,
@@ -437,7 +437,7 @@ describe('distance interval evidence', () => {
     expect(grade.getData().filter(Number.isFinite)).toHaveLength(30);
   });
 
-  it('does not manufacture dense speed samples to satisfy pace-TSS coverage', () => {
+  it('uses supported sparse speed intervals without manufacturing dense samples for pace TSS', () => {
     const distance = Array.from({ length: 61 }, (_, i) => (i % 2 === 0 ? i * 3 : null));
     const a = make(distance);
     a.type = ActivityTypes.Running;
@@ -451,7 +451,8 @@ describe('distance interval evidence', () => {
     gradeFromDistance(a, distance, Array(61).fill(0), false).forEach(stream => a.addStream(stream));
     ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
     expect(a.getStreamData('Speed').filter(Number.isFinite)).toHaveLength(30);
-    expect(value(a, 'Training Stress Score')).toBeUndefined();
+    expect(value(a, 'Training Stress Score Method')).toBe('PACE');
+    expect(value(a, 'Training Stress Score')).toBe(1.7);
     expect(a.getStreamData('Distance')).toEqual(distance);
   });
 
@@ -476,18 +477,14 @@ describe('distance interval evidence', () => {
         }
       )
     );
-    const calculate = jest.spyOn(TssCalculator, 'calculatePaceTss');
-    try {
-      ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
-      const input = calculate.mock.calls[0][0];
-      expect(input.samples).toHaveLength(60);
-      expect(input.samples[29]).toMatchObject({ duration: 30, speed: 3, grade: -0.1 });
-      expect(input.samples[30]).toMatchObject({ duration: 31, speed: 3, grade: 0.1 });
-      expect(input.samples[59]).toMatchObject({ duration: 60, speed: 3, grade: 0.1 });
-      expect(value(a, 'Training Stress Score Method')).toBe('PACE');
-    } finally {
-      calculate.mockRestore();
-    }
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+    const support = runningPaceSupport(a)!.intervals;
+    expect(support).toHaveLength(60);
+    expect(support[29]).toMatchObject({ start: 29000, end: 30000, sample: { time: 30000, value: 3 }, grade: -0.1 });
+    expect(support[30]).toMatchObject({ start: 30000, end: 31000, sample: { time: 31000, value: 3 }, grade: 0.1 });
+    expect(support[59]).toMatchObject({ start: 59000, end: 60000, sample: { time: 60000, value: 3 }, grade: 0.1 });
+    expect(value(a, 'Training Stress Score Method')).toBe('PACE');
+    expect(value(a, 'Training Stress Score')).toBe(2.6);
   });
 
   it.each([

@@ -71,7 +71,7 @@ describe('file-only training stress evaluations', () => {
     const activity = walk(ActivityTypes.Running);
     activity.addStat(new DataTrainingStressScore(42));
     const calculators = [jest.spyOn(TssCalculator, 'calculatePowerTss'), jest.spyOn(TssCalculator, 'calculateHrTss'),
-      jest.spyOn(TssCalculator, 'calculatePaceTss'), jest.spyOn(TssCalculator, 'calculateSwimTss'),
+      jest.spyOn(TssCalculator, 'calculatePaceTss'), jest.spyOn(TssCalculator, 'calculateNormalizedPaceTss'), jest.spyOn(TssCalculator, 'calculateSwimTss'),
       jest.spyOn(TssCalculator, 'calculateMetTss')];
     activity.addStat(new DataFTP(200)); activity.addStat(new DataPowerNormalized(200));
     activity.addStat(new DataEnergy(210)); activity.addStat(new DataWeight(70));

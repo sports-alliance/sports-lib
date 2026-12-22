@@ -1278,14 +1278,11 @@ JSON schemas, evaluation fields and reason codes remain unchanged.
 
 PACE TSS (running/trail groups):
 
-- Uses Minetti running-cost grade adjustment, then NP-like complete rolling 30-second/4th-power normalization.
-- Uphill increases equivalent flat speed; moderate downhill lowers it, while steep downhill follows the model's
-  increasing braking cost within the existing grade limits.
-- Recorded zero speed remains valid. Invalid readings, recording gaps and explicit timer boundaries reset the window;
-  paused readings and incomplete windows contribute no normalized-speed window. Without a complete window, pace is
-  unavailable and the existing eligible fallback order applies. An all-zero complete window can produce valid zero TSS.
-- The full eligible active duration supplies the duration factor; it is not the timestamp of the last positive-speed
-  reading. Explicit timer events identify pauses; aggregate duration does not invent the location of a recording gap.
+- Uses actual native horizontal-speed support, including subsecond observations and supported ending intervals from cumulative movement. At each overlap, Grade Smooth takes precedence over Grade, then observed vertical speed divided by positive horizontal speed, then flat terrain when heuristic fallback is enabled.
+- Applies Minetti running cost with grade clamped to ±45%, then complete rolling 30-second/4th-power normalization at one-second cadence. Uphill increases equivalent flat speed; moderate downhill lowers it, while steep downhill follows the model's increasing braking cost.
+- Recorded zero speed remains valid without terrain. A positive-speed interval missing eligible terrain interrupts support when heuristic fallback is disabled. Invalid readings, recording gaps and timer boundaries reset the rolling run. A qualified final window can use the same precisely supported shift of at most 5 ms as normalized power; the represented union counts shared support once.
+- Running pace is eligible only when the union of complete represented windows covers at least **90%** of both located active duration and the independently resolved scoring duration. The exact scoring duration supplies the full duration factor. Incomplete support uses the existing eligible fallback order, including when heuristic fallback is disabled. An all-zero complete and eligible recording can produce valid zero TSS.
+- Generated native pace scores retain eligible terminal-window evidence through selection so a timer-only stop change invalidates them only when it can affect the rolling calculation. Private physiological calibration remains absent from JSON.
 
 ```text
 Cost(g) = 155.4*g^5 - 30.4*g^4 - 43.3*g^3 + 46.3*g^2 + 19.5*g + 3.6

@@ -124,6 +124,40 @@ it('uses independent supplied summary-only lap speeds without track precomputati
   expect(a.hasStreamData(DataSpeed.type)).toBe(false);
 });
 
+it('weights only eligible summary-only lap averages and retains independent maxima through regeneration', async () => {
+  const laps = [lap(10, [], `<DistanceMeters>0</DistanceMeters><MaximumSpeed>0</MaximumSpeed>${average(0)}`),
+    lap(20, [], '<DistanceMeters>100</DistanceMeters><MaximumSpeed>3</MaximumSpeed>', 10),
+    lap(30, [], `<DistanceMeters>60</DistanceMeters>${average(2)}`, 30)];
+
+  const a = await importActivity(laps, '', undefined, 'Swimming');
+  const selected = await importActivity(laps, '', [DataHeartRate.type], 'Swimming');
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+  for (const candidate of [a, selected, restored]) {
+    if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+
+    for (const events of [[], [new DataStopEvent(5), new DataStartEvent(10)], []]) {
+      candidate.editAndRecalculate(() => candidate.setAllEvents(events));
+      expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(1.5);
+      expect(candidate.getStat(DataSpeedMax.type)?.getValue()).toBe(3);
+      expect(candidate.getStat(DataMovingTime.type)).toBeUndefined();
+      expect(candidate.hasStreamData(DataSpeed.type)).toBe(false);
+      expect(candidate.getLaps()[1].getStat(DataSpeedAvg.type)).toBeUndefined();
+      expect(candidate.getLaps()[2].getStat(DataSpeedMax.type)).toBeUndefined();
+      expect(isGeneratedStat(candidate, DataSpeedAvg.type)).toBe(true);
+    }
+  }
+
+  const supplied = await importActivity(laps, `<MaximumSpeed>0</MaximumSpeed>${average(0)}`);
+
+  expect(supplied.getStat(DataSpeedAvg.type)?.getValue()).toBe(0);
+  expect(supplied.getStat(DataSpeedMax.type)?.getValue()).toBe(0);
+  const maximumOnly = await importActivity([lap(10, [], '<MaximumSpeed>3</MaximumSpeed>'), lap(10, [], '', 10)]);
+
+  expect(maximumOnly.getStat(DataSpeedAvg.type)).toBeUndefined();
+  expect(maximumOnly.getStat(DataSpeedMax.type)?.getValue()).toBe(3);
+});
+
 it.each([DataSpeed.type, DataHeartRate.type])('preserves independent zero distance without native counters in %p selection', async selected => {
   const points = [0, 1, 2].map(seconds => `<Trackpoint><Time>${time(seconds)}</Time><HeartRateBpm><Value>120</Value></HeartRateBpm><Extensions><ae:TPX><ae:Speed>2</ae:Speed></ae:TPX></Extensions></Trackpoint>`);
   const a = await importActivity([lap(2, points)], '<DistanceMeters>0</DistanceMeters>', [selected]);

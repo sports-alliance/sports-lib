@@ -68,27 +68,36 @@ export function nativeMovingSeconds(speed: NativeSpeedRecording, threshold: numb
   return secondsFromMilliseconds(activeRecordingDurationMs(runs));
 }
 
-/** The TCX summary-only fallback has no sample clock to infer. Weight complete
- * independent lap averages by their exact supplied timers. Selective recordings
- * with original movement never acquire this source association. */
+/** The TCX summary-only fallback has no sample clock to infer. Weight eligible
+ * independent lap averages by their exact supported timers and retain maxima
+ * independently. Selective recordings with original movement never acquire
+ * this source association. */
 export function hydrateSummaryOnlySpeed(activity: ActivityInterface): void {
   if (!hasSummaryOnlySpeedSource(activity)) return;
   const types = new Set(activity.getAllStreams().map(stream => stream.type));
 
   if (types.has(DataSpeed.type) || types.has(DataDistance.type) || types.has(DataLatitudeDegrees.type) && types.has(DataLongitudeDegrees.type)) return;
-  const laps = activity.getLaps();
-  const supplied = (type: string) => laps.map(lap => !isGeneratedStat(lap, type) ? lap.getStat<number>(type)?.getValue() : undefined);
-  const averages = supplied(DataSpeedAvg.type), maxima = supplied(DataSpeedMax.type);
-  const durations = laps.map(lap => lap.getTimer()?.getValue());
+  const needAverage = !activity.getStat(DataSpeedAvg.type), needMaximum = !activity.getStat(DataSpeedMax.type);
 
-  if (!activity.getStat(DataSpeedAvg.type) && averages.length && averages.every(value => value !== undefined) && durations.every(value => value !== undefined && value > 0)) {
-    const total = durations.reduce<number>((sum, value) => shiftRecordingTime(sum, value!), 0);
-    const weighted = new CompensatedSum();
+  if (!needAverage && !needMaximum) return;
+  const weighted = new CompensatedSum();
+  let total = 0, maximum: number | undefined;
 
-    averages.forEach((value, index) => weighted.add(value! * durations[index]!));
-    addGeneratedStat(activity, new DataSpeedAvg(weighted.value / total));
+  for (const lap of activity.getLaps()) {
+    const average = lap.getStat<number>(DataSpeedAvg.type)?.getValue(), timer = lap.getTimer()?.getValue();
+    const peak = lap.getStat<number>(DataSpeedMax.type)?.getValue();
+
+    if (needAverage && average !== undefined && Number.isFinite(average) && average >= 0 && !isGeneratedStat(lap, DataSpeedAvg.type) &&
+      timer !== undefined && Number.isFinite(timer) && timer > 0) {
+      weighted.add(average * timer);
+      total = shiftRecordingTime(total, timer);
+    }
+
+    if (needMaximum && peak !== undefined && Number.isFinite(peak) && peak >= 0 && !isGeneratedStat(lap, DataSpeedMax.type))
+      maximum = Math.max(maximum ?? 0, peak);
   }
 
-  if (!activity.getStat(DataSpeedMax.type) && maxima.length && maxima.every(value => value !== undefined))
-    addGeneratedStat(activity, new DataSpeedMax(maxima.reduce<number>((maximum, value) => Math.max(maximum, value!), 0)));
+  if (total > 0) addGeneratedStat(activity, new DataSpeedAvg(weighted.value / total));
+
+  if (maximum !== undefined) addGeneratedStat(activity, new DataSpeedMax(maximum));
 }

@@ -7,6 +7,8 @@ import { LapTypes } from '../../laps/lap.types';
 import { Creator } from '../../creators/creator';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
+import { DataGradeAdjustedPaceMin } from '../../data/data.grade-adjusted-pace-min';
+import { DataGradeAdjustedSpeedMax } from '../../data/data.grade-adjusted-speed-max';
 import type { NativeSample } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { isNativeStream } from '../../streams/stream-internal';
@@ -581,5 +583,59 @@ it.each(['Distance', 'Latitude'])('keeps independently measured speed adjustment
     expect(result.getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(5.88);
     expect(result.getLaps()[0].getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(5.88);
     expect(result.hasStaleCalculations()).toBe(false);
+  }
+});
+
+it('recalculates the comparison pace from measured speed while retaining supplied adjusted speed and statistics', () => {
+  const activity = make(6), rows = counter(6).map(({ time }) => ({ time, value: 3 }));
+  activity.addStream(Stream.fromSamples('Speed', rows));
+  activity.addStream(Stream.fromSamples('Grade Adjusted Speed', rows.map(row => ({ ...row, value: 4 }))));
+  activity.addStat(new DataGradeAdjustedPaceMin(191.125));
+  const lap = new Lap(new Date(0), new Date(6000), 1, LapTypes.Manual);
+  lap.addStat(new DataGradeAdjustedSpeedMax(5.125));
+  activity.addLap(lap);
+  generate(activity);
+  const supplied = samples(activity, 'Grade Adjusted Speed');
+  const speed = activity.getStream('Speed');
+
+  if (!isNativeStream(speed)) throw new Error('Expected native speed');
+  expect(activity.getStat('Average Grade Adjusted Pace')?.getValue()).toBe(250);
+  activity.editAndRecalculate(() => speed.replaceSamples!(speed.getSamples().map(row => ({ ...row, value: 5 }))));
+
+  for (const result of [activity, reopen(activity)]) {
+    expect(samples(result, 'Grade Adjusted Speed')).toEqual(supplied);
+    expect(result.getStat('Average Grade Adjusted Speed')?.getValue()).toBe(4);
+    expect(result.getStat('Average Grade Adjusted Pace')?.getValue()).toBe(200);
+    expect(result.getStat('Minimum Grade Adjusted Pace')?.getValue()).toBe(191.125);
+    expect(result.getLaps()[0].getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(5.125);
+    expect(result.getLaps()[0].getStat('Average Grade Adjusted Pace')?.getValue()).toBe(200);
+  }
+});
+
+it.each(['Latitude', 'Distance'])('retains detached adjusted intervals when a pause and unrelated %s edit are batched', type => {
+  const source = make(6), rows = counter(6).map(({ time }) => ({ time, value: 4 }));
+  source.addStream(Stream.fromSamples('Speed', rows));
+  source.addStream(Stream.fromSamples('Distance', counter(6)));
+  source.addStream(Stream.fromSamples('Grade Smooth', rows.map((row, index) => ({ ...row, value: index === 1 ? 10 : 0 }))));
+  generate(source);
+  const batch = reopen(source, ['Speed', 'Grade Adjusted Speed', 'Distance']), sequential = batch.clone();
+
+  const change = (activity: Activity) => {
+    if (type === 'Latitude') activity.addStream(Stream.fromSamples(type, rows.map(row => ({ time: row.time, value: 1 }))));
+    else activity.getStream('Distance').updateSample!(samples(activity, 'Distance')[1].id, 104);
+  };
+
+  const pause = (activity: Activity) => activity.setAllEvents([new DataStopEvent(3.25), new DataStartEvent(4.75)]);
+  batch.editAndRecalculate(() => {
+    change(batch);
+    pause(batch);
+  });
+  sequential.editAndRecalculate(() => change(sequential));
+  sequential.editAndRecalculate(() => pause(sequential));
+
+  for (const result of [batch, reopen(batch)]) {
+    expect(samples(result, 'Grade Adjusted Speed')).toEqual(samples(sequential, 'Grade Adjusted Speed'));
+    expect(result.getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(5.88);
+    expect(result.getStat('Average Grade Adjusted Speed')?.getValue()).toBe(sequential.getStat('Average Grade Adjusted Speed')?.getValue());
   }
 });

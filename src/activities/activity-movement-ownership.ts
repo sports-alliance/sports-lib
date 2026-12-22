@@ -307,14 +307,16 @@ export function gradeAdjustedInputsChanged(owner: MovementOwner, { changed, affe
 }): boolean {
   if ([...changed].some(isGradeAdjustedOutput)) return true;
 
-  if (attached.has(DataGradeAdjustedSpeed.type) && !owner.generatedStreams.has(DataGradeAdjustedSpeed.type)) return false;
-
   const speedChanged = changed.has(DataSpeed.type) || !speed?.retain && affected.has(DataSpeed.type) &&
     (owner.generatedStreams.has(DataSpeed.type) || !attached.has(DataSpeed.type) && !!speed?.source);
 
   const gradeChanged = changed.has(DataGradeSmooth.type) || owner.generatedStreams.has(DataGradeSmooth.type) && affected.has(DataGradeSmooth.type);
 
-  return speedChanged || gradeChanged;
+  const independentAdjusted = attached.has(DataGradeAdjustedSpeed.type) && !owner.generatedStreams.has(DataGradeAdjustedSpeed.type);
+
+  // Adjusted pace comparisons also depend on the unadjusted speed summaries,
+  // even when the adjusted speed recording itself was supplied.
+  return speedChanged || gradeChanged && !independentAdjusted;
 }
 
 /** Keep one association per output family, independent of wire projections.

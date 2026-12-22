@@ -542,10 +542,17 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const separateMovingTime = owner.movement?.sources?.has(DataMovingTime.type);
   const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]), supportsRunningPaceTrainingStressScore(activity.type));
 
-  const refreshAdjusted = timingChanged || gradeAdjustedInputsChanged(owner, { changed: sourceChanges, affected: affected.types, attached,
-    speed: movement.families.find(item => item.family === DataSpeed.type) });
+  const editedAdjustment = () => {
+    const inputChanges = timingChanged ? new Set([...sourceChanges].filter(type => type !== DataTimerTime.type)) : sourceChanges;
+    let inputAffected: ReadonlySet<string> = affected.types;
 
-  if (!refreshAdjusted) for (const type of affected.types) if (isGradeAdjustedOutput(type)) affected.types.delete(type);
+    if (timingChanged) inputAffected = inputChanges.size ? affectedStreamAndStatTypes(inputChanges).types : inputChanges;
+
+    return gradeAdjustedInputsChanged(owner, { changed: inputChanges, affected: inputAffected, attached,
+      speed: movement.families.find(item => item.family === DataSpeed.type) });
+  };
+
+  if (!timingChanged && !editedAdjustment()) for (const type of affected.types) if (isGradeAdjustedOutput(type)) affected.types.delete(type);
 
   const retainSummary = (type: string, activityMovingTime: boolean) =>
     !isGradeAdjustedOutput(type) && retainedMovementStat(type, retainMovement, activityMovingTime);
@@ -570,16 +577,12 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   // speed support can replace them, or an actual input was edited.
   let retainedAdjusted: readonly StreamInterface[] | undefined;
 
-  if (timingChanged && owner.generatedStreams.has(DataGradeAdjustedSpeed.type) && activity.getAllStreams().some(stream => stream.type === DataGradeAdjustedSpeed.type && hasNativeRecording(stream))) {
-    const inputs = new Set(sourceChanges);
-    inputs.delete(DataTimerTime.type);
+  if (timingChanged && owner.generatedStreams.has(DataGradeAdjustedSpeed.type) &&
+    activity.getAllStreams().some(stream => stream.type === DataGradeAdjustedSpeed.type && hasNativeRecording(stream)) && !editedAdjustment()) {
+    const plan = terrainRegenerationPlan(activity, activity.getAllStreams(), recordingTimeline(activity), { timerEdited: true,
+      isGenerated: type => owner.generatedStreams.has(type), hasDetachedSpeed: () => retainMovement.includes(DataSpeed.type) });
 
-    if (!inputs.size || !affectedStreamAndStatTypes(inputs).types.has(DataGradeAdjustedSpeed.type)) {
-      const plan = terrainRegenerationPlan(activity, activity.getAllStreams(), recordingTimeline(activity), { timerEdited: true,
-        isGenerated: type => owner.generatedStreams.has(type), hasDetachedSpeed: () => retainMovement.includes(DataSpeed.type) });
-
-      retainedAdjusted = plan.adjusted.filter(stream => !plan.replacements.has(stream));
-    }
+    retainedAdjusted = plan.adjusted.filter(stream => !plan.replacements.has(stream));
   }
 
   owner.movement = editedMovementOwnership(owner, movement, attached, sourceChanges, before);

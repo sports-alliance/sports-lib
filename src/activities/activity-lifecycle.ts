@@ -34,6 +34,7 @@ import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataElapsedTime } from '../data/data.elapsed-time';
 import { DataTimerTime } from '../data/data.timer-time';
+import { DataMovingTime } from '../data/data.moving-time';
 import { DataPause } from '../data/data.pause';
 import { DataFTP } from '../data/data.ftp';
 import { DataMaxHRSetting } from '../data/data.max-hr-setting';
@@ -48,7 +49,7 @@ import type { LapInterface } from '../laps/lap.interface';
 import { SwimLength } from '../swim-lengths/swim-length';
 import type { SwimLengthInterface } from '../swim-lengths/swim-length.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
-import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, markGeneratedStat } from '../stats/generated-stat-ownership';
+import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, markGeneratedStat, removeGeneratedStat } from '../stats/generated-stat-ownership';
 
 /** A precise crop is relative to the exact activity start, in milliseconds. */
 export interface PreciseCropOptions { start: number; end: number }
@@ -585,6 +586,9 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   }
 
   atomicActivityEdit(target, () => {
+    // Whole transfer replaces the activity's timing. The former generated
+    // moving duration must not require its source during this replacement.
+    if (whole) removeGeneratedStat(target, DataMovingTime.type);
     replaceActivityStreams(target, streams);
     evidence.retireTransferred(target, geographicSupport);
 

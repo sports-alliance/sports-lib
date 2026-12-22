@@ -4172,3 +4172,49 @@ it.each([DataDistance.type, DataGNSSDistance.type])('recrops a counter with temp
     }
   }
 });
+
+it.each([DataDistance.type, DataSpeed.type, DataGNSSDistance.type])('retires the prior generated moving duration before a whole timing replacement (%s)', type => {
+  const make = (source: string, paused: boolean) => {
+    const a = activity(4000);
+    const points = Array.from({ length: 17 }, (_, i) => ({ time: i * 250, value: i / 2 }));
+
+    if (source === DataGNSSDistance.type) coordinates(a, points.map(row => ({ ...row, value: 0 })), points.map(row => ({ ...row, value: longitudeForMeters(row.value) })));
+    else a.addStream(Stream.fromSamples(source, source === DataSpeed.type ? points.map(row => ({ ...row, value: 2 })) : points));
+    a.addStream(Stream.fromSamples(DataHeartRate.type, points.map(row => ({ ...row, value: 125 }))));
+
+    if (paused) a.setAllEvents([new DataStopEvent(1), new DataStartEvent(3)]);
+    generate(a);
+
+    return a;
+  };
+
+  const select = (a: Activity) => EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  for (const prior of [DataDistance.type, DataSpeed.type, DataGNSSDistance.type]) for (const paused of [false, true]) for (const timing of ['generated', 'supplied', 'absent']) {
+    const target = activity(4000), source = make(type, paused);
+
+    target.transferStreamsFrom(select(make(prior, !paused)));
+
+    if (timing === 'supplied') source.addStat(new DataMovingTime(0));
+    else if (timing === 'absent') source.removeStat(DataMovingTime.type);
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+    for (const current of [target, reopened]) {
+      if (!(current instanceof Activity)) throw new Error('Expected native activity');
+      current.transferStreamsFrom(select(source));
+      const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(current.toJSON())));
+      const expected = timing === 'generated' ? paused ? 2 : 4 : timing === 'supplied' ? 0 : undefined;
+      expect(current.getStat(DataMovingTime.type)?.getValue()).toBe(expected);
+      expect(restored.getStat(DataMovingTime.type)?.getValue()).toBe(expected);
+      expect(current.hasStaleCalculations()).toBe(false);
+    }
+  }
+
+  // Other detached movement summaries still require their own original input.
+  const retained = select(make(type, false));
+
+  if (!(retained instanceof Activity)) throw new Error('Expected native activity');
+  const before = retained.toJSON();
+  expect(() => retained.transferStreamsFrom(select(make(DataSpeed.type, true)))).toThrow('requires the original native');
+  expect(retained.toJSON()).toEqual(before);
+});

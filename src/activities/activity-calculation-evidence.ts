@@ -73,10 +73,11 @@ export function confirmedPaceExclusions(activity: ActivityInterface): readonly C
   return instructions.get(activity)?.confirmedPaceExclusions ?? emptyRanges;
 }
 
-export function storeConfirmedPaceExclusions(activity: ActivityInterface, ranges: readonly ConfirmedPaceExclusion[]): boolean {
+export function storeConfirmedPaceExclusions(activity: ActivityInterface, ranges: readonly ConfirmedPaceExclusion[], beforeChange?: () => void): boolean {
   const copy = copyRanges(ranges, recordingTimeline(activity)), previous = confirmedPaceExclusions(activity);
 
   if (copy.length === previous.length && copy.every((range, index) => range.start === previous[index].start && range.end === previous[index].end)) return false;
+  beforeChange?.();
   replace(activity, { ...instructions.get(activity), confirmedPaceExclusions: copy });
 
   return true;

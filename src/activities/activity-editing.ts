@@ -1341,7 +1341,12 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
 /** Record an explicit calculation instruction without changing measurements or timer ownership. */
 export function confirmPaceExclusions(activity: ActivityInterface, ranges: readonly ConfirmedPaceExclusion[]): void {
   const apply = () => {
-    if (!storeConfirmedPaceExclusions(activity, ranges)) return;
+    if (!storeConfirmedPaceExclusions(activity, ranges, () => {
+      const pace = currentRollingEvidence(activity, 'pace');
+      const missing = pace && missingPaceInputs(activity, pace.inputs ?? [DataSpeed.type]).find(type => !currentEdit()?.changes.has(type));
+
+      if (missing) throw new RangeError(`Changing pace exclusions requires the original ${missing} recording`);
+    })) return;
     const owner = state(activity);
     owner.stale = true;
     owner.changed.add(DataTrainingStressScore.type);

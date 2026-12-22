@@ -1126,6 +1126,44 @@ describe('Training Stress Score integration', () => {
     expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).runningPace).toMatchObject({ method: 'POWER', reasons: expect.arrayContaining(['calculation-unavailable']) });
   });
 
+  it.each([false, true])('rejects changed exclusions when an actual pace input was omitted (previous exclusion=%s)', prior => {
+    const options = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPace: 4 } } });
+    const activity = createActivity(ActivityTypes.Running, 120, options);
+    const cue = [{ start: 50000, end: 55000 }];
+
+    for (const [type, value] of [[DataSpeed.type, 4], [DataGradeSmooth.type, 10], [DataGrade.type, 0]] as const) {
+      activity.addStream(Stream.fromSamples(type, [{ time: 0, value,
+        evidence: { interval: { direction: 'starting', durationMs: 120000 } } }]));
+    }
+
+    if (prior) activity.setConfirmedPaceExclusions(cue);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    expect(activity.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe('PACE');
+
+    for (const includeTypes of [[DataSpeed.type, DataGrade.type], [DataGradeSmooth.type]]) {
+      const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes } }));
+      const targets = [selected, selected.clone!(), EventImporterJSON.getActivityFromJSON(selected.toJSON())];
+
+      for (const target of targets) {
+        const before = target.toJSON();
+        target.setConfirmedPaceExclusions!(prior ? cue : []);
+        expect(target.toJSON()).toEqual(before);
+        const changed = prior ? [] : cue;
+        expect(() => target.setConfirmedPaceExclusions!(changed)).toThrow('Changing pace exclusions requires the original');
+        expect(() => target.editAndRecalculate!(() => target.setConfirmedPaceExclusions!(changed))).toThrow('Changing pace exclusions requires the original');
+        expect(target.toJSON()).toEqual(before);
+      }
+    }
+
+    // Explicitly removing an actual input permits recalculation with its
+    // remaining alternative, unlike silently omitting that input on selection.
+    activity.editAndRecalculate(() => {
+      activity.removeStream(DataGradeSmooth.type);
+      activity.setConfirmedPaceExclusions(prior ? [] : cue);
+    });
+    expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(3.3);
+  });
+
   it('unions hypothetical and confirmed pace exclusions without changing recording or calculation state', () => {
     const activity = createActivity(ActivityTypes.Running, 60);
     activity.addStream(Stream.fromSamples(DataSpeed.type, [{ time: 0, value: 3,

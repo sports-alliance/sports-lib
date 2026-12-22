@@ -41,7 +41,7 @@ import { ActivityTypes } from './activity.types';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
-import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, recordingMovingTimeSource, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
+import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, recordingMovingTimeSource, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
@@ -84,6 +84,7 @@ interface ActivityState {
   lastTimerSupport?: string;
   movement?: MovementOwnership;
   summaryOnlySpeed?: true;
+  gradeAdjustmentSource?: 'terrain' | 'supplied';
   powerRollingTails?: { stat: DataInterface<unknown>; windows: readonly RollingTailWindow[] };
 }
 
@@ -427,6 +428,8 @@ export function trackActivityGeneration<T>(activity: ActivityInterface, work: ()
       for (const type of retainedFamilies) if (owner.movement?.sources?.get(type) === type) independent.add(type);
 
       owner.movement = reconcileMovementOwnership(owner.movement, { families: currentFamilies, independent, actualInputs, summaryOnlySpeed: owner.summaryOnlySpeed });
+
+      if (owner.gradeAdjustmentSource && !hasRecordingDerivedAdjustment(activity, owner)) owner.gradeAdjustmentSource = undefined;
       owner.initialized = true;
 
       return result;
@@ -533,10 +536,22 @@ export function hasGeneratedGradeAdjustedOutput(activity: ActivityInterface): bo
   return false;
 }
 
+export function currentGradeAdjustmentSource(activity: ActivityInterface): ActivityState['gradeAdjustmentSource'] {
+  const owner = states.get(activity);
+
+  return owner?.gradeAdjustmentSource && hasRecordingDerivedAdjustment(activity, owner) ? owner.gradeAdjustmentSource : undefined;
+}
+
+export function recordGradeAdjustmentSource(activity: ActivityInterface, source: NonNullable<ActivityState['gradeAdjustmentSource']>): void {
+  state(activity).gradeAdjustmentSource = source;
+}
+
 /** Retire a reassessed calculated rate group. Supplied rates and statistics
  * retain authority over their own values. */
 export function retireGeneratedMovementRate(activity: ActivityInterface, type: string): void {
   const owner = state(activity), adjusted = isGradeAdjustedOutput(type);
+
+  if (adjusted) owner.gradeAdjustmentSource = undefined;
 
   for (const stream of activity.getAllStreams()) {
     if (owner.generatedStreams.has(stream.type) && dependentMovementStream(DataSpeed.type, stream.type) &&
@@ -675,6 +690,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     if (affected.types.has(DataDurabilityEvidence.type)) activity.removeStat(DataDurabilityEvidence.type);
     activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected, { retainSensorStrokeRate, retain: type => retainSummary(type, false) }));
 
+    if (owner.gradeAdjustmentSource && !hasRecordingDerivedAdjustment(activity, owner)) owner.gradeAdjustmentSource = undefined;
+
     if (affected.types.has(DataTrainingStressScore.type) && trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
     owner.stale = true;
 
@@ -805,6 +822,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const selected = prior?.rrHeartRateSelected;
   const boundary = prior?.heartRateBoundary;
   const powerTails = currentPowerRollingTails(source, prior);
+  const adjustmentSource = currentGradeAdjustmentSource(source);
   const sourceClock = recordingTimeline(source);
   const clipped = !!transform?.targetBounds || !!transform?.window && (transform.window.start !== sourceClock.start || transform.window.end !== sourceClock.end);
   const movement = prior?.movement && { ...prior.movement, counter: prior.movement.counter && { ...prior.movement.counter, retained: clipped ? true as const : prior.movement.counter.retained } };
@@ -836,6 +854,9 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     const incomingGenerated = new Set(streams.filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated, refreshFamilies, { wholeTransfer, movingSource });
     owner.generatedStreams = incomingGenerated;
+
+    if (clone || source === target || [...incomingGenerated].some(isGradeAdjustedOutput)) owner.gradeAdjustmentSource = adjustmentSource;
+    else if (streams.some(stream => stream.type === DataGradeAdjustedSpeed.type) || owner.gradeAdjustmentSource && !hasRecordingDerivedAdjustment(target, owner)) owner.gradeAdjustmentSource = undefined;
 
     for (const stream of streams) if (incomingGenerated.has(stream.type)) markGeneratedGrid(stream);
 
@@ -1337,6 +1358,8 @@ export interface ActivityCalculationStateJSON {
   pendingTimerSupport?: string;
   /** Only otherwise eligible shifted windows of a generated normalized power. */
   powerRollingTails?: (RecordingWindow & { scheduledEnd: number })[];
+  /** Grade source used by the retained library-generated adjusted outputs. */
+  gradeAdjustmentSource?: 'terrain' | 'supplied';
   /** Original file had independent lap speed summaries and no movement stream. */
   summaryOnlySpeed?: true;
   /** Independent recording sources of current generated movement results. */
@@ -1368,6 +1391,10 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   const counter = counterMovementForWire(ownership);
 
   if (streams && counter) json.counterMovement = counterMovementAssociation(streams, counter, owner.generatedStreams);
+
+  const adjustmentSource = currentGradeAdjustmentSource(activity);
+
+  if (adjustmentSource) json.gradeAdjustmentSource = adjustmentSource;
 
   if (owner.summaryOnlySpeed) json.summaryOnlySpeed = true;
   const independent = declaredIndependentInputs(ownership);
@@ -1464,6 +1491,13 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   const available = restoreGeneratedActivityStreamOwnership(activity, json.generatedStreams, summaryOnly);
 
   restorePowerRollingTails(activity, json, streams, available.has(DataPower.type), summaryOnly);
+
+  if (json.gradeAdjustmentSource !== undefined) {
+    const supplied = streams?.some(stream => stream.role === undefined && stream.type === DataGradeAdjustedSpeed.type && !json.generatedStreams.includes(stream.type));
+
+    if (supplied || !json.generatedStreams.some(isGradeAdjustedOutput) && !hasRecordingDerivedAdjustment(activity, owner)) throw new RangeError('Invalid native grade adjustment source');
+    owner.gradeAdjustmentSource = json.gradeAdjustmentSource;
+  }
 
   const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams ?? [], json.counterMovement, new Set(json.generatedStreams), streams === undefined);
 

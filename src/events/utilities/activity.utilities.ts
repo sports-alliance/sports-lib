@@ -326,13 +326,13 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementRate, hasGeneratedGradeAdjustedOutput, movementSupportChanged, recordPowerRollingTails } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementRate, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordPowerRollingTails } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
 import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, smoothTerrainAltitude, terrainGradeEnabled } from './native-terrain';
 import { markGeneratedGrid } from '../../streams/recording-edits';
-import { nativeAdjustedSpeedFromGrade, nativeTerrainTimings, retainedTerrainSupportsAdjustment, terrainSummaries } from './native-terrain-overlap';
+import { nativeAdjustedSpeedFromGrade, nativeTerrainTimings, terrainSummaries } from './native-terrain-overlap';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
@@ -3665,10 +3665,10 @@ export class ActivityUtilities {
     const gradeRequested = gradeEnabled && (!hasGrade || refreshTerrain && !!terrain);
     const hasAdjusted = activity.hasStreamData(DataGradeAdjustedSpeed.type);
     const suppliedAdjustment = hasAdjusted && !isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
-    const retainedAdjustment = !suppliedAdjustment && hasGeneratedGradeAdjustedOutput(activity);
-    const priorInputs = retainedAdjustment ? activity.getAllStreams().filter(stream => stream.type === DataSpeed.type || stream.type === DataGradeSmooth.type || stream.type === DataGradeAdjustedSpeed.type) : undefined;
+    const adjustmentSource = suppliedAdjustment ? undefined : currentGradeAdjustmentSource(activity);
+    const retainedAdjustment = !suppliedAdjustment && (adjustmentSource !== undefined || hasGeneratedGradeAdjustedOutput(activity));
+    const priorInputs = retainedAdjustment ? activity.getAllStreams().filter(stream => stream.type === DataSpeed.type || stream.type === DataGradeSmooth.type) : undefined;
     const priorGrade = priorInputs?.find(stream => stream.type === DataGradeSmooth.type);
-    const priorAdjusted = priorInputs?.find(stream => stream.type === DataGradeAdjustedSpeed.type);
 
     // Create derived primitive streams which will be needed for others streams & stats computations
     this.createDerivedStreams(activity);
@@ -3723,7 +3723,7 @@ export class ActivityUtilities {
 
     // Reassess attached generated grade on the actual movement path. An
     // empty result is conclusive when those original terrain inputs survived.
-    let reassessedGrade = false;
+    let reassessedGrade = false, producedSmoothGrade = false;
 
     if (gradeRequested && this.canGenerateDerivedStream(activity, DataGrade.type)) {
       const smoothGrade = !!activity.parseOptions?.streams?.smooth?.gradeSmooth && (!activity.hasStreamData(DataGradeSmooth.type) || refreshTerrain && generatedSmoothGrade);
@@ -3735,18 +3735,20 @@ export class ActivityUtilities {
 
         if (refreshTerrain) for (const grade of grades) if (isGeneratedActivityStream(activity, grade.type)) activity.removeStream(grade.type);
         activity.addStreams(grades);
-        reassessedGrade = refreshTerrain && generatedSmoothGrade && smoothGrade;
+        reassessedGrade = smoothGrade;
       } else {
         activity.addStreams(gradeFromDistance(activity, filteredGrid(distanceStream), gradeAltitude, smoothGrade));
       }
+
+      producedSmoothGrade = smoothGrade;
     }
 
     // A present counter or geographic source can disprove a historical
     // adjustment by establishing that no complete displacement survives.
-    const gradeReassessed = () => !!priorGrade && (!generatedSmoothGrade || reassessedGrade && !!priorAdjusted &&
-      retainedTerrainSupportsAdjustment(activity, priorGrade, priorAdjusted));
+    const gradeReassessed = !!priorGrade && !generatedSmoothGrade && adjustmentSource !== 'terrain' ||
+      adjustmentSource === 'terrain' && reassessedGrade;
 
-    if (movement.rateSupported === false && retainedAdjustment && gradeReassessed()) retireGeneratedMovementRate(activity, DataGradeAdjustedSpeed.type);
+    if (movement.rateSupported === false && retainedAdjustment && gradeReassessed) retireGeneratedMovementRate(activity, DataGradeAdjustedSpeed.type);
 
     // Get a grade adjusted speed (applies to running and cycling-like activity groups)
     if (gradeAdjustedSpeedEligible(activity) && !suppliedAdjustment &&
@@ -3762,10 +3764,10 @@ export class ActivityUtilities {
 
         const supported = candidate?.supported ?? recordedGrid(adjusted).some(Number.isFinite);
 
-        if (!retainedAdjustment) activity.addStream(adjusted);
-        else if (supported || gradeReassessed()) {
-          retireGeneratedMovementRate(activity, DataGradeAdjustedSpeed.type);
+        if (!retainedAdjustment || supported || gradeReassessed) {
+          if (retainedAdjustment) retireGeneratedMovementRate(activity, DataGradeAdjustedSpeed.type);
           activity.addStream(adjusted);
+          recordGradeAdjustmentSource(activity, generatedSmoothGrade || producedSmoothGrade ? 'terrain' : 'supplied');
         }
       }
     }

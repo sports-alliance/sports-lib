@@ -63,25 +63,6 @@ export function visitTerrainOverlap<S extends RecordingWindow>(speed: readonly S
   }
 }
 
-/** An alternate generated grade may coexist with a retained adjustment.
- * Require positive overlap in their previous recording support before treating
- * an empty terrain reassessment as conclusive for that adjustment. */
-export function retainedTerrainSupportsAdjustment(activity: ActivityInterface, grade: StreamInterface, adjusted: StreamInterface): boolean {
-  const active = [recordingTimeline(activity)];
-  const grades = terrainMeasurementTiming(activity, grade, active), rates = terrainMeasurementTiming(activity, adjusted, active);
-  let overlap = false;
-
-  visitTerrainOverlap(rates.intervals, [grades.intervals], (_rate, _start, _end, terrain) => {
-    if (terrain) {
-      overlap = true;
-
-      return false;
-    }
-  });
-
-  return overlap;
-}
-
 /** Grade-adjusted display speed uses the existing speed estimator, distinct
  * from graded running cost in training stress. Every piece has native support. */
 export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed: StreamInterface, grade: StreamInterface) {

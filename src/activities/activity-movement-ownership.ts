@@ -35,6 +35,7 @@ export interface MovementOwner {
   readonly generatedStreams: ReadonlySet<string>;
   readonly movement?: MovementOwnership;
   readonly summaryOnlySpeed?: true;
+  readonly gradeAdjustmentSource?: 'terrain' | 'supplied';
 }
 
 export interface MovementBeforeEdit {
@@ -87,6 +88,18 @@ export function* generatedMovementOutputs(activity: ActivityInterface, owner: Mo
     if (moving && family !== DataMovingTime.type && independentLapMoving(activity)) continue;
     yield [family, target.getStat(type)!];
   }
+}
+
+/** Unlike independently supplied adjusted summaries, generated adjustments
+ * may require the terrain source even after their recording was selected out. */
+export function hasRecordingDerivedAdjustment(activity: ActivityInterface, owner: MovementOwner): boolean {
+  for (const type of owner.generatedStreams) if (isGradeAdjustedOutput(type)) return true;
+
+  for (const target of [activity, ...activity.getLaps()]) for (const type of generatedStatOwnership(target)?.keys() ?? []) {
+    if (isGradeAdjustedOutput(type) && isGeneratedStat(target, type) && !independentMovementConversion(target, type)) return true;
+  }
+
+  return false;
 }
 
 export function generatedMovementFamilies(activity: ActivityInterface, owner: MovementOwner): Set<string> {
@@ -307,7 +320,8 @@ export function gradeAdjustedInputsChanged(owner: MovementOwner, { changed, affe
   const speedChanged = changed.has(DataSpeed.type) || !speed?.retain && affected.has(DataSpeed.type) &&
     (owner.generatedStreams.has(DataSpeed.type) || !attached.has(DataSpeed.type) && !!speed?.source);
 
-  const gradeChanged = changed.has(DataGradeSmooth.type) || owner.generatedStreams.has(DataGradeSmooth.type) && affected.has(DataGradeSmooth.type);
+  const terrainGrade = owner.gradeAdjustmentSource === 'terrain' || owner.gradeAdjustmentSource === undefined && owner.generatedStreams.has(DataGradeSmooth.type);
+  const gradeChanged = changed.has(DataGradeSmooth.type) || terrainGrade && affected.has(DataGradeSmooth.type);
 
   const independentAdjusted = attached.has(DataGradeAdjustedSpeed.type) && !owner.generatedStreams.has(DataGradeAdjustedSpeed.type);
 

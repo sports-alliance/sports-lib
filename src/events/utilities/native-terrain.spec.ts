@@ -718,3 +718,83 @@ it.each([4, 10])('reassesses original generated terrain when active fragments ca
     expect(result.getStat('Maximum Grade Adjusted Speed')).toBeUndefined();
   }
 });
+
+
+it.each([undefined, 0, 10])('reconciles omitted adjustment grade by its actual source after an alternate terrain calculation (%s)', supplied => {
+  const source = make(6), rows = Array.from({ length: 25 }, (_, index) => ({ time: index * 250, value: index * .75 }));
+  source.addStream(Stream.fromSamples('Distance', rows));
+  source.addStream(Stream.fromSamples('Altitude', rows.map(row => ({ time: row.time, value: 100 }))));
+
+  if (supplied !== undefined) source.addStream(Stream.fromSamples('Grade Smooth', rows.map(row => ({ time: row.time, value: supplied }))));
+  generate(source);
+  const expectedSource = supplied === undefined ? 'terrain' : 'supplied';
+  const selected = reopen(source, ['Distance', 'Altitude', 'Speed', 'Grade Adjusted Speed']);
+  expect(selected.toJSON().recording?.calculationState?.gradeAdjustmentSource).toBe(expectedSource);
+
+  const alternate = new Activity(new Date(0), new Date(8000), ActivityTypes.Walking, new Creator('Test'), new ActivityParsingOptions({
+    generateUnitStreams: false, streams: { smooth: { altitudeSmooth: false, grade: true, gradeSmooth: true } }
+  }));
+
+  alternate.transferStreamsFrom(selected, { alignment: { offsetMs: 1000 } });
+  expect(samples(alternate, 'Grade Smooth').every(sample => sample.value === 0)).toBe(true);
+  expect(alternate.toJSON().recording?.calculationState?.gradeAdjustmentSource).toBe(expectedSource);
+
+  for (const donor of [selected, reopen(alternate), alternate.clone()]) {
+    const target = make(11);
+    target.setAllEvents([new DataStopEvent(2.25), new DataStartEvent(7.75)]);
+    target.transferStreamsFrom(donor, { alignment: { offsetMs: donor === selected ? 2000 : 1000 } });
+
+    for (const result of [target, reopen(target), target.clone()]) {
+      const adjusted = samples(result, 'Grade Adjusted Speed');
+      const expected = supplied === 10 ? 4.41 : 3;
+
+      if (supplied === undefined) {
+        expect(adjusted).toHaveLength(0);
+        expect(result.getStat('Average Grade Adjusted Speed')).toBeUndefined();
+      } else {
+        expect(adjusted.length).toBeGreaterThan(0);
+        expect(adjusted.every(row => row.value === expected)).toBe(true);
+        expect(result.getStat('Average Grade Adjusted Speed')?.getValue()).toBe(expected);
+      }
+
+      expect(result.toJSON().recording?.calculationState?.gradeAdjustmentSource).toBe(expectedSource);
+      expect(result.hasStaleCalculations()).toBe(false);
+    }
+  }
+
+  if (supplied !== undefined) {
+    const older = JSON.parse(JSON.stringify(alternate.toJSON()));
+    delete older.recording.calculationState.gradeAdjustmentSource;
+    const donor = EventImporterJSON.getActivityFromJSON(older);
+    const target = make(11);
+    target.setAllEvents([new DataStopEvent(2.25), new DataStartEvent(7.75)]);
+    target.transferStreamsFrom(donor, { alignment: { offsetMs: 1000 } });
+    expect(samples(reopen(target), 'Grade Adjusted Speed')).toHaveLength(24);
+    expect(target.getStat('Average Grade Adjusted Speed')?.getValue()).toBe(supplied === 10 ? 4.41 : 3);
+    expect(target.toJSON().recording?.calculationState?.gradeAdjustmentSource).toBeUndefined();
+  }
+});
+
+it('validates grade adjustment source authority and restores older detached JSON without the association', () => {
+  const source = make(4), rows = counter(4);
+  source.addStream(Stream.fromSamples('Speed', rows.map(row => ({ time: row.time, value: 3 }))));
+  source.addStream(Stream.fromSamples('Grade Smooth', rows.map(row => ({ time: row.time, value: 10 }))));
+  generate(source);
+  const wire = JSON.parse(JSON.stringify(source.toJSON()));
+  expect(wire.recording.calculationState.gradeAdjustmentSource).toBe('supplied');
+  expect(reopen(source, ['Speed']).toJSON().recording?.calculationState?.gradeAdjustmentSource).toBe('supplied');
+  const invalid = JSON.parse(JSON.stringify(wire));
+  invalid.recording.calculationState.gradeAdjustmentSource = 'another';
+  expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Invalid native grade adjustment source');
+  const contradict = JSON.parse(JSON.stringify(wire));
+  contradict.recording.calculationState.generatedStreams = contradict.recording.calculationState.generatedStreams.filter((type: string) => type !== 'Grade Adjusted Speed');
+  expect(() => EventImporterJSON.getActivityFromJSON(contradict)).toThrow('Invalid native grade adjustment source');
+  delete wire.recording.calculationState.gradeAdjustmentSource;
+  const selected = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: ['Speed', 'Grade Adjusted Speed'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native Activity');
+  const expected = samples(selected, 'Grade Adjusted Speed');
+  selected.recalculate();
+  expect(samples(reopen(selected), 'Grade Adjusted Speed')).toEqual(expected);
+  expect(selected.toJSON().recording?.calculationState?.gradeAdjustmentSource).toBeUndefined();
+});

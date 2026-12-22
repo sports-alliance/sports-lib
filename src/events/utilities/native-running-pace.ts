@@ -19,7 +19,8 @@ interface RunningPaceInterval extends NativeMeasurementInterval {
 
 /** Resolve actual grade support on the horizontal-speed clock. A subdivision
  * retains the speed observation's identity and period for rolling eligibility. */
-export function runningPaceSupport(activity: ActivityInterface, speedTiming?: NativeMeasurementTiming, streams: readonly StreamInterface[] = activity.getAllStreams()) {
+export function runningPaceSupport(activity: ActivityInterface, speedTiming?: NativeMeasurementTiming, streams: readonly StreamInterface[] = activity.getAllStreams(),
+  allowFlat = activity.parseOptions?.tss?.enableHeuristicFallbacks ?? true) {
   const speed = streams.find(stream => stream.type === DataSpeed.type);
 
   if (!speed) return null;
@@ -32,7 +33,6 @@ export function runningPaceSupport(activity: ActivityInterface, speedTiming?: Na
     return stream ? terrainMeasurementTiming(activity, stream, active) : undefined;
   });
 
-  const allowFlat = activity.parseOptions?.tss?.enableHeuristicFallbacks ?? true;
   const intervals: RunningPaceInterval[] = [], usedLayers = new Set<number>();
   let previous: NativeMeasurementInterval | undefined, previousSpeedRun: number | undefined;
   let previousLayer: number | undefined, previousTerrainRun: number | undefined, run = -1;

@@ -325,7 +325,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordRollingTails, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -3066,7 +3066,11 @@ export class ActivityUtilities {
       this.persistCalibratedFunctionalThresholdPower(activity);
       this.updatePowerOutputsFromPowerTss(activity, automatic);
     }
-    if (!calibration) trainingStressScoreEvaluations.set(activity, result);
+
+    if (!calibration) {
+      recordPacePolicy(activity);
+      trainingStressScoreEvaluations.set(activity, result);
+    }
 
     return { evaluations: result, paceTails: automatic?.calculationMethod === TrainingStressScoreMethod.PACE ? paceCandidate?.rollingTails : undefined };
   }
@@ -3093,7 +3097,7 @@ export class ActivityUtilities {
     const editing = isActivityEditPending(activity);
     const pending = cached && !editing && cached.automatic.provenance !== 'imported' && hasPendingTimerSupport(activity);
 
-    if (cached && !pending) return cached;
+    if (cached && !pending && (editing || cached.automatic.provenance === 'imported' || !pendingPacePolicy(activity))) return cached;
 
     if (editing || pending || hasStaleCalculations(activity)) {
       const imported = this.importedTrainingStressScoreEvaluations(activity);
@@ -3127,7 +3131,8 @@ export class ActivityUtilities {
     if (!cached) throw new Error('Initialize Training stress evaluations before applying calibration.');
     // Most consumers have no saved fallbacks. Reuse their file-only result rather
     // than traversing HR/power samples a second time for the same inputs.
-    if (cached.automatic.provenance === 'imported' || Object.values(calibration).every(value => value === undefined)) return cached;
+
+    if (cached.automatic.provenance === 'imported' || !pendingPacePolicy(activity) && Object.values(calibration).every(value => value === undefined)) return cached;
 
     return this.evaluateTrainingStressScoreFromCurrentInputs(activity, false, calibration).evaluations;
   }

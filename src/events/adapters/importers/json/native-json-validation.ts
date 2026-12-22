@@ -175,7 +175,7 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
   if (recording.calculationState !== undefined) {
     requireJSONRecord(recording.calculationState);
-    const { initialized, stale, changed, generatedStreams, geographic, counterMovement, pendingTimerSupport, summaryOnlySpeed, gradeAdjustmentSource } = recording.calculationState;
+    const { initialized, stale, changed, generatedStreams, geographic, counterMovement, pendingTimerSupport, summaryOnlySpeed, gradeAdjustmentSource, appliedPaceFallbacks } = recording.calculationState;
 
     if (initialized !== true && initialized !== false || stale !== true && stale !== false || summaryOnlySpeed !== undefined && summaryOnlySpeed !== true ||
       pendingTimerSupport !== undefined && (String(pendingTimerSupport) !== pendingTimerSupport || !stale)) throw new RangeError('Invalid native calculation state');
@@ -183,6 +183,8 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
     validateNativeTypeList(generatedStreams);
 
     if (gradeAdjustmentSource !== undefined && gradeAdjustmentSource !== 'terrain' && gradeAdjustmentSource !== 'supplied') throw new RangeError('Invalid native grade adjustment source');
+
+    if (appliedPaceFallbacks !== undefined && appliedPaceFallbacks !== true && appliedPaceFallbacks !== false) throw new RangeError('Invalid native applied pace fallback policy');
 
     for (const [metric, tails] of [['power', recording.calculationState.powerRollingTails], ['pace', recording.calculationState.paceRollingTails]] as const) if (tails !== undefined) {
       requireJSONArray(tails);

@@ -90,6 +90,7 @@ interface ActivityState {
   gradeAdjustmentSource?: 'terrain' | 'supplied';
   powerRollingTails?: RollingTailEvidence;
   paceRollingTails?: RollingTailEvidence;
+  appliedPaceFallbacks?: boolean;
 }
 
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
@@ -129,7 +130,22 @@ function staleCalculationState(activity: ActivityInterface, owner?: ActivityStat
   const journal = currentEdit(), requested = activity.parseOptions?.streams?.smooth?.geographicSmoothing;
 
   return !!owner?.stale || journal?.activity === activity && journal.changes.size > 0 ||
+    pendingPacePolicy(activity, owner) && ownsRollingStat(activity, 'pace') ||
     !!owner?.movement?.policy && geographicFamilies(owner.movement).length > 0 && requested !== undefined && requested !== owner.movement.policy;
+}
+
+function requestedPaceFallbacks(activity: ActivityInterface): boolean {
+  return activity.parseOptions?.tss?.enableHeuristicFallbacks ?? true;
+}
+
+/** A direct public option edit can precede recalculation or native saving. */
+export function pendingPacePolicy(activity: ActivityInterface, owner = states.get(activity)): boolean {
+  return owner?.appliedPaceFallbacks !== undefined && owner.appliedPaceFallbacks !== requestedPaceFallbacks(activity);
+}
+
+/** Record only the public policy used by real file-only evaluation. */
+export function recordPacePolicy(activity: ActivityInterface): void {
+  if (supportsRunningPaceTrainingStressScore(activity.type)) state(activity).appliedPaceFallbacks = requestedPaceFallbacks(activity);
 }
 
 interface RollingTailEvidence { stat: DataInterface<unknown>; windows: readonly RollingTailWindow[] }
@@ -816,7 +832,7 @@ function invalidateObservedHeartRateEndpoints(activity: ActivityInterface): void
 
 /** A stop that only changes rolling-window eligibility must not retire
  * measurement integrals, ordinary summaries or detached movement results. */
-function invalidateRollingTimerResults(activity: ActivityInterface, change: TimerSupportChange): void {
+function invalidateRollingResults(activity: ActivityInterface, change: Pick<TimerSupportChange, 'power' | 'pace'>): void {
   if (!change.power && !change.pace) return;
   const owner = state(activity), events = parents(activity);
 
@@ -908,6 +924,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const changed = new Set(prior?.changed);
   const initialized = prior?.initialized ?? false, stale = prior?.stale ?? false;
   const selected = prior?.rrHeartRateSelected;
+  const appliedPaceFallbacks = prior?.appliedPaceFallbacks;
   const boundary = prior?.heartRateBoundary;
   const powerTails = currentRollingTails(source, 'power', prior), paceTails = currentRollingTails(source, 'pace', prior);
   const adjustmentSource = currentGradeAdjustmentSource(source);
@@ -958,6 +975,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
     if (clone || source === target) {
       owner.summaryOnlySpeed = summaryOnlySpeed;
+      owner.appliedPaceFallbacks = appliedPaceFallbacks;
 
       for (const [metric, tails] of [['power', powerTails], ['pace', paceTails]] as const) {
         if (tails && !clipped) {
@@ -1277,7 +1295,7 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
 
     if (timingChange && !timingChange.duration) {
       if (timingChange.heartRate) invalidateObservedHeartRateEndpoints(activity);
-      invalidateRollingTimerResults(activity, timingChange);
+      invalidateRollingResults(activity, timingChange);
     }
 
     if (timingChange) state(activity).lastTimerSupport = currentTimerSupport;
@@ -1408,11 +1426,18 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
       if (change.duration) invalidate(activity, new Set([DataTimerTime.type]));
       else {
         if (change.heartRate) invalidateObservedHeartRateEndpoints(activity);
-        invalidateRollingTimerResults(activity, change);
+        invalidateRollingResults(activity, change);
       }
 
       owner.lastTimerSupport = support;
     } else atomicActivityEdit(activity, () => undefined, undefined, false);
+  }
+
+  if (pendingPacePolicy(activity, owner)) {
+    if (ownsRollingStat(activity, 'pace')) invalidateRollingResults(activity, { power: false, pace: true });
+    else if (trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
+
+    owner.appliedPaceFallbacks = undefined;
   }
 
   if (fileActiveDuration.get(activity) === null) refreshReconstructedTiming(activity, segments);
@@ -1491,6 +1516,8 @@ export interface ActivityCalculationStateJSON {
   powerRollingTails?: (RecordingWindow & { scheduledEnd: number })[];
   /** Eligible shifted windows of a generated running-pace score, including known empty support. */
   paceRollingTails?: (RecordingWindow & { scheduledEnd: number })[];
+  /** Public heuristic policy of an owned pace score awaiting recalculation. */
+  appliedPaceFallbacks?: boolean;
   /** Grade source used by the retained library-generated adjusted outputs. */
   gradeAdjustmentSource?: 'terrain' | 'supplied';
   /** Original file had independent lap speed summaries and no movement stream. */
@@ -1546,6 +1573,8 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
     json.powerRollingTails = powerTails.map(tail => ({ ...tail }));
 
   if (paceTails) json.paceRollingTails = paceTails.map(tail => ({ ...tail }));
+
+  if (ownsRollingStat(activity, 'pace') && pendingPacePolicy(activity, owner)) json.appliedPaceFallbacks = owner.appliedPaceFallbacks;
 
   if (ownership?.policy) {
     const outputs = geographicFamilies(ownership);
@@ -1620,19 +1649,25 @@ function restorePowerRollingTails(activity: ActivityInterface, json: ActivityCal
 function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalculationStateJSON, streams: readonly StreamJSONInterface[] | undefined,
   summaryOnly: boolean): void {
   const generated = ownsRollingStat(activity, 'pace'), declared = json.paceRollingTails;
+  const requested = requestedPaceFallbacks(activity), applied = json.appliedPaceFallbacks ?? requested;
 
   if (declared !== undefined && !generated) throw new RangeError('Native rolling pace evidence requires generated pace score');
 
+  if (json.appliedPaceFallbacks !== undefined && (!generated || !json.stale || applied === requested))
+    throw new RangeError('Invalid native applied pace fallback policy');
+
   if (!generated) return;
+  state(activity).appliedPaceFallbacks = applied;
   const sameDuration = !json.pendingTimerSupport || json.pendingTimerSupport.split('|', 1)[0] === activityTimerSupportKey(activity).split('|', 1)[0];
+  const complete = !activity.parseOptions.streams.includeTypes || runningPaceInputTypes.every(type => streams?.some(stream => stream.type === type && stream.role === undefined));
   let actual: RollingTailWindow[] | undefined;
 
-  if (sameDuration && streams && !activity.parseOptions.streams.includeTypes && (summaryOnly || declared !== undefined)) {
+  if (sameDuration && streams && complete && (summaryOnly || declared !== undefined)) {
     const recordings = activity.getAllStreams().slice();
 
     for (const source of streams) if (source.role === undefined && runningPaceInputTypes.includes(source.type) && !recordings.some(stream => stream.type === source.type))
       recordings.push(Stream.fromNativeJSON(source));
-    const pace = runningPaceSupport(activity, undefined, recordings);
+    const pace = runningPaceSupport(activity, undefined, recordings, applied);
 
     if (pace) {
       actual = rollingTailWindows(pace.intervals, pace.inheritedStops);
@@ -1657,7 +1692,9 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
 
   const owner = state(activity);
   owner.initialized = json.initialized;
-  owner.stale = json.stale;
+  // The pending public pace policy is independently detectable, like a
+  // pending timer association. Restoring its old value can resolve that change.
+  owner.stale = json.stale && (json.appliedPaceFallbacks === undefined || json.changed.length > 0);
   owner.changed = new Set(json.changed);
   recordTimerCalculation(activity, json.pendingTimerSupport ?? activityTimerSupportKey(activity));
   const available = restoreGeneratedActivityStreamOwnership(activity, json.generatedStreams, summaryOnly);

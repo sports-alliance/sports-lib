@@ -1109,6 +1109,60 @@ describe('Training Stress Score integration', () => {
     }
   });
 
+  it.each([0, 1, 5, 6])('retains the applied pace policy only while a generated score is pending (%s ms)', shortfall => {
+    const activity = new Activity(new Date(0), new Date(31000 - shortfall), ActivityTypes.Running, creator, new ActivityParsingOptions({
+      tss: { overrides: { functionalThresholdPace: 1 } } }));
+
+    activity.addStream(Stream.fromSamples(DataSpeed.type, Array.from({ length: 31 }, (_, second) => ({ time: second * 1000, value: second < 30 ? 1 : 4 }))));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const previous = activity.getStat(DataTrainingStressScore.type)?.getValue();
+    const evidence = activity.toJSON().recording?.calculationState?.paceRollingTails;
+    expect(previous).toBeDefined();
+    expect(activity.toJSON().recording?.calculationState?.appliedPaceFallbacks).toBeUndefined();
+    activity.parseOptions.tss!.enableHeuristicFallbacks = false;
+    const wire = activity.toJSON();
+    expect(activity.hasStaleCalculations()).toBe(true);
+    expect(wire.recording?.calculationState).toMatchObject({ stale: true, appliedPaceFallbacks: true, paceRollingTails: evidence });
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).runningPace?.score).toBeNull();
+
+    for (const result of [activity.clone(), EventImporterJSON.getActivityFromJSON(wire), EventImporterJSON.getActivityFromJSON(wire,
+      new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }))]) {
+      if (!(result instanceof Activity)) throw new Error('Expected activity');
+      expect(result.hasStaleCalculations()).toBe(true);
+      expect(result.getStat(DataTrainingStressScore.type)?.getValue()).toBe(previous);
+      expect(result.toJSON().recording?.calculationState?.appliedPaceFallbacks).toBe(true);
+      result.recalculate();
+      expect(result.getStat(DataTrainingStressScore.type)).toBeUndefined();
+      expect(result.hasStaleCalculations()).toBe(false);
+      expect(result.toJSON().recording?.calculationState?.appliedPaceFallbacks).toBeUndefined();
+      expect(result.toJSON().recording?.calculationState?.paceRollingTails).toBeUndefined();
+    }
+
+    for (const result of [activity, EventImporterJSON.getActivityFromJSON(wire)]) {
+      if (!(result instanceof Activity)) throw new Error('Expected activity');
+      result.parseOptions.tss!.enableHeuristicFallbacks = true;
+      expect(result.hasStaleCalculations()).toBe(false);
+      expect(result.toJSON().recording?.calculationState?.appliedPaceFallbacks).toBeUndefined();
+    }
+  });
+
+  it('validates pace tail evidence against complete input even after selection', () => {
+    const end = 30999;
+    const types = [DataSpeed.type, DataGrade.type, DataGradeSmooth.type, DataVerticalSpeed.type];
+
+    const activity = new Activity(new Date(0), new Date(end), ActivityTypes.Running, creator, new ActivityParsingOptions({
+      tss: { overrides: { functionalThresholdPace: 1 } } }));
+
+    for (const type of types) activity.addStream(Stream.fromSamples(type, Array.from({ length: 31 }, (_, second) => ({ time: second * 1000, value: type === DataSpeed.type ? 1 : 0 }))));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const selection = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: types } }));
+    const wire = selection.toJSON();
+    expect(wire.recording?.calculationState?.paceRollingTails).toEqual([{ start: 0, end, scheduledEnd: 31000 }]);
+    wire.recording!.calculationState!.paceRollingTails = [];
+    expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native rolling pace evidence');
+    expect(() => EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }))).toThrow('Invalid native rolling pace evidence');
+  });
+
   it('keeps TSS unset when no method inputs are available', () => {
     const activity = createActivity(ActivityTypes.Cycling, 1200);
 

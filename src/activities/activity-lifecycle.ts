@@ -11,7 +11,7 @@ import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
-import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
+import { currentFileActiveDuration, independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
 import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoints, locatedTimerStops, recordingSupportKey } from './active-recording-timeline';
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
@@ -197,7 +197,7 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
 function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false } = {}) {
   const retainSource = prepareSourceEvidence(source, transform), retainFill = prepareImportedFillTimes(source, transform);
   const retainOwnership = prepareLifecycleCalculationState(source, transform, { wholeTransfer });
-  const ftp = fileFunctionalThresholdPower.get(source), hr = fileHeartRateCalibration.get(source), active = fileActiveDuration.get(source);
+  const ftp = fileFunctionalThresholdPower.get(source), hr = fileHeartRateCalibration.get(source), active = currentFileActiveDuration(source);
   const evaluations = trainingStressScoreEvaluations.get(source), pool = recordedPoolHeartRate.has(source);
   const timing = timingReconstructionToJSON(source);
 
@@ -400,8 +400,9 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const events = cropEvents(activity, window, clock);
   const evidence = prepareEvidence(activity, transform);
 
-  const active = independentCropDuration(activity);
-  const located = secondsFromMilliseconds(activeRecordingDurationMs(activeRecordingSegments(activity)));
+  const activeMs = activeRecordingDurationMs(activeRecordingSegments(activity));
+  const active = independentCropDuration(activity, activeMs);
+  const located = secondsFromMilliseconds(activeMs);
   const resolved = active === undefined || active !== null && active === located;
   const dive = precise ? activity.getDiveSourceRecords() : undefined;
 

@@ -3,12 +3,12 @@ import { DataMovingTime } from '../../data/data.moving-time';
 import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { addExact, exactDecimal, scaledExactDecimal, secondsFromMilliseconds, shiftRecordingTime, type ExactDecimal } from '../../streams/recording-clock';
 import { recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
-import { reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
+import { hasResolvedTimingReconstruction, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
 
 /** Retain the established timer limit for moving time, including the native
  * reconstructed origin when the caller has the current located duration. */
 export function movingTimeLimit(activity: ActivityInterface, activeMs?: number): number {
-  if (reconstructedActiveDuration(activity) === undefined) return activity.getTimer()?.getValue() ?? NaN;
+  if (!hasResolvedTimingReconstruction(activity)) return activity.getTimer()?.getValue() ?? NaN;
 
   return activeMs === undefined ? resolvedScoringDuration(activity) : resolvedScoringTiming(activity, activeMs).seconds;
 }

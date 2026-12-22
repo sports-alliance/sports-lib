@@ -1096,6 +1096,56 @@ it.each([false, true])('serializes current reconstructed support while retaining
   expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Reconstructed timer disagrees with active recording support');
 });
 
+it.each([false, true])('resolves a reverted reconstructed timer independently of the pending flag (legacy=%s)', legacy => {
+  const leg = new Activity(new Date(0), new Date(36000), ActivityTypes.Cycling, new Creator('Test'));
+  leg.addStream(Stream.fromSamples(DataPower.type, points(sequence(36, 1000), 100)));
+  leg.setAllEvents([new DataStopEvent(32.999)]);
+  generate(leg);
+
+  if (legacy) ActivityUtilities.cropTime(leg, new Date(2000), new Date(34000));
+  else leg.cropPrecise({ start: 2000, end: 34000 });
+  const initial = leg.getAllEvents()[0].getValue(), summary = leg.getTimer()?.getValue();
+  leg.getAllEvents()[0].setValue(29.9);
+  const wire = JSON.parse(JSON.stringify(leg.toJSON()));
+  const clone = leg.clone();
+  expect(clone.getTimer()?.getValue()).toBe(summary);
+  expect(resolvedScoringDuration(clone)).toBe(29.9);
+
+  for (const candidate of [clone, EventImporterJSON.getActivityFromJSON(wire), leg]) {
+    if (!(candidate instanceof Activity)) throw new Error('Expected native Activity');
+    candidate.getAllEvents()[0].setValue(initial);
+    expect(candidate.getTimer()?.getValue()).toBe(summary);
+    expect(resolvedScoringDuration(candidate)).toBe(30.999);
+    expect(candidate.toJSON().recording?.fileActiveDuration).toBe(30.999);
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+    expect(resolvedScoringDuration(reopened)).toBe(30.999);
+    candidate.recalculate();
+    expect(candidate.hasStaleCalculations()).toBe(false);
+    expect(candidate.getTimer()?.getValue()).toBe(summary);
+  }
+});
+
+it('uses the current located duration when cropping a pending timer edit without a JSON round trip', () => {
+  const leg = new Activity(new Date(0), new Date(36000), ActivityTypes.Cycling, new Creator('Test'));
+  leg.addStream(Stream.fromSamples(DataPower.type, points(sequence(36, 1000), 100)));
+  leg.setAllEvents([new DataStopEvent(32.999)]);
+  generate(leg);
+  leg.cropPrecise({ start: 2000, end: 34000 });
+  leg.getAllEvents()[0].setValue(29.9);
+  const restored = EventImporterJSON.getActivityFromJSON(leg.toJSON());
+
+  for (const candidate of [leg, restored, leg.clone()]) {
+    if (!(candidate instanceof Activity)) throw new Error('Expected native Activity');
+    candidate.cropPrecise({ start: 1000, end: 31500 });
+    expect(candidate.getTimer()?.getValue()).toBe(28.9);
+    expect(resolvedScoringDuration(candidate)).toBe(28.9);
+    expect(candidate.getStat(DataPowerWork.type)?.getValue()).toBe(2.89);
+    expect(candidate.toJSON().recording?.fileActiveDuration).toBe(28.9);
+    expect(candidate.hasStaleCalculations()).toBe(false);
+  }
+});
+
 it.each([0, 1, 6])('retains the effective terminal-window witness after selecting out power with start offset %s ms', start => {
   const source = new Activity(new Date(0), new Date(31000), ActivityTypes.Cycling, new Creator('Test'));
   source.addStream(Stream.fromSamples(DataPower.type, sequence(31, 1000, start).map(time => ({ time, value: time < 30000 ? 100 : 400 }))));

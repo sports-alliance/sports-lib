@@ -48,15 +48,21 @@ export function timingReconstructionToJSON(activity: ActivityInterface): TimingR
   return retained === 'current' ? retained : retained?.filter(item => isRetainedLegacyTiming(activity, item)).map(({ type, value }) => ({ type, value }));
 }
 
-/** The retained clock must agree with the timer written alongside it, even
- * while dependent calculations still await reconciliation. Serialization
- * leaves both the previous calculation association and live stats untouched. */
-export function fileActiveDurationToJSON(activity: ActivityInterface, pendingTimer: boolean): number | null | undefined {
-  const active = fileActiveDuration.get(activity);
+/** A located reconstruction remains resolved even when timer events are
+ * edited before recalculation. Null still denotes unresolved source timing. */
+export function hasResolvedTimingReconstruction(activity: ActivityInterface): boolean {
+  return hasTimingReconstruction(activity) && fileActiveDuration.get(activity) != null;
+}
 
-  if (active == null || !pendingTimer || !hasTimingReconstruction(activity)) return active;
+/** Current represented active time for a resolved reconstruction. Read-only
+ * callers must not advance the prior calculation association or public stats. */
+export function reconstructedActiveDuration(activity: ActivityInterface, activeMs?: number): number | undefined {
+  return hasResolvedTimingReconstruction(activity) ? secondsFromMilliseconds(activeMs ?? activeRecordingDurationMs(activeRecordingSegments(activity))) : undefined;
+}
 
-  return secondsFromMilliseconds(activeRecordingDurationMs(activeRecordingSegments(activity)));
+/** Retain independently supplied file timing and unresolved timing verbatim. */
+export function currentFileActiveDuration(activity: ActivityInterface, activeMs?: number): number | null | undefined {
+  return reconstructedActiveDuration(activity, activeMs) ?? fileActiveDuration.get(activity);
 }
 
 export function restoreTimingReconstruction(activity: ActivityInterface, input?: TimingReconstructionJSON, strict = false): void {
@@ -121,13 +127,13 @@ function finiteStat(activity: ActivityInterface, type: string): number | null {
 
 /** Independently supplied score timing, before the native elapsed fallback.
  * Undefined means the activity has no independently supplied duration. */
-function independentDuration(activity: ActivityInterface, cropping: boolean): number | null | undefined {
-  if (fileActiveDuration.get(activity) === null && !hasTimingReconstruction(activity)) return null;
+function independentDuration(activity: ActivityInterface, cropping: boolean, sourceActive: number | null | undefined): number | null | undefined {
+  if (sourceActive === null && !hasTimingReconstruction(activity)) return null;
   const timer = finiteStat(activity, DataTimerTime.type);
 
   if (timer !== null && timer > 0) return timer;
 
-  if (fileActiveDuration.get(activity) === 0 && (timer === 0 || hasTimingReconstruction(activity))) return 0;
+  if (sourceActive === 0 && (timer === 0 || hasTimingReconstruction(activity))) return 0;
   const moving = finiteStat(activity, DataMovingTime.type);
 
   if (moving !== null && moving > 0) return moving;
@@ -159,18 +165,11 @@ function independentDuration(activity: ActivityInterface, cropping: boolean): nu
 
 /** A crop also checks an independent elapsed/pause pair. A newly supplied
  * timer takes precedence over a previously reconstructed file/crop duration. */
-export function independentCropDuration(activity: ActivityInterface): number | null | undefined {
-  const independent = independentDuration(activity, true);
+export function independentCropDuration(activity: ActivityInterface, activeMs?: number): number | null | undefined {
+  const active = currentFileActiveDuration(activity, activeMs);
+  const independent = independentDuration(activity, true, active);
 
-  return independent === undefined ? fileActiveDuration.get(activity) : independent;
-}
-
-/** A reconstructed clock supplies exact active time independently of rounded
- * compatibility fields. An unresolved crop retains its uncertainty. */
-export function reconstructedActiveDuration(activity: ActivityInterface): number | undefined {
-  const active = fileActiveDuration.get(activity);
-
-  return active != null && hasTimingReconstruction(activity) ? active : undefined;
+  return independent === undefined ? active : independent;
 }
 
 /** Effective timer edits refresh current reconstructed timing. An unresolved
@@ -180,7 +179,7 @@ export function refreshReconstructedTiming(activity: ActivityInterface, segments
   if (!hasTimingReconstruction(activity) || fileActiveDuration.get(activity) === undefined) return false;
   const active = secondsFromMilliseconds(activeRecordingDurationMs(segments ?? activeRecordingSegments(activity)));
 
-  if (fileActiveDuration.get(activity) === null && independentDuration(activity, true) !== active) return false;
+  if (fileActiveDuration.get(activity) === null && independentDuration(activity, true, null) !== active) return false;
   journalWeakMap(fileActiveDuration, activity);
   fileActiveDuration.set(activity, active);
 
@@ -202,13 +201,15 @@ export interface ScoringDuration {
 }
 
 function resolveScoringTime(activity: ActivityInterface, activeMs?: number): ScoringDuration {
-  if (fileActiveDuration.get(activity) === null) return { seconds: 0 };
-  const independent = independentDuration(activity, false);
+  const reconstructed = reconstructedActiveDuration(activity, activeMs);
+  const sourceActive = reconstructed ?? fileActiveDuration.get(activity);
+
+  if (sourceActive === null) return { seconds: 0 };
+  const independent = independentDuration(activity, false, sourceActive);
 
   if (independent !== undefined) return { seconds: independent ?? 0 };
-  const reconstructed = reconstructedActiveDuration(activity);
 
-  if (reconstructed !== undefined) return { seconds: activeMs === undefined ? reconstructed : secondsFromMilliseconds(activeMs), nativeMs: activeMs };
+  if (reconstructed !== undefined) return { seconds: reconstructed, nativeMs: activeMs };
 
   if (!Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate) return { seconds: 0 };
   const clock = recordingTimeline(activity);

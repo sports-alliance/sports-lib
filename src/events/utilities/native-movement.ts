@@ -336,7 +336,9 @@ export function nativeDistanceRecording(activity: ActivityInterface, active: rea
 
   if (retainedDistance === 'fallback-speed') {
     const recording = speed ?? nativeSpeedRecording(activity, active);
-    const steps = recording?.timing.intervals.map(({ start, end, sample }) => ({ start, end, id: sample.id, meters: sample.value! * secondsFromMilliseconds(shiftRecordingTime(end, -start)) }));
+
+    const steps = recording?.timing.intervals.map(({ start, end, sample, run }, index, intervals) => ({ start, end, id: sample.id,
+      meters: sample.value! * secondsFromMilliseconds(shiftRecordingTime(end, -start)), breakBefore: index > 0 && run !== intervals[index - 1].run }));
 
     return steps?.length ? { steps, bounds, geographic: true } : null;
   }
@@ -450,8 +452,8 @@ export function verifyOriginalCounterAssessment(activity: ActivityInterface, ass
   if (assessment.rejected !== (association.kind === 'geographic')) throw new RangeError('Native counter movement assessment does not match the original recording');
 }
 
-function speedFromSteps(steps: readonly MovementStep[], sourceId: string, range: RecordingWindow, length: number, projectionEnd: number): Stream {
-  const discontinuities = steps.flatMap((step, index) => index > 0 && step.breakBefore && steps[index - 1].end === step.start ? [{ start: step.start, end: step.start }] : []);
+function speedFromSteps(steps: readonly MovementStep[], sourceId: string, range: RecordingWindow, length: number, projectionEnd: number, sharedEndpoints?: ReadonlySet<number>): Stream {
+  const discontinuities = steps.flatMap((step, index) => index > 0 && step.breakBefore && steps[index - 1].end === step.start ? [{ start: step.start, end: step.start, sharedEndpoint: sharedEndpoints?.has(step.start) ? true as const : undefined }] : []);
 
   const samples = steps.flatMap((step): NativeSample[] => {
     const durationMs = shiftRecordingTime(step.end, -step.start);
@@ -526,7 +528,11 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const outputs: string[] = [];
 
   if (geometry?.samples.length && (needDistance || needGnss)) {
-    const timing = { sourceId: geographicStreamSource(GEOGRAPHIC_DISTANCE_SOURCE, policy), activityBounds: range };
+    const discontinuities = [...geometry.sharedEndpoints].map(time => ({ start: time, end: time, sharedEndpoint: true as const }));
+
+    const timing = { sourceId: geographicStreamSource(GEOGRAPHIC_DISTANCE_SOURCE, policy), activityBounds: range,
+      discontinuities: discontinuities.length ? discontinuities : undefined };
+
     const distance = Stream.fromImportedSamples(DataGNSSDistance.type, geometry.samples, timing, length, undefined, 2, projectionEnd);
 
     if (needDistance) {
@@ -547,7 +553,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
       geographicDistance ? geographicStreamSource(GEOGRAPHIC_SPEED_SOURCE, policy) : 'calculated:cumulative-distance';
 
     if (steps.length) {
-      activity.addStream(speedFromSteps(steps, sourceId, range, length, projectionEnd));
+      activity.addStream(speedFromSteps(steps, sourceId, range, length, projectionEnd, useGeography ? geometry?.sharedEndpoints : counter?.sharedEndpoints));
 
       if (useGeography || geographicDistance) outputs.push(DataSpeed.type);
       else recordCounterSpeedCalculation(activity);

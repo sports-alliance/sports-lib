@@ -282,3 +282,31 @@ it.each([false, true])('preserves selected adjusted values with no usable replac
   expect(values(reopen(retained))).toEqual(original.filter(row => row[1] !== null && Number(row[0]) >= 2000 && Number(row[0]) <= 10000).map(row => [Number(row[0]) - 2000, row[1]]));
   expect(retained.getAllStreams().some(stream => stream.type === 'Speed')).toBe(false);
 });
+
+it.each(['counter', 'raw', 0.05, 0.1] as const)('preserves an inherited shared timer endpoint in %s movement through transfer and recrop', sourceType => {
+  const source = make(6), target = make(10), onward = make(14);
+  const rows = Array.from({ length: 25 }, (_, index) => ({ time: index * 250, value: index * .75 }));
+
+  if (sourceType === 'counter') source.addStream(Stream.fromSamples('Distance', rows));
+  else {
+    source.parseOptions.streams.smooth.geographicSmoothing = sourceType;
+    source.addStream(Stream.fromSamples('Latitude', rows.map(row => ({ time: row.time, value: 0 }))));
+    source.addStream(Stream.fromSamples('Longitude', rows.map(row => ({ time: row.time, value: row.value * 180 / (Math.PI * 6378137) }))));
+  }
+
+  source.addStream(Stream.fromSamples('Altitude', rows.map(row => ({ time: row.time, value: 100 + .3 * Math.min(row.time / 1000, 6 - row.time / 1000) }))));
+  source.addEvent(new DataStopEvent(3));
+  source.addEvent(new DataStartEvent(3));
+  generate(source);
+  target.transferStreamsFrom(reopen(source), { alignment: { offsetMs: 2000.125 } });
+  onward.transferStreamsFrom(reopen(target), { alignment: { offsetMs: 1000 } });
+  const cropped = reopen(onward);
+  cropped.cropPrecise({ start: 3000.125, end: 9000.125 });
+
+  for (const [result, shift] of [[target, 2000.125], [onward, 3000.125], [cropped, 0]] as const) {
+    const restored = reopen(result);
+
+    expect(restored.getDistance()?.getValue()).toBeCloseTo(18, 5);
+    expect(grade(restored)).toEqual(grade(source).map(([time, ...rest]) => [Number(time) + shift, ...rest]));
+  }
+});

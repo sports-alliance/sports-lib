@@ -46,8 +46,7 @@ interface Candidate extends NativeMeasurementInterval {
 
 /** Subtract observed recording breaks without changing timer-active duration.
  * Zero-length discontinuities retain distinct adjacent support segments. */
-function recordingSupportSegments(active: readonly RecordingWindow[], breaks: RecordingWindow[], bounds?: RecordingWindow): RecordingWindow[] {
-  const merged = mergeRecordingWindows(breaks);
+function recordingSupportSegments(active: readonly RecordingWindow[], merged: readonly RecordingWindow[], bounds?: RecordingWindow): RecordingWindow[] {
   const available: RecordingWindow[] = [];
   let first = 0;
 
@@ -247,10 +246,13 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
     for (const time of clock.missing) issues.push({ kind: 'missing', start: time, end: time });
   }
 
-  const observationSegments = recordingSupportSegments(active, breaks, timing?.activityBounds);
-  const segments = invalidity.length ? recordingSupportSegments(active, [...breaks, ...invalidity], timing?.activityBounds) : observationSegments;
+  const mergedBreaks = mergeRecordingWindows(breaks);
+  const observationSegments = recordingSupportSegments(active, mergedBreaks, timing?.activityBounds);
+  const segments = invalidity.length ? recordingSupportSegments(active, mergeRecordingWindows([...mergedBreaks, ...invalidity]), timing?.activityBounds) : observationSegments;
   const candidates: Candidate[] = [];
   const closingTimes = new Set(active.map(segment => segment.end));
+
+  for (const gap of mergedBreaks) if (gap.sharedEndpoint) closingTimes.add(gap.start);
 
   if (timing?.activityBounds) closingTimes.add(timing.activityBounds.end);
   const legacyPeriod = hasNativeRecording(stream) ? undefined : 1000;

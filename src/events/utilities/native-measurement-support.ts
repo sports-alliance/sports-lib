@@ -56,28 +56,32 @@ function positiveGapUnion(sorted: readonly RecordingWindow[], joinTouching: bool
 /** Union positive gaps without creating apparent endpoints inside an
  * unavailable range. A declared point at an outer gap boundary still has
  * independent arrival semantics. The original source evidence keeps all points. */
-export function mergeRecordingWindows(windows: NativeRecordingBreak[]): RecordingWindow[] {
+export function mergeRecordingWindows(windows: NativeRecordingBreak[]): NativeRecordingBreak[] {
   windows.sort((left, right) => left.start - right.start || left.end - right.end);
-  const gaps = positiveGapUnion(windows, true), points: number[] = [];
+  const gaps = positiveGapUnion(windows, true), points: NativeRecordingBreak[] = [];
 
-  for (const range of windows) if (range.start === range.end && !range.originalBounds && points[points.length - 1] !== range.start) points.push(range.start);
+  for (const range of windows) {
+    if (range.start !== range.end || range.originalBounds) continue;
+    const previous = points[points.length - 1];
+    const point = range.sharedEndpoint ? { start: range.start, end: range.end, sharedEndpoint: range.sharedEndpoint } : { start: range.start, end: range.end };
+
+    if (previous?.start !== point.start) points.push(point);
+    // A real source break takes priority when a timer shares its timestamp.
+    else if (previous.sharedEndpoint && !range.sharedEndpoint) points[points.length - 1] = point;
+  }
 
   if (!points.length) return gaps;
-  const merged: RecordingWindow[] = [];
+  const merged: NativeRecordingBreak[] = [];
   let index = 0;
 
   for (const gap of gaps) {
-    while (index < points.length && points[index] <= gap.start) {
-      const point = points[index++];
-      merged.push({ start: point, end: point });
-    }
-
+    while (index < points.length && points[index].start <= gap.start) merged.push(points[index++]);
     merged.push(gap);
 
-    while (index < points.length && points[index] < gap.end) index++;
+    while (index < points.length && points[index].start < gap.end) index++;
   }
 
-  for (; index < points.length; index++) merged.push({ start: points[index], end: points[index] });
+  for (; index < points.length; index++) merged.push(points[index]);
 
   return merged;
 }

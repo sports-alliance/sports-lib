@@ -262,3 +262,20 @@ it('validates original gap bounds without treating an unobserved pause endpoint 
   wire.recording.timing.discontinuities[0].originalBounds.start = .1;
   expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('Invalid original discontinuity bounds');
 });
+
+it('preserves a shared timer endpoint through a shifted recording and native reopening', () => {
+  const source = Stream.fromSamples('Distance', [{ time: 0, value: 0 }, { time: 1000, value: 2 }, { time: 2000, value: 4 }],
+    { discontinuities: [{ start: 1000, end: 1000, sharedEndpoint: true }] });
+
+  const shifted = transformRecording(source, { shift: 2000.125, sourceBounds: { start: 0, end: 2000 }, targetBounds: { start: 0, end: 6000 } }, 7, 6000.001);
+  const retained = transformRecording(shifted, { window: { start: 2000.125, end: 4000.125 }, shift: -2000.125 }, 3, 2000.001);
+  const reopened = EventImporterJSON.getStreamFromJSON(retained.toJSON({ format: 'native' }));
+
+  if (!isNativeStream(reopened)) throw new Error('Expected native recording');
+  expect(reopened.getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 1000, end: 1000, sharedEndpoint: true }]);
+  expect(() => Stream.fromSamples('Distance', [], { discontinuities: [{ start: 0, end: 1, sharedEndpoint: true }] })).toThrow('Invalid shared timer endpoint');
+  const malformed = JSON.parse(JSON.stringify(source.toJSON({ format: 'native' })));
+  malformed.recording.timing.discontinuities[0].sharedEndpoint = 'true';
+
+  expect(() => EventImporterJSON.getStreamFromJSON(malformed)).toThrow('Invalid shared timer endpoint');
+});

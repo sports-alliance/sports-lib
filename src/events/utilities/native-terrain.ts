@@ -75,7 +75,6 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
   const discontinuities = timing?.discontinuities ?? [];
   const gaps = mergeRecordingWindows([...discontinuities]), interiors = recordingGapInteriors(discontinuities);
   const points = movementEndpoints(altitude);
-  const activeStarts = new Set(active.slice(1).map(segment => segment.start));
   let pairs: TerrainPair[] = [], previous: Endpoint | undefined, stepIndex = 0, sum = new CompensatedSum();
 
   const flush = () => {
@@ -83,9 +82,8 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
     pairs = [];
   };
 
-  // An immediate stop/restart has two active runs sharing one observation.
   const startsSection = (next: MovementStep, previousStep: MovementStep): boolean =>
-    !!next.breakBefore || next.start !== previousStep.end || activeStarts.has(next.start);
+    !!next.breakBefore || next.start !== previousStep.end;
 
   const advance = () => {
     const previousStep = steps[stepIndex++];

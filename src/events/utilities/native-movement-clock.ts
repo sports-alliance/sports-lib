@@ -1,7 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
-import type { NativeSample, NativeTimingEvidence, SampleId } from '../../streams/native-stream';
+import type { NativeRecordingBreak, NativeSample, NativeTimingEvidence, SampleId } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import type { NativeStreamInterface, StreamInterface } from '../../streams/stream.interface';
 import type { Stream } from '../../streams/stream';
@@ -23,7 +23,7 @@ export function nativeMovementStream(activity: ActivityInterface, type: string):
 export interface CoordinateRecording extends CoordinateTiming {
   latitude: readonly MovementSample[];
   longitude: readonly MovementSample[];
-  breaks: RecordingWindow[];
+  breaks: NativeRecordingBreak[];
   latitudeExtents: ReadonlyMap<SampleId, RecordingWindow>;
   longitudeExtents: ReadonlyMap<SampleId, RecordingWindow>;
 }

@@ -231,3 +231,12 @@ it('separates strict original gap interiors from a touching duration union', () 
   expect(inRecordingGapInterior(retained, 3000)).toBe(false);
   expect(mergeRecordingWindows([clipped, { start: 0, end: 0 }])).toEqual([{ start: 0, end: 0 }]);
 });
+
+it('retains shared timer endpoints while giving a colliding structural point priority', () => {
+  const shared = { start: 3000, end: 3000, sharedEndpoint: true as const };
+  const structural = { start: 3000, end: 3000 };
+
+  expect(mergeRecordingWindows([shared, shared])).toEqual([shared]);
+  expect(mergeRecordingWindows([shared, structural])).toEqual([structural]);
+  expect(mergeRecordingWindows([structural, shared])).toEqual([structural]);
+});

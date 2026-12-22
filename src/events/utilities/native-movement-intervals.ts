@@ -1,5 +1,5 @@
 import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
-import { cumulativeContinuity, cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeSampleInput } from '../../streams/native-stream';
+import { cumulativeContinuity, cumulativeSampleOwner, eligibleCumulativeSample, type NativeRecordingBreak, type NativeSample, type NativeSampleInput } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { shiftRecordingTime } from '../../streams/recording-clock';
@@ -11,14 +11,26 @@ import { sameSection, visitCoordinates, type Endpoint, type MovementSample } fro
 
 /** Cumulative endpoints own a whole observed displacement or none. A timer or
  * structural break cannot be proportionally interpolated from two positions. */
-export function continuousMovement(left: Endpoint, right: Endpoint, active: readonly RecordingWindow[], breaks: readonly RecordingWindow[]): boolean {
+export function continuousMovement(left: Endpoint, right: Endpoint, active: readonly RecordingWindow[], breaks: readonly NativeRecordingBreak[]): boolean {
   if (right.time <= left.time || !sameSection(left, right) || right.breakBefore) return false;
   const segment = active[firstOverlappingSegment(active, left.time)];
 
   if (!segment || left.time < segment.start || right.time > segment.end) return false;
   const gap = breaks[firstOverlappingSegment(breaks, left.time)];
 
-  return !gap || gap.start > right.time || gap.start === right.time && gap.end > gap.start;
+  return !gap || gap.start > right.time || gap.start === right.time && (gap.end > gap.start || gap.sharedEndpoint === true);
+}
+
+/** Timer sections may share a real endpoint without losing either observed
+ * displacement. Source point breaks retain their stronger arrival semantics. */
+function sharedMovementEndpoints(active: readonly RecordingWindow[], breaks: readonly NativeRecordingBreak[]): Set<number> {
+  const endpoints = new Set<number>();
+
+  for (let index = 1; index < active.length; index++) if (active[index].start === active[index - 1].end) endpoints.add(active[index].start);
+
+  for (const gap of breaks) if (gap.sharedEndpoint) endpoints.add(gap.start);
+
+  return endpoints;
 }
 
 export interface MovementStep extends RecordingWindow {
@@ -32,7 +44,13 @@ export interface GeographicMovement {
   samples: NativeSampleInput[];
   steps: MovementStep[];
   distance: number;
-  sections?: GeographicCoordinate[][];
+  sections?: GeographicSection[];
+  sharedEndpoints: ReadonlySet<number>;
+}
+
+interface GeographicSection {
+  points: GeographicCoordinate[];
+  sharedStart?: true;
 }
 
 interface GeographicMovementOptions {
@@ -46,7 +64,8 @@ interface GeographicMovementOptions {
 export function geographicMovement(recording: CoordinateRecording, active: readonly RecordingWindow[],
   { range, retainSteps = true, retainSamples = true, captureSections = false, visitStep }: GeographicMovementOptions): GeographicMovement {
   const sum = new CompensatedSum(), samples: NativeSampleInput[] = [], steps: MovementStep[] = [];
-  const sections: GeographicCoordinate[][] | undefined = captureSections ? [] : undefined;
+  const sections: GeographicSection[] | undefined = captureSections ? [] : undefined;
+  const sharedEndpoints = sharedMovementEndpoints(active, recording.breaks);
   let previous: Endpoint | undefined, previousConnected = false;
 
   visitCoordinates(recording, point => {
@@ -60,6 +79,7 @@ export function geographicMovement(recording: CoordinateRecording, active: reado
     }
 
     const connected = previous && continuousMovement(previous, point, active, recording.breaks);
+    const startsAtSharedEndpoint = connected && previous && sharedEndpoints.has(previous.time);
     let stationaryBefore: true | undefined;
 
     if (connected && previous?.position) {
@@ -68,7 +88,7 @@ export function geographicMovement(recording: CoordinateRecording, active: reado
       stationaryBefore = meters === 0 ? true : undefined;
       visitStep?.(previous, point);
 
-      if (retainSteps) steps.push({ start: previous.time, end: point.time, meters, id: point.sample.id, breakBefore: !previousConnected,
+      if (retainSteps) steps.push({ start: previous.time, end: point.time, meters, id: point.sample.id, breakBefore: !previousConnected || !!startsAtSharedEndpoint,
         calculatedBoundary: previous.sample.evidence?.cropBoundary || point.sample.evidence?.cropBoundary ? true : undefined });
     }
 
@@ -76,15 +96,20 @@ export function geographicMovement(recording: CoordinateRecording, active: reado
       evidence: samples.length && !connected ? { discontinuityBefore: true } : undefined });
 
     if (sections) {
-      if (!connected) sections.push([]);
-      sections[sections.length - 1].push({ time: point.time, position: point.position, distance: sum.value, stationaryBefore });
+      if (!connected) sections.push({ points: [] });
+      else if (startsAtSharedEndpoint) {
+        const preceding = sections[sections.length - 1].points;
+        sections.push({ points: [{ ...preceding[preceding.length - 1], stationaryBefore: undefined }], sharedStart: true });
+      }
+
+      sections[sections.length - 1].points.push({ time: point.time, position: point.position, distance: sum.value, stationaryBefore });
     }
 
     previous = point;
     previousConnected = !!connected;
   });
 
-  return { samples, steps, distance: sum.value, sections };
+  return { samples, steps, distance: sum.value, sections, sharedEndpoints };
 }
 
 /** Re-evaluate displacement on fitted coordinates without modifying the source
@@ -94,10 +119,10 @@ export function selectedGeometry(raw: GeographicMovement, policy: GeographicSmoo
   const sum = new CompensatedSum(), samples: NativeSampleInput[] = [], steps: MovementStep[] = [];
   let sampleIndex = 0;
 
-  for (const section of raw.sections) {
+  for (const { points: section, sharedStart } of raw.sections) {
     const positions = smoothGeographicSection(section, policy);
 
-    for (let index = 0; index < section.length; index++) {
+    for (let index = sharedStart ? 1 : 0; index < section.length; index++) {
       const sample = raw.samples[sampleIndex++];
 
       if (index > 0) {
@@ -111,12 +136,13 @@ export function selectedGeometry(raw: GeographicMovement, policy: GeographicSmoo
     }
   }
 
-  return { samples, steps, distance: sum.value };
+  return { samples, steps, distance: sum.value, sharedEndpoints: raw.sharedEndpoints };
 }
 
 export interface CounterSteps {
   steps: MovementStep[];
   distance: number;
+  sharedEndpoints: ReadonlySet<number>;
   plateau?: { start: number; end: number; total: number; jumpEnd: number };
 }
 
@@ -170,6 +196,7 @@ export function cumulativeSteps(source: NativeMovementStream, active: readonly R
   { retainSteps = true, visitStep, resolved = resolvedMovementSamples(source), lengthOnly = false }: CounterOptions = {}): CounterSteps {
   const timing = source.getNativeTimingEvidence(), breaks = mergeRecordingWindows([...(timing?.discontinuities ?? [])]), extents = sourceExtents(timing);
   const points = movementEndpoints(source, resolved, lengthOnly);
+  const sharedEndpoints = sharedMovementEndpoints(active, breaks);
 
   const steps: MovementStep[] = [], sum = new CompensatedSum();
   let previous: Endpoint | undefined, first: NativeSample | undefined, positive = 0, continuousRecord = true, previousConnected = false;
@@ -200,7 +227,7 @@ export function cumulativeSteps(source: NativeMovementStream, active: readonly R
 
       if (!firstStep) firstStep = { start: previous.time, end: point.time, meters, id: sample.id, calculatedBoundary: previous.sample.evidence?.cropBoundary || sample.evidence?.cropBoundary ? true : undefined };
 
-      if (retainSteps) steps.push({ start: previous.time, end: point.time, meters, id: sample.id, breakBefore: !previousConnected });
+      if (retainSteps) steps.push({ start: previous.time, end: point.time, meters, id: sample.id, breakBefore: !previousConnected || sharedEndpoints.has(previous.time) });
     } else if (previous) continuousRecord = false;
 
     previous = point;
@@ -210,7 +237,7 @@ export function cumulativeSteps(source: NativeMovementStream, active: readonly R
   const plateau = continuousRecord && positive === 1 && first?.value === 0 && !first.evidence?.sourceValue && firstStep && !firstStep.calculatedBoundary && firstStep.meters > 0 && stepCount >= 3 && lastMeters === 0 ?
     { start: firstStep.start, end: lastEnd, total: firstStep.meters, jumpEnd: firstStep.end } : undefined;
 
-  return { steps, plateau, distance: sum.value };
+  return { steps, plateau, distance: sum.value, sharedEndpoints };
 }
 
 /** Use the same eligibility as distance and speed without constructing a path. */

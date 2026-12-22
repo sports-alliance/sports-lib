@@ -62,7 +62,7 @@ function transformDiscontinuity(range: NativeRecordingBreak, transform: Recordin
   if (retained.start === retained.end && (range.start < range.end || range.originalBounds) &&
     !((start === null || start < retained.start) && (end === null || end > retained.end))) return [];
 
-  return [{ start: retained.start, end: retained.end, originalBounds: start === retained.start && end === retained.end ? undefined : { start, end } }];
+  return [{ ...retained, originalBounds: start === retained.start && end === retained.end ? undefined : { start, end } }];
 }
 
 /** A second crop cannot extend the timing bounds of an already retained recording. */
@@ -82,7 +82,7 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
   const discontinuities = timing?.discontinuities?.flatMap(range => transformDiscontinuity(range, transform)) ?? [];
 
   if (transform.sourceDiscontinuities?.length) {
-    const keyOf = (range: NativeRecordingBreak) => `${range.start}:${range.end}:${range.originalBounds ? range.originalBounds.start : range.start}:${range.originalBounds ? range.originalBounds.end : range.end}`;
+    const keyOf = (range: NativeRecordingBreak) => `${range.start}:${range.end}:${range.originalBounds ? range.originalBounds.start : range.start}:${range.originalBounds ? range.originalBounds.end : range.end}:${range.sharedEndpoint ?? false}`;
     const keys = new Set(discontinuities.map(keyOf));
 
     for (const pause of transform.sourceDiscontinuities) for (const range of transformDiscontinuity(pause, transform)) {

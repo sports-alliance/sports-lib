@@ -578,6 +578,7 @@ function explicitSourcePauses(source: ActivityInterface, from: ActivityRecording
   for (const [index, segment] of segments.entries()) {
     // Equal adjacent active endpoints still describe a stop/restart boundary.
     if (segment.start > cursor || index > 0) pauses.push({ start: cursor, end: segment.start,
+      sharedEndpoint: segment.start === cursor ? true : undefined,
       originalBounds: index === 0 && !endpoints.has(cursor) ? { start: null, end: segment.start } : undefined });
     cursor = segment.end;
   }

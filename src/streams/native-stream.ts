@@ -137,6 +137,9 @@ export interface NativeTimingEvidence {
   readonly discontinuities?: readonly {
     readonly start: number;
     readonly end: number;
+    /** A zero-duration timer stop/restart permits the observed point to close
+     * one run and open the next. A structural point break excludes arrival. */
+    readonly sharedEndpoint?: true;
     /** Original positive gap extent when clipped. A null endpoint means the
      * recording began or ended while unavailable, without an active boundary.
      * A collapsed retained gap excludes that point without declaring a break. */
@@ -337,9 +340,12 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
     fractionalCadence: protectTimedValues(fractionalCadence),
     compressedPowerCounters: protectTimedValues(compressedPowerCounters),
     recordingSegments: segments,
-    discontinuities: discontinuities && Object.freeze(Array.from(discontinuities, ({ start, end, originalBounds }) => {
+    discontinuities: discontinuities && Object.freeze(Array.from(discontinuities, ({ start, end, originalBounds, sharedEndpoint }) => {
       if (!Number.isFinite(start) || !Number.isFinite(end) || start > end)
         throw new RangeError('Invalid discontinuity');
+
+      if (sharedEndpoint !== undefined && (sharedEndpoint !== true || start !== end || originalBounds !== undefined))
+        throw new RangeError('Invalid shared timer endpoint');
 
       if (originalBounds !== undefined && (!originalBounds || start === end && (originalBounds.start === start || originalBounds.end === end) ||
         originalBounds.start !== null && (!Number.isFinite(originalBounds.start) || originalBounds.start > start) ||
@@ -347,7 +353,7 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
         throw new RangeError('Invalid original discontinuity bounds');
 
       return originalBounds && (originalBounds.start !== start || originalBounds.end !== end) ?
-        Object.freeze({ start, end, originalBounds: Object.freeze({ start: originalBounds.start, end: originalBounds.end }) }) : Object.freeze({ start, end });
+        Object.freeze({ start, end, originalBounds: Object.freeze({ start: originalBounds.start, end: originalBounds.end }) }) : sharedEndpoint ? Object.freeze({ start, end, sharedEndpoint }) : Object.freeze({ start, end });
     }).sort((a, b) => a.start - b.start))
   };
 

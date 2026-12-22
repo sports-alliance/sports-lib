@@ -328,7 +328,7 @@ import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
 import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation } from '../../activities/activity-editing';
-import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity.metric-semantics';
+import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
 import { LowPassFilter } from './grade-calculator/low-pass-filter';

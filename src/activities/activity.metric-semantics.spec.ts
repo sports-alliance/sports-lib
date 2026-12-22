@@ -18,10 +18,8 @@ import { LapTypes } from '../laps/lap.types';
 import { Privacy } from '../privacy/privacy.class.interface';
 import { Stream } from '../streams/stream';
 import { Activity } from './activity';
-import {
-  normalizeActivityMetricSemanticsForStats,
-  normalizeStrokeRateSemanticsForActivity
-} from './activity.metric-semantics';
+import { normalizeActivityMetricSemanticsForStats } from './activity.metric-semantics';
+import { normalizeStrokeRateSemanticsForActivity } from './activity-stream-metric-semantics';
 import { ActivityTypes, ActivityTypesHelper } from './activity.types';
 
 const strokeRateActivityTypes = [

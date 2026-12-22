@@ -42,9 +42,9 @@ import { ActivityTypes, ActivityTypesHelper } from '../../../../activities/activ
 import { getActivityTypeSourceFromManufacturer } from '../../../../activities/activity-types.provider';
 import {
   normalizeActivityMetricSemanticsForStats,
-  normalizeActivityMetricSemanticsForActivity,
   removeExcludedTerrainSummaryMetricsForStats
 } from '../../../../activities/activity.metric-semantics';
+import { normalizeActivityMetricSemanticsForActivity } from '../../../../activities/activity-stream-metric-semantics';
 import { IntensityZonesJSONInterface } from '../../../../intensity-zones/intensity-zones.json.interface';
 import { StreamInterface } from '../../../../streams/stream.interface';
 import { Stream, StreamJSONInterface } from '../../../../streams/stream';

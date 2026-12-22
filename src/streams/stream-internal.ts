@@ -1,9 +1,36 @@
 import type { NativeSample, SampleValidity } from './native-stream';
-import type { StreamIntervalSupport } from './stream';
+import type { Stream, StreamIntervalSupport } from './stream';
+import type { NativeStreamInterface, StreamInterface } from './stream.interface';
 
 // A package-internal capability shared by the two public module formats. The
 // operation is used only by read-only calculations; it is not exported at the root.
 export const streamRead = Symbol.for('@sports-alliance/sports-lib/internal-stream-read');
+
+// Type-only recording capability checks preserve ESM/CJS interoperability
+// without importing the concrete stream classes or their mutation helpers.
+export function isNativeStream(stream: StreamInterface): stream is NativeStreamInterface | Stream {
+  if (isInternalStream(stream)) return true;
+
+  const methods: (keyof NativeStreamInterface)[] = ['getSamples', 'getUnfilteredData', 'clone', 'setDataAtIndex',
+    'getRecordingRevision', 'getNativeTimingEvidence', 'forEachSample'];
+
+  // SAFETY: Every native method used by the guard is checked before consumers call it.
+  const candidate = stream as StreamInterface & Partial<NativeStreamInterface>;
+
+  return methods.every(method => candidate[method] instanceof Function);
+}
+
+export function isInternalStream(stream: StreamInterface): stream is Stream {
+  return streamRead in stream && stream[streamRead] instanceof Function;
+}
+
+export interface RawIBIStream extends StreamInterface {
+  getSampleTimes(): number[] | null;
+}
+
+export function isRawIBI(stream: StreamInterface): stream is RawIBIStream {
+  return stream.type === 'IBI' && 'getSampleTimes' in stream && stream.getSampleTimes instanceof Function;
+}
 
 export type StreamReadKind = 'recorded' | 'unfilled' | 'display' | 'filtered';
 

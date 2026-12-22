@@ -1,8 +1,11 @@
 import { Stream, StreamIntervalSupport, StreamJSONInterface } from './stream';
 import { IBIStream } from './ibi-stream';
 import type { NativeStreamInterface, StreamInterface } from './stream.interface';
-import { copyGrid, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
+import { copyGrid, sameGrid, streamRead, StreamReadKind, validateIntervalSupport, isNativeStream, isInternalStream, isRawIBI, type RawIBIStream } from './stream-internal';
+
 import { journalWeakMap } from './recording-edits';
+
+export { isNativeStream, isInternalStream, isRawIBI } from './stream-internal';
 
 interface InternalReader {
   [streamRead](kind: StreamReadKind): readonly (number | null)[];
@@ -19,30 +22,6 @@ function readInternal(stream: StreamInterface, kind: StreamReadKind): readonly (
 // themselves so an activity never mistakes a native stream for a legacy grid.
 export function isStreamReference(value: string | StreamInterface): value is StreamInterface {
   return 'getData' in Object(value);
-}
-
-export function isNativeStream(stream: StreamInterface): stream is NativeStreamInterface | Stream {
-  if (isInternalStream(stream)) return true;
-
-  const methods: (keyof NativeStreamInterface)[] = ['getSamples', 'getUnfilteredData', 'clone', 'setDataAtIndex',
-    'getRecordingRevision', 'getNativeTimingEvidence', 'forEachSample'];
-
-  // SAFETY: Every native method used by the guard is checked before consumers call it.
-  const candidate = stream as StreamInterface & Partial<NativeStreamInterface>;
-
-  return methods.every(method => candidate[method] instanceof Function);
-}
-
-export function isInternalStream(stream: StreamInterface): stream is Stream {
-  return streamRead in stream && stream[streamRead] instanceof Function;
-}
-
-interface RawIBIStream extends StreamInterface {
-  getSampleTimes(): number[] | null;
-}
-
-export function isRawIBI(stream: StreamInterface): stream is RawIBIStream {
-  return stream.type === 'IBI' && 'getSampleTimes' in stream && stream.getSampleTimes instanceof Function;
 }
 
 /** Adapt the pre-native raw beat interface without losing its explicit timing. */

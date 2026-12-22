@@ -6,7 +6,7 @@ import { Activity } from '../activities/activity';
 import { ActivityTypes } from '../activities/activity.types';
 import { Creator } from '../creators/creator';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
-import { normalizeStrokeRateSemanticsForActivity } from '../activities/activity.metric-semantics';
+import { normalizeStrokeRateSemanticsForActivity } from '../activities/activity-stream-metric-semantics';
 
 const hr = [100, 400, 850, 2100, 2600].map((time, index) => ({
   time,

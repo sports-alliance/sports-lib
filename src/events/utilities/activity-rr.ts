@@ -2,7 +2,7 @@ import { ActivityInterface } from '../../activities/activity.interface';
 import { DataIBI } from '../../data/data.ibi';
 import * as RRData from '../../data/data.rr';
 import { DataNumber } from '../../data/data.number';
-import { isNativeStream, isRawIBI } from '../../streams/stream-views';
+import { isNativeStream, isRawIBI } from '../../streams/stream-internal';
 import { analyzeRRIntervals, RRAnalysis, RRIntervalSample, RRSummary } from './rr-analysis';
 
 /** Analyze the activity's raw IBI stream using elapsed wall time, including recording gaps and pauses. */

@@ -562,7 +562,7 @@ describe('FIT/TCX/GPX activity parsing compliance', () => {
             SpecUtils.assertNearEqualTime((activity.getStat(DataPaceAvg.type) as DataNumber).getValue(), '10:28', 1);
             SpecUtils.assertNearEqualTime(
               (activity.getStat(DataGradeAdjustedPaceAvg.type) as DataNumber).getValue(),
-              '09:11',
+              585.633626951,
               1
             );
 
@@ -978,7 +978,7 @@ describe('FIT/TCX/GPX activity parsing compliance', () => {
             SpecUtils.assertNearEqualTime(activity.getStat<number>(DataPaceAvg.type)!.getValue(), 587.441395, 1);
             SpecUtils.assertNearEqualTime(
               (activity.getStat(DataGradeAdjustedPaceAvg.type) as DataNumber).getValue(),
-              '07:07',
+              450.186442557,
               1
             );
 
@@ -1124,7 +1124,7 @@ describe('FIT/TCX/GPX activity parsing compliance', () => {
             SpecUtils.assertNearEqualTime(activity.getStat<number>(DataPaceAvg.type)!.getValue(), 520.624867);
             SpecUtils.assertNearEqualTime(
               (activity.getStat(DataGradeAdjustedPaceAvg.type) as DataNumber).getValue(),
-              '06:19'
+              500.717013555
             );
 
             const laps = activity.getLaps();

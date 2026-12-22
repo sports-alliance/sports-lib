@@ -89,7 +89,7 @@ function nativeStreamValueCount(stream: StreamJSONInterface): number {
     stream.recording?.projection?.transform?.data, stream.recording?.projection?.source?.holes, stream.recording?.projection?.transform?.holes,
     stream.recording?.projection?.source?.nonFinite, stream.recording?.projection?.transform?.nonFinite, stream.intervalSupport?.durations,
     stream.recording?.timing?.counterObservations, stream.recording?.timing?.fractionalCadence, stream.recording?.timing?.compressedPowerCounters,
-    stream.recording?.timing?.coordinateAccuracy, stream.recording?.timing?.recordingSegments, stream.recording?.timing?.discontinuities,
+    stream.recording?.timing?.coordinateAccuracy, stream.recording?.timing?.recordingSegments, stream.recording?.timing?.discontinuities, stream.recording?.timing?.inheritedTimerStopsMs,
     stream.sourceContext?.fillTimes?.indices, stream.sourceContext?.fillTimes?.independentHeartRateIndices, stream.sourceContext?.confirmedPaceExclusions,
     stream.sourceContext?.calculationEvidence?.aggregations, stream.sourceContext?.calculationEvidence?.powerCapacityWitness?.contributions,
     stream.sourceContext?.calculationEvidence?.powerCapacityWitness?.exactSupport?.boundaries]) {

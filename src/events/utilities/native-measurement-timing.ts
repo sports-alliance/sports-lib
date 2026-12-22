@@ -254,6 +254,8 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 
   for (const gap of mergedBreaks) if (gap.sharedEndpoint) closingTimes.add(gap.start);
 
+  for (const stop of timing?.inheritedTimerStopsMs ?? []) closingTimes.add(stop);
+
   if (timing?.activityBounds) closingTimes.add(timing.activityBounds.end);
   const legacyPeriod = hasNativeRecording(stream) ? undefined : 1000;
   let points: TimingPoint[] = [];

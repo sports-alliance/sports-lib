@@ -1,8 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, locatedTimerStops } from '../../activities/active-recording-timeline';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
-import { isTimerEventType, timerEventTime } from '../../activities/timer-event-clock';
-import { DataStartEvent } from '../../data/data.start-event';
 import { DataPower } from '../../data/data.power';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { Stream } from '../../streams/stream';
@@ -72,12 +70,7 @@ export function powerIntervals(activity: ActivityInterface): PowerIntervals {
   const timing = nativeMeasurementTiming(activity, source, active, value => value >= 0);
   const closing = native ? undefined : legacyClosingValue(activity, source, clock, timing.supportSegments, value => value >= 0);
 
-  const timerStops = activity.getAllEvents().flatMap(event => {
-    if (!isTimerEventType(event.getType()) || event.getType() === DataStartEvent.type) return [];
-    const time = timerEventTime(event, clock.start);
-
-    return time >= clock.start && time <= clock.end ? [time] : [];
-  }).sort((left, right) => left - right);
+  const timerStops = locatedTimerStops(activity, timing.sourceTiming);
 
   return { timing, bounds: clock, active, timerStops, legacyClosingValue: closing, ...coverageWithin(timing, -Infinity, Infinity, timing.activeDurationMs, resolvedScoringTiming(activity, timing.activeDurationMs)) };
 }

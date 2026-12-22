@@ -939,3 +939,35 @@ it('keeps ordinary recorded power support independent of an unrelated length sou
   expect(powerIntervals(reopened).coveredDurationMs).toBe(60000);
   expect(reopened.getStat(DataPowerWork.type)?.getValue()).toBe(12);
 });
+
+it.each(['ordinary', 'terminal', 'pause', 'restart', 'retained-shared'])('preserves the original terminal rolling-window decision through transfer (%s)', kind => {
+  const stop = 30999, duration = ['ordinary', 'terminal'].includes(kind) ? stop : 36000;
+  const evidence: NativeTimingEvidence | undefined = kind === 'retained-shared' ? { discontinuities: [{ start: stop, end: stop, sharedEndpoint: true }] } : undefined;
+  const samples = sequence(31, 1000).map((time, index) => ({ time, value: index < 30 ? 100 : 400 }));
+  const source = activity(duration, samples, evidence);
+
+  if (kind !== 'ordinary' && kind !== 'retained-shared') source.addEvent(new DataStopEvent(stop / 1000));
+
+  if (kind === 'restart' || kind === 'pause') source.addEvent(new DataStartEvent((stop + (kind === 'pause' ? 2000 : 0)) / 1000));
+  generate(source);
+  const first = new Activity(new Date(0), new Date(45000), ActivityTypes.Cycling, new Creator('Test'));
+  const second = new Activity(new Date(0), new Date(50000), ActivityTypes.Cycling, new Creator('Test'));
+  first.transferStreamsFrom(source, { alignment: { offsetMs: 2000.125 } });
+  second.transferStreamsFrom(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(first.toJSON()))), { alignment: { offsetMs: 3000 } });
+  const cropped = second.clone();
+  cropped.cropPrecise({ start: 5000.125, end: 5000.125 + duration });
+  const expected = rolling(source);
+
+  expect(expected.windowCount).toBe(kind === 'ordinary' ? 2 : 1);
+
+  for (const result of [first, second, cropped]) {
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(result.toJSON())));
+    const analysis = powerIntervals(restored);
+    const normalized = normalizeIntervals(analysis.timing.intervals, analysis.timerStops);
+
+    expect(normalized.windowCount).toBe(expected.windowCount);
+    expect(normalized.value).toBeCloseTo(expected.value!, 8);
+    expect(restored.getStat(DataPowerNormalized.type)?.getValue()).toBeCloseTo(expected.value!, 8);
+    expect(analysis.timing.sourceTiming?.inheritedTimerStopsMs?.length ?? 0).toBe(kind === 'ordinary' || kind === 'retained-shared' ? 0 : 1);
+  }
+});

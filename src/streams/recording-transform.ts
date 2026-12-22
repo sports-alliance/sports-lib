@@ -21,6 +21,7 @@ export interface RecordingTransform {
   sourceBounds?: RecordingWindow;
   targetBounds?: RecordingWindow;
   sourceDiscontinuities?: readonly NativeRecordingBreak[];
+  sourceTimerStops?: readonly number[];
 }
 
 /** Calculation-only positions used to select and add credible crop endpoints. */
@@ -106,8 +107,13 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
 
   const values = <T extends { time: number }>(items?: readonly T[]): T[] | undefined => items?.flatMap(item => contains(item.time, window) ? [{ ...item, time: shiftRecordingTime(item.time, shift) }] : []);
 
+  const inheritedTimerStopsMs = timing?.inheritedTimerStopsMs?.length || transform.sourceTimerStops?.length ?
+    [...new Set([...timing?.inheritedTimerStopsMs ?? [], ...transform.sourceTimerStops ?? []].flatMap(time =>
+      contains(time, window) ? [shiftRecordingTime(time, shift)] : []))].sort((a, b) => a - b) : undefined;
+
   return {
     ...timing,
+    inheritedTimerStopsMs: inheritedTimerStopsMs?.length ? inheritedTimerStopsMs : undefined,
     activityBounds: bounds && { start: shiftRecordingTime(bounds.start, shift), end: shiftRecordingTime(Math.max(bounds.start, bounds.end), shift) },
     acquisitionClock: clock && { ...clock, startOffsetMs: shiftRecordingTime(clock.startOffsetMs, shift),
       rebase: (clock.verified || clock.rebase) && shift !== 0 ? { startOffsetMs: clock.rebase?.startOffsetMs ?? clock.startOffsetMs, shifts: [...clock.rebase?.shifts ?? [], shift] } : clock.rebase },

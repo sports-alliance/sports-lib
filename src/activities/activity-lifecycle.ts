@@ -13,7 +13,7 @@ import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fi
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
 import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
-import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoints } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoints, locatedTimerStops } from './active-recording-timeline';
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
 import { gradeAdjustedSpeedEligible, hasPairedNativeTerrain, nativeTerrainInputs, terrainGradeEnabled } from '../events/utilities/native-terrain';
@@ -602,7 +602,8 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   const whole = shiftRecordingTime(from.start, shift) === to.start && shiftRecordingTime(from.end, shift) === to.end;
 
   const transform: RecordingTransform = { shift, sourceBounds: { start: from.start, end: from.end },
-    targetBounds: whole ? undefined : { start: to.start, end: to.end }, sourceDiscontinuities: whole ? undefined : explicitSourcePauses(source, from) };
+    targetBounds: whole ? undefined : { start: to.start, end: to.end }, sourceDiscontinuities: whole ? undefined : explicitSourcePauses(source, from),
+    sourceTimerStops: whole ? undefined : locatedTimerStops(source) };
 
   const onSourceClock = (range: RecordingWindow): RecordingWindow => ({ start: shiftRecordingTime(range.start, -shift), end: shiftRecordingTime(range.end, -shift) });
 

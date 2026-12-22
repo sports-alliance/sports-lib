@@ -87,6 +87,7 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
   const timing = altitude.getNativeTimingEvidence(), extents = sourceExtents(timing);
   const discontinuities = timing?.discontinuities ?? [];
   const gaps = mergeRecordingWindows([...discontinuities]), interiors = recordingGapInteriors(discontinuities);
+  const sharedAltitudeEndpoints = new Set(gaps.filter(gap => gap.sharedEndpoint).map(gap => gap.start));
   const points = movementEndpoints(altitude);
   let pairs: TerrainPair[] = [], previous: Endpoint | undefined, stepIndex = 0, sum = new CompensatedSum();
 
@@ -157,8 +158,11 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
     // next section. A separately supplied tied observation owns that opening.
     const next = steps[stepIndex + 1];
 
-    if (time === step.end && next && next.start === time && startsSection(next, step)) {
-      advance();
+    const pathChange = time === step.end && next && next.start === time && startsSection(next, step);
+
+    if (pathChange || sharedAltitudeEndpoints.has(time)) {
+      if (pathChange) advance();
+      else flush();
 
       if (points[index + 1]?.time !== time) pair(point, value);
     }

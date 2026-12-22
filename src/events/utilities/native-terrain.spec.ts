@@ -400,3 +400,25 @@ it.each([
 
   expect(samples(reopen(receiver), 'Grade Adjusted Speed').filter(row => row.validity === 'valid').map(row => [row.time, row.value])).toEqual(expected);
 });
+
+it.each(['Altitude', 'Distance'])('uses a retained restart when the other terrain input is attached later (%s)', type => {
+  const source = make(8, true), target = make(14, true), fresh = make(14, true);
+  const other = type === 'Altitude' ? 'Distance' : 'Altitude';
+
+  const rows = (name: string, shift: number) => counter(8).map(row => ({ time: row.time + shift,
+    value: name === 'Distance' ? row.value : 100 + .3 * Math.min(row.time / 1000, 6 - row.time / 1000) }));
+
+  source.addStream(Stream.fromSamples(type, rows(type, 0)));
+  source.addEvent(new DataStopEvent(3));
+  source.addEvent(new DataStartEvent(3));
+  generate(source);
+  target.transferStreamsFrom(reopen(source), { alignment: { offsetMs: 2000.125 } });
+  target.editAndRecalculate(() => target.addStream(Stream.fromSamples(other, rows(other, 2000.125))));
+  fresh.addStream(Stream.fromSamples(type, rows(type, 2000.125)));
+  fresh.addStream(Stream.fromSamples(other, rows(other, 2000.125)));
+  fresh.addEvent(new DataStopEvent(5.000125));
+  fresh.addEvent(new DataStartEvent(5.000125));
+  generate(fresh);
+  expect(grade(reopen(target))).toEqual(grade(fresh));
+  expect(grade(reopen(target), 'Grade Smooth')).toEqual(grade(fresh, 'Grade Smooth'));
+});

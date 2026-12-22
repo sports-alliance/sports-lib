@@ -145,6 +145,8 @@ export function validateTimingJSON(timing?: NativeTimingEvidence): void {
 
   if (timing.activityBounds !== undefined) requireJSONRecord(timing.activityBounds);
 
+  if (timing.inheritedTimerStopsMs !== undefined) requireJSONArray(timing.inheritedTimerStopsMs);
+
   if (timing.omittedMeasurements !== undefined) {
     requireJSONArray(timing.omittedMeasurements);
     let count = 0;

@@ -133,6 +133,9 @@ export interface NativeTimingEvidence {
   readonly compressedPowerCounters?: readonly { readonly time: number; readonly value: number }[];
   /** Source recording continuity-group extents, including sparse and overlapping segments. */
   readonly recordingSegments?: readonly { readonly id: string | number; readonly start: number; readonly end: number }[];
+  /** Original located stops retained when this recording is transferred onto
+   * another activity's timer. They cannot establish destination timer state. */
+  readonly inheritedTimerStopsMs?: readonly number[];
   /** Explicit pauses or recording breaks. A zero-length range still breaks continuity. */
   readonly discontinuities?: readonly {
     readonly start: number;
@@ -317,7 +320,7 @@ function protectOmissions(groups?: NativeTimingEvidence['omittedMeasurements']):
 export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEvidence | undefined {
   if (!timing) return undefined;
 
-  const { acquisitionClock, discontinuities, counterObservations, coordinateAccuracy, fractionalCadence, compressedPowerCounters, recordingSegments, activityBounds } = timing;
+  const { acquisitionClock, discontinuities, counterObservations, coordinateAccuracy, fractionalCadence, compressedPowerCounters, recordingSegments, activityBounds, inheritedTimerStopsMs } = timing;
 
   const rebase = acquisitionClock?.rebase;
 
@@ -331,6 +334,9 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
 
   if (activityBounds && (!Number.isFinite(activityBounds.start) || !Number.isFinite(activityBounds.end) || activityBounds.end < activityBounds.start)) throw new RangeError('Invalid source activity bounds');
 
+  if (inheritedTimerStopsMs !== undefined && (!Array.isArray(inheritedTimerStopsMs) || Array.from(inheritedTimerStopsMs).some((time, index) => !Number.isFinite(time) || index > 0 && time <= inheritedTimerStopsMs[index - 1])))
+    throw new RangeError('Invalid inherited timer stops');
+
   const owned = {
     ...copyFields(timing, ['sourceId', 'sensorId', 'timestampPrecisionMs', 'nominalFrequencyHz']),
     acquisitionClock: clock,
@@ -340,6 +346,7 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
     fractionalCadence: protectTimedValues(fractionalCadence),
     compressedPowerCounters: protectTimedValues(compressedPowerCounters),
     recordingSegments: segments,
+    inheritedTimerStopsMs: inheritedTimerStopsMs?.length ? Object.freeze([...inheritedTimerStopsMs]) : undefined,
     discontinuities: discontinuities && Object.freeze(Array.from(discontinuities, ({ start, end, originalBounds, sharedEndpoint }) => {
       if (!Number.isFinite(start) || !Number.isFinite(end) || start > end)
         throw new RangeError('Invalid discontinuity');

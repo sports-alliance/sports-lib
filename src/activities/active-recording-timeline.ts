@@ -5,11 +5,32 @@ import type { DataEvent } from '../data/data.event';
 import { DataStartEvent } from '../data/data.start-event';
 import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
 import type { RecordingWindow } from '../streams/recording-transform';
+import type { NativeTimingEvidence } from '../streams/native-stream';
 
 /** Active recording intervals on the native millisecond clock. Only located,
  * leg-owned timer events establish pauses; stream gaps and timer totals do not. */
 export function activeRecordingSegments(activity: ActivityInterface): RecordingWindow[] {
   return timerSegments(activity.getAllEvents(), recordingTimeline(activity), false);
+}
+
+/** Located activity stops and retained source stops share one elapsed clock.
+ * Inherited stops affect terminal-window eligibility without changing the
+ * destination's active timer or scoring duration. */
+export function locatedTimerStops(activity: ActivityInterface, timing?: NativeTimingEvidence): number[] {
+  const bounds = recordingTimeline(activity);
+
+  const stops = activity.getAllEvents().flatMap(event => {
+    if (!isTimerEventType(event.getType()) || event.getType() === DataStartEvent.type) return [];
+    const time = timerEventTime(event, bounds.start);
+
+    return time >= bounds.start && time <= bounds.end ? [time] : [];
+  });
+
+  for (const time of timing?.inheritedTimerStopsMs ?? []) if (time >= bounds.start && time <= bounds.end) stops.push(time);
+
+  for (const range of timing?.discontinuities ?? []) if (range.sharedEndpoint && range.start >= bounds.start && range.start <= bounds.end) stops.push(range.start);
+
+  return [...new Set(stops)].sort((left, right) => left - right);
 }
 
 /** Crop-retained real stops at the initial boundary and real resumes at

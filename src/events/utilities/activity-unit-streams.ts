@@ -65,7 +65,11 @@ export function competingUnitParents(type: string): readonly string[] {
 }
 
 export function unitConversionParent(stream: StreamInterface): string | undefined {
-  return isInternalStream(stream) ? stream[streamUnitConversionParent] : undefined;
+  return isInternalStream(stream) ? stream[streamUnitConversionParent]?.parent : undefined;
+}
+
+export function awaitsUnitConversion(stream: StreamInterface): boolean {
+  return isInternalStream(stream) && stream[streamUnitConversionParent]?.pending === true;
 }
 
 /** Replay one registered path using its actual recording parent. */
@@ -75,7 +79,7 @@ export function replayUnitFromParent(streams: readonly StreamInterface[], type: 
   if (!paths || !source || !validUnitConversionParent(type, parent)) return undefined;
   const base = parent === paths.rate ? convertedStream(source, paths.base, paths.toBase, read) : source;
   const result = convertedStream(base, type, paths.toUnit, read);
-  result[streamUnitConversionParent] = parent;
+  result[streamUnitConversionParent] = { parent };
   markGeneratedGrid(result);
 
   return result;
@@ -206,7 +210,7 @@ function generateUnitStreams(streams: StreamInterface[], unitStreamTypes: string
           const direct = streams.find(stream => stream.type === paths.base)!;
           const rate = streams.find(stream => stream.type === paths.rate)!;
 
-          if (!direct.hasFilter() && !rate.hasFilter()) converted[streamUnitConversionParent] = baseStream === direct ? paths.base : paths.rate;
+          if (!direct.hasFilter() && !rate.hasFilter()) converted[streamUnitConversionParent] = { parent: baseStream === direct ? paths.base : paths.rate };
         }
 
         markGeneratedGrid(converted);

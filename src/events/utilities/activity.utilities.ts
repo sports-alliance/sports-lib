@@ -325,7 +325,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordRollingTails, retainsDetachedPaceScore, refreshAttachedLapMovingTime } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordRollingTails, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -1255,6 +1255,7 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false, geographicPolicy = prepareGeographicCalculation(activity)): NativeMovementGeneration {
+    const pendingUnits = pendingUnitConversions(activity);
     // Compute missing streams and share the selected displacement calculation.
     const movement = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy);
 
@@ -1267,6 +1268,7 @@ export class ActivityUtilities {
         includeUnitVariants
       })
     );
+    refreshPendingUnitConversions(activity, pendingUnits);
 
     return movement;
   }

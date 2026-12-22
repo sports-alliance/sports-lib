@@ -1182,3 +1182,49 @@ it.each([ActivityTypes.Running, ActivityTypes.Cycling])('saves a filtered fracti
 
   for (const result of [reopen(receiver), reopen(receiver, [mile])]) expect(recordedGrid(result.getStream(mile))).toEqual(original);
 });
+
+
+it.each([ActivityTypes.Running, ActivityTypes.Cycling])('refreshes only the actual competing unit parent through a pending edit and sport change (%s)', sport => {
+  const create = (type: ActivityTypes) => new Activity(new Date(0), new Date(6000), type,
+    new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: true }));
+
+  const donor = create(sport), mile = 'Pace in minutes per mile';
+  const rows = Array.from({ length: 7 }, (_, index) => ({ id: index, time: index * 1000, value: 4 }));
+  donor.addStream(Stream.fromSamples('Speed', rows));
+  donor.addStream(Stream.fromSamples('Pace', rows.map(row => ({ ...row, value: 350 }))));
+  generate(donor);
+
+  const parent = sport === ActivityTypes.Running ? 'Speed' : 'Pace', other = parent === 'Speed' ? 'Pace' : 'Speed';
+  const middle = create(sport === ActivityTypes.Running ? ActivityTypes.Cycling : ActivityTypes.Running);
+  middle.transferStreamsFrom(donor);
+  const independent = reopen(middle, [other, mile]);
+  const original = independent.getStreamData(mile);
+  const unrelated = independent.getStream(other);
+
+  if (!isNativeStream(unrelated)) throw new Error('Expected native parent');
+  independent.editAndRecalculate(() => unrelated.updateSample?.(3, other === 'Speed' ? 5 : 320));
+  expect(independent.getStreamData(mile)).toEqual(original);
+
+  const selected = reopen(middle, [parent, mile]), changed = selected.getStream(parent);
+
+  if (!isNativeStream(changed)) throw new Error('Expected native parent');
+  changed.updateSample?.(3, parent === 'Speed' ? 5 : 320);
+  const pending = selected.toJSON();
+  expect(pending.recording?.calculationState?.stale).toBe(true);
+  expect(pending.recording?.unitConversionParents).toContainEqual({ type: mile, parent });
+  const detached = reopen(selected, [mile]), before = detached.toJSON();
+  expect(() => detached.recalculate()).toThrow('requires its original');
+  expect(detached.toJSON()).toEqual(before);
+  const reopened = reopen(selected);
+  reopened.recalculate();
+  expect(reopened.getStreamData(mile)[3]).toBe((parent === 'Speed' ? 200 : 320) * 1.60934);
+  expect(reopen(reopened).getStreamData(mile)).toEqual(reopened.getStreamData(mile));
+
+  const full = middle.clone(), fullParent = full.getStream(parent);
+
+  if (!isNativeStream(fullParent)) throw new Error('Expected native parent');
+  fullParent.updateSample?.(3, parent === 'Speed' ? 5 : 320);
+  const competing = reopen(full, [other, mile]), pendingCompeting = competing.toJSON();
+  expect(() => competing.recalculate()).toThrow('requires its original');
+  expect(competing.toJSON()).toEqual(pendingCompeting);
+});

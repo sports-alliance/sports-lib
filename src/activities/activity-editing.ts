@@ -15,6 +15,7 @@ import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { powerIntervals } from '../events/utilities/power-intervals';
 import { rollingTailStopsChanged, rollingTailWindows, rollingTimerStopsChanged, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { runningPaceSupport, runningPaceInputTypes } from '../events/utilities/native-running-pace';
+import { awaitsUnitConversion, replayUnitFromParent, unitConversionParent } from '../events/utilities/activity-unit-streams';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
 import { hasNativeRecording, isInternalStream, isNativeStream } from '../streams/stream-views';
@@ -40,7 +41,7 @@ import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { ActivityTypes } from './activity.types';
-import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
+import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
@@ -716,6 +717,11 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const retainAdjusted = timingChanged && owner.generatedStreams.has(DataGradeAdjustedSpeed.type) &&
     activity.getAllStreams().some(stream => stream.type === DataGradeAdjustedSpeed.type && hasNativeRecording(stream)) && !editedAdjustment;
 
+  const retainedMovementStream = (type: string) => retainAdjusted && isGradeAdjustedOutput(type) ||
+    !isGradeAdjustedOutput(type) && retainMovement.some(source => dependentMovementStream(source, type));
+
+  const generatedBefore = before?.generated ?? new Set(owner.generatedStreams);
+
   owner.movement = editedMovementOwnership(owner, movement, attached, sourceChanges, before);
 
   withCalculationPreparation(activity, () => {
@@ -728,11 +734,27 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     for (const stream of activity.getAllStreams()) {
       const type = stream.type;
 
-      if (!owner.generatedStreams.has(type) || !affected.types.has(type) && !isAffectedGeneratedStat(type, affected)) continue;
+      if (!owner.generatedStreams.has(type)) continue;
+      const parent = unitConversionParent(stream);
 
+      // A declared conversion follows its actual parent, even when the sport
+      // would generate the same unit from a competing recording. Keep the
+      // old result until the final generation pass can use current inputs.
+      if (parent && !changes.has(type)) {
+        const parentEdited = sourceChanges.has(parent);
+        const upstreamChanged = generatedBefore.has(parent) && affected.types.has(parent) && !retainedMovementStream(parent);
+
+        if (attached.has(parent) && (parentEdited || upstreamChanged) && isInternalStream(stream)) {
+          stream[streamUnitConversionParent] = { parent, pending: true };
+          owner.changed.add(type);
+        } else if (parentEdited && !attached.has(parent)) activity.removeStream(stream);
+        continue;
+      }
+
+      if (!affected.types.has(type) && !isAffectedGeneratedStat(type, affected)) continue;
       const retainGrade = timingChanged && (type === DataGrade.type || type === DataGradeSmooth.type) && !inputAffected.has(type) && hasNativeRecording(stream);
 
-      if (!changes.has(type) && (retainGrade || retainAdjusted && isGradeAdjustedOutput(type) || !isGradeAdjustedOutput(type) && retainMovement.some(source => dependentMovementStream(source, type)))) continue;
+      if (!changes.has(type) && (retainGrade || retainedMovementStream(type))) continue;
 
       if (!changes.has(type)) activity.removeStream(stream);
       owner.generatedStreams.delete(type);
@@ -1317,6 +1339,38 @@ export function editActivityTimerEvents(activity: ActivityInterface, work: () =>
 
 export function pendingRecordingChanges(activity: ActivityInterface): ReadonlySet<string> {
   return state(activity).changed;
+}
+
+/** Capture the actual parent of each pending conversion before default generation
+ * can fill a missing edited source from a competing recording. */
+export function pendingUnitConversions(activity: ActivityInterface): StreamInterface[] {
+  const owner = state(activity);
+  const streams = activity.getAllStreams();
+  const pending = streams.filter(stream => owner.generatedStreams.has(stream.type) && awaitsUnitConversion(stream));
+
+  for (const stream of pending) {
+    const parent = unitConversionParent(stream)!;
+
+    if (owner.changed.has(parent) && !streams.some(item => item.type === parent))
+      throw new RangeError(`Recalculating ${stream.type} requires its original ${parent} recording`);
+  }
+
+  return pending;
+}
+
+/** Refresh associated units after movement and missing base generation. */
+export function refreshPendingUnitConversions(activity: ActivityInterface, pending: readonly StreamInterface[]): void {
+  const owner = state(activity);
+
+  for (const stream of pending) {
+    const parent = unitConversionParent(stream)!;
+    const replacement = replayUnitFromParent(activity.getAllStreams(), stream.type, parent);
+
+    if (!replacement) throw new RangeError(`Recalculating ${stream.type} requires its original ${parent} recording`);
+    activity.removeStream(stream);
+    activity.addStream(replacement);
+    owner.changed.delete(stream.type);
+  }
 }
 
 /** Reads during the consumer callback must not commit calculations from its

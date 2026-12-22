@@ -468,7 +468,7 @@ export class EventImporterJSON {
     });
 
     if (recording) {
-      if (recording.unitConversionParents?.length) restoreUnitConversionParents(activity, recording.unitConversionParents, Array.isArray(json.streams) ? json.streams : []);
+      if (recording.unitConversionParents?.length) restoreUnitConversionParents(activity, recording.unitConversionParents, Array.isArray(json.streams) ? json.streams : [], recording.calculationState);
       restoreActivityCalculationState(activity, recording.calculationState, Array.isArray(json.streams) ? json.streams : undefined, !!selection || !activity.getAllStreams().length);
       verifyOriginalCounterAssessment(activity, recording.calculationState?.counterMovement);
     }

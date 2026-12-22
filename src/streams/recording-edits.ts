@@ -6,6 +6,9 @@ import type { StreamInterface } from './stream.interface';
 export const streamSnapshot = Symbol.for('@sports-alliance/sports-lib/stream-edit-snapshot');
 export const streamGeneratedGrid = Symbol.for('@sports-alliance/sports-lib/stream-generated-grid');
 export const streamUnitConversionParent = Symbol.for('@sports-alliance/sports-lib/stream-unit-conversion-parent');
+
+export interface UnitConversionParentEvidence { readonly parent: string; readonly pending?: true }
+
 export const membershipSnapshot = Symbol.for('@sports-alliance/sports-lib/membership-edit-snapshot');
 export const replaceStreamAttachment = Symbol.for('@sports-alliance/sports-lib/replace-stream-attachment');
 

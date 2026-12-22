@@ -29,7 +29,7 @@ import { compatibilityCell, copyGrid, nativeProjectionLength, matchesProjectedIn
 import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
 import type { ActivityCalculationEvidence, ConfirmedPaceExclusion } from '../activities/activity-calculation-evidence';
 import type { SuuntoHeartRateSelectionJSON } from '../activities/activity-editing';
-import { afterRecordingEdit, beforeRecordingEdit, streamGeneratedGrid, streamSnapshot, streamUnitConversionParent } from './recording-edits';
+import { afterRecordingEdit, beforeRecordingEdit, streamGeneratedGrid, streamSnapshot, streamUnitConversionParent, type UnitConversionParentEvidence } from './recording-edits';
 import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, validateClosingDisplayJSON, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
 
 /** The concrete built-in native factory result, including independently cloned recordings. */
@@ -49,7 +49,7 @@ export class Stream implements StreamInterface {
   private intervalSupport?: StreamIntervalSupport;
   private calculatedGridEdits?: ReadonlySet<number>;
   /** @internal @hidden Evidence for a generated unit with competing conversion parents. */
-  [streamUnitConversionParent]?: string;
+  [streamUnitConversionParent]?: UnitConversionParentEvidence;
   private legacyIntervalProjection = false;
   private importedGridLength?: number;
   private importedProjectionDecimals?: number;

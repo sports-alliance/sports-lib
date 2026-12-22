@@ -395,7 +395,7 @@ function reprojectGeneratedUnits(source: ActivityInterface, originals: readonly 
 
     if (!sameUnitProjection(stream, replacement)) return replacement;
 
-    if (parent && isInternalStream(stream)) stream[streamUnitConversionParent] = parent;
+    if (parent && isInternalStream(stream)) stream[streamUnitConversionParent] = { parent };
 
     return stream;
   });

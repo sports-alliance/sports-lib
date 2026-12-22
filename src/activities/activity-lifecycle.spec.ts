@@ -710,3 +710,53 @@ it('retains a source stop immediately after the final supported distance observa
     expect(timing?.inheritedTimerStopsMs).toEqual([31000]);
   }
 });
+
+
+it.each([0, 8, 7.125])('keeps the independent lap aggregate through subsequent geographic policy changes (%s s)', seconds => {
+  const donor = activity(0, 32000), rows = Array.from({ length: 33 }, (_, second) => ({ time: second * 1000, value: Math.min(second, 10) * 3 }));
+  const lap = new Lap(new Date(0), donor.endDate, 1, LapTypes.Manual);
+  lap.addStat(new DataMovingTime(seconds));
+  donor.addLap(lap);
+  donor.addStream(Stream.fromSamples('Latitude', rows.map(row => ({ time: row.time, value: 0 }))));
+  donor.addStream(Stream.fromSamples('Longitude', rows.map(row => ({ time: row.time, value: row.value * 180 / (Math.PI * 6378137) }))));
+  donor.setAllEvents([new DataStopEvent(22), new DataStartEvent(26)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+  const saved = donor.toJSON();
+  const options = (policy: 0.05 | 0.10) => new ActivityParsingOptions({ generateUnitStreams: false, streams: { smooth: { geographicSmoothing: policy } } });
+
+  for (const policy of [undefined, 0.05] as const) {
+    const receiver = activity(0, 32000);
+
+    if (policy !== undefined) receiver.parseOptions = options(policy);
+    receiver.transferStreamsFrom(donor);
+    expect(receiver.getLaps()).toHaveLength(0);
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(receiver.toJSON())));
+
+    for (const result of [receiver, receiver.clone(), restored]) {
+      if (!(result instanceof Activity)) throw new Error('Expected native activity');
+      result.editAndRecalculate(() => { result.parseOptions = options(0.10); });
+      expect(result.getStat(DataMovingTime.type)?.getValue()).toBe(seconds);
+      expect(result.toJSON().recording?.calculationState?.movingTimeSource).toBe('laps');
+      const onward = activity(0, 32000);
+      onward.parseOptions = options(0.05);
+      onward.transferStreamsFrom(result);
+      expect(onward.getStat(DataMovingTime.type)?.getValue()).toBe(seconds);
+      expect(onward.toJSON().recording?.calculationState?.movingTimeSource).toBe('laps');
+
+      // An independently replaced value wins, including an equal value.
+      onward.addStat(new DataMovingTime(seconds));
+      expect(onward.toJSON().recording?.calculationState?.movingTimeSource).toBeUndefined();
+      const contradicted = JSON.parse(JSON.stringify(onward.toJSON()));
+      contradicted.recording.calculationState.movingTimeSource = 'laps';
+      expect(() => EventImporterJSON.getActivityFromJSON(contradicted)).toThrow('Invalid native moving-time source association');
+
+      // A real timer edit can no longer reconstruct the detached original laps.
+      result.editAndRecalculate(() => result.setAllEvents([new DataStopEvent(2), new DataStartEvent(6)]));
+      expect(result.getStat(DataMovingTime.type)?.getValue()).toBe(6);
+      expect(result.toJSON().recording?.calculationState?.movingTimeSource).toBeUndefined();
+      expect(result.hasStaleCalculations()).toBe(false);
+    }
+  }
+
+  expect(donor.toJSON()).toEqual(saved);
+});

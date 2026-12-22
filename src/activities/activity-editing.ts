@@ -41,7 +41,7 @@ import { ActivityTypes } from './activity.types';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
-import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, recordingMovingTimeSource, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
+import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
@@ -453,7 +453,7 @@ function retainedMovementStat(type: string, families: readonly string[], separat
 
 function removeGeneratedStats(target: StatsClassInterface, affected: ReturnType<typeof affectedStreamAndStatTypes>, { removed, retainSensorStrokeRate = false, retain }: { removed?: Set<string>; retainSensorStrokeRate?: boolean; retain?: (type: string) => boolean } = {}): void {
   for (const [type, witness] of generatedStatOwnership(target) ?? []) {
-    const lapDependentStrokeRate = witness.method !== undefined && affected.types.has(DataActiveLap.type);
+    const lapDependentStrokeRate = type === DataStrokeRateAvg.type && witness.method !== undefined && affected.types.has(DataActiveLap.type);
 
     if (retainSensorStrokeRate && [DataStrokeRateAvg.type, DataStrokeRateMin.type, DataStrokeRateMax.type].includes(type) && !witness.method) continue;
 
@@ -630,6 +630,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
   if (!timingChanged && !editedAdjustment) for (const type of affected.types) if (isGradeAdjustedOutput(type)) affected.types.delete(type);
 
+  const retainLapMoving = !timingChanged && affected.types.has(DataMovingTime.type) && independentLapMoving(activity, owner);
+
   const retainSummary = (type: string, activityMovingTime: boolean) =>
     !isGradeAdjustedOutput(type) && retainedMovementStat(type, retainMovement, activityMovingTime);
 
@@ -687,7 +689,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     const strokeSources = [DataCadence.type, DataStrokeRate.type];
     const retainSensorStrokeRate = swim && !strokeSources.some(type => changes.has(type) || activity.getAllStreams().some(stream => stream.type === type));
 
-    removeGeneratedStats(activity, affected, { removed: owner.changed, retainSensorStrokeRate, retain: type => retainSummary(type, !!separateMovingTime) });
+    removeGeneratedStats(activity, affected, { removed: owner.changed, retainSensorStrokeRate, retain: type => type === DataMovingTime.type && retainLapMoving || retainSummary(type, !!separateMovingTime) });
 
     if (affected.types.has(DataThreeDimensionalStrainEvidence.type)) activity.removeStat(DataThreeDimensionalStrainEvidence.type);
 
@@ -839,7 +841,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
   const pending = pendingActiveSupportChange ? unavailable : undefined;
   const incomingSupportChanged = transferring && (pendingActiveSupportChange || !!prior?.changed.has(DataTimerTime.type));
-  const movingSource = wholeTransfer && prior && !incomingSupportChanged ? recordingMovingTimeSource(source, prior) : undefined;
+  const movingSource = wholeTransfer && prior && !incomingSupportChanged ? movingTimeSource(source, prior) : undefined;
 
   const retireTransferred = (target: ActivityInterface, geographicSupport?: () => boolean) => {
     if (!refreshFamilies.size) return;
@@ -863,7 +865,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     retainInstructions(target, clone);
     const streams = target.getAllStreams();
     const incomingGenerated = new Set(streams.filter(stream => generated.has(stream.type)).map(stream => stream.type));
-    owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated, refreshFamilies, { wholeTransfer, movingSource });
+    owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated, refreshFamilies, { wholeTransfer, movingSource: movingSource === 'laps' ? undefined : movingSource });
     owner.generatedStreams = incomingGenerated;
 
     if (clone || source === target || [...incomingGenerated].some(isGradeAdjustedOutput)) owner.gradeAdjustmentSource = adjustmentSource;
@@ -895,7 +897,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     }
   };
 
-  return { retireTransferred, restore, incomingSupportChanged };
+  return { retireTransferred, restore, incomingSupportChanged, movingSource };
 }
 
 /** A changed cropped interval must requalify the importer-selected HR source. */
@@ -1375,7 +1377,7 @@ export interface ActivityCalculationStateJSON {
   summaryOnlySpeed?: true;
   /** Independent recording sources of current generated movement results. */
   movementSources?: string[];
-  /** Original recording source of a separately transferred generated duration. */
+  /** Original recording or independent lap source of a transferred generated duration. */
   movingTimeSource?: string;
 }
 
@@ -1411,9 +1413,11 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   const independent = declaredIndependentInputs(ownership);
 
   if (independent.size) json.movementSources = [...independent];
-  const movingTimeSource = ownsMovementSource(ownership, DataMovingTime.type);
 
-  if (movingTimeSource) json.movingTimeSource = movingTimeSource;
+  const movingSource = isGeneratedStat(activity, DataMovingTime.type) && generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method === 'laps' ? 'laps' :
+    ownsMovementSource(ownership, DataMovingTime.type);
+
+  if (movingSource) json.movingTimeSource = movingSource;
 
   if (pending !== undefined) json.pendingTimerSupport = pending;
   const powerTails = currentPowerRollingTails(activity, owner);
@@ -1511,9 +1515,16 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams ?? [], json.counterMovement, new Set(json.generatedStreams), streams === undefined);
 
   if (json.movingTimeSource !== undefined) {
-    if (!isGeneratedStat(activity, DataMovingTime.type) || ![DataSpeed.type, DataDistance.type, 'coordinates'].includes(json.movingTimeSource))
+    if (!isGeneratedStat(activity, DataMovingTime.type) || ![DataSpeed.type, DataDistance.type, 'coordinates', 'laps'].includes(json.movingTimeSource))
       throw new RangeError('Invalid native moving-time source association');
-    assignMovementSource(owner, DataMovingTime.type, json.movingTimeSource);
+
+    if (json.movingTimeSource === 'laps') {
+      const stat = activity.getStat<number>(DataMovingTime.type)!;
+      const value = stat.getValue();
+
+      if (!Number.isFinite(value) || value < 0) throw new RangeError('Invalid native moving-time source association');
+      markGeneratedStat(activity, DataMovingTime.type, stat, 'laps');
+    } else assignMovementSource(owner, DataMovingTime.type, json.movingTimeSource);
   }
 
   const families = generatedMovementFamilies(activity, owner);

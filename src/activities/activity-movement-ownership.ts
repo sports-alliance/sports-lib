@@ -58,17 +58,21 @@ function independentMovementConversion(target: StatsClassInterface, type: string
     (!isGeneratedStat(target, unit.source) || independentMovementConversion(target, unit.source));
 }
 
-function independentLapMoving(activity: ActivityInterface): boolean {
-  return lapMovingSummary(activity, movingTimeLimit(activity, activeRecordingDurationMs(activeRecordingSegments(activity))))?.independent === true;
+/** A transferred aggregate of independent laps keeps that authority after
+ * the source lap rows are no longer part of the recording. */
+export function independentLapMoving(activity: ActivityInterface, owner: MovementOwner): boolean {
+  return isGeneratedStat(activity, DataMovingTime.type) && !owner.movement?.sources?.has(DataMovingTime.type) &&
+    (generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method === 'laps' ||
+      lapMovingSummary(activity, movingTimeLimit(activity, activeRecordingDurationMs(activeRecordingSegments(activity))))?.independent === true);
 }
 
-/** A whole transferred moving-time result needs its actual recording source,
- * even when none of the original movement columns are selected. */
-export function recordingMovingTimeSource(activity: ActivityInterface, owner: MovementOwner): string | undefined {
+/** A whole transferred moving-time result needs its actual source,
+ * even when the original movement columns or lap rows are absent. */
+export function movingTimeSource(activity: ActivityInterface, owner: MovementOwner): string | undefined {
   if (!isGeneratedStat(activity, DataMovingTime.type)) return undefined;
   const transferred = owner.movement?.sources?.get(DataMovingTime.type);
 
-  return transferred ?? (!independentLapMoving(activity) ? owner.movement?.sources?.get(DataSpeed.type) : undefined);
+  return transferred ?? (independentLapMoving(activity, owner) ? 'laps' : owner.movement?.sources?.get(DataSpeed.type));
 }
 
 /** Inspect actual current generated results at both scopes in one pass. */
@@ -85,7 +89,7 @@ export function* generatedMovementOutputs(activity: ActivityInterface, owner: Mo
 
     if (!family || !isGeneratedStat(target, type) || independentMovementConversion(target, type)) continue;
 
-    if (moving && family !== DataMovingTime.type && independentLapMoving(activity)) continue;
+    if (moving && family !== DataMovingTime.type && independentLapMoving(activity, owner)) continue;
     yield [family, target.getStat(type)!];
   }
 }

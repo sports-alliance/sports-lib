@@ -182,7 +182,7 @@ function cropEvents(activity: ActivityInterface, window: RecordingWindow, clock:
 
 /** Install whole-source timing after stream replacement invalidates former
  * destination results. The copied stats keep their independent/generated authority. */
-function copyTransferredTiming(source: ActivityInterface, target: ActivityInterface, incomingSupportChanged: boolean): DataInterface<unknown> | undefined {
+function copyTransferredTiming(source: ActivityInterface, target: ActivityInterface, incomingSupportChanged: boolean, movingSource?: string): DataInterface<unknown> | undefined {
   let retainedMoving: DataInterface<unknown> | undefined;
 
   for (const type of TIMING_STAT_TYPES) {
@@ -190,6 +190,9 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
     target.removeStat(type);
     const generated = !stat || isGeneratedStat(source, type);
     let value = stat?.toJSON()[type];
+    let method = generatedStatOwnership(source)?.get(type)?.method;
+
+    if (type === DataMovingTime.type && movingSource === 'laps') method = 'laps';
 
     if (incomingSupportChanged && generated) {
       if (type === DataPause.type) continue;
@@ -201,6 +204,7 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
         // even if an earlier timer invalidation removed its generated total.
         if (!lapMoving?.independent) continue;
         value = lapMoving.seconds;
+        method = 'laps';
       }
     }
 
@@ -208,7 +212,7 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
     const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copySerializableMetadata(value));
     target.addStat(copy);
 
-    if (generated) markGeneratedStat(target, type, copy, generatedStatOwnership(source)?.get(type)?.method);
+    if (generated) markGeneratedStat(target, type, copy, method);
 
     if (generated && type === DataMovingTime.type) retainedMoving = copy;
   }
@@ -227,7 +231,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
     retainSource(target);
     retainFill(target);
 
-    const retainedMoving = whole && !clone && source !== target ? copyTransferredTiming(source, target, retainOwnership.incomingSupportChanged) : undefined;
+    const retainedMoving = whole && !clone && source !== target ? copyTransferredTiming(source, target, retainOwnership.incomingSupportChanged, retainOwnership.movingSource) : undefined;
     retainOwnership.restore(target, terminal, clone);
     journalWeakMap(fileFunctionalThresholdPower, target);
     journalWeakMap(fileHeartRateCalibration, target);

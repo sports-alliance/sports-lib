@@ -3,6 +3,7 @@ import { nativeStatMetadata } from '../stats/native-stat-metadata';
 import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
+import type { DataInterface } from '../data/data.interface';
 import type { NativeRecordingBreak } from '../streams/native-stream';
 import { ActivityParsingOptions } from './activity-parsing-options';
 import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, markTransferredSupportChange, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput } from './activity-editing';
@@ -181,33 +182,38 @@ function cropEvents(activity: ActivityInterface, window: RecordingWindow, clock:
 
 /** Install whole-source timing after stream replacement invalidates former
  * destination results. The copied stats keep their independent/generated authority. */
-function copyTransferredTiming(source: ActivityInterface, target: ActivityInterface, pendingActiveSupportChange: boolean): void {
+function copyTransferredTiming(source: ActivityInterface, target: ActivityInterface, incomingSupportChanged: boolean): DataInterface<unknown> | undefined {
+  let independentMoving: DataInterface<unknown> | undefined;
+
   for (const type of TIMING_STAT_TYPES) {
     const stat = source.getStat(type);
     target.removeStat(type);
+    const generated = !stat || isGeneratedStat(source, type);
+    let value = stat?.toJSON()[type];
 
-    if (!stat) continue;
-    const generated = isGeneratedStat(source, type);
+    if (incomingSupportChanged && generated) {
+      if (type === DataPause.type) continue;
 
-    // A real support change can invalidate moving time and its dependent
-    // pause summary even when the total active duration is unchanged.
-    if (pendingActiveSupportChange && generated && type === DataPause.type) continue;
-    let value = stat.toJSON()[type];
+      if (type === DataMovingTime.type) {
+        const lapMoving = lapMovingSummary(source, movingTimeLimit(source));
 
-    if (pendingActiveSupportChange && generated && type === DataMovingTime.type) {
-      const lapMoving = lapMovingSummary(source, movingTimeLimit(source));
-
-      // A complete independent lap summary remains a source of moving time
-      // even though transfer does not copy the donor's lap membership.
-      if (!lapMoving?.independent) continue;
-      value = lapMoving.seconds;
+        // The independently supplied laps can still establish moving time,
+        // even if an earlier timer invalidation removed its generated total.
+        if (!lapMoving?.independent) continue;
+        value = lapMoving.seconds;
+      }
     }
 
+    if (value === undefined) continue;
     const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copySerializableMetadata(value));
     target.addStat(copy);
 
     if (generated) markGeneratedStat(target, type, copy, generatedStatOwnership(source)?.get(type)?.method);
+
+    if (incomingSupportChanged && generated && type === DataMovingTime.type) independentMoving = copy;
   }
+
+  return independentMoving;
 }
 
 function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false } = {}) {
@@ -217,11 +223,11 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
   const evaluations = trainingStressScoreEvaluations.get(source), pool = recordedPoolHeartRate.has(source);
   const timing = timingReconstructionToJSON(source);
 
-  const restore = (target: ActivityInterface, terminal: number, clone: boolean, whole: boolean): void => {
+  const restore = (target: ActivityInterface, terminal: number, clone: boolean, whole: boolean): DataInterface<unknown> | undefined => {
     retainSource(target);
     retainFill(target);
 
-    if (whole && !clone && source !== target) copyTransferredTiming(source, target, retainOwnership.pendingActiveSupportChange);
+    const independentMoving = whole && !clone && source !== target ? copyTransferredTiming(source, target, retainOwnership.incomingSupportChanged) : undefined;
     retainOwnership.restore(target, terminal, clone);
     journalWeakMap(fileFunctionalThresholdPower, target);
     journalWeakMap(fileHeartRateCalibration, target);
@@ -244,7 +250,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
       if (timing !== undefined && active != null) {
         const segments = activeRecordingSegments(target);
 
-        if (wholeTransfer && retainOwnership.pendingActiveSupportChange || active !== secondsFromMilliseconds(activeRecordingDurationMs(segments))) refreshReconstructedTiming(target, segments);
+        if (wholeTransfer && retainOwnership.incomingSupportChanged || active !== secondsFromMilliseconds(activeRecordingDurationMs(segments))) refreshReconstructedTiming(target, segments);
       }
     } else if (source === target) restoreTimingReconstruction(target);
     const previousPool = recordedPoolHeartRate.has(target);
@@ -254,9 +260,11 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
     else recordedPoolHeartRate.delete(target);
 
     if (clone && evaluations) trainingStressScoreEvaluations.set(target, copySerializableMetadata(evaluations));
+
+    return independentMoving;
   };
 
-  return { retireTransferred: retainOwnership.retireTransferred, restore, pendingActiveSupportChange: retainOwnership.pendingActiveSupportChange };
+  return { retireTransferred: retainOwnership.retireTransferred, restore, incomingSupportChanged: retainOwnership.incomingSupportChanged };
 }
 
 function preserveClosingDisplay(source: readonly StreamInterface[], target: ActivityInterface, index?: number): void {
@@ -635,9 +643,9 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
       target.setDiveSourceRecords(source.getDiveSourceRecords());
     }
   }, () => {
-    evidence.restore(target, to.end, false, whole);
+    const independentMoving = evidence.restore(target, to.end, false, whole);
 
-    if (changedSupport || whole && evidence.pendingActiveSupportChange) markTransferredSupportChange(target);
+    if (changedSupport || evidence.incomingSupportChanged) markTransferredSupportChange(target, independentMoving);
 
     if (whole) {
       preserveClosingDisplay(originals, target, Math.round(to.end / 1000));

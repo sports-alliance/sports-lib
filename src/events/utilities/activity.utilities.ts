@@ -326,7 +326,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementRate, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordPowerRollingTails } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordPowerRollingTails } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -1059,7 +1059,7 @@ export class ActivityUtilities {
     const needHeartRateAverage = !activity.getStat(DataHeartRateAvg.type) || activity.getLaps().some(lap => !lap.getStat(DataHeartRateAvg.type));
     const heart = heartRateRecording(activity, needHeartRateAverage, power?.active);
     const speed = nativeSpeedRecording(activity, power?.active ?? heart?.active);
-    const distance = needDistance ? generatedMovement.distance ?? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null;
+    const distance = generatedMovement.distance ?? (needDistance ? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null);
 
     if (needDistance && !activity.hasStreamData(DataDistance.type) && distance?.geographic && distance.steps.length)
       recordGeographicCalculation(activity, geographicPolicy, [DataDistance.type]);
@@ -3758,7 +3758,7 @@ export class ActivityUtilities {
     const gradeReassessed = !!priorGrade && !generatedSmoothGrade && adjustmentSource !== 'terrain' ||
       adjustmentSource === 'terrain' && reassessedGrade;
 
-    if (movement.rateSupported === false && retainedAdjustment && gradeReassessed) retireGeneratedMovementRate(activity, DataGradeAdjustedSpeed.type);
+    if (movement.rateSupported === false && retainedAdjustment && gradeReassessed) retireGeneratedMovementOutputs(activity, DataGradeAdjustedSpeed.type);
 
     // Get a grade adjusted speed (applies to running and cycling-like activity groups)
     if (gradeAdjustedSpeedEligible(activity) && !suppliedAdjustment &&
@@ -3775,7 +3775,7 @@ export class ActivityUtilities {
         const supported = candidate?.supported ?? recordedGrid(adjusted).some(Number.isFinite);
 
         if (!retainedAdjustment || supported || gradeReassessed) {
-          if (retainedAdjustment) retireGeneratedMovementRate(activity, DataGradeAdjustedSpeed.type);
+          if (retainedAdjustment) retireGeneratedMovementOutputs(activity, DataGradeAdjustedSpeed.type);
           activity.addStream(adjusted);
           recordGradeAdjustmentSource(activity, generatedSmoothGrade || producedSmoothGrade ? 'terrain' : 'supplied');
         }

@@ -569,3 +569,64 @@ it('rejects a pending whole transfer when the original movement recording was se
   expect(target.toJSON()).toEqual(before);
   expect(selected.toJSON()).toEqual(saved);
 });
+
+
+it.each([
+  { source: 'counter', direct: false }, { source: 'counter', direct: true },
+  { source: 'coordinates', direct: false }, { source: 'coordinates', direct: true }
+])('transfers recalculated movement on the actual source clock and retains independent lap timing ($source, direct=$direct)', ({ source, direct }) => {
+  const build = (pause: number) => {
+    const donor = activity(0, 32000), rows = Array.from({ length: 33 }, (_, second) => ({ time: second * 1000, value: Math.min(second, 10) * 3 }));
+    const lap = new Lap(new Date(0), new Date(32000), 1, LapTypes.Manual);
+    lap.addStat(new DataMovingTime(8));
+    donor.addLap(lap);
+
+    if (source === 'counter') donor.addStream(Stream.fromSamples('Distance', rows));
+    else {
+      donor.addStream(Stream.fromSamples('Latitude', rows.map(row => ({ time: row.time, value: 0 }))));
+      donor.addStream(Stream.fromSamples('Longitude', rows.map(row => ({ time: row.time, value: row.value * 180 / (Math.PI * 6378137) }))));
+    }
+
+    donor.setAllEvents([new DataStopEvent(pause), new DataStartEvent(pause + 4)]);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+
+    return donor;
+  };
+
+  const donor = build(2), fresh = build(22);
+
+  if (direct) donor.setAllEvents([new DataStopEvent(22), new DataStartEvent(26)]);
+  else {
+    donor.getAllEvents()[0].setValue(22);
+    donor.getAllEvents()[1].setValue(26);
+  }
+
+  const saved = donor.toJSON();
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(saved)));
+  const types = source === 'counter' ? ['Distance', 'Speed'] : ['Distance', 'GNSS Distance', 'Speed'];
+  const values = (result: ActivityInterface, type: string) => native(result, type).getSamples().map(({ time, value, origin, validity, evidence }) => [time, value, origin, validity, evidence?.interval?.durationMs]);
+
+  for (const whole of [true, false]) {
+    const transfer = (leg: ActivityInterface) => {
+      const target = activity(0, whole ? 32000 : 36000);
+      target.transferStreamsFrom(leg, { alignment: { offsetMs: whole ? 0 : 2000 } });
+
+      return target;
+    };
+
+    const reference = transfer(fresh);
+
+    for (const leg of [donor, restored, donor.clone()]) {
+      const target = transfer(leg);
+
+      for (const result of [target, EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())))]) {
+        expect(result.getStat(DataMovingTime.type)?.getValue()).toBe(whole ? 8 : 10);
+        expect(result.getStat(DataDistance.type)?.getValue()).toBe(reference.getStat(DataDistance.type)?.getValue());
+
+        for (const type of types) expect(values(result, type)).toEqual(values(reference, type));
+      }
+    }
+  }
+
+  expect(donor.toJSON()).toEqual(saved);
+});

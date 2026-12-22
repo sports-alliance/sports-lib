@@ -1,4 +1,5 @@
 import type { ActivityInterface } from '../activities/activity.interface';
+import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from './stream.interface';
 
 /** Internal transaction callbacks shared across the two public module formats. */
@@ -20,7 +21,7 @@ export interface EditJournal {
   recalculating: boolean;
   recordingChanged: boolean;
   clearedStreams?: boolean;
-  receivingMovementSupportChanged?: true;
+  receivingMovementSupport?: { readonly movingTime?: DataInterface<unknown> };
 }
 
 interface EditingScope {

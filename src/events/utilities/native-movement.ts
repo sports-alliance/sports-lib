@@ -18,7 +18,7 @@ import type { MovementCrop, RecordingWindow } from '../../streams/recording-tran
 import { hasLengthDistance, nativeMovementInputs, nativeMovementSources } from './native-movement-source';
 import { coordinateRecording, nativeMovementStream, resolvedMovementSamples, withinSource, type CoordinateRecording, type NativeMovementStream } from './native-movement-clock';
 import { cumulativeSteps, geographicMovement, selectedGeometry, distanceWithinSteps, nativeDistanceWithin, type CounterSteps, type GeographicMovement, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
-import { isGeneratedActivityStream, ownsGeographicOutput, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput, movementSupportChanged, retireGeneratedMovementRate } from '../../activities/activity-editing';
+import { isGeneratedActivityStream, ownsGeographicOutput, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput, movementSupportChanged, retireGeneratedMovementOutputs } from '../../activities/activity-editing';
 import { GEOGRAPHIC_DISTANCE_SOURCE, GEOGRAPHIC_SPEED_SOURCE, GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy, geographicStreamSource } from '../../activities/geographic-policy';
 import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { sameGeographicPosition } from './geographic-smoothing';
@@ -481,12 +481,18 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const retainSpeed = retained.has(DataSpeed.type);
   const rateSource = inputs.speed?.getNativeTimingEvidence()?.sourceId;
 
-  const refreshSpeed = !retainSpeed && isGeneratedActivityStream(activity, DataSpeed.type) && !lengthDerived &&
-    (rateSource === 'calculated:cumulative-distance' || geographicStreamPolicy(rateSource) !== undefined) && movementSupportChanged(activity);
+  const supportChanged = movementSupportChanged(activity);
 
+  const refreshSpeed = supportChanged && !retainSpeed && isGeneratedActivityStream(activity, DataSpeed.type) && !lengthDerived &&
+    (rateSource === 'calculated:cumulative-distance' || geographicStreamPolicy(rateSource) !== undefined);
+
+  const refreshGeographic = (type: string) => supportChanged && coordinates && ownsGeographicOutput(activity, type) && !retained.has(type);
+  const refreshDistance = refreshGeographic(DataDistance.type), refreshGnss = refreshGeographic(DataGNSSDistance.type);
+
+  captureDistance ||= refreshDistance;
   const needSpeed = (!types.has(DataSpeed.type) || refreshSpeed) && !retainSpeed;
-  const needDistance = !types.has(DataDistance.type) && !retained.has(DataDistance.type);
-  const needGnss = !types.has(DataGNSSDistance.type) && !retained.has(DataGNSSDistance.type);
+  const needDistance = (!types.has(DataDistance.type) || refreshDistance && isGeneratedActivityStream(activity, DataDistance.type)) && !retained.has(DataDistance.type);
+  const needGnss = (!types.has(DataGNSSDistance.type) || refreshGnss && isGeneratedActivityStream(activity, DataGNSSDistance.type)) && !retained.has(DataGNSSDistance.type);
   const nativeSpeed = needSpeed && (needDistance || !!recordedDistance);
   const assess = !!recordedDistance && coordinates && !geographicDistance && !lengthDerived && !counterMovementSource(activity);
 
@@ -534,6 +540,10 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const geometry = raw && (needDistance || needGnss || retainSteps) ? selectedGeometry(raw, policy, retainSteps) : undefined;
   const outputs: string[] = [];
 
+  if (refreshDistance) retireGeneratedMovementOutputs(activity, DataDistance.type);
+
+  if (refreshGnss) retireGeneratedMovementOutputs(activity, DataGNSSDistance.type);
+
   if (geometry?.samples.length && (needDistance || needGnss)) {
     const discontinuities = [...geometry.sharedEndpoints].map(time => ({ start: time, end: time, sharedEndpoint: true as const }));
 
@@ -559,7 +569,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
     const steps = useGeography ? geometry?.steps ?? [] : counter?.steps ?? [];
     rateSupported = steps.length > 0;
 
-    if (refreshSpeed || !rateSupported) retireGeneratedMovementRate(activity, DataSpeed.type);
+    if (refreshSpeed || !rateSupported) retireGeneratedMovementOutputs(activity, DataSpeed.type);
 
     const sourceId = useGeography ? geographicStreamSource(sources.rejected ? GEOGRAPHIC_COUNTER_FALLBACK_SOURCE : GEOGRAPHIC_SPEED_SOURCE, policy) :
       geographicDistance ? geographicStreamSource(GEOGRAPHIC_SPEED_SOURCE, policy) : 'calculated:cumulative-distance';

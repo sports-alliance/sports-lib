@@ -546,29 +546,35 @@ export function recordGradeAdjustmentSource(activity: ActivityInterface, source:
   state(activity).gradeAdjustmentSource = source;
 }
 
-/** Retire a reassessed calculated rate group. Supplied rates and statistics
- * retain authority over their own values. */
-export function retireGeneratedMovementRate(activity: ActivityInterface, type: string): void {
+/** Retire a reassessed generated movement group, including its unit streams
+ * and summaries. A current independent transferred duration keeps authority. */
+export function retireGeneratedMovementOutputs(activity: ActivityInterface, type: string): void {
   const owner = state(activity), adjusted = isGradeAdjustedOutput(type);
+  const family = adjusted ? DataSpeed.type : type;
+  const matchesAdjustment = (output: string) => family !== DataSpeed.type || isGradeAdjustedOutput(output) === adjusted;
 
   if (adjusted) owner.gradeAdjustmentSource = undefined;
 
   for (const stream of activity.getAllStreams()) {
-    if (owner.generatedStreams.has(stream.type) && dependentMovementStream(DataSpeed.type, stream.type) &&
-      isGradeAdjustedOutput(stream.type) === adjusted) activity.removeStream(stream);
+    if (owner.generatedStreams.has(stream.type) && dependentMovementStream(family, stream.type) && matchesAdjustment(stream.type)) activity.removeStream(stream);
   }
 
-  const fields = movementSummaryFields(DataSpeed.type).filter(type => isGradeAdjustedOutput(type) === adjusted);
+  const fields = movementSummaryFields(family).filter(matchesAdjustment);
+  const journal = currentEdit();
+  const moving = journal?.activity === activity ? journal.receivingMovementSupport?.movingTime : undefined;
 
-  for (const target of [activity, ...activity.getLaps(), ...parents(activity)]) for (const type of fields) removeGeneratedStat(target, type);
+  for (const target of [activity, ...activity.getLaps(), ...parents(activity)]) for (const field of fields) {
+    if (field === DataMovingTime.type && target === activity && moving && target.getStat(field) === moving) continue;
+    removeGeneratedStat(target, field);
+  }
 }
 
 /** The incoming recording has different effective timer support, even
  * when the receiving activity's own timer events have not changed. */
-export function markTransferredSupportChange(activity: ActivityInterface): void {
+export function markTransferredSupportChange(activity: ActivityInterface, movingTime?: DataInterface<unknown>): void {
   const journal = currentEdit();
 
-  if (journal?.activity === activity && journal.recalculating) journal.receivingMovementSupportChanged = true;
+  if (journal?.activity === activity && journal.recalculating) journal.receivingMovementSupport = { movingTime };
 }
 
 /** The movement generator also reconciles receiving support in this atomic
@@ -577,7 +583,7 @@ export function movementSupportChanged(activity: ActivityInterface): boolean {
   const journal = currentEdit();
 
   return !!states.get(activity)?.changed.has(DataTimerTime.type) ||
-    journal?.activity === activity && journal.recalculating && journal.receivingMovementSupportChanged === true;
+    journal?.activity === activity && journal.recalculating && journal.receivingMovementSupport !== undefined;
 }
 
 /** A crop also replaces generated summaries on complete retained laps. */
@@ -828,11 +834,14 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const summaryOnlySpeed = prior?.summaryOnlySpeed;
   const unavailable = prior && unavailableMovementSource(source, prior);
 
-  const pendingActiveSupportChange = !!(wholeTransfer || unavailable) && prior?.lastTimerSupport !== undefined &&
+  const transferring = wholeTransfer || !!transform?.targetBounds;
+
+  const pendingActiveSupportChange = !!(transferring || unavailable) && prior?.lastTimerSupport !== undefined &&
     prior.lastTimerSupport.split('|', 1)[0] !== activityTimerSupportKey(source).split('|', 1)[0];
 
   const pending = pendingActiveSupportChange ? unavailable : undefined;
-  const movingSource = wholeTransfer && prior && !pendingActiveSupportChange ? recordingMovingTimeSource(source, prior) : undefined;
+  const incomingSupportChanged = transferring && (pendingActiveSupportChange || !!prior?.changed.has(DataTimerTime.type));
+  const movingSource = wholeTransfer && prior && !incomingSupportChanged ? recordingMovingTimeSource(source, prior) : undefined;
 
   const retireTransferred = (target: ActivityInterface, geographicSupport?: () => boolean) => {
     if (!refreshFamilies.size) return;
@@ -888,7 +897,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     }
   };
 
-  return { retireTransferred, restore, pendingActiveSupportChange };
+  return { retireTransferred, restore, incomingSupportChanged };
 }
 
 /** A changed cropped interval must requalify the importer-selected HR source. */

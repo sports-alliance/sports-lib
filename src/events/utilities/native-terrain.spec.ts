@@ -12,9 +12,10 @@ import { DataGradeAdjustedSpeedMax } from '../../data/data.grade-adjusted-speed-
 import type { NativeSample } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { isNativeStream } from '../../streams/stream-internal';
+import { recordedGrid } from '../../streams/stream-views';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
-import { smoothTerrainAltitude } from './native-terrain';
+import { smoothTerrainAltitude } from './distance-intervals';
 
 const make = (seconds: number, altitudeSmooth = false) => new Activity(new Date(0), new Date(seconds * 1000),
   ActivityTypes.Running, new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: false,
@@ -72,6 +73,57 @@ it('filters the final height before a pause and the initial height after restart
     expect(grade(result).map(row => row.slice(0, 2))).toEqual([[0, 20.8], [1000, 25], [4000, -20.8], [5000, -25]]);
     expect(samples(result, 'Altitude')).toEqual(originals);
   }
+});
+
+it.each(['pause', 'reset', 'invalid'])('filters legacy altitude only within each eligible paired section (%s)', kind => {
+  const distance = kind === 'pause' ? [0, 3, 6, 9, 12, 15, 18] : kind === 'reset' ? [0, 3, 6, 0, 3, 6] : [0, 3, 6, 9, 12, 15, 18];
+  const opening = [100, 101, 102], closing = [102, 101, 100];
+
+  const makeLegacy = (middle: number) => {
+    const leg = make(distance.length - 1, true);
+    const altitude = kind === 'reset' ? [...opening, ...closing] : [...opening, middle, ...closing];
+    leg.addStream(new Stream('Distance', distance.slice()));
+    leg.addStream(new Stream('Altitude', altitude));
+
+    if (kind === 'pause') leg.setAllEvents([new DataStopEvent(2), new DataStartEvent(4)]);
+    generate(leg);
+
+    return { leg, altitude };
+  };
+
+  const expected = [...[20.8, 25, null], ...(kind === 'reset' ? [] : [null]), ...[-20.8, -25, null]];
+
+  for (const noise of kind === 'pause' ? [0, 500] : kind === 'invalid' ? [NaN] : [0]) {
+    const { leg, altitude } = makeLegacy(noise);
+    const versions: Activity[] = [leg, reopen(leg), leg.clone()];
+
+    if (kind !== 'invalid') {
+      const legacy = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(leg.toJSON({ format: 'legacy' }))));
+
+      if (!(legacy instanceof Activity)) throw new Error('Expected legacy activity');
+      versions.push(legacy);
+      const selected = reopen(leg, ['Distance', 'Altitude Smooth']);
+      selected.recalculate();
+      expect(selected.getStreamData('Grade')).toEqual(expected);
+    }
+
+    for (const result of versions) {
+      expect(result.getStreamData('Grade')).toEqual(expected);
+      expect(recordedGrid(result.getStream('Altitude'))).toEqual(altitude);
+      expect(result.getStreamData('Distance')).toEqual(distance);
+    }
+  }
+});
+
+it('uses supplied legacy smoothed heights without applying activity altitude filtering again', () => {
+  const leg = make(6, true), heights = [100, 101, 102, 500, 102, 101, 100];
+  leg.addStream(new Stream('Distance', [0, 3, 6, 9, 12, 15, 18]));
+  leg.addStream(new Stream('Altitude', heights.map(height => height + 10)));
+  leg.addStream(new Stream('Altitude Smooth', heights));
+  leg.setAllEvents([new DataStopEvent(2), new DataStartEvent(4)]);
+  generate(leg);
+  expect(leg.getStreamData('Grade')).toEqual([33.3, 33.3, null, null, -33.3, -33.3, null]);
+  expect(reopen(leg).getStreamData('Altitude Smooth')).toEqual(heights);
 });
 
 it('selects actual nearest paired terrain rows, preferring exact distance matches on a tie', () => {

@@ -9,6 +9,8 @@ import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
 import type { TCXProjectedContinuity } from './tcx-recording-support';
 import { GradeCalculator, CLAMP, LOOK_AHEAD_IN_METERS } from './grade-calculator/grade-calculator';
+import { medianFilter } from './helpers';
+import { LowPassFilter } from './grade-calculator/low-pass-filter';
 // @ts-expect-error kalmanjs has no declarations (same runtime used by stream smoothing).
 import KalmanFilter from 'kalmanjs';
 
@@ -109,6 +111,20 @@ export function speedFromDistance(activity: ActivityInterface, distance: readonl
   return createSupportedStream(DataSpeed.type, values, from, to);
 }
 
+export function smoothTerrainAltitude(values: number[]): number[] {
+  const filtered = values.length < 3 ? values.slice() : medianFilter(values, 3);
+
+  // At a section boundary the full centered median is unavailable. Preserve
+  // the measured height as input to the existing low-pass recurrence.
+  if (values.length >= 3) {
+    filtered[0] = values[0];
+    filtered[filtered.length - 1] = values[values.length - 1];
+  }
+
+  // SAFETY: Both filters preserve finite numeric entries without introducing nulls.
+  return LowPassFilter.smooth(filtered) as number[];
+}
+
 /** One slope and smoothing policy for each uninterrupted terrain section. */
 export function visitTerrainGrade(points: readonly { distance: number; altitude: number }[], visit: (index: number, grade: number, smooth: number) => void): void {
   const filter = new KalmanFilter({ R: 0.01, Q: 0.5 });
@@ -136,7 +152,8 @@ export function gradeFromDistance(
   activity: ActivityInterface,
   distance: readonly (number | null)[],
   altitude: readonly (number | null)[],
-  smooth: boolean
+  smooth: boolean,
+  { smoothAltitude = false }: { smoothAltitude?: boolean } = {}
 ): Stream[] {
   const size = Math.max(distance.length, altitude.length);
   const grade: Values = Array(size).fill(null),
@@ -144,7 +161,16 @@ export function gradeFromDistance(
   const from = Array(size).fill(NaN),
     to = Array(size).fill(NaN);
   const flush = (points: number[]) => {
-    visitTerrainGrade(points.map(index => ({ distance: distance[index]!, altitude: altitude[index]! })), (p, value, adjusted) => {
+    if (points.length < 2) return;
+    const pairs = points.map(index => ({ distance: distance[index]!, altitude: altitude[index]! }));
+
+    if (smoothAltitude) {
+      const heights = smoothTerrainAltitude(pairs.map(point => point.altitude));
+
+      for (let index = 0; index < pairs.length; index++) pairs[index].altitude = heights[index];
+    }
+
+    visitTerrainGrade(pairs, (p, value, adjusted) => {
       const index = points[p];
 
       grade[index] = value;
@@ -157,7 +183,13 @@ export function gradeFromDistance(
     let points: number[] = [],
       previousDistance: number | undefined;
     for (let i = Math.ceil(segment.start); i <= Math.min(segment.end, distance.length - 1); i++) {
-      const value = distance[i];
+      const value = distance[i], height = altitude[i];
+
+      if (height != null && !finite(height)) {
+        flush(points);
+        points = [];
+      }
+
       if (value === null || value === undefined) continue;
       if (!finite(value) || value < 0 || (previousDistance !== undefined && value < previousDistance)) {
         flush(points);
@@ -166,7 +198,8 @@ export function gradeFromDistance(
       }
       if (!finite(value) || value < 0) continue;
       previousDistance = value;
-      if (finite(altitude[i])) points.push(i);
+
+      if (finite(height)) points.push(i);
     }
     flush(points);
   }

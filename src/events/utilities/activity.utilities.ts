@@ -330,7 +330,7 @@ import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCa
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
-import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, smoothTerrainAltitude, terrainGradeEnabled } from './native-terrain';
+import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, terrainGradeEnabled } from './native-terrain';
 import { markGeneratedGrid } from '../../streams/recording-edits';
 import { nativeAdjustedSpeedFromGrade, nativeTerrainTimings, terrainSummaries } from './native-terrain-overlap';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
@@ -349,7 +349,8 @@ import {
   adjustedSpeedFromGrade,
   intervalAverage,
   intervalValues,
-  movingSeconds
+  movingSeconds,
+  smoothTerrainAltitude
 } from './distance-intervals';
 import { DataVO2Max } from '../../data/data.vo2-max';
 import { DataTotalGrit } from '../../data/data.total-grit';
@@ -3661,7 +3662,8 @@ export class ActivityUtilities {
       activity.getAllStreams().some(stream => (stream.type === DataGrade.type || stream.type === DataGradeSmooth.type) &&
         isGeneratedActivityStream(activity, stream.type) && hasNativeRecording(stream));
 
-    const terrain = gradeEnabled && (!hasGrade || refreshTerrain) ? nativeTerrainInputs(activity, isGeneratedActivityStream(activity, DataAltitudeSmooth.type)) : undefined;
+    const generatedAltitudeSmooth = isGeneratedActivityStream(activity, DataAltitudeSmooth.type);
+    const terrain = gradeEnabled && (!hasGrade || refreshTerrain) ? nativeTerrainInputs(activity, generatedAltitudeSmooth) : undefined;
     const gradeRequested = gradeEnabled && (!hasGrade || refreshTerrain && !!terrain);
     const hasAdjusted = activity.hasStreamData(DataGradeAdjustedSpeed.type);
     const suppliedAdjustment = hasAdjusted && !isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
@@ -3670,17 +3672,25 @@ export class ActivityUtilities {
     const priorInputs = retainedAdjustment ? activity.getAllStreams().filter(stream => stream.type === DataSpeed.type || stream.type === DataGradeSmooth.type) : undefined;
     const priorGrade = priorInputs?.find(stream => stream.type === DataGradeSmooth.type);
 
-    // Create derived primitive streams which will be needed for others streams & stats computations
-    this.createDerivedStreams(activity);
-
-    // The legacy grid path must capture unfilled values before display fill.
-    let gradeAltitude: (number | null)[] = [];
+    // Legacy terrain must use the original height view before global display
+    // smoothing. A supplied smooth stream already owns its height values.
+    let gradeAltitude: readonly (number | null)[] = [], smoothGradeAltitude = false;
 
     if (gradeRequested && !terrain) {
-      const type = activity.hasStreamData(DataAltitudeSmooth.type) ? DataAltitudeSmooth.type : DataAltitude.type;
+      const streams = activity.getAllStreams();
+      const smooth = streams.find(stream => stream.type === DataAltitudeSmooth.type);
+      const raw = streams.find(stream => stream.type === DataAltitude.type);
+      const supplied = smooth && !generatedAltitudeSmooth;
+      const source = supplied ? smooth : raw ?? smooth;
 
-      if (activity.hasStreamData(type)) gradeAltitude = unfilledGrid(activity.getStream(type)).slice();
+      if (source) {
+        gradeAltitude = (generatedAltitudeSmooth && source === smooth ? recordedGrid(source) : unfilledGrid(source)).slice();
+        smoothGradeAltitude = !supplied && (generatedAltitudeSmooth || !!activity.parseOptions?.streams?.smooth?.altitudeSmooth);
+      }
     }
+
+    // Create derived primitive streams which will be needed for others streams & stats computations
+    this.createDerivedStreams(activity);
 
     // Fill supported non-distance display streams.
     this.addMissingDataToStreams(activity);
@@ -3737,7 +3747,7 @@ export class ActivityUtilities {
         activity.addStreams(grades);
         reassessedGrade = smoothGrade;
       } else {
-        activity.addStreams(gradeFromDistance(activity, filteredGrid(distanceStream), gradeAltitude, smoothGrade));
+        activity.addStreams(gradeFromDistance(activity, filteredGrid(distanceStream), gradeAltitude, smoothGrade, { smoothAltitude: smoothGradeAltitude }));
       }
 
       producedSmoothGrade = smoothGrade;

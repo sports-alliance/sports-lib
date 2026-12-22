@@ -15,9 +15,7 @@ import { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { calculatedMeasurementInterval, explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
 import { isNativeStream, projectIntervalSupport } from '../../streams/stream-internal';
-import { medianFilter } from './helpers';
-import { LowPassFilter } from './grade-calculator/low-pass-filter';
-import { visitTerrainGrade } from './distance-intervals';
+import { smoothTerrainAltitude, visitTerrainGrade } from './distance-intervals';
 import { nativeTerrainDistanceRecording } from './native-movement';
 import type { NativeMeasurementInterval } from './native-measurement-timing';
 import { CompensatedSum } from './compensated-sum';
@@ -25,6 +23,8 @@ import { inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } 
 import { continuousMovement, cumulativeSteps, movementEndpoints, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
 import { nativeMovementRecording, sourceExtents, withinSource, type NativeMovementStream } from './native-movement-clock';
 import type { Endpoint } from './native-coordinate-rows';
+
+export { smoothTerrainAltitude };
 
 export function terrainGradeEnabled(activity: ActivityInterface): boolean {
   return !ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type) && !!activity.parseOptions?.streams?.smooth?.grade;
@@ -35,20 +35,6 @@ export function gradeAdjustedSpeedEligible(activity: ActivityInterface): boolean
 
   return group === ActivityTypeGroups.RunningGroup || group === ActivityTypeGroups.TrailRunningGroup ||
     group === ActivityTypeGroups.CyclingGroup || group === ActivityTypeGroups.MountainBikingGroup;
-}
-
-export function smoothTerrainAltitude(values: number[]): number[] {
-  const filtered = values.length < 3 ? values.slice() : medianFilter(values, 3);
-
-  // At a section boundary the full centered median is unavailable. Preserve
-  // the measured height as input to the existing low-pass recurrence.
-  if (values.length >= 3) {
-    filtered[0] = values[0];
-    filtered[filtered.length - 1] = values[values.length - 1];
-  }
-
-  // SAFETY: Both filters preserve finite numeric entries without introducing nulls.
-  return LowPassFilter.smooth(filtered) as number[];
 }
 
 interface TerrainInputs {

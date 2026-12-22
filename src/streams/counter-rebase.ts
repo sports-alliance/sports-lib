@@ -113,12 +113,37 @@ interface CounterRebaseOptions {
   rebased?: boolean;
   recoveredValues?: ReadonlyMap<SampleId, RecoveredCounterValue>;
   recoveredBases?: ReadonlyMap<SampleId, RecoveredCounterBasis>;
+  prior?: { samples: readonly NativeSample[]; position: (sample: NativeSample) => number; boundaryOwners?: ReadonlyMap<SampleId, SampleId> };
 }
 
 export function rebaseCounterSections(retained: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number,
   options: CounterRebaseOptions = {}): NativeSample[] {
   const { resolved } = options;
   const ordered = retained.filter(sample => !resolved || resolved.has(sample.id) || sample.evidence?.cropBoundary).sort((a, b) => position(a) - position(b));
+  const prior = options.prior;
+
+  if (prior) {
+    // These are current relative readings, including interpolated endpoints
+    // in the frame that already owned their original supported interval.
+    const recoveredBases = previousCounterBases(prior.samples, source, prior.position);
+
+    for (const [id, owner] of prior.boundaryOwners ?? []) {
+      const basis = recoveredBases.get(owner);
+
+      if (basis) recoveredBases.set(id, basis);
+    }
+
+    const recoveredValues = new Map<SampleId, RecoveredCounterValue>();
+
+    for (const sample of ordered) {
+      const basis = recoveredBases.get(sample.id);
+
+      if (basis && sample.validity === 'valid' && sample.value !== null && Number.isFinite(sample.value)) recoveredValues.set(sample.id, { basis, value: sample.value });
+    }
+
+    options = { ...options, recoveredValues, recoveredBases };
+  }
+
   const rebased = rebaseOrderedCounterSections(ordered, source, position, options);
 
   return retained.map(sample => rebased?.get(sample.id) ?? sample);
@@ -305,7 +330,7 @@ function* counterSections(ordered: readonly NativeSample[], source: CounterSourc
   if (section.length) yield { section, anchor, resetFrom, afterInterruption, boundaryAnchor };
 }
 
-function previousCounterBases(original: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number): ReadonlyMap<SampleId, RecoveredCounterBasis> {
+function previousCounterBases(original: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number): Map<SampleId, RecoveredCounterBasis> {
   const ordered = [...original].sort((a, b) => position(a) - position(b));
   const offsets = new Map<SampleId, RecoveredCounterBasis>();
   let previous: RecoveredCounterBasis | undefined;

@@ -187,7 +187,8 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
 
   const append = (source: NativeMovementStream, time: number, value: number, sample: NativeSample) => {
     const type = source.type;
-    const rows = crop(type).boundarySamples;
+    const candidate = crop(type);
+    const rows = candidate.boundarySamples;
     let issued = issuedIds.get(type);
 
     if (!issued) issuedIds.set(type, issued = new Set(source.getSamples().map(item => item.id)));
@@ -199,6 +200,8 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
     const { sourceId, sensorId, segmentId } = sample.evidence ?? {};
 
     rows.push({ id, time, value, validity: 'valid', origin: 'calculated', evidence: { sourceId, sensorId, segmentId, cropBoundary: true } });
+
+    if (candidate.counterSource) (candidate.counterBoundaryOwners ??= new Map()).set(id, sample.id);
   };
 
   const fraction = (left: Endpoint, right: Endpoint, time: number) => shiftRecordingTime(time, -left.time) / shiftRecordingTime(right.time, -left.time);

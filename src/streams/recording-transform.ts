@@ -33,6 +33,8 @@ export interface MovementCrop {
   discontinuities?: RecordingWindow[];
   /** Original counter streams rebase each independent monotonic section. */
   counterSource?: { sourceId?: string; sensorId?: string };
+  /** Original interval owner of a calculated counter boundary, for rebasing. */
+  counterBoundaryOwners?: Map<SampleId, SampleId>;
   /** Rejected counters retain their authentic readings without interpolation or rebasing. */
   preserveDistance?: true;
 }
@@ -181,6 +183,7 @@ function retainedInterval(sample: NativeSample, transform: RecordingTransform, c
 
 interface SampleTransformOptions {
   movement?: MovementCrop;
+  sourceSamples?: readonly NativeSample[];
   sourceTiming?: NativeTimingEvidence;
   targetTiming?: NativeTimingEvidence;
 }
@@ -244,8 +247,11 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
     const rebased = samples.some(sample => sample.evidence?.sourceValue !== undefined || sample.evidence?.relativeCounterValue !== undefined || sample.evidence?.counterResetBefore ||
       sample.evidence?.cropBoundary && !movementCrop?.boundarySamples.some(boundary => boundary.id === sample.id));
 
-    if (movementCrop?.counterSource) return rebaseCounterSections(retained, movementCrop.counterSource, position,
-      { resolved: movementCrop.resolvedTimes, boundarySamples: movementCrop.boundarySamples, rebased });
+    if (movementCrop?.counterSource) return rebaseCounterSections(retained, movementCrop.counterSource, position, {
+      resolved: movementCrop.resolvedTimes, boundarySamples: movementCrop.boundarySamples, rebased,
+      prior: rebased && options.sourceSamples ? { samples: options.sourceSamples, position: sample => resolvedTimes?.get(sample.id) ?? sample.time,
+        boundaryOwners: movementCrop.counterBoundaryOwners } : undefined
+    });
 
     return rebaseUnsegmentedCounter(retained, position, rebased);
   }
@@ -263,7 +269,7 @@ export function transformRecording(stream: StreamInterface, transform: Recording
   const timing = transformTiming(source.getNativeTimingEvidence(), effective);
   const originals = source.getSamples();
   const movement = movementCrop?.boundarySamples.length ? [...originals, ...movementCrop.boundarySamples].sort((a, b) => a.time - b.time) : originals;
-  const samples = transformSamples(stream.type, movement, intersectRecordingWindow(source.getNativeTimingEvidence(), transform), { movement: movementCrop, sourceTiming: source.getNativeTimingEvidence(), targetTiming: timing });
+  const samples = transformSamples(stream.type, movement, intersectRecordingWindow(source.getNativeTimingEvidence(), transform), { movement: movementCrop, sourceSamples: originals, sourceTiming: source.getNativeTimingEvidence(), targetTiming: timing });
 
   if (isRawIBI(stream)) return IBIStream.fromRetainedBeats(factory, samples, timing);
   let projection = legacy?.values, support = legacy?.support;

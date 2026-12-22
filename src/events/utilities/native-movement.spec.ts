@@ -4136,3 +4136,39 @@ it('retains and validates the recording source of a transferred moving duration 
   supplied.recording.calculationState.movingTimeSource = DataDistance.type;
   expect(() => EventImporterJSON.getActivityFromJSON(supplied)).toThrow('Invalid native moving-time source association');
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('recrops a counter with temporarily unavailable support without inventing a numeric origin (%s)', type => {
+  for (const tail of ['original', 'calculated', 'edited']) for (const invalid of [NaN, null]) for (const bulk of [false, true]) for (const reopen of [false, true]) for (const start of [0, 250, 1000]) {
+    const a = activity(4000), end = tail === 'calculated' ? 3500 : 4000;
+
+    a.addStream(Stream.fromSamples(type, [100, 102, 104, 106, 108].map((value, id) => ({ id, time: id * 1000, value }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end });
+
+    const edit = (current: Activity, id: number, value: number | null) => {
+      const stream = current.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native counter');
+      current.editAndRecalculate(() => bulk ? stream.replaceSamples?.(stream.getSamples().map(row => row.id === id ? { id, time: row.time, value } : row)) : stream.updateSample?.(id, value));
+    };
+
+    if (tail === 'edited') edit(a, 4, 8.125);
+    const control = a.clone();
+    control.cropPrecise({ start, end });
+    edit(a, 3, invalid);
+    const candidate = reopen ? EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON()))) : a;
+
+    if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+    candidate.cropPrecise({ start, end });
+    const expected = samples(control, type), retained = samples(candidate, type);
+    expect(retained[retained.length - 1].value).toBe(expected[expected.length - 1].value);
+    edit(candidate, 3, 6 - start / 500);
+
+    for (const current of [candidate, EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())))]) {
+      expect(nativeCumulativeDistance(current, type)).toBe((tail === 'edited' ? 8.125 : end / 500) - start / 500);
+      expect(current.getStat(DataSpeedAvg.type)?.getValue()).toBe(control.getStat(DataSpeedAvg.type)?.getValue());
+      expect(current.getStat(DataMovingTime.type)?.getValue()).toBe(control.getStat(DataMovingTime.type)?.getValue());
+      expect(samples(current, type).map(row => [row.time, row.value, row.evidence?.counterResetBefore])).toEqual(expected.map(row => [row.time, row.value, row.evidence?.counterResetBefore]));
+    }
+  }
+});

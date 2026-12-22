@@ -103,14 +103,17 @@ export function restoreUnitConversionParents(activity: ActivityInterface, associ
     const unit = retained ?? (rawUnit && Stream.fromNativeJSON(rawUnit));
     const input = activity.getAllStreams().find(stream => stream.type === parent) ?? (rawParent && Stream.fromNativeJSON(rawParent));
 
-    // An available independent parent needs its own edit. A dependency on
-    // another changed type is insufficient to defer validation of its value.
-    const pending = changed.has(type) && (changed.has(parent) || affected.has(parent) &&
-      (!input || calculation?.generatedStreams.includes(parent)));
+    const pending = changed.has(type);
 
-    if (pending && original.length && !rawUnit) throw new RangeError('Pending native unit conversion requires its retained recording');
+    if (pending) {
+      // A pending conversion must follow an affected parent. An independent
+      // input needs its own edit even when the previous projections coincided.
+      const parentChanged = changed.has(parent) || affected.has(parent) && (!input || calculation?.generatedStreams.includes(parent));
 
-    if (!pending && unit && input && !matchesUnitConversionParent(unit, input)) throw new RangeError('Invalid native unit conversion parent');
+      if (!parentChanged) throw new RangeError('Invalid native unit conversion parent');
+
+      if (original.length && !rawUnit) throw new RangeError('Pending native unit conversion requires its retained recording');
+    } else if (unit && input && !matchesUnitConversionParent(unit, input)) throw new RangeError('Invalid native unit conversion parent');
 
     if (retained && isInternalStream(retained)) retained[streamUnitConversionParent] = pending ? { parent, pending: true } : { parent };
   }

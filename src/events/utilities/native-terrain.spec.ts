@@ -1246,3 +1246,30 @@ it.each([ActivityTypes.Running, ActivityTypes.Cycling])('refreshes only the actu
   expect(() => EventImporterJSON.getActivityFromJSON(forged)).toThrow('Invalid native unit conversion parent');
   expect(() => EventImporterJSON.getActivityFromJSON(forged, new ActivityParsingOptions({ streams: { includeTypes: [mile] } }))).toThrow('Invalid native unit conversion parent');
 });
+
+
+it.each([ActivityTypes.Running, ActivityTypes.Cycling])('rejects a contradictory pending parent when the original projections coincided (%s)', sport => {
+  for (const [rate, pace] of [['Speed', 'Pace'], ['Grade Adjusted Speed', 'Grade Adjusted Pace']]) {
+    const activity = new Activity(new Date(0), new Date(6000), sport, new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: true }));
+    const mile = `${pace} in minutes per mile`;
+    const rows = Array.from({ length: 7 }, (_, index) => ({ id: index, time: index * 1000, value: 4 }));
+    activity.addStream(Stream.fromSamples(rate, rows));
+    activity.addStream(Stream.fromSamples(pace, rows.map(row => ({ ...row, value: 250 }))));
+    generate(activity);
+    const parent = sport === ActivityTypes.Running ? rate : pace, other = parent === rate ? pace : rate;
+    const edited = activity.getStream(parent);
+
+    if (!isNativeStream(edited)) throw new Error('Expected native parent');
+    edited.updateSample?.(3, parent === rate ? 5 : 320);
+    const before = activity.toJSON();
+    const valid = reopen(activity, [parent, mile]);
+    valid.recalculate();
+    expect(valid.getStreamData(mile)[3]).toBe((parent === rate ? 200 : 320) * 1.60934);
+    const forged = activity.toJSON();
+    forged.recording!.unitConversionParents!.find(item => item.type === mile)!.parent = other;
+    expect(() => EventImporterJSON.getActivityFromJSON(forged)).toThrow('Invalid native unit conversion parent');
+    expect(() => EventImporterJSON.getActivityFromJSON(forged,
+      new ActivityParsingOptions({ streams: { includeTypes: [mile] } }))).toThrow('Invalid native unit conversion parent');
+    expect(activity.toJSON()).toEqual(before);
+  }
+});

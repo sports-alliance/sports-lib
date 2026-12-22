@@ -3118,19 +3118,20 @@ export class ActivityUtilities {
   /** Read cached parse-time evaluations. Power requires independent file FTP or an explicit override;
    * per-activity FTP estimates and JSON-restored FTP stats are not calibration. */
   public static getTrainingStressScoreEvaluations(activity: ActivityInterface): TrainingStressScoreEvaluations {
+    const utilities = this ?? ActivityUtilities;
     const cached = trainingStressScoreEvaluations.get(activity);
     const editing = isActivityEditPending(activity);
-    const pending = cached && !editing ? this.pendingTimerEvaluation(activity, cached) : undefined;
+    const pending = cached && !editing ? utilities.pendingTimerEvaluation(activity, cached) : undefined;
 
     if (pending) return pending;
 
     if (cached && (editing || cached.automatic.provenance === 'imported' || !pendingPacePolicy(activity))) return cached;
 
-    if (editing || hasStaleCalculations(activity)) return this.unavailableTrainingStressScoreEvaluations(activity);
+    if (editing || hasStaleCalculations(activity)) return utilities.unavailableTrainingStressScoreEvaluations(activity);
 
     // A first evaluation may populate missing power outputs. The shared
     // evaluator keeps every retained statistic and never refreshes it here.
-    const { evaluations } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'read');
+    const { evaluations } = utilities.evaluateTrainingStressScoreFromCurrentInputs(activity, 'read');
     recordTimerEvaluationSupport(activity);
 
     return evaluations;
@@ -3152,19 +3153,21 @@ export class ActivityUtilities {
       : typeof value !== 'number' || !Number.isFinite(value) || value <= 0))) {
       throw new Error('Training stress calibration requires positive finite canonical values.');
     }
+
+    const utilities = this ?? ActivityUtilities;
     const cached = trainingStressScoreEvaluations.get(activity);
     if (!cached) throw new Error('Initialize Training stress evaluations before applying calibration.');
     // Most consumers have no saved fallbacks. Reuse their file-only result rather
     // than traversing HR/power samples a second time for the same inputs.
 
     if (cached.automatic.provenance === 'imported') return cached;
-    const pending = this.pendingTimerEvaluation(activity, cached);
+    const pending = utilities.pendingTimerEvaluation(activity, cached);
 
     if (pending) return pending;
 
     if (!pendingPacePolicy(activity) && Object.values(calibration).every(value => value === undefined)) return cached;
 
-    return this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'read', calibration).evaluations;
+    return utilities.evaluateTrainingStressScoreFromCurrentInputs(activity, 'read', calibration).evaluations;
   }
 
   /** Evaluate a consumer's independent CSS (metres/second) using cached parse-time

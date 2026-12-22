@@ -5,6 +5,7 @@ import { Creator } from '../../../creators/creator';
 import { DataEnergy } from '../../../data/data.energy';
 import { DataWeight } from '../../../data/data.weight';
 import { DataTimerTime } from '../../../data/data.timer-time';
+import { DataStopEvent } from '../../../data/data.stop-event';
 import { DataHeartRate } from '../../../data/data.heart-rate';
 import { DataPower } from '../../../data/data.power';
 import { DataPowerNormalized } from '../../../data/data.power-normalized';
@@ -35,6 +36,42 @@ function evaluate(activity: Activity, calibration: TrainingStressScoreCalibratio
 }
 
 describe('independent consumer TSS calibration', () => {
+  it('supports detached score callbacks through first evaluation, pending timing, edits and undo', () => {
+    const activity = workout();
+    const getScores = ActivityUtilities.getTrainingStressScoreEvaluations;
+    const calibrated = ActivityUtilities.evaluateTrainingStressScoreWithCalibration;
+
+    samples(activity, DataPower.type, 200);
+    fileFunctionalThresholdPower.set(activity, 200);
+    activity.addEvent(new DataStopEvent(3600));
+    expect(() => calibrated(activity, {})).toThrow('Initialize Training stress evaluations');
+    const cached = getScores(activity);
+
+    expect(cached.automatic).toMatchObject({ method: 'POWER', score: 100 });
+    expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(200);
+    expect(calibrated(activity, {})).toBe(cached);
+    const before = activity.toJSON();
+
+    expect(calibrated(activity, { functionalThresholdPower: 220 })).toEqual(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(activity, { functionalThresholdPower: 220 }));
+    expect(activity.toJSON()).toEqual(before);
+    const stop = activity.getAllEvents()[0];
+
+    stop.setValue(1800);
+    expect(getScores(activity).automatic.score).toBeNull();
+    expect(calibrated(activity, {}).automatic.score).toBeNull();
+    expect(calibrated(activity, { functionalThresholdPower: 220 }).automatic.score).toBeNull();
+    stop.setValue(3600);
+    expect(getScores(activity)).toBe(cached);
+    expect(calibrated(activity, {})).toBe(cached);
+    activity.editAndRecalculate(() => {
+      expect(getScores(activity)).toBe(cached);
+      expect(calibrated(activity, {})).toBe(cached);
+    });
+    activity.getStream(DataPower.type).setData(Array.from({ length: 3601 }, (_, index) => index ? 200 : 100));
+    expect(getScores(activity).automatic.score).toBeNull();
+    expect(() => calibrated(activity, {})).toThrow('Initialize Training stress evaluations');
+  });
+
   it.each([0, 42.3])('preserves imported %s for every preference', score => {
     const activity = workout(); activity.addStat(new DataTrainingStressScore(score));
     const result = evaluate(activity, { functionalThresholdPower: 220, lactateThresholdHR: 165, bodyMassKg: 70 });

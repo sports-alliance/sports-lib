@@ -168,7 +168,11 @@ function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: 
 
       const declaredBreak = !!ordered[first].evidence?.discontinuityBefore;
 
-      if (!same || declaredBreak || reset) {
+      // An interruption removes interval support without moving the numeric
+      // origin of the next retained reading in the same recovered frame.
+      const resumesFrame = !previous && !!currentFrame && currentFrame.basis === anchorBasis?.basis;
+
+      if (!same && !resumesFrame || declaredBreak || reset) {
         offset = basis.value;
         anchorBasis = currentFrame;
         retainedAnchor = currentFrame?.value === 0 && currentFrame.basis.anchor === basis.id ? basis.id : undefined;
@@ -212,6 +216,7 @@ export function rebaseUnsegmentedCounter(retained: readonly NativeSample[], posi
 function* counterSections(ordered: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number, previousBasis: boolean) {
   let section: NativeSample[] = [], previous: NativeSample | undefined;
   let anchor: NativeSample | undefined, previousOwner: NativeSample | undefined, resetFrom: NativeSample | undefined;
+  let afterInterruption = false;
 
   for (const { first, next, owner, resetBefore } of counterGroups(ordered, source, position)) {
     const row = ordered[first];
@@ -220,13 +225,15 @@ function* counterSections(ordered: readonly NativeSample[], source: CounterSourc
     const inferred = previousBasis && resetBefore;
 
     if (section.length && (declared || inferred)) {
-      yield { section, anchor, resetFrom };
+      yield { section, anchor, resetFrom, afterInterruption };
       section = [];
       anchor = undefined;
       resetFrom = inferred && !declared ? previousOwner : undefined;
 
       if (declared) previousOwner = undefined;
     }
+
+    if (declared || inferred) afterInterruption = false;
 
     if (previousBasis) {
       const basis = counterGroupBasis(ordered, first, next, owner);
@@ -241,28 +248,41 @@ function* counterSections(ordered: readonly NativeSample[], source: CounterSourc
     previous = row;
 
     if (previousBasis && cumulativeContinuity(owner) === 'interruption') {
-      yield { section, anchor, resetFrom };
+      yield { section, anchor, resetFrom, afterInterruption };
       section = [];
       anchor = undefined;
       previousOwner = undefined;
       resetFrom = undefined;
+      afterInterruption = true;
     }
   }
 
-  if (section.length) yield { section, anchor, resetFrom };
+  if (section.length) yield { section, anchor, resetFrom, afterInterruption };
 }
 
 function previousCounterBases(original: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number): ReadonlyMap<SampleId, RecoveredCounterBasis> {
   const ordered = [...original].sort((a, b) => position(a) - position(b));
   const offsets = new Map<SampleId, RecoveredCounterBasis>();
+  let previous: RecoveredCounterBasis | undefined;
 
-  for (const { section, anchor, resetFrom } of counterSections(ordered, source, position, true)) {
+  for (const { section, anchor, resetFrom, afterInterruption } of counterSections(ordered, source, position, true)) {
     const originalValue = section.find(sample => eligibleCumulativeSample(sample) && sample.evidence?.sourceValue !== undefined);
 
     const offset = originalValue ? differenceOfOffsets(exactDecimal(originalValue.evidence!.sourceValue!), exactDecimal(originalValue.value!)) : undefined;
-    const basis = { offset, anchor: anchor?.value === 0 ? anchor.id : undefined, reset: resetFrom && anchor ? { from: resetFrom, to: anchor } : undefined };
+
+    // An invalid owner ends interval support, not the numeric frame. A
+    // separate rebased origin requires evidence: a source or reset boundary,
+    // or an original value whose representation establishes a different basis.
+    // Original counter rebasing can use ordinary represented subtraction.
+    // Recovering its offset from that rounded result is not always exact.
+    const sameOffset = offset && previous?.offset && (differenceOfOffsets(offset, previous.offset).coefficient === BigInt(0) ||
+      originalValue!.evidence!.sourceValue! - counterNumber(previous.offset) === originalValue!.value);
+
+    const basis = previous && afterInterruption && (!offset || sameOffset) ? previous :
+      { offset, anchor: anchor?.value === 0 ? anchor.id : undefined, reset: resetFrom && anchor ? { from: resetFrom, to: anchor } : undefined };
 
     for (const sample of section) offsets.set(sample.id, basis);
+    previous = basis;
   }
 
   return offsets;

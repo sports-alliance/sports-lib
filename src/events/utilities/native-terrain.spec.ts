@@ -14,6 +14,7 @@ import { Stream } from '../../streams/stream';
 import { isNativeStream } from '../../streams/stream-internal';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
+import { smoothTerrainAltitude } from './native-terrain';
 
 const make = (seconds: number, altitudeSmooth = false) => new Activity(new Date(0), new Date(seconds * 1000),
   ActivityTypes.Running, new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: false,
@@ -43,6 +44,35 @@ const reopen = (activity: Activity, includeTypes?: string[]): Activity => {
 
 const counter = (seconds: number) => Array.from({ length: seconds + 1 }, (_, index) => ({ time: index * 1000, value: 100 + 3 * index }));
 const heights = (seconds: number) => counter(seconds).map(({ time }, index) => ({ time, value: 130 + Math.sin(index / 2) * 7 }));
+
+it.each([
+  { values: [], expected: [] },
+  { values: [100], expected: [100] },
+  { values: [100, 102], expected: [100, 101] },
+  { values: [100, 101, 102], expected: [100, 100.5, 101.25] },
+  { values: [102, 101, 100], expected: [102, 101.5, 100.75] },
+  { values: [0, 1, 2], expected: [0, .5, 1.25] },
+  { values: [100, 102, 100, 103], expected: [100, 100, 101, 102] }
+])('preserves actual section heights at the median edges ($values)', ({ values, expected }) => {
+  const original = values.slice();
+  expect(smoothTerrainAltitude(values)).toEqual(expected);
+  expect(values).toEqual(original);
+});
+
+it('filters the final height before a pause and the initial height after restart from the actual observations', () => {
+  const leg = make(6, true), distance = counter(6);
+  const altitude = [100, 101, 102, 500, 102, 101, 100];
+  leg.addStream(Stream.fromSamples('Distance', distance));
+  leg.addStream(Stream.fromSamples('Altitude', distance.map((row, index) => ({ time: row.time, value: altitude[index] }))));
+  leg.setAllEvents([new DataStopEvent(2), new DataStartEvent(4)]);
+  const originals = samples(leg, 'Altitude');
+  generate(leg);
+
+  for (const result of [leg, reopen(leg), leg.clone()]) {
+    expect(grade(result).map(row => row.slice(0, 2))).toEqual([[0, 20.8], [1000, 25], [4000, -20.8], [5000, -25]]);
+    expect(samples(result, 'Altitude')).toEqual(originals);
+  }
+});
 
 it('selects actual nearest paired terrain rows, preferring exact distance matches on a tie', () => {
   const activity = make(4);

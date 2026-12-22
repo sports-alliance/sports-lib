@@ -38,8 +38,17 @@ export function gradeAdjustedSpeedEligible(activity: ActivityInterface): boolean
 }
 
 export function smoothTerrainAltitude(values: number[]): number[] {
+  const filtered = values.length < 3 ? values.slice() : medianFilter(values, 3);
+
+  // At a section boundary the full centered median is unavailable. Preserve
+  // the measured height as input to the existing low-pass recurrence.
+  if (values.length >= 3) {
+    filtered[0] = values[0];
+    filtered[filtered.length - 1] = values[values.length - 1];
+  }
+
   // SAFETY: Both filters preserve finite numeric entries without introducing nulls.
-  return LowPassFilter.smooth(medianFilter(values, 3)) as number[];
+  return LowPassFilter.smooth(filtered) as number[];
 }
 
 interface TerrainInputs {

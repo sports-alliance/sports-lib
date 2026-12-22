@@ -60,5 +60,7 @@ export function runningPaceSupport(activity: ActivityInterface, speedTiming?: Na
 
   for (const layer of usedLayers) for (const time of inheritedTimerStops(layers[layer]?.sourceTiming, bounds)) inherited.add(time);
 
-  return { timing, intervals, inheritedStops: [...inherited].sort((a, b) => a - b) };
+  const inputs = [DataSpeed.type, ...terrainTypes.filter((_, layer) => usedLayers.has(layer))];
+
+  return { timing, intervals, inputs, inheritedStops: [...inherited].sort((a, b) => a - b) };
 }

@@ -130,7 +130,7 @@ function staleCalculationState(activity: ActivityInterface, owner?: ActivityStat
   const journal = currentEdit(), requested = activity.parseOptions?.streams?.smooth?.geographicSmoothing;
 
   return !!owner?.stale || journal?.activity === activity && journal.changes.size > 0 ||
-    pendingPacePolicy(activity, owner) && ownsRollingStat(activity, 'pace') ||
+    pendingPacePolicy(activity, owner) && ownsPacePolicyScore(activity) ||
     !!owner?.movement?.policy && geographicFamilies(owner.movement).length > 0 && requested !== undefined && requested !== owner.movement.policy;
 }
 
@@ -148,7 +148,7 @@ export function recordPacePolicy(activity: ActivityInterface): void {
   if (supportsRunningPaceTrainingStressScore(activity.type)) state(activity).appliedPaceFallbacks = requestedPaceFallbacks(activity);
 }
 
-interface RollingTailEvidence { stat: DataInterface<unknown>; windows: readonly RollingTailWindow[] }
+interface RollingTailEvidence { stat: DataInterface<unknown>; windows?: readonly RollingTailWindow[]; inputs?: readonly string[] }
 
 type RollingMetric = 'power' | 'pace';
 
@@ -160,24 +160,45 @@ function ownsRollingStat(activity: ActivityInterface, metric: RollingMetric): bo
     activity.getStat(DataTrainingStressScoreMethod.type)?.getValue() === TrainingStressScoreMethod.PACE);
 }
 
-function currentRollingTails(activity: ActivityInterface, metric: RollingMetric, owner = states.get(activity)): readonly RollingTailWindow[] | undefined {
-  const witness = owner?.[rollingTailFields[metric]];
+/** Pace policy can also determine whether the automatic score falls back to MET. */
+function ownsPacePolicyScore(activity: ActivityInterface): boolean {
+  const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
-  return witness && activity.getStat(rollingStatTypes[metric]) === witness.stat && ownsRollingStat(activity, metric) ? witness.windows : undefined;
+  return supportsRunningPaceTrainingStressScore(activity.type) && isGeneratedStat(activity, DataTrainingStressScore.type) &&
+    (method === TrainingStressScoreMethod.PACE || method === TrainingStressScoreMethod.MET);
 }
 
-/** A computed rolling result owns its actual eligible terminal windows. The statistic
- * identity prevents an independent replacement from inheriting the evidence. */
-export function recordRollingTails(activity: ActivityInterface, metric: RollingMetric, windows: readonly RollingTailWindow[]): void {
+function currentRollingEvidence(activity: ActivityInterface, metric: RollingMetric, owner = states.get(activity)): RollingTailEvidence | undefined {
+  const witness = owner?.[rollingTailFields[metric]];
+
+  return witness && activity.getStat(rollingStatTypes[metric]) === witness.stat && ownsRollingStat(activity, metric) ? witness : undefined;
+}
+
+function currentRollingTails(activity: ActivityInterface, metric: RollingMetric, owner = states.get(activity)): readonly RollingTailWindow[] | undefined {
+  return currentRollingEvidence(activity, metric, owner)?.windows;
+}
+
+/** A computed rolling result owns its actual eligible terminal windows and
+ * the pace inputs supporting them. Independent replacements retire the evidence. */
+export function recordRollingTails(activity: ActivityInterface, metric: RollingMetric, windows?: readonly RollingTailWindow[], inputs?: readonly string[]): void {
   const owner = state(activity), stat = activity.getStat(rollingStatTypes[metric]);
   owner[rollingTailFields[metric]] = stat && ownsRollingStat(activity, metric) ? {
-    stat, windows: Object.freeze(windows.map(window => Object.freeze({ ...window })))
+    stat, windows: windows && Object.freeze(windows.map(window => Object.freeze({ ...window }))),
+    inputs: inputs && Object.freeze(inputs.slice())
   } : undefined;
+}
+
+function missingPaceInputs(activity: ActivityInterface, inputs: readonly string[]): string[] {
+  const streams = activity.getAllStreams();
+
+  return inputs.filter(type => !streams.some(stream => stream.type === type));
 }
 
 /** Genuine selection retains the generated result until its support changes. */
 export function retainsDetachedPaceScore(activity: ActivityInterface): boolean {
-  return !activity.hasStreamData(DataSpeed.type) && currentRollingTails(activity, 'pace') !== undefined;
+  const evidence = currentRollingEvidence(activity, 'pace');
+
+  return evidence?.windows !== undefined && missingPaceInputs(activity, evidence.inputs ?? [DataSpeed.type]).length > 0;
 }
 
 interface TimerSupportChange {
@@ -220,9 +241,10 @@ function timerSupportChange(activity: ActivityInterface, previous: string | unde
     (scoreMethod === undefined || scoreMethod === TrainingStressScoreMethod.IMPORTED);
 
   if (supportsRunningPaceTrainingStressScore(activity.type) && !importedScore) {
-    const tails = currentRollingTails(activity, 'pace');
+    const evidence = currentRollingEvidence(activity, 'pace');
 
-    if (tails) change.pace = rollingTailStopsChanged(tails, before, after);
+    if (evidence?.windows) change.pace = rollingTailStopsChanged(evidence.windows, before, after);
+    else if (evidence && missingPaceInputs(activity, evidence.inputs ?? [DataSpeed.type]).length) change.pace = true;
     else {
       const pace = runningPaceSupport(activity);
       change.pace = pace ? rollingTimerStopsChanged(pace.intervals, withInherited(before, pace.inheritedStops), withInherited(after, pace.inheritedStops)) :
@@ -926,7 +948,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const selected = prior?.rrHeartRateSelected;
   const appliedPaceFallbacks = prior?.appliedPaceFallbacks;
   const boundary = prior?.heartRateBoundary;
-  const powerTails = currentRollingTails(source, 'power', prior), paceTails = currentRollingTails(source, 'pace', prior);
+  const powerEvidence = currentRollingEvidence(source, 'power', prior), paceEvidence = currentRollingEvidence(source, 'pace', prior);
   const adjustmentSource = currentGradeAdjustmentSource(source);
   const sourceClock = recordingTimeline(source);
   const clipped = !!transform?.targetBounds || !!transform?.window && (transform.window.start !== sourceClock.start || transform.window.end !== sourceClock.end);
@@ -977,11 +999,11 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
       owner.summaryOnlySpeed = summaryOnlySpeed;
       owner.appliedPaceFallbacks = appliedPaceFallbacks;
 
-      for (const [metric, tails] of [['power', powerTails], ['pace', paceTails]] as const) {
-        if (tails && !clipped) {
+      for (const [metric, evidence] of [['power', powerEvidence], ['pace', paceEvidence]] as const) {
+        if (evidence && !clipped) {
           const shift = transform?.shift ?? 0;
-          recordRollingTails(target, metric, tails.map(tail => ({ start: shiftRecordingTime(tail.start, shift),
-            end: shiftRecordingTime(tail.end, shift), scheduledEnd: shiftRecordingTime(tail.scheduledEnd, shift) })));
+          recordRollingTails(target, metric, evidence.windows?.map(tail => ({ start: shiftRecordingTime(tail.start, shift),
+            end: shiftRecordingTime(tail.end, shift), scheduledEnd: shiftRecordingTime(tail.scheduledEnd, shift) })), evidence.inputs);
         } else if (clipped) owner[rollingTailFields[metric]] = undefined;
       }
     }
@@ -1436,7 +1458,7 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
   }
 
   if (pendingPacePolicy(activity, owner)) {
-    if (ownsRollingStat(activity, 'pace')) invalidateRollingResults(activity, { power: false, pace: true });
+    if (ownsPacePolicyScore(activity)) invalidateRollingResults(activity, { power: false, pace: true });
     else if (trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
 
     owner.appliedPaceFallbacks = undefined;
@@ -1458,7 +1480,7 @@ export function finishActivityCalculation(activity: ActivityInterface, support?:
   owner.stale = false;
   owner.changed.clear();
 
-  for (const metric of ['power', 'pace'] as const) if (owner[rollingTailFields[metric]] && !currentRollingTails(activity, metric, owner))
+  for (const metric of ['power', 'pace'] as const) if (owner[rollingTailFields[metric]] && !currentRollingEvidence(activity, metric, owner))
     owner[rollingTailFields[metric]] = undefined;
   recordTimerCalculation(activity, support ?? activityTimerSupportKey(activity));
 }
@@ -1518,7 +1540,9 @@ export interface ActivityCalculationStateJSON {
   powerRollingTails?: (RecordingWindow & { scheduledEnd: number })[];
   /** Eligible shifted windows of a generated running-pace score, including known empty support. */
   paceRollingTails?: (RecordingWindow & { scheduledEnd: number })[];
-  /** Public heuristic policy of an owned pace score awaiting recalculation. */
+  /** Omitted or historically unresolved input types needed to verify the retained pace support. */
+  paceOmittedInputs?: string[];
+  /** Public heuristic policy of an owned pace or MET score awaiting recalculation. */
   appliedPaceFallbacks?: boolean;
   /** Grade source used by the retained library-generated adjusted outputs. */
   gradeAdjustmentSource?: 'terrain' | 'supplied';
@@ -1569,14 +1593,23 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   if (movingSource) json.movingTimeSource = movingSource;
 
   if (pending !== undefined) json.pendingTimerSupport = pending;
-  const powerTails = currentRollingTails(activity, 'power', owner), paceTails = currentRollingTails(activity, 'pace', owner);
+  const powerTails = currentRollingTails(activity, 'power', owner), pace = currentRollingEvidence(activity, 'pace', owner);
 
   if (powerTails && (powerTails.length || !activity.getAllStreams().some(stream => stream.type === DataPower.type)))
     json.powerRollingTails = powerTails.map(tail => ({ ...tail }));
 
-  if (paceTails) json.paceRollingTails = paceTails.map(tail => ({ ...tail }));
+  if (pace?.windows) json.paceRollingTails = pace.windows.map(tail => ({ ...tail }));
 
-  if (ownsRollingStat(activity, 'pace') && pendingPacePolicy(activity, owner)) json.appliedPaceFallbacks = owner.appliedPaceFallbacks;
+  if (pace?.inputs) {
+    const omitted = missingPaceInputs(activity, pace.inputs);
+
+    // An empty list identifies a known complete selection even when an older
+    // payload with the same requested types would have uncertain omissions.
+    if (omitted.length || activity.parseOptions.streams.includeTypes?.length && missingPaceInputs(activity, runningPaceInputTypes).length)
+      json.paceOmittedInputs = omitted;
+  }
+
+  if (ownsPacePolicyScore(activity) && pendingPacePolicy(activity, owner)) json.appliedPaceFallbacks = owner.appliedPaceFallbacks;
 
   if (ownership?.policy) {
     const outputs = geographicFamilies(ownership);
@@ -1650,21 +1683,32 @@ function restorePowerRollingTails(activity: ActivityInterface, json: ActivityCal
  * from its actual streams and retain detached proof without guessing terrain. */
 function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalculationStateJSON, streams: readonly StreamJSONInterface[] | undefined,
   summaryOnly: boolean): void {
-  const generated = ownsRollingStat(activity, 'pace'), declared = json.paceRollingTails;
+  const generated = ownsRollingStat(activity, 'pace'), declared = json.paceRollingTails, omitted = json.paceOmittedInputs;
+  const dependent = ownsPacePolicyScore(activity);
   const requested = requestedPaceFallbacks(activity), applied = json.appliedPaceFallbacks ?? requested;
 
-  if (declared !== undefined && !generated) throw new RangeError('Native rolling pace evidence requires generated pace score');
+  if ((declared !== undefined || omitted !== undefined) && !generated) throw new RangeError('Native rolling pace evidence requires generated pace score');
 
-  if (json.appliedPaceFallbacks !== undefined && (!generated || !json.stale || applied === requested))
+  if (json.appliedPaceFallbacks !== undefined && (!dependent || !json.stale || applied === requested))
     throw new RangeError('Invalid native applied pace fallback policy');
 
+  if (dependent) state(activity).appliedPaceFallbacks = applied;
+
   if (!generated) return;
-  state(activity).appliedPaceFallbacks = applied;
+  const present = runningPaceInputTypes.filter(type => streams?.some(stream => stream.type === type && stream.role === undefined));
+
+  if (omitted?.some(type => present.includes(type))) throw new RangeError('Invalid native omitted pace input');
+
+  // Old partial payloads cannot establish which otherwise eligible inputs
+  // were omitted. Keep their unresolved input scope conservative.
+  const unknownScope = !present.includes(DataSpeed.type) || !!activity.parseOptions.streams.includeTypes?.length;
+  let inputs = streams && omitted !== undefined ? [...present, ...omitted] : unknownScope ? runningPaceInputTypes : present;
+
+  if (!inputs.includes(DataSpeed.type)) throw new RangeError('Invalid native omitted pace input');
   const sameDuration = !json.pendingTimerSupport || json.pendingTimerSupport.split('|', 1)[0] === activityTimerSupportKey(activity).split('|', 1)[0];
-  const complete = !activity.parseOptions.streams.includeTypes || runningPaceInputTypes.every(type => streams?.some(stream => stream.type === type && stream.role === undefined));
   let actual: RollingTailWindow[] | undefined;
 
-  if (sameDuration && streams && complete && (summaryOnly || declared !== undefined)) {
+  if (sameDuration && streams && inputs.every(type => present.includes(type)) && (summaryOnly || declared !== undefined)) {
     const recordings = activity.getAllStreams().slice();
 
     for (const source of streams) if (source.role === undefined && runningPaceInputTypes.includes(source.type) && !recordings.some(stream => stream.type === source.type))
@@ -1673,14 +1717,13 @@ function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalc
 
     if (pace) {
       actual = rollingTailWindows(pace.intervals, pace.inheritedStops);
+      inputs = pace.inputs;
 
       if (declared && !sameRollingTails(actual, declared)) throw new RangeError('Invalid native rolling pace evidence');
     }
   }
 
-  const tails = declared ?? actual;
-
-  if (tails) recordRollingTails(activity, 'pace', tails);
+  recordRollingTails(activity, 'pace', declared ?? actual, inputs);
 }
 
 export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): void {

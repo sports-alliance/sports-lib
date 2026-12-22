@@ -408,7 +408,7 @@ const SPEED_STREAM_STD_DEV_THRESHOLD_MAP = new Map<ActivityTypeGroup, number>([
 interface TssCandidate {
   result: TssCalculationResult | null;
   reason: TrainingStressScoreReason | null;
-  rollingTails?: readonly RollingTailWindow[];
+  paceEvidence?: { windows: readonly RollingTailWindow[]; inputs: readonly string[] };
 }
 
 export class ActivityUtilities {
@@ -2833,7 +2833,7 @@ export class ActivityUtilities {
       return { result: null, reason: 'calculation-unavailable' };
     const result = TssCalculator.calculateNormalizedPaceTss(rolling.value, functionalThresholdPace, scoring.seconds);
 
-    return { ...this.calculatedTssCandidate(result), rollingTails: result ? unblockedRollingTails(rolling.tailWindows ?? [], support.inheritedStops) : undefined };
+    return { ...this.calculatedTssCandidate(result), paceEvidence: result ? { windows: unblockedRollingTails(rolling.tailWindows ?? [], support.inheritedStops), inputs: support.inputs } : undefined };
   }
 
   private static calculateSwimPaceTss(activity: ActivityInterface, thresholdSwimSpeed: number | null, nativeAverage?: number | null): TssCandidate {
@@ -2929,7 +2929,7 @@ export class ActivityUtilities {
     if (imported) {
       if (!calibration) trainingStressScoreEvaluations.set(activity, imported);
 
-      return { evaluations: imported, paceTails: undefined };
+      return { evaluations: imported, paceEvidence: undefined };
     }
     if (refreshCalculatedPower) {
       const invalidated = this.invalidateCalculatedPower(activity);
@@ -3072,7 +3072,7 @@ export class ActivityUtilities {
       trainingStressScoreEvaluations.set(activity, result);
     }
 
-    return { evaluations: result, paceTails: automatic?.calculationMethod === TrainingStressScoreMethod.PACE ? paceCandidate?.rollingTails : undefined };
+    return { evaluations: result, paceEvidence: automatic?.calculationMethod === TrainingStressScoreMethod.PACE ? paceCandidate?.paceEvidence : undefined };
   }
 
   /** Independent imported scores can be read without committing any calculation state. */
@@ -3200,7 +3200,7 @@ export class ActivityUtilities {
   private static generateTrainingStressScore(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, nativeSwimAverage?: number | null, speedTiming?: NativeMeasurementTiming): void {
     // A cached disposal read may describe the former recording. Reevaluate the
     // current inputs on generation; the evaluator preserves independent scores.
-    const { evaluations, paceTails } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, false, undefined, power, heart, nativeSwimAverage, speedTiming);
+    const { evaluations, paceEvidence } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, false, undefined, power, heart, nativeSwimAverage, speedTiming);
     const result = evaluations.automatic;
 
     if (retainsDetachedPaceScore(activity)) return;
@@ -3215,7 +3215,7 @@ export class ActivityUtilities {
 
     if (activity.getStat(DataTrainingStressScoreMethod.type)?.getValue() !== result.method) this.setTrainingStressScoreMethod(activity, result.method);
 
-    if (paceTails) recordRollingTails(activity, 'pace', paceTails);
+    if (paceEvidence) recordRollingTails(activity, 'pace', paceEvidence.windows, paceEvidence.inputs);
   }
 
   /**

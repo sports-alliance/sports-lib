@@ -1163,6 +1163,82 @@ describe('Training Stress Score integration', () => {
     expect(() => EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }))).toThrow('Invalid native rolling pace evidence');
   });
 
+  it('retains the pace input scope when a selected strict recording replaces its parsing options', () => {
+    const options = (enabled: boolean) => new ActivityParsingOptions({ tss: { enableHeuristicFallbacks: enabled } });
+    const activity = new Activity(new Date(0), new Date(30999), ActivityTypes.Running, creator, options(false));
+    addZoneFiveThreshold(activity, DataSpeed.type, 1);
+    const rows = Array.from({ length: 31 }, (_, second) => ({ time: second * 1000, value: second < 30 ? 1 : 4 }));
+    activity.addStream(Stream.fromSamples(DataSpeed.type, rows));
+    activity.addStream(Stream.fromSamples(DataGradeSmooth.type, rows.map(row => ({ ...row, value: 0 }))));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const original = activity.toJSON();
+    const score = activity.getStat(DataTrainingStressScore.type)?.getValue();
+    const proof = original.recording?.calculationState?.paceRollingTails;
+    expect(proof).toEqual([{ start: 0, end: 30999, scheduledEnd: 31000 }]);
+    expect(original.recording?.calculationState?.paceOmittedInputs).toBeUndefined();
+    const selected = EventImporterJSON.getActivityFromJSON(original, new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type] } }));
+
+    for (const enabled of [false, true]) {
+      if (!(selected instanceof Activity)) throw new Error('Expected activity');
+      const copy = selected.clone();
+      copy.parseOptions = options(enabled);
+      const saved = copy.toJSON();
+      expect(saved.recording?.calculationState?.paceOmittedInputs).toEqual([DataGradeSmooth.type]);
+      const reopened = EventImporterJSON.getActivityFromJSON(saved);
+
+      if (!(reopened instanceof Activity)) throw new Error('Expected activity');
+      expect(reopened.getStat(DataTrainingStressScore.type)?.getValue()).toBe(score);
+      expect(reopened.toJSON().recording?.calculationState?.paceRollingTails).toEqual(proof);
+      expect(reopened.hasStaleCalculations()).toBe(enabled);
+
+      if (!enabled) {
+        reopened.recalculate();
+        expect(reopened.getStat(DataTrainingStressScore.type)?.getValue()).toBe(score);
+      }
+    }
+
+    original.recording!.calculationState!.paceOmittedInputs = [DataGradeSmooth.type];
+    expect(() => EventImporterJSON.getActivityFromJSON(original)).toThrow('Invalid native omitted pace input');
+  });
+
+  it('invalidates a generated running MET fallback when flat terrain becomes eligible', () => {
+    const create = (enabled: boolean) => {
+      const activity = new Activity(new Date(0), new Date(30999), ActivityTypes.Running, creator,
+        new ActivityParsingOptions({ tss: { enableHeuristicFallbacks: enabled } }));
+
+      addZoneFiveThreshold(activity, DataSpeed.type, 1);
+      activity.addStat(new DataEnergy(5));
+      activity.addStat(new DataWeight(70));
+      activity.addStream(Stream.fromSamples(DataSpeed.type, Array.from({ length: 31 }, (_, second) => ({ time: second * 1000, value: second < 30 ? 1 : 4 }))));
+      ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+
+      return activity;
+    };
+
+    const strict = create(false), flat = create(true);
+    expect(strict.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe('MET');
+    expect(flat.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe('PACE');
+
+    for (const activity of [strict, strict.clone(), EventImporterJSON.getActivityFromJSON(strict.toJSON())]) {
+      if (!(activity instanceof Activity)) throw new Error('Expected activity');
+      activity.parseOptions.tss!.enableHeuristicFallbacks = true;
+      expect(activity.hasStaleCalculations()).toBe(true);
+      const saved = activity.toJSON();
+      expect(saved.recording?.calculationState).toMatchObject({ stale: true, appliedPaceFallbacks: false });
+      const reopened = EventImporterJSON.getActivityFromJSON(saved);
+
+      if (!(reopened instanceof Activity)) throw new Error('Expected activity');
+      expect(reopened.hasStaleCalculations()).toBe(true);
+      expect(reopened.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe('MET');
+      reopened.parseOptions.tss!.enableHeuristicFallbacks = false;
+      expect(reopened.hasStaleCalculations()).toBe(false);
+      activity.recalculate();
+      expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(flat.getStat(DataTrainingStressScore.type)?.getValue());
+      expect(activity.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe('PACE');
+      expect(activity.toJSON().recording?.calculationState?.appliedPaceFallbacks).toBeUndefined();
+    }
+  });
+
   it('keeps TSS unset when no method inputs are available', () => {
     const activity = createActivity(ActivityTypes.Cycling, 1200);
 

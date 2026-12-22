@@ -6,6 +6,7 @@ import type { StreamJSONInterface } from '../../../../streams/stream';
 import type { SuuntoHeartRateSelectionJSON } from '../../../../activities/activity-editing';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { validRollingTailWindow } from '../../../utilities/normalized-intervals';
+import { runningPaceInputTypes } from '../../../utilities/native-running-pace';
 import { validUnitConversionParent } from '../../../utilities/activity-unit-streams';
 import { DataGradeSmooth } from '../../../../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../../../../data/data.grade-adjusted-speed';
@@ -185,6 +186,14 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
     if (gradeAdjustmentSource !== undefined && gradeAdjustmentSource !== 'terrain' && gradeAdjustmentSource !== 'supplied') throw new RangeError('Invalid native grade adjustment source');
 
     if (appliedPaceFallbacks !== undefined && appliedPaceFallbacks !== true && appliedPaceFallbacks !== false) throw new RangeError('Invalid native applied pace fallback policy');
+
+    const omitted = recording.calculationState.paceOmittedInputs;
+
+    if (omitted !== undefined) {
+      validateNativeTypeList(omitted, runningPaceInputTypes.length);
+
+      if (omitted.some(type => !runningPaceInputTypes.includes(type))) throw new RangeError('Invalid native omitted pace input');
+    }
 
     for (const [metric, tails] of [['power', recording.calculationState.powerRollingTails], ['pace', recording.calculationState.paceRollingTails]] as const) if (tails !== undefined) {
       requireJSONArray(tails);

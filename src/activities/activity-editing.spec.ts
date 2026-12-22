@@ -200,6 +200,42 @@ it('refreshes calibrated power scoring and durability while preserving source ca
   expect(activity.getStat(DataDurabilityEvidence.type)?.getValue()).not.toEqual(priorEvidence);
 });
 
+it.each(['activity', 'event', 'legacy', 'legacy-event'])('rejects unfinished coordinated %s snapshots and preserves rollback', target => {
+  const { activity, power, event } = workout(40), other = workout(40);
+  const before = activity.toJSON(), parent = event.toJSON(), originalOther = other.activity.toJSON();
+  const warning = jest.fn();
+
+  const snapshot = () => {
+    if (target === 'legacy') return activity.toJSON({ format: 'legacy', onWarning: warning });
+
+    if (target === 'legacy-event') return event.toJSON({ format: 'legacy', onWarning: warning });
+
+    return target === 'activity' ? activity.toJSON() : event.toJSON();
+  };
+
+  expect(() => activity.editAndRecalculate(() => {
+    power.updateSample(0, 350);
+
+    return snapshot();
+  })).toThrow('Cannot serialize during an unfinished coordinated edit');
+  expect(warning).not.toHaveBeenCalled();
+  expect(activity.toJSON()).toEqual(before);
+  expect(event.toJSON()).toEqual(parent);
+  expect(activity.hasStaleCalculations()).toBe(false);
+
+  const unrelated = activity.editAndRecalculate(() => {
+    power.updateSample(0, 350);
+
+    return other.activity.toJSON();
+  });
+
+  expect(unrelated).toEqual(originalOther);
+  expect(other.activity.toJSON()).toEqual(originalOther);
+  expect(activity.hasStaleCalculations()).toBe(false);
+  expect(EventImporterJSON.getActivityFromJSON(activity.toJSON()).getStat(DataPowerMax.type)?.getValue()).toBe(350);
+  expect(EventImporterJSON.getEventFromJSON(event.toJSON()).getFirstActivity().getStat(DataPowerMax.type)?.getValue()).toBe(350);
+});
+
 it('rolls back an edit that attempts to mutate a different activity and retains independent caller stats', () => {
   const { activity, power } = workout(40);
   const other = workout(40);

@@ -15,7 +15,7 @@ import { DataDeviceNames } from '../data/data.device-names';
 import { ActivityJSONInterface } from '../activities/activity.json.interface';
 import { FileType } from './adapters/file-type.enum';
 import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-curve';
-import { setEventMembership, hasStaleEventCalculations } from '../activities/activity-editing';
+import { setEventMembership, hasStaleEventCalculations, isActivityEditPending } from '../activities/activity-editing';
 import { membershipSnapshot, EditJournal } from '../streams/recording-edits';
 
 export class Event extends DurationClassAbstract implements EventInterface {
@@ -167,6 +167,7 @@ export class Event extends DurationClassAbstract implements EventInterface {
 
   /** Full-precision event JSON by default; explicit legacy format preserves the historical consumer payload. */
   toJSON(options?: EventJSONOptions): EventJSONInterface {
+    if (this.activities.some(isActivityEditPending)) throw new Error('Cannot serialize during an unfinished coordinated edit');
     const serializedStats = StatsUtilities.serializeStats(this.stats);
     const stats = options?.format === 'legacy' ? serializedStats : copySerializableMetadata(serializedStats);
 

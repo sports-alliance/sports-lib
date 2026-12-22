@@ -597,7 +597,7 @@ it.each([false, true].flatMap(resume => ['none', 'stale', 'json'].map(read => ({
     marker.setValue(resume ? 2.5 : .5);
 
     if (read === 'stale') a.hasStaleCalculations();
-    else if (read === 'json') a.toJSON();
+    else if (read === 'json') expect(() => a.toJSON()).toThrow('Cannot serialize during an unfinished coordinated edit');
     marker.setValue(initial);
   });
   expect(retainedTimerBoundary(marker)).toBe(true);

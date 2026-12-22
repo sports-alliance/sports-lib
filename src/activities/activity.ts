@@ -44,7 +44,7 @@ import { DataTime } from '../data/data.time';
 import { DataIBI } from '../data/data.ibi';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents } from './activity-editing';
 import { currentEdit, assertActivityEditOwner, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -580,6 +580,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
   /** Native JSON retains original recordings; explicit legacy format exports the historical one-second projection. */
   toJSON(options?: EventJSONOptions): ActivityJSONInterface {
+    if (isActivityEditPending(this)) throw new Error('Cannot serialize during an unfinished coordinated edit');
     const legacy = options?.format === 'legacy';
 
     if (legacy && options?.onWarning) reportLegacyActivityLosses(this, options.onWarning);

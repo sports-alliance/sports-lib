@@ -2995,8 +2995,11 @@ export class ActivityUtilities {
     const hrSamples = hasHrCalibration ? this.getHrTssSamples(activity, heart) : [];
 
     if (!hrReason && !hrSamples.length) hrReason = 'missing-hr-samples';
+
+    const persistNormalizedPower = mode !== 'read' || !calibration && !activity.getStat(DataPowerNormalized.type);
+
     const powerCandidate = eligible && !swimming ? this.calculatePowerTss(activity,
-      this.resolveFunctionalThresholdPower(activity) ?? calibration?.functionalThresholdPower ?? null, mode !== 'read', powerIntervalsForActivity) : null;
+      this.resolveFunctionalThresholdPower(activity) ?? calibration?.functionalThresholdPower ?? null, persistNormalizedPower, powerIntervalsForActivity) : null;
 
     const power = powerCandidate?.result ?? null;
     const calculateHr = (algorithm: 'BANISTER' | 'THRESHOLD'): TssCalculationResult | null => {
@@ -3070,9 +3073,9 @@ export class ActivityUtilities {
       automatic: resolve('AUTOMATIC'), hr: resolve('HR'), met: resolve('MET'), swimPace: resolve('SWIM_PACE'),
       runningPace: resolve('RUNNING_PACE') };
 
-    if (mode !== 'read' && automatic?.calculationMethod === TrainingStressScoreMethod.POWER) {
-      this.persistCalibratedFunctionalThresholdPower(activity);
-      this.updatePowerOutputsFromPowerTss(activity, automatic);
+    if (!calibration && automatic?.calculationMethod === TrainingStressScoreMethod.POWER) {
+      if (mode !== 'read') this.persistCalibratedFunctionalThresholdPower(activity);
+      this.updatePowerOutputsFromPowerTss(activity, automatic, mode === 'read');
     }
 
     if (!calibration) {
@@ -3125,13 +3128,8 @@ export class ActivityUtilities {
 
     if (editing || hasStaleCalculations(activity)) return this.unavailableTrainingStressScoreEvaluations(activity);
 
-    // Stream-only generation (including native reconstruction) need not have
-    // produced any power or score summaries. First evaluation may populate
-    // those missing outputs without refreshing existing generated results.
-    const previousPowerResults = [DataPowerNormalized.type, DataPowerIntensityFactor.type, DataPowerWork.type,
-      DataPowerAvg.type, DataTrainingStressScore.type].some(type => isGeneratedStat(activity, type));
-
-    if (!previousPowerResults) return this.evaluateTrainingStressScore(activity);
+    // A first evaluation may populate missing power outputs. The shared
+    // evaluator keeps every retained statistic and never refreshes it here.
     const { evaluations } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'read');
     recordTimerEvaluationSupport(activity);
 
@@ -3214,13 +3212,19 @@ export class ActivityUtilities {
 
   private static updatePowerOutputsFromPowerTss(
     activity: ActivityInterface,
-    powerTss: Pick<TssCalculationResult, 'normalizedPower' | 'intensityFactor'>
+    powerTss: Pick<TssCalculationResult, 'normalizedPower' | 'intensityFactor'>,
+    missingOnly: boolean
   ): void {
     if (Number.isFinite(powerTss.normalizedPower) && !activity.getStat(DataPowerNormalized.type)) {
       this.setCalculatedNormalizedPower(activity, powerTss.normalizedPower as number);
     }
 
-    if (Number.isFinite(powerTss.intensityFactor) && (!activity.getStat(DataPowerIntensityFactor.type) || isGeneratedStat(activity, DataPowerIntensityFactor.type))) {
+    const missingFactor = !activity.getStat(DataPowerIntensityFactor.type);
+
+    const canWriteFactor = missingOnly ? missingFactor && activity.getStat(DataPowerNormalized.type)?.getValue() === powerTss.normalizedPower :
+      missingFactor || isGeneratedStat(activity, DataPowerIntensityFactor.type);
+
+    if (Number.isFinite(powerTss.intensityFactor) && canWriteFactor) {
       addGeneratedStat(activity, new DataPowerIntensityFactor(this.round(Number(powerTss.intensityFactor), this.INTENSITY_FACTOR_DECIMALS)));
     }
   }

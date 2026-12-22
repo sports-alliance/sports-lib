@@ -280,3 +280,80 @@ it('does not expose cached swim scoring across a pending held timer change', () 
   held.setValue(90);
   expect(ActivityUtilities.evaluateTrainingStressScoreWithSwimThreshold(activity, 1).automatic.score).toBe(cached.automatic.score);
 });
+
+
+it('keeps independently supplied power summaries and FTP on a score cache miss', () => {
+  const source = new Activity(new Date(0), new Date(60000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  source.addStat(new DataPowerNormalized(210));
+  source.addStat(new DataFTP(313));
+  source.addStat(new DataPowerIntensityFactor(.73));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(source);
+  const saved = source.toJSON();
+
+  for (const selected of [undefined, ['Heart Rate']]) {
+    const result = EventImporterJSON.getActivityFromJSON(saved, selected ? new ActivityParsingOptions({ streams: { includeTypes: selected } }) : undefined);
+    result.parseOptions = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPower: 250 } } });
+    const before = result.toJSON(), ftp = result.getStat(DataFTP.type), np = result.getStat(DataPowerNormalized.type), factor = result.getStat(DataPowerIntensityFactor.type);
+    const cached = ActivityUtilities.getTrainingStressScoreEvaluations(result);
+    expect(cached.automatic).toMatchObject({ method: 'POWER', score: 1.2 });
+    expect(result.getStat(DataFTP.type)).toBe(ftp);
+    expect(result.getStat(DataPowerNormalized.type)).toBe(np);
+    expect(result.getStat(DataPowerIntensityFactor.type)).toBe(factor);
+    expect(result.toJSON()).toEqual(before);
+    expect(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(result, { functionalThresholdPower: 225 }).automatic.score).toBe(1.2);
+    const replacement = new DataFTP(300);
+    result.addStat(replacement);
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(result)).toBe(cached);
+    expect(result.getStat(DataFTP.type)).toBe(replacement);
+    result.addStat(new DataTrainingStressScore(0));
+    const reopened = EventImporterJSON.getActivityFromJSON(result.toJSON());
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(reopened).automatic).toMatchObject({ method: 'IMPORTED', score: 0 });
+    expect(reopened.getStat(DataFTP.type)?.getValue()).toBe(300);
+  }
+});
+
+it('populates missing initial power statistics without persisting the private FTP override', () => {
+  const activity = new Activity(new Date(0), new Date(60000), ActivityTypes.Cycling, new Creator('Synthetic'),
+    new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPower: 250 } } }));
+
+  activity.addStream(Stream.fromSamples(DataPower.type, Array.from({ length: 60 }, (_, second) => ({ time: second * 1000, value: 200 }))));
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: 'POWER', score: 1.1 });
+  expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(200);
+  expect(activity.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(.8);
+  expect(activity.getStat(DataFTP.type)).toBeUndefined();
+});
+
+it('uses measured fallback for a supplied zero NP without replacing the retained summary on a read', () => {
+  const activity = new Activity(new Date(0), new Date(60000), ActivityTypes.Cycling, new Creator('Synthetic'),
+    new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPower: 250 } } }));
+
+  const placeholder = new DataPowerNormalized(0);
+  activity.addStat(placeholder);
+  activity.addStream(Stream.fromSamples(DataPower.type, Array.from({ length: 60 }, (_, second) => ({ time: second * 1000, value: 200 }))));
+  const before = activity.toJSON();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: 'POWER', score: 1.1 });
+  expect(activity.getStat(DataPowerNormalized.type)).toBe(placeholder);
+  expect(activity.getStat(DataPowerIntensityFactor.type)).toBeUndefined();
+  expect(activity.toJSON()).toEqual(before);
+
+  expect(evaluate(activity).automatic).toMatchObject({ method: 'POWER', score: 1.1 });
+  expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(200);
+  expect(activity.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(.8);
+});
+
+
+it('retains a supported generated zero NP and IF through a cache miss after reopening', () => {
+  const options = () => new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPower: 250 } } });
+  const activity = new Activity(new Date(0), new Date(60000), ActivityTypes.Cycling, new Creator('Synthetic'), options());
+  activity.addStream(Stream.fromSamples(DataPower.type, Array.from({ length: 60 }, (_, second) => ({ time: second * 1000, value: 0 }))));
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: 'POWER', score: 0 });
+  expect(activity.getStat(DataPowerNormalized.type)?.getValue()).toBe(0);
+  expect(activity.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(0);
+  const reopened = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+  reopened.parseOptions = options();
+  const before = reopened.toJSON(), np = reopened.getStat(DataPowerNormalized.type), factor = reopened.getStat(DataPowerIntensityFactor.type);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(reopened).automatic).toMatchObject({ method: 'POWER', score: 0 });
+  expect(reopened.getStat(DataPowerNormalized.type)).toBe(np);
+  expect(reopened.getStat(DataPowerIntensityFactor.type)).toBe(factor);
+  expect(reopened.toJSON()).toEqual(before);
+});

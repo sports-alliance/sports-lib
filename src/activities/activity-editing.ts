@@ -1574,7 +1574,10 @@ export interface SuuntoHeartRateSelectionJSON {
 export function activityCalculationStateToJSON(activity: ActivityInterface, streams?: readonly StreamJSONInterface[]): ActivityCalculationStateJSON | undefined {
   const owner = states.get(activity);
 
-  if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && owner.lastTimerSupport === undefined) return undefined;
+  // A cache-only timer association need not be persisted in an activity
+  // without generated results or other calculation ownership.
+  if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size &&
+    (owner.lastTimerSupport === undefined || !generatedStatOwnership(activity)?.size && !owner.movement && !owner.summaryOnlySpeed)) return undefined;
 
   const pending = pendingTimerSupport(activity, owner);
 

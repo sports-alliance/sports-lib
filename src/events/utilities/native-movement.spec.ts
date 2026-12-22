@@ -3381,3 +3381,54 @@ it.each([false, true])('uses attached canonical geographic distance while protec
   expect(selected.getStat(DataDistance.type)?.getValue()).toBe(9);
   expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON()))).getStat(DataDistance.type)?.getValue()).toBe(9);
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('keeps the recovered source offset exact across successive counter edits (%s)', type => {
+  for (const bulk of [false, true]) for (const insertMissing of [false, true]) {
+    const a = activity(4000);
+    const values = [100, 100.5, 101.2, 107, 109], times = [0, 1000, 2440, 3000, 4000];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, id) => ({ id, time: times[id], value }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end: 4000 });
+    const stream = a.getStream(type);
+
+    if (!isNativeStream(stream)) throw new Error('Expected native counter');
+    const edit = 0.5999999999999999;
+
+    a.editAndRecalculate(() => bulk ? stream.replaceSamples?.(stream.getSamples().map(sample => sample.id === 1 ? { ...sample, value: edit } : sample)) : stream.updateSample?.(1, edit));
+    a.editAndRecalculate(() => bulk ? stream.replaceSamples?.(stream.getSamples().filter(sample => sample.id !== 0)) : stream.removeSample?.(0));
+    expect(samples(a, type)[0].value).toBe(0);
+    expect(samples(a, type)[1].value).toBe(0.6000000000000001);
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
+
+    for (const variant of [a, reopened]) {
+      if (!(variant instanceof Activity)) throw new Error('Expected native activity');
+      const counter = variant.getStream(type);
+
+      if (!isNativeStream(counter)) throw new Error('Expected native counter');
+      const rows = counter.getSamples();
+      variant.editAndRecalculate(() => counter.replaceSamples?.(insertMissing ? [...rows.slice(0, -1), { time: 3500, value: null }, rows[rows.length - 1]] :
+        rows.map(sample => sample.id === 3 ? { ...sample, time: 3250 } : sample)));
+      expect(samples(variant, type)[0].value).toBe(0);
+      expect(samples(variant, type)[1].value).toBe(0.6000000000000001);
+
+      if (type === DataDistance.type) expect(variant.getStat(DataMovingTime.type)?.getValue()).toBe(3);
+      const roundTrip = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(variant.toJSON())));
+
+      expect(samples(roundTrip, type)[1].value).toBe(0.6000000000000001);
+
+      if (!(roundTrip instanceof Activity)) throw new Error('Expected native activity');
+      const restored = roundTrip.getStream(type);
+
+      if (!isNativeStream(restored)) throw new Error('Expected native counter');
+
+      for (const time of [3100, 3300, 3000]) {
+        roundTrip.editAndRecalculate(() => restored.replaceSamples?.(restored.getSamples().map(sample => sample.id === 3 ? { ...sample, time } : sample)));
+        expect(samples(roundTrip, type)[0].value).toBe(0);
+        expect(samples(roundTrip, type)[1].value).toBe(0.6000000000000001);
+
+        if (type === DataDistance.type) expect(roundTrip.getStat(DataMovingTime.type)?.getValue()).toBe(3);
+      }
+    }
+  }
+});

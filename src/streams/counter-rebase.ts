@@ -1,4 +1,4 @@
-import { acquisitionProjection, addExact, exactDecimal } from './recording-clock';
+import { acquisitionProjection, addExact, exactDecimal, type ExactDecimal } from './recording-clock';
 import { cumulativeContinuity, cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeTimingEvidence, type SampleId } from './native-stream';
 
 interface CounterSource {
@@ -28,22 +28,32 @@ function* counterGroups(ordered: readonly NativeSample[], source: CounterSource,
 
 interface RelativeCounterBasis {
   value: number;
-  offset: number;
+  offset: ExactDecimal;
+}
+
+const zeroOffset = exactDecimal(0);
+
+function differenceOfOffsets(left: ExactDecimal, right: ExactDecimal): ExactDecimal {
+  return left === right ? zeroOffset : addExact(left, { coefficient: -right.coefficient, scale: right.scale });
+}
+
+function counterNumber(value: ExactDecimal): number {
+  return Number(`${value.coefficient}e${-value.scale}`);
 }
 
 /** Subtract the selected counter anchor in its original frame. Same-frame
  * values subtract directly; different frames apply one exact net adjustment. */
 function counterValueInBasis(value: number, anchor: number, frame?: RelativeCounterBasis, anchorFrame?: RelativeCounterBasis): number {
   if (!frame && !anchorFrame) return value - anchor;
-  const sample = frame ?? { value, offset: 0 }, basis = anchorFrame ?? { value: anchor, offset: 0 };
+  const sample = frame ?? { value, offset: zeroOffset }, basis = anchorFrame ?? { value: anchor, offset: zeroOffset };
+  const offsetDifference = differenceOfOffsets(sample.offset, basis.offset);
 
-  if (sample.offset === basis.offset) return sample.value - basis.value;
-  const adjustment = addExact(addExact(exactDecimal(sample.offset), exactDecimal(-basis.offset)), exactDecimal(-basis.value));
+  if (offsetDifference.coefficient === BigInt(0)) return sample.value - basis.value;
+  const adjustment = addExact(offsetDifference, exactDecimal(-basis.value));
 
   if (adjustment.coefficient === BigInt(0)) return sample.value;
-  const result = addExact(exactDecimal(sample.value), adjustment);
 
-  return Number(`${result.coefficient}e${-result.scale}`);
+  return counterNumber(addExact(exactDecimal(sample.value), adjustment));
 }
 
 function rebasedCounter(sample: NativeSample, offset: number | undefined, rebased: boolean, resetBefore = false, previousBasis?: RelativeCounterBasis, anchorBasis?: RelativeCounterBasis): NativeSample {
@@ -158,15 +168,15 @@ function* counterSections(ordered: readonly NativeSample[], source: CounterSourc
   if (section.length) yield section;
 }
 
-function previousCounterOffsets(original: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number): ReadonlyMap<SampleId, number> {
+function previousCounterOffsets(original: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number): ReadonlyMap<SampleId, ExactDecimal> {
   const ordered = [...original].sort((a, b) => position(a) - position(b));
-  const offsets = new Map<SampleId, number>();
+  const offsets = new Map<SampleId, ExactDecimal>();
 
   for (const section of counterSections(ordered, source, position, true)) {
     const anchor = section.find(sample => eligibleCumulativeSample(sample) && sample.evidence?.sourceValue !== undefined);
 
     if (!anchor) continue;
-    const offset = anchor.evidence!.sourceValue! - anchor.value!;
+    const offset = differenceOfOffsets(exactDecimal(anchor.evidence!.sourceValue!), exactDecimal(anchor.value!));
 
     for (const sample of section) offsets.set(sample.id, offset);
   }
@@ -176,9 +186,9 @@ function previousCounterOffsets(original: readonly NativeSample[], source: Count
 
 /** Work in one recovered basis. A newly inserted relative value can use the
  * offset from neighboring evidence only when that offset is unambiguous. */
-function restoredCounterSection(section: readonly NativeSample[], offsets: ReadonlyMap<SampleId, number>) {
-  const following: (number | undefined)[] = new Array(section.length);
-  let offset: number | undefined;
+function restoredCounterSection(section: readonly NativeSample[], offsets: ReadonlyMap<SampleId, ExactDecimal>) {
+  const following: (ExactDecimal | undefined)[] = new Array(section.length);
+  let offset: ExactDecimal | undefined;
 
   for (let index = section.length - 1; index >= 0; index--) {
     offset = offsets.get(section[index].id) ?? offset;
@@ -186,7 +196,7 @@ function restoredCounterSection(section: readonly NativeSample[], offsets: Reado
   }
 
   const restored: NativeSample[] = [], relativeBases = new Map<SampleId, RelativeCounterBasis>();
-  let preceding: number | undefined;
+  let preceding: ExactDecimal | undefined;
 
   for (const [index, sample] of section.entries()) {
     const previousOffset = offsets.get(sample.id);
@@ -198,11 +208,11 @@ function restoredCounterSection(section: readonly NativeSample[], offsets: Reado
     if (originalValue !== undefined) value = originalValue;
     else if (eligibleCumulativeSample(sample)) {
       const next = following[index];
-      const basis = previousOffset ?? (preceding === undefined || next === undefined || preceding === next ? preceding ?? next : undefined);
+      const basis = previousOffset ?? (preceding === undefined || next === undefined || differenceOfOffsets(preceding, next).coefficient === BigInt(0) ? preceding ?? next : undefined);
 
       if (basis === undefined) return undefined;
       relativeBases.set(sample.id, { value: sample.value, offset: basis });
-      value = sample.value + basis;
+      value = counterNumber(addExact(exactDecimal(sample.value), basis));
     }
 
     const relativeCounterValue = sample.origin === 'edited' && originalValue === undefined && !sample.evidence?.cropBoundary && eligibleCumulativeSample(sample) ?

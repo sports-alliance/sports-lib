@@ -25,6 +25,7 @@ import { DataDistance } from '../data/data.distance';
 import { DataTimerTime } from '../data/data.timer-time';
 import { DataDuration } from '../data/data.duration';
 import { DataMovingTime } from '../data/data.moving-time';
+import { DataPause } from '../data/data.pause';
 import { Event } from '../events/event';
 import { EventUtilities } from '../events/utilities/event.utilities';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
@@ -788,7 +789,7 @@ it.each(['Distance', 'Speed', 'coordinates'])('reconciles current supplied lap v
     expect(result.toJSON()).toEqual(saved);
     result.recalculate();
     expect(result.getStat(DataMovingTime.type)?.getValue()).toBe(6.75);
-    expect(receiver.getStat('Pause')?.getValue()).toBe(result.getStat('Pause')?.getValue());
+    expect(receiver.getStat(DataPause.type)?.getValue()).toBe(result.getStat(DataPause.type)?.getValue());
     const before = result.toJSON();
 
     expect(() => result.editAndRecalculate(() => {
@@ -841,4 +842,34 @@ it.each(['Distance', 'Speed'])('refreshes generated moving time when an attached
   const reopened = EventImporterJSON.getActivityFromJSON(pending);
   ActivityUtilities.generateMissingStreamsAndStatsForActivity(reopened);
   expect(reopened.getStat(DataMovingTime.type)?.getValue()).toBe(10);
+});
+
+
+it.each([undefined, 0, 2.25])('resolves transferred pause from final movement while preserving supplied pause (%s)', supplied => {
+  const donor = activity(0, 32000), rows = Array.from({ length: 33 }, (_, second) => ({ time: second * 1000, value: Math.min(second, 10) * 3 }));
+  donor.addStream(Stream.fromSamples('Latitude', rows.map(row => ({ time: row.time, value: 0 }))));
+  donor.addStream(Stream.fromSamples('Longitude', rows.map(row => ({ time: row.time, value: row.value * 180 / (Math.PI * 6378137) }))));
+  const lap = new Lap(new Date(0), donor.endDate, 1, LapTypes.Manual);
+  lap.addStat(new DataMovingTime(8));
+  donor.addLap(lap);
+
+  if (supplied !== undefined) donor.addStat(new DataPause(supplied));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+  const selection = EventImporterJSON.getActivityFromJSON(donor.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } }));
+
+  if (!(selection instanceof Activity)) throw new Error('Expected native activity');
+  selection.getLaps()[0].removeStat(DataMovingTime.type);
+  const pending = selection.toJSON(), immediate = activity(0, 32000);
+  immediate.transferStreamsFrom(selection);
+  expect(selection.toJSON()).toEqual(pending);
+  selection.recalculate();
+  const settled = activity(0, 32000);
+  settled.transferStreamsFrom(selection);
+  const onward = activity(0, 32000);
+  onward.transferStreamsFrom(EventImporterJSON.getActivityFromJSON(settled.toJSON()));
+
+  for (const result of [immediate, settled, onward, EventImporterJSON.getActivityFromJSON(onward.toJSON())]) {
+    expect(result.getStat(DataMovingTime.type)?.getValue()).toBe(10);
+    expect(result.getStat(DataPause.type)?.getValue()).toBe(supplied ?? 22);
+  }
 });

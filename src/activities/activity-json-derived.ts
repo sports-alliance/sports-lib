@@ -92,9 +92,12 @@ export function restoreRebuildableStreams(activity: ActivityInterface, order: re
 
 /** A declaration survives selection, but an available recording must agree
  * with the registered parent. Detached results do not acquire a new source. */
-export function restoreUnitConversionParents(activity: ActivityInterface, associations: readonly UnitConversionAssociation[], original: readonly StreamJSONInterface[], calculation?: ActivityCalculationStateJSON): void {
+export function restoreUnitConversionParents(activity: ActivityInterface, associations: readonly UnitConversionAssociation[], original: readonly StreamJSONInterface[],
+  calculation?: ActivityCalculationStateJSON, rebuild: readonly RebuildableStreamJSON[] = []): ActivityCalculationStateJSON | undefined {
   const changed = new Set(calculation?.stale ? calculation.changed : []);
   const affected = changed.size ? affectedStreamAndStatTypes(changed).types : changed;
+  const reconstructed = new Set(rebuild.map(item => item.type));
+  const regenerated = new Set<string>();
 
   for (const { type, parent } of associations) {
     const retained = activity.getAllStreams().find(stream => stream.type === type);
@@ -102,8 +105,11 @@ export function restoreUnitConversionParents(activity: ActivityInterface, associ
     const rawParent = original.find(stream => stream.type === parent && stream.role === undefined);
     const unit = retained ?? (rawUnit && Stream.fromNativeJSON(rawUnit));
     const input = activity.getAllStreams().find(stream => stream.type === parent) ?? (rawParent && Stream.fromNativeJSON(rawParent));
+    const pending = changed.has(type) && !reconstructed.has(type);
 
-    const pending = changed.has(type);
+    // A rebuild declaration describes a current conversion, even if an earlier
+    // writer left its removed-stream marker among the stale summaries.
+    if (changed.has(type) && reconstructed.has(type)) regenerated.add(type);
 
     if (pending) {
       // A pending conversion must follow an affected parent. An independent
@@ -117,4 +123,6 @@ export function restoreUnitConversionParents(activity: ActivityInterface, associ
 
     if (retained && isInternalStream(retained)) retained[streamUnitConversionParent] = pending ? { parent, pending: true } : { parent };
   }
+
+  return calculation && regenerated.size ? { ...calculation, changed: calculation.changed.filter(type => !regenerated.has(type)) } : calculation;
 }

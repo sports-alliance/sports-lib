@@ -1273,3 +1273,54 @@ it.each([ActivityTypes.Running, ActivityTypes.Cycling])('rejects a contradictory
     expect(activity.toJSON()).toEqual(before);
   }
 });
+
+
+it.each([ActivityTypes.Running, ActivityTypes.Cycling])('saves regenerated units before recalculating the remaining summaries (%s)', sport => {
+  for (const editInput of [false, true]) {
+    const activity = new Activity(new Date(0), new Date(6000), sport, new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: true }));
+    const mile = 'Pace in minutes per mile';
+    const rows = Array.from({ length: 7 }, (_, index) => ({ id: index, time: index * 1000, value: 4 }));
+    activity.addStream(Stream.fromSamples('Speed', rows));
+    activity.addStream(Stream.fromSamples('Pace', rows.map(row => ({ ...row, value: 250 }))));
+    activity.addStream(Stream.fromSamples('Heart Rate', rows.map(row => ({ ...row, value: 120 }))));
+    generate(activity);
+    activity.removeStream(mile);
+    const edited = activity.getStream(editInput ? 'Speed' : 'Heart Rate');
+
+    if (!isNativeStream(edited)) throw new Error('Expected native input');
+    edited.updateSample?.(3, editInput ? 5 : 130);
+    ActivityUtilities.generateMissingStreams(activity);
+    const expected = activity.getStreamData(mile);
+    const wire = activity.toJSON();
+    expect(wire.recording?.calculationState?.stale).toBe(true);
+    expect(wire.recording?.calculationState?.changed).toContain(edited.type);
+    expect(wire.recording?.calculationState?.changed).not.toContain(mile);
+    expect(wire.recording?.rebuildStreams?.some(item => item.type === mile)).toBe(true);
+
+    // Earlier writers retained the removed unit's change marker even after
+    // proving its new projection through their normal rebuilding instruction.
+    wire.recording!.calculationState!.changed.push(mile);
+    const legacy = EventImporterJSON.getActivityFromJSON(wire);
+
+    if (!(legacy instanceof Activity)) throw new Error('Expected activity');
+    expect(legacy.hasStaleCalculations()).toBe(true);
+    expect(legacy.getStreamData(mile)).toEqual(expected);
+    expect(legacy.toJSON().recording?.calculationState?.changed).not.toContain(mile);
+    expect(legacy.toJSON().recording?.calculationState?.changed).toContain(edited.type);
+    legacy.recalculate();
+    expect(legacy.hasStaleCalculations()).toBe(false);
+    expect(reopen(legacy).getStreamData(mile)).toEqual(expected);
+
+    if (!editInput) {
+      // A filter on an unrelated stream keeps the freshly regenerated unit
+      // in the native envelope, with its own marker already resolved.
+      activity.getStream('Heart Rate').useFilter({ filterData: values => values.slice() });
+      const retained = activity.toJSON();
+      expect(Array.isArray(retained.streams) && retained.streams.some(stream => stream.type === mile)).toBe(true);
+      expect(retained.recording?.calculationState?.changed).not.toContain(mile);
+      const reopened = EventImporterJSON.getActivityFromJSON(retained);
+      expect(reopened.getStreamData(mile)).toEqual(expected);
+      expect(reopened.toJSON().recording?.calculationState?.changed).not.toContain(mile);
+    }
+  }
+});

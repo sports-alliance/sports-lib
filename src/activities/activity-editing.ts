@@ -466,6 +466,10 @@ export function trackActivityGeneration<T>(activity: ActivityInterface, work: ()
         if (!streams.has(stream.type) || previouslyGenerated.has(stream.type) && streams.get(stream.type) !== stream) {
           markGeneratedGrid(stream);
           owner.generatedStreams.add(stream.type);
+
+          // A newly generated associated conversion is current even when the
+          // rest of an activity still awaits summary recalculation.
+          if (unitConversionParent(stream) && !awaitsUnitConversion(stream)) owner.changed.delete(stream.type);
         }
       }
 

@@ -17,11 +17,16 @@ function sameCounterSource(a: NativeSample, b: NativeSample, source: CounterSour
 function* counterGroups(ordered: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number) {
   for (let first = 0; first < ordered.length;) {
     let next = first + 1, owner = cumulativeSampleOwner(undefined, ordered[first]);
+    let resetBefore = !!ordered[first].evidence?.counterResetBefore;
 
-    while (next < ordered.length && position(ordered[next]) === position(ordered[first]) && sameCounterSource(ordered[first], ordered[next], source) && !ordered[next].evidence?.discontinuityBefore)
-      owner = cumulativeSampleOwner(owner, ordered[next++]);
+    while (next < ordered.length && position(ordered[next]) === position(ordered[first]) && sameCounterSource(ordered[first], ordered[next], source) && !ordered[next].evidence?.discontinuityBefore) {
+      const sample = ordered[next++];
 
-    yield { first, next, owner };
+      owner = cumulativeSampleOwner(owner, sample);
+      resetBefore ||= !!sample.evidence?.counterResetBefore;
+    }
+
+    yield { first, next, owner, resetBefore };
     first = next;
   }
 }
@@ -43,6 +48,7 @@ function counterGroupBasis(ordered: readonly NativeSample[], first: number, next
 interface RecoveredCounterBasis {
   offset: ExactDecimal;
   anchor?: SampleId;
+  reset?: { from: NativeSample; to: NativeSample };
 }
 
 interface RecoveredCounterValue extends RecoveredCounterBasis {
@@ -122,7 +128,7 @@ function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: 
   let anchorBasis: RecoveredCounterValue | undefined;
   let retainedAnchor: SampleId | undefined;
 
-  for (const { first, next, owner } of counterGroups(ordered, source, position)) {
+  for (const { first, next, owner, resetBefore } of counterGroups(ordered, source, position)) {
     const basis = counterGroupBasis(ordered, first, next, owner, eligible);
 
     if (eligible(basis)) {
@@ -130,15 +136,22 @@ function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: 
       const originalA = previous?.evidence?.sourceValue, originalB = basis.evidence?.sourceValue;
       const previousFrame = previous && recoveredValues?.get(previous.id), currentFrame = recoveredValues?.get(basis.id);
       const sameBasis = currentFrame && previousFrame && currentFrame.offset === previousFrame.offset;
+      const establishedReset = currentFrame?.reset;
       let reset = false;
 
       if (same) {
+        // A retained reset separates frames whose original difference may
+        // no longer be recoverable from rounded, rebased observations.
+        const sameBoundary = establishedReset && previousFrame && previous?.id === establishedReset.from.id && basis.id === establishedReset.to.id &&
+          previousFrame.value === establishedReset.from.value && currentFrame.value === establishedReset.to.value;
+
         // A shared recovered frame already contains the represented values.
         // Converting an edited relative reading to an absolute counter can
         // round it below an exactly equal neighboring reading.
-        if (sameBasis) reset = currentFrame.value < previousFrame.value;
+        if (sameBoundary) reset = true;
+        else if (sameBasis) reset = currentFrame.value < previousFrame.value;
         else if (originalA !== undefined && originalB !== undefined) reset = originalB < originalA;
-        else reset = counterValueInBasis(basis.value, previous!.value, currentFrame, previousFrame) < 0 || !!ordered[first].evidence?.counterResetBefore;
+        else reset = counterValueInBasis(basis.value, previous!.value, currentFrame, previousFrame) < 0 || resetBefore;
       }
 
       const declaredBreak = !!ordered[first].evidence?.discontinuityBefore;
@@ -182,45 +195,57 @@ export function rebaseUnsegmentedCounter(retained: readonly NativeSample[], posi
  * old basis, but only explicit source breaks delimit reconciliation. */
 function* counterSections(ordered: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number, previousBasis: boolean) {
   let section: NativeSample[] = [], previous: NativeSample | undefined;
-  let anchor: NativeSample | undefined;
+  let anchor: NativeSample | undefined, previousOwner: NativeSample | undefined, resetFrom: NativeSample | undefined;
 
-  for (const { first, next, owner } of counterGroups(ordered, source, position)) {
+  for (const { first, next, owner, resetBefore } of counterGroups(ordered, source, position)) {
     const row = ordered[first];
 
-    const boundary = row.evidence?.discontinuityBefore || previous && !sameCounterSource(previous, row, source) ||
-      previousBasis && ordered.slice(first, next).some(sample => sample.evidence?.counterResetBefore);
+    const declared = row.evidence?.discontinuityBefore || previous && !sameCounterSource(previous, row, source);
+    const inferred = previousBasis && resetBefore;
 
-    if (section.length && boundary) {
-      yield { section, anchor };
+    if (section.length && (declared || inferred)) {
+      yield { section, anchor, resetFrom };
       section = [];
       anchor = undefined;
+      resetFrom = inferred && !declared ? previousOwner : undefined;
+
+      if (declared) previousOwner = undefined;
     }
 
-    if (previousBasis && !anchor) anchor = counterGroupBasis(ordered, first, next, owner);
+    if (previousBasis) {
+      const basis = counterGroupBasis(ordered, first, next, owner);
+
+      anchor ??= basis;
+
+      if (basis) previousOwner = basis;
+      else if (owner || declared) previousOwner = undefined;
+    }
 
     for (let index = first; index < next; index++) section.push(ordered[index]);
     previous = row;
 
     if (previousBasis && cumulativeContinuity(owner) === 'interruption') {
-      yield { section, anchor };
+      yield { section, anchor, resetFrom };
       section = [];
       anchor = undefined;
+      previousOwner = undefined;
+      resetFrom = undefined;
     }
   }
 
-  if (section.length) yield { section, anchor };
+  if (section.length) yield { section, anchor, resetFrom };
 }
 
 function previousCounterOffsets(original: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number): ReadonlyMap<SampleId, RecoveredCounterBasis> {
   const ordered = [...original].sort((a, b) => position(a) - position(b));
   const offsets = new Map<SampleId, RecoveredCounterBasis>();
 
-  for (const { section, anchor } of counterSections(ordered, source, position, true)) {
+  for (const { section, anchor, resetFrom } of counterSections(ordered, source, position, true)) {
     const originalValue = section.find(sample => eligibleCumulativeSample(sample) && sample.evidence?.sourceValue !== undefined);
 
     if (!originalValue) continue;
     const offset = differenceOfOffsets(exactDecimal(originalValue.evidence!.sourceValue!), exactDecimal(originalValue.value!));
-    const basis = { offset, anchor: anchor?.value === 0 ? anchor.id : undefined };
+    const basis = { offset, anchor: anchor?.value === 0 ? anchor.id : undefined, reset: resetFrom && anchor ? { from: resetFrom, to: anchor } : undefined };
 
     for (const sample of section) offsets.set(sample.id, basis);
   }

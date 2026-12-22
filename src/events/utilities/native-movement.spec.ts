@@ -3670,3 +3670,59 @@ it.each([DataDistance.type, DataGNSSDistance.type])('compares edited and origina
     }
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('preserves established resets until an adjacent effective measurement changes (%s)', type => {
+  for (const bulk of [false, true]) {
+    const a = activity(4000), values = [100, 101, 102, 103, 105];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, id) => ({ id, time: id * 1000, value }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end: 4000 });
+    const counter = a.getStream(type);
+
+    if (!isNativeStream(counter)) throw new Error('Expected native counter');
+
+    a.editAndRecalculate(() => bulk ? counter.replaceSamples?.(counter.getSamples().map(sample => sample.id === 2 ? { ...sample, value: 0.9999999999999999 } : sample)) :
+      counter.updateSample?.(2, 0.9999999999999999));
+    const expected = a.getStat(DataSpeedAvg.type)?.getValue();
+
+    if (type === DataDistance.type) expect(expected).toBeCloseTo(5 / 3, 12);
+
+    for (const reopen of [false, true]) {
+      let candidate = a.clone();
+
+      for (const time of [3500, 3750, 3900]) {
+        const stream = candidate.getStream(type);
+
+        if (!isNativeStream(stream)) throw new Error('Expected native counter');
+        const rows = stream.getSamples();
+
+        candidate.editAndRecalculate(() => bulk ? stream.replaceSamples?.([...rows.slice(0, -1), { time, value: null }, rows[rows.length - 1]]) : stream.insertSample?.({ time, value: null }));
+        expect(samples(candidate, type).find(sample => sample.id === 2)).toMatchObject({ value: 0, evidence: { counterResetBefore: true } });
+        expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(expected);
+
+        if (reopen) {
+          const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+          if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+          candidate = restored;
+        }
+      }
+
+      for (const remove of [false, true]) {
+        const edited = candidate.clone(), stream = edited.getStream(type);
+
+        if (!isNativeStream(stream)) throw new Error('Expected native counter');
+
+        edited.editAndRecalculate(() => {
+          if (bulk) stream.replaceSamples?.(remove ? stream.getSamples().filter(sample => sample.id !== 1) : stream.getSamples().map(sample => sample.id === 1 ? { ...sample, value: 0.5 } : sample));
+          else if (remove) stream.removeSample?.(1);
+          else stream.updateSample?.(1, 0.5);
+        });
+        expect(samples(edited, type).some(sample => sample.evidence?.counterResetBefore)).toBe(false);
+
+        if (type === DataDistance.type) expect(edited.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(1.25, 12);
+      }
+    }
+  }
+});

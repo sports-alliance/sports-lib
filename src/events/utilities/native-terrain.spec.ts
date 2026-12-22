@@ -1311,6 +1311,21 @@ it.each([ActivityTypes.Running, ActivityTypes.Cycling])('saves regenerated units
     expect(legacy.hasStaleCalculations()).toBe(false);
     expect(reopen(legacy).getStreamData(mile)).toEqual(expected);
 
+    // Earlier native writers had no separate competing-parent declaration.
+    // Their exact reconstruction still establishes a current unit.
+    delete wire.recording!.unitConversionParents;
+    const selected = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: [mile] } }));
+    const selectedWire = selected.toJSON();
+    expect(selectedWire.recording?.calculationState?.changed).not.toContain(mile);
+    const detached = EventImporterJSON.getActivityFromJSON(selectedWire);
+    const beforeTransfer = detached.toJSON();
+    expect(detached.getStreamData(mile)).toEqual(expected);
+    const receiver = new Activity(new Date(0), new Date(6000), sport, new Creator('Test'));
+    receiver.transferStreamsFrom(detached);
+    expect(receiver.getStreamData(mile)).toEqual(expected);
+    expect(reopen(receiver).getStreamData(mile)).toEqual(expected);
+    expect(detached.toJSON()).toEqual(beforeTransfer);
+
     if (!editInput) {
       // A filter on an unrelated stream keeps the freshly regenerated unit
       // in the native envelope, with its own marker already resolved.

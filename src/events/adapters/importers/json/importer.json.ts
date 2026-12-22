@@ -9,7 +9,7 @@ import { setRecordingTimeline, restoreRowRecordingBounds } from '../../../../act
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { restoreGeneratedStatTypes } from '../../../../stats/generated-stat-ownership';
 import { restoreImportedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
-import { nativeReconstructionOrder, restoreRebuildableStreams, restoreUnitConversionParents } from '../../../../activities/activity-json-derived';
+import { nativeReconstructionOrder, restoreRebuildableStreams, restoreUnitConversionParents, settleRebuiltUnitChanges } from '../../../../activities/activity-json-derived';
 import { restoreImportedFillTimes, withImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-rate';
 import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
@@ -469,10 +469,9 @@ export class EventImporterJSON {
 
     if (recording) {
       const original = Array.isArray(json.streams) ? json.streams : undefined;
+      const calculation = settleRebuiltUnitChanges(recording.calculationState, recording.rebuildStreams);
 
-      const calculation = recording.unitConversionParents?.length ? restoreUnitConversionParents(activity, recording.unitConversionParents,
-        original ?? [], recording.calculationState, recording.rebuildStreams) : recording.calculationState;
-
+      if (recording.unitConversionParents?.length) restoreUnitConversionParents(activity, recording.unitConversionParents, original ?? [], calculation);
       restoreActivityCalculationState(activity, calculation, original, !!selection || !activity.getAllStreams().length);
       verifyOriginalCounterAssessment(activity, recording.calculationState?.counterMovement);
     }

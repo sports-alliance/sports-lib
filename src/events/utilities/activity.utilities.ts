@@ -21,7 +21,8 @@ import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } fro
 import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
-import { generateNativeMovement, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording, nativeDistanceWithin, type NativeDistanceRecording } from './native-movement';
+import { generateNativeMovement, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
+import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
 import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';

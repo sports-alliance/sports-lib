@@ -33,7 +33,8 @@ import { cloneRecording, isNativeStream } from '../../streams/stream-views';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
 import { nativeSpeedRecording, nativeSpeedSummary } from './native-speed';
-import { nativeCumulativeDistance, nativeGeographicDistance, nativeMovementClockIssues } from './native-movement';
+import { nativeCumulativeDistance, nativeGeographicDistance } from './native-movement';
+import { nativeMovementClockIssues } from './native-movement-clock';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 

@@ -181,16 +181,12 @@ export function ownsMovementSource(ownership: MovementOwnership | undefined, fam
   return ownership?.sources?.get(family);
 }
 
-export function nativeMovementRateSource({ counter, fixes, rejected, geographicDistance }: { counter: boolean; fixes: boolean; rejected: boolean; geographicDistance: boolean }): 'counter' | 'coordinates' {
-  return rejected || !counter || geographicDistance && fixes ? 'coordinates' : 'counter';
-}
-
-function available(owner: MovementOwner, attached: ReadonlySet<string>, source: string, changed: ReadonlySet<string>): boolean {
+function available(owner: MovementOwner, attached: Pick<ReadonlySet<string>, 'has'>, source: string, changed: ReadonlySet<string>): boolean {
   return source === 'coordinates' ? coordinates.every(type => attached.has(type)) :
     attached.has(source) && (!owner.generatedStreams.has(source) || changed.has(source));
 }
 
-function removed(attached: ReadonlySet<string>, source: string, before?: MovementBeforeEdit): boolean {
+function removed(attached: Pick<ReadonlySet<string>, 'has'>, source: string, before?: MovementBeforeEdit): boolean {
   return !!before && (source === 'coordinates' ? coordinates.every(type => before.attached.has(type)) && !coordinates.every(type => attached.has(type)) :
     before.attached.has(source) && !before.generated.has(source) && !attached.has(source));
 }
@@ -212,7 +208,7 @@ interface MovementFamilyDecision {
 interface MovementDecisionOptions {
   changed?: ReadonlySet<string>;
   before?: MovementBeforeEdit;
-  attached?: ReadonlySet<string>;
+  attached?: Pick<ReadonlySet<string>, 'has'>;
 }
 
 export function movementSourceDecisions(activity: ActivityInterface, owner: MovementOwner,

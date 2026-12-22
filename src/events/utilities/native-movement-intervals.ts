@@ -1,0 +1,248 @@
+import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
+import { cumulativeContinuity, cumulativeSampleOwner, eligibleCumulativeSample, type NativeSample, type NativeSampleInput } from '../../streams/native-stream';
+import type { RecordingWindow } from '../../streams/recording-transform';
+import { isLengthDerivedSample } from '../../streams/pool-length-projection';
+import { shiftRecordingTime } from '../../streams/recording-clock';
+import { CompensatedSum } from './compensated-sum';
+import { geographicDisplacement, smoothGeographicSection, type GeographicCoordinate } from './geographic-smoothing';
+import { firstOverlappingSegment, mergeRecordingWindows } from './native-measurement-support';
+import { resolvedMovementSamples, sourceExtents, withinSource, type CoordinateRecording, type NativeMovementStream } from './native-movement-clock';
+import { sameSection, visitCoordinates, type Endpoint, type MovementSample } from './native-coordinate-rows';
+
+/** Cumulative endpoints own a whole observed displacement or none. A timer or
+ * structural break cannot be proportionally interpolated from two positions. */
+function continuous(left: Endpoint, right: Endpoint, active: readonly RecordingWindow[], breaks: readonly RecordingWindow[]): boolean {
+  if (right.time <= left.time || !sameSection(left, right) || right.breakBefore) return false;
+  const segment = active[firstOverlappingSegment(active, left.time)];
+
+  if (!segment || left.time < segment.start || right.time > segment.end) return false;
+  const gap = breaks[firstOverlappingSegment(breaks, left.time)];
+
+  return !gap || gap.start > right.time || gap.start === right.time && gap.end > gap.start;
+}
+
+export interface MovementStep extends RecordingWindow {
+  meters: number;
+  id: NativeSample['id'];
+  breakBefore?: boolean;
+  calculatedBoundary?: true;
+}
+
+export interface GeographicMovement {
+  samples: NativeSampleInput[];
+  steps: MovementStep[];
+  distance: number;
+  sections?: GeographicCoordinate[][];
+}
+
+interface GeographicMovementOptions {
+  range: RecordingWindow;
+  retainSteps?: boolean;
+  retainSamples?: boolean;
+  captureSections?: boolean;
+  visitStep?: (left: Endpoint, right: Endpoint) => void;
+}
+
+export function geographicMovement(recording: CoordinateRecording, active: readonly RecordingWindow[],
+  { range, retainSteps = true, retainSamples = true, captureSections = false, visitStep }: GeographicMovementOptions): GeographicMovement {
+  const sum = new CompensatedSum(), samples: NativeSampleInput[] = [], steps: MovementStep[] = [];
+  const sections: GeographicCoordinate[][] | undefined = captureSections ? [] : undefined;
+  let previous: Endpoint | undefined, previousConnected = false;
+
+  visitCoordinates(recording, point => {
+    if (point.time < range.start || point.time > range.end) return;
+
+    if (!point.position || !withinSource(point.time, point.sample, recording.latitudeTiming, recording.latitudeExtents) || !withinSource(point.time, point.sample, recording.longitudeTiming, recording.longitudeExtents)) {
+      previous = undefined;
+      previousConnected = false;
+
+      return;
+    }
+
+    const connected = previous && continuous(previous, point, active, recording.breaks);
+    let stationaryBefore: true | undefined;
+
+    if (connected && previous?.position) {
+      const meters = geographicDisplacement(previous.position, point.position);
+      sum.add(meters);
+      stationaryBefore = meters === 0 ? true : undefined;
+      visitStep?.(previous, point);
+
+      if (retainSteps) steps.push({ start: previous.time, end: point.time, meters, id: point.sample.id, breakBefore: !previousConnected,
+        calculatedBoundary: previous.sample.evidence?.cropBoundary || point.sample.evidence?.cropBoundary ? true : undefined });
+    }
+
+    if (retainSamples || captureSections) samples.push({ id: point.sample.id, time: point.time, value: sum.value, origin: 'calculated',
+      evidence: samples.length && !connected ? { discontinuityBefore: true } : undefined });
+
+    if (sections) {
+      if (!connected) sections.push([]);
+      sections[sections.length - 1].push({ time: point.time, position: point.position, distance: sum.value, stationaryBefore });
+    }
+
+    previous = point;
+    previousConnected = !!connected;
+  });
+
+  return { samples, steps, distance: sum.value, sections };
+}
+
+/** Re-evaluate displacement on fitted coordinates without modifying the source
+ * positions, timestamps or the recording boundaries used by the default path. */
+export function selectedGeometry(raw: GeographicMovement, policy: GeographicSmoothing, retainSteps: boolean): GeographicMovement {
+  if (policy === 'raw' || !raw.sections) return raw;
+  const sum = new CompensatedSum(), samples: NativeSampleInput[] = [], steps: MovementStep[] = [];
+  let sampleIndex = 0;
+
+  for (const section of raw.sections) {
+    const positions = smoothGeographicSection(section, policy);
+
+    for (let index = 0; index < section.length; index++) {
+      const sample = raw.samples[sampleIndex++];
+
+      if (index > 0) {
+        const meters = section[index].stationaryBefore ? 0 : geographicDisplacement(positions[index - 1], positions[index]);
+        sum.add(meters);
+
+        if (retainSteps) steps.push({ start: section[index - 1].time, end: sample.time, meters, id: sample.id!, breakBefore: index === 1 });
+      }
+
+      samples.push({ ...sample, value: sum.value });
+    }
+  }
+
+  return { samples, steps, distance: sum.value };
+}
+
+export interface CounterSteps {
+  steps: MovementStep[];
+  distance: number;
+  plateau?: { start: number; end: number; total: number; jumpEnd: number };
+}
+
+interface CounterOptions {
+  retainSteps?: boolean;
+  /** Returning false ends the scan at the first qualifying interval. */
+  visitStep?: (left: Endpoint, right: Endpoint) => void | false;
+  resolved?: readonly MovementSample[];
+  lengthOnly?: boolean;
+}
+
+export function cumulativeSteps(source: NativeMovementStream, active: readonly RecordingWindow[],
+  { retainSteps = true, visitStep, resolved = resolvedMovementSamples(source), lengthOnly = false }: CounterOptions = {}): CounterSteps {
+  const timing = source.getNativeTimingEvidence(), breaks = mergeRecordingWindows([...(timing?.discontinuities ?? [])]), extents = sourceExtents(timing);
+  const points: Endpoint[] = [];
+  let pendingBreak: Endpoint | undefined;
+
+  for (const sample of resolved) {
+    if (isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId) !== lengthOnly) continue;
+
+    const point = { time: sample.time, sample, source: sample.evidence?.sourceId ?? timing?.sourceId,
+      sensor: sample.evidence?.sensorId ?? timing?.sensorId, breakBefore: sample.evidence?.discontinuityBefore };
+
+    if (cumulativeContinuity(sample) === 'omitted') {
+      if (point.breakBefore) pendingBreak = point;
+      continue;
+    }
+
+    if (pendingBreak && sameSection(pendingBreak, point)) point.breakBefore = true;
+    pendingBreak = undefined;
+    const last = points[points.length - 1];
+
+    if (last && last.time === point.time && sameSection(last, point) && !point.breakBefore) {
+      if (cumulativeSampleOwner(last.sample, sample) === last.sample) {
+        last.breakBefore ||= !!sample.evidence?.counterResetBefore;
+        continue;
+      }
+
+      point.breakBefore = last.breakBefore || !!sample.evidence?.counterResetBefore;
+      points[points.length - 1] = point;
+    } else {
+      point.breakBefore ||= !!sample.evidence?.counterResetBefore;
+      points.push(point);
+    }
+  }
+
+  const steps: MovementStep[] = [], sum = new CompensatedSum();
+  let previous: Endpoint | undefined, first: NativeSample | undefined, positive = 0, continuousRecord = true, previousConnected = false;
+  let firstStep: MovementStep | undefined, lastEnd = 0, lastMeters = 0, stepCount = 0;
+
+  for (const point of points) {
+    const sample = point.sample;
+
+    if (!eligibleCumulativeSample(sample) || !withinSource(sample.time, sample, timing, extents)) {
+      previous = undefined;
+      continuousRecord = false;
+      previousConnected = false;
+      continue;
+    }
+
+    first ??= sample;
+    const connected = previous && sample.value >= previous.sample.value! && continuous(previous, point, active, breaks);
+
+    if (connected && previous) {
+      if (visitStep?.(previous, point) === false) break;
+      const meters = sample.value - previous.sample.value!;
+
+      if (meters > 0) positive++;
+      sum.add(meters);
+      stepCount++;
+      lastEnd = point.time;
+      lastMeters = meters;
+
+      if (!firstStep) firstStep = { start: previous.time, end: point.time, meters, id: sample.id, calculatedBoundary: previous.sample.evidence?.cropBoundary || sample.evidence?.cropBoundary ? true : undefined };
+
+      if (retainSteps) steps.push({ start: previous.time, end: point.time, meters, id: sample.id, breakBefore: !previousConnected });
+    } else if (previous) continuousRecord = false;
+
+    previous = point;
+    previousConnected = !!connected;
+  }
+
+  const plateau = continuousRecord && positive === 1 && first?.value === 0 && !first.evidence?.sourceValue && firstStep && !firstStep.calculatedBoundary && firstStep.meters > 0 && stepCount >= 3 && lastMeters === 0 ?
+    { start: firstStep.start, end: lastEnd, total: firstStep.meters, jumpEnd: firstStep.end } : undefined;
+
+  return { steps, plateau, distance: sum.value };
+}
+
+/** Use the same eligibility as distance and speed without constructing a path. */
+export function hasSupportedCounterMovement(source: NativeMovementStream, active: readonly RecordingWindow[]): boolean {
+  let supported = false;
+
+  cumulativeSteps(source, active, { retainSteps: false, visitStep: () => {
+    supported = true;
+
+    return false;
+  } });
+
+  return supported;
+}
+
+export interface NativeDistanceRecording {
+  steps: readonly MovementStep[];
+  bounds: RecordingWindow;
+  geographic: boolean;
+  lengthDerived?: boolean;
+}
+
+export function distanceWithinSteps(steps: readonly MovementStep[], range: RecordingWindow): number | null {
+  const sum = new CompensatedSum();
+  let covered = false;
+
+  for (let index = firstOverlappingSegment(steps, range.start); index < steps.length && steps[index].start < range.end; index++) {
+    const step = steps[index];
+    const overlap = shiftRecordingTime(Math.min(range.end, step.end), -Math.max(range.start, step.start));
+
+    if (overlap <= 0) continue;
+    covered = true;
+    sum.add(step.meters * (overlap / shiftRecordingTime(step.end, -step.start)));
+  }
+
+  return covered ? sum.value : null;
+}
+
+export function nativeDistanceWithin(recording: NativeDistanceRecording, range = recording.bounds): number | null {
+  const distance = distanceWithinSteps(recording.steps, range);
+
+  return distance !== null && recording.geographic ? Math.round(distance * 100) / 100 : distance;
+}

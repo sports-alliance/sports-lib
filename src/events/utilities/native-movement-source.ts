@@ -1,0 +1,71 @@
+import type { ActivityInterface } from '../../activities/activity.interface';
+import { ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
+import { counterMovementSource, ownsGeographicOutput } from '../../activities/activity-editing';
+import { GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy } from '../../activities/geographic-policy';
+import { DataDistance } from '../../data/data.distance';
+import { DataGNSSDistance } from '../../data/data.gnss-distance';
+import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
+import { DataSpeed } from '../../data/data.speed';
+import type { StreamInterface } from '../../streams/stream.interface';
+import { isLengthDerivedSample } from '../../streams/pool-length-projection';
+import { nativeMovementRecording, type NativeMovementStream } from './native-movement-clock';
+
+export function hasLengthDistance(activity: ActivityInterface, source: NativeMovementStream): boolean {
+  if (ActivityTypesHelper.getActivityGroupForActivityType(activity.type) !== ActivityTypeGroups.SwimmingGroup) return false;
+  const sourceId = source.getNativeTimingEvidence()?.sourceId;
+  let lengthDerived = false;
+
+  source.forEachSample((_value, _time, _id, _validity, origin, evidence) => {
+    lengthDerived ||= isLengthDerivedSample(origin, evidence, sourceId);
+  });
+
+  return lengthDerived;
+}
+
+/** Native inputs and their current source ownership. A detached calculated
+ * stream does not become an independent recording by being attached. */
+export function nativeMovementInputs(activity: ActivityInterface) {
+  const streams = new Map(activity.getAllStreams().map(stream => [stream.type, stream]));
+  const distance = nativeMovementRecording(streams.get(DataDistance.type));
+
+  return {
+    streams,
+    distance,
+    latitude: nativeMovementRecording(streams.get(DataLatitudeDegrees.type)),
+    longitude: nativeMovementRecording(streams.get(DataLongitudeDegrees.type)),
+    gnss: nativeMovementRecording(streams.get(DataGNSSDistance.type)),
+    speed: nativeMovementRecording(streams.get(DataSpeed.type)),
+    geographicDistance: ownsGeographicOutput(activity, DataDistance.type) && geographicStreamPolicy(distance?.getNativeTimingEvidence()?.sourceId) !== undefined,
+    lengthDerived: !!distance && hasLengthDistance(activity, distance)
+  };
+}
+
+/** A retained path carries geographic source provenance on the canonical counter. */
+export function geographicCounterInput(stream: StreamInterface | undefined): NativeMovementStream | undefined {
+  const native = nativeMovementRecording(stream);
+
+  return native && geographicStreamPolicy(native.getNativeTimingEvidence()?.sourceId) !== undefined ? native : undefined;
+}
+
+type NativeDistanceSource = 'counter' | 'gnss' | 'fallback-speed' | 'coordinates';
+
+/** The original rate source is used for regeneration and crop interpolation.
+ * If generation does not materialize a new path, the current canonical counter
+ * or its applicable geographic replacement supplies the retained distance. */
+export function nativeMovementSources(activity: ActivityInterface, inputs: ReturnType<typeof nativeMovementInputs>, rejected = counterMovementSource(activity) === 'geographic') {
+  const { distance, latitude, longitude, gnss, speed, geographicDistance, lengthDerived } = inputs;
+  const fixes = !!latitude && !!longitude;
+  const rejectedCounter = rejected && !lengthDerived;
+  const rate = rejectedCounter || !distance || geographicDistance && fixes ? 'coordinates' : 'counter';
+  let retainedDistance: NativeDistanceSource | undefined;
+
+  if (distance && !rejectedCounter) retainedDistance = 'counter';
+  else if (gnss && ownsGeographicOutput(activity, DataGNSSDistance.type) && geographicCounterInput(gnss)) retainedDistance = 'gnss';
+  else if (rejectedCounter) {
+    if (speed?.getNativeTimingEvidence()?.sourceId?.startsWith(GEOGRAPHIC_COUNTER_FALLBACK_SOURCE) && ownsGeographicOutput(activity, DataSpeed.type)) retainedDistance = 'fallback-speed';
+    else if (fixes) retainedDistance = 'coordinates';
+  }
+
+  return { rate, retainedDistance, rejected: rejectedCounter } as const;
+}

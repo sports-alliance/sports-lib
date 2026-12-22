@@ -9,11 +9,11 @@ import type { NativeRecordingBreak, NativeSample } from '../../streams/native-st
 import type { RecordingWindow } from '../../streams/recording-transform';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { Stream } from '../../streams/stream';
-import { projectIntervalSupport } from '../../streams/stream-internal';
+import { compatibilityCell, projectIntervalSupport } from '../../streams/stream-internal';
 import { calculatedMeasurementInterval } from '../../streams/recording-clock';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { GradeCalculator } from './grade-calculator/grade-calculator';
-import { nativeExtremaWithin, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
+import { nativeClosingObservation, nativeExtremaWithin, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
 
 /** A legacy recording retains its original grid clock and any explicit
  * durations. A native recording never acquires coverage from its display. */
@@ -63,21 +63,44 @@ export function visitTerrainOverlap<S extends RecordingWindow>(speed: readonly S
   }
 }
 
+function adjustedSpeedValue(speed: number, grade?: NativeMeasurementInterval): number | undefined {
+  if (speed === 0) return 0;
+
+  if (speed < 0 || !grade) return undefined;
+  const value = Math.round(GradeCalculator.estimateAdjustedSpeed(speed, grade.sample.value!) * 100) / 100;
+
+  return Number.isFinite(value) ? value : undefined;
+}
+
 /** Grade-adjusted display speed uses the existing speed estimator, distinct
- * from graded running cost in training stress. Every piece has native support. */
+ * from graded running cost in training stress. Every native piece has support. */
 export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed: StreamInterface, grade: StreamInterface) {
   const active = activeRecordingSegments(activity);
   const rates = terrainMeasurementTiming(activity, speed, active), grades = terrainMeasurementTiming(activity, grade, active);
   const samples: NativeSample[] = [], discontinuities: NativeRecordingBreak[] = [];
+  const bounds = recordingTimeline(activity), length = compatibilityGridLength(activity.startDate, activity.endDate);
+  const projectionEnd = Math.max(bounds.end + 1, +activity.endDate - +activity.startDate + 1);
+  let closingDisplay: Map<number, number> | undefined;
   let previousEnd = -Infinity, previousSpeedRun: number | undefined, previousGradeRun: number | undefined;
+  let previousRate: NativeMeasurementInterval | undefined, previousGrade: NativeMeasurementInterval | undefined;
+
+  const closeDisplay = () => {
+    if (!previousRate || previousRate.end !== previousEnd) return;
+    const point = nativeClosingObservation(rates, previousRate);
+
+    if (!point || point.value === null) return;
+    const value = adjustedSpeedValue(point.value, previousGrade);
+    const index = compatibilityCell(previousEnd, point.validity, projectionEnd);
+
+    if (value !== undefined && index !== undefined && index < length) (closingDisplay ??= new Map()).set(index, value);
+  };
 
   visitTerrainOverlap(rates.intervals, [grades.intervals], (rate, start, end, terrain) => {
-    const value = rate.sample.value!;
+    const adjusted = adjustedSpeedValue(rate.sample.value!, terrain);
 
-    if (value !== 0 && !terrain) return;
-    const adjusted = value === 0 ? 0 : Math.round(GradeCalculator.estimateAdjustedSpeed(value, terrain!.sample.value!) * 100) / 100;
+    if (adjusted === undefined) return;
 
-    if (!Number.isFinite(adjusted)) return;
+    if (previousEnd !== start) closeDisplay();
 
     if (previousEnd === start && (previousSpeedRun !== rate.run || previousGradeRun !== undefined && terrain && previousGradeRun !== terrain.run))
       discontinuities.push({ start, end: start });
@@ -86,13 +109,20 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
     previousEnd = end;
     previousSpeedRun = rate.run;
     previousGradeRun = terrain?.run;
+    previousRate = rate;
+    previousGrade = terrain;
   });
-
-  const bounds = recordingTimeline(activity), length = compatibilityGridLength(activity.startDate, activity.endDate);
-  const projectionEnd = Math.max(bounds.end + 1, +activity.endDate - +activity.startDate + 1);
+  closeDisplay();
 
   const stream = Stream.fromImportedSamples(DataGradeAdjustedSpeed.type, samples, { activityBounds: bounds, discontinuities: discontinuities.length ? discontinuities : undefined },
     length, undefined, undefined, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
+
+  if (closingDisplay) {
+    const projection = recordedGrid(stream).slice();
+
+    for (const [index, value] of closingDisplay) if (projection[index] == null) projection[index] = value;
+    stream.setCompatibilityTransform(projection);
+  }
 
   return { stream, supported: samples.length > 0 };
 }

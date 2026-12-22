@@ -887,3 +887,59 @@ it('validates grade adjustment source authority and restores older detached JSON
   expect(samples(reopen(selected), 'Grade Adjusted Speed')).toEqual(expected);
   expect(selected.toJSON().recording?.calculationState?.gradeAdjustmentSource).toBeUndefined();
 });
+
+
+it.each([
+  { kind: 'end', offset: 0 }, { kind: 'gap', offset: 0 }, { kind: 'pause', offset: 0 },
+  { kind: 'gap', offset: 1 }, { kind: 'pause', offset: 125 }
+])('projects only an exact observed closing adjusted-speed point ($kind, offset=$offset)', ({ kind, offset }) => {
+  const stop = 5, length = kind === 'end' ? stop : stop + 4;
+  const leg = make(length), distance = counter(stop);
+  leg.addStream(Stream.fromSamples('Distance', distance));
+  leg.addStream(Stream.fromSamples('Altitude', distance.map(row => ({ time: row.time, value: 100 }))));
+  leg.addStream(Stream.fromSamples('Speed', Array.from({ length: length + 1 }, (_, second) => ({
+    time: second * 1000 + (second === stop ? offset : 0), value: second === stop ? 9 : 3
+  }))));
+
+  if (kind === 'pause') leg.setAllEvents([new DataStopEvent(stop), new DataStartEvent(stop + 2)]);
+  generate(leg);
+
+  for (const result of [leg, reopen(leg), leg.clone(), reopen(leg, ['Grade Adjusted Speed'])]) {
+    const adjusted = result.getStream('Grade Adjusted Speed');
+    expect(adjusted.getData()[stop]).toBe(offset === 0 ? 9 : null);
+    expect(adjusted.getData().slice(stop + 1).every(value => value === null)).toBe(true);
+    expect(recordedGrid(adjusted)[stop]).toBeNull();
+    expect(samples(result, adjusted.type).every(row => row.time < stop * 1000 && row.origin === 'calculated')).toBe(true);
+    expect(result.getStat('Average Grade Adjusted Speed')?.getValue()).toBe(3);
+    expect(result.getStat(DataGradeAdjustedSpeedMax.type)?.getValue()).toBe(3);
+  }
+});
+
+
+it.each([
+  { readings: [0], expected: 0 }, { readings: [9, 0], expected: 0 },
+  { readings: [9, null], expected: 9 }, { readings: [null, 9], expected: 9 },
+  { readings: [9, NaN], expected: null }, { readings: [NaN, 9], expected: 9 },
+  { readings: [-1], expected: null }, { readings: [null], expected: null }
+])('resolves original closing point authority ($readings)', ({ readings, expected }) => {
+  const stop = 5, speed = Array.from({ length: stop }, (_, second) => ({ time: second * 1000, value: 3 }));
+  const grade = speed.map(({ time }) => ({ time, value: 0, evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } } }));
+
+  for (const paused of [false, true]) {
+    const leg = make(paused ? stop + 4 : stop);
+    leg.addStream(Stream.fromSamples('Speed', [...speed, ...readings.map(value => ({ time: stop * 1000, value }))]));
+    leg.addStream(Stream.fromSamples('Grade Smooth', grade));
+
+    if (paused) leg.setAllEvents([new DataStopEvent(stop), new DataStartEvent(stop + 2)]);
+    generate(leg);
+
+    for (const result of [leg, reopen(leg), leg.clone(), reopen(leg, ['Grade Adjusted Speed'])]) {
+      const adjusted = result.getStream('Grade Adjusted Speed');
+      expect(adjusted.getData()[stop]).toBe(expected);
+      expect(recordedGrid(adjusted)[stop]).toBeNull();
+      expect(samples(result, adjusted.type).every(row => row.time < stop * 1000)).toBe(true);
+      expect(result.getStat('Average Grade Adjusted Speed')?.getValue()).toBe(3);
+      expect(result.getStat(DataGradeAdjustedSpeedMax.type)?.getValue()).toBe(3);
+    }
+  }
+});

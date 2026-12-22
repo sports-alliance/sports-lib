@@ -28,6 +28,8 @@ export interface NativeMeasurementTiming {
   observations: readonly TimingPoint[];
   /** Located support segments, independent of the presence of measurements. */
   supportSegments: readonly RecordingWindow[];
+  /** Locations eligible for a measured closing display, excluding source point breaks. */
+  closingDisplayTimes: ReadonlySet<number>;
   sourceExtents: ReadonlyMap<string | number, RecordingWindow>;
   maximumExplicitDurationMs: number;
   intervals: NativeMeasurementInterval[];
@@ -358,9 +360,37 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   flush(finalBound);
   corroborateSnapshots(activity, issues);
 
-  return { observations: resolved, supportSegments: observationSegments, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing, lengthDerived };
+  for (const gap of mergedBreaks) if (gap.start === gap.end && !gap.sharedEndpoint) closingTimes.delete(gap.start);
+
+  return { observations: resolved, supportSegments: observationSegments, closingDisplayTimes: closingTimes, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing, lengthDerived };
 }
 
+
+/** An independently observed point at the exact end of supported duration
+ * can supply a compatibility display value without adding measurement time. */
+export function nativeClosingObservation(timing: NativeMeasurementTiming, interval: NativeMeasurementInterval): NativeSample | undefined {
+  const time = interval.end, points = timing.observations;
+  const first = firstObservationAtOrAfter(points, time);
+
+  if (points[first]?.time !== time) return undefined;
+  let end = first + 1;
+
+  while (points[end]?.time === time) end++;
+  const point = end === first + 1 ? points[first] : ordinaryDurationOwners(points.slice(first, end), value => value.sample.validity)[0];
+  const sample = point.sample, source = sample.evidence?.segmentId;
+
+  if (!eligiblePoint(sample) || !validValue(sample, () => true) || sample.evidence?.interval || sample.evidence?.discontinuityBefore ||
+    source !== interval.sample.evidence?.segmentId) return undefined;
+  const extent = source === undefined ? undefined : timing.sourceExtents.get(source);
+
+  if (extent && (time < extent.start || time > extent.end)) return undefined;
+  const segment = timing.supportSegments[firstOverlappingSegment(timing.supportSegments, time)];
+  const sameSection = segment && interval.start >= segment.start && time >= segment.start;
+
+  if (!sameSection && !timing.closingDisplayTimes.has(time)) return undefined;
+
+  return sample;
+}
 
 /** Summarize actual supported intervals, clipping their duration to a native
  * activity or lap window. Values already passed the family's eligibility rule. */

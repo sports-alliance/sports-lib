@@ -6,9 +6,13 @@ import { DataElapsedTime } from '../../../../data/data.elapsed-time';
 import { DataDuration } from '../../../../data/data.duration';
 import { DataPause } from '../../../../data/data.pause';
 import { DataPace } from '../../../../data/data.pace';
+import { DataPaceAvg } from '../../../../data/data.pace-avg';
 import { DOMParser } from '@xmldom/xmldom';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { Activity } from '../../../../activities/activity';
+import { ActivityTypes } from '../../../../activities/activity.types';
+import { Creator } from '../../../../creators/creator';
+import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { DataActiveLap } from '../../../../data/data-active-lap';
 import { DataSWOLF25m } from '../../../../data/data.swolf-25m';
 import { DataSWOLF50m } from '../../../../data/data.swolf-50m';
@@ -156,6 +160,47 @@ it('weights only eligible summary-only lap averages and retains independent maxi
 
   expect(maximumOnly.getStat(DataSpeedAvg.type)).toBeUndefined();
   expect(maximumOnly.getStat(DataSpeedMax.type)?.getValue()).toBe(3);
+});
+
+it('retires a summary-only fallback when a generated speed dependent replaces its family', async () => {
+  const laps = [lap(10, [], average(0)), lap(20, [], '<MaximumSpeed>3</MaximumSpeed>', 10), lap(30, [], average(2), 30)];
+  const measured = new Activity(new Date(start), new Date(start + 60000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+
+  measured.addStream(Stream.fromSamples(DataSpeed.type, Array.from({ length: 61 }, (_, second) => ({ time: second * 1000, value: 4 }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(measured);
+  const pace = EventImporterJSON.getActivityFromJSON(measured.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataPace.type] } }));
+  const heart = await importActivity([lap(60, [0, 60].map(second => `<Trackpoint><Time>${time(second)}</Time><HeartRateBpm><Value>125</Value></HeartRateBpm></Trackpoint>`))]);
+
+  expect(pace.toJSON().recording?.calculationState?.generatedStreams).toContain(DataPace.type);
+
+  for (const supplied of [false, true]) for (const selective of [false, true]) {
+    const target = await importActivity(laps, supplied ? `<MaximumSpeed>0</MaximumSpeed>${average(0)}` : '', selective ? [DataHeartRate.type] : undefined);
+
+    if (!(target instanceof Activity)) throw new Error('Expected native activity');
+
+    for (const candidate of [target, target.clone(), EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())))]) {
+      if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+      candidate.transferStreamsFrom(heart, { alignment: 'relative' });
+      expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : 1.5);
+      expect(candidate.getStat(DataSpeedMax.type)?.getValue()).toBe(supplied ? 0 : 3);
+      candidate.transferStreamsFrom(pace, { alignment: 'relative' });
+      expect(candidate.toJSON().recording?.calculationState?.summaryOnlySpeed).toBeUndefined();
+      expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : undefined);
+
+      for (const current of [candidate, candidate.clone(), EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())))]) {
+        if (!(current instanceof Activity)) throw new Error('Expected native activity');
+        current.recalculate();
+        expect(current.getStream(DataPace.type).getData().filter(value => value !== null)).toContain(250);
+        expect(current.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : undefined);
+        expect(current.getStat(DataSpeedMax.type)?.getValue()).toBe(supplied ? 0 : undefined);
+
+        if (!supplied) expect(current.getStat(DataPaceAvg.type)).toBeUndefined();
+        const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(current.toJSON())));
+
+        expect(reopened.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : undefined);
+      }
+    }
+  }
 });
 
 it.each([DataSpeed.type, DataHeartRate.type])('preserves independent zero distance without native counters in %p selection', async selected => {

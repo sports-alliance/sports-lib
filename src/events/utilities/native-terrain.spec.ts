@@ -537,3 +537,49 @@ it.each([false, true])('refreshes timer-clipped adjusted summaries with retained
   expect(maximum(reopened)).toBe(5.88);
   expect(samples(reopen(reopened), 'Grade Adjusted Speed')).toEqual(original);
 });
+
+it.each([false, true])('refreshes grade-adjusted results when grade changes and rate source is detached=%s', detached => {
+  const source = make(6), rows = counter(6).map(({ time }, index) => ({ time, value: index * 4 }));
+  source.addStream(Stream.fromSamples('Distance', rows));
+  source.addStream(Stream.fromSamples('Grade Smooth', rows.map(row => ({ time: row.time, value: 10 }))));
+  source.addLap(new Lap(new Date(0), new Date(6000), 1, LapTypes.Manual));
+  generate(source);
+  const activity = detached ? reopen(source, ['Speed', 'Grade Smooth', 'Grade Adjusted Speed']) : source;
+  const originalSpeed = samples(activity, 'Speed');
+  const smooth = activity.getStream('Grade Smooth');
+
+  if (!isNativeStream(smooth)) throw new Error('Expected native grade stream');
+  expect(activity.getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(5.88);
+  activity.editAndRecalculate(() => smooth.replaceSamples!(smooth.getSamples().map(row => ({ ...row, value: 0 }))));
+
+  for (const result of [activity, reopen(activity)]) {
+    expect(samples(result, 'Speed')).toEqual(originalSpeed);
+    expect(samples(result, 'Grade Adjusted Speed').every(row => row.value === 4)).toBe(true);
+    expect(result.getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(4);
+    expect(result.getLaps()[0].getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(4);
+    expect(result.getStat('Minimum Grade Adjusted Pace')?.getValue()).toBe(250);
+    expect(result.hasStaleCalculations()).toBe(false);
+  }
+});
+
+it.each(['Distance', 'Latitude'])('keeps independently measured speed adjustments when an unrelated %s input changes and grade is detached', type => {
+  const source = make(6), rows = counter(6).map(({ time }) => ({ time, value: 4 }));
+  source.addStream(Stream.fromSamples('Speed', rows));
+  source.addStream(Stream.fromSamples('Distance', counter(6)));
+  source.addStream(Stream.fromSamples('Grade Smooth', rows.map(row => ({ time: row.time, value: 10 }))));
+  source.addLap(new Lap(new Date(0), new Date(6000), 1, LapTypes.Manual));
+  generate(source);
+  const activity = reopen(source, ['Speed', 'Grade Adjusted Speed', 'Distance']);
+  const adjustment = samples(activity, 'Grade Adjusted Speed');
+  activity.editAndRecalculate(() => {
+    if (type === 'Latitude') activity.addStream(Stream.fromSamples(type, rows.map(row => ({ time: row.time, value: 1 }))));
+    else activity.getStream('Distance').updateSample!(samples(activity, 'Distance')[1].id, 104);
+  });
+
+  for (const result of [activity, reopen(activity)]) {
+    expect(samples(result, 'Grade Adjusted Speed')).toEqual(adjustment);
+    expect(result.getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(5.88);
+    expect(result.getLaps()[0].getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(5.88);
+    expect(result.hasStaleCalculations()).toBe(false);
+  }
+});

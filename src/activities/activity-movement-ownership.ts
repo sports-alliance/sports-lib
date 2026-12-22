@@ -8,7 +8,9 @@ import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataSpeed } from '../data/data.speed';
-import { dependentMovementStream, movementFamilies, movementFamilyOfSummary, movementFamilyOfStream, movementSummaryConversion } from './activity-movement-families';
+import { DataGradeSmooth } from '../data/data.grade-smooth';
+import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
+import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementFamilyOfSummary, movementFamilyOfStream, movementSummaryConversion } from './activity-movement-families';
 import { DataMovingTime } from '../data/data.moving-time';
 import { generatedStatOwnership, isGeneratedStat } from '../stats/generated-stat-ownership';
 import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
@@ -296,6 +298,23 @@ export function movementSourceDecisions(activity: ActivityInterface, owner: Move
     (item.family === DataSpeed.type || available(owner, attached, item.family, changed)));
 
   return { families, dependent, missing: families.find(item => item.missing)?.missing };
+}
+
+/** Actual inputs of the adjustment, independently of other speed summaries.
+ * A selected generated rate is usable while its original source is detached. */
+export function gradeAdjustedInputsChanged(owner: MovementOwner, { changed, affected, attached, speed }: {
+  changed: ReadonlySet<string>; affected: ReadonlySet<string>; attached: ReadonlySet<string>; speed?: MovementFamilyDecision;
+}): boolean {
+  if ([...changed].some(isGradeAdjustedOutput)) return true;
+
+  if (attached.has(DataGradeAdjustedSpeed.type) && !owner.generatedStreams.has(DataGradeAdjustedSpeed.type)) return false;
+
+  const speedChanged = changed.has(DataSpeed.type) || !speed?.retain && affected.has(DataSpeed.type) &&
+    (owner.generatedStreams.has(DataSpeed.type) || !attached.has(DataSpeed.type) && !!speed?.source);
+
+  const gradeChanged = changed.has(DataGradeSmooth.type) || owner.generatedStreams.has(DataGradeSmooth.type) && affected.has(DataGradeSmooth.type);
+
+  return speedChanged || gradeChanged;
 }
 
 /** Keep one association per output family, independent of wire projections.

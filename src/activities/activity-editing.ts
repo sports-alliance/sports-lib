@@ -41,8 +41,8 @@ import { DataStrokeRate } from '../data/data.stroke-rate';
 import { ActivityTypes } from './activity.types';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
-import { dependentMovementStream, movementFamilies, movementSummaryFields } from './activity-movement-families';
-import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, recordingMovingTimeSource, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
+import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
+import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, recordingMovingTimeSource, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
@@ -424,13 +424,13 @@ function retainedMovementStat(type: string, families: readonly string[], separat
   return separateMovingTime && type === DataMovingTime.type ? families.includes(DataMovingTime.type) : families.some(family => movementSummaryFields(family).includes(type));
 }
 
-function removeGeneratedStats(target: StatsClassInterface, affected: ReturnType<typeof affectedStreamAndStatTypes>, { removed, retainSensorStrokeRate = false, retainMovement = [], separateMovingTime = false }: { removed?: Set<string>; retainSensorStrokeRate?: boolean; retainMovement?: readonly string[]; separateMovingTime?: boolean } = {}): void {
+function removeGeneratedStats(target: StatsClassInterface, affected: ReturnType<typeof affectedStreamAndStatTypes>, { removed, retainSensorStrokeRate = false, retain }: { removed?: Set<string>; retainSensorStrokeRate?: boolean; retain?: (type: string) => boolean } = {}): void {
   for (const [type, witness] of generatedStatOwnership(target) ?? []) {
     const lapDependentStrokeRate = witness.method !== undefined && affected.types.has(DataActiveLap.type);
 
     if (retainSensorStrokeRate && [DataStrokeRateAvg.type, DataStrokeRateMin.type, DataStrokeRateMax.type].includes(type) && !witness.method) continue;
 
-    if (retainedMovementStat(type, retainMovement, separateMovingTime)) continue;
+    if (retain?.(type)) continue;
 
     if (affected && !lapDependentStrokeRate && !isAffectedGeneratedStat(type, affected)) continue;
     const current = target.getStat(type);
@@ -481,9 +481,9 @@ export function croppedMovementOutputs(activity: ActivityInterface,
   if (retainFamilies.includes(DataSpeed.type) && !attached.has(DataSpeed.type)) {
     // Supported adjusted values can be clipped in their own units. They do
     // not supply the missing unadjusted speed or its duration summaries.
-    const adjusted = attached.has(DataGradeAdjustedSpeed.type) ? affectedStreamAndStatTypes(new Set([DataGradeAdjustedSpeed.type])).types : new Set<string>();
+    const hasAdjusted = attached.has(DataGradeAdjustedSpeed.type);
 
-    if ([...owner.generatedStreams].some(type => dependentMovementStream(DataSpeed.type, type) && attached.has(type) && !adjusted.has(type)))
+    if ([...owner.generatedStreams].some(type => dependentMovementStream(DataSpeed.type, type) && attached.has(type) && !(hasAdjusted && isGradeAdjustedOutput(type))))
       throw new RangeError('Cropping movement support requires an original native speed source');
   }
 
@@ -539,6 +539,14 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const separateMovingTime = owner.movement?.sources?.has(DataMovingTime.type);
   const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]), supportsRunningPaceTrainingStressScore(activity.type));
 
+  const refreshAdjusted = timingChanged || gradeAdjustedInputsChanged(owner, { changed: sourceChanges, affected: affected.types, attached,
+    speed: movement.families.find(item => item.family === DataSpeed.type) });
+
+  if (!refreshAdjusted) for (const type of affected.types) if (isGradeAdjustedOutput(type)) affected.types.delete(type);
+
+  const retainSummary = (type: string, activityMovingTime: boolean) =>
+    !isGradeAdjustedOutput(type) && retainedMovementStat(type, retainMovement, activityMovingTime);
+
   // Native terrain is filtered over its original section. A retained derived
   // recording cannot be recomputed after an input edit using detached sources.
   if ([DataGrade.type, DataGradeSmooth.type].some(type => owner.generatedStreams.has(type) && affected.types.has(type) &&
@@ -585,7 +593,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
       if (!owner.generatedStreams.has(type) || !affected.types.has(type) && !isAffectedGeneratedStat(type, affected)) continue;
 
-      if (!changes.has(type) && (retainedAdjusted?.includes(stream) || retainMovement.some(source => dependentMovementStream(source, type)))) continue;
+      if (!changes.has(type) && (retainedAdjusted?.includes(stream) || !isGradeAdjustedOutput(type) && retainMovement.some(source => dependentMovementStream(source, type)))) continue;
 
       if (!changes.has(type)) activity.removeStream(stream);
       owner.generatedStreams.delete(type);
@@ -603,12 +611,12 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     const strokeSources = [DataCadence.type, DataStrokeRate.type];
     const retainSensorStrokeRate = swim && !strokeSources.some(type => changes.has(type) || activity.getAllStreams().some(stream => stream.type === type));
 
-    removeGeneratedStats(activity, affected, { removed: owner.changed, retainSensorStrokeRate, retainMovement, separateMovingTime });
+    removeGeneratedStats(activity, affected, { removed: owner.changed, retainSensorStrokeRate, retain: type => retainSummary(type, !!separateMovingTime) });
 
     if (affected.types.has(DataThreeDimensionalStrainEvidence.type)) activity.removeStat(DataThreeDimensionalStrainEvidence.type);
 
     if (affected.types.has(DataDurabilityEvidence.type)) activity.removeStat(DataDurabilityEvidence.type);
-    activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected, { retainSensorStrokeRate, retainMovement }));
+    activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected, { retainSensorStrokeRate, retain: type => retainSummary(type, false) }));
 
     if (affected.types.has(DataTrainingStressScore.type) && trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
     owner.stale = true;

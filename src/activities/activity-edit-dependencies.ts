@@ -1,7 +1,7 @@
 import { DynamicDataLoader } from '../data/data.store';
 import { getStreamDerivationRules } from '../streams/stream.derivation.registry';
 import { STREAM_SUMMARY_FAMILY_POLICIES } from '../events/utilities/stream-summary-policies';
-import { movementFamilies, movementSummaryFields } from './activity-movement-families';
+import { gradeAdjustedOutputTypes, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { DataPower } from '../data/data.power';
 import { DataPowerNormalized } from '../data/data.power-normalized';
 import { DataPowerCurve } from '../data/data.power-curve';
@@ -19,6 +19,7 @@ import { DataAltitude } from '../data/data.altitude';
 import { DataAltitudeSmooth } from '../data/data.altitude-smooth';
 import { DataGrade } from '../data/data.grade';
 import { DataGradeSmooth } from '../data/data.grade-smooth';
+import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataVerticalSpeed } from '../data/data.vertical-speed';
 import { DataStartAltitude } from '../data/data.start-altitude';
 import { DataEndAltitude } from '../data/data.end-altitude';
@@ -72,6 +73,7 @@ const standardRules = [
     ...getStreamDerivationRules().map(rule => ({ sources: [...rule.requiresAll ?? [], ...rule.requiresOneOf ?? [], ...rule.importDependencies ?? []], targets: [rule.provides] })),
     ...STREAM_SUMMARY_FAMILY_POLICIES.map(family => ({ sources: [...family.sourceTypes, DataTimerTime.type], targets: [family.min, family.max, family.avg].flatMap(policy => policy ? [policy.target.type] : []) })),
     ...movementFamilies.map(family => ({ sources: [family], targets: movementSummaryFields(family) })),
+    { sources: [DataGradeAdjustedSpeed.type], targets: [...gradeAdjustedOutputTypes()] },
     ...extraRules
   ];
 

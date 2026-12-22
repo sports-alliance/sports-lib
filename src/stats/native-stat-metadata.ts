@@ -32,7 +32,7 @@ export function nativeStatMetadata(target: StatsClassInterface, serialized: Data
   if (generated.includes(DataStrokeRateAvg.type)) {
     const method = generatedStatOwnership(target)?.get(DataStrokeRateAvg.type)?.method;
 
-    if (method) metadata.strokeRateMethod = method;
+    if (method === 'cycles' || method === 'laps') metadata.strokeRateMethod = method;
   }
 
   if (nonFinite.length) metadata.nonFiniteStats = nonFinite;

@@ -13,10 +13,9 @@ import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementFamilyOfSummary, movementFamilyOfStream, movementSummaryConversion } from './activity-movement-families';
 import { DataMovingTime } from '../data/data.moving-time';
 import { generatedStatOwnership, isGeneratedStat } from '../stats/generated-stat-ownership';
-import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
 import { isIndependentSpeedDerivedStat } from '../stats/speed-derived-stats';
-import { lapMovingSummary, movingTimeLimit } from '../events/utilities/lap-moving-time';
+import { currentLapMovingSummary, type LapMovingSummary } from '../events/utilities/lap-moving-time';
 
 const coordinates = [DataLatitudeDegrees.type, DataLongitudeDegrees.type];
 
@@ -60,19 +59,18 @@ function independentMovementConversion(target: StatsClassInterface, type: string
 
 /** Current independent lap input or the previously transferred aggregate
  * whose original lap rows are no longer part of this recording. */
-export function independentLapMoving(activity: ActivityInterface, owner: MovementOwner): { seconds: number; detached: boolean } | undefined {
+export function independentLapMoving(activity: ActivityInterface, owner: MovementOwner, summary?: LapMovingSummary | null): { seconds: number; detached: boolean } | undefined {
   if (!isGeneratedStat(activity, DataMovingTime.type) || owner.movement?.sources?.has(DataMovingTime.type)) return undefined;
 
   if (generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method === 'laps')
     return { seconds: activity.getStat<number>(DataMovingTime.type)!.getValue(), detached: true };
 
-  if (!activity.getLaps().length) return undefined;
-  const summary = lapMovingSummary(activity, movingTimeLimit(activity, activeRecordingDurationMs(activeRecordingSegments(activity))));
+  const current = summary === undefined ? currentLapMovingSummary(activity) : summary;
 
-  return summary?.independent ? { seconds: summary.seconds, detached: false } : undefined;
+  return current?.independent ? { seconds: current.seconds, detached: false } : undefined;
 }
 
-export type MovingTimeSource = { kind: 'laps'; seconds: number } | { kind: 'recording'; source: string };
+export type MovingTimeSource = { kind: 'laps'; seconds: number } | { kind: 'recording'; source: string } | { kind: 'refresh' };
 
 /** A whole transferred moving-time result needs its actual source and current
  * independent aggregate, even when some original inputs are absent. */
@@ -84,6 +82,8 @@ export function movingTimeSource(activity: ActivityInterface, owner: MovementOwn
   const laps = independentLapMoving(activity, owner);
 
   if (laps) return { kind: 'laps', seconds: laps.seconds };
+
+  if (generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method === 'attached-laps') return { kind: 'refresh' };
   const source = owner.movement?.sources?.get(DataSpeed.type);
 
   return source ? { kind: 'recording', source } : undefined;
@@ -103,7 +103,7 @@ export function* generatedMovementOutputs(activity: ActivityInterface, owner: Mo
 
     if (!family || !isGeneratedStat(target, type) || independentMovementConversion(target, type)) continue;
 
-    if (moving && family !== DataMovingTime.type && independentLapMoving(activity, owner)) continue;
+    if (moving && family !== DataMovingTime.type && (generatedStatOwnership(activity)?.get(type)?.method === 'attached-laps' || independentLapMoving(activity, owner))) continue;
     yield [family, target.getStat(type)!];
   }
 }

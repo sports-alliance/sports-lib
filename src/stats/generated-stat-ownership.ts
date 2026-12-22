@@ -6,7 +6,7 @@ import { currentEdit, journalWeakMap, sharedWeakMap } from '../streams/recording
 interface GeneratedStat {
   stat: DataInterface<unknown>;
   value: unknown;
-  method?: 'cycles' | 'laps';
+  method?: 'cycles' | 'laps' | 'attached-laps';
 }
 
 const generated = sharedWeakMap<StatsClassInterface, Map<string, GeneratedStat>>('generated-stat-ownership');
@@ -88,7 +88,7 @@ export function generatedStatTypes(target: StatsClassInterface): string[] {
   return Array.from(generatedStatOwnership(target)?.keys() ?? []).filter(type => isGeneratedStat(target, type));
 }
 
-export function restoreGeneratedStatTypes(target: StatsClassInterface, types: readonly string[], strokeRateMethod?: GeneratedStat['method']): void {
+export function restoreGeneratedStatTypes(target: StatsClassInterface, types: readonly string[], strokeRateMethod?: 'cycles' | 'laps'): void {
   if (strokeRateMethod !== undefined && (!['cycles', 'laps'].includes(strokeRateMethod) || !types.includes(DataStrokeRateAvg.type))) throw new RangeError('Invalid native generated stroke rate method');
 
   for (const type of types) {

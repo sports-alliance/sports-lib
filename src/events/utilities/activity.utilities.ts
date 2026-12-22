@@ -4856,11 +4856,12 @@ export class ActivityUtilities {
     }
 
     // Preserve recorded moving time; use complete nonoverlapping source laps or observed speed intervals.
-    refreshAttachedLapMovingTime(activity);
+    const refreshedLaps = refreshAttachedLapMovingTime(activity);
 
     if (!activity.getStat(DataMovingTime.type)) {
       const timerTime = movingTimeLimit(activity);
-      let movingTime = lapMovingSummary(activity, timerTime)?.seconds ?? null;
+      const laps = refreshedLaps === undefined ? lapMovingSummary(activity, timerTime) : refreshedLaps;
+      let movingTime = laps?.seconds ?? null;
 
       if (movingTime === null) {
         const threshold = ActivityTypesMoving.getSpeedThreshold(activity.type);
@@ -4870,7 +4871,7 @@ export class ActivityUtilities {
       }
       // Zero is a valid stationary result. Unsupported movement is not timer time.
       if (movingTime !== null && Number.isFinite(movingTime) && movingTime <= timerTime) {
-        activity.addStat(new DataMovingTime(movingTime));
+        addGeneratedStat(activity, new DataMovingTime(movingTime), laps?.independent ? 'attached-laps' : undefined);
       }
     }
 

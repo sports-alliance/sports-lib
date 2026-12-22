@@ -31,6 +31,7 @@ import { DataGradeSmooth } from '../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DataPause } from '../data/data.pause';
+import { currentLapMovingSummary, type LapMovingSummary } from '../events/utilities/lap-moving-time';
 import { DataSpeed } from '../data/data.speed';
 import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
@@ -547,15 +548,31 @@ export function recordGradeAdjustmentSource(activity: ActivityInterface, source:
   state(activity).gradeAdjustmentSource = source;
 }
 
-/** Independently edited attached lap rows may change even without a stream
- * or timer mutation. Retain the actual generated authority and refresh its
- * generated parent timing when the current complete aggregate differs. */
-export function refreshAttachedLapMovingTime(activity: ActivityInterface): void {
+/** Refresh the current attached aggregate, or retire the generated value
+ * when its former complete independent lap source disappears. */
+export function refreshAttachedLapMovingTime(activity: ActivityInterface): LapMovingSummary | null | undefined {
   const owner = states.get(activity);
-  const moving = owner && independentLapMoving(activity, owner);
+  const method = generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method;
 
-  if (!moving || moving.detached || activity.getStat(DataMovingTime.type)?.getValue() === moving.seconds) return;
-  addGeneratedStat(activity, new DataMovingTime(moving.seconds));
+  if (!owner || !isGeneratedStat(activity, DataMovingTime.type) || owner.movement?.sources?.has(DataMovingTime.type) || method === 'laps') return undefined;
+  const summary = currentLapMovingSummary(activity);
+  const moving = independentLapMoving(activity, owner, summary);
+
+  if (moving) {
+    const stat = activity.getStat(DataMovingTime.type)!;
+
+    if (stat.getValue() === moving.seconds) {
+      if (method !== 'attached-laps') markGeneratedStat(activity, DataMovingTime.type, stat, 'attached-laps');
+
+      return summary;
+    }
+
+    addGeneratedStat(activity, new DataMovingTime(moving.seconds), 'attached-laps');
+  } else {
+    if (method !== 'attached-laps') return summary;
+    removeGeneratedStat(activity, DataMovingTime.type);
+  }
+
   removeGeneratedStat(activity, DataPause.type);
 
   for (const event of parents(activity)) {
@@ -563,6 +580,8 @@ export function refreshAttachedLapMovingTime(activity: ActivityInterface): void 
     removeGeneratedStat(event, DataPause.type);
     eventStale.set(event, true);
   }
+
+  return summary;
 }
 
 /** Retire a reassessed generated movement group, including its unit streams
@@ -1433,8 +1452,8 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
 
   if (independent.size) json.movementSources = [...independent];
 
-  const movingSource = isGeneratedStat(activity, DataMovingTime.type) && generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method === 'laps' ? 'laps' :
-    ownsMovementSource(ownership, DataMovingTime.type);
+  const movingMethod = isGeneratedStat(activity, DataMovingTime.type) ? generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method : undefined;
+  const movingSource = movingMethod === 'laps' || movingMethod === 'attached-laps' ? movingMethod : ownsMovementSource(ownership, DataMovingTime.type);
 
   if (movingSource) json.movingTimeSource = movingSource;
 
@@ -1534,16 +1553,19 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams ?? [], json.counterMovement, new Set(json.generatedStreams), streams === undefined);
 
   if (json.movingTimeSource !== undefined) {
-    if (!isGeneratedStat(activity, DataMovingTime.type) || ![DataSpeed.type, DataDistance.type, 'coordinates', 'laps'].includes(json.movingTimeSource))
+    if (!isGeneratedStat(activity, DataMovingTime.type) || ![DataSpeed.type, DataDistance.type, 'coordinates', 'laps', 'attached-laps'].includes(json.movingTimeSource))
       throw new RangeError('Invalid native moving-time source association');
 
-    if (json.movingTimeSource === 'laps') {
+    if (json.movingTimeSource === 'laps' || json.movingTimeSource === 'attached-laps') {
       const stat = activity.getStat<number>(DataMovingTime.type)!;
       const value = stat.getValue();
 
       if (!Number.isFinite(value) || value < 0) throw new RangeError('Invalid native moving-time source association');
-      markGeneratedStat(activity, DataMovingTime.type, stat, 'laps');
+      markGeneratedStat(activity, DataMovingTime.type, stat, json.movingTimeSource);
     } else assignMovementSource(owner, DataMovingTime.type, json.movingTimeSource);
+  } else if (independentLapMoving(activity, owner)) {
+    // Older payloads can still establish the local source from their actual complete laps.
+    markGeneratedStat(activity, DataMovingTime.type, activity.getStat(DataMovingTime.type)!, 'attached-laps');
   }
 
   const families = generatedMovementFamilies(activity, owner);

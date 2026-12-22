@@ -186,7 +186,7 @@ function cropEvents(activity: ActivityInterface, window: RecordingWindow, clock:
  * destination results. The copied stats keep their independent/generated authority. */
 function copyTransferredTiming(source: ActivityInterface, target: ActivityInterface, incomingSupportChanged: boolean, movingSource?: MovingTimeSource): DataInterface<unknown> | undefined {
   let retainedMoving: DataInterface<unknown> | undefined;
-  const movingChanged = movingSource?.kind === 'laps' && source.getStat(DataMovingTime.type)?.getValue() !== movingSource.seconds;
+  const movingChanged = movingSource?.kind === 'refresh' || movingSource?.kind === 'laps' && source.getStat(DataMovingTime.type)?.getValue() !== movingSource.seconds;
 
   for (const type of TIMING_STAT_TYPES) {
     const stat = source.getStat(type);
@@ -201,6 +201,8 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
     }
 
     if (generated && type === DataPause.type && (incomingSupportChanged || movingChanged)) continue;
+
+    if (generated && type === DataMovingTime.type && movingSource?.kind === 'refresh') continue;
 
     if (incomingSupportChanged && generated && type === DataMovingTime.type) {
       const lapMoving = lapMovingSummary(source, movingTimeLimit(source));

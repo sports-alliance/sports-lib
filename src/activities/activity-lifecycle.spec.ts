@@ -798,3 +798,47 @@ it.each(['Distance', 'Speed', 'coordinates'])('reconciles current supplied lap v
     expect(result.toJSON()).toEqual(before);
   }
 });
+
+
+it.each(['Distance', 'Speed'])('refreshes generated moving time when an attached independent lap source disappears (%s)', kind => {
+  const donor = activity(0, 32000);
+  donor.addStream(Stream.fromSamples(kind, Array.from({ length: 33 }, (_, second) => ({
+    time: second * 1000, value: kind === 'Speed' ? second < 10 ? 3 : 0 : Math.min(second, 10) * 3
+  }))));
+  const lap = new Lap(new Date(0), donor.endDate, 1, LapTypes.Manual);
+  lap.addStat(new DataMovingTime(8));
+  donor.addLap(lap);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+  expect(donor.getStat(DataMovingTime.type)?.getValue()).toBe(8);
+  const saved = donor.toJSON();
+  expect(saved.recording?.calculationState?.movingTimeSource).toBe('attached-laps');
+  const historical = structuredClone(saved);
+  delete historical.recording!.calculationState!.movingTimeSource;
+
+  for (const result of [donor.clone(), EventImporterJSON.getActivityFromJSON(saved), EventImporterJSON.getActivityFromJSON(historical)]) {
+    if (!(result instanceof Activity)) throw new Error('Expected native activity');
+    const before = result.toJSON();
+    expect(() => result.editAndRecalculate(() => {
+      result.getLaps()[0].removeStat(DataMovingTime.type);
+      throw new Error('rollback');
+    })).toThrow('rollback');
+    expect(result.toJSON()).toEqual(before);
+    result.editAndRecalculate(() => result.getLaps()[0].removeStat(DataMovingTime.type));
+    expect(result.getStat(DataMovingTime.type)?.getValue()).toBe(10);
+    expect(result.getLaps()[0].getStat(DataMovingTime.type)?.getValue()).toBe(10);
+    expect(result.toJSON().recording?.calculationState?.movingTimeSource).not.toBe('attached-laps');
+    expect(native(result, kind).getSamples()).toEqual(native(donor, kind).getSamples());
+    const receiver = activity(0, 32000);
+    receiver.transferStreamsFrom(EventImporterJSON.getActivityFromJSON(result.toJSON()));
+    expect(receiver.getStat(DataMovingTime.type)?.getValue()).toBe(10);
+  }
+
+  donor.getLaps()[0].removeStat(DataMovingTime.type);
+  const pending = donor.toJSON(), receiver = activity(0, 32000);
+  receiver.transferStreamsFrom(donor);
+  expect(receiver.getStat(DataMovingTime.type)?.getValue()).toBe(10);
+  expect(donor.toJSON()).toEqual(pending);
+  const reopened = EventImporterJSON.getActivityFromJSON(pending);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(reopened);
+  expect(reopened.getStat(DataMovingTime.type)?.getValue()).toBe(10);
+});

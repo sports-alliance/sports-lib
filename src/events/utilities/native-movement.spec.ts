@@ -3927,3 +3927,100 @@ it.each([DataDistance.type, DataGNSSDistance.type])('preserves fractional and st
     expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(expected);
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('retains the independent numeric origin of an unavailable or edited counter anchor (%s)', type => {
+  const cases = [
+    { values: [100, 102, 1, 3], anchor: 2, reset: true },
+    { values: [100, 100, NaN, 1, 3], anchor: 3, reset: true },
+    { values: [100, 100, 100, 100, 102], anchor: 3, reset: false }
+  ];
+
+  for (const { values, anchor, reset } of cases) for (const bulk of [false, true]) for (const reopen of [false, true]) for (const fraction of [.125, .5, .75]) {
+    const duration = (values.length - 1) * 1000, a = activity(duration);
+
+    a.addStream(Stream.fromSamples(type, values.map((value, id) => ({ id, time: id * 1000, value }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end: duration - 1000 + fraction * 1000 });
+
+    const edit = (current: ActivityInterface, id: number, value: number | null): ActivityInterface => {
+      if (!(current instanceof Activity)) throw new Error('Expected native activity');
+      const stream = current.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native counter');
+      current.editAndRecalculate(() => bulk ? stream.replaceSamples?.(stream.getSamples().map(row => row.id === id ? { id, time: row.time, value } : row)) : stream.updateSample?.(id, value));
+
+      return reopen ? EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(current.toJSON()))) : current;
+    };
+
+    const control = anchor === 2 ? a.clone() : edit(a.clone(), 2, null);
+    let candidate: ActivityInterface = a;
+
+    if (anchor === 2) {
+      candidate = edit(candidate, anchor, NaN);
+      const tail = samples(candidate, type);
+
+      expect(tail[tail.length - 1].value).toBe(2 * fraction);
+      candidate = edit(candidate, anchor, 0);
+    } else {
+      candidate = edit(candidate, anchor, .25);
+      candidate = edit(candidate, anchor, 0);
+
+      if (!reset) candidate = edit(candidate, 2, NaN);
+      candidate = edit(candidate, 2, null);
+    }
+
+    for (const current of [candidate, EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())))]) {
+      expect(nativeCumulativeDistance(current, type)).toBe((anchor === 2 ? 2 : 0) + 2 * fraction);
+      expect(current.getStat(DataSpeedAvg.type)?.getValue()).toBe(control.getStat(DataSpeedAvg.type)?.getValue());
+      expect(current.getStat(DataMovingTime.type)?.getValue()).toBe(control.getStat(DataMovingTime.type)?.getValue());
+      expect(samples(current, type).map(row => [row.id, row.value, row.evidence?.counterResetBefore])).toEqual(samples(control, type).map(row => [row.id, row.value, row.evidence?.counterResetBefore]));
+      expect(!!samples(current, type).find(row => row.id === anchor)?.evidence?.counterResetBefore).toBe(reset);
+    }
+  }
+});
+
+it.each([DataDistance.type, DataGNSSDistance.type])('recovers the numeric origin of unavailable declared and inferred section starts (%s)', type => {
+  for (const section of ['reset', 'declared', 'gap', 'stationary']) for (const count of [1, 2, 4]) for (const unavailable of [NaN, null]) for (const bulk of [false, true]) for (const reopen of [false, true]) {
+    const values = [100, section === 'stationary' ? 100 : 102, ...(section === 'gap' ? [NaN] : [])];
+    const anchor = values.length, origin = section === 'stationary' ? 100 : section === 'declared' ? 120 : 1.25;
+
+    for (let index = 0; index <= count; index++) values.push(origin + 2 * index);
+    const duration = (values.length - 1) * 1000, a = activity(duration);
+
+    a.addStream(Stream.fromSamples(type, values.map((value, id) => ({ id, time: id * 1000, value,
+      evidence: id === anchor && section === 'declared' ? { discontinuityBefore: true } : undefined }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end: duration - 500 });
+    const expected = samples(a, type), average = a.getStat(DataSpeedAvg.type)?.getValue();
+    let candidate: ActivityInterface = a;
+
+    for (const value of [unavailable, 0]) {
+      if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+      const stream = candidate.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native counter');
+      candidate.editAndRecalculate(() => bulk ? stream.replaceSamples?.(stream.getSamples().map(row => row.id === anchor ? { id: anchor, time: row.time, value } : row)) : stream.updateSample?.(anchor, value));
+
+      if (reopen) candidate = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+    }
+
+    expect(samples(candidate, type).map(row => [row.id, row.value, row.evidence?.counterResetBefore, row.evidence?.discontinuityBefore])).toEqual(expected.map(row => [row.id, row.value, row.evidence?.counterResetBefore, row.evidence?.discontinuityBefore]));
+    expect(nativeCumulativeDistance(candidate, type)).toBe((section === 'stationary' ? 0 : 2) + 2 * (count - .5));
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(average);
+  }
+});
+
+it.each([DataDistance.type, DataGNSSDistance.type])('reconsiders an omitted inferred origin using surviving raw counter measurements (%s)', type => {
+  const a = activity(4000);
+
+  a.addStream(Stream.fromSamples(type, [100, NaN, 105, 107, 109].map((value, id) => ({ id, time: id * 1000, value }))));
+  generate(a);
+  a.cropPrecise({ start: 0, end: 4000 });
+  const stream = a.getStream(type);
+
+  if (!isNativeStream(stream)) throw new Error('Expected native counter');
+  a.editAndRecalculate(() => stream.updateSample?.(2, null));
+  a.editAndRecalculate(() => stream.updateSample?.(1, null));
+  expect(nativeCumulativeDistance(a, type)).toBe(9);
+  expect(samples(a, type).some(row => row.evidence?.counterResetBefore)).toBe(false);
+});

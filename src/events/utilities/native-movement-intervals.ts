@@ -141,7 +141,7 @@ export function cumulativeSteps(source: NativeMovementStream, active: readonly R
       sensor: sample.evidence?.sensorId ?? timing?.sensorId, breakBefore: sample.evidence?.discontinuityBefore };
 
     if (cumulativeContinuity(sample) === 'omitted') {
-      if (point.breakBefore) pendingBreak = point;
+      if (point.breakBefore || sample.evidence?.counterResetBefore) pendingBreak = point;
       continue;
     }
 

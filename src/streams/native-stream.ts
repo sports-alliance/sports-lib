@@ -45,7 +45,7 @@ export interface SampleEvidence {
   readonly cropBoundary?: true;
   /** Original movement ownership retained when another source-row member is clipped away. */
   readonly movementCropRole?: 'non-owner' | 'clock-conflict';
-  /** Numeric reset inferred while rebasing an original cumulative counter. */
+  /** Inferred separate numeric origin established while rebasing a cumulative counter. */
   readonly counterResetBefore?: true;
   readonly interval?: {
     readonly direction: 'starting' | 'ending';

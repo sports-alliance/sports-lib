@@ -17,16 +17,17 @@ function sameCounterSource(a: NativeSample, b: NativeSample, source: CounterSour
 function* counterGroups(ordered: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number) {
   for (let first = 0; first < ordered.length;) {
     let next = first + 1, owner = cumulativeSampleOwner(undefined, ordered[first]);
-    let resetBefore = !!ordered[first].evidence?.counterResetBefore;
+    let resetCarrier = ordered[first].evidence?.counterResetBefore ? ordered[first] : undefined;
 
     while (next < ordered.length && position(ordered[next]) === position(ordered[first]) && sameCounterSource(ordered[first], ordered[next], source) && !ordered[next].evidence?.discontinuityBefore) {
       const sample = ordered[next++];
 
       owner = cumulativeSampleOwner(owner, sample);
-      resetBefore ||= !!sample.evidence?.counterResetBefore;
+
+      if (!resetCarrier && sample.evidence?.counterResetBefore) resetCarrier = sample;
     }
 
-    yield { first, next, owner, resetBefore };
+    yield { first, next, owner, resetCarrier };
     first = next;
   }
 }
@@ -111,6 +112,7 @@ interface CounterRebaseOptions {
   boundarySamples?: readonly NativeSample[];
   rebased?: boolean;
   recoveredValues?: ReadonlyMap<SampleId, RecoveredCounterValue>;
+  recoveredBases?: ReadonlyMap<SampleId, RecoveredCounterBasis>;
 }
 
 export function rebaseCounterSections(retained: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number,
@@ -122,19 +124,29 @@ export function rebaseCounterSections(retained: readonly NativeSample[], source:
   return retained.map(sample => rebased?.get(sample.id) ?? sample);
 }
 
+/** The current numeric origin can survive an unavailable anchor while the
+ * preceding eligible observation still independently governs interval support. */
+interface CounterOrigin {
+  sample: NativeSample;
+  value?: number;
+  frame?: RecoveredCounterValue;
+  basis?: RecoveredCounterBasis;
+  retainedAnchor?: SampleId;
+}
+
 function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number,
-  { boundarySamples = [], rebased: previouslyRebased = false, recoveredValues }: CounterRebaseOptions): Map<SampleId, NativeSample> | undefined {
+  { boundarySamples = [], rebased: previouslyRebased = false, recoveredValues, recoveredBases }: CounterRebaseOptions): Map<SampleId, NativeSample> | undefined {
   const boundaries = new Set(boundarySamples.map(sample => sample.id));
 
   const eligible = (sample?: NativeSample): sample is NativeSample & { value: number } => eligibleCumulativeSample(sample) ||
     !!sample && boundaries.has(sample.id) && sample.validity === 'valid' && sample.value !== null;
 
   const rebased = new Map<SampleId, NativeSample>();
-  let previous: NativeSample & { value: number } | undefined, offset = 0;
-  let anchorBasis: RecoveredCounterValue | undefined;
-  let retainedAnchor: SampleId | undefined;
+  let previous: NativeSample & { value: number } | undefined;
+  let origin: CounterOrigin | undefined;
+  let pendingOrigins: CounterOrigin[] = [];
 
-  for (const { first, next, owner, resetBefore } of counterGroups(ordered, source, position)) {
+  for (const { first, next, owner, resetCarrier } of counterGroups(ordered, source, position)) {
     const basis = counterGroupBasis(ordered, first, next, owner, eligible);
 
     if (eligible(basis)) {
@@ -162,31 +174,46 @@ function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: 
 
           // Unrelated frames without a recoverable offset cannot establish a
           // continuous cumulative measurement between them.
-          reset = change === undefined || change < 0 || resetBefore;
+          reset = change === undefined || change < 0 || !!resetCarrier;
         }
       }
 
       const declaredBreak = !!ordered[first].evidence?.discontinuityBefore;
 
-      // An interruption removes interval support without moving the numeric
-      // origin of the next retained reading in the same recovered frame.
-      const resumesFrame = !previous && !!currentFrame && currentFrame.basis === anchorBasis?.basis;
+      // An omitted anchor can retain an independent numeric frame. If the
+      // adjacent supplied measurements establish a continuous counter, its
+      // inferred boundary can still be removed and the new values reconciled.
+      if (pendingOrigins.length) {
+        if (!same || reset || declaredBreak) {
+          origin = pendingOrigins[pendingOrigins.length - 1];
+          reset = false;
+        } else for (const pending of pendingOrigins) {
+          rebased.set(pending.sample.id, rebasedCounter(pending.sample, undefined, previouslyRebased)!);
+        }
 
-      if (!same && !resumesFrame || declaredBreak || reset) {
-        offset = basis.value;
-        anchorBasis = currentFrame;
-        retainedAnchor = currentFrame?.value === 0 && currentFrame.basis.anchor === basis.id ? basis.id : undefined;
+        pendingOrigins = [];
       }
 
-      let markReset = reset && !declaredBreak;
+      // An interruption removes interval support without moving the numeric
+      // origin of the next retained reading in the same recovered frame.
+      const resumesFrame = !previous && origin && (currentFrame ? currentFrame.basis === origin.basis : origin.value === undefined && sameCounterSource(origin.sample, basis, source));
+      const startsFrame = !same && !resumesFrame || declaredBreak || reset;
+      // A new numeric origin after an interruption must remain distinguishable
+      // from an unchanged relative frame, even after its raw anchor is edited.
+      const separated = startsFrame && !previous && origin?.value !== undefined && sameCounterSource(origin.sample, basis, source);
+
+      if (startsFrame) origin = { sample: basis, value: basis.value, frame: currentFrame, basis: currentFrame?.basis,
+        retainedAnchor: currentFrame?.value === 0 && currentFrame.basis.anchor === basis.id ? basis.id : undefined };
+
+      let markReset = !declaredBreak && (reset || separated);
 
       for (let index = first; index < next; index++) {
         const sample = ordered[index], supplied = sample.validity !== 'missing';
         const frame = recoveredValues?.get(sample.id);
-        const unchanged = eligible(sample) && retainedAnchor !== undefined && frame?.basis.anchor === retainedAnchor;
+        const unchanged = eligible(sample) && origin?.retainedAnchor !== undefined && frame?.basis.anchor === origin.retainedAnchor;
 
         const updated = unchanged ? rebasedCounter({ ...sample, value: frame.value }, undefined, previouslyRebased, supplied && markReset) :
-          rebasedCounter(sample, eligible(sample) ? offset : undefined, previouslyRebased, supplied && markReset, frame, anchorBasis);
+          rebasedCounter(sample, eligible(sample) ? origin?.value : undefined, previouslyRebased, supplied && markReset, frame, origin?.frame);
 
         if (!updated) return undefined;
 
@@ -196,7 +223,20 @@ function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: 
       }
 
       previous = basis;
-    } else if (owner || ordered[first].evidence?.discontinuityBefore) previous = undefined;
+    } else if (owner || ordered[first].evidence?.discontinuityBefore || resetCarrier) {
+      const row = ordered[first];
+      const declared = row.evidence?.discontinuityBefore || origin && !sameCounterSource(origin.sample, row, source);
+      const carrier = declared ? row : resetCarrier;
+      const frame = carrier && recoveredBases?.get(carrier.id);
+      const nextOrigin = carrier && { sample: carrier, basis: frame, retainedAnchor: frame?.anchor };
+
+      if (!owner && !declared && nextOrigin) pendingOrigins.push(nextOrigin);
+      else {
+        previous = undefined;
+        origin = nextOrigin ?? pendingOrigins[pendingOrigins.length - 1] ?? origin;
+        pendingOrigins = [];
+      }
+    }
   }
 
   return rebased;
@@ -216,24 +256,28 @@ export function rebaseUnsegmentedCounter(retained: readonly NativeSample[], posi
 function* counterSections(ordered: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number, previousBasis: boolean) {
   let section: NativeSample[] = [], previous: NativeSample | undefined;
   let anchor: NativeSample | undefined, previousOwner: NativeSample | undefined, resetFrom: NativeSample | undefined;
-  let afterInterruption = false;
+  let afterInterruption = false, boundaryAnchor: SampleId | undefined;
 
-  for (const { first, next, owner, resetBefore } of counterGroups(ordered, source, position)) {
+  for (const { first, next, owner, resetCarrier } of counterGroups(ordered, source, position)) {
     const row = ordered[first];
 
     const declared = row.evidence?.discontinuityBefore || previous && !sameCounterSource(previous, row, source);
-    const inferred = previousBasis && resetBefore;
+    const inferred = previousBasis && resetCarrier;
 
     if (section.length && (declared || inferred)) {
-      yield { section, anchor, resetFrom, afterInterruption };
+      yield { section, anchor, resetFrom, afterInterruption, boundaryAnchor };
       section = [];
       anchor = undefined;
       resetFrom = inferred && !declared ? previousOwner : undefined;
+      boundaryAnchor = undefined;
 
       if (declared) previousOwner = undefined;
     }
 
     if (declared || inferred) afterInterruption = false;
+
+    if (declared) boundaryAnchor = row.id;
+    else if (inferred) boundaryAnchor = inferred.id;
 
     if (previousBasis) {
       const basis = counterGroupBasis(ordered, first, next, owner);
@@ -248,16 +292,17 @@ function* counterSections(ordered: readonly NativeSample[], source: CounterSourc
     previous = row;
 
     if (previousBasis && cumulativeContinuity(owner) === 'interruption') {
-      yield { section, anchor, resetFrom, afterInterruption };
+      yield { section, anchor, resetFrom, afterInterruption, boundaryAnchor };
       section = [];
       anchor = undefined;
       previousOwner = undefined;
       resetFrom = undefined;
+      boundaryAnchor = undefined;
       afterInterruption = true;
     }
   }
 
-  if (section.length) yield { section, anchor, resetFrom, afterInterruption };
+  if (section.length) yield { section, anchor, resetFrom, afterInterruption, boundaryAnchor };
 }
 
 function previousCounterBases(original: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number): ReadonlyMap<SampleId, RecoveredCounterBasis> {
@@ -265,7 +310,7 @@ function previousCounterBases(original: readonly NativeSample[], source: Counter
   const offsets = new Map<SampleId, RecoveredCounterBasis>();
   let previous: RecoveredCounterBasis | undefined;
 
-  for (const { section, anchor, resetFrom, afterInterruption } of counterSections(ordered, source, position, true)) {
+  for (const { section, anchor, resetFrom, afterInterruption, boundaryAnchor } of counterSections(ordered, source, position, true)) {
     const originalValue = section.find(sample => eligibleCumulativeSample(sample) && sample.evidence?.sourceValue !== undefined);
 
     const offset = originalValue ? differenceOfOffsets(exactDecimal(originalValue.evidence!.sourceValue!), exactDecimal(originalValue.value!)) : undefined;
@@ -278,8 +323,12 @@ function previousCounterBases(original: readonly NativeSample[], source: Counter
     const sameOffset = offset && previous?.offset && (differenceOfOffsets(offset, previous.offset).coefficient === BigInt(0) ||
       originalValue!.evidence!.sourceValue! - counterNumber(previous.offset) === originalValue!.value);
 
-    const basis = previous && afterInterruption && (!offset || sameOffset) ? previous :
-      { offset, anchor: anchor?.value === 0 ? anchor.id : undefined, reset: resetFrom && anchor ? { from: resetFrom, to: anchor } : undefined };
+    const basis = previous && afterInterruption && (!offset || sameOffset || !previous.offset && previous.anchor !== undefined) ? previous :
+      { offset, anchor: anchor?.value === 0 ? anchor.id : boundaryAnchor, reset: resetFrom && anchor ? { from: resetFrom, to: anchor } : undefined };
+
+    // A surviving original can resolve the offset of an unavailable anchor
+    // without replacing the section's established identity.
+    basis.offset ??= offset;
 
     for (const sample of section) offsets.set(sample.id, basis);
     previous = basis;
@@ -327,7 +376,7 @@ function restoredCounterSection(section: readonly NativeSample[], offsets: Reado
     const relativeCounterValue = sample.origin === 'edited' && originalValue === undefined && !sample.evidence?.cropBoundary && eligibleCumulativeSample(sample) ?
       sample.evidence?.relativeCounterValue ?? sample.value : undefined;
 
-    restored.push({ ...sample, value, evidence: sample.evidence || relativeCounterValue !== undefined ? { ...sample.evidence, relativeCounterValue, counterResetBefore: undefined } : undefined });
+    restored.push({ ...sample, value, evidence: sample.evidence || relativeCounterValue !== undefined ? { ...sample.evidence, relativeCounterValue, counterResetBefore: eligibleCumulativeSample(sample) ? undefined : sample.evidence?.counterResetBefore } : undefined });
   }
 
   return { samples: restored, recoveredValues };
@@ -402,7 +451,7 @@ export function reconcileCounterResets(samples: readonly NativeSample[], origina
     if (!restored) continue;
 
     const updated = rebaseOrderedCounterSections(restored.samples, source, position, {
-      rebased: true, recoveredValues: restored.recoveredValues, boundarySamples: restored.samples.filter(sample => sample.evidence?.cropBoundary)
+      rebased: true, recoveredValues: restored.recoveredValues, recoveredBases: offsets, boundarySamples: restored.samples.filter(sample => sample.evidence?.cropBoundary)
     });
 
     if (!updated) continue;

@@ -1160,3 +1160,25 @@ it('rejects a declared competing parent that cannot reproduce a retained unit, e
     expect(() => EventImporterJSON.getActivityFromJSON(wire, options)).toThrow('Invalid native unit conversion parent');
   }
 });
+
+
+it.each([ActivityTypes.Running, ActivityTypes.Cycling])('saves a filtered fractional transfer without asserting an unsupported unit parent (%s)', sport => {
+  const create = (seconds: number) => new Activity(new Date(0), new Date(seconds * 1000), sport, new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  const donor = create(6), mile = 'Pace in minutes per mile';
+  const rows = Array.from({ length: 25 }, (_, index) => ({ time: index * 250, value: 2 + index % 5 }));
+  donor.addStream(Stream.fromSamples('Speed', rows));
+  donor.addStream(Stream.fromSamples('Pace', rows.map(({ time }, index) => ({ time, value: 220 + index % 7 }))));
+  donor.addStream(Stream.fromSamples('Heart Rate', rows.map(({ time }) => ({ time, value: 120 }))));
+  generate(donor);
+
+  const parent = donor.getStream(sport === ActivityTypes.Running ? 'Speed' : 'Pace');
+  parent.useFilter({ filterData: values => values.map(value => value === null ? null : value + 1) });
+  const receiver = create(10);
+  receiver.transferStreamsFrom(donor, { alignment: { offsetMs: 1500.125 } });
+  receiver.getStream('Heart Rate').useFilter({ filterData: values => values.map(value => value === null ? null : value + 1) });
+  const original = recordedGrid(receiver.getStream(mile));
+  const wire = receiver.toJSON();
+  expect(wire.recording?.unitConversionParents?.some(item => item.type === mile) ?? false).toBe(false);
+
+  for (const result of [reopen(receiver), reopen(receiver, [mile])]) expect(recordedGrid(result.getStream(mile))).toEqual(original);
+});

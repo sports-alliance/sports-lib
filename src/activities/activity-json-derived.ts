@@ -1,6 +1,6 @@
 import type { ActivityInterface } from './activity.interface';
 import type { StreamInterface } from '../streams/stream.interface';
-import { isUnitConversion, matchingUnitConversions, replayUnitConversions, replayUnitFromParent, sameUnitRecordingProjection, unitConversionParent, type UnitConversionAssociation } from '../events/utilities/activity-unit-streams';
+import { isUnitConversion, matchingUnitConversions, matchesUnitConversionParent, replayUnitConversions, unitConversionParent, type UnitConversionAssociation } from '../events/utilities/activity-unit-streams';
 import { Stream, type StreamJSONInterface } from '../streams/stream';
 import { streamUnitConversionParent } from '../streams/recording-edits';
 import { isInternalStream, hasNativeRecording } from '../streams/stream-views';
@@ -29,12 +29,8 @@ export function activityUnitReconstruction(activity: ActivityInterface, streams:
     if (!parent) continue;
     const source = streams.find(item => item.type === parent);
 
-    if (rebuilt.has(stream.type) || !source || filtered) parents.push({ type: stream.type, parent });
-    else {
-      const converted = replayUnitFromParent(streams, stream.type, parent);
-
-      if (converted && sameUnitRecordingProjection(stream, converted)) parents.push({ type: stream.type, parent });
-    }
+    if (!source || matchesUnitConversionParent(stream, source)) parents.push({ type: stream.type, parent });
+    else rebuilt.delete(stream.type);
   }
 
   return { rebuild: streams.flatMap((stream, index) => rebuilt.has(stream.type) ? [{ type: stream.type, index }] : []), parents };
@@ -103,11 +99,7 @@ export function restoreUnitConversionParents(activity: ActivityInterface, associ
     const unit = retained ?? (rawUnit && Stream.fromNativeJSON(rawUnit));
     const input = activity.getAllStreams().find(stream => stream.type === parent) ?? (rawParent && Stream.fromNativeJSON(rawParent));
 
-    if (unit && input) {
-      const converted = replayUnitFromParent([input], type, parent);
-
-      if (!converted || !sameUnitRecordingProjection(unit, converted)) throw new RangeError('Invalid native unit conversion parent');
-    }
+    if (unit && input && !matchesUnitConversionParent(unit, input)) throw new RangeError('Invalid native unit conversion parent');
 
     if (retained && isInternalStream(retained)) retained[streamUnitConversionParent] = parent;
   }

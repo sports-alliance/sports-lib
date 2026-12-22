@@ -168,13 +168,13 @@ function timerSupportChange(activity: ActivityInterface, previous: string | unde
   return change;
 }
 
-/** The last calculation association survives a pending change to movement
+/** The last calculation association survives a pending change to active
  * duration, retained HR point eligibility or an effective rolling stop. */
 function pendingTimerSupport(activity: ActivityInterface, owner?: ActivityState): string | undefined {
   if (owner?.lastTimerSupport === undefined) return undefined;
   const change = timerSupportChange(activity, owner.lastTimerSupport, activityTimerSupportKey(activity));
 
-  return change && (change.duration ? movementSourceDecisions(activity, owner).dependent : change.heartRate || change.power || change.pace) ? owner.lastTimerSupport : undefined;
+  return change && (change.duration || change.heartRate || change.power || change.pace) ? owner.lastTimerSupport : undefined;
 }
 
 export function hasPendingTimerSupport(activity: ActivityInterface): boolean {

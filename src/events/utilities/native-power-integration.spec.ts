@@ -1030,3 +1030,32 @@ it('retires the affected power scoring cache and rolls back a terminal timer edi
   expect(leg.getStat(DataPowerWork.type)).toBe(work);
   expect(leg.getStat('Average Heart Rate')).toBe(heart);
 });
+
+it.each([[30.999, 29.9], [29.9, 30.999]])('retains a pending duration edit on a power-only recording from %s to %s seconds', (from, to) => {
+  const build = (stop: number) => {
+    const result = new Activity(new Date(0), new Date(31000), ActivityTypes.Cycling, new Creator('Test'));
+    result.addStream(Stream.fromSamples(DataPower.type, sequence(31, 1000).map(time => ({ time, value: time < 30000 ? 100 : 400 }))));
+    result.setAllEvents([new DataStopEvent(stop)]);
+    generate(result);
+
+    return result;
+  };
+
+  const held = build(from), fresh = build(to);
+  const fields = [DataPowerNormalized.type, DataPowerWork.type, DataPowerAvg.type];
+  held.getAllEvents()[0].setValue(to);
+  expect(held.hasStaleCalculations()).toBe(true);
+  const wire = held.toJSON();
+  expect(wire.recording?.calculationState?.pendingTimerSupport).toBeDefined();
+
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(wire)));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected library activity');
+  expect(reopened.hasStaleCalculations()).toBe(true);
+
+  for (const result of [held, held.clone(), reopened]) {
+    result.recalculate();
+    expect(fields.map(type => result.getStat(type)?.getValue())).toEqual(fields.map(type => fresh.getStat(type)?.getValue()));
+    expect(result.hasStaleCalculations()).toBe(false);
+  }
+});

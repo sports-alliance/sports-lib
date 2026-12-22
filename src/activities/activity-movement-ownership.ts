@@ -294,10 +294,7 @@ export function movementSourceDecisions(activity: ActivityInterface, owner: Move
     families.push({ family, source, retain, nextSource, disposed, missing });
   }
 
-  const dependent = !!owner.movement?.counter || families.some(item => !!item.source || results.has(item.family) &&
-    (item.family === DataSpeed.type || available(owner, attached, item.family, changed)));
-
-  return { families, dependent, missing: families.find(item => item.missing)?.missing };
+  return { families, missing: families.find(item => item.missing)?.missing };
 }
 
 /** Actual inputs of the adjustment, independently of other speed summaries.

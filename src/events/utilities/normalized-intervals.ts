@@ -82,6 +82,31 @@ function mayShiftFinalWindow(intervals: readonly NativeMeasurementInterval[], fi
   return ids.size === Math.round(shiftRecordingTime(scheduled, -start) / period);
 }
 
+function contiguousRunLimit(intervals: readonly NativeMeasurementInterval[], first: number): number {
+  let limit = first + 1;
+
+  while (limit < intervals.length && intervals[limit].run === intervals[first].run && intervals[limit].start === intervals[limit - 1].end) limit++;
+
+  return limit;
+}
+
+/** Only an otherwise eligible shifted tail can change when located stops
+ * change without a change to the measurement support itself. */
+export function rollingTimerStopsChanged(intervals: readonly NativeMeasurementInterval[], previous: readonly number[], current: readonly number[]): boolean {
+  for (let first = 0; first < intervals.length;) {
+    const limit = contiguousRunLimit(intervals, first);
+    const start = intervals[first].start, end = intervals[limit - 1].end;
+    const nextOffset = (Math.floor(shiftRecordingTime(end, -start) / CADENCE_MS) + 1) * CADENCE_MS;
+    const scheduled = shiftRecordingTime(start, nextOffset);
+
+    if (nextOffset > WINDOW_MS && timerBlocksAdjustment(previous, end, scheduled) !== timerBlocksAdjustment(current, end, scheduled) &&
+      mayShiftFinalWindow(intervals, first, limit, scheduled, [])) return true;
+    first = limit;
+  }
+
+  return false;
+}
+
 /** Integrate complete 30-second windows on each uninterrupted run's relative
  * one-second cadence. Also expose their union and fourth-power sum for the
  * shared power and graded-speed scoring policies. */
@@ -90,9 +115,7 @@ export function normalizeIntervals(intervals: readonly NativeMeasurementInterval
   const represented: RecordingWindow[] = [];
 
   for (let first = 0; first < intervals.length;) {
-    let limit = first + 1;
-
-    while (limit < intervals.length && intervals[limit].run === intervals[first].run && intervals[limit].start === intervals[limit - 1].end) limit++;
+    const limit = contiguousRunLimit(intervals, first);
     const start = intervals[first].start, end = intervals[limit - 1].end;
     const left = { index: first, time: start }, right = { index: first, time: start };
     let energy = 0, representedEnd = start;

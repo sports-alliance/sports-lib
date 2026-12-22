@@ -9,6 +9,12 @@ import type { EventInterface } from '../events/event.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
 import type { DurationClassInterface } from '../duration/duration.class.interface';
 import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-curve';
+import { DataPower } from '../data/data.power';
+import { DataPowerNormalized } from '../data/data.power-normalized';
+import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
+import { powerIntervals } from '../events/utilities/power-intervals';
+import { rollingTimerStopsChanged } from '../events/utilities/normalized-intervals';
+import { runningPaceSupport } from '../events/utilities/native-running-pace';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
 import { hasNativeRecording, isInternalStream, isNativeStream } from '../streams/stream-views';
@@ -45,14 +51,14 @@ import { DataFTP } from '../data/data.ftp';
 import { DataTimerTime } from '../data/data.timer-time';
 import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/tss-eligibility';
 import { refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
-import { DataTrainingStressScoreMethod } from '../data/data.training-stress-score-method';
+import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
-import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, inheritedTimerStops } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
@@ -120,21 +126,59 @@ function staleCalculationState(activity: ActivityInterface, owner?: ActivityStat
     !!owner?.movement?.policy && geographicFamilies(owner.movement).length > 0 && requested !== undefined && requested !== owner.movement.policy;
 }
 
-/** Duration support and zero-duration observed HR boundaries have different
- * dependencies even though their last calculation shares one saved key. */
-function timerSupportChange(previous: string | undefined, current: string | undefined): 'duration' | 'heart-rate' | undefined {
-  if (previous === undefined || current === undefined || previous === current) return undefined;
+interface TimerSupportChange {
+  duration: boolean;
+  heartRate: boolean;
+  power: boolean;
+  pace: boolean;
+}
 
-  return previous.split('|', 1)[0] === current.split('|', 1)[0] ? 'heart-rate' : 'duration';
+/** Duration, HR endpoints and rolling tails use different aspects of timer
+ * evidence. Resolve rolling support only after a located stop set changes. */
+function timerSupportChange(activity: ActivityInterface, previous: string | undefined, current: string | undefined): TimerSupportChange | undefined {
+  if (previous === undefined || current === undefined || previous === current) return undefined;
+  const [previousDuration, previousHeart = '', previousStops = ''] = previous.split('|');
+  const [currentDuration, currentHeart = '', currentStops = ''] = current.split('|');
+  const change = { duration: previousDuration !== currentDuration, heartRate: previousHeart !== currentHeart, power: false, pace: false };
+
+  if (change.duration || previousStops === currentStops) return change;
+  const before = previousStops ? previousStops.split(',').map(Number) : [];
+  const after = currentStops ? currentStops.split(',').map(Number) : [];
+  const withInherited = (stops: readonly number[], inherited: readonly number[]) => [...stops, ...inherited].sort((a, b) => a - b);
+  const normalized = activity.getStat<number>(DataPowerNormalized.type);
+  const suppliedPower = normalized && !isGeneratedStat(activity, DataPowerNormalized.type) && normalized.getValue() > 0;
+
+  if (!suppliedPower && activity.hasStreamData(DataPower.type)) {
+    const power = powerIntervals(activity);
+    const inherited = inheritedTimerStops(power.timing.sourceTiming, power.bounds);
+    change.power = rollingTimerStopsChanged(power.timing.intervals, withInherited(before, inherited), withInherited(after, inherited));
+  } else if (!suppliedPower && isGeneratedStat(activity, DataPowerNormalized.type)) change.power = true;
+
+  const scoreMethod = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
+
+  const importedScore = activity.getStat(DataTrainingStressScore.type) && !isGeneratedStat(activity, DataTrainingStressScore.type) &&
+    (scoreMethod === undefined || scoreMethod === TrainingStressScoreMethod.IMPORTED);
+
+  if (supportsRunningPaceTrainingStressScore(activity.type) && !importedScore) {
+    const pace = runningPaceSupport(activity);
+    change.pace = pace ? rollingTimerStopsChanged(pace.intervals, withInherited(before, pace.inheritedStops), withInherited(after, pace.inheritedStops)) :
+      scoreMethod === TrainingStressScoreMethod.PACE && isGeneratedStat(activity, DataTrainingStressScore.type);
+  }
+
+  return change;
 }
 
 /** The last calculation association survives a pending change to movement
- * duration or retained HR point eligibility until it is recomputed. */
+ * duration, retained HR point eligibility or an effective rolling stop. */
 function pendingTimerSupport(activity: ActivityInterface, owner?: ActivityState): string | undefined {
   if (owner?.lastTimerSupport === undefined) return undefined;
-  const change = timerSupportChange(owner.lastTimerSupport, activityTimerSupportKey(activity));
+  const change = timerSupportChange(activity, owner.lastTimerSupport, activityTimerSupportKey(activity));
 
-  return change === 'heart-rate' || change === 'duration' && movementSourceDecisions(activity, owner).dependent ? owner.lastTimerSupport : undefined;
+  return change && (change.duration ? movementSourceDecisions(activity, owner).dependent : change.heartRate || change.power || change.pace) ? owner.lastTimerSupport : undefined;
+}
+
+export function hasPendingTimerSupport(activity: ActivityInterface): boolean {
+  return pendingTimerSupport(activity, states.get(activity)) !== undefined;
 }
 
 export function hasStaleCalculations(activity: ActivityInterface): boolean {
@@ -581,6 +625,50 @@ function invalidateObservedHeartRateEndpoints(activity: ActivityInterface): void
   for (const event of events) eventStale.set(event, true);
 }
 
+/** A stop that only changes rolling-window eligibility must not retire
+ * measurement integrals, ordinary summaries or detached movement results. */
+function invalidateRollingTimerResults(activity: ActivityInterface, change: TimerSupportChange): void {
+  if (!change.power && !change.pace) return;
+  const owner = state(activity), events = parents(activity);
+
+  const remove = (target: StatsClassInterface, type: string) => {
+    if (removeGeneratedStat(target, type) && target === activity) owner.changed.add(type);
+  };
+
+  const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
+
+  const affectsScore = change.power && method === TrainingStressScoreMethod.POWER ||
+    change.pace && (method === TrainingStressScoreMethod.PACE || method === TrainingStressScoreMethod.MET);
+
+  for (const target of [activity, ...events]) {
+    if (change.power) {
+      remove(target, DataPowerNormalized.type);
+      remove(target, DataPowerIntensityFactor.type);
+    }
+
+    if (affectsScore) {
+      remove(target, DataTrainingStressScore.type);
+      remove(target, DataTrainingStressScoreMethod.type);
+    }
+  }
+
+  const evidence = calculationEvidence(activity);
+
+  if (evidence?.aggregations?.some(item => item.weighting === 'rolling-window-fourth-power')) {
+    const sources = new Set([...(change.power ? [DataPower.type] : []), ...(change.pace ? [DataSpeed.type] : [])]);
+
+    const aggregations = evidence.aggregations.filter(item => item.weighting !== 'rolling-window-fourth-power' ||
+      !item.recordings.some(recording => sources.has(canonicalRecordingType(recording.type))));
+
+    storeCalculationEvidence(activity, { ...evidence, aggregations });
+  }
+
+  if (trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
+  owner.stale = true;
+
+  for (const event of events) eventStale.set(event, true);
+}
+
 /** Recorded and derived HR are independent source authorities. Requalify derived HR only when the raw source is edited. */
 function invalidateSuuntoHeartRate(activity: ActivityInterface, owner: ActivityState, changes: ReadonlySet<string>): void {
   if (changes.has(DataHeartRate.type)) {
@@ -638,7 +726,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const movement = prior?.movement && { ...prior.movement, counter: prior.movement.counter && { ...prior.movement.counter, retained: clipped ? true as const : prior.movement.counter.retained } };
   const summaryOnlySpeed = prior?.summaryOnlySpeed;
   const unavailable = prior && unavailableMovementSource(source, prior);
-  const pending = unavailable && timerSupportChange(prior?.lastTimerSupport, activityTimerSupportKey(source)) === 'duration' ? unavailable : undefined;
+  const pending = unavailable && prior?.lastTimerSupport !== undefined && prior.lastTimerSupport.split('|', 1)[0] !== activityTimerSupportKey(source).split('|', 1)[0] ? unavailable : undefined;
 
   const retireTransferred = (target: ActivityInterface, geographicSupport?: () => boolean) => {
     if (!refreshFamilies.size) return;
@@ -965,14 +1053,17 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
     const occupancyChanged = journal.changes.size > 0 && !sameGrid(occupancy, activityTimeGrid(activity, 0, [], true));
 
     const currentTimerSupport = timerSupport === undefined ? undefined : activityTimerSupportKey(activity);
-    const timingChange = timerSupportChange(timerSupport, currentTimerSupport);
+    const timingChange = timerSupportChange(activity, timerSupport, currentTimerSupport);
 
-    if (timingChange === 'duration') journal.changes.add(DataTimerTime.type);
+    if (timingChange?.duration) journal.changes.add(DataTimerTime.type);
 
     if (movementBefore) movementBefore.cleared = journal.clearedStreams;
     invalidate(activity, journal.changes, { clearSharedFill: journal.recordingChanged || occupancyChanged, before: movementBefore });
 
-    if (timingChange === 'heart-rate') invalidateObservedHeartRateEndpoints(activity);
+    if (timingChange && !timingChange.duration) {
+      if (timingChange.heartRate) invalidateObservedHeartRateEndpoints(activity);
+      invalidateRollingTimerResults(activity, timingChange);
+    }
 
     if (timingChange) state(activity).lastTimerSupport = currentTimerSupport;
     journal.changes.clear();
@@ -1063,12 +1154,16 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
   requireActivityCalculationBoundary(activity);
   const owner = state(activity), segments = activeRecordingSegments(activity), support = activityTimerSupportKey(activity, segments);
 
-  const change = timerSupportChange(owner.lastTimerSupport, support);
+  const change = timerSupportChange(activity, owner.lastTimerSupport, support);
 
   if (change) {
     if (currentEdit()) {
-      if (change === 'duration') invalidate(activity, new Set([DataTimerTime.type]));
-      else invalidateObservedHeartRateEndpoints(activity);
+      if (change.duration) invalidate(activity, new Set([DataTimerTime.type]));
+      else {
+        if (change.heartRate) invalidateObservedHeartRateEndpoints(activity);
+        invalidateRollingTimerResults(activity, change);
+      }
+
       owner.lastTimerSupport = support;
     } else atomicActivityEdit(activity, () => undefined, undefined, false);
   }

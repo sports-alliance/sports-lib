@@ -326,7 +326,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -3125,9 +3125,12 @@ export class ActivityUtilities {
   public static getTrainingStressScoreEvaluations(activity: ActivityInterface): TrainingStressScoreEvaluations {
     const cached = trainingStressScoreEvaluations.get(activity);
 
-    if (cached) return cached;
+    const editing = isActivityEditPending(activity);
+    const pending = cached && !editing && cached.automatic.provenance !== 'imported' && hasPendingTimerSupport(activity);
 
-    if (isActivityEditPending(activity) || hasStaleCalculations(activity)) {
+    if (cached && !pending) return cached;
+
+    if (editing || pending || hasStaleCalculations(activity)) {
       const imported = this.importedTrainingStressScoreEvaluations(activity);
 
       if (imported) return imported;

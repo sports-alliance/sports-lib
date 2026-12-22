@@ -971,3 +971,62 @@ it.each(['ordinary', 'terminal', 'pause', 'restart', 'retained-shared'])('preser
     expect(analysis.timing.sourceTiming?.inheritedTimerStopsMs?.length ?? 0).toBe(kind === 'ordinary' || kind === 'retained-shared' ? 0 : 1);
   }
 });
+
+it.each([0, 1, 5, 6])('invalidates only an eligible terminal rolling window after a held timer-list edit (%s ms shortfall)', shortfall => {
+  const end = 31000 - shortfall;
+  const leg = activity(end, sequence(31, 1000).map((time, index) => ({ time, value: index < 30 ? 100 : 400 })));
+  leg.addStream(Stream.fromSamples('Heart Rate', points(sequence(31, 1000), 125)));
+  leg.addStream(Stream.fromSamples('Distance', sequence(31, 1000).map(time => ({ time, value: time / 500 }))));
+  generate(leg);
+  const prior = leg.getStat<number>(DataPowerNormalized.type)!.getValue();
+  const unaffected = ['Distance', 'Average Speed', DataMovingTime.type, 'Average Heart Rate', DataPowerWork.type];
+  const values = unaffected.map(type => leg.getStat(type)?.getValue());
+  const retained = EventImporterJSON.getActivityFromJSON(leg.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Power', 'Heart Rate'] } }));
+
+  if (!(retained instanceof Activity)) throw new TypeError('Expected native Activity');
+  const changed = shortfall > 0 && shortfall <= 5;
+  const stop = new DataStopEvent(end / 1000);
+
+  retained.getAllEvents().push(stop);
+  expect(retained.hasStaleCalculations()).toBe(changed);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(retained.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new TypeError('Expected native Activity');
+
+  expect(reopened.hasStaleCalculations()).toBe(changed);
+  reopened.recalculate();
+  expect(reopened.getStat(DataPowerNormalized.type)?.getValue()).toBeCloseTo(changed ? 100 : prior, 8);
+  expect(unaffected.map(type => reopened.getStat(type)?.getValue())).toEqual(values);
+  expect(reopened.hasStaleCalculations()).toBe(false);
+  reopened.editAndRecalculate(() => reopened.setAllEvents([]));
+  expect(reopened.getStat(DataPowerNormalized.type)?.getValue()).toBeCloseTo(prior, 8);
+  expect(unaffected.map(type => reopened.getStat(type)?.getValue())).toEqual(values);
+});
+
+it('retires the affected power scoring cache and rolls back a terminal timer edit without touching available HR or work', () => {
+  const leg = activity(30999, sequence(31, 1000).map((time, index) => ({ time, value: index < 30 ? 100 : 400 })));
+  leg.addStream(Stream.fromSamples('Heart Rate', points(sequence(31, 1000), 125)));
+  generate(leg);
+  const before = leg.toJSON(), original = evaluate(leg);
+  const stop = new DataStopEvent(30.999);
+  const work = leg.getStat(DataPowerWork.type), heart = leg.getStat('Average Heart Rate');
+
+  expect(() => leg.editAndRecalculate(() => {
+    leg.addEvent(stop);
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(leg.toJSON()).toEqual(before);
+  expect(evaluate(leg)).toBe(original);
+  leg.addEvent(stop);
+  expect(leg.getStat(DataPowerNormalized.type)).toBeUndefined();
+  expect(leg.getStat(DataPowerIntensityFactor.type)).toBeUndefined();
+  expect(leg.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  expect(evaluate(leg).automatic.score).toBeNull();
+  expect(leg.getStat(DataPowerWork.type)).toBe(work);
+  expect(leg.getStat('Average Heart Rate')).toBe(heart);
+  leg.recalculate();
+  expect(leg.getStat(DataPowerNormalized.type)?.getValue()).toBe(100);
+  expect(evaluate(leg).automatic.method).toBe('POWER');
+  expect(leg.getStat(DataPowerWork.type)).toBe(work);
+  expect(leg.getStat('Average Heart Rate')).toBe(heart);
+});

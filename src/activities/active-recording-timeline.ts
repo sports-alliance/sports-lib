@@ -26,11 +26,18 @@ export function locatedTimerStops(activity: ActivityInterface, timing?: NativeTi
     return time >= bounds.start && time <= bounds.end ? [time] : [];
   });
 
+  return [...new Set([...stops, ...inheritedTimerStops(timing, bounds)])].sort((left, right) => left - right);
+}
+
+/** Retained source stops are independent of later activity timer edits. */
+export function inheritedTimerStops(timing: NativeTimingEvidence | undefined, bounds: RecordingWindow): number[] {
+  const stops: number[] = [];
+
   for (const time of timing?.inheritedTimerStopsMs ?? []) if (time >= bounds.start && time <= bounds.end) stops.push(time);
 
   for (const range of timing?.discontinuities ?? []) if (range.sharedEndpoint && range.start >= bounds.start && range.start <= bounds.end) stops.push(range.start);
 
-  return [...new Set(stops)].sort((left, right) => left - right);
+  return stops;
 }
 
 /** Crop-retained real stops at the initial boundary and real resumes at
@@ -114,10 +121,13 @@ export function recordingSupportKey(segments: readonly RecordingWindow[]): strin
   return segments.map(segment => `${segment.start},${segment.end}`).join(';');
 }
 
-/** Effective timer-dependent calculation state, including remaining original
- * observed endpoints which have no positive-duration neighbor. */
+/** Duration, retained HR endpoints and located stops have separate calculation
+ * dependencies. Keep their clock evidence even when a stop leaves duration unchanged. */
 export function activityTimerSupportKey(activity: ActivityInterface, segments = activeRecordingSegments(activity)): string {
   const durationKey = recordingSupportKey(segments), endpoints = retainedTimerEndpoints(activity);
+  const pointKey = [...endpoints].sort((a, b) => a - b).join(','), stops = locatedTimerStops(activity);
 
-  return endpoints.size ? `${durationKey}|${[...endpoints].sort((a, b) => a - b).join(',')}` : durationKey;
+  if (stops.length) return `${durationKey}|${pointKey}|${stops.join(',')}`;
+
+  return pointKey ? `${durationKey}|${pointKey}` : durationKey;
 }

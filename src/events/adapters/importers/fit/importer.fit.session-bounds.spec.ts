@@ -108,7 +108,7 @@ describe('FIT session record-bound recovery', () => {
   const records = (seconds: number[]) => seconds.map(second => ({ timestamp: at(second) }));
   const session = (fields: Record<string, unknown> = {}) => ({ sport: 'walking', laps: [], ...fields });
   const resolve = (leg: any, otherLegs: any[] = [], fileRecords = records([0, 120])) =>
-    FITActivityReader['getActivityFromSessionObject'](leg, { sessions: [leg, ...otherLegs], records: fileRecords },
+    FITActivityReader['getActivityFromSessionObject'](EventImporterFIT, leg, { sessions: [leg, ...otherLegs], records: fileRecords },
       new ActivityParsingOptions({ generateUnitStreams: false }), 0);
 
   it('preserves valid quiet time before and after a single session recording', () => {
@@ -178,7 +178,7 @@ describe('FIT session record-bound recovery', () => {
   it('honors a caller-supplied duration limit when validating explicit bounds', () => {
     const leg = session({ start_time: at(0), timestamp: at(30 * 86400) });
 
-    const activity = FITActivityReader['getActivityFromSessionObject'](leg, { sessions: [leg], records: [] },
+    const activity = FITActivityReader['getActivityFromSessionObject'](EventImporterFIT, leg, { sessions: [leg], records: [] },
       new ActivityParsingOptions({ maxActivityDurationDays: 31 }), 0);
     expect([activity.startDate, activity.endDate]).toEqual([at(0), at(30 * 86400)]);
   });

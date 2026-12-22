@@ -1402,6 +1402,7 @@ describe('EventImporterFIT', () => {
       [{ file_ids: [], device_infos: [] }, ActivityTypes.Generic]
     ])('uses resolved creator identity to classify the wheelchair session (%j)', (identity, expectedType) => {
       const activity = FITActivityReader['getActivityFromSessionObject'](
+        EventImporterFIT,
         {
           sport: 0,
           sub_sport: 12,
@@ -1538,6 +1539,7 @@ describe('EventImporterFIT', () => {
       [{ file_ids: [{ product_name: 'Suunto' }], device_infos: [] }, ActivityTypes.Match]
     ])('uses creator identity to classify the field hockey session (%j)', (identity, expectedType) => {
       const activity = FITActivityReader['getActivityFromSessionObject'](
+        EventImporterFIT,
         {
           sport: 0,
           sub_sport: 22,
@@ -1605,6 +1607,7 @@ describe('EventImporterFIT', () => {
       [{ file_ids: [], device_infos: [{ device_index: 1, manufacturer: 'suunto' }] }, ActivityTypes.Generic]
     ])('uses creator identity to classify the chores session (%j)', (identity, expectedType) => {
       const activity = FITActivityReader['getActivityFromSessionObject'](
+        EventImporterFIT,
         {
           sport: 0,
           sub_sport: 23,

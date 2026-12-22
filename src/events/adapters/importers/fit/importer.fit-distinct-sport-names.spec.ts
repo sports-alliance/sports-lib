@@ -16,6 +16,7 @@ import {
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { EventImporterJSON } from '../json/importer.json';
 import { FITActivityReader } from './fit-activity-reader';
+import { EventImporterFIT } from './fit-importer';
 
 
 const jsonActivity = (type: ActivityTypes) => ({
@@ -150,6 +151,7 @@ describe('Preserving distinct sport and workout names', () => {
     [{ sport: 85, sub_sport: 121 }, ActivityTypes.DynamicApnea]
   ])('preserves the decoded workout format %j and imported TSS', (session, expected) => {
     const activity = FITActivityReader['getActivityFromSessionObject'](
+      EventImporterFIT,
       {
         ...session,
         start_time: new Date('2026-01-01T12:00:00Z'),

@@ -1,10 +1,13 @@
 import * as fs from 'fs';
+import { FitBaseType as B, FitEncoder } from 'fit-file-parser/encoder';
 import * as path from 'path';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { EventImporterFIT } from './fit-importer';
 import { FITActivityReader } from './fit-activity-reader';
 import { DataPaceAvg } from '../../../../data/data.pace-avg';
 import { DataSpeedAvg } from '../../../../data/data.speed-avg';
+import { DataHeartRate } from '../../../../data/data.heart-rate';
+import { DataPowerAvg } from '../../../../data/data.power-avg';
 import { convertSpeedToPace } from '../../../utilities/helpers';
 
 describe('EventImporterFIT lap boundaries', () => {
@@ -52,6 +55,7 @@ describe('EventImporterFIT lap boundaries', () => {
     const options = new ActivityParsingOptions({ generateUnitStreams: false });
 
     const activity = FITActivityReader['getActivityFromSessionObject'](
+      EventImporterFIT,
       {
         start_time: new Date('2015-10-08T10:19:07.000Z'),
         timestamp: new Date('2015-10-08T10:11:03.000Z'),
@@ -80,6 +84,7 @@ describe('EventImporterFIT lap boundaries', () => {
     const options = new ActivityParsingOptions({ generateUnitStreams: false });
 
     const activity = FITActivityReader['getActivityFromSessionObject'](
+      EventImporterFIT,
       {
         start_time: new Date('2017-07-15T12:52:14.000Z'),
         timestamp: new Date('2017-07-15T22:30:51.000Z'),
@@ -101,6 +106,7 @@ describe('EventImporterFIT lap boundaries', () => {
     );
 
     const lap = FITActivityReader['getLapFromSessionLapObject'](
+      EventImporterFIT,
       {
         timestamp: new Date('2017-07-15T17:30:57.000Z'),
         start_time: new Date('2017-07-15T21:17:07.000Z'),
@@ -116,4 +122,61 @@ describe('EventImporterFIT lap boundaries', () => {
     expect(lap.endDate > lap.startDate).toBe(true);
     expect(() => lap.toJSON(activity)).not.toThrow();
   });
+});
+
+it('dispatches concurrent FIT activity and lap processing through each public importer subclass', async () => {
+  const start = FitEncoder.toFitTimestamp(new Date('2026-01-01T10:00:00Z'));
+
+  const field = (number: number, value: number, baseType = B.Uint8) => ({ number, value, baseType,
+    size: baseType === B.Uint32 ? 4 : baseType === B.Uint16 ? 2 : 1 });
+
+  const encoder = new FitEncoder();
+  encoder.writeMessage(0, [field(0, 4, B.Enum), field(1, 1, B.Uint16), field(4, start, B.Uint32)]);
+
+  for (const [index, bpm] of [121, 139].entries()) {
+    encoder.writeMessage(20, [field(253, start + index, B.Uint32), field(3, bpm), field(7, 251 + index, B.Uint16)], 1);
+  }
+
+  encoder.writeMessage(19, [field(254, 0, B.Uint16), field(253, start + 3, B.Uint32), field(2, start, B.Uint32),
+    field(7, 3000, B.Uint32), field(8, 3000, B.Uint32)], 2);
+  encoder.writeMessage(18, [field(254, 0, B.Uint16), field(253, start + 3, B.Uint32), field(2, start, B.Uint32),
+    field(5, 2, B.Enum), field(7, 3000, B.Uint32), field(8, 3000, B.Uint32), field(25, 0, B.Uint16), field(26, 1, B.Uint16)], 3);
+  const bytes = encoder.close(), calls: string[] = [];
+
+  const subclass = (label: string, watts: number) => class extends EventImporterFIT {
+    static override getCreatorFromFitDataObject(...args: Parameters<typeof EventImporterFIT.getCreatorFromFitDataObject>) {
+      calls.push(label + ':creator');
+      const creator = super.getCreatorFromFitDataObject(...args);
+      creator.name = label;
+
+      return creator;
+    }
+
+    static override getStatsFromObject(...args: Parameters<typeof EventImporterFIT.getStatsFromObject>) {
+      calls.push(label + (args[2] ? ':lap' : ':activity'));
+
+      return [...super.getStatsFromObject(...args), new DataPowerAvg(watts + (args[2] ? 1 : 0))];
+    }
+  };
+
+  const left = subclass('Left', 181), right = subclass('Right', 193);
+  const results = await Promise.all([left, EventImporterFIT, right, left].map(importer => importer.getFromArrayBuffer(Buffer.from(bytes))));
+
+  for (const [index, expected] of [[0, 181], [2, 193], [3, 181]]) {
+    const activity = results[index].getFirstActivity();
+
+    expect(activity.creator.name).toBe(index === 2 ? 'Right' : 'Left');
+    expect(activity.getStat(DataPowerAvg.type)?.getValue()).toBe(expected);
+    expect(activity.getLaps()[0].getStat(DataPowerAvg.type)?.getValue()).toBe(expected + 1);
+  }
+
+  for (const event of results) {
+    const activity = event.getFirstActivity();
+
+    expect(activity.getLaps()).toHaveLength(1);
+    expect(activity.getStreamData(DataHeartRate.type).filter(value => value !== null).slice(0, 2)).toEqual([121, 139]);
+  }
+
+  expect(results[1].getFirstActivity().getStat(DataPowerAvg.type)?.getValue()).not.toBe(181);
+  expect(calls.sort()).toEqual(['Left:activity', 'Left:activity', 'Left:creator', 'Left:creator', 'Left:lap', 'Left:lap', 'Right:activity', 'Right:creator', 'Right:lap']);
 });

@@ -9,6 +9,7 @@ import {
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { EventImporterJSON } from '../json/importer.json';
 import { FITActivityReader } from './fit-activity-reader';
+import { EventImporterFIT } from './fit-importer';
 
 
 const importSession = (
@@ -17,6 +18,7 @@ const importSession = (
   options = new ActivityParsingOptions({ generateUnitStreams: false })
 ) =>
   FITActivityReader['getActivityFromSessionObject'](
+    EventImporterFIT,
     {
       sport: 10,
       sub_sport: 19,

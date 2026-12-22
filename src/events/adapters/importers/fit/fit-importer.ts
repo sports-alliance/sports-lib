@@ -37,7 +37,7 @@ export class EventImporterFIT {
     const streamSelection = getStreamSelectionFromOptions(options);
     const { FITActivityReader } = await import('./fit-activity-reader');
 
-    return FITActivityReader.getFromArrayBuffer(arrayBuffer, options, name, streamSelection);
+    return FITActivityReader.getFromArrayBuffer(this, arrayBuffer, options, name, streamSelection);
   }
 
   public static getStatsFromObject(object: any, activity: ActivityInterface, isLap: boolean): DataInterface[] {

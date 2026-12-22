@@ -228,6 +228,7 @@ describe('EventImporterFIT session stats mapping', () => {
     const endTime = new Date('2026-05-04T13:32:31.000Z');
 
     const activity = FITActivityReader['getActivityFromSessionObject'](
+      EventImporterFIT,
       {
         start_time: startTime,
         timestamp: endTime,
@@ -259,6 +260,7 @@ describe('EventImporterFIT session stats mapping', () => {
     const endTime = new Date('2026-05-04T13:32:31.000Z');
 
     const activity = FITActivityReader['getActivityFromSessionObject'](
+      EventImporterFIT,
       {
         start_time: startTime,
         timestamp: endTime,

@@ -132,8 +132,8 @@ import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import { SampleInfo } from '../sample-info.interface';
 import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-rate';
 import type { StreamSelection } from '../../../../streams/stream.selection';
-import type { FITFileActivityEvent } from './fit-importer';
-import { getNumericValue, swapTimesIfRequired, getPositiveNumericValue, getPoolLengthMeters, getValidVO2MaxValue, getFitStatsFromObject, TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS } from './fit-summary';
+import type { EventImporterFIT, FITFileActivityEvent } from './fit-importer';
+import { getNumericValue, swapTimesIfRequired, getPositiveNumericValue, getPoolLengthMeters, getValidVO2MaxValue, TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS } from './fit-summary';
 
 // Threshold to detect that session.timestamp are not trustable (when exceeding 15% of session.total_elapsed_time)
 const INVALID_DATES_ELAPSED_TIME_RATIO_THRESHOLD = 1.15;
@@ -199,6 +199,7 @@ export class FITActivityReader {
   }
 
   static async getFromArrayBuffer(
+    importer: typeof EventImporterFIT,
     arrayBuffer: ArrayBuffer | Buffer<ArrayBuffer>,
     options: ActivityParsingOptions,
     name: string,
@@ -307,7 +308,7 @@ export class FITActivityReader {
           timer: session.total_timer_time, elapsed: session.total_elapsed_time
         }));
         const sessionActivities: ActivityInterface[] = fitDataObject.sessions.map((session: any, index: number) =>
-          this.getActivityFromSessionObject(session, fitDataObject, options, index,
+          this.getActivityFromSessionObject(importer, session, fitDataObject, options, index,
             index === 0 ? corroboratedSessionElapsed : null));
         const sessionRecords = this.getSessionRecords(fitDataObject.records, sessionActivities);
 
@@ -326,6 +327,7 @@ export class FITActivityReader {
           // Go over the laps
           sessionObject.laps.forEach((sessionLapObject: any, index: number) => {
             const lap = this.getLapFromSessionLapObject(
+              importer,
               sessionLapObject,
               activity,
               index,
@@ -635,7 +637,8 @@ export class FITActivityReader {
             metric.start_of_activity instanceof Date && +metric.start_of_activity === +missingFinalSession.start_time);
           const recoveredFile = { ...fitDataObject, sessions: [...fitDataObject.sessions, missingFinalSession],
             activity_metrics: [], user_metrics: userMetrics.length === 1 ? userMetrics : [] };
-          const recovered = this.getActivityFromSessionObject(missingFinalSession, recoveredFile, options, index);
+
+          const recovered = this.getActivityFromSessionObject(importer, missingFinalSession, recoveredFile, options, index);
           // A normalization of earlier bounds may have changed ownership. Do not
           // append if the recovered window now overlaps any recorded leg.
           if (sessionActivities.every(activity => +activity.endDate <= +recovered.startDate)) {
@@ -1910,6 +1913,7 @@ export class FITActivityReader {
   }
 
   private static getLapFromSessionLapObject(
+    importer: typeof EventImporterFIT,
     sessionLapObject: any,
     activity: ActivityInterface,
     lapIndex: number,
@@ -1997,12 +2001,13 @@ export class FITActivityReader {
       options
     );
 
-    getFitStatsFromObject(normalizedSessionLapObject, activity, true).forEach(stat => lap.addStat(stat));
+    importer.getStatsFromObject(normalizedSessionLapObject, activity, true).forEach(stat => lap.addStat(stat));
 
     return lap;
   }
 
   private static getActivityFromSessionObject(
+    importer: typeof EventImporterFIT,
     sessionObject: any,
     fitDataObject: any,
     options: ActivityParsingOptions,
@@ -2177,7 +2182,7 @@ export class FITActivityReader {
       throw new ParsingEventLibError('Cannot parse start and end dates');
     } else {
       // Create an activity
-      const creator = FITCreatorMapper.getCreatorFromFitDataObject(fitDataObject);
+      const creator = importer.getCreatorFromFitDataObject(fitDataObject);
 
       const activity = new Activity(
         startDate,
@@ -2203,7 +2208,7 @@ export class FITActivityReader {
       );
 
       // Set the activity stats
-      getFitStatsFromObject(normalizedSessionObject, activity, false).forEach(stat => activity.addStat(stat));
+      importer.getStatsFromObject(normalizedSessionObject, activity, false).forEach(stat => activity.addStat(stat));
 
       // Check for User Profile
       if (fitDataObject.user_profile) {

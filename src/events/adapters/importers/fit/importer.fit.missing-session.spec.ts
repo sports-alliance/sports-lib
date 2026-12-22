@@ -115,6 +115,32 @@ describe('FIT final Unknown Sport recovery', () => {
     expect(event.getFirstActivity().getStat(DataVO2Max.type)?.getValue()).toBe(42);
     expect(event.getActivities()[1].getStat(DataVO2Max.type)?.getValue()).toBeCloseTo(49, 2);
   });
+  it('uses the importing subclass for both recorded and recovered activity summaries', async () => {
+    const activityTypes: ActivityTypes[] = [];
+    let creators = 0;
+
+    class Importer extends EventImporterFIT {
+      static override getCreatorFromFitDataObject(...args: Parameters<typeof EventImporterFIT.getCreatorFromFitDataObject>) {
+        creators++;
+
+        return super.getCreatorFromFitDataObject(...args);
+      }
+
+      static override getStatsFromObject(...args: Parameters<typeof EventImporterFIT.getStatsFromObject>) {
+        if (!args[2]) activityTypes.push(args[1].type);
+
+        return super.getStatsFromObject(...args);
+      }
+    }
+
+    const event = await Importer.getFromArrayBuffer(source(), options());
+
+    expect(event.getActivities()).toHaveLength(2);
+    expect(activityTypes).toEqual(event.getActivities().map(activity => activity.type));
+    expect(activityTypes[1]).toBe(ActivityTypes.unknown);
+    expect(creators).toBe(2);
+  });
+
   it('round-trips and regenerates without duplicate legs or inflated totals', async () => {
     let event = await EventImporterFIT.getFromArrayBuffer(source(), options());
     for (let repeat = 0; repeat < 2; repeat++) {

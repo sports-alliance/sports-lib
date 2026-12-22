@@ -1,4 +1,5 @@
 import { hasSummaryOnlySpeedSource } from '../../activities/activity-editing';
+import { dependentMovementStream } from '../../activities/activity-movement-families';
 import { DataDistance } from '../../data/data.distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
@@ -76,7 +77,9 @@ export function hydrateSummaryOnlySpeed(activity: ActivityInterface): void {
   if (!hasSummaryOnlySpeedSource(activity)) return;
   const types = new Set(activity.getAllStreams().map(stream => stream.type));
 
-  if (types.has(DataSpeed.type) || types.has(DataDistance.type) || types.has(DataLatitudeDegrees.type) && types.has(DataLongitudeDegrees.type)) return;
+  if (types.has(DataDistance.type) || types.has(DataLatitudeDegrees.type) && types.has(DataLongitudeDegrees.type)) return;
+
+  for (const type of types) if (dependentMovementStream(DataSpeed.type, type)) return;
   const needAverage = !activity.getStat(DataSpeedAvg.type), needMaximum = !activity.getStat(DataSpeedMax.type);
 
   if (!needAverage && !needMaximum) return;

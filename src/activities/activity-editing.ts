@@ -617,7 +617,6 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     owner.generatedStreams = incomingGenerated;
 
     if (clone || source === target) owner.summaryOnlySpeed = summaryOnlySpeed;
-    else if (refreshFamilies.has(DataSpeed.type)) owner.summaryOnlySpeed = undefined;
     owner.rrHeartRateSelected = selected;
     const time = boundary?.time === undefined ? undefined : shiftRecordingTime(boundary.time, transform?.shift ?? 0);
     owner.heartRateBoundary = boundary && (time === terminal || !transform ? { ...boundary, time, index: time === undefined ? boundary.index : Math.round(time / 1000) } : {

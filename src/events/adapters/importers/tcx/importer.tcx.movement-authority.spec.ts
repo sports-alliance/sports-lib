@@ -162,13 +162,18 @@ it('weights only eligible summary-only lap averages and retains independent maxi
   expect(maximumOnly.getStat(DataSpeedMax.type)?.getValue()).toBe(3);
 });
 
-it('retires a summary-only fallback when a generated speed dependent replaces its family', async () => {
+it('suppresses and restores summary-only fallback as the active speed family changes', async () => {
   const laps = [lap(10, [], average(0)), lap(20, [], '<MaximumSpeed>3</MaximumSpeed>', 10), lap(30, [], average(2), 30)];
   const measured = new Activity(new Date(start), new Date(start + 60000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
 
   measured.addStream(Stream.fromSamples(DataSpeed.type, Array.from({ length: 61 }, (_, second) => ({ time: second * 1000, value: 4 }))));
   ActivityUtilities.generateMissingStreamsAndStatsForActivity(measured);
   const pace = EventImporterJSON.getActivityFromJSON(measured.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataPace.type] } }));
+  const speed = EventImporterJSON.getActivityFromJSON(measured.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type] } }));
+  const counter = new Activity(new Date(start), new Date(start + 60000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+
+  counter.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 61 }, (_, second) => ({ time: second * 1000, value: 4 * second }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(counter);
   const heart = await importActivity([lap(60, [0, 60].map(second => `<Trackpoint><Time>${time(second)}</Time><HeartRateBpm><Value>125</Value></HeartRateBpm></Trackpoint>`))]);
 
   expect(pace.toJSON().recording?.calculationState?.generatedStreams).toContain(DataPace.type);
@@ -184,7 +189,7 @@ it('retires a summary-only fallback when a generated speed dependent replaces it
       expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : 1.5);
       expect(candidate.getStat(DataSpeedMax.type)?.getValue()).toBe(supplied ? 0 : 3);
       candidate.transferStreamsFrom(pace, { alignment: 'relative' });
-      expect(candidate.toJSON().recording?.calculationState?.summaryOnlySpeed).toBeUndefined();
+      expect(candidate.toJSON().recording?.calculationState?.summaryOnlySpeed).toBe(true);
       expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : undefined);
 
       for (const current of [candidate, candidate.clone(), EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())))]) {
@@ -198,6 +203,25 @@ it('retires a summary-only fallback when a generated speed dependent replaces it
         const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(current.toJSON())));
 
         expect(reopened.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : undefined);
+        current.editAndRecalculate(() => current.removeStream(DataPace.type));
+        expect(current.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : 1.5);
+        expect(current.getStat(DataSpeedMax.type)?.getValue()).toBe(supplied ? 0 : 3);
+      }
+
+      for (const incoming of [measured, speed, counter]) {
+        candidate.transferStreamsFrom(incoming, { alignment: 'relative' });
+        expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : 4);
+        expect(candidate.toJSON().recording?.calculationState?.summaryOnlySpeed).toBe(true);
+        const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+        if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+
+        if (incoming !== counter) reopened.editAndRecalculate(() => reopened.removeStream(DataSpeed.type));
+        else reopened.transferStreamsFrom(heart, { alignment: 'relative' });
+        expect(reopened.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : 1.5);
+        expect(reopened.getStat(DataSpeedMax.type)?.getValue()).toBe(supplied ? 0 : 3);
+        candidate.transferStreamsFrom(heart, { alignment: 'relative' });
+        expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : 1.5);
       }
     }
   }

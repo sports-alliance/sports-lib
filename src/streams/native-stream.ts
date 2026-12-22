@@ -1,4 +1,4 @@
-import { acquisitionProjection, acquisitionSourceTime, explicitMeasurementBounds, replayRecordingShifts, retainedSupportUsesAcquisitionClock, shiftRecordingTime, validRecordingShift } from './recording-clock';
+import { acquisitionProjection, acquisitionSourceTime, explicitMeasurementBounds, rawRebasedIntervalBounds, replayRecordingShifts, retainedSupportUsesAcquisitionClock, shiftRecordingTime, validRecordingShift } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
@@ -53,7 +53,10 @@ export interface SampleEvidence {
     /** Effective retained support, relative to the original measurement timestamp. */
     readonly support?: Readonly<{ startOffsetMs: number; endOffsetMs: number;
       /** Exact current recording bounds when relative offsets cannot reproduce them. */
-      preciseBounds?: Readonly<{ start: number; end: number }> }>;
+      preciseBounds?: Readonly<{ start: number; end: number }>;
+      /** Raw source interval anchor and actual alignment shifts when a represented
+       * endpoint cannot be admitted from the current anchor and duration alone. */
+      rebase?: Readonly<{ sourceTimeMs: number; shifts: readonly number[] }> }>;
   };
   readonly coordinateQuality?: {
     readonly horizontalAccuracy?: number;
@@ -215,9 +218,17 @@ function protectEvidence(evidence: SampleEvidence): SampleEvidence {
   const { interval, coordinateQuality } = evidence;
   const intervalFields = interval && copyFields(interval, ['direction', 'durationMs']);
   const preciseBounds = interval?.support?.preciseBounds && Object.freeze(copyFields(interval.support.preciseBounds, ['start', 'end']));
-  const supportFields = interval?.support && copyFields(interval.support, ['startOffsetMs', 'endOffsetMs']);
-  const intervalSupport = supportFields && Object.freeze(preciseBounds ? { ...supportFields, preciseBounds } : supportFields);
-  const ownedInterval: SampleEvidence['interval'] = intervalFields && Object.freeze(intervalSupport ? { ...intervalFields, support: intervalSupport } : intervalFields);
+  const rawRebase = interval?.support?.rebase;
+
+  if (rawRebase !== undefined && (!rawRebase || !Number.isFinite(rawRebase.sourceTimeMs) || !Array.isArray(rawRebase.shifts) ||
+    !rawRebase.shifts.length || !rawRebase.shifts.every(validRecordingShift))) throw new RangeError('Invalid retained interval rebasing');
+  const rebase = rawRebase && Object.freeze({ sourceTimeMs: rawRebase.sourceTimeMs, shifts: Object.freeze([...rawRebase.shifts]) });
+  let intervalSupport: NonNullable<SampleEvidence['interval']>['support'] = interval?.support && copyFields(interval.support, ['startOffsetMs', 'endOffsetMs']);
+
+  if (intervalSupport && preciseBounds) intervalSupport = { ...intervalSupport, preciseBounds };
+
+  if (intervalSupport && rebase) intervalSupport = { ...intervalSupport, rebase };
+  const ownedInterval: SampleEvidence['interval'] = intervalFields && Object.freeze(intervalSupport ? { ...intervalFields, support: Object.freeze(intervalSupport) } : intervalFields);
 
   const owned = {
     ...copyFields(evidence, ['sourceId', 'sensorId', 'segmentId', 'sourceTrackId', 'sourceLapId', 'sourceRecordId', 'sourceSnapshotId', 'sourceClockTimeMs', 'discontinuityBefore', 'precisionMs', 'timestampEdited', 'acquisitionPosition', 'sourceCounter', 'sourceTime128', 'sourceValue', 'relativeCounterValue', 'cropBoundary', 'acquisitionSourceTimeMs', 'movementCropRole', 'counterResetBefore']),
@@ -517,6 +528,14 @@ function validateRetainedInterval(time: number, evidence?: SampleEvidence, timin
   if (exact !== undefined && (!exact || !Number.isFinite(exact.start) || !Number.isFinite(exact.end) || exact.start > exact.end ||
     shiftRecordingTime(exact.start, -time) !== support.startOffsetMs || shiftRecordingTime(exact.end, -time) !== support.endOffsetMs)) throw new RangeError('Invalid retained interval support');
   const sample = { time, evidence };
+
+  if (support.rebase) {
+    const rebased = rawRebasedIntervalBounds(sample);
+
+    if (!exact || !rebased || exact.start < rebased.start || exact.end > rebased.end) throw new RangeError('Invalid retained interval support');
+
+    return;
+  }
 
   const requiresAcquisition = retainedSupportUsesAcquisitionClock(sample);
 

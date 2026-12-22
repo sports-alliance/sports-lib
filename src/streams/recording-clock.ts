@@ -178,7 +178,25 @@ export function explicitMeasurementBounds(sample: Pick<NativeSample, 'time' | 'e
   if (clock && position !== undefined && interval.durationMs === clock.periodNumeratorMs / clock.periodDenominator) return interval.direction === 'starting' ?
     { start: time, end: acquisitionTimeAt(clock, position + 1) } : { start: acquisitionTimeAt(clock, position - 1), end: time };
 
+  if (clock?.rebase && position !== undefined) {
+    const sourceClock = { ...clock, startOffsetMs: clock.rebase.startOffsetMs, rebase: undefined };
+    const source = explicitMeasurementBounds(sample, acquisitionTimeAt(sourceClock, position), position, sourceClock)!;
+
+    return { start: replayRecordingShifts(source.start, clock.rebase.shifts), end: replayRecordingShifts(source.end, clock.rebase.shifts) };
+  }
+
   return { start: shiftRecordingTime(time, offset), end: shiftRecordingTime(time, offset + interval.durationMs) };
+}
+
+/** Prove a raw explicit interval's original endpoints on its aligned clock,
+ * without changing the observation's independently supplied duration. */
+export function rawRebasedIntervalBounds(sample: Pick<NativeSample, 'time' | 'evidence'>): { start: number; end: number } | undefined {
+  const interval = sample.evidence?.interval, rebase = interval?.support?.rebase;
+
+  if (!interval || !rebase || replayRecordingShifts(rebase.sourceTimeMs, rebase.shifts) !== sample.time) return undefined;
+  const source = explicitMeasurementBounds({ time: rebase.sourceTimeMs, evidence: { interval: { direction: interval.direction, durationMs: interval.durationMs } } })!;
+
+  return { start: replayRecordingShifts(source.start, rebase.shifts), end: replayRecordingShifts(source.end, rebase.shifts) };
 }
 
 /** The next binary64 position in the requested direction, used only to
@@ -192,16 +210,15 @@ function adjacentRecordingNumber(value: number, increasing: boolean): number {
   return number[0];
 }
 
-/** A calculated interval is owned by its two resolved positions. Its relative
- * duration may need a different representation after alignment. If the two
- * positions cannot round-trip through a duration, keep exact support within an
+/** A calculated interval is owned by its two resolved positions. If they
+ * cannot round-trip through a duration, encode exact support within an
  * enclosing duration instead of extending or shortening the calculation. */
-export function calculatedMeasurementInterval(bounds: { start: number; end: number }, direction: 'starting' | 'ending',
-  anchor = direction === 'starting' ? bounds.start : bounds.end, retainedDuration?: number): NonNullable<SampleEvidence['interval']> {
+export function calculatedMeasurementInterval(bounds: { start: number; end: number }, direction: 'starting' | 'ending'): NonNullable<SampleEvidence['interval']> {
   const { start, end } = bounds, sign = direction === 'starting' ? 1 : -1;
+  const anchor = direction === 'starting' ? start : end;
   const edge = direction === 'starting' ? end : start;
   const startOffsetMs = shiftRecordingTime(start, -anchor), endOffsetMs = shiftRecordingTime(end, -anchor);
-  let durationMs = Math.max(retainedDuration ?? 0, direction === 'starting' ? endOffsetMs : -startOffsetMs);
+  let durationMs = direction === 'starting' ? endOffsetMs : -startOffsetMs;
 
   let represented = shiftRecordingTime(anchor, sign * durationMs);
 
@@ -216,7 +233,7 @@ export function calculatedMeasurementInterval(bounds: { start: number; end: numb
     }
   }
 
-  if (represented === edge && anchor === (direction === 'starting' ? start : end)) return { direction, durationMs };
+  if (represented === edge) return { direction, durationMs };
   const preciseBounds = shiftRecordingTime(anchor, startOffsetMs) !== start || shiftRecordingTime(anchor, endOffsetMs) !== end ? { start, end } : undefined;
 
   return { direction, durationMs, support: { startOffsetMs, endOffsetMs, preciseBounds } };
@@ -227,7 +244,7 @@ export function calculatedMeasurementInterval(bounds: { start: number; end: numb
 export function retainedSupportUsesAcquisitionClock(sample: Pick<NativeSample, 'time' | 'evidence'>): boolean {
   const interval = sample.evidence?.interval;
 
-  if (!interval?.support) return false;
+  if (!interval?.support || interval.support.rebase) return false;
   const lower = interval.direction === 'ending' ? -interval.durationMs : 0, upper = lower + interval.durationMs;
   const { startOffsetMs, endOffsetMs, preciseBounds } = interval.support;
 

@@ -118,6 +118,15 @@ function validateSampleEvidence(evidence: SampleEvidence): void {
       requireJSONRecord(evidence.interval.support);
 
       if (evidence.interval.support.preciseBounds !== undefined) requireJSONRecord(evidence.interval.support.preciseBounds);
+
+      const rebase = evidence.interval.support.rebase;
+
+      if (rebase !== undefined) {
+        requireJSONRecord(rebase);
+        requireJSONArray(rebase.shifts);
+
+        if (!rebase.shifts.every(validRecordingShift)) throw new RangeError('Invalid retained interval rebasing');
+      }
     }
   }
 }

@@ -303,3 +303,46 @@ it.each(['starting', 'ending'] as const)('retains the two exact calculated %s in
     expect(explicitMeasurementBounds(stream.getSamples()[0])).toEqual(expected);
   }
 });
+
+it.each([{ direction: 'starting' as const, time: 2000 }, { direction: 'ending' as const, time: 1000 / 3 }])(
+  'proves aligned raw $direction support without changing the supplied duration, including after a value edit', ({ direction, time }) => {
+    const durationMs = 1000 / 3;
+    const source = Stream.fromSamples('Grade Smooth', [{ id: 'grade', time, value: 10, evidence: { interval: { direction, durationMs } } }]);
+    const original = explicitMeasurementBounds(source.getSamples()[0])!;
+    const aligned = transformRecording(source, { shift: 2000 }, 8, 8000);
+
+    if (!isNativeStream(aligned)) throw new Error('Expected native measurement');
+    const expected = { start: shiftRecordingTime(original.start, 2000), end: shiftRecordingTime(original.end, 2000) };
+    const sample = aligned.getSamples()[0];
+
+    expect(sample.evidence?.interval?.durationMs).toBe(durationMs);
+    expect(sample.evidence?.interval?.support?.rebase).toEqual({ sourceTimeMs: time, shifts: [2000] });
+    expect(explicitMeasurementBounds(sample)).toEqual(expected);
+    const wire = JSON.parse(JSON.stringify(aligned.toJSON({ format: 'native' })));
+    const restored = EventImporterJSON.getStreamFromJSON(wire);
+
+    if (!isNativeStream(restored)) throw new Error('Expected native measurement');
+    restored.updateSample?.('grade', 12);
+    const again = transformRecording(restored, { shift: 2000.125 }, 10, 10000);
+
+    if (!isNativeStream(again)) throw new Error('Expected native measurement');
+    const edited = again.getSamples()[0];
+
+    expect(edited.origin).toBe('edited');
+    expect(edited.value).toBe(12);
+    expect(edited.evidence?.interval?.durationMs).toBe(durationMs);
+    expect(explicitMeasurementBounds(edited)).toEqual({ start: shiftRecordingTime(expected.start, 2000.125), end: shiftRecordingTime(expected.end, 2000.125) });
+    const forged = wire.recording.observations.overrides[0].evidence.interval.support;
+
+    if (direction === 'starting') {
+      forged.preciseBounds.end += 0.001;
+      forged.endOffsetMs = shiftRecordingTime(forged.preciseBounds.end, -sample.time);
+    } else {
+      forged.preciseBounds.start -= 0.001;
+      forged.startOffsetMs = shiftRecordingTime(forged.preciseBounds.start, -sample.time);
+    }
+
+    expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained interval support');
+    forged.rebase.shifts = [1e12, -1e12];
+    expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained interval rebasing');
+  });

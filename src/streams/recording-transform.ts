@@ -1,4 +1,4 @@
-import { acquisitionProjection, acquisitionSourceTime, acquisitionTimeAt, calculatedMeasurementInterval, explicitMeasurementBounds, retainedSupportUsesAcquisitionClock, shiftRecordingTime } from './recording-clock';
+import { acquisitionProjection, acquisitionSourceTime, acquisitionTimeAt, explicitMeasurementBounds, retainedSupportUsesAcquisitionClock, shiftRecordingTime } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataHeartRate } from '../data/data.heart-rate';
@@ -144,15 +144,12 @@ function retainedInterval(sample: NativeSample, transform: RecordingTransform, c
   const { window, shift } = transform;
   const { projection, sourceTiming, targetTiming, extent, pointAnchor } = context;
 
-  if (!interval) return undefined;
+  if (!interval || !window && shift === 0) return interval;
 
-  const calculated = sample.origin === 'calculated' && !sourceTiming?.acquisitionClock &&
-    !isLengthDerivedSample(sample.origin, sample.evidence, sourceTiming?.sourceId) && shift !== 0;
+  const sourceProjection = projection ?? (!sample.evidence?.cropBoundary ? acquisitionProjection(sample, sourceTiming) : undefined);
 
-  if (!window && !interval.support && !calculated || !window && shift === 0) return interval;
-
-  const bounds = explicitMeasurementBounds(sample, projection?.agrees ? projection.expected : sample.time,
-    projection?.agrees ? projection.position : undefined, sourceTiming?.acquisitionClock)!;
+  const bounds = explicitMeasurementBounds(sample, sourceProjection?.agrees ? sourceProjection.expected : sample.time,
+    sourceProjection?.agrees ? sourceProjection.position : undefined, sourceTiming?.acquisitionClock)!;
 
   let left = Math.max(bounds.start, window?.start ?? -Infinity, extent?.start ?? -Infinity), right = Math.min(bounds.end, window?.end ?? Infinity, extent?.end ?? Infinity);
 
@@ -161,18 +158,12 @@ function retainedInterval(sample: NativeSample, transform: RecordingTransform, c
     left = right = pointAnchor;
   }
 
-  if (!calculated && left === bounds.start && right === bounds.end && (!interval.support || shift === 0)) return interval;
+  if (shift === 0 && left === bounds.start && right === bounds.end) return interval;
   const anchor = shiftRecordingTime(sample.time, shift);
-
-  if (calculated) {
-    const shifted = { start: shiftRecordingTime(left, shift), end: shiftRecordingTime(right, shift) };
-    const retained = interval.support || left !== bounds.start || right !== bounds.end || shifted.start === shifted.end;
-
-    return calculatedMeasurementInterval(shifted, interval.direction, anchor, retained ? interval.durationMs : undefined);
-  }
-
-  let acquisition = projection ?? acquisitionProjection(sample, sourceTiming, true);
+  const start = shiftRecordingTime(left, shift), end = shiftRecordingTime(right, shift);
   const originalEvidence = { ...sample.evidence, interval: { ...interval, support: undefined } };
+  const raw = explicitMeasurementBounds({ time: anchor, evidence: originalEvidence })!;
+  let acquisition = sourceProjection ?? (interval.support ? acquisitionProjection(sample, sourceTiming, true) : undefined);
 
   // A legacy retained interval can be raw-clock based even when its source
   // also supplies acquisition evidence. Preserve its actual original support.
@@ -184,18 +175,23 @@ function retainedInterval(sample: NativeSample, transform: RecordingTransform, c
 
   const clock = targetTiming?.acquisitionClock;
   const position = acquisition?.agrees && clock ? acquisition.position : undefined;
+  const acquired = position !== undefined && clock ? explicitMeasurementBounds({ time: anchor, evidence: originalEvidence }, acquisitionTimeAt(clock, position), position, clock) : undefined;
+  const effective = clock?.verified && acquired ? acquired : raw;
 
-  const original = explicitMeasurementBounds({ time: anchor, evidence: originalEvidence },
-    position !== undefined && clock ? acquisitionTimeAt(clock, position) : anchor, position, clock)!;
-
-  const start = Math.max(original.start, shiftRecordingTime(left, shift)), end = Math.min(original.end, shiftRecordingTime(right, shift));
-
-  if (end < start) return undefined;
+  if (!interval.support && start === effective.start && end === effective.end) return interval;
   const startOffsetMs = shiftRecordingTime(start, -anchor), endOffsetMs = shiftRecordingTime(end, -anchor);
+  const outsideRaw = start < raw.start || end > raw.end;
   const rawLower = interval.direction === 'ending' ? -interval.durationMs : 0, rawUpper = rawLower + interval.durationMs;
+  const rawRebase = outsideRaw && (!acquired || start < acquired.start || end > acquired.end);
+  const offsetsOutsideRaw = startOffsetMs < rawLower || endOffsetMs > rawUpper;
+  const preciseBounds = rawRebase || outsideRaw !== offsetsOutsideRaw || shiftRecordingTime(anchor, startOffsetMs) !== start || shiftRecordingTime(anchor, endOffsetMs) !== end ? { start, end } : undefined;
 
-  const preciseBounds = shiftRecordingTime(anchor, startOffsetMs) !== start || shiftRecordingTime(anchor, endOffsetMs) !== end ||
-    position === undefined && (startOffsetMs < rawLower || endOffsetMs > rawUpper) ? { start, end } : undefined;
+  if (rawRebase) {
+    const rebase = interval.support?.rebase;
+    const shifts = [...rebase?.shifts ?? [], ...(shift === 0 ? [] : [shift])];
+
+    return { ...interval, support: { startOffsetMs, endOffsetMs, preciseBounds, rebase: { sourceTimeMs: rebase?.sourceTimeMs ?? sample.time, shifts } } };
+  }
 
   return { ...interval, support: { startOffsetMs, endOffsetMs, preciseBounds } };
 }

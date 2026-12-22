@@ -1469,6 +1469,19 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
   return support;
 }
 
+/** Stream-only generation can still precede the first summary evaluation. */
+export function hasSummaryCalculationState(activity: ActivityInterface): boolean {
+  return states.get(activity)?.lastTimerSupport !== undefined || !!generatedStatOwnership(activity)?.size;
+}
+
+/** A cache-only evaluation needs a timer association for subsequent edits,
+ * without committing a reconstruction or retiring observed event evidence. */
+export function recordTimerEvaluationSupport(activity: ActivityInterface): void {
+  const owner = state(activity);
+
+  owner.lastTimerSupport ??= activityTimerSupportKey(activity);
+}
+
 /** Standalone evaluation can persist generated NP/IF and score evidence. */
 export function recordTimerCalculation(activity: ActivityInterface, support: string): void {
   retireEditedTimerMetadata(activity.getAllEvents());

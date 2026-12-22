@@ -14,6 +14,8 @@ import { DataPause } from '../../data/data.pause';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { EventImporterFIT } from '../adapters/importers/fit/fit-importer';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { Stream } from '../../streams/stream';
 import { ActivityUtilities } from './activity.utilities';
 
 const field = (number: number, value: number, baseType = FitBaseType.Uint8) => ({ number, value, baseType,
@@ -156,4 +158,62 @@ describe('explicit calculated NP reevaluation', () => {
     power.setData(Array(power.getData().length).fill(0));
     expect(evaluate(activity).automatic).toMatchObject({ method: 'POWER', score: 0 });
   });
+});
+
+
+it.each([undefined, 222])('keeps normalized power and IF when initializing an evaluation cache after reopening (%s)', supplied => {
+  const activity = new Activity(new Date(0), new Date(31000), ActivityTypes.Cycling, new Creator('Synthetic'),
+    new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPower: 250 } } }));
+
+  for (const [type, value] of [[DataPower.type, 200], ['Speed', 3.5]] as const) activity.addStream(Stream.fromSamples(type,
+    Array.from({ length: 31 }, (_, second) => ({ time: second * 1000, value }))));
+
+  if (supplied !== undefined) activity.addStat(new DataPowerNormalized(supplied));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  expect(activity.getStat(DataPowerIntensityFactor.type)?.getValue()).toBeCloseTo((supplied ?? 200) / 250, 2);
+
+  for (const selection of [undefined, ['Speed'], ['Heart Rate'], [DataPower.type]]) {
+    const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), selection ? new ActivityParsingOptions({ streams: { includeTypes: selection } }) : undefined);
+
+    if (!(selected instanceof Activity)) throw new Error('Expected activity');
+
+    for (const result of [selected, selected.clone(), EventImporterJSON.getActivityFromJSON(selected.toJSON())]) {
+      const prior = result.toJSON(), np = result.getStat(DataPowerNormalized.type), factor = result.getStat(DataPowerIntensityFactor.type);
+      const cached = ActivityUtilities.getTrainingStressScoreEvaluations(result);
+      expect(result.getStat(DataPowerNormalized.type)).toBe(np);
+      expect(result.getStat(DataPowerIntensityFactor.type)).toBe(factor);
+      expect(result.toJSON()).toEqual(prior);
+      ActivityUtilities.evaluateTrainingStressScoreWithCalibration(result, { functionalThresholdPower: 250 });
+      expect(ActivityUtilities.getTrainingStressScoreEvaluations(result)).toBe(cached);
+      expect(result.toJSON()).toEqual(prior);
+
+      if (!result.hasStreamData(DataPower.type)) {
+        evaluate(result);
+        expect(result.getStat(DataPowerNormalized.type)).toBe(np);
+        expect(result.getStat(DataPowerIntensityFactor.type)).toBe(factor);
+      }
+    }
+  }
+});
+
+it('reads a reopened power result without writing summaries and still observes a held timer edit', () => {
+  const options = () => new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPower: 200 } } });
+  const source = new Activity(new Date(0), new Date(31000), ActivityTypes.Cycling, new Creator('Synthetic'), options());
+  source.addStream(Stream.fromSamples(DataPower.type, Array.from({ length: 31 }, (_, second) => ({ time: second * 1000, value: 200 }))));
+  source.addEvent(new DataStopEvent(31));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(source);
+  const activity = EventImporterJSON.getActivityFromJSON(source.toJSON());
+
+  if (!(activity instanceof Activity)) throw new Error('Expected activity');
+  activity.parseOptions = options();
+  const before = activity.toJSON();
+  const np = activity.getStat(DataPowerNormalized.type);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: 'POWER', score: 0.9 });
+  expect(activity.getStat(DataPowerNormalized.type)).toBe(np);
+  expect(activity.toJSON()).toEqual(before);
+  activity.getAllEvents()[0].setValue(29.9);
+  expect(activity.hasStaleCalculations()).toBe(true);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBeNull();
+  expect(evaluate(activity).automatic.score).toBeNull();
+  expect(activity.getStat(DataPowerNormalized.type)).toBeUndefined();
 });

@@ -10,7 +10,7 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { Stream } from '../../streams/stream';
 import { projectIntervalSupport } from '../../streams/stream-internal';
-import { shiftRecordingTime } from '../../streams/recording-clock';
+import { calculatedMeasurementInterval } from '../../streams/recording-clock';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { GradeCalculator } from './grade-calculator/grade-calculator';
 import { nativeExtremaWithin, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
@@ -96,7 +96,7 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
     if (previousEnd === start && (previousSpeedRun !== rate.run || previousGradeRun !== undefined && terrain && previousGradeRun !== terrain.run))
       discontinuities.push({ start, end: start });
     samples.push({ id: samples.length, time: start, value: adjusted, origin: 'calculated', validity: 'valid',
-      evidence: { interval: { direction: 'starting', durationMs: shiftRecordingTime(end, -start) } } });
+      evidence: { interval: calculatedMeasurementInterval({ start, end }, 'starting') } });
     previousEnd = end;
     previousSpeedRun = rate.run;
     previousGradeRun = terrain?.run;

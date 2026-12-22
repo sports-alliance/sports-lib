@@ -472,3 +472,32 @@ it('retains historic adjusted intervals when available speed and rebuilt grade o
   expect(grade(reopen(target), 'Grade Adjusted Speed')).toEqual(expected.map(([time, ...rest]) => [Number(time) + 2000.125, ...rest]));
   expect(grade(reopen(selected), 'Grade Adjusted Speed')).toEqual(expected.map(([time, ...rest]) => [Number(time) - 1000.125, ...rest]));
 });
+
+it.each([3, 9, 59])('preserves the exact adjacent adjusted-speed endpoint on a transferred %s Hz clock', frequency => {
+  const source = make(6), target = make(11);
+  const timing = { timestampPrecisionMs: 1, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: frequency } };
+
+  const rows = Array.from({ length: 6 * frequency }, (_, index) => ({ time: Math.round(index * 1000 / frequency), value: index === 1 ? 7 : 4,
+    evidence: { acquisitionPosition: index } }));
+
+  source.addStream(Stream.fromSamples('Speed', rows, timing));
+  source.addStream(Stream.fromSamples('Grade Smooth', rows.map(row => ({ ...row, value: 0 })), timing));
+  generate(source);
+  const selected = reopen(source, ['Speed', 'Grade Adjusted Speed']);
+  const boundary = (2000 * frequency + 2000) / frequency;
+
+  for (const delta of [-0.001, 0, 0.001]) {
+    const start = boundary + delta;
+    const lap = new Lap(new Date(Math.floor(start)), new Date(6000), Math.round(delta * 1000) + 2, LapTypes.Manual);
+    setRowBoundsOnClock(0, recordingTimeline(target), lap, { start, end: 6000 });
+    target.addLap(lap);
+  }
+
+  target.transferStreamsFrom(selected, { alignment: { offsetMs: 2000 } });
+
+  for (const result of [target, target.clone(), reopen(reopen(target))]) {
+    expect(result.getLaps().map(lap => lap.getStat('Maximum Speed')?.getValue())).toEqual([7, 4, 4]);
+    expect(result.getLaps().map(lap => lap.getStat('Maximum Grade Adjusted Speed')?.getValue())).toEqual([7, 4, 4]);
+    expect(result.getLaps().map(lap => lap.getStat<number>('Minimum Grade Adjusted Pace')?.getValue())).toEqual([1000 / 7, 250, 250]);
+  }
+});

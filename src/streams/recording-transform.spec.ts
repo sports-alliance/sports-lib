@@ -1,6 +1,6 @@
 import { Stream } from './stream';
 import { IBIStream } from './ibi-stream';
-import { acquisitionProjection, shiftRecordingTime } from './recording-clock';
+import { acquisitionProjection, calculatedMeasurementInterval, explicitMeasurementBounds, shiftRecordingTime } from './recording-clock';
 import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
 import { transformRecording } from './recording-transform';
 import { isNativeStream } from './stream-views';
@@ -283,4 +283,23 @@ it('preserves a shared timer endpoint through a shifted recording and native reo
   malformed.recording.timing.inheritedTimerStopsMs = [2000, 1000];
 
   expect(() => EventImporterJSON.getStreamFromJSON(malformed)).toThrow('Invalid inherited timer stops');
+});
+
+it.each(['starting', 'ending'] as const)('retains the two exact calculated %s interval positions through alignment and reopening', direction => {
+  const start = 0.30000000000000004, end = 1000.3;
+  const interval = calculatedMeasurementInterval({ start, end }, direction);
+
+  const source = Stream.fromSamples('Grade Adjusted Speed', [{ time: direction === 'starting' ? start : end,
+    origin: 'calculated', value: 4, evidence: { interval } }]);
+
+  const first = transformRecording(source, { shift: 2000 }, 5, 4000);
+  const second = transformRecording(first, { shift: 0.125 }, 5, 4000);
+  const reopened = EventImporterJSON.getStreamFromJSON(JSON.parse(JSON.stringify(second.toJSON({ format: 'native' }))));
+
+  for (const [stream, offsets] of [[source, []], [first, [2000]], [second, [2000, 0.125]], [reopened, [2000, 0.125]]] as const) {
+    if (!isNativeStream(stream)) throw new Error('Expected native recording');
+    const expected = { start: offsets.reduce(shiftRecordingTime, start), end: offsets.reduce(shiftRecordingTime, end) };
+
+    expect(explicitMeasurementBounds(stream.getSamples()[0])).toEqual(expected);
+  }
 });

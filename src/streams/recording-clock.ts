@@ -1,4 +1,4 @@
-import type { NativeSample, NativeTimingEvidence } from './native-stream';
+import type { NativeSample, NativeTimingEvidence, SampleEvidence } from './native-stream';
 import { exactRatioAsNumber } from './exact-rational';
 
 /** Supported native recording size and maximum single lifecycle shift. */
@@ -179,6 +179,47 @@ export function explicitMeasurementBounds(sample: Pick<NativeSample, 'time' | 'e
     { start: time, end: acquisitionTimeAt(clock, position + 1) } : { start: acquisitionTimeAt(clock, position - 1), end: time };
 
   return { start: shiftRecordingTime(time, offset), end: shiftRecordingTime(time, offset + interval.durationMs) };
+}
+
+/** The next binary64 position in the requested direction, used only to
+ * enclose an already established exact calculated support bound. */
+function adjacentRecordingNumber(value: number, increasing: boolean): number {
+  if (value === 0) return increasing ? Number.MIN_VALUE : -Number.MIN_VALUE;
+  const number = new Float64Array([value]), bits = new BigUint64Array(number.buffer);
+
+  bits[0] += (value > 0) === increasing ? BigInt(1) : BigInt(-1);
+
+  return number[0];
+}
+
+/** A calculated interval is owned by its two resolved positions. Its relative
+ * duration may need a different representation after alignment. If the two
+ * positions cannot round-trip through a duration, keep exact support within an
+ * enclosing duration instead of extending or shortening the calculation. */
+export function calculatedMeasurementInterval(bounds: { start: number; end: number }, direction: 'starting' | 'ending',
+  anchor = direction === 'starting' ? bounds.start : bounds.end, retainedDuration?: number): NonNullable<SampleEvidence['interval']> {
+  const { start, end } = bounds, sign = direction === 'starting' ? 1 : -1;
+  const edge = direction === 'starting' ? end : start;
+  const startOffsetMs = shiftRecordingTime(start, -anchor), endOffsetMs = shiftRecordingTime(end, -anchor);
+  let durationMs = Math.max(retainedDuration ?? 0, direction === 'starting' ? endOffsetMs : -startOffsetMs);
+
+  let represented = shiftRecordingTime(anchor, sign * durationMs);
+
+  if (sign * (represented - edge) < 0) {
+    durationMs = Math.max(durationMs, Math.abs(edge - anchor));
+    represented = shiftRecordingTime(anchor, sign * durationMs);
+
+    if (sign * (represented - edge) < 0) {
+      const outer = adjacentRecordingNumber(edge, sign > 0);
+      durationMs = Math.max(adjacentRecordingNumber(durationMs, true), Math.abs(outer - anchor), Math.abs(shiftRecordingTime(outer, -anchor)));
+      represented = shiftRecordingTime(anchor, sign * durationMs);
+    }
+  }
+
+  if (represented === edge && anchor === (direction === 'starting' ? start : end)) return { direction, durationMs };
+  const preciseBounds = shiftRecordingTime(anchor, startOffsetMs) !== start || shiftRecordingTime(anchor, endOffsetMs) !== end ? { start, end } : undefined;
+
+  return { direction, durationMs, support: { startOffsetMs, endOffsetMs, preciseBounds } };
 }
 
 /** A clipped acquisition interval may extend beyond the observation's raw

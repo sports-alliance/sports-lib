@@ -14,7 +14,7 @@ import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import type { NativeRecordingBreak, NativeSample } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
+import { calculatedMeasurementInterval, explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
 import { isNativeStream, projectIntervalSupport } from '../../streams/stream-internal';
 import { medianFilter } from './helpers';
 import { LowPassFilter } from './grade-calculator/low-pass-filter';
@@ -197,7 +197,7 @@ function terrainGrades(altitude: TerrainInputs, distance: NativeDistanceRecordin
       const end = pairs[index + 1].time, periodMs = shiftRecordingTime(end, -time);
 
       const sample: NativeSample = { id, time, value: grade, validity: 'valid', origin: 'calculated',
-        evidence: { interval: { direction: 'starting', durationMs: periodMs } } };
+        evidence: { interval: calculatedMeasurementInterval({ start: time, end }, 'starting') } };
 
       raw.push({ start: time, end, sample, periodMs, run });
 

@@ -1,4 +1,4 @@
-import { acquisitionProjection, acquisitionSourceTime, acquisitionTimeAt, explicitMeasurementBounds, retainedSupportUsesAcquisitionClock, shiftRecordingTime } from './recording-clock';
+import { acquisitionProjection, acquisitionSourceTime, acquisitionTimeAt, calculatedMeasurementInterval, explicitMeasurementBounds, retainedSupportUsesAcquisitionClock, shiftRecordingTime } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataHeartRate } from '../data/data.heart-rate';
@@ -144,7 +144,12 @@ function retainedInterval(sample: NativeSample, transform: RecordingTransform, c
   const { window, shift } = transform;
   const { projection, sourceTiming, targetTiming, extent, pointAnchor } = context;
 
-  if (!interval || !window && !interval.support || !window && shift === 0) return interval;
+  if (!interval) return undefined;
+
+  const calculated = sample.origin === 'calculated' && !sourceTiming?.acquisitionClock &&
+    !isLengthDerivedSample(sample.origin, sample.evidence, sourceTiming?.sourceId) && shift !== 0;
+
+  if (!window && !interval.support && !calculated || !window && shift === 0) return interval;
 
   const bounds = explicitMeasurementBounds(sample, projection?.agrees ? projection.expected : sample.time,
     projection?.agrees ? projection.position : undefined, sourceTiming?.acquisitionClock)!;
@@ -156,8 +161,16 @@ function retainedInterval(sample: NativeSample, transform: RecordingTransform, c
     left = right = pointAnchor;
   }
 
-  if (left === bounds.start && right === bounds.end && (!interval.support || shift === 0)) return interval;
+  if (!calculated && left === bounds.start && right === bounds.end && (!interval.support || shift === 0)) return interval;
   const anchor = shiftRecordingTime(sample.time, shift);
+
+  if (calculated) {
+    const shifted = { start: shiftRecordingTime(left, shift), end: shiftRecordingTime(right, shift) };
+    const retained = interval.support || left !== bounds.start || right !== bounds.end || shifted.start === shifted.end;
+
+    return calculatedMeasurementInterval(shifted, interval.direction, anchor, retained ? interval.durationMs : undefined);
+  }
+
   let acquisition = projection ?? acquisitionProjection(sample, sourceTiming, true);
   const originalEvidence = { ...sample.evidence, interval: { ...interval, support: undefined } };
 

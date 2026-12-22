@@ -13,7 +13,7 @@ import type { NativeSample, SampleId } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { projectIntervalSupport } from '../../streams/stream-internal';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
-import { exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
+import { calculatedMeasurementInterval, exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import type { MovementCrop, RecordingWindow } from '../../streams/recording-transform';
 import { hasLengthDistance, nativeMovementInputs, nativeMovementSources } from './native-movement-source';
 import { coordinateRecording, nativeMovementStream, resolvedMovementSamples, withinSource, type CoordinateRecording, type NativeMovementStream } from './native-movement-clock';
@@ -454,7 +454,7 @@ function speedFromSteps(steps: readonly MovementStep[], sourceId: string, range:
     const value = step.meters / secondsFromMilliseconds(durationMs);
 
     return Number.isFinite(value) && value >= 0 ? [{ id: step.id, time: step.end, value, origin: 'calculated', validity: 'valid',
-      evidence: { interval: { direction: 'ending', durationMs } } }] : [];
+      evidence: { interval: calculatedMeasurementInterval(step, 'ending') } }] : [];
   });
 
   return Stream.fromImportedSamples(DataSpeed.type, samples, { sourceId, activityBounds: range, discontinuities: discontinuities.length ? discontinuities : undefined },

@@ -63,23 +63,9 @@ export function visitTerrainOverlap<S extends RecordingWindow>(speed: readonly S
   }
 }
 
-export function hasTerrainOverlap(speed: readonly RecordingWindow[], grade: readonly NativeMeasurementInterval[], range: RecordingWindow): boolean {
-  let supported = false;
-
-  visitTerrainOverlap(speed, [grade], (_rate, start, end, terrain) => {
-    if (terrain && Math.max(start, range.start) < Math.min(end, range.end)) {
-      supported = true;
-
-      return false;
-    }
-  });
-
-  return supported;
-}
-
 /** Grade-adjusted display speed uses the existing speed estimator, distinct
  * from graded running cost in training stress. Every piece has native support. */
-export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed: StreamInterface, grade: StreamInterface): Stream {
+export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed: StreamInterface, grade: StreamInterface) {
   const active = activeRecordingSegments(activity);
   const rates = terrainMeasurementTiming(activity, speed, active), grades = terrainMeasurementTiming(activity, grade, active);
   const samples: NativeSample[] = [], discontinuities: NativeRecordingBreak[] = [];
@@ -105,18 +91,24 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
   const bounds = recordingTimeline(activity), length = compatibilityGridLength(activity.startDate, activity.endDate);
   const projectionEnd = Math.max(bounds.end + 1, +activity.endDate - +activity.startDate + 1);
 
-  return Stream.fromImportedSamples(DataGradeAdjustedSpeed.type, samples, { activityBounds: bounds, discontinuities: discontinuities.length ? discontinuities : undefined },
+  const stream = Stream.fromImportedSamples(DataGradeAdjustedSpeed.type, samples, { activityBounds: bounds, discontinuities: discontinuities.length ? discontinuities : undefined },
     length, undefined, undefined, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
+
+  return { stream, supported: samples.length > 0 };
 }
 
 /** Resolve native terrain summaries once from the same interval ownership as
  * their generation. Each lap then clips these intervals to its exact bounds. */
-export function nativeTerrainTimings(activity: ActivityInterface, active?: readonly RecordingWindow[]): ReadonlyMap<string, NativeMeasurementTiming> {
+export function nativeTerrainTimings(activity: ActivityInterface, { active, adjustedActive }: {
+  active?: readonly RecordingWindow[]; adjustedActive?: readonly RecordingWindow[];
+} = {}): ReadonlyMap<string, NativeMeasurementTiming> {
   const streams = activity.getAllStreams(), timings = new Map<string, NativeMeasurementTiming>();
   const grade = streams.find(stream => stream.type === DataGradeSmooth.type) ?? streams.find(stream => stream.type === DataGrade.type);
   const adjusted = streams.find(stream => stream.type === DataGradeAdjustedSpeed.type);
 
-  for (const stream of [grade, adjusted]) if (stream && hasNativeRecording(stream)) timings.set(stream.type, terrainMeasurementTiming(activity, stream, active));
+  if (grade && hasNativeRecording(grade)) timings.set(grade.type, terrainMeasurementTiming(activity, grade, active));
+
+  if (adjusted && hasNativeRecording(adjusted)) timings.set(adjusted.type, terrainMeasurementTiming(activity, adjusted, adjustedActive ?? active));
 
   return timings;
 }

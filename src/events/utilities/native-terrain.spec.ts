@@ -639,3 +639,56 @@ it.each(['Latitude', 'Distance'])('retains detached adjusted intervals when a pa
     expect(result.getStat('Average Grade Adjusted Speed')?.getValue()).toBe(sequential.getStat('Average Grade Adjusted Speed')?.getValue());
   }
 });
+
+it.each([1, 4])('rebuilds calculated speed and grade adjustments on the receiving clock at %s Hz', frequency => {
+  const source = make(6), rows = Array.from({ length: 6 * frequency + 1 }, (_, index) => ({ time: index * 1000 / frequency, value: 3 * index / frequency }));
+  source.addStream(Stream.fromSamples('Distance', rows));
+  source.addStream(Stream.fromSamples('Grade Smooth', rows.map(row => ({ time: row.time, value: row.time >= 1000 && row.time < 2000 ? 10 : 0 }))));
+  generate(source);
+  const donor = source.toJSON(), early = make(11), late = make(11), fresh = make(11);
+  const pause = (activity: Activity) => activity.setAllEvents([new DataStopEvent(3.250125), new DataStartEvent(4.750125)]);
+  pause(early);
+  early.transferStreamsFrom(source, { alignment: { offsetMs: 2000 } });
+  late.transferStreamsFrom(source, { alignment: { offsetMs: 2000 } });
+  late.editAndRecalculate(() => pause(late));
+  pause(fresh);
+
+  for (const type of ['Distance', 'Grade Smooth']) fresh.addStream(Stream.fromSamples(type, samples(source, type).map(row => ({ time: row.time + 2000, value: row.value }))));
+  generate(fresh);
+  expect(source.toJSON()).toEqual(donor);
+
+  for (const result of [early, late, reopen(early), reopen(late)]) {
+    expect(result.getStat('Moving time')?.getValue()).toBe(fresh.getStat('Moving time')?.getValue());
+    expect(result.getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(fresh.getStat('Maximum Grade Adjusted Speed')?.getValue());
+    expect(grade(result, 'Speed')).toEqual(grade(fresh, 'Speed'));
+    expect(grade(result, 'Grade Adjusted Speed')).toEqual(grade(fresh, 'Grade Adjusted Speed'));
+    expect(result.hasStaleCalculations()).toBe(false);
+  }
+});
+
+it.each([true, false])('withholds calculated rate summaries without complete displacement and retains detached grade=%s', retainGrade => {
+  const source = make(6), rows = counter(6).map(({ time }, index) => ({ time, value: index * 3 }));
+  source.addStream(Stream.fromSamples('Distance', rows));
+  source.addStream(Stream.fromSamples('Grade Smooth', rows.map(row => ({ time: row.time, value: 10 }))));
+  generate(source);
+  const types = ['Distance', 'Speed', 'Grade Adjusted Speed'];
+
+  if (retainGrade) types.push('Grade Smooth');
+  const leg = reopen(source, types), pre = make(11), post = make(11);
+  const pause = (activity: Activity) => activity.setAllEvents([new DataStopEvent(2.125), new DataStartEvent(7.875)]);
+  pause(pre);
+  pre.transferStreamsFrom(leg, { alignment: { offsetMs: 2000 } });
+  post.transferStreamsFrom(leg, { alignment: { offsetMs: 2000 } });
+  post.editAndRecalculate(() => pause(post));
+
+  for (const result of [pre, post, reopen(pre), reopen(post)]) {
+    expect(result.hasStreamData('Speed')).toBe(false);
+    expect(result.getStat('Moving time')).toBeUndefined();
+    expect(result.getStat('Average Grade Adjusted Speed')).toBeUndefined();
+    expect(result.getStat('Maximum Grade Adjusted Speed')).toBeUndefined();
+    expect(result.hasStreamData('Grade Adjusted Speed')).toBe(!retainGrade);
+    result.editAndRecalculate(() => result.setAllEvents([]));
+    expect(result.getStat('Moving time')?.getValue()).toBe(6);
+    expect(result.getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(4.41);
+  }
+});

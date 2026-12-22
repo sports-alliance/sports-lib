@@ -21,7 +21,7 @@ import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } fro
 import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
-import { generateNativeMovement, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
+import { generateNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
 import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
@@ -326,7 +326,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementRate, hasGeneratedGradeAdjustedOutput } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -1050,7 +1050,7 @@ export class ActivityUtilities {
     if (!isEditingRecalculation(activity) || pendingRecordingChanges(activity).has(DataPower.type) || pendingRecordingChanges(activity).has(DataTimerTime.type)) this.invalidateCalculatedPower(activity);
     const geographicPolicy = prepareGeographicCalculation(activity);
     const needDistance = !activity.getStat(DataDistance.type) || activity.getLaps().some(lap => !lap.getStat(DataDistance.type));
-    const generatedDistance = this.generateMissingStreamsInternal(activity, needDistance, geographicPolicy);
+    const generatedMovement = this.generateMissingStreamsInternal(activity, needDistance, geographicPolicy);
 
     this.fixAbnormalStreamData(activity);
     const power = activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null;
@@ -1058,12 +1058,13 @@ export class ActivityUtilities {
     const needHeartRateAverage = !activity.getStat(DataHeartRateAvg.type) || activity.getLaps().some(lap => !lap.getStat(DataHeartRateAvg.type));
     const heart = heartRateRecording(activity, needHeartRateAverage, power?.active);
     const speed = nativeSpeedRecording(activity, power?.active ?? heart?.active);
-    const distance = needDistance ? generatedDistance ?? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null;
+    const distance = needDistance ? generatedMovement.distance ?? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null;
 
     if (needDistance && !activity.hasStreamData(DataDistance.type) && distance?.geographic && distance.steps.length)
       recordGeographicCalculation(activity, geographicPolicy, [DataDistance.type]);
     const clock = recordingTimeline(activity);
-    const terrain = nativeTerrainTimings(activity, power?.active ?? heart?.active);
+    const adjustedWithoutRate = generatedMovement.rateSupported === false && isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
+    const terrain = nativeTerrainTimings(activity, { active: power?.active ?? heart?.active, adjustedActive: adjustedWithoutRate ? [] : undefined });
     this.generateMissingStatsForActivity(activity, power, heart, speed, distance, terrainSummaries(terrain, clock));
     hydrateMissingSpeedDerivedStats(activity);
 
@@ -1250,9 +1251,9 @@ export class ActivityUtilities {
     trackActivityGeneration(activity, () => withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsInternal(activity))));
   }
 
-  private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false, geographicPolicy = prepareGeographicCalculation(activity)): NativeDistanceRecording | null {
+  private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false, geographicPolicy = prepareGeographicCalculation(activity)): NativeMovementGeneration {
     // Compute missing streams and share the selected displacement calculation.
-    const distance = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy);
+    const movement = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy);
 
     // Always include derived base streams (like Pace), but conditionally include unit variants
     const includeUnitVariants = !activity.parseOptions || activity.parseOptions.generateUnitStreams;
@@ -1264,7 +1265,7 @@ export class ActivityUtilities {
       })
     );
 
-    return distance;
+    return movement;
   }
 
   /** Aggregates child summaries; timer/elapsed/moving totals require finite nonnegative values on every leg.
@@ -3646,8 +3647,12 @@ export class ActivityUtilities {
     })));
   }
 
-  private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false, geographicPolicy: GeographicSmoothing = prepareGeographicCalculation(activity)): NativeDistanceRecording | null {
+  private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false, geographicPolicy: GeographicSmoothing = prepareGeographicCalculation(activity)): NativeMovementGeneration {
     const gradeRequested = terrainGradeEnabled(activity) && !activity.hasStreamData(DataGrade.type);
+    const hasAdjusted = activity.hasStreamData(DataGradeAdjustedSpeed.type);
+    const suppliedAdjustment = hasAdjusted && !isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
+    const retainedAdjustment = !suppliedAdjustment && hasGeneratedGradeAdjustedOutput(activity);
+    const priorInputs = retainedAdjustment ? activity.getAllStreams().filter(stream => stream.type === DataSpeed.type || stream.type === DataGradeSmooth.type) : undefined;
 
     const terrain = gradeRequested ? nativeTerrainInputs(activity, isGeneratedActivityStream(activity, DataAltitudeSmooth.type)) : undefined;
 
@@ -3716,17 +3721,31 @@ export class ActivityUtilities {
       }
     }
 
-    // Get a grade adjusted speed (applies to running and cycling-like activity groups)
-    if (
-      gradeAdjustedSpeedEligible(activity) &&
-      !activity.hasStreamData(DataGradeAdjustedSpeed.type) &&
-      this.canGenerateDerivedStream(activity, DataGradeAdjustedSpeed.type)
-    ) {
-      const speed = activity.getAllStreams().find(stream => stream.type === DataSpeed.type)!;
-      const grade = activity.getAllStreams().find(stream => stream.type === DataGradeSmooth.type) ||
-        activity.getAllStreams().find(stream => stream.type === DataGrade.type);
+    // A present counter or geographic source can disprove a historical
+    // adjustment by establishing that no complete displacement survives.
+    if (movement.rateSupported === false && retainedAdjustment && activity.hasStreamData(DataGradeSmooth.type)) retireGeneratedMovementRate(activity, DataGradeAdjustedSpeed.type);
 
-      if (grade) activity.addStream(hasNativeRecording(speed) || hasNativeRecording(grade) ? nativeAdjustedSpeedFromGrade(activity, speed, grade) : adjustedSpeedFromGrade(speed, grade));
+    // Get a grade adjusted speed (applies to running and cycling-like activity groups)
+    if (gradeAdjustedSpeedEligible(activity) && !suppliedAdjustment &&
+      this.canGenerateDerivedStream(activity, DataGradeAdjustedSpeed.type)) {
+      const speed = activity.getStream(DataSpeed.type), grade = activity.getStream(DataGradeSmooth.type);
+
+      const refresh = retainedAdjustment && (!hasAdjusted || pendingRecordingChanges(activity).has(DataTimerTime.type) ||
+        !priorInputs?.includes(speed) || !priorInputs?.includes(grade));
+
+      if (!retainedAdjustment || refresh) {
+        const candidate = hasNativeRecording(speed) || hasNativeRecording(grade) ? nativeAdjustedSpeedFromGrade(activity, speed, grade) : undefined;
+        const adjusted = candidate?.stream ?? adjustedSpeedFromGrade(speed, grade);
+
+        const supported = candidate?.supported ?? recordedGrid(adjusted).some(Number.isFinite);
+        const originalGrade = priorInputs?.includes(grade) && !isGeneratedActivityStream(activity, DataGradeSmooth.type);
+
+        if (!retainedAdjustment) activity.addStream(adjusted);
+        else if (supported || originalGrade) {
+          retireGeneratedMovementRate(activity, DataGradeAdjustedSpeed.type);
+          activity.addStream(adjusted);
+        }
+      }
     }
 
     // Derive each side from paired observations only. Keep every time slot explicit,
@@ -3763,7 +3782,7 @@ export class ActivityUtilities {
       activity.addStream(rightStanceBalanceTimeStream);
     }
 
-    return movement.distance;
+    return movement;
   }
 
   /**

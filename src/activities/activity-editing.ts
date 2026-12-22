@@ -15,7 +15,6 @@ import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { powerIntervals } from '../events/utilities/power-intervals';
 import { rollingTimerStopsChanged } from '../events/utilities/normalized-intervals';
 import { runningPaceSupport } from '../events/utilities/native-running-pace';
-import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
 import { hasNativeRecording, isInternalStream, isNativeStream } from '../streams/stream-views';
@@ -490,7 +489,7 @@ export function croppedMovementOutputs(activity: ActivityInterface,
       throw new RangeError('Cropping movement support requires an original native speed source');
   }
 
-  const replaceStreams = new Set([...owner.generatedStreams].filter(type => [...replacements].some(family => dependentMovementStream(family, type))));
+  const replaceStreams = new Set([...owner.generatedStreams].filter(type => !isGradeAdjustedOutput(type) && [...replacements].some(family => dependentMovementStream(family, type))));
 
   return { replaceStreams, refreshFamilies, retainFamilies };
 }
@@ -504,6 +503,33 @@ function invalidateMovementSummaries(targets: readonly StatsClassInterface[], { 
   for (const target of targets) for (const type of affected) {
     if (!retainedMovementStat(type, retainFamilies, target === separateMovingTime)) removeGeneratedStat(target, type);
   }
+}
+
+export function hasGeneratedGradeAdjustedOutput(activity: ActivityInterface): boolean {
+  for (const type of states.get(activity)?.generatedStreams ?? []) if (isGradeAdjustedOutput(type)) return true;
+
+  return false;
+}
+
+/** Retire a reassessed calculated rate group. Supplied rates and statistics
+ * retain authority over their own values. */
+export function retireGeneratedMovementRate(activity: ActivityInterface, type: string): void {
+  const owner = state(activity), adjusted = isGradeAdjustedOutput(type);
+
+  for (const stream of activity.getAllStreams()) {
+    if (owner.generatedStreams.has(stream.type) && dependentMovementStream(DataSpeed.type, stream.type) &&
+      isGradeAdjustedOutput(stream.type) === adjusted) activity.removeStream(stream);
+  }
+
+  const fields = movementSummaryFields(DataSpeed.type).filter(type => isGradeAdjustedOutput(type) === adjusted);
+
+  for (const target of [activity, ...activity.getLaps(), ...parents(activity)]) for (const type of fields) removeGeneratedStat(target, type);
+}
+
+/** The incoming recording has different effective timer support, even
+ * when the receiving activity's own timer events have not changed. */
+export function markTransferredSupportChange(activity: ActivityInterface): void {
+  state(activity).changed.add(DataTimerTime.type);
 }
 
 /** A crop also replaces generated summaries on complete retained laps. */
@@ -572,18 +598,10 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     if ((!hasAltitude || !hasDistance) && !disposingInput) throw new RangeError('Changing terrain support requires the original altitude and distance recording');
   }
 
-  // A timer change clips the original adjusted intervals even when selection
-  // omitted the grade source. Only discard them if genuine new terrain and
-  // speed support can replace them, or an actual input was edited.
-  let retainedAdjusted: readonly StreamInterface[] | undefined;
-
-  if (timingChanged && owner.generatedStreams.has(DataGradeAdjustedSpeed.type) &&
-    activity.getAllStreams().some(stream => stream.type === DataGradeAdjustedSpeed.type && hasNativeRecording(stream)) && !editedAdjustment()) {
-    const plan = terrainRegenerationPlan(activity, activity.getAllStreams(), recordingTimeline(activity), { timerEdited: true,
-      isGenerated: type => owner.generatedStreams.has(type), hasDetachedSpeed: () => retainMovement.includes(DataSpeed.type) });
-
-    retainedAdjusted = plan.adjusted.filter(stream => !plan.replacements.has(stream));
-  }
+  // Keep the historical intervals until actual receiving speed and grade
+  // can replace them. Their summaries are refreshed on the edited support.
+  const retainAdjusted = timingChanged && owner.generatedStreams.has(DataGradeAdjustedSpeed.type) &&
+    activity.getAllStreams().some(stream => stream.type === DataGradeAdjustedSpeed.type && hasNativeRecording(stream)) && !editedAdjustment();
 
   owner.movement = editedMovementOwnership(owner, movement, attached, sourceChanges, before);
 
@@ -599,7 +617,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
       if (!owner.generatedStreams.has(type) || !affected.types.has(type) && !isAffectedGeneratedStat(type, affected)) continue;
 
-      if (!changes.has(type) && (retainedAdjusted?.includes(stream) || !isGradeAdjustedOutput(type) && retainMovement.some(source => dependentMovementStream(source, type)))) continue;
+      if (!changes.has(type) && (retainAdjusted && isGradeAdjustedOutput(type) || !isGradeAdjustedOutput(type) && retainMovement.some(source => dependentMovementStream(source, type)))) continue;
 
       if (!changes.has(type)) activity.removeStream(stream);
       owner.generatedStreams.delete(type);

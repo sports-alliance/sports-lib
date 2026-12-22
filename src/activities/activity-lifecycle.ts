@@ -5,7 +5,7 @@ import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import type { NativeRecordingBreak } from '../streams/native-stream';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, retainsMovementOutput, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, markTransferredSupportChange, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -13,11 +13,11 @@ import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fi
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
 import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
-import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoints, locatedTimerStops } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoints, locatedTimerStops, recordingSupportKey } from './active-recording-timeline';
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
 import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
-import { DataSpeed } from '../data/data.speed';
+import { clipMeasurementWindow } from '../events/utilities/native-measurement-support';
 import { hasSupportedCounterMovement } from '../events/utilities/native-movement-intervals';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
 import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
@@ -324,8 +324,7 @@ function timeProjectionEnd(duration: number): number {
 
 function terrainRegenerationStreams(activity: ActivityInterface, streams: readonly StreamInterface[], bounds: RecordingWindow,
   receiver?: { activity: ActivityInterface; active: readonly RecordingWindow[] }): readonly StreamInterface[] {
-  const { replacements } = terrainRegenerationPlan(activity, streams, bounds, { receiver,
-    isGenerated: type => isGeneratedActivityStream(activity, type), hasDetachedSpeed: () => retainsMovementOutput(activity, DataSpeed.type) });
+  const replacements = terrainRegenerationPlan(activity, streams, bounds, { receiver, isGenerated: type => isGeneratedActivityStream(activity, type) });
 
   return replacements.size ? streams.filter(stream => !replacements.has(stream)) : streams;
 }
@@ -580,8 +579,13 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
 
   const onSourceClock = (range: RecordingWindow): RecordingWindow => ({ start: shiftRecordingTime(range.start, -shift), end: shiftRecordingTime(range.end, -shift) });
 
+  const sourceActive = whole ? [] : activeRecordingSegments(source);
+  const targetActive = whole ? [] : activeRecordingSegments(target).map(onSourceClock);
+  const receivingActive = sourceActive.flatMap(segment => clipMeasurementWindow(segment, targetActive));
+  const changedSupport = !whole && recordingSupportKey(sourceActive) !== recordingSupportKey(receivingActive);
+
   const originals = whole ? source.getAllStreams() : terrainRegenerationStreams(source, source.getAllStreams(),
-    onSourceClock(to), { activity: target, active: activeRecordingSegments(target).map(onSourceClock) });
+    onSourceClock(to), { activity: target, active: receivingActive });
 
   if (new Set(originals.map(stream => stream.type)).size !== originals.length) throw new Error('Duplicate transferred stream type');
   const length = Math.ceil(to.end / 1000) + 1;
@@ -615,6 +619,8 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
     }
   }, () => {
     evidence.restore(target, to.end, false, whole);
+
+    if (changedSupport) markTransferredSupportChange(target);
 
     if (whole) {
       preserveClosingDisplay(originals, target, Math.round(to.end / 1000));

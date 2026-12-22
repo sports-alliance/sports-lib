@@ -1,18 +1,15 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
-import { activeRecordingSegments, recordingSupportKey } from '../../activities/active-recording-timeline';
+import { activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { compatibilityGridLength, recordingTimeline } from '../../activities/activity-recording-timeline';
 import { DataAltitude } from '../../data/data.altitude';
 import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
-import { DataSpeed } from '../../data/data.speed';
 import { DataDistance } from '../../data/data.distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { DataGrade } from '../../data/data.grade';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import type { StreamInterface } from '../../streams/stream.interface';
-import { affectedStreamAndStatTypes } from '../../activities/activity-edit-dependencies';
-import { isGradeAdjustedOutput } from '../../activities/activity-movement-families';
 import type { NativeRecordingBreak, NativeSample } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
@@ -22,10 +19,9 @@ import { medianFilter } from './helpers';
 import { LowPassFilter } from './grade-calculator/low-pass-filter';
 import { visitTerrainGrade } from './distance-intervals';
 import { nativeTerrainDistanceRecording } from './native-movement';
-import { hasTerrainOverlap, terrainMeasurementTiming } from './native-terrain-overlap';
 import type { NativeMeasurementInterval } from './native-measurement-timing';
 import { CompensatedSum } from './compensated-sum';
-import { clipMeasurementWindow, inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
+import { inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
 import { continuousMovement, cumulativeSteps, movementEndpoints, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
 import { nativeMovementRecording, sourceExtents, withinSource, type NativeMovementStream } from './native-movement-clock';
 import type { Endpoint } from './native-coordinate-rows';
@@ -176,6 +172,12 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
   flush();
 }
 
+/** Pair sections are monotonic in distance. A positive first-to-last
+ * displacement is equivalent to an eligible positive grade look-ahead. */
+function hasPairedDisplacement(pairs: readonly TerrainPair[]): boolean {
+  return pairs.length > 1 && pairs[pairs.length - 1].distance > pairs[0].distance;
+}
+
 interface TerrainGrades {
   raw: NativeMeasurementInterval[];
   smooth: NativeMeasurementInterval[];
@@ -188,6 +190,10 @@ function terrainGrades(altitude: TerrainInputs, distance: NativeDistanceRecordin
   let run = 0;
 
   visitTerrainPairs(altitude.source, distance, active, pairs => {
+    const section = run++;
+
+    if (!hasPairedDisplacement(pairs)) return;
+
     if (altitude.smooth) {
       const heights = smoothTerrainAltitude(pairs.map(point => point.altitude));
 
@@ -201,80 +207,44 @@ function terrainGrades(altitude: TerrainInputs, distance: NativeDistanceRecordin
       const sample: NativeSample = { id, time, value: grade, validity: 'valid', origin: 'calculated',
         evidence: { interval: calculatedMeasurementInterval({ start: time, end }, 'starting') } };
 
-      raw.push({ start: time, end, sample, periodMs, run });
+      raw.push({ start: time, end, sample, periodMs, run: section });
 
-      if (smoothGrade) smooth.push({ start: time, end, sample: { ...sample, value: filtered }, periodMs, run });
+      if (smoothGrade) smooth.push({ start: time, end, sample: { ...sample, value: filtered }, periodMs, run: section });
     });
-    run++;
   });
 
   return { raw, smooth };
 }
 
-/** A valid paired grade alone cannot replace retained adjusted speed. Require
- * real overlap with the receiving recording's eligible speed support. */
-function nativeTerrainReplacementSupport(activity: ActivityInterface, terrain: TerrainInputs, bounds: RecordingWindow,
-  active: readonly RecordingWindow[], adjustment?: { speed?: StreamInterface }) {
+interface TerrainRegenerationOptions {
+  isGenerated: (type: string) => boolean;
+  receiver?: { activity: ActivityInterface; active: readonly RecordingWindow[] };
+}
+
+/** A changed window changes the filter and look-ahead context. Only replace
+ * generated grade with available paired terrain. Adjustments are reconciled
+ * after the receiving activity has generated its actual rate and grade. */
+export function terrainRegenerationPlan(activity: ActivityInterface, streams: readonly StreamInterface[], bounds: RecordingWindow,
+  { isGenerated, receiver }: TerrainRegenerationOptions): ReadonlySet<StreamInterface> {
+  const receiving = receiver?.activity ?? activity;
+  const grade = streams.find(stream => stream.type === DataGrade.type);
+  const terrain = terrainGradeEnabled(receiving) && (!grade || isGenerated(grade.type)) ? nativeTerrainInputs(activity, isGenerated(DataAltitudeSmooth.type)) : undefined;
+  const refreshSmooth = !!receiving.parseOptions?.streams?.smooth?.gradeSmooth;
+  const generated = streams.filter(stream => (stream.type === DataGrade.type || refreshSmooth && stream.type === DataGradeSmooth.type) && isGenerated(stream.type));
+
+  if (!terrain || !generated.length) return new Set();
+  const active = receiver?.active ?? activeRecordingSegments(activity);
+
   const distance = terrain.legacyDistance ? { steps: cumulativeSteps(terrain.legacyDistance, active).steps, bounds, geographic: false } :
     nativeTerrainDistanceRecording(activity, active);
 
-  if (!distance) return { grade: false, adjusted: false };
-  const { raw } = terrainGrades(terrain, { ...distance, bounds }, active, false);
+  let supported = false;
 
-  if (!raw.length || !adjustment) return { grade: raw.length > 0, adjusted: false };
-  const support: readonly RecordingWindow[] = adjustment.speed ? terrainMeasurementTiming(activity, adjustment.speed, active).intervals : distance.steps;
+  if (distance) visitTerrainPairs(terrain.source, { ...distance, bounds }, active, pairs => {
+    supported ||= hasPairedDisplacement(pairs);
+  });
 
-  return { grade: true, adjusted: hasTerrainOverlap(support, raw, bounds) };
-}
-
-interface TerrainRegenerationOptions {
-  isGenerated: (type: string) => boolean;
-  hasDetachedSpeed: () => boolean;
-  receiver?: { activity: ActivityInterface; active: readonly RecordingWindow[] };
-  timerEdited?: boolean;
-}
-
-/** A changed window changes the filter and look-ahead context. Discard
- * generated terrain only when its input recording is still available. */
-export function terrainRegenerationPlan(activity: ActivityInterface, streams: readonly StreamInterface[], bounds: RecordingWindow,
-  { isGenerated, hasDetachedSpeed, receiver, timerEdited = false }: TerrainRegenerationOptions) {
-  const receiving = receiver?.activity ?? activity;
-  const grade = streams.find(stream => stream.type === DataGrade.type);
-  const smooth = streams.find(stream => stream.type === DataGradeSmooth.type);
-  const speed = streams.find(stream => stream.type === DataSpeed.type && (!timerEdited || !isGenerated(stream.type)));
-  const terrain = terrainGradeEnabled(receiving) && (!grade || isGenerated(grade.type)) ? nativeTerrainInputs(activity, isGenerated(DataAltitudeSmooth.type)) : undefined;
-  const dependencies = affectedStreamAndStatTypes(new Set([DataGrade.type])).types;
-  const generated = streams.filter(stream => dependencies.has(stream.type) && isGenerated(stream.type));
-  const adjusted = generated.filter(stream => isGradeAdjustedOutput(stream.type));
-  const refreshSmooth = !!receiving.parseOptions?.streams?.smooth?.gradeSmooth;
-  const gradeOutputs = generated.filter(stream => !isGradeAdjustedOutput(stream.type) && (refreshSmooth || stream.type !== DataGradeSmooth.type));
-  const adjustedOutputs = gradeAdjustedSpeedEligible(receiving) && (!!speed || !hasDetachedSpeed()) ? adjusted : [];
-  const rebuildSmooth = !!terrain && refreshSmooth && (!smooth || isGenerated(smooth.type));
-  const replacements = new Set<StreamInterface>();
-
-  if ((!terrain || !gradeOutputs.length) && !adjustedOutputs.length) return { replacements, adjusted };
-  const originalActive = activeRecordingSegments(activity);
-  const active = receiver ? originalActive.flatMap(segment => clipMeasurementWindow(segment, receiver.active)) : originalActive;
-
-  const support = terrain && (gradeOutputs.length || rebuildSmooth && adjustedOutputs.length) ?
-    nativeTerrainReplacementSupport(activity, terrain, bounds, active, rebuildSmooth && adjustedOutputs.length ? { speed } : undefined) : undefined;
-
-  if (support?.grade) for (const stream of gradeOutputs) replacements.add(stream);
-  let replaceAdjusted = !!support?.adjusted;
-
-  // A retained independent smoothed grade is unaffected by crop filtering.
-  // Timer edits and a receiver with different active support rebuild its
-  // adjustment only from the actual retained speed and grade intersection.
-  if (!replaceAdjusted && !(support?.grade && rebuildSmooth) && smooth && adjustedOutputs.length &&
-    (timerEdited || receiver && recordingSupportKey(active) !== recordingSupportKey(originalActive))) {
-    const rates = speed ? terrainMeasurementTiming(activity, speed, active).intervals : nativeTerrainDistanceRecording(activity, active)?.steps ?? [];
-    const grades = terrainMeasurementTiming(activity, smooth, active).intervals;
-    replaceAdjusted = hasTerrainOverlap(rates, grades, bounds);
-  }
-
-  if (replaceAdjusted) for (const stream of adjustedOutputs) replacements.add(stream);
-
-  return { replacements, adjusted };
+  return new Set(supported ? generated : []);
 }
 
 /** Paired terrain is a calculation view on the original clock. Its values

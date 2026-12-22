@@ -3495,6 +3495,46 @@ it.each([1, 4])('replaces both generated geographic totals on repeated GNSS-only
   }
 });
 
+it.each([1, 4])('retains geographic ownership for generated lap distance with supplied activity distance at %s Hz', hz => {
+  const source = activity(4000);
+  const points = Array.from({ length: 4 * hz + 1 }, (_, i) => ({ time: i * 1000 / hz, value: longitudeForMeters(3 * i / hz) }));
+
+  coordinates(source, points.map(point => ({ ...point, value: 0 })), points);
+  generate(source);
+  const selected = EventImporterJSON.getActivityFromJSON(source.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataGNSSDistance.type] } }));
+
+  for (const supplied of [false, true]) for (const lapSupplied of [false, true]) {
+    const target = activity(8000), lap = new Lap(new Date(0), target.endDate, 1, LapTypes.Manual);
+
+    target.addLap(lap);
+    target.setAllEvents([new DataStopEvent(0), new DataStartEvent(4)]);
+
+    if (supplied) target.addStat(new DataDistance(17));
+
+    if (lapSupplied) lap.addStat(new DataDistance(19));
+    generate(target);
+    target.transferStreamsFrom(selected, { alignment: { offsetMs: 4000 } });
+
+    expect(target.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(lapSupplied ? 19 : 12);
+
+    for (const candidate of [target, EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())))]) {
+      if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+      candidate.transferStreamsFrom(selected, { alignment: 'relative' });
+      const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+      for (const current of [candidate, restored]) {
+        generate(current);
+        expect(current.getStat(DataDistance.type)?.getValue()).toBe(supplied ? 17 : 0);
+        expect(current.getStat(DataGNSSDistance.type)?.getValue()).toBe(0);
+        expect(current.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(lapSupplied ? 19 : undefined);
+      }
+
+      candidate.transferStreamsFrom(selected, { alignment: { offsetMs: 4000 } });
+      expect(candidate.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(lapSupplied ? 19 : 12);
+    }
+  }
+});
+
 it.each([DataDistance.type, DataGNSSDistance.type])('keeps the recovered source offset exact across successive counter edits (%s)', type => {
   for (const bulk of [false, true]) for (const insertMissing of [false, true]) {
     const a = activity(4000);

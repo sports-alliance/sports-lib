@@ -1061,7 +1061,7 @@ export class ActivityUtilities {
     const speed = nativeSpeedRecording(activity, power?.active ?? heart?.active);
     const distance = needDistance ? generatedDistance ?? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null;
 
-    if (!activity.getStat(DataDistance.type) && !activity.hasStreamData(DataDistance.type) && distance?.geographic && distance.steps.length)
+    if (needDistance && !activity.hasStreamData(DataDistance.type) && distance?.geographic && distance.steps.length)
       recordGeographicCalculation(activity, geographicPolicy, [DataDistance.type]);
     this.generateMissingStatsForActivity(activity, power, heart, speed, distance);
     hydrateMissingSpeedDerivedStats(activity);

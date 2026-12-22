@@ -48,6 +48,17 @@ export function timingReconstructionToJSON(activity: ActivityInterface): TimingR
   return retained === 'current' ? retained : retained?.filter(item => isRetainedLegacyTiming(activity, item)).map(({ type, value }) => ({ type, value }));
 }
 
+/** The retained clock must agree with the timer written alongside it, even
+ * while dependent calculations still await reconciliation. Serialization
+ * leaves both the previous calculation association and live stats untouched. */
+export function fileActiveDurationToJSON(activity: ActivityInterface, pendingTimer: boolean): number | null | undefined {
+  const active = fileActiveDuration.get(activity);
+
+  if (active == null || !pendingTimer || !hasTimingReconstruction(activity)) return active;
+
+  return secondsFromMilliseconds(activeRecordingDurationMs(activeRecordingSegments(activity)));
+}
+
 export function restoreTimingReconstruction(activity: ActivityInterface, input?: TimingReconstructionJSON, strict = false): void {
   journalWeakMap(reconstruction, activity);
 

@@ -13,8 +13,7 @@ import { NATIVE_JSON_VERSION } from '../streams/recording-json';
 import type { EventJSONOptions } from '../events/event-json-options';
 import { importedSourceEvidenceToJSON } from '../events/utilities/imported-source-evidence';
 import { importedFillTimesToJSON } from '../events/utilities/imported-sensor-fill-times';
-import { timingReconstructionToJSON } from '../events/utilities/tss/scoring-duration';
-import { fileActiveDuration } from '../events/utilities/tss/tss-evaluation';
+import { fileActiveDurationToJSON, timingReconstructionToJSON } from '../events/utilities/tss/scoring-duration';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
 import { ActivityInterface } from './activity.interface';
 import { LapInterface } from '../laps/lap.interface';
@@ -715,7 +714,9 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
       if (powerCapacityCurve) activityJSON.recording.powerCapacityCurve = powerCapacityCurve;
 
-      if (fileActiveDuration.has(this)) activityJSON.recording.fileActiveDuration = fileActiveDuration.get(this);
+      const activeDuration = fileActiveDurationToJSON(this, activityJSON.recording.calculationState?.pendingTimerSupport !== undefined);
+
+      if (activeDuration !== undefined) activityJSON.recording.fileActiveDuration = activeDuration;
       const timingReconstruction = timingReconstructionToJSON(this);
 
       if (timingReconstruction !== undefined) activityJSON.recording.timingReconstruction = timingReconstruction;

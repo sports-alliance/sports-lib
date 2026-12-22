@@ -1060,6 +1060,42 @@ it.each([[30.999, 29.9], [29.9, 30.999]])('retains a pending duration edit on a 
   }
 });
 
+it.each([false, true])('serializes current reconstructed support while retaining pending calculation evidence (legacy=%s)', legacy => {
+  const leg = new Activity(new Date(0), new Date(36000), ActivityTypes.Cycling, new Creator('Test'));
+  leg.addStream(Stream.fromSamples(DataPower.type, sequence(36, 1000).map(time => ({ time, value: time < 32000 ? 100 : 400 }))));
+  leg.setAllEvents([new DataStopEvent(32.999)]);
+  generate(leg);
+
+  if (legacy) ActivityUtilities.cropTime(leg, new Date(2000), new Date(34000));
+  else leg.cropPrecise({ start: 2000, end: 34000 });
+  const prior = fileActiveDuration.get(leg);
+  const timer = leg.getTimer(), normalized = leg.getStat(DataPowerNormalized.type);
+  const fresh = leg.clone();
+  fresh.setAllEvents([new DataStopEvent(29.9)]);
+  fresh.recalculate();
+  leg.getAllEvents()[0].setValue(29.9);
+  const wire = leg.toJSON();
+  expect(wire.recording?.fileActiveDuration).toBe(29.9);
+  expect(wire.recording?.calculationState?.pendingTimerSupport).toBeDefined();
+  expect(fileActiveDuration.get(leg)).toBe(prior);
+  expect(leg.getTimer()).toBe(timer);
+  expect(leg.getStat(DataPowerNormalized.type)).toBe(normalized);
+
+  for (const candidate of [EventImporterJSON.getActivityFromJSON(wire), EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(wire))), leg.clone(), leg]) {
+    if (!(candidate instanceof Activity)) throw new Error('Expected native Activity');
+    expect(candidate.hasStaleCalculations()).toBe(true);
+    candidate.recalculate();
+    expect(candidate.hasStaleCalculations()).toBe(false);
+    expect(fileActiveDuration.get(candidate)).toBe(29.9);
+    expect(candidate.getTimer()?.getValue()).toBe(fresh.getTimer()?.getValue());
+    expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBe(fresh.getStat(DataPowerNormalized.type)?.getValue());
+  }
+
+  const invalid = JSON.parse(JSON.stringify(wire));
+  invalid.recording.fileActiveDuration = prior;
+  expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Reconstructed timer disagrees with active recording support');
+});
+
 it.each([0, 1, 6])('retains the effective terminal-window witness after selecting out power with start offset %s ms', start => {
   const source = new Activity(new Date(0), new Date(31000), ActivityTypes.Cycling, new Creator('Test'));
   source.addStream(Stream.fromSamples(DataPower.type, sequence(31, 1000, start).map(time => ({ time, value: time < 30000 ? 100 : 400 }))));

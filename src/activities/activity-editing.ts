@@ -1316,6 +1316,17 @@ export function suuntoHeartRateSelectionToJSON(activity: ActivityInterface): Suu
   return { selected: owner.rrHeartRateSelected, boundary: { ...boundary, closing: boundary.closing && { ...boundary.closing } } };
 }
 
+/** Display reconstruction uses the ownership of hydrated streams before
+ * reproducible unit streams are rebuilt. Final restoration validates membership. */
+export function restoreGeneratedActivityStreamOwnership(activity: ActivityInterface, generated: readonly string[], allowMissing: boolean): ReadonlySet<string> {
+  const available = new Set(activity.getAllStreams().map(stream => stream.type));
+
+  if (!allowMissing && generated.some(type => !available.has(type))) throw new RangeError('Native generated stream has no corresponding recording');
+  state(activity).generatedStreams = new Set(generated.filter(type => available.has(type)));
+
+  return available;
+}
+
 export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): void {
   if (!json) {
     if (summaryOnly && streams) recordIndependentMovementSources(activity, streams.filter(stream => stream.role === undefined && !activity.getAllStreams().some(item => item.type === stream.type)).map(stream => stream.type));
@@ -1330,10 +1341,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   owner.stale = json.stale;
   owner.changed = new Set(json.changed);
   recordTimerCalculation(activity, json.pendingTimerSupport ?? activityTimerSupportKey(activity));
-  const available = new Set(activity.getAllStreams().map(stream => stream.type));
-
-  if (!summaryOnly && json.generatedStreams.some(type => !available.has(type))) throw new RangeError('Native generated stream has no corresponding recording');
-  owner.generatedStreams = new Set(json.generatedStreams.filter(type => available.has(type)));
+  const available = restoreGeneratedActivityStreamOwnership(activity, json.generatedStreams, summaryOnly);
   const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams ?? [], json.counterMovement, new Set(json.generatedStreams), streams === undefined);
 
   if (json.movingTimeSource !== undefined) {

@@ -110,6 +110,22 @@ export function captureImportedSensorFillTimes(activity: ActivityInterface, time
   importedSensorFillTimes.set(activity, { indices, basis: fillBasis(activity), depth: 0, exclusive, independentHeartRateIndices });
 }
 
+/** Nonexclusive source clocks also contain the independently recorded sensor
+ * positions seen during preparation. Retain the union before derived outputs
+ * can add new chart positions, so selection cannot lose original occupancy. */
+export function retainPreparedSensorFillTimes(activity: ActivityInterface, grid: readonly (number | null)[]): void {
+  const evidence = importedSensorFillTimes.get(activity);
+
+  if (!evidence || evidence.exclusive) return;
+  const indices = new Set(evidence.indices), length = compatibilityGridLength(activity.startDate, activity.endDate);
+
+  for (const index of grid) if (index !== null && index < length) indices.add(index);
+
+  if (indices.size === evidence.indices.length) return;
+  currentEdit()?.capture(evidence);
+  evidence.indices = evidence.indices instanceof Uint32Array ? Uint32Array.from(indices) : Float64Array.from(indices);
+}
+
 /** Refresh only an importer-selected HR source while retaining unchanged independent sensor occupancy. */
 export function replaceImportedHeartRateFillTimes(activity: ActivityInterface, timestamps: readonly Date[]): void {
   const evidence = importedSensorFillTimes.get(activity);

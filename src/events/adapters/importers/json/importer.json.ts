@@ -4,7 +4,7 @@ import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries } from '../../.
 import { storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
-import { registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
+import { registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
 import { setRecordingTimeline, restoreRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { restoreGeneratedStatTypes } from '../../../../stats/generated-stat-ownership';
@@ -438,7 +438,10 @@ export class EventImporterJSON {
 
       normalizeActivityMetricSemanticsForActivity(activity);
 
-      if (recording?.preparedDisplay && activity.getAllStreams().length) ActivityUtilities.addMissingDataToStreams(activity);
+      if (recording?.preparedDisplay && activity.getAllStreams().length) {
+        if (recording.calculationState?.generatedStreams.length) restoreGeneratedActivityStreamOwnership(activity, recording.calculationState.generatedStreams, true);
+        ActivityUtilities.addMissingDataToStreams(activity);
+      }
 
       if (recording && Array.isArray(json.streams) && json.streams.length) {
         const order = nativeReconstructionOrder(nativeMembers, recording.rebuildStreams ?? [], recording.calculationState?.generatedStreams ?? []);

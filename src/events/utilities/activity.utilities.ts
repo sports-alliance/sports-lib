@@ -5,7 +5,7 @@ import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recor
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
-import { withImportedSensorFillTimes } from './imported-sensor-fill-times';
+import { retainPreparedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { activitySensorFillGrid } from '../../activities/activity-time-grid';
 import { measurementValues, measurementPositions, measurementSamplesByDuration, withOwnedBoundaryStreams } from '../../activities/activity-stream-data';
 import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
@@ -3920,7 +3920,8 @@ export class ActivityUtilities {
     ];
 
     const length = this.getDataLength(activity.startDate, activity.endDate);
-    const fillGrid = activitySensorFillGrid(activity, length);
+    const fillGrid = activitySensorFillGrid(activity, length, type => isGeneratedActivityStream(activity, type));
+    retainPreparedSensorFillTimes(activity, fillGrid);
     /**
      * We do a second pass here and we add missing data on crossing time indexes
      * for example:

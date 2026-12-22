@@ -185,3 +185,38 @@ it('retains native original evidence and its recorded Time while display fill re
   expect(hr.getData()).toEqual([100, null, null, null, 110, null, null]);
   expect(hr.getSamples()).toEqual(original);
 });
+
+it.each(['generated', 'supplied', 'coincident'] as const)('uses original sensor occupancy alongside %s adjusted speed through native reopening', kind => {
+  const activity = new Activity(new Date(0), new Date(6000), ActivityTypes.Running, new Creator('Synthetic'));
+  const rows = Array.from({ length: 3 }, (_, index) => ({ time: index * 2000, value: 120 + index }));
+  const heart = Stream.fromSamples(DataHeartRate.type, rows);
+  activity.addStream(heart);
+  activity.addStream(Stream.fromSamples('Altitude', rows.map(row => ({ ...row, value: row.value + 100 }))));
+  activity.addStream(Stream.fromSamples('Speed', rows.map(row => ({ time: row.time + 2000, value: 4,
+    evidence: { interval: { direction: 'ending' as const, durationMs: 1000 } } }))));
+  activity.addStream(Stream.fromSamples('Grade Smooth', rows.map(row => ({ time: row.time, value: 0,
+    evidence: { interval: { direction: 'starting' as const, durationMs: 2000 } } }))));
+
+  if (kind === 'supplied') activity.addStream(Stream.fromSamples('Grade Adjusted Speed', rows.map(row => ({ time: row.time + 1000, value: 4 }))));
+  else if (kind === 'coincident') activity.addStream(Stream.fromSamples(DataPower.type, rows.map(row => ({ time: row.time + 1000, value: 150 }))));
+
+  captureImportedSensorFillTimes(activity, [0, 2000, 4000, 6000].map(time => new Date(time)));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  const original = heart.getSamples(), raw = recordedGrid(heart), before = activity.toJSON();
+  const expected = kind === 'generated' ? [120, null, 121, null, 122, null, 122] : [120, 120, 121, 121, 122, 122, 122];
+  const wire = JSON.parse(JSON.stringify(before));
+  const selected = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: ['Grade Adjusted Speed', DataHeartRate.type, 'Altitude'] } }));
+  const reopened = EventImporterJSON.getActivityFromJSON(wire);
+
+  for (const result of [activity, reopened, EventImporterJSON.getActivityFromJSON(reopened.toJSON()), selected, activity.clone()]) {
+    expect(result.getStreamData(DataHeartRate.type)).toEqual(expected);
+    expect(recordedGrid(result.getStream(DataHeartRate.type))).toEqual(raw);
+    const stream = result.getStream(DataHeartRate.type);
+
+    if (!isInternalStream(stream)) throw new Error('Expected native stream');
+    expect(stream.getSamples()).toEqual(original);
+    expect(result.generateTimeStream().getData().slice(1, 6).filter((value, index) => index % 2 === 0)).toEqual([1, 3, 5]);
+  }
+
+  expect(activity.toJSON()).toEqual(before);
+});

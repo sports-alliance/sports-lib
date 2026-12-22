@@ -13,11 +13,12 @@ export function activityTimeGrid(
   activity: ActivityInterface,
   activityLength: number,
   streamTypes: readonly string[],
-  recordedOnly: boolean
+  recordedOnly: boolean,
+  exclude?: (type: string) => boolean
 ): (number | null)[] {
-  const streams = activity.getAllStreams().filter(stream => streamTypes.length
+  const streams = activity.getAllStreams().filter(stream => !exclude?.(stream.type) && (streamTypes.length
     ? streamTypes.includes(stream.type)
-    : stream.type !== DataIBI.type && stream.type !== DataTime.type);
+    : stream.type !== DataIBI.type && stream.type !== DataTime.type));
 
   let length = activityLength;
   const regular: (readonly (number | null)[])[] = [];
@@ -53,14 +54,14 @@ export function activityTimeGrid(
 }
 
 /** The shared eligible sensor compatibility-fill clock, independent of display values. */
-export function activitySensorFillGrid(activity: ActivityInterface, length: number): (number | null)[] {
+export function activitySensorFillGrid(activity: ActivityInterface, length: number, isGenerated: (type: string) => boolean): (number | null)[] {
   const hasPoolLengths = activity.getSwimLengths().length > 0, poolHR = recordedPoolHeartRate.has(activity);
 
   const types = poolHR || hasPoolLengths ? activity.getAllStreams().filter(stream =>
     stream.type !== DataIBI.type && !(stream.type === DataHeartRate.type && poolHR) && !(stream.type === DataPower.type && hasPoolLengths)).map(stream => stream.type) : [];
 
   const exclusive = hasExclusiveImportedSensorFillTimes(activity);
-  const grid: (number | null)[] = exclusive ? Array(length).fill(null) : activityTimeGrid(activity, length, types, true);
+  const grid: (number | null)[] = exclusive ? Array(length).fill(null) : activityTimeGrid(activity, length, types, true, isGenerated);
 
   if (exclusive || !hasPoolLengths && !poolHR) {
     for (const index of getImportedSensorFillTimes(activity)) if (index < grid.length) grid[index] = index;

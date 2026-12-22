@@ -45,7 +45,7 @@ import { DataTime } from '../data/data.time';
 import { DataIBI } from '../data/data.ibi';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents } from './activity-editing';
 import { currentEdit, assertActivityEditOwner, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -627,7 +627,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       streams.push(...importedSourceEvidenceToJSON(this));
 
       const fillTimes = importedFillTimesToJSON(this) ?? (preparedDisplay ? {
-        indices: activitySensorFillGrid(this, ActivityUtilities.getDataLength(this.startDate, this.endDate)).filter((index): index is number => index !== null), exclusive: true
+        indices: activitySensorFillGrid(this, ActivityUtilities.getDataLength(this.startDate, this.endDate), type => isGeneratedActivityStream(this, type)).filter((index): index is number => index !== null), exclusive: true
       } : undefined);
 
       const suuntoHeartRate = suuntoHeartRateSelectionToJSON(this);

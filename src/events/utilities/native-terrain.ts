@@ -5,12 +5,13 @@ import { activeRecordingSegments } from '../../activities/active-recording-timel
 import { compatibilityGridLength, recordingTimeline } from '../../activities/activity-recording-timeline';
 import { DataAltitude } from '../../data/data.altitude';
 import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
+import { DataSpeed } from '../../data/data.speed';
 import { DataDistance } from '../../data/data.distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { DataGrade } from '../../data/data.grade';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
-import type { NativeSample } from '../../streams/native-stream';
+import type { NativeRecordingBreak, NativeSample } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
@@ -19,6 +20,8 @@ import { medianFilter } from './helpers';
 import { LowPassFilter } from './grade-calculator/low-pass-filter';
 import { visitTerrainGrade } from './distance-intervals';
 import { nativeTerrainDistanceRecording } from './native-movement';
+import { hasTerrainOverlap, terrainMeasurementTiming } from './native-terrain-overlap';
+import type { NativeMeasurementInterval } from './native-measurement-timing';
 import { CompensatedSum } from './compensated-sum';
 import { inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
 import { continuousMovement, cumulativeSteps, movementEndpoints, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
@@ -171,20 +174,56 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
   flush();
 }
 
-/** Test the exact paired observations on the retained/receiving clock before
- * retiring an existing calculation whose inputs may have been selected out. */
-export function hasPairedNativeTerrain(activity: ActivityInterface, terrain: TerrainInputs, bounds: RecordingWindow,
-  active: readonly RecordingWindow[]): boolean {
+interface TerrainGrades {
+  raw: NativeMeasurementInterval[];
+  smooth: NativeMeasurementInterval[];
+}
+
+/** Pair and filter each uninterrupted section once, with its exact outgoing
+ * support. Both generation and lifecycle replacement use this same result. */
+function terrainGrades(altitude: TerrainInputs, distance: NativeDistanceRecording, active: readonly RecordingWindow[], smoothGrade: boolean): TerrainGrades {
+  const raw: NativeMeasurementInterval[] = [], smooth: NativeMeasurementInterval[] = [];
+  let run = 0;
+
+  visitTerrainPairs(altitude.source, distance, active, pairs => {
+    if (altitude.smooth) {
+      const heights = smoothTerrainAltitude(pairs.map(point => point.altitude));
+
+      for (let index = 0; index < pairs.length; index++) pairs[index].altitude = heights[index];
+    }
+
+    visitTerrainGrade(pairs, (index, grade, filtered) => {
+      const { time, id } = pairs[index];
+      const end = pairs[index + 1].time, periodMs = shiftRecordingTime(end, -time);
+
+      const sample: NativeSample = { id, time, value: grade, validity: 'valid', origin: 'calculated',
+        evidence: { interval: { direction: 'starting', durationMs: periodMs } } };
+
+      raw.push({ start: time, end, sample, periodMs, run });
+
+      if (smoothGrade) smooth.push({ start: time, end, sample: { ...sample, value: filtered }, periodMs, run });
+    });
+    run++;
+  });
+
+  return { raw, smooth };
+}
+
+/** A valid paired grade alone cannot replace retained adjusted speed. Require
+ * real overlap with the receiving recording's eligible speed support. */
+export function nativeTerrainReplacementSupport(activity: ActivityInterface, terrain: TerrainInputs, bounds: RecordingWindow,
+  active: readonly RecordingWindow[], checkAdjusted: boolean) {
   const distance = terrain.legacyDistance ? { steps: cumulativeSteps(terrain.legacyDistance, active).steps, bounds, geographic: false } :
     nativeTerrainDistanceRecording(activity, active);
 
-  if (!distance) return false;
-  let supported = false;
-  visitTerrainPairs(terrain.source, { ...distance, bounds }, active, pairs => {
-    supported ||= pairs[pairs.length - 1].distance > pairs[0].distance;
-  });
+  if (!distance) return { grade: false, adjusted: false };
+  const { raw } = terrainGrades(terrain, { ...distance, bounds }, active, false);
 
-  return supported;
+  if (!raw.length || !checkAdjusted) return { grade: raw.length > 0, adjusted: false };
+  const speed = activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
+  const support: readonly RecordingWindow[] = speed ? terrainMeasurementTiming(activity, speed, active).intervals : distance.steps;
+
+  return { grade: true, adjusted: hasTerrainOverlap(support, raw, bounds) };
 }
 
 /** Paired terrain is a calculation view on the original clock. Its values
@@ -196,32 +235,19 @@ export function nativeGradeFromDistance(activity: ActivityInterface, altitude: T
   const distance = altitude.legacyDistance ? { steps: cumulativeSteps(altitude.legacyDistance, active).steps, bounds, geographic: false } :
     nativeDistance ?? { steps: [], bounds, geographic: false };
 
-  const raw: NativeSample[] = [], smooth: NativeSample[] = [];
-
-  visitTerrainPairs(altitude.source, distance, active, pairs => {
-    if (altitude.smooth) {
-      const heights = smoothTerrainAltitude(pairs.map(point => point.altitude));
-
-      for (let index = 0; index < pairs.length; index++) pairs[index].altitude = heights[index];
-    }
-
-    visitTerrainGrade(pairs, (index, grade, filtered) => {
-      const { time, id } = pairs[index];
-
-      const sample: NativeSample = { id, time, value: grade, validity: 'valid', origin: 'calculated',
-        evidence: { interval: { direction: 'starting', durationMs: shiftRecordingTime(pairs[index + 1].time, -time) } } };
-
-      raw.push(sample);
-
-      if (smoothGrade) smooth.push({ ...sample, value: filtered });
-    });
-  });
-
+  const { raw, smooth } = terrainGrades(altitude, distance, active, smoothGrade);
   const length = compatibilityGridLength(activity.startDate, activity.endDate);
   const projectionEnd = Math.max(distance.bounds.end + 1, +activity.endDate - +activity.startDate + 1);
 
-  const create = (type: string, samples: NativeSample[]) => Stream.fromImportedSamples(type, samples,
-    { activityBounds: distance.bounds }, length, undefined, undefined, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
+  const create = (type: string, intervals: NativeMeasurementInterval[]) => {
+    const samples = intervals.map(interval => interval.sample);
+
+    const discontinuities: NativeRecordingBreak[] = intervals.flatMap((interval, index) => index > 0 && intervals[index - 1].end === interval.start &&
+      intervals[index - 1].run !== interval.run ? [{ start: interval.start, end: interval.start }] : []);
+
+    return Stream.fromImportedSamples(type, samples, { activityBounds: distance.bounds, discontinuities: discontinuities.length ? discontinuities : undefined },
+      length, undefined, undefined, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
+  };
 
   const streams = [create(DataGrade.type, raw)];
 

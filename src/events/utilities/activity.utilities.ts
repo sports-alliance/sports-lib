@@ -331,6 +331,7 @@ import { normalizeActivityMetricSemanticsForActivity } from '../../activities/ac
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
 import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, smoothTerrainAltitude, terrainGradeEnabled } from './native-terrain';
+import { nativeAdjustedSpeedFromGrade, nativeTerrainTimings, terrainSummaries } from './native-terrain-overlap';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
@@ -1060,9 +1061,10 @@ export class ActivityUtilities {
 
     if (needDistance && !activity.hasStreamData(DataDistance.type) && distance?.geographic && distance.steps.length)
       recordGeographicCalculation(activity, geographicPolicy, [DataDistance.type]);
-    this.generateMissingStatsForActivity(activity, power, heart, speed, distance);
-    hydrateMissingSpeedDerivedStats(activity);
     const clock = recordingTimeline(activity);
+    const terrain = nativeTerrainTimings(activity, power?.active ?? heart?.active);
+    this.generateMissingStatsForActivity(activity, power, heart, speed, distance, terrainSummaries(terrain, clock));
+    hydrateMissingSpeedDerivedStats(activity);
 
     activity.getLaps().forEach(lap => {
       const activityStart = activity.startDate.getTime();
@@ -1098,6 +1100,7 @@ export class ActivityUtilities {
       const lapPower = power && nativeRange.start >= clock.start ? powerCoverageWithin(power, nativeRange) : null;
       const lapHeart = heart && nativeRange.start >= clock.start ? heartRateSummary(heart, nativeRange) : null;
       const lapSpeed = speed && nativeRange.start >= clock.start ? nativeSpeedSummary(speed, nativeRange) : null;
+      const lapTerrain = terrainSummaries(terrain, clock, nativeRange);
 
       addMissingStreamSummaryStats({
         activityType: activity.type,
@@ -1108,6 +1111,8 @@ export class ActivityUtilities {
           if (streamType === DataHeartRate.type && heart) return lapHeart?.average ?? null;
 
           if (streamType === DataSpeed.type && speed) return lapSpeed?.average ?? null;
+
+          if (lapTerrain.has(streamType)) return lapTerrain.get(streamType)!.average;
           const stream = activity.getAllStreams().find(item => item.type === streamType);
           return stream ? intervalAverage(stream, (lapStart - activityStart) / 1000,
             (Math.min(lapEnd, activityEnd) - activityStart) / 1000) : undefined;
@@ -1123,6 +1128,8 @@ export class ActivityUtilities {
           if (streamType === DataHeartRate.type && heart) return lapHeart?.extrema ?? [];
 
           if (streamType === DataSpeed.type && speed) return lapSpeed?.extrema ?? [];
+
+          if (lapTerrain.has(streamType)) return lapTerrain.get(streamType)!.extrema;
 
           return intervalValues(stream, (lapStart - activityStart) / 1000, (Math.min(lapEnd, activityEnd) - activityStart) / 1000)
             ?? filteredGrid(stream).slice(startIndex, endIndex);
@@ -3712,7 +3719,8 @@ export class ActivityUtilities {
       const speed = activity.getAllStreams().find(stream => stream.type === DataSpeed.type)!;
       const grade = activity.getAllStreams().find(stream => stream.type === DataGradeSmooth.type) ||
         activity.getAllStreams().find(stream => stream.type === DataGrade.type);
-      if (grade) activity.addStream(adjustedSpeedFromGrade(speed, grade));
+
+      if (grade) activity.addStream(hasNativeRecording(speed) || hasNativeRecording(grade) ? nativeAdjustedSpeedFromGrade(activity, speed, grade) : adjustedSpeedFromGrade(speed, grade));
     }
 
     // Derive each side from paired observations only. Keep every time slot explicit,
@@ -4077,7 +4085,7 @@ export class ActivityUtilities {
    * @todo move to factory with next version
    * @param activity
    */
-  private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, speed: NativeSpeedRecording | null, distanceSupport: NativeDistanceRecording | null) {
+  private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, speed: NativeSpeedRecording | null, distanceSupport: NativeDistanceRecording | null, terrain: ReturnType<typeof terrainSummaries>) {
     if (power || isGeneratedStat(activity, DataPowerWork.type)) {
       const activeMs = power?.timing.activeDurationMs ?? activeRecordingDurationMs(activeRecordingSegments(activity));
       const coveredMs = power?.coveredDurationMs ?? activeMs;
@@ -4101,6 +4109,8 @@ export class ActivityUtilities {
 
         if (streamType === DataSpeed.type && speed) return speedSummary?.extrema ?? [];
 
+        if (terrain.has(streamType)) return terrain.get(streamType)!.extrema;
+
         return stream && (streamType === DataPower.type && power ? powerExtremaWithin(power) : filteredGrid(stream));
       },
       readAverage: streamType => {
@@ -4109,6 +4119,8 @@ export class ActivityUtilities {
         if (streamType === DataHeartRate.type && heart) return hrSummary?.average ?? null;
 
         if (streamType === DataSpeed.type && speed) return speedSummary?.average ?? null;
+
+        if (terrain.has(streamType)) return terrain.get(streamType)!.average;
         const stream = activity.getAllStreams().find(item => item.type === streamType);
         return stream ? intervalAverage(stream) : undefined;
       }

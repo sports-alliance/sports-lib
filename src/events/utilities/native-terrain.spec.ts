@@ -1,6 +1,9 @@
 import { Activity } from '../../activities/activity';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
+import { recordingTimeline, setRowBoundsOnClock } from '../../activities/activity-recording-timeline';
+import { Lap } from '../../laps/lap';
+import { LapTypes } from '../../laps/lap.types';
 import { Creator } from '../../creators/creator';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
@@ -279,7 +282,7 @@ it.each([false, true])('preserves selected adjusted values with no usable replac
 
   expect(values(reopen(second))).toEqual(expected);
   retained.cropPrecise({ start: 2000, end: 10000 });
-  expect(values(reopen(retained))).toEqual(original.filter(row => row[1] !== null && Number(row[0]) >= 2000 && Number(row[0]) <= 10000).map(row => [Number(row[0]) - 2000, row[1]]));
+  expect(values(reopen(retained))).toEqual(original.filter(row => row[1] !== null && Number(row[0]) >= 2000 && Number(row[0]) < 10000).map(row => [Number(row[0]) - 2000, row[1]]));
   expect(retained.getAllStreams().some(stream => stream.type === 'Speed')).toBe(false);
 });
 
@@ -371,7 +374,7 @@ it('retains existing adjusted evidence until replacement terrain is attached and
   })).toThrow('interrupted replacement');
   expect(selected.toJSON()).toEqual(before);
   selected.editAndRecalculate(replace);
-  expect(samples(reopen(selected), 'Grade Adjusted Speed').filter(row => row.validity === 'valid').map(row => row.value)).toEqual(Array(9).fill(4));
+  expect(samples(reopen(selected), 'Grade Adjusted Speed').filter(row => row.validity === 'valid').map(row => row.value)).toEqual(Array(8).fill(4));
   selected.editAndRecalculate(() => selected.removeStream('Grade Smooth'));
   const adjusted = selected.getAllStreams().find(stream => stream.type === 'Grade Adjusted Speed');
 
@@ -421,4 +424,51 @@ it.each(['Altitude', 'Distance'])('uses a retained restart when the other terrai
   generate(fresh);
   expect(grade(reopen(target))).toEqual(grade(fresh));
   expect(grade(reopen(target), 'Grade Smooth')).toEqual(grade(fresh, 'Grade Smooth'));
+});
+
+it.each(['starting', 'ending'] as const)('calculates native adjusted-speed intersections and exact lap summaries from %s intervals', direction => {
+  const activity = make(3);
+
+  const intervals = (rows: number[][]) => rows.map(([start, end, value]) => ({ time: direction === 'starting' ? start : end, value,
+    evidence: { interval: { direction, durationMs: end - start } } }));
+
+  const speed = Stream.fromSamples('Speed', intervals([[0, 1000, 4], [1000, 1500, 0], [1500, 3000, 2]]));
+  const smooth = Stream.fromSamples('Grade Smooth', intervals([[0, 750.25, 0], [750.25, 2000.125, 10], [2000.125, 3000, -5]]));
+  activity.addStream(speed);
+  activity.addStream(smooth);
+  const lap = new Lap(new Date(0), new Date(1280), 1, LapTypes.Manual);
+  setRowBoundsOnClock(0, recordingTimeline(activity), lap, { start: 0, end: 1280.125 });
+  activity.addLap(lap);
+  const original = [speed.getSamples(), smooth.getSamples()];
+  generate(activity);
+  const expected = [[0, 4, 750.25], [750.25, 5.88, 249.75], [1000, 0, 500], [1500, 2.94, 500.125], [2000.125, 1.8, 999.875]];
+  const mean = expected.reduce((sum, [, value, duration]) => sum + value * duration, 0) / 3000;
+  const lapMean = (4 * 750.25 + 5.88 * 249.75) / 1280.125;
+
+  for (const result of [activity, reopen(activity)]) {
+    expect(grade(result, 'Grade Adjusted Speed')).toEqual(expected.map(row => [...row, 'starting', 'calculated']));
+    expect(result.getStat<number>('Average Grade Adjusted Speed')?.getValue()).toBeCloseTo(mean, 10);
+    expect(result.getLaps()[0].getStat<number>('Average Grade Adjusted Speed')?.getValue()).toBeCloseTo(lapMean, 10);
+    expect(result.getLaps()[0].getStat('Minimum Grade Adjusted Speed')?.getValue()).toBe(0);
+    expect(result.getLaps()[0].getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(5.88);
+    expect([samples(result, 'Speed'), samples(result, 'Grade Smooth')]).toEqual(original);
+  }
+});
+
+it('retains historic adjusted intervals when available speed and rebuilt grade only touch', () => {
+  const source = make(14);
+  source.addStream(Stream.fromSamples('Altitude', [{ time: 4000, value: 150 }, { time: 5000, value: 150 }]));
+  source.addStream(Stream.fromSamples('Distance', counter(14)));
+  const speed = counter(9).slice(5).map(row => ({ time: row.time, value: 4 }));
+  source.addStream(Stream.fromSamples('Speed', speed));
+  source.addStream(Stream.fromSamples('Grade Smooth', counter(14).map(row => ({ time: row.time, value: 3.75 }))));
+  generate(source);
+  const selected = reopen(source, ['Altitude', 'Distance', 'Speed', 'Grade Adjusted Speed']);
+  const expected = grade(selected, 'Grade Adjusted Speed');
+  const target = make(21);
+  target.transferStreamsFrom(selected, { alignment: { offsetMs: 2000.125 } });
+  selected.cropPrecise({ start: 1000.125, end: 13000.125 });
+
+  expect(grade(reopen(target), 'Grade Adjusted Speed')).toEqual(expected.map(([time, ...rest]) => [Number(time) + 2000.125, ...rest]));
+  expect(grade(reopen(selected), 'Grade Adjusted Speed')).toEqual(expected.map(([time, ...rest]) => [Number(time) - 1000.125, ...rest]));
 });

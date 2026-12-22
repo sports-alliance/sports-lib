@@ -326,7 +326,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, hasStaleCalculations, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -1050,7 +1050,12 @@ export class ActivityUtilities {
   private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
     if (!isEditingRecalculation(activity) || pendingRecordingChanges(activity).has(DataPower.type) || pendingRecordingChanges(activity).has(DataTimerTime.type)) this.invalidateCalculatedPower(activity);
     const geographicPolicy = prepareGeographicCalculation(activity);
-    const needDistance = !activity.getStat(DataDistance.type) || activity.getLaps().some(lap => !lap.getStat(DataDistance.type));
+    const currentDistance = activity.getStat(DataDistance.type);
+
+    const refreshDistance = currentDistance?.getValue() === 0 && activity.hasStreamData(DataGNSSDistance.type) &&
+      isGeneratedStat(activity, DataDistance.type) && !retainsMovementOutput(activity, DataDistance.type);
+
+    const needDistance = !currentDistance || refreshDistance || activity.getLaps().some(lap => !lap.getStat(DataDistance.type));
     const generatedDistance = this.generateMissingStreamsInternal(activity, needDistance, geographicPolicy);
 
     this.fixAbnormalStreamData(activity);
@@ -1061,6 +1066,10 @@ export class ActivityUtilities {
     const speed = nativeSpeedRecording(activity, power?.active ?? heart?.active);
     const distance = needDistance ? generatedDistance ?? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null;
 
+    if (refreshDistance && distance?.steps.length && !distance.lengthDerived) removeGeneratedStat(activity, DataDistance.type);
+
+    if (!activity.getStat(DataDistance.type) && !activity.hasStreamData(DataDistance.type) && distance?.geographic && distance.steps.length)
+      recordGeographicCalculation(activity, geographicPolicy, [DataDistance.type]);
     this.generateMissingStatsForActivity(activity, power, heart, speed, distance);
     hydrateMissingSpeedDerivedStats(activity);
     const clock = recordingTimeline(activity);

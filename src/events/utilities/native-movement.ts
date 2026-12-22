@@ -411,8 +411,8 @@ export function nativeCumulativeDistance(activity: ActivityInterface, type: stri
 
   if (!source) return undefined;
 
-  // The geographic stream already accumulates the selected eligible path;
-  // a raw counter needs the same supported endpoints as its derived rates.
+  // Transferred geographic counters may encounter additional destination
+  // gaps. Use the same supported endpoints as the canonical distance path.
   const timing = source.getNativeTimingEvidence();
   const geographic = ownsGeographicOutput(activity, type) && geographicStreamPolicy(timing?.sourceId) !== undefined;
   const lengthDerived = hasLengthDistance(activity, source);
@@ -423,9 +423,14 @@ export function nativeCumulativeDistance(activity: ActivityInterface, type: stri
     return recording ? nativeDistanceWithin(recording) ?? 0 : 0;
   }
 
-  if (!geographic && !lengthDerived) return cumulativeSteps(source, activeRecordingSegments(activity), { retainSteps: false }).distance;
+  if (!lengthDerived) {
+    const distance = cumulativeSteps(source, activeRecordingSegments(activity), { retainSteps: false }).distance;
+
+    return geographic ? Math.round(distance * 100) / 100 : distance;
+  }
+
   const range = recordingTimeline(activity);
-  let first: number | undefined, last: number | undefined, pending: number | undefined, position: number | undefined, edited = false;
+  let first: number | undefined, last: number | undefined, pending: number | undefined, position: number | undefined;
 
   const close = () => {
     if (pending !== undefined) {
@@ -435,19 +440,15 @@ export function nativeCumulativeDistance(activity: ActivityInterface, type: stri
   };
 
   source.forEachSample((value, time, _id, validity, origin, evidence) => {
-    if (time < range.start || time > range.end || validity === 'missing' || lengthDerived && !isLengthDerivedSample(origin, evidence, timing?.sourceId)) return;
+    if (time < range.start || time > range.end || validity === 'missing' || !isLengthDerivedSample(origin, evidence, timing?.sourceId)) return;
 
     if (time !== position) close();
     position = time;
     pending = validity === 'valid' && origin !== 'repaired' && value !== null && Number.isFinite(value) && value >= 0 ? value : undefined;
-    edited ||= origin === 'edited';
   });
   close();
-  const total = first !== undefined && last !== undefined ? last - first : 0;
 
-  if (lengthDerived) return total;
-
-  return edited ? cumulativeSteps(source, activeRecordingSegments(activity), { retainSteps: false }).distance : Math.round(total * 100) / 100;
+  return first !== undefined && last !== undefined ? last - first : 0;
 }
 
 interface CounterSteps {

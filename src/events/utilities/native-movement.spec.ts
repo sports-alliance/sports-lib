@@ -3382,6 +3382,68 @@ it.each([false, true])('uses attached canonical geographic distance while protec
   expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(selected.toJSON()))).getStat(DataDistance.type)?.getValue()).toBe(9);
 });
 
+it.each([1, 4])('uses destination active support for transferred geographic distance at %s Hz', hz => {
+  const source = activity(4000);
+  const points = Array.from({ length: 4 * hz + 1 }, (_, i) => ({ time: i * 1000 / hz, value: longitudeForMeters(3 * i / hz) }));
+
+  coordinates(source, points.map(point => ({ ...point, value: 0 })), points);
+  generate(source);
+
+  for (const includeDistance of [false, true]) {
+    const selected = EventImporterJSON.getActivityFromJSON(source.toJSON(), new ActivityParsingOptions({ streams: {
+      includeTypes: includeDistance ? [DataDistance.type, DataGNSSDistance.type] : [DataGNSSDistance.type]
+    } }));
+
+    for (const paused of [false, true]) for (const supplied of [false, true]) {
+      const target = activity(8000), lap = new Lap(new Date(0), target.endDate, 1, LapTypes.Manual);
+
+      target.addLap(lap);
+      target.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: 0, value: 125 }, { time: 8000, value: 125 }]));
+
+      if (paused) target.setAllEvents([new DataStopEvent(3), new DataStartEvent(5)]);
+
+      if (supplied) {
+        target.addStat(new DataDistance(0));
+        target.addStat(new DataGNSSDistance(0));
+        lap.addStat(new DataDistance(0));
+      }
+
+      generate(target);
+      expect(target.getStat(DataDistance.type)?.getValue()).toBe(0);
+      target.transferStreamsFrom(selected, { alignment: { offsetMs: 2000 } });
+      const expected = supplied ? 0 : paused ? 6 : 12;
+
+      for (const candidate of [target, EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())))]) {
+        generate(candidate);
+        expect(candidate.getStat(DataDistance.type)?.getValue()).toBe(expected);
+        expect(candidate.getStat(DataGNSSDistance.type)?.getValue()).toBe(expected);
+        expect(candidate.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(expected);
+      }
+    }
+  }
+});
+
+it.each([0, 8])('preserves a detached independent counter total of %s when only geographic distance is transferred', meters => {
+  const source = activity(4000), target = activity(8000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: longitudeForMeters(3 * i) }));
+
+  coordinates(source, points.map(point => ({ ...point, value: 0 })), points);
+  target.addStream(Stream.fromSamples(DataDistance.type, [{ time: 0, value: 0 }, { time: 8000, value: meters }]));
+  target.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: 0, value: 125 }, { time: 8000, value: 125 }]));
+  generate(source);
+  generate(target);
+  const gnss = EventImporterJSON.getActivityFromJSON(source.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataGNSSDistance.type] } }));
+  const heart = EventImporterJSON.getActivityFromJSON(target.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  if (!(heart instanceof Activity)) throw new Error('Expected native activity');
+  heart.transferStreamsFrom(gnss, { alignment: { offsetMs: 2000 } });
+
+  for (const candidate of [heart, EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(heart.toJSON())))]) {
+    expect(candidate.getStat(DataDistance.type)?.getValue()).toBe(meters);
+    expect(candidate.getStat(DataGNSSDistance.type)?.getValue()).toBe(12);
+  }
+});
+
 it.each([DataDistance.type, DataGNSSDistance.type])('keeps the recovered source offset exact across successive counter edits (%s)', type => {
   for (const bulk of [false, true]) for (const insertMissing of [false, true]) {
     const a = activity(4000);

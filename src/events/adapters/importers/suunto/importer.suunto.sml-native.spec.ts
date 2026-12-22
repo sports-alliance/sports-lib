@@ -11,6 +11,8 @@ import { Creator } from '../../../../creators/creator';
 import { EventImporterJSON } from '../json/importer.json';
 import { measurementSupport } from '../../../utilities/native-measurement-support';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
+import { DataHeartRateAvg } from '../../../../data/data.heart-rate-avg';
+import { DataHeartRateMax } from '../../../../data/data.heart-rate-max';
 import { DataIBI } from '../../../../data/data.ibi';
 import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
@@ -302,13 +304,13 @@ it.each([false,true])('keeps independently located pauses when contradictory sta
 
 it.each([false, true])('retains exact fractional inherited pauses independently of selection and unresolved summary timing (malformed=%s)', async malformed => {
   const rows = [
-    { TimeISO8601: start, Events: [{ Activity: { ActivityType: 3 } }], Power: 200 },
+    { TimeISO8601: start, Events: [{ Activity: { ActivityType: 3 } }], Power: 200, HR: 2 },
     { TimeISO8601: time('01.000125'), Events: [{ Pause: { State: true } }] },
-    { TimeISO8601: time('03.000125'), Events: [{ Activity: { ActivityType: 2 } }], Power: 200 },
-    { TimeISO8601: time('05.000125'), Power: 200 },
-    { TimeISO8601: time('07.000175'), Events: [{ Pause: { State: false } }], Power: 200 },
+    { TimeISO8601: time('03.000125'), Events: [{ Activity: { ActivityType: 2 } }], Power: 200, HR: 3.2 },
+    { TimeISO8601: time('05.000125'), Power: 200, HR: 3.1 },
+    { TimeISO8601: time('07.000175'), Events: [{ Pause: { State: false } }], Power: 200, HR: 2 },
     ...(malformed ? [{ TimeISO8601: time('08.000125'), Events: [{ Pause: false }] }] : []),
-    { TimeISO8601: time('09.000125'), Events: [{ Lap: { Type: 'Stop' } }], Power: 200 }
+    { TimeISO8601: time('09.000125'), Events: [{ Lap: { Type: 'Stop' } }], Power: 200, HR: 2 }
   ];
 
   const data = { Samples: rows.map(Sample => ({ Attributes: { 'suunto/sml': { Sample } } })) };
@@ -337,6 +339,22 @@ it.each([false, true])('retains exact fractional inherited pauses independently 
 
     if (malformed) expect(second.getTimer()).toBeUndefined();
 
+    if (second.hasStreamData(DataHeartRate.type)) {
+      const partial = new Activity(new Date(0), new Date(7000), ActivityTypes.Cycling, new Creator('Synthetic'), options([DataHeartRate.type]));
+
+      partial.transferStreamsFrom(second, { alignment: 'relative' });
+      expect(native(partial, DataHeartRate.type).getNativeTimingEvidence()?.discontinuities).toEqual([
+        { start: 0, end: 4000.05, originalBounds: { start: null, end: 4000.05 } }, { start: 6000, end: 7000 }
+      ]);
+
+      const cropped = cloneActivity(partial).cropPrecise({ start: 0, end: 6000 });
+
+      for (const candidate of [second, partial, reopen(partial), cropped, reopen(cropped)]) {
+        expect(candidate.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
+        expect(candidate.getStat(DataHeartRateMax.type)?.getValue()).toBe(120);
+      }
+    }
+
     if (!second.hasStreamData(DataPower.type)) continue;
 
     const power = native(second, DataPower.type).getSamples();
@@ -356,8 +374,47 @@ it.each([false, true])('retains exact fractional inherited pauses independently 
 
     const partial = new Activity(new Date(0), new Date(7000), ActivityTypes.Cycling, new Creator('Synthetic'), options([DataPower.type]));
     partial.transferStreamsFrom(second, { alignment: 'relative' });
-    expect(native(partial, DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual(expect.arrayContaining([{ start: 0, end: 4000.05 }, { start: 6000, end: 7000 }]));
+    expect(native(second, DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual(malformed ? undefined : [
+      { start: 0.125, end: 4000.175, originalBounds: { start: null, end: 4000.175 } }
+    ]);
+    expect(native(partial, DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual([
+      { start: 0, end: 4000.05, originalBounds: { start: null, end: 4000.05 } }, { start: 6000, end: 7000 }
+    ]);
     expect(native(reopen(partial), DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual(native(partial, DataPower.type).getNativeTimingEvidence()?.discontinuities);
+  }
+});
+
+it.each([false, true])('preserves genuinely observed fractional timer endpoints through alignment (terminal=%s)', async terminal => {
+  const rows = terminal ? [
+    { TimeISO8601: start, Events: [{ Activity: { ActivityType: 3 } }], HR: 2 },
+    { TimeISO8601: time('01.000125'), Events: [{ Pause: { State: true } }], HR: 2 },
+    { TimeISO8601: time('03.000125'), Events: [{ Pause: { State: false } }, { Lap: { Type: 'Stop' } }], HR: 3.2 }
+  ] : [
+    { TimeISO8601: start, Events: [{ Activity: { ActivityType: 3 } }], HR: 2 },
+    { TimeISO8601: time('03.000125'), Events: [{ Activity: { ActivityType: 2 } }, { Pause: { State: true } }], HR: 3.2 },
+    { TimeISO8601: time('05.000125'), Events: [{ Pause: { State: false } }], HR: 2 },
+    { TimeISO8601: time('07.000125'), Events: [{ Lap: { Type: 'Stop' } }], HR: 2 }
+  ];
+
+  const data = { Samples: rows.map(Sample => ({ Attributes: { 'suunto/sml': { Sample } } })) };
+  const activities = (await EventImporterSuuntoSML.getFromJSONString(JSON.stringify(data), options([DataHeartRate.type]))).getActivities();
+  const source = activities[activities.length - 1];
+  const duration = terminal ? 3000 : 4000;
+  const target = new Activity(new Date(0), new Date(duration + 1000), ActivityTypes.Cycling, new Creator('Synthetic'), options([DataHeartRate.type]));
+
+  expect(source.toJSON().events).toEqual(expect.arrayContaining([
+    { [terminal ? DataStartEvent.type : DataStopEvent.type]: expect.objectContaining({ observedBoundary: true }) }
+  ]));
+  target.transferStreamsFrom(source, { alignment: 'relative' });
+  expect(native(target, DataHeartRate.type).getNativeTimingEvidence()?.discontinuities).toEqual([
+    terminal ? { start: 1000, end: 3000 } : { start: 0, end: 2000 }, { start: duration, end: duration + 1000 }
+  ]);
+  const cropped = cloneActivity(target).cropPrecise({ start: 0, end: duration });
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(cropped.toJSON())));
+
+  for (const candidate of [source, target, cropped, reopened]) {
+    expect(candidate.getStat(DataHeartRateMax.type)?.getValue()).toBe(192);
+    expect(candidate.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
   }
 });
 
@@ -397,7 +454,10 @@ it.each([false,true])('keeps known pause intervals before and after a conflictin
     const activities=(await EventImporterSuuntoSML.getFromJSONString(JSON.stringify(data),options(selection))).getActivities();
     expect(activities).toHaveLength(3);
     expect(activities.map(activity=>activity.getTimer()?.getValue())).toEqual([1,undefined,2]);
-    expect(activities.map(activity=>native(activity,DataPower.type).getNativeTimingEvidence()?.discontinuities)).toEqual([[{start:1000.125,end:3000.125}],[{start:0.125,end:1000.125},{start:2000.125,end:3000.125}],undefined]);
+    expect(activities.map(activity=>native(activity,DataPower.type).getNativeTimingEvidence()?.discontinuities)).toEqual([
+      [{ start: 1000.125, end: 3000.125, originalBounds: { start: 1000.125, end: null } }],
+      [{ start: 0.125, end: 1000.125, originalBounds: { start: null, end: 1000.125 } }, { start: 2000.125, end: 3000.125 }], undefined
+    ]);
     expect(activities[0].getAllEvents().map(value=>[value.timestamp,value.getType()])).toEqual([[1.000125,DataStopEvent.type]]);
     expect(activities[1].getAllEvents().map(value=>[value.timestamp,value.getType()])).toEqual([[0,DataStopEvent.type],[1.000125,DataStartEvent.type],[2.000125,DataStopEvent.type],[3.000125,DataStartEvent.type]]);
     expect(activities[2].getAllEvents()).toEqual([]);

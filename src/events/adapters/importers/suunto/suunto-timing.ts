@@ -1,4 +1,5 @@
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../../../streams/recording-clock';
+import type { NativeRecordingBreak } from '../../../../streams/native-stream';
 import { parseXMLPointTime } from '../xml-native-records';
 import { isNumberOrString } from '../../../utilities/helpers';
 
@@ -92,11 +93,17 @@ interface TimerBounds { start: number; end: number }
  * next unambiguous observation. Preserve confirmed pauses on both sides, and
  * expose the unknown interval to the source-duration resolver. */
 export function readSuuntoTimerWindow(source: SuuntoTimingSource, origin: number, bounds: TimerBounds, final = true) {
-  const events: { time: number; paused: boolean }[] = [];
-  const ranges: TimerBounds[] = [];
+  const events: { time: number; paused: boolean; observedBoundary?: true }[] = [];
+  const ranges: NativeRecordingBreak[] = [];
   let state: boolean | null = false, started = false, uncertain = false;
-  let cursor = bounds.start, pausedAt = bounds.start;
+  let cursor = bounds.start, pausedAt = bounds.start, observedPauseStart = false;
   const first = Number.isFinite(source.firstActivity) ? source.firstActivity - origin + source.firstActivityFraction : bounds.start;
+
+  const appendPause = (end: number, observedEnd: boolean) => {
+    const originalBounds = observedPauseStart && observedEnd ? undefined : { start: observedPauseStart ? pausedAt : null, end: observedEnd ? end : null };
+
+    ranges.push({ start: pausedAt, end, originalBounds });
+  };
 
   const malformed = source.malformedPauses || source.malformedPauseTimes.some(event => {
     const time = event.time - origin + event.fraction;
@@ -123,23 +130,31 @@ export function readSuuntoTimerWindow(source: SuuntoTimingSource, origin: number
     uncertain ||= state === null && time > cursor;
 
     if (state === true && event.paused !== true && time > pausedAt) {
-      ranges.push({ start: pausedAt, end: time });
+      appendPause(time, true);
       // A conflicting state ends the confirmed pause in the compatibility
       // timeline without asserting a validated active-time summary.
 
       if (event.paused === null) events.push({ time, paused: false });
     }
 
-    if (event.paused !== null) events.push({ time, paused: event.paused });
+    if (event.paused !== null) {
+      const observedBoundary = state !== null && event.paused !== state && time === (event.paused ? bounds.start : bounds.end);
 
-    if (event.paused === true && state !== true) pausedAt = time;
+      events.push({ time, paused: event.paused, observedBoundary: observedBoundary ? true : undefined });
+    }
+
+    if (event.paused === true && state !== true) {
+      pausedAt = time;
+      observedPauseStart = true;
+    }
+
     state = event.paused;
     cursor = time;
   }
 
   if (!started && state === true) events.push({ time: 0, paused: true });
 
-  if (state === true && bounds.end > pausedAt) ranges.push({ start: pausedAt, end: bounds.end });
+  if (state === true && bounds.end > pausedAt) appendPause(bounds.end, false);
   uncertain ||= state === null && bounds.end > cursor;
 
   return { events, ranges: malformed ? undefined : ranges.length ? ranges : undefined, uncertain, malformed };

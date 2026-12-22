@@ -179,10 +179,10 @@ it('retains one leg owner at a shared boundary and locally clips genuine pause e
       .map(s => s.time)
   ).toEqual([0, 1000]);
   expect(native(full[0], DataHeartRate.type).getNativeTimingEvidence()?.discontinuities).toEqual([
-    { start: 2000, end: 3000 }
+    { start: 2000, end: 3000, originalBounds: { start: 2000, end: null } }
   ]);
   expect(native(full[1], DataHeartRate.type).getNativeTimingEvidence()?.discontinuities).toEqual([
-    { start: 0, end: 1000 }
+    { start: 0, end: 1000, originalBounds: { start: null, end: 1000 } }
   ]);
 
   for (let i = 0; i < 2; i++) {
@@ -677,7 +677,7 @@ it('inherits a pause across a fractional shared leg boundary and owns resume in 
     const [left,right]=(await parse(data,include)).getActivities();
     expect(left.getAllEvents().map(event=>event.timestamp)).toEqual([1.0001]);
     expect(right.getAllEvents().map(event=>event.timestamp)).toEqual([0,0.0006]);
-    expect(native(right,DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual([{start:0.3,end:0.6}]);
+    expect(native(right,DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0.3, end: 0.6, originalBounds: { start: null, end: 0.6 } }]);
   }
 });
 

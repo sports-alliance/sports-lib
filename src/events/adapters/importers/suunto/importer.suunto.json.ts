@@ -367,7 +367,7 @@ class SuuntoJSONReader {
         for (const timer of events) {
           const seconds = timer.time / 1000;
           const event = timer.paused ? new DataStopEvent(seconds) : new DataStartEvent(seconds);
-          retainTimerTime(event, timer.time === 0 ? activityBounds.start : timer.time);
+          retainTimerTime(event, timer.time === 0 ? activityBounds.start : timer.time, timer.observedBoundary);
           activity.addEvent(event);
         }
 

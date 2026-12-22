@@ -3494,3 +3494,46 @@ it.each([DataDistance.type, DataGNSSDistance.type])('keeps the recovered source 
     }
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('preserves every relative reading when a recovered section keeps its anchor (%s)', type => {
+  for (const bulk of [false, true]) for (const sourceValue of [101.4, 101.39999999999999, 101.40000000000002]) {
+    const a = activity(5000), values = [100, 100.5, sourceValue, 101.9, 104, 106], times = [0, 1000, 2000, 3200, 4000, 5000];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, id) => ({ id, time: times[id], value }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end: 5000 });
+    const counter = a.getStream(type);
+
+    if (!isNativeStream(counter)) throw new Error('Expected native counter');
+
+    a.editAndRecalculate(() => bulk ? counter.replaceSamples?.(counter.getSamples().map(sample => sample.id === 1 ? { ...sample, value: 0.5999999999999999 } : sample)) :
+      counter.updateSample?.(1, 0.5999999999999999));
+    a.editAndRecalculate(() => bulk ? counter.replaceSamples?.(counter.getSamples().filter(sample => sample.id !== 0)) : counter.removeSample?.(0));
+    const before = samples(a, type).map(sample => sample.value), moving = a.getStat(DataMovingTime.type)?.getValue();
+
+    if (sourceValue === 101.4) {
+      expect(before[2]).toBe(1.3);
+
+      if (type === DataDistance.type) expect(moving).toBe(2.8);
+    }
+
+    for (const candidate of [a, EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())))]) {
+      if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+      const stream = candidate.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native counter');
+      const rows = stream.getSamples();
+
+      candidate.editAndRecalculate(() => bulk ? stream.replaceSamples?.([...rows.slice(0, -1), { time: 4500, value: null }, rows[rows.length - 1]]) :
+        stream.insertSample?.({ time: 4500, value: null }));
+      expect(samples(candidate, type).filter(sample => sample.value !== null).map(sample => sample.value)).toEqual(before);
+      expect(candidate.getStat(DataMovingTime.type)?.getValue()).toBe(moving);
+
+      candidate.editAndRecalculate(() => stream.replaceSamples?.(stream.getSamples().map(sample => sample.value === null ? { ...sample, time: 4250 } : sample)));
+      const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+      expect(samples(reopened, type).filter(sample => sample.value !== null).map(sample => sample.value)).toEqual(before);
+      expect(reopened.getStat(DataMovingTime.type)?.getValue()).toBe(moving);
+    }
+  }
+});

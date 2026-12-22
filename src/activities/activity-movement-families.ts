@@ -9,6 +9,7 @@ export const movementFamilies = [DataDistance.type, DataGNSSDistance.type, DataS
 const movementStreamFamily = new Map<string, string>();
 const summaryFieldsByFamily = new Map<string, readonly string[]>();
 const movementSummaryFamily = new Map<string, string>();
+const summaryConversions = new Map<string, { source: string; convert: (value: number) => number }>();
 const summaryMappings = [DynamicDataLoader.dataTypeAvgDataType, DynamicDataLoader.dataTypeMinDataType, DynamicDataLoader.dataTypeMaxDataType];
 
 // Derive related units and summary types from the same registered bases. A
@@ -23,6 +24,13 @@ for (const family of movementFamilies) {
   summaryFieldsByFamily.set(family, [...new Set(summaries)]);
 
   for (const type of summaries) movementSummaryFamily.set(type, family);
+
+  for (const base of bases) for (const [unit, convert] of Object.entries(DynamicDataLoader.dataTypeUnitGroups[base] ?? {})) {
+    if (family !== DataSpeed.type) summaryConversions.set(unit, { source: base, convert });
+    else for (const mapping of summaryMappings) {
+      if (mapping[base] && mapping[unit]) summaryConversions.set(mapping[unit], { source: mapping[base], convert });
+    }
+  }
 }
 
 export function movementSummaryFields(family: string): readonly string[] {
@@ -39,4 +47,8 @@ export function movementFamilyOfStream(type: string): string | undefined {
 
 export function movementFamilyOfSummary(type: string): string | undefined {
   return movementSummaryFamily.get(type);
+}
+
+export function movementSummaryConversion(type: string) {
+  return summaryConversions.get(type);
 }

@@ -192,7 +192,7 @@ export function recordIndependentMovementSources(activity: ActivityInterface, om
 
   for (const type of actualInputs) independent.add(type);
 
-  owner.movement = reconcileMovementOwnership(owner.movement, { families: generatedMovementFamilies(activity, owner), independent, actualInputs });
+  owner.movement = reconcileMovementOwnership(owner.movement, { families: generatedMovementFamilies(activity, owner), independent, actualInputs, summaryOnlySpeed: owner.summaryOnlySpeed });
 }
 
 /** An import with no original movement can derive an activity speed from
@@ -201,8 +201,14 @@ export function recordSummaryOnlySpeedSource(activity: ActivityInterface): void 
   state(activity).summaryOnlySpeed = true;
 }
 
-export function hasSummaryOnlySpeedSource(activity: ActivityInterface): boolean {
-  return states.get(activity)?.summaryOnlySpeed === true;
+export function canHydrateSummaryOnlySpeed(activity: ActivityInterface): boolean {
+  const owner = states.get(activity);
+
+  // Selection leaves the source association intact. Actual replacement edits
+  // may restore the lap fallback, even if a separate moving-time result still
+  // needs the preceding source association.
+  return owner?.summaryOnlySpeed === true && (!ownsMovementSource(owner.movement, DataSpeed.type) ||
+    [...owner.changed].some(type => dependentMovementStream(DataSpeed.type, type)));
 }
 
 /** An absent override retains the applied path of an imported or transferred recording. */
@@ -335,7 +341,7 @@ export function trackActivityGeneration<T>(activity: ActivityInterface, work: ()
 
       for (const type of retainedFamilies) if (owner.movement?.sources?.get(type) === type) independent.add(type);
 
-      owner.movement = reconcileMovementOwnership(owner.movement, { families: currentFamilies, independent, actualInputs });
+      owner.movement = reconcileMovementOwnership(owner.movement, { families: currentFamilies, independent, actualInputs, summaryOnlySpeed: owner.summaryOnlySpeed });
       owner.initialized = true;
 
       return result;
@@ -1116,7 +1122,7 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
 
   const ownership = owner.movement && reconcileMovementOwnership(owner.movement, {
     families: generatedMovementFamilies(activity, owner), independent: declaredIndependentInputs(owner.movement),
-    actualInputs: independentMovementInputs(activity.getAllStreams(), owner.generatedStreams)
+    actualInputs: independentMovementInputs(activity.getAllStreams(), owner.generatedStreams), summaryOnlySpeed: owner.summaryOnlySpeed
   });
 
   const counter = counterMovementForWire(ownership);
@@ -1209,7 +1215,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
     independent.add(type);
   }
 
-  owner.movement = reconcileMovementOwnership({ ...owner.movement, sources, counter: counter && { kind: counter.kind === 'geographic' ? 'geographic' : 'counter', retained: counter.retained } }, { families, independent, actualInputs });
+  owner.movement = reconcileMovementOwnership({ ...owner.movement, sources, counter: counter && { kind: counter.kind === 'geographic' ? 'geographic' : 'counter', retained: counter.retained } }, { families, independent, actualInputs, summaryOnlySpeed: json.summaryOnlySpeed });
   owner.summaryOnlySpeed = json.summaryOnlySpeed;
 }
 

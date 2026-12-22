@@ -1,4 +1,4 @@
-import { hasSummaryOnlySpeedSource } from '../../activities/activity-editing';
+import { canHydrateSummaryOnlySpeed } from '../../activities/activity-editing';
 import { dependentMovementStream } from '../../activities/activity-movement-families';
 import { DataDistance } from '../../data/data.distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
@@ -74,7 +74,7 @@ export function nativeMovingSeconds(speed: NativeSpeedRecording, threshold: numb
  * independently. Selective recordings with original movement never acquire
  * this source association. */
 export function hydrateSummaryOnlySpeed(activity: ActivityInterface): void {
-  if (!hasSummaryOnlySpeedSource(activity)) return;
+  if (!canHydrateSummaryOnlySpeed(activity)) return;
   const types = new Set(activity.getAllStreams().map(stream => stream.type));
 
   if (types.has(DataDistance.type) || types.has(DataLatitudeDegrees.type) && types.has(DataLongitudeDegrees.type)) return;

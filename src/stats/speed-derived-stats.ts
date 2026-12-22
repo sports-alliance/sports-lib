@@ -17,6 +17,7 @@ import { DataSwimPaceMin } from '../data/data.swim-pace-min';
 import { convertSpeedToPace, convertSpeedToSwimPace } from '../events/utilities/helpers';
 import { StatsClassInterface } from './stats.class.interface';
 import { StatsUtilities } from './stats.utilities';
+import { isGeneratedStat } from './generated-stat-ownership';
 
 type SpeedDerivedStatsTarget = Pick<StatsClassInterface, 'addStat' | 'getStat'>;
 
@@ -98,6 +99,12 @@ export function createSpeedDerivedStat(
 ): DataInterface<number> | undefined {
   const rule = speedDerivedRulesByType.get(dataType);
   if (!rule) return undefined;
+  const value = speedDerivedValue(target, rule);
+
+  return value === undefined ? undefined : new rule.target(value);
+}
+
+function speedDerivedValue(target: Pick<StatsClassInterface, 'getStat'>, rule: SpeedDerivedStatRule): number | undefined {
   const sourceValue = StatsUtilities.getFiniteStatValue(target, rule.sourceType);
   if (sourceValue === null) return undefined;
   const relatedValue = rule.relatedSourceType
@@ -107,7 +114,19 @@ export function createSpeedDerivedStat(
     relatedValue !== null && rule.combineSourceValues
       ? rule.combineSourceValues(sourceValue, relatedValue)
       : sourceValue;
-  return new rule.target(rule.convert(valueToConvert));
+
+  return rule.convert(valueToConvert);
+}
+
+/** A conversion of independent supplied summaries needs no recording input. */
+export function isIndependentSpeedDerivedStat(target: StatsClassInterface, type: string): boolean {
+  const rule = speedDerivedRulesByType.get(type);
+
+  if (!rule || isGeneratedStat(target, rule.sourceType) || rule.relatedSourceType &&
+    StatsUtilities.getFiniteStatValue(target, rule.relatedSourceType) !== null && isGeneratedStat(target, rule.relatedSourceType)) return false;
+  const value = speedDerivedValue(target, rule);
+
+  return value !== undefined && Object.is(target.getStat(type)?.getValue(), value);
 }
 
 /**

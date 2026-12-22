@@ -201,9 +201,9 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
   const restore = (target: ActivityInterface, terminal: number, clone: boolean, whole: boolean): void => {
     retainSource(target);
     retainFill(target);
-    retainOwnership.restore(target, terminal, clone);
 
     if (whole && !clone && source !== target) copyTransferredTiming(source, target);
+    retainOwnership.restore(target, terminal, clone);
     journalWeakMap(fileFunctionalThresholdPower, target);
     journalWeakMap(fileHeartRateCalibration, target);
     journalWeakMap(fileActiveDuration, target);

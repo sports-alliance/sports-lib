@@ -8,10 +8,12 @@ import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataSpeed } from '../data/data.speed';
-import { movementFamilies, movementFamilyOfSummary, movementFamilyOfStream } from './activity-movement-families';
+import { dependentMovementStream, movementFamilies, movementFamilyOfSummary, movementFamilyOfStream, movementSummaryConversion } from './activity-movement-families';
 import { DataMovingTime } from '../data/data.moving-time';
 import { generatedStatOwnership, isGeneratedStat } from '../stats/generated-stat-ownership';
 import { activeRecordingDurationMs, activeRecordingSegments } from './active-recording-timeline';
+import type { StatsClassInterface } from '../stats/stats.class.interface';
+import { isIndependentSpeedDerivedStat } from '../stats/speed-derived-stats';
 import { lapMovingSummary, movingTimeLimit } from '../events/utilities/lap-moving-time';
 
 const coordinates = [DataLatitudeDegrees.type, DataLongitudeDegrees.type];
@@ -30,6 +32,7 @@ export interface MovementOwnership {
 export interface MovementOwner {
   readonly generatedStreams: ReadonlySet<string>;
   readonly movement?: MovementOwnership;
+  readonly summaryOnlySpeed?: true;
 }
 
 export interface MovementBeforeEdit {
@@ -39,6 +42,18 @@ export interface MovementBeforeEdit {
 }
 
 type GeneratedOutput = DataInterface<unknown> | StreamInterface;
+
+/** Only recording-dependent results require the original measured source. A
+ * value reproducible from an independent summary can be regenerated alone. */
+function independentMovementConversion(target: StatsClassInterface, type: string): boolean {
+  const unit = movementSummaryConversion(type);
+
+  if (!unit) return isIndependentSpeedDerivedStat(target, type);
+  const value = target.getStat<number>(unit.source)?.getValue();
+
+  return value !== undefined && (Number.isFinite(value) || value === Infinity || value === -Infinity) && Object.is(target.getStat(type)?.getValue(), unit.convert(value)) &&
+    (!isGeneratedStat(target, unit.source) || independentMovementConversion(target, unit.source));
+}
 
 /** Inspect actual current generated results at both scopes in one pass. */
 export function* generatedMovementOutputs(activity: ActivityInterface, owner: MovementOwner): Iterable<[string, GeneratedOutput]> {
@@ -51,7 +66,7 @@ export function* generatedMovementOutputs(activity: ActivityInterface, owner: Mo
   for (const target of [activity, ...activity.getLaps()]) for (const type of generatedStatOwnership(target)?.keys() ?? []) {
     const family = movementFamilyOfSummary(type);
 
-    if (!family || !isGeneratedStat(target, type)) continue;
+    if (!family || !isGeneratedStat(target, type) || independentMovementConversion(target, type)) continue;
 
     if (target === activity && type === DataMovingTime.type && lapMovingSummary(activity, movingTimeLimit(activity, activeRecordingDurationMs(activeRecordingSegments(activity))))?.independent) continue;
     yield [family, target.getStat(type)!];
@@ -80,9 +95,10 @@ interface MovementReconciliation {
   families: ReadonlySet<string>;
   independent: ReadonlySet<string>;
   actualInputs: ReadonlySet<string>;
+  summaryOnlySpeed?: true;
 }
 
-export function reconcileMovementOwnership(ownership: MovementOwnership | undefined, { families, independent, actualInputs }: MovementReconciliation): MovementOwnership | undefined {
+export function reconcileMovementOwnership(ownership: MovementOwnership | undefined, { families, independent, actualInputs, summaryOnlySpeed }: MovementReconciliation): MovementOwnership | undefined {
   const sources = new Map<string, string>();
 
   for (const type of families) {
@@ -91,6 +107,14 @@ export function reconcileMovementOwnership(ownership: MovementOwnership | undefi
     if (type === DataDistance.type && ownership?.counter?.kind === 'geographic' && (actualInputs.has(type) || source === 'coordinates')) sources.set(type, 'coordinates');
     else if (independent.has(type)) sources.set(type, type);
     else if (source && source !== type) sources.set(type, source);
+  }
+
+  // The replacement also suppresses the original lap fallback when all of
+  // its calculated outputs are deliberately omitted by stream selection.
+  if (summaryOnlySpeed && !sources.has(DataSpeed.type)) {
+    const source = ownership?.sources?.get(DataSpeed.type) ?? (independent.has(DataSpeed.type) ? DataSpeed.type : undefined);
+
+    if (source) sources.set(DataSpeed.type, source);
   }
 
   const counter = ownership?.counter;
@@ -116,7 +140,7 @@ export function transferredGeneratedMovementFamilies(streams: readonly StreamInt
  * Preserve surviving generated families and attach source associations only
  * for incoming measurements or calculated recording outputs. A source's
  * detached summary alone cannot become destination measurement ownership. */
-export function transferredMovementOwnership(activity: ActivityInterface, owner: MovementOwner, incoming: MovementOwnership | undefined,
+export function transferredMovementOwnership(activity: ActivityInterface, owner: MovementOwner & { readonly changed: ReadonlySet<string> }, incoming: MovementOwnership | undefined,
   generated: ReadonlySet<string>, incomingOutputs: ReadonlySet<string>): MovementOwnership | undefined {
   const streams = activity.getAllStreams(), attached = new Set(streams.map(stream => stream.type));
   const actualInputs = independentMovementInputs(streams, generated);
@@ -128,7 +152,13 @@ export function transferredMovementOwnership(activity: ActivityInterface, owner:
     const source = incoming?.sources?.get(family);
     const input = source === 'coordinates' ? coordinates.every(type => attached.has(type)) : !!source && actualInputs.has(source);
 
-    if (!actualInputs.has(family) && !incomingOutputs.has(family) && (surviving.has(family) || !input)) continue;
+    if (!actualInputs.has(family) && !incomingOutputs.has(family) && (surviving.has(family) || !input)) {
+      // Whole transfer now includes the incoming timing fields. A removed
+      // dependent group cannot retain the former source once its last result
+      // has actually been replaced. Selection alone changes no stream type.
+      if (!surviving.has(family) && [...owner.changed].some(type => dependentMovementStream(family, type))) sources.delete(family);
+      continue;
+    }
 
     if (source) sources.set(family, source);
     else if (actualInputs.has(family)) sources.set(family, family);
@@ -148,7 +178,7 @@ export function transferredMovementOwnership(activity: ActivityInterface, owner:
 
   for (const type of actualInputs) independent.add(type);
 
-  return reconcileMovementOwnership(combined, { families, independent, actualInputs });
+  return reconcileMovementOwnership(combined, { families, independent, actualInputs, summaryOnlySpeed: owner.summaryOnlySpeed });
 }
 
 /** Own-source associations that can be retained during selection or persisted
@@ -226,7 +256,8 @@ export function movementSourceDecisions(activity: ActivityInterface, owner: Move
     const replacement = changed.has(family) && available(owner, attached, family, changed) ? family :
       family === DataSpeed.type && source !== DataSpeed.type && counterEdited ? DataDistance.type : undefined;
 
-    const disposed = cleared || sourceRemoved;
+    const outputRemoved = !hasOutputs && !!before && [...before.generated].some(type => dependentMovementStream(family, type) && before.attached.has(type) && !attached.has(type));
+    const disposed = cleared || sourceRemoved || outputRemoved && !!source && !available(owner, attached, source, changed);
     const nextSource = replacement === family ? family : replacement || disposed ? undefined : source;
     const retain = hasOutputs && !!source && !replacement && !disposed && !available(owner, attached, source, changed);
     const missing = retain ? `Changing movement support requires the original native ${source === 'coordinates' ? 'coordinates' : source === DataDistance.type ? 'distance' : source === DataGNSSDistance.type ? 'GNSS distance' : 'speed'}` : undefined;

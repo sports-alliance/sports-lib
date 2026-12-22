@@ -2807,6 +2807,43 @@ it.each([false, true])('preserves detached source summaries when a single genera
   }
 });
 
+it.each([DataPace.type, DataSpeedKilometersPerHour.type])('retires detached %s ownership when only independent summary conversions survive', type => {
+  const points = Array.from({ length: 17 }, (_, index) => ({ time: index * 250, value: 4 }));
+  const incoming = activity(4000);
+
+  incoming.addStream(Stream.fromSamples(DataSpeed.type, points));
+  incoming.addStream(Stream.fromSamples(DataHeartRate.type, points.map(point => ({ ...point, value: 120 }))));
+  incoming.parseOptions!.generateUnitStreams = true;
+  generate(incoming);
+  incoming.removeStat(DataMovingTime.type);
+  const selected = EventImporterJSON.getActivityFromJSON(incoming.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [type, DataHeartRate.type] } }));
+  const unrelated = activity(4000);
+
+  unrelated.addStream(Stream.fromSamples(DataHeartRate.type, points.map(point => ({ ...point, value: 120 }))));
+  generate(unrelated);
+
+  for (const stat of [DataSpeedAvg, DataSpeedMax]) for (const value of [0, 2.25]) for (const lapOnly of [false, true]) for (const transfer of [false, true]) for (const partial of [false, true]) {
+    const target = activity(partial ? 6000 : 4000);
+    const lap = new Lap(new Date(0), target.endDate, 1, LapTypes.Manual);
+
+    target.addLap(lap);
+    (lapOnly ? lap : target).addStat(new stat(value));
+    generate(target);
+    target.transferStreamsFrom(selected, { alignment: partial ? { offsetMs: 1000 } : 'relative' });
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+    for (const current of [target, reopened]) {
+      if (!(current instanceof Activity)) throw new Error('Expected native activity');
+
+      if (transfer) current.transferStreamsFrom(unrelated, { alignment: 'relative' });
+      else current.editAndRecalculate(() => current.removeStream(type));
+      current.editAndRecalculate(() => current.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+      expect((lapOnly ? current.getLaps()[0] : current).getStat(stat.type)?.getValue()).toBe(value);
+      expect(current.hasStaleCalculations()).toBe(false);
+    }
+  }
+});
+
 it.each([false, true])('treats a deliberate clear followed by unrelated reattachment equivalently in a batch or sequentially (batch=%s)', batch => {
   const a = activity(4000);
   const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: i * 2 }));

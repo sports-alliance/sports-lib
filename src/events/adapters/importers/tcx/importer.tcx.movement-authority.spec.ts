@@ -23,7 +23,7 @@ import { Stream } from '../../../../streams/stream';
 import { DataDistance } from '../../../../data/data.distance';
 import { DataGNSSDistance } from '../../../../data/data.gnss-distance';
 import { DataMovingTime } from '../../../../data/data.moving-time';
-import { DataSpeed } from '../../../../data/data.speed';
+import { DataSpeed, DataSpeedKilometersPerHour } from '../../../../data/data.speed';
 import { DataSpeedAvg } from '../../../../data/data.speed-avg';
 import { DataSpeedMax } from '../../../../data/data.speed-max';
 import { isGeneratedStat } from '../../../../stats/generated-stat-ownership';
@@ -167,8 +167,9 @@ it('suppresses and restores summary-only fallback as the active speed family cha
   const measured = new Activity(new Date(start), new Date(start + 60000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
 
   measured.addStream(Stream.fromSamples(DataSpeed.type, Array.from({ length: 61 }, (_, second) => ({ time: second * 1000, value: 4 }))));
+  measured.addStream(Stream.fromSamples(DataHeartRate.type, Array.from({ length: 61 }, (_, second) => ({ time: second * 1000, value: 125 }))));
   ActivityUtilities.generateMissingStreamsAndStatsForActivity(measured);
-  const pace = EventImporterJSON.getActivityFromJSON(measured.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataPace.type] } }));
+  const pace = EventImporterJSON.getActivityFromJSON(measured.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataPace.type, DataHeartRate.type] } }));
   const speed = EventImporterJSON.getActivityFromJSON(measured.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type] } }));
   const counter = new Activity(new Date(start), new Date(start + 60000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
 
@@ -191,6 +192,16 @@ it('suppresses and restores summary-only fallback as the active speed family cha
       candidate.transferStreamsFrom(pace, { alignment: 'relative' });
       expect(candidate.toJSON().recording?.calculationState?.summaryOnlySpeed).toBe(true);
       expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : undefined);
+
+      const detached = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+      const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(detached.toJSON())));
+
+      for (const current of [detached, restored]) {
+        if (!(current instanceof Activity)) throw new Error('Expected native activity');
+        current.recalculate();
+        expect(current.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : undefined);
+        expect(current.getStat(DataSpeedMax.type)?.getValue()).toBe(supplied ? 0 : undefined);
+      }
 
       for (const current of [candidate, candidate.clone(), EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())))]) {
         if (!(current instanceof Activity)) throw new Error('Expected native activity');
@@ -222,6 +233,95 @@ it('suppresses and restores summary-only fallback as the active speed family cha
         expect(reopened.getStat(DataSpeedMax.type)?.getValue()).toBe(supplied ? 0 : 3);
         candidate.transferStreamsFrom(heart, { alignment: 'relative' });
         expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(supplied ? 0 : 1.5);
+      }
+    }
+  }
+});
+
+it('retains the detached replacement without moving time and restores independent lap summaries after actual disposal', async () => {
+  const measured = new Activity(new Date(start), new Date(start + 60000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  const points = [0, 60].map(seconds => ({ time: seconds * 1000, value: 4 }));
+
+  measured.addStream(Stream.fromSamples(DataSpeed.type, points));
+  measured.addStream(Stream.fromSamples(DataHeartRate.type, points.map(row => ({ ...row, value: 125 }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(measured);
+  measured.removeStat(DataMovingTime.type);
+  const pace = EventImporterJSON.getActivityFromJSON(measured.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataPace.type, DataHeartRate.type] } }));
+
+  for (const summary of [average(0), average(2), '<MaximumSpeed>3</MaximumSpeed>']) {
+    const target = await importActivity([lap(60, [], summary)]);
+    const averageSpeed = target.getStat(DataSpeedAvg.type)?.getValue(), maximum = target.getStat(DataSpeedMax.type)?.getValue();
+
+    if (!(target instanceof Activity)) throw new Error('Expected native activity');
+    target.transferStreamsFrom(pace, { alignment: { offsetMs: 0 } });
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+    const detached = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+    for (const current of [detached, EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(detached.toJSON())))]) {
+      if (!(current instanceof Activity)) throw new Error('Expected native activity');
+      current.recalculate();
+      expect(current.getStat(DataSpeedAvg.type)).toBeUndefined();
+      expect(current.getStat(DataSpeedMax.type)).toBeUndefined();
+    }
+
+    for (const current of [target, reopened]) {
+      if (!(current instanceof Activity)) throw new Error('Expected native activity');
+      current.editAndRecalculate(() => current.removeStream(DataPace.type));
+      current.editAndRecalculate(() => current.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+      expect(current.getStat(DataSpeedAvg.type)?.getValue()).toBe(averageSpeed);
+      expect(current.getStat(DataSpeedMax.type)?.getValue()).toBe(maximum);
+      expect(current.hasStaleCalculations()).toBe(false);
+    }
+  }
+});
+
+it.each([DataPace.type, DataSpeedKilometersPerHour.type])('retires a whole transferred %s source when its moving time is replaced', async unit => {
+  const points = Array.from({ length: 61 }, (_, second) => ({ time: second * 1000, value: 4 }));
+  const make = () => new Activity(new Date(start), new Date(start + 60000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  const heart = make();
+
+  heart.addStream(Stream.fromSamples(DataHeartRate.type, points.map(row => ({ ...row, value: 125 }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(heart);
+  const baseline = await importActivity([lap(10, [], average(0) + '<MaximumSpeed>1</MaximumSpeed>'), lap(20, [], average(1.5) + '<MaximumSpeed>2</MaximumSpeed>', 10), lap(30, [], average(2) + '<MaximumSpeed>3</MaximumSpeed>', 30)]);
+
+  for (const source of [DataDistance.type, DataSpeed.type]) for (const moving of ['absent', 'supplied', 'generated']) {
+    const donor = make();
+
+    donor.addStream(Stream.fromSamples(source, source === DataDistance.type ? points.map(row => ({ ...row, value: row.time / 500 })) : points));
+    donor.addStream(Stream.fromSamples(DataHeartRate.type, points.map(row => ({ ...row, value: 125 }))));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+    expect(donor.getStat(DataMovingTime.type)?.getValue()).toBe(60);
+    const prior = EventImporterJSON.getActivityFromJSON(donor.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [unit, DataHeartRate.type] } }));
+    const replacement = moving === 'generated' ? EventImporterJSON.getActivityFromJSON(donor.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } })) : heart.clone();
+
+    if (moving === 'supplied') replacement.addStat(new DataMovingTime(0));
+    const target = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(baseline.toJSON())));
+
+    if (!(target instanceof Activity)) throw new Error('Expected native activity');
+    target.transferStreamsFrom(prior);
+    const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+    for (const candidate of [target, selected]) {
+      if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+      candidate.transferStreamsFrom(replacement);
+      const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+      for (const current of [candidate, reopened]) {
+        if (!(current instanceof Activity)) throw new Error('Expected native activity');
+        expect(current.getStat(DataSpeedAvg.type)?.getValue()).toBe(1.5);
+        expect(current.getStat(DataSpeedMax.type)?.getValue()).toBe(3);
+        expect(current.getStat(DataMovingTime.type)?.getValue()).toBe(moving === 'generated' ? 60 : moving === 'supplied' ? 0 : undefined);
+        const pause = () => current.editAndRecalculate(() => current.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+
+        if (moving === 'generated') {
+          const before = current.toJSON();
+
+          expect(isGeneratedStat(current, DataMovingTime.type)).toBe(true);
+          expect(pause).toThrow('requires the original native');
+          expect(current.toJSON()).toEqual(before);
+        } else pause();
+        expect(current.getStat(DataSpeedAvg.type)?.getValue()).toBe(1.5);
+        expect(current.getStat(DataSpeedMax.type)?.getValue()).toBe(3);
       }
     }
   }

@@ -60,18 +60,22 @@ export class LowPassFilter {
    * @returns {number[]}
    */
   public smoothArray(values: (number | null)[]): (number | null)[] {
-    let value = values.filter(v => Number.isFinite(v))[0];
-    if (!value) {
-      return values;
-    }
-    for (let i = 1; i < values.length; i++) {
-      if (values[i] === null) {
+    let value: number | undefined;
+
+    for (let i = 0; i < values.length; i++) {
+      const currentValue = values[i];
+
+      if (currentValue === null || !Number.isFinite(currentValue)) continue;
+
+      if (value === undefined) {
+        value = currentValue;
         continue;
       }
-      const currentValue = <number>values[i];
+
       value += (currentValue - value) * this._smoothing;
       values[i] = Math.round(value * 100) / 100;
     }
+
     return values;
   }
 

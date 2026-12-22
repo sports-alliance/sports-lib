@@ -191,9 +191,9 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
   }
 }
 
-function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform) {
+function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false } = {}) {
   const retainSource = prepareSourceEvidence(source, transform), retainFill = prepareImportedFillTimes(source, transform);
-  const retainOwnership = prepareLifecycleCalculationState(source, transform);
+  const retainOwnership = prepareLifecycleCalculationState(source, transform, { wholeTransfer });
   const ftp = fileFunctionalThresholdPower.get(source), hr = fileHeartRateCalibration.get(source), active = fileActiveDuration.get(source);
   const evaluations = trainingStressScoreEvaluations.get(source), pool = recordedPoolHeartRate.has(source);
   const timing = timingReconstructionToJSON(source);
@@ -571,7 +571,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   const streams = originals.map(stream => transformRecording(stream, whole && shift === 0 ? { shift } : transform, length, timeProjectionEnd(to.end)));
 
   validateReplacements(originals, streams, target);
-  const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform);
+  const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform, { wholeTransfer: whole });
   const events = whole ? ownedEvents(source, from).map(({ event, time }) => shiftEvent(event, time, shift, to.start)) : undefined;
   const incomingGnss = geographicCounterInput(streams.find(stream => stream.type === DataGNSSDistance.type));
   let geographicSupport: (() => boolean) | undefined;

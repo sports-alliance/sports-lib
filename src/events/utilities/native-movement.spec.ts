@@ -3019,14 +3019,20 @@ it.each([false, true])('transfers unrelated HR without moving detached source or
 
   const pause = [new DataStopEvent(1), new DataStartEvent(3)];
 
-  for (const sourceCounter of [false, true]) for (const targetCounter of [false, true]) {
+  for (const sourceCounter of [false, true]) for (const targetCounter of [false, true]) for (const timing of sourceCounter && !shifted ? ['generated', 'absent'] : ['unchanged']) {
     const source = create(sourceCounter, true), target = create(targetCounter);
+
+    // Whole transfer copies timing. Keep this control an unrelated HR-only
+    // replacement, without copying a recording-derived moving-time result.
+    if (timing === 'absent') source.removeStat(DataMovingTime.type);
 
     if (!(target instanceof Activity)) throw new Error('Expected native activity');
     target.transferStreamsFrom(source, { alignment: shifted ? { offsetMs: 500 } : 'relative' });
     let restored = target;
 
     for (let round = 0; round < 3; round++) {
+      if (timing === 'generated') expect(restored.getStat(DataMovingTime.type)?.getValue()).toBe(4);
+
       if (targetCounter) {
         expect(restored.getStat(DataDistance.type)?.getValue()).toBe(8);
         expect(restored.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
@@ -3038,8 +3044,16 @@ it.each([false, true])('transfers unrelated HR without moving detached source or
         expect(restored.toJSON()).toEqual(before);
       } else {
         expect(restored.getStat(DataSpeedAvg.type)).toBeUndefined();
-        restored.editAndRecalculate(() => restored.setAllEvents(pause));
-        restored.editAndRecalculate(() => restored.setAllEvents([]));
+
+        if (timing === 'generated') {
+          const before = restored.toJSON();
+
+          expect(() => restored.editAndRecalculate(() => restored.setAllEvents(pause))).toThrow('requires the original native distance');
+          expect(restored.toJSON()).toEqual(before);
+        } else {
+          restored.editAndRecalculate(() => restored.setAllEvents(pause));
+          restored.editAndRecalculate(() => restored.setAllEvents([]));
+        }
       }
 
       const opened = reopen(restored);
@@ -4023,4 +4037,102 @@ it.each([DataDistance.type, DataGNSSDistance.type])('reconsiders an omitted infe
   a.editAndRecalculate(() => stream.updateSample?.(1, null));
   expect(nativeCumulativeDistance(a, type)).toBe(9);
   expect(samples(a, type).some(row => row.evidence?.counterResetBefore)).toBe(false);
+});
+
+it.each([DataDistance.type, DataSpeed.type, DataGNSSDistance.type])('binds whole transferred generated moving time to its own %s recording source', source => {
+  const make = (type: string, rate: number, movingSeconds = 4) => {
+    const a = activity(4000);
+    const points = Array.from({ length: 17 }, (_, i) => ({ time: i * 250, value: rate * Math.min(i / 4, movingSeconds) }));
+
+    if (type === DataGNSSDistance.type) coordinates(a, points.map(row => ({ ...row, value: 0 })), points.map(row => ({ ...row, value: longitudeForMeters(row.value) })));
+    else a.addStream(Stream.fromSamples(type, type === DataSpeed.type ? points.map(row => ({ ...row, value: row.time < movingSeconds * 1000 ? rate : 0 })) : points));
+    a.addStream(Stream.fromSamples(DataHeartRate.type, points.map(row => ({ ...row, value: 125 }))));
+    generate(a);
+
+    return a;
+  };
+
+  const select = (a: Activity, types: string[]) => EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: types } }));
+
+  for (const timing of ['generated', 'supplied', 'absent']) for (const previous of [undefined, DataDistance.type, DataSpeed.type, DataGNSSDistance.type]) {
+    const donor = make(source, 2, 2), target = activity(4000);
+    const lap = new Lap(new Date(0), target.endDate, 1, LapTypes.Manual);
+
+    target.addLap(lap);
+    target.addStat(new DataSpeedAvg(4));
+    lap.addStat(new DataSpeedAvg(4));
+
+    if (timing === 'supplied') donor.addStat(new DataMovingTime(0));
+    else if (timing === 'absent') donor.removeStat(DataMovingTime.type);
+
+    if (previous) target.transferStreamsFrom(select(make(previous, 3), [DataPace.type, DataHeartRate.type]));
+    const selected = select(donor, [DataHeartRate.type]);
+    target.transferStreamsFrom(selected);
+    const wire = JSON.parse(JSON.stringify(target.toJSON()));
+    const reopened = EventImporterJSON.getActivityFromJSON(wire);
+    const reason = source === DataDistance.type ? 'distance' : source === DataSpeed.type ? 'speed' : 'coordinates';
+
+    if (timing === 'generated' && source === DataGNSSDistance.type) {
+      expect(wire.recording.calculationState.geographic.outputs).toContain(DataMovingTime.type);
+      delete wire.recording.calculationState.geographic;
+      expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native moving-time source association');
+    }
+
+    for (const current of [target, reopened]) {
+      if (!(current instanceof Activity)) throw new Error('Expected native activity');
+      const expected = timing === 'generated' ? 2 : timing === 'supplied' ? 0 : undefined;
+      expect(current.getStat(DataMovingTime.type)?.getValue()).toBe(expected);
+      expect(current.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+      expect(current.getLaps()[0].getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+      const pause = () => current.editAndRecalculate(() => current.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+
+      if (timing === 'generated') {
+        const before = current.toJSON();
+
+        expect(pause).toThrow('requires the original native ' + reason);
+        expect(current.toJSON()).toEqual(before);
+      } else {
+        pause();
+        expect(current.getStat(DataMovingTime.type)?.getValue()).toBe(expected);
+      }
+
+      expect(current.hasStaleCalculations()).toBe(false);
+    }
+  }
+});
+
+it('retains and validates the recording source of a transferred moving duration independently of its value', () => {
+  const donor = activity(4000), target = activity(4000);
+  const points = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: 2 * i }));
+
+  donor.addStream(Stream.fromSamples(DataDistance.type, points));
+  donor.addStream(Stream.fromSamples(DataHeartRate.type, points.map(row => ({ ...row, value: 125 }))));
+  generate(donor);
+  const select = (a: ActivityInterface) => EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  target.transferStreamsFrom(select(donor));
+  const original = target.toJSON();
+  const wire = JSON.parse(JSON.stringify(original));
+
+  expect(wire.recording.calculationState.movingTimeSource).toBe(DataDistance.type);
+
+  for (const invalid of ['unknown-source', DataGNSSDistance.type]) {
+    wire.recording.calculationState.movingTimeSource = invalid;
+    expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native moving-time source association');
+  }
+
+  const onward = activity(4000);
+
+  onward.transferStreamsFrom(select(target));
+  const pause = () => onward.editAndRecalculate(() => onward.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+  expect(onward.toJSON().recording?.calculationState?.movingTimeSource).toBe(DataDistance.type);
+  expect(pause).toThrow('requires the original native distance');
+  onward.addStat(new DataMovingTime(4));
+  expect(onward.toJSON().recording?.calculationState?.movingTimeSource).toBeUndefined();
+  pause();
+  expect(onward.getStat(DataMovingTime.type)?.getValue()).toBe(4);
+  const supplied = JSON.parse(JSON.stringify(onward.toJSON()));
+
+  supplied.recording.calculationState.movingTimeSource = DataDistance.type;
+  expect(() => EventImporterJSON.getActivityFromJSON(supplied)).toThrow('Invalid native moving-time source association');
 });

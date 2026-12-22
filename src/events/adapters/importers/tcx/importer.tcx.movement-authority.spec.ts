@@ -300,8 +300,9 @@ it.each([DataPace.type, DataSpeedKilometersPerHour.type])('retires a whole trans
     if (!(target instanceof Activity)) throw new Error('Expected native activity');
     target.transferStreamsFrom(prior);
     const selected = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+    const direct = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(baseline.toJSON())));
 
-    for (const candidate of [target, selected]) {
+    for (const candidate of [target, selected, direct]) {
       if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
       candidate.transferStreamsFrom(replacement);
       const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));

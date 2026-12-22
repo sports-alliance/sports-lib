@@ -2,8 +2,9 @@ import type { GeographicSmoothing } from './activity-parsing-options';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataSpeed } from '../data/data.speed';
+import { DataMovingTime } from '../data/data.moving-time';
 
-export const GEOGRAPHIC_OUTPUT_TYPES = [DataDistance.type, DataGNSSDistance.type, DataSpeed.type];
+export const GEOGRAPHIC_OUTPUT_TYPES = [DataDistance.type, DataGNSSDistance.type, DataSpeed.type, DataMovingTime.type];
 export const GEOGRAPHIC_DISTANCE_SOURCE = 'calculated:geographic-distance';
 export const GEOGRAPHIC_SPEED_SOURCE = 'calculated:geographic-speed';
 export const GEOGRAPHIC_COUNTER_FALLBACK_SOURCE = 'calculated:geographic-speed:counter-fallback';

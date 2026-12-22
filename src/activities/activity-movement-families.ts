@@ -34,7 +34,7 @@ for (const family of movementFamilies) {
 }
 
 export function movementSummaryFields(family: string): readonly string[] {
-  return summaryFieldsByFamily.get(family) ?? [];
+  return family === DataMovingTime.type ? [DataMovingTime.type] : summaryFieldsByFamily.get(family) ?? [];
 }
 
 export function dependentMovementStream(family: string, type: string): boolean {

@@ -55,6 +55,19 @@ function independentMovementConversion(target: StatsClassInterface, type: string
     (!isGeneratedStat(target, unit.source) || independentMovementConversion(target, unit.source));
 }
 
+function independentLapMoving(activity: ActivityInterface): boolean {
+  return lapMovingSummary(activity, movingTimeLimit(activity, activeRecordingDurationMs(activeRecordingSegments(activity))))?.independent === true;
+}
+
+/** A whole transferred moving-time result needs its actual recording source,
+ * even when none of the original movement columns are selected. */
+export function recordingMovingTimeSource(activity: ActivityInterface, owner: MovementOwner): string | undefined {
+  if (!isGeneratedStat(activity, DataMovingTime.type)) return undefined;
+  const transferred = owner.movement?.sources?.get(DataMovingTime.type);
+
+  return transferred ?? (!independentLapMoving(activity) ? owner.movement?.sources?.get(DataSpeed.type) : undefined);
+}
+
 /** Inspect actual current generated results at both scopes in one pass. */
 export function* generatedMovementOutputs(activity: ActivityInterface, owner: MovementOwner): Iterable<[string, GeneratedOutput]> {
   for (const stream of activity.getAllStreams()) {
@@ -64,11 +77,12 @@ export function* generatedMovementOutputs(activity: ActivityInterface, owner: Mo
   }
 
   for (const target of [activity, ...activity.getLaps()]) for (const type of generatedStatOwnership(target)?.keys() ?? []) {
-    const family = movementFamilyOfSummary(type);
+    const moving = target === activity && type === DataMovingTime.type;
+    const family = moving && owner.movement?.sources?.has(DataMovingTime.type) ? DataMovingTime.type : movementFamilyOfSummary(type);
 
     if (!family || !isGeneratedStat(target, type) || independentMovementConversion(target, type)) continue;
 
-    if (target === activity && type === DataMovingTime.type && lapMovingSummary(activity, movingTimeLimit(activity, activeRecordingDurationMs(activeRecordingSegments(activity))))?.independent) continue;
+    if (moving && family !== DataMovingTime.type && independentLapMoving(activity)) continue;
     yield [family, target.getStat(type)!];
   }
 }
@@ -141,12 +155,19 @@ export function transferredGeneratedMovementFamilies(streams: readonly StreamInt
  * for incoming measurements or calculated recording outputs. A source's
  * detached summary alone cannot become destination measurement ownership. */
 export function transferredMovementOwnership(activity: ActivityInterface, owner: MovementOwner & { readonly changed: ReadonlySet<string> }, incoming: MovementOwnership | undefined,
-  generated: ReadonlySet<string>, incomingOutputs: ReadonlySet<string>): MovementOwnership | undefined {
+  generated: ReadonlySet<string>, incomingOutputs: ReadonlySet<string>, { wholeTransfer, movingSource }: { wholeTransfer: boolean; movingSource?: string }): MovementOwnership | undefined {
   const streams = activity.getAllStreams(), attached = new Set(streams.map(stream => stream.type));
   const actualInputs = independentMovementInputs(streams, generated);
-  const surviving = generatedMovementFamilies(activity, owner);
   const sources = new Map(owner.movement?.sources);
-  let receivedGeography = false;
+
+  // Whole transfer copies the duration, not its other speed summaries.
+  if (wholeTransfer) {
+    if (movingSource) sources.set(DataMovingTime.type, movingSource);
+    else sources.delete(DataMovingTime.type);
+  }
+
+  const surviving = generatedMovementFamilies(activity, { generatedStreams: owner.generatedStreams, movement: { ...owner.movement, sources } });
+  let receivedGeography = movingSource === 'coordinates' && ![...sources].some(([family, source]) => family !== DataMovingTime.type && source === 'coordinates');
 
   for (const family of movementFamilies) {
     const source = incoming?.sources?.get(family);
@@ -173,7 +194,7 @@ export function transferredMovementOwnership(activity: ActivityInterface, owner:
     (speedSource === DataDistance.type || speedSource === 'coordinates' && incoming?.counter?.kind === 'geographic');
 
   const combined = { sources, counter: receivedCounter ? incoming?.counter : owner.movement?.counter, policy: receivedGeography ? incoming?.policy : owner.movement?.policy };
-  const families = generatedMovementFamilies(activity, { generatedStreams: generated });
+  const families = generatedMovementFamilies(activity, { generatedStreams: generated, movement: combined });
   const independent = declaredIndependentInputs(combined);
 
   for (const type of actualInputs) independent.add(type);
@@ -248,13 +269,19 @@ export function movementSourceDecisions(activity: ActivityInterface, owner: Move
   const cleared = !!before?.cleared;
   const families: MovementFamilyDecision[] = [];
 
-  for (const family of movementFamilies) {
+  const familiesToCheck = owner.movement?.sources?.has(DataMovingTime.type) ? [...movementFamilies, DataMovingTime.type] : movementFamilies;
+
+  for (const family of familiesToCheck) {
     const hasOutputs = results.has(family);
+    const moving = family === DataMovingTime.type;
+
+    if (moving && !hasOutputs) continue;
     const source = owner.movement?.sources?.get(family);
     const sourceRemoved = !!source && removed(attached, source, before);
 
     const replacement = changed.has(family) && available(owner, attached, family, changed) ? family :
-      family === DataSpeed.type && source !== DataSpeed.type && counterEdited ? DataDistance.type : undefined;
+      moving && changed.has(DataSpeed.type) && available(owner, attached, DataSpeed.type, changed) ? DataSpeed.type :
+        (family === DataSpeed.type || moving) && source !== DataSpeed.type && counterEdited ? DataDistance.type : undefined;
 
     const outputRemoved = !hasOutputs && !!before && [...before.generated].some(type => dependentMovementStream(family, type) && before.attached.has(type) && !attached.has(type));
     const disposed = cleared || sourceRemoved || outputRemoved && !!source && !available(owner, attached, source, changed);

@@ -15,6 +15,7 @@ import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { powerIntervals } from '../events/utilities/power-intervals';
 import { rollingTimerStopsChanged } from '../events/utilities/normalized-intervals';
 import { runningPaceSupport } from '../events/utilities/native-running-pace';
+import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
 import { hasNativeRecording, isInternalStream, isNativeStream } from '../streams/stream-views';
@@ -553,6 +554,23 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     if ((!hasAltitude || !hasDistance) && !disposingInput) throw new RangeError('Changing terrain support requires the original altitude and distance recording');
   }
 
+  // A timer change clips the original adjusted intervals even when selection
+  // omitted the grade source. Only discard them if genuine new terrain and
+  // speed support can replace them, or an actual input was edited.
+  let retainedAdjusted: readonly StreamInterface[] | undefined;
+
+  if (timingChanged && owner.generatedStreams.has(DataGradeAdjustedSpeed.type) && activity.getAllStreams().some(stream => stream.type === DataGradeAdjustedSpeed.type && hasNativeRecording(stream))) {
+    const inputs = new Set(sourceChanges);
+    inputs.delete(DataTimerTime.type);
+
+    if (!inputs.size || !affectedStreamAndStatTypes(inputs).types.has(DataGradeAdjustedSpeed.type)) {
+      const plan = terrainRegenerationPlan(activity, activity.getAllStreams(), recordingTimeline(activity), { timerEdited: true,
+        isGenerated: type => owner.generatedStreams.has(type), hasDetachedSpeed: () => retainMovement.includes(DataSpeed.type) });
+
+      retainedAdjusted = plan.adjusted.filter(stream => !plan.replacements.has(stream));
+    }
+  }
+
   owner.movement = editedMovementOwnership(owner, movement, attached, sourceChanges, before);
 
   withCalculationPreparation(activity, () => {
@@ -567,7 +585,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
       if (!owner.generatedStreams.has(type) || !affected.types.has(type) && !isAffectedGeneratedStat(type, affected)) continue;
 
-      if (!changes.has(type) && retainMovement.some(source => dependentMovementStream(source, type))) continue;
+      if (!changes.has(type) && (retainedAdjusted?.includes(stream) || retainMovement.some(source => dependentMovementStream(source, type)))) continue;
 
       if (!changes.has(type)) activity.removeStream(stream);
       owner.generatedStreams.delete(type);

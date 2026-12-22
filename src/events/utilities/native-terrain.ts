@@ -1,7 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
-import { isGeneratedActivityStream } from '../../activities/activity-editing';
-import { activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { activeRecordingSegments, recordingSupportKey } from '../../activities/active-recording-timeline';
 import { compatibilityGridLength, recordingTimeline } from '../../activities/activity-recording-timeline';
 import { DataAltitude } from '../../data/data.altitude';
 import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
@@ -11,6 +10,9 @@ import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { DataGrade } from '../../data/data.grade';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
+import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
+import type { StreamInterface } from '../../streams/stream.interface';
+import { affectedStreamAndStatTypes } from '../../activities/activity-edit-dependencies';
 import type { NativeRecordingBreak, NativeSample } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
@@ -23,7 +25,7 @@ import { nativeTerrainDistanceRecording } from './native-movement';
 import { hasTerrainOverlap, terrainMeasurementTiming } from './native-terrain-overlap';
 import type { NativeMeasurementInterval } from './native-measurement-timing';
 import { CompensatedSum } from './compensated-sum';
-import { inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
+import { clipMeasurementWindow, inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
 import { continuousMovement, cumulativeSteps, movementEndpoints, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
 import { nativeMovementRecording, sourceExtents, withinSource, type NativeMovementStream } from './native-movement-clock';
 import type { Endpoint } from './native-coordinate-rows';
@@ -53,10 +55,10 @@ interface TerrainInputs {
 /** A supplied smoothing stream retains authority. A library-owned smoothing
  * stream keeps its native original observations independently of its display
  * transform, including when those originals are retained only in the clone. */
-export function nativeTerrainInputs(activity: ActivityInterface): TerrainInputs | undefined {
+export function nativeTerrainInputs(activity: ActivityInterface, generatedAltitudeSmooth: boolean): TerrainInputs | undefined {
   const streams = activity.getAllStreams();
   const smooth = streams.find(stream => stream.type === DataAltitudeSmooth.type);
-  const generated = !!smooth && isGeneratedActivityStream(activity, smooth.type);
+  const generated = !!smooth && generatedAltitudeSmooth;
   const raw = streams.find(stream => stream.type === DataAltitude.type);
   const source = smooth && !generated ? smooth : raw ?? smooth;
   const distance = streams.find(stream => stream.type === DataDistance.type);
@@ -211,19 +213,69 @@ function terrainGrades(altitude: TerrainInputs, distance: NativeDistanceRecordin
 
 /** A valid paired grade alone cannot replace retained adjusted speed. Require
  * real overlap with the receiving recording's eligible speed support. */
-export function nativeTerrainReplacementSupport(activity: ActivityInterface, terrain: TerrainInputs, bounds: RecordingWindow,
-  active: readonly RecordingWindow[], checkAdjusted: boolean) {
+function nativeTerrainReplacementSupport(activity: ActivityInterface, terrain: TerrainInputs, bounds: RecordingWindow,
+  active: readonly RecordingWindow[], adjustment?: { speed?: StreamInterface }) {
   const distance = terrain.legacyDistance ? { steps: cumulativeSteps(terrain.legacyDistance, active).steps, bounds, geographic: false } :
     nativeTerrainDistanceRecording(activity, active);
 
   if (!distance) return { grade: false, adjusted: false };
   const { raw } = terrainGrades(terrain, { ...distance, bounds }, active, false);
 
-  if (!raw.length || !checkAdjusted) return { grade: raw.length > 0, adjusted: false };
-  const speed = activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
-  const support: readonly RecordingWindow[] = speed ? terrainMeasurementTiming(activity, speed, active).intervals : distance.steps;
+  if (!raw.length || !adjustment) return { grade: raw.length > 0, adjusted: false };
+  const support: readonly RecordingWindow[] = adjustment.speed ? terrainMeasurementTiming(activity, adjustment.speed, active).intervals : distance.steps;
 
   return { grade: true, adjusted: hasTerrainOverlap(support, raw, bounds) };
+}
+
+interface TerrainRegenerationOptions {
+  isGenerated: (type: string) => boolean;
+  hasDetachedSpeed: () => boolean;
+  receiver?: { activity: ActivityInterface; active: readonly RecordingWindow[] };
+  timerEdited?: boolean;
+}
+
+/** A changed window changes the filter and look-ahead context. Discard
+ * generated terrain only when its input recording is still available. */
+export function terrainRegenerationPlan(activity: ActivityInterface, streams: readonly StreamInterface[], bounds: RecordingWindow,
+  { isGenerated, hasDetachedSpeed, receiver, timerEdited = false }: TerrainRegenerationOptions) {
+  const receiving = receiver?.activity ?? activity;
+  const grade = streams.find(stream => stream.type === DataGrade.type);
+  const smooth = streams.find(stream => stream.type === DataGradeSmooth.type);
+  const speed = streams.find(stream => stream.type === DataSpeed.type && (!timerEdited || !isGenerated(stream.type)));
+  const terrain = terrainGradeEnabled(receiving) && (!grade || isGenerated(grade.type)) ? nativeTerrainInputs(activity, isGenerated(DataAltitudeSmooth.type)) : undefined;
+  const dependencies = affectedStreamAndStatTypes(new Set([DataGrade.type])).types;
+  const adjustedTypes = affectedStreamAndStatTypes(new Set([DataGradeAdjustedSpeed.type])).types;
+  const generated = streams.filter(stream => dependencies.has(stream.type) && isGenerated(stream.type));
+  const adjusted = generated.filter(stream => adjustedTypes.has(stream.type));
+  const refreshSmooth = !!receiving.parseOptions?.streams?.smooth?.gradeSmooth;
+  const gradeOutputs = generated.filter(stream => !adjustedTypes.has(stream.type) && (refreshSmooth || stream.type !== DataGradeSmooth.type));
+  const adjustedOutputs = gradeAdjustedSpeedEligible(receiving) && (!!speed || !hasDetachedSpeed()) ? adjusted : [];
+  const rebuildSmooth = !!terrain && refreshSmooth && (!smooth || isGenerated(smooth.type));
+  const replacements = new Set<StreamInterface>();
+
+  if ((!terrain || !gradeOutputs.length) && !adjustedOutputs.length) return { replacements, adjusted };
+  const originalActive = activeRecordingSegments(activity);
+  const active = receiver ? originalActive.flatMap(segment => clipMeasurementWindow(segment, receiver.active)) : originalActive;
+
+  const support = terrain && (gradeOutputs.length || rebuildSmooth && adjustedOutputs.length) ?
+    nativeTerrainReplacementSupport(activity, terrain, bounds, active, rebuildSmooth && adjustedOutputs.length ? { speed } : undefined) : undefined;
+
+  if (support?.grade) for (const stream of gradeOutputs) replacements.add(stream);
+  let replaceAdjusted = !!support?.adjusted;
+
+  // A retained independent smoothed grade is unaffected by crop filtering.
+  // Timer edits and a receiver with different active support rebuild its
+  // adjustment only from the actual retained speed and grade intersection.
+  if (!replaceAdjusted && !(support?.grade && rebuildSmooth) && smooth && adjustedOutputs.length &&
+    (timerEdited || receiver && recordingSupportKey(active) !== recordingSupportKey(originalActive))) {
+    const rates = speed ? terrainMeasurementTiming(activity, speed, active).intervals : nativeTerrainDistanceRecording(activity, active)?.steps ?? [];
+    const grades = terrainMeasurementTiming(activity, smooth, active).intervals;
+    replaceAdjusted = hasTerrainOverlap(rates, grades, bounds);
+  }
+
+  if (replaceAdjusted) for (const stream of adjustedOutputs) replacements.add(stream);
+
+  return { replacements, adjusted };
 }
 
 /** Paired terrain is a calculation view on the original clock. Its values

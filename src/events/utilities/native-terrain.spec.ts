@@ -501,3 +501,39 @@ it.each([3, 9, 59])('preserves the exact adjacent adjusted-speed endpoint on a t
     expect(result.getLaps().map(lap => lap.getStat<number>('Minimum Grade Adjusted Pace')?.getValue())).toEqual([1000 / 7, 250, 250]);
   }
 });
+
+it.each([false, true])('refreshes timer-clipped adjusted summaries with retained input grade=%s and restores their support on undo', retainGrade => {
+  const source = make(6), target = make(10);
+  const rows = Array.from({ length: 6 }, (_, index) => ({ time: index * 1000, value: 4 }));
+  source.addStream(Stream.fromSamples('Speed', rows));
+  source.addStream(Stream.fromSamples('Grade Smooth', rows.map((row, index) => ({ ...row, value: index === 1 ? 10 : 0 }))));
+  generate(source);
+  const types = ['Speed', 'Grade Adjusted Speed'];
+
+  if (retainGrade) types.push('Grade Smooth');
+  target.transferStreamsFrom(reopen(source, types), { alignment: { offsetMs: 2000 } });
+  const original = samples(target, 'Grade Adjusted Speed');
+  const clock = [new DataStopEvent(3), new DataStartEvent(4)];
+  const before = target.toJSON();
+  const average = (activity: Activity) => activity.getStat<number>('Average Grade Adjusted Speed')?.getValue();
+  const maximum = (activity: Activity) => activity.getStat<number>('Maximum Grade Adjusted Speed')?.getValue();
+
+  expect(average(target)).toBeCloseTo((5 * 4 + 5.88) / 6, 10);
+  expect(maximum(target)).toBe(5.88);
+  expect(() => target.editAndRecalculate(() => {
+    target.setAllEvents(clock);
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(target.toJSON()).toEqual(before);
+  target.editAndRecalculate(() => target.setAllEvents(clock));
+  expect(average(target)).toBe(4);
+  expect(maximum(target)).toBe(4);
+
+  if (!retainGrade) expect(samples(target, 'Grade Adjusted Speed')).toEqual(original);
+  const reopened = reopen(target);
+  expect(average(reopened)).toBe(4);
+  reopened.editAndRecalculate(() => reopened.setAllEvents([]));
+  expect(average(reopened)).toBeCloseTo((5 * 4 + 5.88) / 6, 10);
+  expect(maximum(reopened)).toBe(5.88);
+  expect(samples(reopen(reopened), 'Grade Adjusted Speed')).toEqual(original);
+});

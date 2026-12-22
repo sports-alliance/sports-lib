@@ -7,6 +7,8 @@ import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataPower } from '../../data/data.power';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
+import { DataSpeedAvg } from '../../data/data.speed-avg';
+import { DataTrainingStressScore } from '../../data/data.training-stress-score';
 import { DataFTP } from '../../data/data.ftp';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataDuration } from '../../data/data.duration';
@@ -216,4 +218,65 @@ it('reads a reopened power result without writing summaries and still observes a
   expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBeNull();
   expect(evaluate(activity).automatic.score).toBeNull();
   expect(activity.getStat(DataPowerNormalized.type)).toBeUndefined();
+});
+
+
+it('populates missing power statistics after a stream-only native round trip', () => {
+  const source = new Activity(new Date(0), new Date(60000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  source.addStream(Stream.fromSamples(DataPower.type, Array.from({ length: 60 }, (_, second) => ({ time: second * 1000, value: 200 }))));
+  ActivityUtilities.generateMissingStreams(source);
+  expect(source.getStat(DataPowerNormalized.type)).toBeUndefined();
+  const saved = source.toJSON();
+
+  for (const result of [source.clone(), EventImporterJSON.getActivityFromJSON(saved), EventImporterJSON.getActivityFromJSON(saved,
+    new ActivityParsingOptions({ streams: { includeTypes: [DataPower.type] } }))]) {
+    result.parseOptions = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPower: 250 } } });
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(result).automatic.method).toBe('POWER');
+    expect(result.getStat(DataPowerNormalized.type)?.getValue()).toBe(200);
+    expect(result.getStat(DataPowerIntensityFactor.type)?.getValue()).toBe(0.8);
+  }
+});
+
+it.each([45, 80])('does not expose stale calibrated power after retiming a held stop to %s seconds', stop => {
+  const activity = new Activity(new Date(0), new Date(90000), ActivityTypes.Cycling, new Creator('Synthetic'),
+    new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPower: 250 } } }));
+
+  activity.addStream(Stream.fromSamples(DataPower.type, Array.from({ length: 90 }, (_, second) => ({ time: second * 1000, value: second < 70 ? 125 : 500 }))));
+  activity.addEvent(new DataStopEvent(90));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  const cached = ActivityUtilities.getTrainingStressScoreEvaluations(activity), held = activity.getAllEvents()[0];
+  expect(cached.automatic.score).toBe(1.9);
+  held.setValue(stop);
+  const pending = activity.toJSON();
+  expect(activity.hasStaleCalculations()).toBe(true);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBeNull();
+
+  for (const calibration of [{}, { functionalThresholdPower: 250 }]) expect(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(activity, calibration).automatic.score).toBeNull();
+  expect(activity.toJSON()).toEqual(pending);
+  held.setValue(90);
+  expect(activity.hasStaleCalculations()).toBe(false);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toBe(cached);
+  expect(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(activity, {})).toBe(cached);
+  held.setValue(stop);
+  activity.recalculate();
+  const expected = stop === 45 ? null : 0.9;
+
+  expect(activity.getStat(DataTrainingStressScore.type)?.getValue() ?? null).toBe(expected);
+  expect(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(activity, { functionalThresholdPower: 250 }).automatic.score).toBe(expected);
+});
+
+it('does not expose cached swim scoring across a pending held timer change', () => {
+  const activity = new Activity(new Date(0), new Date(90000), ActivityTypes.Swimming, new Creator('Synthetic'),
+    new ActivityParsingOptions({ tss: { overrides: { thresholdSwimSpeed: 1 } } }));
+
+  activity.addStat(new DataSpeedAvg(1));
+  activity.addEvent(new DataStopEvent(90));
+  const cached = evaluate(activity), held = activity.getAllEvents()[0];
+  expect(cached.automatic.method).toBe('SWIM_PACE');
+  held.setValue(80);
+  const before = activity.toJSON();
+  expect(ActivityUtilities.evaluateTrainingStressScoreWithSwimThreshold(activity, 1).automatic.score).toBeNull();
+  expect(activity.toJSON()).toEqual(before);
+  held.setValue(90);
+  expect(ActivityUtilities.evaluateTrainingStressScoreWithSwimThreshold(activity, 1).automatic.score).toBe(cached.automatic.score);
 });

@@ -1437,7 +1437,7 @@ is MET 3 and 9 TSS.
 
 `ActivityUtilities.getTrainingStressScoreEvaluations(activity)` returns the cached parse-time Automatic/HR/MET/Swim pace results
 with actual method, score (null when unavailable), provenance, estimate flag and stable fallback reason codes.
-A first summary evaluation can populate missing power statistics, including after stream-only generation. A cache miss on an already calculated recording evaluates retained inputs without refreshing generated statistics or changing their persisted authority.
+A first summary evaluation can populate missing power statistics, including after stream-only generation. A cache miss on an already calculated recording evaluates retained inputs without refreshing generated statistics or changing their persisted authority. A pending effective timer change makes dependent cached and consumer-calibrated scores unavailable until reconciliation or reversal. Independently imported scores retain authority.
 Missing or unusable required inputs retain their method-specific missing-input reasons. When an eligible calculation
 receives its inputs but cannot return a valid result (including the existing calculated-score range guard), it reports
 `calculation-unavailable` instead. This distinction changes diagnostics only: formulas, score limits, valid zero, imported

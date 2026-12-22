@@ -325,7 +325,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, hasSummaryCalculationState, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -3097,26 +3097,41 @@ export class ActivityUtilities {
     return { version: 1, automatic: imported('AUTOMATIC'), hr: imported('HR'), met: imported('MET'), swimPace: imported('SWIM_PACE'), runningPace: imported('RUNNING_PACE') };
   }
 
+  private static unavailableTrainingStressScoreEvaluations(activity: ActivityInterface): TrainingStressScoreEvaluations {
+    const imported = this.importedTrainingStressScoreEvaluations(activity);
+
+    if (imported) return imported;
+    const unavailable = (preference: TrainingStressScorePreference): TrainingStressScoreEvaluation => ({ preference, score: null, method: null, estimated: false, provenance: null, reasons: ['calculation-unavailable'] });
+
+    return { version: 1, automatic: unavailable('AUTOMATIC'), hr: unavailable('HR'), met: unavailable('MET'), swimPace: unavailable('SWIM_PACE'), runningPace: unavailable('RUNNING_PACE') };
+  }
+
+  /** A pending timer change cannot reuse a committed score or normalized
+   * power from its previous support. Keep the cache available for an undo. */
+  private static pendingTimerEvaluation(activity: ActivityInterface, cached: TrainingStressScoreEvaluations): TrainingStressScoreEvaluations | undefined {
+    return cached.automatic.provenance !== 'imported' && hasPendingTimerSupport(activity) ? this.unavailableTrainingStressScoreEvaluations(activity) : undefined;
+  }
+
   /** Read cached parse-time evaluations. Power requires independent file FTP or an explicit override;
    * per-activity FTP estimates and JSON-restored FTP stats are not calibration. */
   public static getTrainingStressScoreEvaluations(activity: ActivityInterface): TrainingStressScoreEvaluations {
     const cached = trainingStressScoreEvaluations.get(activity);
-
     const editing = isActivityEditPending(activity);
-    const pending = cached && !editing && cached.automatic.provenance !== 'imported' && hasPendingTimerSupport(activity);
+    const pending = cached && !editing ? this.pendingTimerEvaluation(activity, cached) : undefined;
 
-    if (cached && !pending && (editing || cached.automatic.provenance === 'imported' || !pendingPacePolicy(activity))) return cached;
+    if (pending) return pending;
 
-    if (editing || pending || hasStaleCalculations(activity)) {
-      const imported = this.importedTrainingStressScoreEvaluations(activity);
+    if (cached && (editing || cached.automatic.provenance === 'imported' || !pendingPacePolicy(activity))) return cached;
 
-      if (imported) return imported;
-      const unavailable = (preference: TrainingStressScorePreference): TrainingStressScoreEvaluation => ({ preference, score: null, method: null, estimated: false, provenance: null, reasons: ['calculation-unavailable'] });
+    if (editing || hasStaleCalculations(activity)) return this.unavailableTrainingStressScoreEvaluations(activity);
 
-      return { version: 1, automatic: unavailable('AUTOMATIC'), hr: unavailable('HR'), met: unavailable('MET'), swimPace: unavailable('SWIM_PACE'), runningPace: unavailable('RUNNING_PACE') };
-    }
+    // Stream-only generation (including native reconstruction) need not have
+    // produced any power or score summaries. First evaluation may populate
+    // those missing outputs without refreshing existing generated results.
+    const previousPowerResults = [DataPowerNormalized.type, DataPowerIntensityFactor.type, DataPowerWork.type,
+      DataPowerAvg.type, DataTrainingStressScore.type].some(type => isGeneratedStat(activity, type));
 
-    if (!hasSummaryCalculationState(activity)) return this.evaluateTrainingStressScore(activity);
+    if (!previousPowerResults) return this.evaluateTrainingStressScore(activity);
     const { evaluations } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'read');
     recordTimerEvaluationSupport(activity);
 
@@ -3144,7 +3159,12 @@ export class ActivityUtilities {
     // Most consumers have no saved fallbacks. Reuse their file-only result rather
     // than traversing HR/power samples a second time for the same inputs.
 
-    if (cached.automatic.provenance === 'imported' || !pendingPacePolicy(activity) && Object.values(calibration).every(value => value === undefined)) return cached;
+    if (cached.automatic.provenance === 'imported') return cached;
+    const pending = this.pendingTimerEvaluation(activity, cached);
+
+    if (pending) return pending;
+
+    if (!pendingPacePolicy(activity) && Object.values(calibration).every(value => value === undefined)) return cached;
 
     return this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'read', calibration).evaluations;
   }
@@ -3164,6 +3184,9 @@ export class ActivityUtilities {
     const cached = trainingStressScoreEvaluations.get(activity);
     if (!cached) throw new Error('Initialize Training stress evaluations before applying CSS.');
     if (cached.automatic.provenance === 'imported') return cached;
+    const pending = this.pendingTimerEvaluation(activity, cached);
+
+    if (pending) return pending;
     const candidate = this.calculateSwimPaceTss(activity, thresholdSwimSpeed);
     const pace: TrainingStressScoreEvaluation | null = candidate.result ? {
       preference: 'SWIM_PACE', score: this.round(candidate.result.trainingStressScore, this.TRAINING_STRESS_SCORE_DECIMALS),

@@ -22,6 +22,7 @@ import { DataAltitude } from '../data/data.altitude';
 import { DataAltitudeSmooth } from '../data/data.altitude-smooth';
 import { DataGrade } from '../data/data.grade';
 import { DataGradeSmooth } from '../data/data.grade-smooth';
+import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DataSpeed } from '../data/data.speed';
 import { DataActiveLap } from '../data/data-active-lap';
@@ -432,8 +433,14 @@ export function croppedMovementOutputs(activity: ActivityInterface,
   const retainFamilies = detached.filter(type => !refreshFamilies.has(type));
   const attached = new Set(activity.getAllStreams().map(stream => stream.type));
 
-  if (retainFamilies.includes(DataSpeed.type) && !attached.has(DataSpeed.type) && [...owner.generatedStreams].some(type => dependentMovementStream(DataSpeed.type, type) && attached.has(type)))
-    throw new RangeError('Cropping movement support requires an original native speed source');
+  if (retainFamilies.includes(DataSpeed.type) && !attached.has(DataSpeed.type)) {
+    // Supported adjusted values can be clipped in their own units. They do
+    // not supply the missing unadjusted speed or its duration summaries.
+    const adjusted = attached.has(DataGradeAdjustedSpeed.type) ? affectedStreamAndStatTypes(new Set([DataGradeAdjustedSpeed.type])).types : new Set<string>();
+
+    if ([...owner.generatedStreams].some(type => dependentMovementStream(DataSpeed.type, type) && attached.has(type) && !adjusted.has(type)))
+      throw new RangeError('Cropping movement support requires an original native speed source');
+  }
 
   const replaceStreams = new Set([...owner.generatedStreams].filter(type => [...replacements].some(family => dependentMovementStream(family, type))));
 

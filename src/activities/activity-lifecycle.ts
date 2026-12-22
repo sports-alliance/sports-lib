@@ -5,7 +5,7 @@ import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import type { NativeRecordingBreak } from '../streams/native-stream';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, retainsMovementOutput, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -14,11 +14,14 @@ import { prepareSourceEvidence } from '../events/utilities/imported-source-evide
 import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
 import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoints } from './active-recording-timeline';
-import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
+import { assessCounterBeforeCrop, nativeMovementCropBoundaries, hasNativeDistanceSupport } from '../events/utilities/native-movement';
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
 import { nativeTerrainInputs } from '../events/utilities/native-terrain';
 import { affectedStreamAndStatTypes } from './activity-edit-dependencies';
 import { DataGrade } from '../data/data.grade';
+import { DataGradeSmooth } from '../data/data.grade-smooth';
+import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
+import { DataSpeed } from '../data/data.speed';
 import { hasSupportedCounterMovement } from '../events/utilities/native-movement-intervals';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
 import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
@@ -325,13 +328,27 @@ function timeProjectionEnd(duration: number): number {
 
 /** A changed window changes the filter and look-ahead context. Discard
  * generated terrain only when its input recording is still available. */
-function terrainRegenerationStreams(activity: ActivityInterface, streams: readonly StreamInterface[]): readonly StreamInterface[] {
+function terrainRegenerationStreams(activity: ActivityInterface, streams: readonly StreamInterface[], movement?: ReturnType<typeof nativeMovementCropBoundaries>): readonly StreamInterface[] {
   const grade = streams.find(stream => stream.type === DataGrade.type);
 
-  if (grade && !isGeneratedActivityStream(activity, grade.type) || !nativeTerrainInputs(activity)) return streams;
+  if (grade && !isGeneratedActivityStream(activity, grade.type)) return streams;
+  const terrain = nativeTerrainInputs(activity);
+
+  if (!terrain) return streams;
   const dependencies = affectedStreamAndStatTypes(new Set([DataGrade.type])).types;
 
-  return streams.filter(stream => !dependencies.has(stream.type) || !isGeneratedActivityStream(activity, stream.type));
+  if (!streams.some(stream => dependencies.has(stream.type) && isGeneratedActivityStream(activity, stream.type))) return streams;
+
+  const supported = terrain.legacyDistance ? hasSupportedCounterMovement(terrain.legacyDistance, activeRecordingSegments(activity)) : movement ?
+    movement.replacementSupport.has(DataSpeed.type) || movement.retainedSupport.has(DataDistance.type) : hasNativeDistanceSupport(activity);
+
+  if (!supported) return streams;
+  const smooth = streams.find(stream => stream.type === DataGradeSmooth.type);
+  const speedAvailable = streams.some(stream => stream.type === DataSpeed.type) || !retainsMovementOutput(activity, DataSpeed.type);
+  const refreshAdjusted = speedAvailable && (!smooth || isGeneratedActivityStream(activity, smooth.type));
+  const adjusted = affectedStreamAndStatTypes(new Set([DataGradeAdjustedSpeed.type])).types;
+
+  return streams.filter(stream => !dependencies.has(stream.type) || !isGeneratedActivityStream(activity, stream.type) || !refreshAdjusted && adjusted.has(stream.type));
 }
 
 function cropStreams(activity: ActivityInterface, originals: readonly StreamInterface[], transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean, boundaries?: ReturnType<typeof nativeMovementCropBoundaries>['candidates']): StreamInterface[] {
@@ -397,7 +414,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const sourceStreams = activity.getAllStreams();
   const movement = precise ? nativeMovementCropBoundaries(activity, window, assessment) : undefined;
   const movementDecision = movement && !whole ? croppedMovementOutputs(activity, movement) : undefined;
-  const terrainStreams = precise && !whole ? terrainRegenerationStreams(activity, sourceStreams) : sourceStreams;
+  const terrainStreams = precise && !whole ? terrainRegenerationStreams(activity, sourceStreams, movement) : sourceStreams;
   const retainedStreams = movementDecision?.replaceStreams.size ? terrainStreams.filter(stream => !movementDecision.replaceStreams.has(stream.type)) : terrainStreams;
   const streams = cropStreams(activity, retainedStreams, transform, startDate, endDate, precise, movement?.candidates);
 

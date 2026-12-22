@@ -258,3 +258,27 @@ it.each(['Grade Smooth', 'Grade Adjusted Speed'])('rebuilds selected %s without 
   generate(reference);
   expect(grade(reopen(target), type)).toEqual(grade(reference, type));
 });
+
+it.each([false, true])('preserves selected adjusted values with no usable replacement movement (supplied smooth retained %s)', retainSmooth => {
+  const source = make(12, true);
+  source.addStream(Stream.fromSamples('Distance', [{ time: 0, value: 100 }]));
+  source.addStream(Stream.fromSamples('Altitude', heights(12)));
+  source.addStream(Stream.fromSamples('Speed', counter(12).map(row => ({ time: row.time, value: 4 }))));
+  source.addStream(Stream.fromSamples('Grade Smooth', counter(12).map(row => ({ time: row.time, value: 3.75 }))));
+  generate(source);
+  const types = ['Altitude', 'Distance', 'Grade Adjusted Speed'];
+
+  if (retainSmooth) types.push('Grade Smooth');
+  const original = grade(source, 'Grade Adjusted Speed');
+  const retained = reopen(source, types);
+  const first = make(20, true), second = make(30, true);
+  first.transferStreamsFrom(retained, { alignment: { offsetMs: 2000 } });
+  second.transferStreamsFrom(reopen(first), { alignment: { offsetMs: 3000 } });
+  const values = (activity: Activity) => samples(activity, 'Grade Adjusted Speed').filter(row => row.validity === 'valid').map(row => [row.time, row.value]);
+  const expected = original.filter(row => row[1] !== null).map(row => [Number(row[0]) + 5000, row[1]]);
+
+  expect(values(reopen(second))).toEqual(expected);
+  retained.cropPrecise({ start: 2000, end: 10000 });
+  expect(values(reopen(retained))).toEqual(original.filter(row => row[1] !== null && Number(row[0]) >= 2000 && Number(row[0]) <= 10000).map(row => [Number(row[0]) - 2000, row[1]]));
+  expect(retained.getAllStreams().some(stream => stream.type === 'Speed')).toBe(false);
+});

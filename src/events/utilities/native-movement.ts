@@ -17,7 +17,7 @@ import { exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../..
 import type { MovementCrop, RecordingWindow } from '../../streams/recording-transform';
 import { hasLengthDistance, nativeMovementInputs, nativeMovementSources } from './native-movement-source';
 import { coordinateRecording, nativeMovementStream, resolvedMovementSamples, withinSource, type CoordinateRecording, type NativeMovementStream } from './native-movement-clock';
-import { cumulativeSteps, geographicMovement, selectedGeometry, distanceWithinSteps, nativeDistanceWithin, type CounterSteps, type GeographicMovement, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
+import { cumulativeSteps, hasSupportedCounterMovement, geographicMovement, selectedGeometry, distanceWithinSteps, nativeDistanceWithin, type CounterSteps, type GeographicMovement, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
 import { isGeneratedActivityStream, ownsGeographicOutput, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput } from '../../activities/activity-editing';
 import { GEOGRAPHIC_DISTANCE_SOURCE, GEOGRAPHIC_SPEED_SOURCE, GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy, geographicStreamSource } from '../../activities/geographic-policy';
 import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
@@ -294,6 +294,29 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
   }
 
   return { candidates, replacementSupport, retainedSupport };
+}
+
+/** Availability check for a changed terrain window. A retained counter can
+ * stop at its first eligible interval. Coordinate-only selections may not yet
+ * have a canonical distance stream, so use the paired source directly there. */
+export function hasNativeDistanceSupport(activity: ActivityInterface): boolean {
+  const inputs = nativeMovementInputs(activity);
+  const { distance, latitude, longitude } = inputs;
+
+  if (!distance && retainsMovementOutput(activity, DataDistance.type)) return false;
+  const sources = nativeMovementSources(activity, inputs), active = activeRecordingSegments(activity);
+
+  if (sources.retainedDistance === 'counter' && distance && !inputs.lengthDerived) return hasSupportedCounterMovement(distance, active);
+
+  if (!sources.retainedDistance && sources.rate === 'coordinates' && latitude && longitude) {
+    let supported = false;
+    geographicMovement(coordinateRecording(latitude, longitude), active, { range: recordingTimeline(activity), retainSteps: false, retainSamples: false,
+      visitStep: () => { supported = true; } });
+
+    return supported;
+  }
+
+  return !!nativeDistanceRecording(activity, active)?.steps.length;
 }
 
 /** Retain ordered credible cumulative intervals for missing activity/lap totals. */

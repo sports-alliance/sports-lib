@@ -1,4 +1,4 @@
-import { acquisitionProjection, acquisitionSourceTime, acquisitionTimeAt, explicitMeasurementBounds, retainedSupportUsesAcquisitionClock, shiftRecordingTime } from './recording-clock';
+import { acquisitionProjection, acquisitionSourceTime, acquisitionTimeAt, explicitMeasurementBounds, retainedAcquisitionIntervalBounds, retainedSupportUsesAcquisitionClock, shiftRecordingTime } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataHeartRate } from '../data/data.heart-rate';
@@ -167,22 +167,24 @@ function retainedInterval(sample: NativeSample, transform: RecordingTransform, c
 
   // A legacy retained interval can be raw-clock based even when its source
   // also supplies acquisition evidence. Preserve its actual original support.
-  if (interval.support && acquisition?.agrees && !retainedSupportUsesAcquisitionClock(sample)) {
-    const source = explicitMeasurementBounds({ time: sample.time, evidence: originalEvidence }, acquisition.expected, acquisition.position, sourceTiming?.acquisitionClock)!;
+  if (interval.support && acquisition?.agrees && sourceTiming?.acquisitionClock && !retainedSupportUsesAcquisitionClock(sample)) {
+    const source = retainedAcquisitionIntervalBounds({ time: sample.time, evidence: originalEvidence }, acquisition.position, sourceTiming.acquisitionClock)!;
 
     if (bounds.start < source.start || bounds.end > source.end) acquisition = undefined;
   }
 
   const clock = targetTiming?.acquisitionClock;
   const position = acquisition?.agrees && clock ? acquisition.position : undefined;
-  const acquired = position !== undefined && clock ? explicitMeasurementBounds({ time: anchor, evidence: originalEvidence }, acquisitionTimeAt(clock, position), position, clock) : undefined;
+  const aligned = { time: anchor, evidence: originalEvidence };
+  const acquired = position !== undefined && clock ? explicitMeasurementBounds(aligned, acquisitionTimeAt(clock, position), position, clock) : undefined;
   const effective = clock?.verified && acquired ? acquired : raw;
 
   if (!interval.support && start === effective.start && end === effective.end) return interval;
   const startOffsetMs = shiftRecordingTime(start, -anchor), endOffsetMs = shiftRecordingTime(end, -anchor);
   const outsideRaw = start < raw.start || end > raw.end;
   const rawLower = interval.direction === 'ending' ? -interval.durationMs : 0, rawUpper = rawLower + interval.durationMs;
-  const rawRebase = outsideRaw && (!acquired || start < acquired.start || end > acquired.end);
+  const admitted = outsideRaw && interval.support && position !== undefined && clock ? retainedAcquisitionIntervalBounds(aligned, position, clock) : acquired;
+  const rawRebase = outsideRaw && (!admitted || start < admitted.start || end > admitted.end);
   const offsetsOutsideRaw = startOffsetMs < rawLower || endOffsetMs > rawUpper;
   const preciseBounds = rawRebase || outsideRaw !== offsetsOutsideRaw || shiftRecordingTime(anchor, startOffsetMs) !== start || shiftRecordingTime(anchor, endOffsetMs) !== end ? { start, end } : undefined;
 

@@ -188,6 +188,33 @@ export function explicitMeasurementBounds(sample: Pick<NativeSample, 'time' | 'e
   return { start: shiftRecordingTime(time, offset), end: shiftRecordingTime(time, offset + interval.durationMs) };
 }
 
+/** Retained v1 acquisition support may have been clipped using the declared
+ * duration on an already aligned acquisition anchor. Each such prior bound
+ * shares the same replayed anchor. The outer bound is therefore one exactly
+ * reachable prior interval, not a tolerance around the current projection. */
+export function retainedAcquisitionIntervalBounds(sample: Pick<NativeSample, 'time' | 'evidence'>, position: number,
+  clock: NonNullable<NativeTimingEvidence['acquisitionClock']>): { start: number; end: number } | undefined {
+  const interval = sample.evidence?.interval;
+
+  if (!interval) return undefined;
+
+  if (!clock.rebase || interval.durationMs === clock.periodNumeratorMs / clock.periodDenominator)
+    return explicitMeasurementBounds({ time: sample.time, evidence: { interval: { direction: interval.direction, durationMs: interval.durationMs } } },
+      acquisitionTimeAt(clock, position), position, clock);
+  const sourceClock = { ...clock, startOffsetMs: clock.rebase.startOffsetMs, rebase: undefined };
+  const ending = interval.direction === 'ending', offset = ending ? -interval.durationMs : interval.durationMs;
+  let anchor = acquisitionTimeAt(sourceClock, position), edge = shiftRecordingTime(anchor, offset);
+
+  for (const shift of clock.rebase.shifts) {
+    anchor = shiftRecordingTime(anchor, shift);
+    edge = shiftRecordingTime(edge, shift);
+    const priorRule = shiftRecordingTime(anchor, offset);
+    edge = ending ? Math.min(edge, priorRule) : Math.max(edge, priorRule);
+  }
+
+  return ending ? { start: edge, end: anchor } : { start: anchor, end: edge };
+}
+
 /** Prove a raw explicit interval's original endpoints on its aligned clock,
  * without changing the observation's independently supplied duration. */
 export function rawRebasedIntervalBounds(sample: Pick<NativeSample, 'time' | 'evidence'>): { start: number; end: number } | undefined {

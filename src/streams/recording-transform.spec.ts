@@ -346,3 +346,38 @@ it.each([{ direction: 'starting' as const, time: 2000 }, { direction: 'ending' a
     forged.rebase.shifts = [1e12, -1e12];
     expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained interval rebasing');
   });
+
+it('admits exactly proved earlier v1 acquisition support and retains it on onward alignment', () => {
+  const time = 2167, durationMs = 125, start = 2041.6666666666665, end = 2136;
+
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 2000, periodNumeratorMs: 1000,
+    periodDenominator: 6, rebase: { startOffsetMs: 0, shifts: [2000] } } };
+
+  const sample = { time, value: 250, id: 'legacy', evidence: { acquisitionPosition: 1, interval: { direction: 'ending' as const, durationMs,
+    support: { startOffsetMs: shiftRecordingTime(start, -time), endOffsetMs: shiftRecordingTime(end, -time), preciseBounds: { start, end } } } } };
+
+  const source = Stream.fromSamples('Power', [sample], timing);
+  const wire = JSON.parse(JSON.stringify(source.toJSON({ format: 'native' })));
+  const reopened = EventImporterJSON.getStreamFromJSON(wire);
+
+  if (!isNativeStream(reopened)) throw new Error('Expected native interval');
+  expect(reopened.getSamples()).toEqual(source.getSamples());
+  reopened.updateSample?.('legacy', 251);
+  const offset = 301.125;
+  const aligned = transformRecording(reopened, { shift: offset }, 5, 5000);
+
+  if (!isNativeStream(aligned)) throw new Error('Expected native interval');
+  const bounds = { start: shiftRecordingTime(start, offset), end: shiftRecordingTime(end, offset) };
+  expect(explicitMeasurementBounds(aligned.getSamples()[0])).toEqual(bounds);
+  const cropped = transformRecording(aligned, { window: { start: bounds.start, end: bounds.end - 0.125 }, shift: -bounds.start }, 2, 1000);
+  const final = EventImporterJSON.getStreamFromJSON(JSON.parse(JSON.stringify(cropped.toJSON({ format: 'native' }))));
+
+  if (!isNativeStream(final)) throw new Error('Expected native interval');
+  expect(final.getSamples()[0].evidence?.interval?.durationMs).toBe(durationMs);
+  expect(final.getSamples()[0].value).toBe(251);
+  expect(explicitMeasurementBounds(final.getSamples()[0])).toEqual({ start: 0, end: shiftRecordingTime(bounds.end - 0.125, -bounds.start) });
+  const support = wire.recording.observations.overrides[0].evidence.interval.support;
+  support.preciseBounds.start = start - 0.001;
+  support.startOffsetMs = shiftRecordingTime(support.preciseBounds.start, -time);
+  expect(() => EventImporterJSON.getStreamFromJSON(wire)).toThrow('retained interval support');
+});

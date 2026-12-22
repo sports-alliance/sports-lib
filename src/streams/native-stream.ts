@@ -1,4 +1,4 @@
-import { acquisitionProjection, acquisitionSourceTime, explicitMeasurementBounds, rawRebasedIntervalBounds, replayRecordingShifts, retainedSupportUsesAcquisitionClock, shiftRecordingTime, validRecordingShift } from './recording-clock';
+import { acquisitionProjection, acquisitionSourceTime, explicitMeasurementBounds, rawRebasedIntervalBounds, replayRecordingShifts, retainedAcquisitionIntervalBounds, retainedSupportUsesAcquisitionClock, shiftRecordingTime, validRecordingShift } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
@@ -544,8 +544,10 @@ function validateRetainedInterval(time: number, evidence?: SampleEvidence, timin
 
   if (requiresAcquisition && !projection?.agrees) throw new RangeError('Invalid retained interval support');
 
-  const original = explicitMeasurementBounds({ time, evidence: { ...evidence, interval: { ...interval, support: undefined } } },
-    projection?.agrees ? projection.expected : time, projection?.agrees ? projection.position : undefined, timing?.acquisitionClock)!;
+  const unclipped = { time, evidence: { ...evidence, interval: { ...interval, support: undefined } } };
+
+  const original = projection?.agrees && timing?.acquisitionClock ? retainedAcquisitionIntervalBounds(unclipped, projection.position, timing.acquisitionClock)! :
+    explicitMeasurementBounds(unclipped)!;
 
   const actual = explicitMeasurementBounds(sample)!;
 

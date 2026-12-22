@@ -6,7 +6,7 @@ import type { ActivityInterface } from './activity.interface';
 import type { DataInterface } from '../data/data.interface';
 import type { NativeRecordingBreak } from '../streams/native-stream';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, markTransferredSupportChange, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, recordTransferredMovementSupport, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -183,7 +183,7 @@ function cropEvents(activity: ActivityInterface, window: RecordingWindow, clock:
 /** Install whole-source timing after stream replacement invalidates former
  * destination results. The copied stats keep their independent/generated authority. */
 function copyTransferredTiming(source: ActivityInterface, target: ActivityInterface, incomingSupportChanged: boolean): DataInterface<unknown> | undefined {
-  let independentMoving: DataInterface<unknown> | undefined;
+  let retainedMoving: DataInterface<unknown> | undefined;
 
   for (const type of TIMING_STAT_TYPES) {
     const stat = source.getStat(type);
@@ -210,10 +210,10 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
 
     if (generated) markGeneratedStat(target, type, copy, generatedStatOwnership(source)?.get(type)?.method);
 
-    if (incomingSupportChanged && generated && type === DataMovingTime.type) independentMoving = copy;
+    if (generated && type === DataMovingTime.type) retainedMoving = copy;
   }
 
-  return independentMoving;
+  return retainedMoving;
 }
 
 function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false } = {}) {
@@ -227,7 +227,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
     retainSource(target);
     retainFill(target);
 
-    const independentMoving = whole && !clone && source !== target ? copyTransferredTiming(source, target, retainOwnership.incomingSupportChanged) : undefined;
+    const retainedMoving = whole && !clone && source !== target ? copyTransferredTiming(source, target, retainOwnership.incomingSupportChanged) : undefined;
     retainOwnership.restore(target, terminal, clone);
     journalWeakMap(fileFunctionalThresholdPower, target);
     journalWeakMap(fileHeartRateCalibration, target);
@@ -261,7 +261,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
 
     if (clone && evaluations) trainingStressScoreEvaluations.set(target, copySerializableMetadata(evaluations));
 
-    return independentMoving;
+    return retainedMoving;
   };
 
   return { retireTransferred: retainOwnership.retireTransferred, restore, incomingSupportChanged: retainOwnership.incomingSupportChanged };
@@ -643,9 +643,9 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
       target.setDiveSourceRecords(source.getDiveSourceRecords());
     }
   }, () => {
-    const independentMoving = evidence.restore(target, to.end, false, whole);
+    const retainedMoving = evidence.restore(target, to.end, false, whole);
 
-    if (changedSupport || evidence.incomingSupportChanged) markTransferredSupportChange(target, independentMoving);
+    recordTransferredMovementSupport(target, changedSupport || evidence.incomingSupportChanged, retainedMoving);
 
     if (whole) {
       preserveClosingDisplay(originals, target, Math.round(to.end / 1000));

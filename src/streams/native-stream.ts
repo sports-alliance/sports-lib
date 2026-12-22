@@ -156,6 +156,11 @@ export interface NativeTimingEvidence {
 /** Internal alias for the timing evidence's recording break. */
 export type NativeRecordingBreak = NonNullable<NativeTimingEvidence['discontinuities']>[number];
 
+/** Identify identical original breaks without discarding clipped endpoint provenance. */
+export function recordingBreakKey(range: NativeRecordingBreak): string {
+  return `${range.start}:${range.end}:${range.originalBounds ? range.originalBounds.start : range.start}:${range.originalBounds ? range.originalBounds.end : range.end}:${range.sharedEndpoint ?? false}`;
+}
+
 /** The physical timestamp layout, independently of any source clock declaration. */
 export type NativeSampling =
   { readonly kind: 'regular'; readonly start: number; readonly interval: number } | { readonly kind: 'irregular' };

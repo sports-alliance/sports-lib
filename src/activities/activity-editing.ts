@@ -547,7 +547,7 @@ export function recordGradeAdjustmentSource(activity: ActivityInterface, source:
 }
 
 /** Retire a reassessed generated movement group, including its unit streams
- * and summaries. A current independent transferred duration keeps authority. */
+ * and summaries. An already reconciled whole-transfer duration keeps authority. */
 export function retireGeneratedMovementOutputs(activity: ActivityInterface, type: string): void {
   const owner = state(activity), adjusted = isGradeAdjustedOutput(type);
   const family = adjusted ? DataSpeed.type : type;
@@ -569,21 +569,19 @@ export function retireGeneratedMovementOutputs(activity: ActivityInterface, type
   }
 }
 
-/** The incoming recording has different effective timer support, even
- * when the receiving activity's own timer events have not changed. */
-export function markTransferredSupportChange(activity: ActivityInterface, movingTime?: DataInterface<unknown>): void {
+/** A whole replacement changes the destination timer even when the incoming
+ * recording retains its exact support. Keep the incoming decision separate. */
+export function recordTransferredMovementSupport(activity: ActivityInterface, changed: boolean, movingTime?: DataInterface<unknown>): void {
   const journal = currentEdit();
 
-  if (journal?.activity === activity && journal.recalculating) journal.receivingMovementSupport = { movingTime };
+  if (journal?.activity === activity && journal.recalculating) journal.receivingMovementSupport = { changed, movingTime };
 }
 
-/** The movement generator also reconciles receiving support in this atomic
- * transfer without invalidating the destination's unrelated timer results. */
 export function movementSupportChanged(activity: ActivityInterface): boolean {
   const journal = currentEdit();
+  const incoming = journal?.activity === activity && journal.recalculating ? journal.receivingMovementSupport : undefined;
 
-  return !!states.get(activity)?.changed.has(DataTimerTime.type) ||
-    journal?.activity === activity && journal.recalculating && journal.receivingMovementSupport !== undefined;
+  return incoming?.changed ?? !!states.get(activity)?.changed.has(DataTimerTime.type);
 }
 
 /** A crop also replaces generated summaries on complete retained laps. */

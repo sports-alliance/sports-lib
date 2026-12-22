@@ -9,7 +9,7 @@ import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import type { DataPositionInterface } from '../../data/data.position.interface';
 import { DataSpeed } from '../../data/data.speed';
-import type { NativeSample, SampleId } from '../../streams/native-stream';
+import { recordingBreakKey, type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { projectIntervalSupport } from '../../streams/stream-internal';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
@@ -446,7 +446,39 @@ export function verifyOriginalCounterAssessment(activity: ActivityInterface, ass
   if (assessment.rejected !== (association.kind === 'geographic')) throw new RangeError('Native counter movement assessment does not match the original recording');
 }
 
-function speedFromSteps(steps: readonly MovementStep[], sourceId: string, range: RecordingWindow, length: number, projectionEnd: number, sharedEndpoints?: ReadonlySet<number>): Stream {
+/** Derived movement owns the common support of its actual counter or paired
+ * axes. Raw acquisition clocks and sensor identities do not apply to it. */
+function movementSourceSupport(range: RecordingWindow, sources: readonly (NativeTimingEvidence | undefined)[]): NativeTimingEvidence {
+  let start = range.start, end = range.end;
+  const breaks = new Map<string, NativeRecordingBreak>(), stops = new Set<number>();
+
+  for (const source of sources) {
+    if (source?.activityBounds) {
+      start = Math.max(start, source.activityBounds.start);
+      end = Math.min(end, source.activityBounds.end);
+    }
+
+    for (const gap of source?.discontinuities ?? []) breaks.set(recordingBreakKey(gap), gap);
+
+    for (const time of source?.inheritedTimerStopsMs ?? []) stops.add(time);
+  }
+
+  const inherited = [...stops].filter(time => time >= range.start && time <= range.end).sort((left, right) => left - right);
+
+  return { activityBounds: { start, end: Math.max(start, end) }, discontinuities: breaks.size ? [...breaks.values()] : undefined,
+    inheritedTimerStopsMs: inherited.length ? inherited : undefined };
+}
+
+function derivedMovementTiming(support: NativeTimingEvidence, sourceId: string, generatedBreaks: readonly NativeRecordingBreak[]): NativeTimingEvidence {
+  if (!generatedBreaks.length) return { ...support, sourceId };
+  const breaks = new Map(support.discontinuities?.map(gap => [recordingBreakKey(gap), gap]));
+
+  for (const gap of generatedBreaks) breaks.set(recordingBreakKey(gap), gap);
+
+  return { ...support, sourceId, discontinuities: [...breaks.values()] };
+}
+
+function speedFromSteps(steps: readonly MovementStep[], sourceId: string, support: NativeTimingEvidence, length: number, projectionEnd: number, sharedEndpoints?: ReadonlySet<number>): Stream {
   const discontinuities = steps.flatMap((step, index) => index > 0 && step.breakBefore && steps[index - 1].end === step.start ? [{ start: step.start, end: step.start, sharedEndpoint: sharedEndpoints?.has(step.start) ? true as const : undefined }] : []);
 
   const samples = steps.flatMap((step): NativeSample[] => {
@@ -457,7 +489,7 @@ function speedFromSteps(steps: readonly MovementStep[], sourceId: string, range:
       evidence: { interval: calculatedMeasurementInterval(step, 'ending') } }] : [];
   });
 
-  return Stream.fromImportedSamples(DataSpeed.type, samples, { sourceId, activityBounds: range, discontinuities: discontinuities.length ? discontinuities : undefined },
+  return Stream.fromImportedSamples(DataSpeed.type, samples, derivedMovementTiming(support, sourceId, discontinuities),
     length, undefined, 3, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
 }
 
@@ -538,17 +570,17 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   }
 
   const geometry = raw && (needDistance || needGnss || retainSteps) ? selectedGeometry(raw, policy, retainSteps) : undefined;
+  const coordinateSupport = geometry && recordedCoordinates ? movementSourceSupport(range, [recordedCoordinates.latitudeTiming, recordedCoordinates.longitudeTiming]) : undefined;
   const outputs: string[] = [];
 
   if (refreshDistance) retireGeneratedMovementOutputs(activity, DataDistance.type);
 
   if (refreshGnss) retireGeneratedMovementOutputs(activity, DataGNSSDistance.type);
 
-  if (geometry?.samples.length && (needDistance || needGnss)) {
+  if (geometry?.samples.length && coordinateSupport && (needDistance || needGnss)) {
     const discontinuities = [...geometry.sharedEndpoints].map(time => ({ start: time, end: time, sharedEndpoint: true as const }));
 
-    const timing = { sourceId: geographicStreamSource(GEOGRAPHIC_DISTANCE_SOURCE, policy), activityBounds: range,
-      discontinuities: discontinuities.length ? discontinuities : undefined };
+    const timing = derivedMovementTiming(coordinateSupport, geographicStreamSource(GEOGRAPHIC_DISTANCE_SOURCE, policy), discontinuities);
 
     const distance = Stream.fromImportedSamples(DataGNSSDistance.type, geometry.samples, timing, length, undefined, 2, projectionEnd);
 
@@ -575,7 +607,8 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
       geographicDistance ? geographicStreamSource(GEOGRAPHIC_SPEED_SOURCE, policy) : 'calculated:cumulative-distance';
 
     if (steps.length) {
-      const speed = speedFromSteps(steps, sourceId, range, length, projectionEnd, useGeography ? geometry?.sharedEndpoints : counter?.sharedEndpoints);
+      const support = useGeography && coordinateSupport ? coordinateSupport : movementSourceSupport(range, [recordedDistance?.getNativeTimingEvidence()]);
+      const speed = speedFromSteps(steps, sourceId, support, length, projectionEnd, useGeography ? geometry?.sharedEndpoints : counter?.sharedEndpoints);
 
       activity.addStream(speed);
 

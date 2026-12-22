@@ -630,3 +630,83 @@ it.each([
 
   expect(donor.toJSON()).toEqual(saved);
 });
+
+
+it.each(['counter', 'coordinates'])('preserves settled independent moving time when replacing a different receiver timer (%s)', kind => {
+  const donor = activity(0, 32000), rows = Array.from({ length: 33 }, (_, second) => ({ time: second * 1000, value: Math.min(second, 10) * 3 }));
+  const lap = new Lap(new Date(0), new Date(32000), 1, LapTypes.Manual);
+  lap.addStat(new DataMovingTime(8));
+  donor.addLap(lap);
+
+  if (kind === 'counter') donor.addStream(Stream.fromSamples('Distance', rows));
+  else {
+    donor.addStream(Stream.fromSamples('Latitude', rows.map(row => ({ time: row.time, value: 0 }))));
+    donor.addStream(Stream.fromSamples('Longitude', rows.map(row => ({ time: row.time, value: row.value * 180 / (Math.PI * 6378137) }))));
+  }
+
+  donor.setAllEvents([new DataStopEvent(22), new DataStartEvent(26)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+  const target = activity(0, 32000), before = donor.toJSON();
+  target.addStream(Stream.fromSamples('Heart Rate', [{ time: 0, value: 125 }, { time: 31000, value: 125 }]));
+  target.setAllEvents([new DataStopEvent(2), new DataStartEvent(6)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(target);
+  target.transferStreamsFrom(donor, { alignment: 'relative' });
+  expect(target.getStat(DataMovingTime.type)?.getValue()).toBe(8);
+  expect(target.hasStaleCalculations()).toBe(false);
+  expect(donor.toJSON()).toEqual(before);
+  const restored = EventImporterJSON.getActivityFromJSON(target.toJSON());
+
+  expect(restored.getStat(DataMovingTime.type)?.getValue()).toBe(8);
+});
+
+it.each(['counter', 'coordinates'])('retains the operative source bounds and inherited stop on regenerated movement after partial transfer (%s)', kind => {
+  const donor = activity(0, 32000), rows = Array.from({ length: 33 }, (_, second) => ({ time: second * 1000, value: Math.min(second, 10) * 3 }));
+
+  if (kind === 'counter') donor.addStream(Stream.fromSamples('Distance', rows, { sensorId: 'original-counter' }));
+  else {
+    donor.addStream(Stream.fromSamples('Latitude', rows.map(row => ({ time: row.time, value: 0 })), { sensorId: 'original-position' }));
+    donor.addStream(Stream.fromSamples('Longitude', rows.map(row => ({ time: row.time, value: row.value * 180 / (Math.PI * 6378137) })), { sensorId: 'original-position' }));
+  }
+
+  donor.setAllEvents([new DataStopEvent(2), new DataStartEvent(6)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+  donor.getAllEvents()[0].setValue(22);
+  donor.getAllEvents()[1].setValue(26);
+  const receiver = activity(0, 36000), before = donor.toJSON();
+  receiver.transferStreamsFrom(donor, { alignment: { offsetMs: 2000.375 } });
+  const types = kind === 'counter' ? ['Speed'] : ['Speed', 'Distance', 'GNSS Distance'];
+  const selected = EventImporterJSON.getActivityFromJSON(receiver.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: types } }));
+  const onward = activity(0, 40000);
+  onward.transferStreamsFrom(selected, { alignment: { offsetMs: 1000.125 } });
+  expect(donor.toJSON()).toEqual(before);
+
+  for (const [result, delta] of [[receiver, 2000.375], [selected, 2000.375], [onward, 3000.5]] as const) {
+    const stop = delta + 22000;
+
+    for (const type of types) {
+      const timing = native(result, type).getNativeTimingEvidence();
+      expect(timing?.activityBounds).toEqual({ start: delta, end: delta + 32000 });
+      expect(timing?.inheritedTimerStopsMs).toEqual([stop]);
+      expect(timing?.discontinuities).toEqual(expect.arrayContaining([{ start: stop, end: stop + 4000 }]));
+      expect(timing?.sensorId).toBeUndefined();
+      expect(timing?.acquisitionClock).toBeUndefined();
+    }
+  }
+});
+
+
+it('retains a source stop immediately after the final supported distance observation', () => {
+  const leg = activity(0, 32000);
+  const times = [...Array.from({ length: 31 }, (_, second) => second * 1000), 30999];
+  leg.addStream(Stream.fromSamples('Distance', times.map(time => ({ time, value: time * .003 })), {
+    activityBounds: { start: 0, end: 30999 }, inheritedTimerStopsMs: [31000]
+  }));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(leg);
+  const restored = EventImporterJSON.getActivityFromJSON(leg.toJSON());
+
+  for (const result of [leg, restored]) {
+    const timing = native(result, 'Speed').getNativeTimingEvidence();
+    expect(timing?.activityBounds).toEqual({ start: 0, end: 30999 });
+    expect(timing?.inheritedTimerStopsMs).toEqual([31000]);
+  }
+});

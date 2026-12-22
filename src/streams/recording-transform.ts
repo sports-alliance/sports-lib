@@ -4,7 +4,7 @@ import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { isLengthDerivedSample } from './pool-length-projection';
 import { IBIStream } from './ibi-stream';
-import { type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
+import { recordingBreakKey, type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
 import { Stream, StreamIntervalSupport } from './stream';
 import { rebaseCounterSections, rebaseUnsegmentedCounter } from './counter-rebase';
 import { projectIntervalSupport } from './stream-internal';
@@ -83,11 +83,10 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
   const discontinuities = timing?.discontinuities?.flatMap(range => transformDiscontinuity(range, transform)) ?? [];
 
   if (transform.sourceDiscontinuities?.length) {
-    const keyOf = (range: NativeRecordingBreak) => `${range.start}:${range.end}:${range.originalBounds ? range.originalBounds.start : range.start}:${range.originalBounds ? range.originalBounds.end : range.end}:${range.sharedEndpoint ?? false}`;
-    const keys = new Set(discontinuities.map(keyOf));
+    const keys = new Set(discontinuities.map(recordingBreakKey));
 
     for (const pause of transform.sourceDiscontinuities) for (const range of transformDiscontinuity(pause, transform)) {
-      const key = keyOf(range);
+      const key = recordingBreakKey(range);
 
       if (!keys.has(key)) {
         keys.add(key);

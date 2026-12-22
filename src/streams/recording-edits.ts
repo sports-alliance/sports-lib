@@ -21,7 +21,7 @@ export interface EditJournal {
   recalculating: boolean;
   recordingChanged: boolean;
   clearedStreams?: boolean;
-  receivingMovementSupport?: { readonly movingTime?: DataInterface<unknown> };
+  receivingMovementSupport?: { readonly changed: boolean; readonly movingTime?: DataInterface<unknown> };
 }
 
 interface EditingScope {

@@ -1146,6 +1146,32 @@ it('uses the current located duration when cropping a pending timer edit without
   }
 });
 
+it.each([false, true])('whole transfers of pending cropped timing refresh only generated timing fields (supplied timer=%s)', supplied => {
+  const leg = new Activity(new Date(0), new Date(36000), ActivityTypes.Cycling, new Creator('Test'));
+  leg.addStream(Stream.fromSamples(DataPower.type, points(sequence(36, 1000), 100)));
+  leg.setAllEvents([new DataStopEvent(32.999)]);
+  generate(leg);
+  leg.cropPrecise({ start: 2000, end: 34000 });
+
+  if (supplied) leg.setTimer(new DataTimerTime(26));
+  leg.getAllEvents()[0].setValue(29.9);
+  const saved = leg.toJSON();
+
+  for (const source of [leg, leg.clone(), EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(saved)))]) {
+    const before = source.toJSON(), target = new Activity(new Date(0), new Date(32000), ActivityTypes.Cycling, new Creator('Target'));
+    target.transferStreamsFrom(source, { alignment: 'relative' });
+    expect(target.getTimer()?.getValue()).toBe(supplied ? 26 : 29.9);
+    expect(target.getDuration()?.getValue()).toBe(29.9);
+    expect(target.getStat(DataPause.type)?.getValue()).toBe(2.1);
+    expect(resolvedScoringDuration(target)).toBe(supplied ? 26 : 29.9);
+    expect(target.getStat(DataPowerWork.type)?.getValue()).toBe(supplied ? undefined : 2.99);
+    expect(target.hasStaleCalculations()).toBe(false);
+    expect(source.toJSON()).toEqual(before);
+  }
+
+  expect(leg.toJSON()).toEqual(saved);
+});
+
 it.each([0, 1, 6])('retains the effective terminal-window witness after selecting out power with start offset %s ms', start => {
   const source = new Activity(new Date(0), new Date(31000), ActivityTypes.Cycling, new Creator('Test'));
   source.addStream(Stream.fromSamples(DataPower.type, sequence(31, 1000, start).map(time => ({ time, value: time < 30000 ? 100 : 400 }))));

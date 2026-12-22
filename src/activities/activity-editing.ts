@@ -816,7 +816,6 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const retainInstructions = prepareCalculationInstructions(source, transform);
   const generated = new Set(prior?.generatedStreams);
   const refreshFamilies = transferredGeneratedMovementFamilies(source.getAllStreams(), generated);
-  const movingSource = wholeTransfer && prior ? recordingMovingTimeSource(source, prior) : undefined;
   const changed = new Set(prior?.changed);
   const initialized = prior?.initialized ?? false, stale = prior?.stale ?? false;
   const selected = prior?.rrHeartRateSelected;
@@ -828,7 +827,12 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const movement = prior?.movement && { ...prior.movement, counter: prior.movement.counter && { ...prior.movement.counter, retained: clipped ? true as const : prior.movement.counter.retained } };
   const summaryOnlySpeed = prior?.summaryOnlySpeed;
   const unavailable = prior && unavailableMovementSource(source, prior);
-  const pending = unavailable && prior?.lastTimerSupport !== undefined && prior.lastTimerSupport.split('|', 1)[0] !== activityTimerSupportKey(source).split('|', 1)[0] ? unavailable : undefined;
+
+  const pendingActiveSupportChange = !!(wholeTransfer || unavailable) && prior?.lastTimerSupport !== undefined &&
+    prior.lastTimerSupport.split('|', 1)[0] !== activityTimerSupportKey(source).split('|', 1)[0];
+
+  const pending = pendingActiveSupportChange ? unavailable : undefined;
+  const movingSource = wholeTransfer && prior && !pendingActiveSupportChange ? recordingMovingTimeSource(source, prior) : undefined;
 
   const retireTransferred = (target: ActivityInterface, geographicSupport?: () => boolean) => {
     if (!refreshFamilies.size) return;
@@ -884,7 +888,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     }
   };
 
-  return { retireTransferred, restore };
+  return { retireTransferred, restore, pendingActiveSupportChange };
 }
 
 /** A changed cropped interval must requalify the importer-selected HR source. */

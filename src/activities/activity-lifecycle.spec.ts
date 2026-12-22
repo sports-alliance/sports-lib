@@ -24,6 +24,7 @@ import { DataHeartRateMax } from '../data/data.heart-rate-max';
 import { DataDistance } from '../data/data.distance';
 import { DataTimerTime } from '../data/data.timer-time';
 import { DataDuration } from '../data/data.duration';
+import { DataMovingTime } from '../data/data.moving-time';
 import { Event } from '../events/event';
 import { EventUtilities } from '../events/utilities/event.utilities';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
@@ -502,4 +503,69 @@ it.each([[35.125, 46.725], [40, 40]])('keeps omitted power summaries during part
     expect(result.toJSON().events).toEqual(timer);
     expect(result.hasStreamData('Power')).toBe(false);
   }
+});
+
+
+it.each([false, true])('whole transfer reconciles a relocated pending pause without changing its duration (supplied moving=%s)', supplied => {
+  const donor = activity(0, 32000);
+  donor.addStream(Stream.fromSamples('Speed', Array.from({ length: 32 }, (_, second) => ({ time: second * 1000, value: second < 10 ? 4 : 0 }))));
+  donor.setAllEvents([new DataStopEvent(2), new DataStartEvent(6)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+
+  if (supplied) donor.addStat(new DataMovingTime(5));
+  expect(donor.getStat(DataMovingTime.type)?.getValue()).toBe(supplied ? 5 : 6);
+  donor.getAllEvents()[0].setValue(22);
+  donor.getAllEvents()[1].setValue(26);
+  const saved = donor.toJSON();
+  const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(saved)));
+  const original = native(donor, 'Speed').getSamples();
+
+  for (const source of [donor, donor.clone(), restored]) {
+    const before = source.toJSON(), target = activity(0, 32000);
+    target.transferStreamsFrom(source, { alignment: 'relative' });
+    expect(target.getStat(DataMovingTime.type)?.getValue()).toBe(supplied ? 5 : 10);
+    expect(native(target, 'Speed').getSamples()).toEqual(original);
+    expect(target.hasStaleCalculations()).toBe(false);
+    expect(source.toJSON()).toEqual(before);
+    const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(target.toJSON())));
+
+    expect(reopened.getStat(DataMovingTime.type)?.getValue()).toBe(supplied ? 5 : 10);
+  }
+
+  expect(donor.toJSON()).toEqual(saved);
+});
+
+
+it('retains a still-eligible independent lap moving duration on pending whole transfer', () => {
+  const donor = activity(0, 32000), lap = new Lap(new Date(0), new Date(32000), 1, LapTypes.Manual);
+  lap.addStat(new DataMovingTime(8));
+  donor.addLap(lap);
+  donor.addStream(Stream.fromSamples('Heart Rate', [{ time: 0, value: 120 }, { time: 31000, value: 120 }]));
+  donor.setAllEvents([new DataStopEvent(2), new DataStartEvent(6)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+  expect(donor.getStat(DataMovingTime.type)?.getValue()).toBe(8);
+  donor.getAllEvents()[0].setValue(22);
+  donor.getAllEvents()[1].setValue(26);
+  const target = activity(0, 32000), saved = donor.toJSON();
+  target.transferStreamsFrom(donor, { alignment: 'relative' });
+  expect(target.getLaps()).toHaveLength(0);
+  expect(target.getStat(DataMovingTime.type)?.getValue()).toBe(8);
+  expect(target.hasStaleCalculations()).toBe(false);
+  expect(donor.toJSON()).toEqual(saved);
+});
+
+
+it('rejects a pending whole transfer when the original movement recording was selected out', () => {
+  const donor = activity(0, 32000);
+  donor.addStream(Stream.fromSamples('Speed', Array.from({ length: 32 }, (_, second) => ({ time: second * 1000, value: second < 10 ? 4 : 0 }))));
+  donor.addStream(Stream.fromSamples('Heart Rate', [{ time: 0, value: 120 }, { time: 31000, value: 120 }]));
+  donor.setAllEvents([new DataStopEvent(2), new DataStartEvent(6)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+  const selected = EventImporterJSON.getActivityFromJSON(donor.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+  selected.getAllEvents()[0].setValue(22);
+  selected.getAllEvents()[1].setValue(26);
+  const target = activity(0, 32000), before = target.toJSON(), saved = selected.toJSON();
+  expect(() => target.transferStreamsFrom(selected, { alignment: 'relative' })).toThrow('Changing movement support requires the original native speed');
+  expect(target.toJSON()).toEqual(before);
+  expect(selected.toJSON()).toEqual(saved);
 });

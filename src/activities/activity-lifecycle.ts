@@ -18,6 +18,7 @@ import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
 import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
 import { clipMeasurementWindow } from '../events/utilities/native-measurement-support';
+import { lapMovingSummary, movingTimeLimit } from '../events/utilities/lap-moving-time';
 import { hasSupportedCounterMovement } from '../events/utilities/native-movement-intervals';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
 import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
@@ -180,17 +181,32 @@ function cropEvents(activity: ActivityInterface, window: RecordingWindow, clock:
 
 /** Install whole-source timing after stream replacement invalidates former
  * destination results. The copied stats keep their independent/generated authority. */
-function copyTransferredTiming(source: ActivityInterface, target: ActivityInterface): void {
+function copyTransferredTiming(source: ActivityInterface, target: ActivityInterface, pendingActiveSupportChange: boolean): void {
   for (const type of TIMING_STAT_TYPES) {
     const stat = source.getStat(type);
     target.removeStat(type);
 
-    if (stat) {
-      const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copySerializableMetadata(stat.toJSON()[type]));
-      target.addStat(copy);
+    if (!stat) continue;
+    const generated = isGeneratedStat(source, type);
 
-      if (isGeneratedStat(source, type)) markGeneratedStat(target, type, copy, generatedStatOwnership(source)?.get(type)?.method);
+    // A real support change can invalidate moving time and its dependent
+    // pause summary even when the total active duration is unchanged.
+    if (pendingActiveSupportChange && generated && type === DataPause.type) continue;
+    let value = stat.toJSON()[type];
+
+    if (pendingActiveSupportChange && generated && type === DataMovingTime.type) {
+      const lapMoving = lapMovingSummary(source, movingTimeLimit(source));
+
+      // A complete independent lap summary remains a source of moving time
+      // even though transfer does not copy the donor's lap membership.
+      if (!lapMoving?.independent) continue;
+      value = lapMoving.seconds;
     }
+
+    const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copySerializableMetadata(value));
+    target.addStat(copy);
+
+    if (generated) markGeneratedStat(target, type, copy, generatedStatOwnership(source)?.get(type)?.method);
   }
 }
 
@@ -205,7 +221,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
     retainSource(target);
     retainFill(target);
 
-    if (whole && !clone && source !== target) copyTransferredTiming(source, target);
+    if (whole && !clone && source !== target) copyTransferredTiming(source, target, retainOwnership.pendingActiveSupportChange);
     retainOwnership.restore(target, terminal, clone);
     journalWeakMap(fileFunctionalThresholdPower, target);
     journalWeakMap(fileHeartRateCalibration, target);
@@ -228,7 +244,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
       if (timing !== undefined && active != null) {
         const segments = activeRecordingSegments(target);
 
-        if (active !== secondsFromMilliseconds(activeRecordingDurationMs(segments))) refreshReconstructedTiming(target, segments);
+        if (wholeTransfer && retainOwnership.pendingActiveSupportChange || active !== secondsFromMilliseconds(activeRecordingDurationMs(segments))) refreshReconstructedTiming(target, segments);
       }
     } else if (source === target) restoreTimingReconstruction(target);
     const previousPool = recordedPoolHeartRate.has(target);
@@ -240,7 +256,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
     if (clone && evaluations) trainingStressScoreEvaluations.set(target, copySerializableMetadata(evaluations));
   };
 
-  return { retireTransferred: retainOwnership.retireTransferred, restore };
+  return { retireTransferred: retainOwnership.retireTransferred, restore, pendingActiveSupportChange: retainOwnership.pendingActiveSupportChange };
 }
 
 function preserveClosingDisplay(source: readonly StreamInterface[], target: ActivityInterface, index?: number): void {
@@ -621,7 +637,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   }, () => {
     evidence.restore(target, to.end, false, whole);
 
-    if (changedSupport) markTransferredSupportChange(target);
+    if (changedSupport || whole && evidence.pendingActiveSupportChange) markTransferredSupportChange(target);
 
     if (whole) {
       preserveClosingDisplay(originals, target, Math.round(to.end / 1000));

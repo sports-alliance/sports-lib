@@ -1059,3 +1059,58 @@ it.each([[30.999, 29.9], [29.9, 30.999]])('retains a pending duration edit on a 
     expect(result.hasStaleCalculations()).toBe(false);
   }
 });
+
+it.each([0, 1, 6])('retains the effective terminal-window witness after selecting out power with start offset %s ms', start => {
+  const source = new Activity(new Date(0), new Date(31000), ActivityTypes.Cycling, new Creator('Test'));
+  source.addStream(Stream.fromSamples(DataPower.type, sequence(31, 1000, start).map(time => ({ time, value: time < 30000 ? 100 : 400 }))));
+  generate(source);
+  const wire = JSON.parse(JSON.stringify(source.toJSON()));
+  const expected = start === 1 ? [{ start: 1, end: 31000, scheduledEnd: 31001 }] : [];
+  expect(wire.recording.calculationState.powerRollingTails).toEqual(expected.length ? expected : undefined);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } });
+  const selected = EventImporterJSON.getActivityFromJSON(wire, selection);
+
+  if (!(selected instanceof Activity)) throw new Error('Expected library activity');
+  expect(selected.toJSON().recording?.calculationState?.powerRollingTails).toEqual(expected);
+  const normalized = selected.getStat(DataPowerNormalized.type)?.getValue();
+  const legacy = JSON.parse(JSON.stringify(wire));
+  delete legacy.recording.calculationState.powerRollingTails;
+  const recovered = EventImporterJSON.getActivityFromJSON(legacy, selection);
+
+  if (!(recovered instanceof Activity)) throw new Error('Expected library activity');
+  expect(recovered.toJSON().recording?.calculationState?.powerRollingTails).toEqual(expected);
+
+  for (const result of [selected, selected.clone(), recovered]) {
+    result.editAndRecalculate(() => result.setAllEvents([new DataStopEvent(31)]));
+    const reopened = EventImporterJSON.getActivityFromJSON(result.toJSON());
+
+    for (const target of [result, reopened]) {
+      expect(target.getStat(DataPowerNormalized.type)?.getValue()).toBe(start === 1 ? undefined : normalized);
+      expect(target.hasStreamData(DataPower.type)).toBe(false);
+    }
+  }
+});
+
+it('rejects contradictory rolling tail evidence and safely treats older detached evidence as unknown', () => {
+  const source = new Activity(new Date(0), new Date(31000), ActivityTypes.Cycling, new Creator('Test'));
+  source.addStream(Stream.fromSamples(DataPower.type, sequence(31, 1000, 1).map(time => ({ time, value: time < 30000 ? 100 : 400 }))));
+  generate(source);
+  const wire = JSON.parse(JSON.stringify(source.toJSON()));
+  const invalid = JSON.parse(JSON.stringify(wire));
+  invalid.recording.calculationState.powerRollingTails = [{ start: 2, end: 31000, scheduledEnd: 31002 }];
+  expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Invalid native rolling power evidence');
+  expect(() => EventImporterJSON.getActivityFromJSON(invalid, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }))).toThrow('Invalid native rolling power evidence');
+  invalid.recording.calculationState.powerRollingTails = [];
+  expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Invalid native rolling power evidence');
+  expect(() => EventImporterJSON.getActivityFromJSON(invalid, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }))).toThrow('Invalid native rolling power evidence');
+  const independent = JSON.parse(JSON.stringify(wire));
+  independent.recording.generatedStatTypes = independent.recording.generatedStatTypes.filter((type: string) => type !== DataPowerNormalized.type);
+  expect(() => EventImporterJSON.getActivityFromJSON(independent)).toThrow('Native rolling power evidence requires generated normalized power');
+  delete wire.streams;
+  delete wire.recording.calculationState.powerRollingTails;
+  const old = EventImporterJSON.getActivityFromJSON(wire);
+
+  if (!(old instanceof Activity)) throw new Error('Expected library activity');
+  old.editAndRecalculate(() => old.setAllEvents([new DataStopEvent(31)]));
+  expect(old.getStat(DataPowerNormalized.type)).toBeUndefined();
+});

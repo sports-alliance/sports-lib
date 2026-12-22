@@ -12,6 +12,12 @@ export interface RollingNormalization {
   fourthSum: number;
   windowCount: number;
   representedDurationMs: number;
+  tailWindows?: RollingTailWindow[];
+}
+
+/** Actual uninterrupted run and its otherwise eligible shifted final window. */
+export interface RollingTailWindow extends RecordingWindow {
+  scheduledEnd: number;
 }
 
 interface Cursor {
@@ -50,15 +56,14 @@ function timerBlocksAdjustment(stops: readonly number[], end: number, scheduled:
 }
 
 /** O1: a small endpoint discrepancy alone is insufficient. Require one
- * independent original observation per credible local period, a consistent
- * rate across the run, and no located timer stop preventing adjustment. */
-function mayShiftFinalWindow(intervals: readonly NativeMeasurementInterval[], first: number, limit: number, scheduled: number,
-  timerStops: readonly number[]): boolean {
+ * independent original observation per credible local period and a consistent
+ * rate across the run. Editable timer stops are evaluated separately. */
+function mayShiftFinalWindow(intervals: readonly NativeMeasurementInterval[], first: number, limit: number, scheduled: number): boolean {
   const end = intervals[limit - 1].end, start = intervals[first].start;
   const period = intervals[limit - 1].periodMs;
   const shortfall = shiftRecordingTime(scheduled, -end);
 
-  if (!(shortfall > 0 && shortfall <= 5 && shortfall < period / 2) || timerBlocksAdjustment(timerStops, end, scheduled)) return false;
+  if (!(shortfall > 0 && shortfall <= 5 && shortfall < period / 2)) return false;
 
   const ids = new Set<SampleId>();
   const sourceRecords = new Set<number>();
@@ -90,21 +95,53 @@ function contiguousRunLimit(intervals: readonly NativeMeasurementInterval[], fir
   return limit;
 }
 
-/** Only an otherwise eligible shifted tail can change when located stops
- * change without a change to the measurement support itself. */
-export function rollingTimerStopsChanged(intervals: readonly NativeMeasurementInterval[], previous: readonly number[], current: readonly number[]): boolean {
+function nextRollingBoundary(start: number, end: number): number {
+  const offset = Math.ceil(shiftRecordingTime(end, -start) / CADENCE_MS) * CADENCE_MS;
+  const scheduled = shiftRecordingTime(start, offset);
+
+  return scheduled > end ? scheduled : shiftRecordingTime(start, offset + CADENCE_MS);
+}
+
+/** A serialized tail must be a possible next window on its actual run. */
+export function validRollingTailWindow(window: RollingTailWindow, bounds: RecordingWindow): boolean {
+  const { start, end, scheduledEnd } = window;
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(scheduledEnd) || start < bounds.start || end > bounds.end || end < shiftRecordingTime(start, WINDOW_MS)) return false;
+  const shortfall = shiftRecordingTime(scheduledEnd, -end);
+
+  return shortfall > 0 && shortfall <= 5 && scheduledEnd === nextRollingBoundary(start, end);
+}
+
+/** Resolve otherwise eligible tails, omitting permanent inherited stops
+ * which an activity timer edit cannot change. */
+export function rollingTailWindows(intervals: readonly NativeMeasurementInterval[], inheritedStops: readonly number[] = []): RollingTailWindow[] {
+  const tails: RollingTailWindow[] = [];
+
   for (let first = 0; first < intervals.length;) {
     const limit = contiguousRunLimit(intervals, first);
     const start = intervals[first].start, end = intervals[limit - 1].end;
-    const nextOffset = (Math.floor(shiftRecordingTime(end, -start) / CADENCE_MS) + 1) * CADENCE_MS;
-    const scheduled = shiftRecordingTime(start, nextOffset);
+    const scheduledEnd = nextRollingBoundary(start, end);
 
-    if (nextOffset > WINDOW_MS && timerBlocksAdjustment(previous, end, scheduled) !== timerBlocksAdjustment(current, end, scheduled) &&
-      mayShiftFinalWindow(intervals, first, limit, scheduled, [])) return true;
+    if (end >= shiftRecordingTime(start, WINDOW_MS) && !timerBlocksAdjustment(inheritedStops, end, scheduledEnd) &&
+      mayShiftFinalWindow(intervals, first, limit, scheduledEnd)) tails.push({ start, end, scheduledEnd });
     first = limit;
   }
 
-  return false;
+  return tails;
+}
+
+export function unblockedRollingTails(tails: readonly RollingTailWindow[], stops: readonly number[]): RollingTailWindow[] {
+  return tails.filter(tail => !timerBlocksAdjustment(stops, tail.end, tail.scheduledEnd));
+}
+
+/** Only an otherwise eligible shifted tail can change when located stops
+ * change without a change to the measurement support itself. */
+export function rollingTailStopsChanged(tails: readonly RollingTailWindow[], previous: readonly number[], current: readonly number[]): boolean {
+  return tails.some(tail => timerBlocksAdjustment(previous, tail.end, tail.scheduledEnd) !== timerBlocksAdjustment(current, tail.end, tail.scheduledEnd));
+}
+
+export function rollingTimerStopsChanged(intervals: readonly NativeMeasurementInterval[], previous: readonly number[], current: readonly number[]): boolean {
+  return rollingTailStopsChanged(rollingTailWindows(intervals), previous, current);
 }
 
 /** Integrate complete 30-second windows on each uninterrupted run's relative
@@ -112,6 +149,7 @@ export function rollingTimerStopsChanged(intervals: readonly NativeMeasurementIn
  * shared power and graded-speed scoring policies. */
 export function normalizeIntervals(intervals: readonly NativeMeasurementInterval[], timerStops: readonly number[] = []): RollingNormalization {
   let fourthSum = 0, windowCount = 0;
+  let tailWindows: RollingTailWindow[] | undefined;
   const represented: RecordingWindow[] = [];
 
   for (let first = 0; first < intervals.length;) {
@@ -125,7 +163,10 @@ export function normalizeIntervals(intervals: readonly NativeMeasurementInterval
       let shifted = false;
 
       if (windowEnd > end) {
-        if (offset === 0 || !mayShiftFinalWindow(intervals, first, limit, windowEnd, timerStops)) break;
+        if (offset === 0 || !mayShiftFinalWindow(intervals, first, limit, windowEnd)) break;
+        (tailWindows ??= []).push({ start, end, scheduledEnd: windowEnd });
+
+        if (timerBlocksAdjustment(timerStops, end, windowEnd)) break;
         windowStart = shiftRecordingTime(end, -WINDOW_MS);
         windowEnd = end;
         shifted = true;
@@ -144,5 +185,5 @@ export function normalizeIntervals(intervals: readonly NativeMeasurementInterval
     first = limit;
   }
 
-  return { value: windowCount ? Math.pow(fourthSum / windowCount, 0.25) : null, fourthSum, windowCount, representedDurationMs: activeRecordingDurationMs(represented) };
+  return { value: windowCount ? Math.pow(fourthSum / windowCount, 0.25) : null, fourthSum, windowCount, representedDurationMs: activeRecordingDurationMs(represented), tailWindows };
 }

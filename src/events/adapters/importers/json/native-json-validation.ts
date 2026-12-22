@@ -5,6 +5,7 @@ import type { EventJSONInterface } from '../../../event.json.interface';
 import type { StreamJSONInterface } from '../../../../streams/stream';
 import type { SuuntoHeartRateSelectionJSON } from '../../../../activities/activity-editing';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
+import { validRollingTailWindow } from '../../../utilities/normalized-intervals';
 import { MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONArray, requireJSONIndex, requireJSONRecord } from '../../../../streams/recording-json';
 
 const MAX_EVENT_RECORDING_VALUES = 30_000_000;
@@ -147,6 +148,21 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
       pendingTimerSupport !== undefined && (String(pendingTimerSupport) !== pendingTimerSupport || !stale)) throw new RangeError('Invalid native calculation state');
     validateNativeTypeList(changed);
     validateNativeTypeList(generatedStreams);
+
+    const tails = recording.calculationState.powerRollingTails;
+
+    if (tails !== undefined) {
+      requireJSONArray(tails);
+
+      let previousEnd = -Infinity;
+
+      for (const tail of tails) {
+        requireJSONRecord(tail);
+
+        if (!validRollingTailWindow(tail, recording.timeline) || tail.start < previousEnd) throw new RangeError('Invalid native rolling power evidence');
+        previousEnd = tail.end;
+      }
+    }
 
     if (recording.calculationState.movementSources !== undefined) validateNativeTypeList(recording.calculationState.movementSources);
 

@@ -4,6 +4,7 @@ import { recordingTimeline } from '../../activities/activity-recording-timeline'
 import { DataPower } from '../../data/data.power';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { Stream } from '../../streams/stream';
+import type { StreamInterface } from '../../streams/stream.interface';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
@@ -57,8 +58,8 @@ function coverageWithin(timing: NativeMeasurementTiming, start: number, end: num
 
 /** Resolve native power once per calculation. Historical grid inputs retain
  * their original one-second measurement layout and deliberate shaping. */
-export function powerIntervals(activity: ActivityInterface): PowerIntervals {
-  const stream = activity.getAllStreams().find(item => item.type === DataPower.type);
+export function powerIntervals(activity: ActivityInterface, recording?: StreamInterface): PowerIntervals {
+  const stream = recording ?? activity.getAllStreams().find(item => item.type === DataPower.type);
   const active = activeRecordingSegments(activity);
   const clock = recordingTimeline(activity);
 

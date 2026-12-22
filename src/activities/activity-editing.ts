@@ -1,10 +1,10 @@
 import { recordingTimeline } from './activity-recording-timeline';
 import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation, type CounterMovementSource } from '../events/utilities/native-counter-association';
 import { shiftRecordingTime } from '../streams/recording-clock';
-import type { RecordingTransform } from '../streams/recording-transform';
+import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
 import type { SampleValidity } from '../streams/native-stream';
 import type { ActivityInterface } from './activity.interface';
-import type { StreamJSONInterface } from '../streams/stream';
+import { Stream, type StreamJSONInterface } from '../streams/stream';
 import type { EventInterface } from '../events/event.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
 import type { DurationClassInterface } from '../duration/duration.class.interface';
@@ -13,7 +13,7 @@ import { DataPower } from '../data/data.power';
 import { DataPowerNormalized } from '../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { powerIntervals } from '../events/utilities/power-intervals';
-import { rollingTimerStopsChanged } from '../events/utilities/normalized-intervals';
+import { rollingTailStopsChanged, rollingTailWindows, rollingTimerStopsChanged, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { runningPaceSupport } from '../events/utilities/native-running-pace';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
@@ -84,6 +84,7 @@ interface ActivityState {
   lastTimerSupport?: string;
   movement?: MovementOwnership;
   summaryOnlySpeed?: true;
+  powerRollingTails?: { stat: DataInterface<unknown>; windows: readonly RollingTailWindow[] };
 }
 
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
@@ -126,6 +127,21 @@ function staleCalculationState(activity: ActivityInterface, owner?: ActivityStat
     !!owner?.movement?.policy && geographicFamilies(owner.movement).length > 0 && requested !== undefined && requested !== owner.movement.policy;
 }
 
+function currentPowerRollingTails(activity: ActivityInterface, owner = states.get(activity)): readonly RollingTailWindow[] | undefined {
+  const witness = owner?.powerRollingTails;
+
+  return witness && activity.getStat(DataPowerNormalized.type) === witness.stat && isGeneratedStat(activity, DataPowerNormalized.type) ? witness.windows : undefined;
+}
+
+/** A computed rate owns its actual eligible terminal windows. The statistic
+ * identity prevents an independent replacement from inheriting the evidence. */
+export function recordPowerRollingTails(activity: ActivityInterface, windows: readonly RollingTailWindow[]): void {
+  const owner = state(activity), stat = activity.getStat(DataPowerNormalized.type);
+  owner.powerRollingTails = stat && isGeneratedStat(activity, DataPowerNormalized.type) ? {
+    stat, windows: Object.freeze(windows.map(window => Object.freeze({ ...window })))
+  } : undefined;
+}
+
 interface TimerSupportChange {
   duration: boolean;
   heartRate: boolean;
@@ -152,7 +168,13 @@ function timerSupportChange(activity: ActivityInterface, previous: string | unde
     const power = powerIntervals(activity);
     const inherited = inheritedTimerStops(power.timing.sourceTiming, power.bounds);
     change.power = rollingTimerStopsChanged(power.timing.intervals, withInherited(before, inherited), withInherited(after, inherited));
-  } else if (!suppliedPower && isGeneratedStat(activity, DataPowerNormalized.type)) change.power = true;
+  } else if (!suppliedPower && isGeneratedStat(activity, DataPowerNormalized.type)) {
+    const tails = currentPowerRollingTails(activity);
+
+    // Earlier native payloads can lack both the measurements and the proof.
+    // In that case a stop change must conservatively retire the generated value.
+    change.power = tails ? rollingTailStopsChanged(tails, before, after) : true;
+  }
 
   const scoreMethod = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
@@ -782,6 +804,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const initialized = prior?.initialized ?? false, stale = prior?.stale ?? false;
   const selected = prior?.rrHeartRateSelected;
   const boundary = prior?.heartRateBoundary;
+  const powerTails = currentPowerRollingTails(source, prior);
   const sourceClock = recordingTimeline(source);
   const clipped = !!transform?.targetBounds || !!transform?.window && (transform.window.start !== sourceClock.start || transform.window.end !== sourceClock.end);
   const movement = prior?.movement && { ...prior.movement, counter: prior.movement.counter && { ...prior.movement.counter, retained: clipped ? true as const : prior.movement.counter.retained } };
@@ -816,7 +839,16 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
     for (const stream of streams) if (incomingGenerated.has(stream.type)) markGeneratedGrid(stream);
 
-    if (clone || source === target) owner.summaryOnlySpeed = summaryOnlySpeed;
+    if (clone || source === target) {
+      owner.summaryOnlySpeed = summaryOnlySpeed;
+
+      if (powerTails && !clipped) {
+        const shift = transform?.shift ?? 0;
+        recordPowerRollingTails(target, powerTails.map(tail => ({ start: shiftRecordingTime(tail.start, shift),
+          end: shiftRecordingTime(tail.end, shift), scheduledEnd: shiftRecordingTime(tail.scheduledEnd, shift) })));
+      } else if (clipped) owner.powerRollingTails = undefined;
+    }
+
     owner.rrHeartRateSelected = selected;
     const time = boundary?.time === undefined ? undefined : shiftRecordingTime(boundary.time, transform?.shift ?? 0);
     owner.heartRateBoundary = boundary && (time === terminal || !transform ? { ...boundary, time, index: time === undefined ? boundary.index : Math.round(time / 1000) } : {
@@ -1247,6 +1279,8 @@ export function finishActivityCalculation(activity: ActivityInterface, support?:
   const owner = state(activity);
   owner.stale = false;
   owner.changed.clear();
+
+  if (owner.powerRollingTails && !currentPowerRollingTails(activity, owner)) owner.powerRollingTails = undefined;
   recordTimerCalculation(activity, support ?? activityTimerSupportKey(activity));
 }
 
@@ -1301,6 +1335,8 @@ export interface ActivityCalculationStateJSON {
   counterMovement?: CounterMovementAssociation;
   /** Prior support is retained only when an unsupported direct timer mutation is pending. */
   pendingTimerSupport?: string;
+  /** Only otherwise eligible shifted windows of a generated normalized power. */
+  powerRollingTails?: (RecordingWindow & { scheduledEnd: number })[];
   /** Original file had independent lap speed summaries and no movement stream. */
   summaryOnlySpeed?: true;
   /** Independent recording sources of current generated movement results. */
@@ -1342,6 +1378,10 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   if (movingTimeSource) json.movingTimeSource = movingTimeSource;
 
   if (pending !== undefined) json.pendingTimerSupport = pending;
+  const powerTails = currentPowerRollingTails(activity, owner);
+
+  if (powerTails && (powerTails.length || !activity.getAllStreams().some(stream => stream.type === DataPower.type)))
+    json.powerRollingTails = powerTails.map(tail => ({ ...tail }));
 
   if (ownership?.policy) {
     const outputs = geographicFamilies(ownership);
@@ -1376,6 +1416,37 @@ export function restoreGeneratedActivityStreamOwnership(activity: ActivityInterf
   return available;
 }
 
+/** Restore sparse rolling evidence. Full recordings normally need no empty
+ * marker, while a genuine selection can derive it from its available input. */
+function restorePowerRollingTails(activity: ActivityInterface, json: ActivityCalculationStateJSON, streams: readonly StreamJSONInterface[] | undefined,
+  hasPower: boolean, summaryOnly: boolean): void {
+  const generated = isGeneratedStat(activity, DataPowerNormalized.type), declared = json.powerRollingTails;
+
+  if (declared && !generated) throw new RangeError('Native rolling power evidence requires generated normalized power');
+
+  if (!generated) return;
+
+  const sameDuration = !json.pendingTimerSupport || json.pendingTimerSupport.split('|', 1)[0] === activityTimerSupportKey(activity).split('|', 1)[0];
+  const omitted = !hasPower && sameDuration ? streams?.find(stream => stream.type === DataPower.type && stream.role === undefined) : undefined;
+  let actual: RollingTailWindow[] | undefined;
+
+  if (sameDuration && (omitted || hasPower && (summaryOnly || declared !== undefined))) {
+    const power = powerIntervals(activity, omitted ? Stream.fromNativeJSON(omitted) : undefined);
+    const inherited = inheritedTimerStops(power.timing.sourceTiming, power.bounds).sort((a, b) => a - b);
+    actual = rollingTailWindows(power.timing.intervals, inherited);
+
+    if (declared && (actual.length !== declared.length || actual.some((tail, index) => {
+      const expected = declared[index];
+
+      return tail.start !== expected.start || tail.end !== expected.end || tail.scheduledEnd !== expected.scheduledEnd;
+    }))) throw new RangeError('Invalid native rolling power evidence');
+  }
+
+  const tails = declared ?? actual;
+
+  if (tails) recordPowerRollingTails(activity, tails);
+}
+
 export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): void {
   if (!json) {
     if (summaryOnly && streams) recordIndependentMovementSources(activity, streams.filter(stream => stream.role === undefined && !activity.getAllStreams().some(item => item.type === stream.type)).map(stream => stream.type));
@@ -1391,6 +1462,9 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   owner.changed = new Set(json.changed);
   recordTimerCalculation(activity, json.pendingTimerSupport ?? activityTimerSupportKey(activity));
   const available = restoreGeneratedActivityStreamOwnership(activity, json.generatedStreams, summaryOnly);
+
+  restorePowerRollingTails(activity, json, streams, available.has(DataPower.type), summaryOnly);
+
   const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams ?? [], json.counterMovement, new Set(json.generatedStreams), streams === undefined);
 
   if (json.movingTimeSource !== undefined) {

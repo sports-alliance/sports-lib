@@ -16,7 +16,7 @@ import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, legacyHeartRateScoringSamples } from './tss/hr-observation-coverage';
-import { normalizeIntervals } from './normalized-intervals';
+import { normalizeIntervals, unblockedRollingTails } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
@@ -25,7 +25,7 @@ import { generateNativeMovement, type NativeMovementGeneration, nativeGeographic
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
 import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
-import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, inheritedTimerStops } from '../../activities/active-recording-timeline';
 import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
@@ -326,7 +326,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementRate, hasGeneratedGradeAdjustedOutput, movementSupportChanged } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementRate, hasGeneratedGradeAdjustedOutput, movementSupportChanged, recordPowerRollingTails } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -2612,11 +2612,16 @@ export class ActivityUtilities {
 
     if (!activity.hasStreamData(DataPower.type)) return null;
     const analysis = power ?? powerIntervals(activity);
-    const computed = normalizeIntervals(analysis.timing.intervals, analysis.timerStops).value;
+    const normalization = normalizeIntervals(analysis.timing.intervals, analysis.timerStops), computed = normalization.value;
 
     if (computed === null || !Number.isFinite(computed)) return null;
 
-    if (persist) this.setCalculatedNormalizedPower(activity, computed);
+    if (persist) {
+      this.setCalculatedNormalizedPower(activity, computed);
+      const inherited = normalization.tailWindows ? inheritedTimerStops(analysis.timing.sourceTiming, analysis.bounds).sort((a, b) => a - b) : [];
+
+      recordPowerRollingTails(activity, normalization.tailWindows ? unblockedRollingTails(normalization.tailWindows, inherited) : []);
+    }
 
     return computed;
   }

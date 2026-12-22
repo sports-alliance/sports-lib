@@ -2,6 +2,7 @@ import { recordingTimeline } from './activity-recording-timeline';
 import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation, type CounterMovementSource } from '../events/utilities/native-counter-association';
 import { shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform } from '../streams/recording-transform';
+import type { NativeDistanceRecording } from '../events/utilities/native-movement';
 import type { SampleValidity } from '../streams/native-stream';
 import type { ActivityInterface } from './activity.interface';
 import type { StreamJSONInterface } from '../streams/stream';
@@ -591,13 +592,18 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const unavailable = prior && unavailableMovementSource(source, prior);
   const pending = unavailable && timerSupportChange(prior?.lastTimerSupport, activityTimerSupportKey(source)) === 'duration' ? unavailable : undefined;
 
-  const retireTransferred = (target: ActivityInterface) => {
+  const retireTransferred = (target: ActivityInterface, geographicPath?: NativeDistanceRecording | null) => {
     if (!refreshFamilies.size) return;
     const owner = state(target);
-    const retainFamilies = movementSourceDecisions(target, owner).families.flatMap(item => item.retain && !refreshFamilies.has(item.family) ? [item.family] : []);
+    const decisions = movementSourceDecisions(target, owner).families;
+    const refresh = new Set(refreshFamilies);
+    const distance = decisions.find(item => item.family === DataDistance.type);
 
-    invalidateMovementSummaries([target, ...target.getLaps(), ...parents(target)], { refreshFamilies, retainFamilies });
-    const replacements = [...refreshFamilies];
+    if (geographicPath && (distance?.source === 'coordinates' || !distance?.source && geographicPath.steps.length)) refresh.add(DataDistance.type);
+    const retainFamilies = decisions.flatMap(item => item.retain && !refresh.has(item.family) ? [item.family] : []);
+
+    invalidateMovementSummaries([target, ...target.getLaps(), ...parents(target)], { refreshFamilies: refresh, retainFamilies });
+    const replacements = [...refresh];
 
     for (const type of owner.generatedStreams) if (replacements.some(family => dependentMovementStream(family, type))) owner.generatedStreams.delete(type);
   };

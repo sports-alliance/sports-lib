@@ -17,6 +17,7 @@ import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { hasNativeRecording, isNativeStream } from '../../streams/stream-views';
 import { exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import type { MovementCrop, RecordingWindow } from '../../streams/recording-transform';
+import type { StreamInterface } from '../../streams/stream.interface';
 import { acquisitionPoint, type NativeTimingIssue } from './native-point-timing';
 import { firstOverlappingSegment, mergeRecordingWindows } from './native-measurement-support';
 import { CompensatedSum } from './compensated-sum';
@@ -746,6 +747,15 @@ export interface NativeDistanceRecording {
   lengthDerived?: boolean;
 }
 
+/** A canonical geographic counter retains its observed path after alignment.
+ * Resolve its supported steps against the destination clock. */
+export function geographicCounterRecording(stream: StreamInterface | undefined, active: readonly RecordingWindow[], bounds: RecordingWindow): NativeDistanceRecording | null {
+  if (!stream || !isNativeStream(stream) || !hasNativeRecording(stream) || geographicStreamPolicy(stream.getNativeTimingEvidence()?.sourceId) === undefined) return null;
+  const { steps } = cumulativeSteps(stream, active);
+
+  return { steps, bounds, geographic: true };
+}
+
 function ownsRetainedGeographicDistance(activity: ActivityInterface): boolean {
   const gnss = nativeStream(activity, DataGNSSDistance.type);
 
@@ -767,9 +777,9 @@ export function nativeDistanceRecording(activity: ActivityInterface, active: rea
   const rejected = !lengthDerived && counterMovementSource(activity) === 'geographic';
 
   if ((!distance || rejected) && ownsRetainedGeographicDistance(activity)) {
-    const { steps } = cumulativeSteps(nativeStream(activity, DataGNSSDistance.type)!, active);
+    const recording = geographicCounterRecording(nativeStream(activity, DataGNSSDistance.type), active, bounds);
 
-    return steps.length ? { steps, bounds, geographic: true } : null;
+    return recording?.steps.length ? recording : null;
   }
 
   if (rejected) {

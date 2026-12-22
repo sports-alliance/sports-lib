@@ -5,7 +5,7 @@ import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import type { NativeRecordingBreak } from '../streams/native-stream';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, croppedMovementOutputs, invalidateCroppedMovementSummaries } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -14,7 +14,7 @@ import { prepareSourceEvidence } from '../events/utilities/imported-source-evide
 import { independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
 import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoints } from './active-recording-timeline';
-import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
+import { assessCounterBeforeCrop, nativeMovementCropBoundaries, geographicCounterRecording } from '../events/utilities/native-movement';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
 import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
@@ -28,6 +28,8 @@ import { DataRiderPositionChangeEvent } from '../data/data.rider-position-change
 import { RiderPosition } from '../data/data.cycling-position';
 import type { DataEvent } from '../data/data.event';
 import { DataDuration } from '../data/data.duration';
+import { DataDistance } from '../data/data.distance';
+import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataElapsedTime } from '../data/data.elapsed-time';
 import { DataTimerTime } from '../data/data.timer-time';
 import { DataPause } from '../data/data.pause';
@@ -569,10 +571,18 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   validateReplacements(originals, streams, target);
   const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform);
   const events = whole ? ownedEvents(source, from).map(({ event, time }) => shiftEvent(event, time, shift, to.start)) : undefined;
+  const incomingGnss = streams.find(stream => stream.type === DataGNSSDistance.type);
+  let geographicPath: ReturnType<typeof geographicCounterRecording> = null;
+
+  if (incomingGnss && !streams.some(stream => stream.type === DataDistance.type) && ownsGeographicOutput(source, DataGNSSDistance.type)) {
+    const active = whole ? activeRecordingSegments(source).map(segment => ({ start: shiftRecordingTime(segment.start, shift), end: shiftRecordingTime(segment.end, shift) })) : activeRecordingSegments(target);
+
+    geographicPath = geographicCounterRecording(incomingGnss, active, to);
+  }
 
   atomicActivityEdit(target, () => {
     replaceActivityStreams(target, streams);
-    evidence.retireTransferred(target);
+    evidence.retireTransferred(target, geographicPath);
 
     if (events) {
       fileActiveDuration.delete(target);

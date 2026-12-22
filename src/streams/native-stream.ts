@@ -573,6 +573,7 @@ export class NativeObservations {
   readonly values: (number | null)[];
   readonly sampling: NativeSampling;
   readonly hasInvalid: boolean;
+  readonly hasCalculated: boolean;
   readonly timing?: NativeTimingEvidence;
   private readonly timestamps?: Float64Array;
   private readonly overrides?: Map<number, SampleOverride>;
@@ -633,6 +634,7 @@ export class NativeObservations {
 
       if (!regular) this.timestamps = Float64Array.from(columns.times);
       this.hasInvalid = hasInvalid;
+      this.hasCalculated = false;
       this.overrides = overrides;
       this.scalarEvidence = scalarEvidence;
       this.validityOverrides = validityOverrides;
@@ -646,7 +648,7 @@ export class NativeObservations {
     const interval = count > 1 ? samples[1].time - start : 1000;
     let regular = interval > 0;
     let previous = -Infinity;
-    let hasInvalid = false;
+    let hasInvalid = false, hasCalculated = false;
     let overrides: Map<number, SampleOverride> | undefined;
     let scalarEvidence: ScalarSampleEvidence | undefined;
     let validityOverrides: Uint8Array | undefined;
@@ -705,6 +707,7 @@ export class NativeObservations {
 
       if (validity === 'invalid') hasInvalid = true;
 
+      if (origin === 'calculated') hasCalculated = true;
       const inputEvidence = sample.evidence;
 
       if (inputEvidence?.timestampEdited !== undefined && origin !== 'edited') throw new RangeError('Invalid timestamp edit evidence');
@@ -755,6 +758,7 @@ export class NativeObservations {
     this.scalarEvidence = scalarEvidence;
     this.validityOverrides = validityOverrides;
     this.hasInvalid = hasInvalid;
+    this.hasCalculated = hasCalculated;
   }
 
   private timeAt(index: number): number {
@@ -803,8 +807,9 @@ export class NativeObservations {
   }
 
   /** Grid projection does not need source metadata or sample identity. */
-  forEachValue(visitor: (value: number | null, time: number, validity: SampleValidity) => void): void {
+  forEachValue(visitor: (value: number | null, time: number, validity: SampleValidity) => void, sourceOnly = false): void {
     for (let index = 0; index < this.values.length; index++) {
+      if (sourceOnly && this.overrides?.get(index)?.origin === 'calculated') continue;
       const value = this.values[index];
       visitor(value, this.timeAt(index), this.validityAt(index, value));
     }

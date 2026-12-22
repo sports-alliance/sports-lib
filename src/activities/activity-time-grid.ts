@@ -3,19 +3,24 @@ import { DataHeartRate } from '../data/data.heart-rate';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
 import { getImportedSensorFillTimes, hasExclusiveImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import type { ActivityInterface } from './activity.interface';
+import type { StreamInterface } from '../streams/stream.interface';
 import { DataIBI } from '../data/data.ibi';
 import { DataTime } from '../data/data.time';
 import { isNumber } from '../events/utilities/helpers';
-import { filteredGrid, hasNativeRecording, recordedGrid } from '../streams/stream-views';
+import { filteredGrid, hasNativeRecording, recordedGrid, sensorSourceGrid } from '../streams/stream-views';
 
 /** Build occupancy from recorded values for fill, or the historical legacy display for public Time. */
 export function activityTimeGrid(
   activity: ActivityInterface,
   activityLength: number,
   streamTypes: readonly string[],
-  recordedOnly: boolean,
-  exclude?: (type: string) => boolean
+  recordedOnly: boolean
 ): (number | null)[] {
+  return occupancyGrid(activity, activityLength, streamTypes, stream => recordedOnly || hasNativeRecording(stream) ? recordedGrid(stream) : filteredGrid(stream));
+}
+
+function occupancyGrid(activity: ActivityInterface, activityLength: number, streamTypes: readonly string[],
+  read: (stream: StreamInterface) => readonly (number | null)[], exclude?: (type: string) => boolean): (number | null)[] {
   const streams = activity.getAllStreams().filter(stream => !exclude?.(stream.type) && (streamTypes.length
     ? streamTypes.includes(stream.type)
     : stream.type !== DataIBI.type && stream.type !== DataTime.type));
@@ -34,7 +39,7 @@ export function activityTimeGrid(
         length = Math.max(length, index + 1);
       }
     } else {
-      const grid = recordedOnly || hasNativeRecording(stream) ? recordedGrid(stream) : filteredGrid(stream);
+      const grid = read(stream);
       regular.push(grid);
       length = Math.max(length, grid.length);
     }
@@ -61,7 +66,7 @@ export function activitySensorFillGrid(activity: ActivityInterface, length: numb
     stream.type !== DataIBI.type && !(stream.type === DataHeartRate.type && poolHR) && !(stream.type === DataPower.type && hasPoolLengths)).map(stream => stream.type) : [];
 
   const exclusive = hasExclusiveImportedSensorFillTimes(activity);
-  const grid: (number | null)[] = exclusive ? Array(length).fill(null) : activityTimeGrid(activity, length, types, true, isGenerated);
+  const grid: (number | null)[] = exclusive ? Array(length).fill(null) : occupancyGrid(activity, length, types, sensorSourceGrid, isGenerated);
 
   if (exclusive || !hasPoolLengths && !poolHR) {
     for (const index of getImportedSensorFillTimes(activity)) if (index < grid.length) grid[index] = index;

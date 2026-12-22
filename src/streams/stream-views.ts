@@ -1,7 +1,7 @@
 import { Stream, StreamIntervalSupport, StreamJSONInterface } from './stream';
 import { IBIStream } from './ibi-stream';
 import type { NativeStreamInterface, StreamInterface } from './stream.interface';
-import { copyGrid, sameGrid, streamRead, StreamReadKind, validateIntervalSupport, isNativeStream, isInternalStream, isRawIBI, type RawIBIStream } from './stream-internal';
+import { compatibilityCell, copyGrid, sameGrid, streamRead, StreamReadKind, validateIntervalSupport, isNativeStream, isInternalStream, isRawIBI, type RawIBIStream } from './stream-internal';
 
 import { journalWeakMap } from './recording-edits';
 
@@ -67,6 +67,31 @@ export function recordedGrid(stream: StreamInterface, includeLegacyTransform = f
   legacyFill.delete(stream);
 
   return current;
+}
+
+/** Sensor filling uses original observations even when editing one value
+ * transfers authority over a formerly derived stream to the caller. */
+export function sensorSourceGrid(stream: StreamInterface): readonly (number | null)[] {
+  if (isInternalStream(stream)) return readInternal(stream, 'sensor-source');
+  const grid = recordedGrid(stream);
+
+  if (!isNativeStream(stream)) return grid;
+  const values: (number | null)[] = Array(grid.length).fill(null);
+  let calculated = false;
+
+  stream.forEachSample((value, time, _id, validity, origin) => {
+    if (origin === 'calculated') {
+      calculated = true;
+
+      return;
+    }
+
+    const index = compatibilityCell(time, validity);
+
+    if (index !== undefined && index < values.length) values[index] = validity === 'valid' ? value : null;
+  });
+
+  return calculated ? values : grid;
 }
 
 /** Legacy edits invalidate fill evidence. A preparation write preserves the original recording. */

@@ -274,21 +274,28 @@ export class Stream implements StreamInterface {
         return this.compatibility;
       }
 
-      const length = this.importedProjectionEnd === undefined ? Math.max(this.importedGridLength ?? 0, Math.round((this.native.lastTime() ?? -1000) / 1000) + 1) : this.importedGridLength!;
-
-      if (length > 10_000_000) throw new RangeError('Compatibility view is too large');
-      const values: (number | null)[] = Array(length).fill(null);
-      const scale = this.importedProjectionDecimals === undefined ? undefined : 10 ** this.importedProjectionDecimals;
-      this.native.forEachValue((value, time, validity) => {
-        const index = compatibilityCell(time, validity, this.importedProjectionEnd, this.importedGridLength !== undefined);
-
-        if (index === undefined || index >= length) return;
-        values[index] = validity === 'valid' ? scale === undefined ? value : Math.round(value! * scale) / scale : null;
-      });
-      this.compatibility = values;
+      this.compatibility = this.projectNativeGrid(this.native);
     }
 
     return this.compatibility;
+  }
+
+  /** A source-only projection keeps the same original clock and duplicate
+   * ownership rule while omitting untouched calculated observations. */
+  private projectNativeGrid(native: NativeObservations, sourceOnly = false): (number | null)[] {
+    const length = this.importedProjectionEnd === undefined ? Math.max(this.importedGridLength ?? 0, Math.round((native.lastTime() ?? -1000) / 1000) + 1) : this.importedGridLength!;
+
+    if (length > 10_000_000) throw new RangeError('Compatibility view is too large');
+    const values: (number | null)[] = Array(length).fill(null);
+    const scale = this.importedProjectionDecimals === undefined ? undefined : 10 ** this.importedProjectionDecimals;
+    native.forEachValue((value, time, validity) => {
+      const index = compatibilityCell(time, validity, this.importedProjectionEnd, this.importedGridLength !== undefined);
+
+      if (index === undefined || index >= length) return;
+      values[index] = validity === 'valid' ? scale === undefined ? value : Math.round(value! * scale) / scale : null;
+    }, sourceOnly);
+
+    return values;
   }
 
   private protect(values: (number | null)[]): (number | null)[] {
@@ -302,6 +309,8 @@ export class Stream implements StreamInterface {
   /** @internal Read-only access for library calculations without a public snapshot. */
   private [streamRead](kind: StreamReadKind, honorOverride = true): readonly (number | null)[] {
     if (kind === 'recorded') return this.getOriginalGrid();
+
+    if (kind === 'sensor-source') return this.native?.hasCalculated ? this.projectNativeGrid(this.native, true) : this.getOriginalGrid();
     const unfilled = this.compatibilityTransform ?? this.getOriginalGrid();
 
     if (kind === 'unfilled') return unfilled;

@@ -32,7 +32,7 @@ export function isRawIBI(stream: StreamInterface): stream is RawIBIStream {
   return stream.type === 'IBI' && 'getSampleTimes' in stream && stream.getSampleTimes instanceof Function;
 }
 
-export type StreamReadKind = 'recorded' | 'unfilled' | 'display' | 'filtered';
+export type StreamReadKind = 'recorded' | 'sensor-source' | 'unfilled' | 'display' | 'filtered';
 
 /** Copy externally supplied grids without invoking caller-controlled array species or filling holes. */
 export function copyGrid(values: readonly (number | null)[]): (number | null)[] {

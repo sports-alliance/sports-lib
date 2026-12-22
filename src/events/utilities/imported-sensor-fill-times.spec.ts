@@ -220,3 +220,46 @@ it.each(['generated', 'supplied', 'coincident'] as const)('uses original sensor 
 
   expect(activity.toJSON()).toEqual(before);
 });
+
+it.each(['sample', 'replacement'] as const)('does not turn untouched calculated positions into sensor fill after a %s edit', edit => {
+  const activity = new Activity(new Date(0), new Date(6000), ActivityTypes.Running, new Creator('Synthetic'));
+  const rows = Array.from({ length: 3 }, (_, index) => ({ time: index * 2000, value: 120 + index }));
+  const heart = Stream.fromSamples(DataHeartRate.type, rows);
+  activity.addStream(heart);
+  activity.addStream(Stream.fromSamples('Speed', rows.map(row => ({ time: row.time + 2000, value: 4,
+    evidence: { interval: { direction: 'ending' as const, durationMs: 1000 } } }))));
+  activity.addStream(Stream.fromSamples('Grade Smooth', rows.map(row => ({ time: row.time, value: 0,
+    evidence: { interval: { direction: 'starting' as const, durationMs: 2000 } } }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  const stream = activity.getStream('Grade Adjusted Speed');
+
+  if (!isInternalStream(stream)) throw new Error('Expected native stream');
+  const originals = stream.getSamples(), heartSamples = heart.getSamples();
+
+  const change = () => {
+    if (edit === 'sample') stream.updateSample(originals[1].id, 4.125);
+    else stream.replaceSamples(originals.map((sample, index) => index === 1 ? { ...sample, value: 4.125 } : sample));
+  };
+
+  const before = activity.toJSON();
+
+  expect(() => activity.editAndRecalculate(() => {
+    change();
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(activity.toJSON()).toEqual(before);
+  activity.editAndRecalculate(change);
+  const wire = JSON.parse(JSON.stringify(activity.toJSON()));
+  const reopened = EventImporterJSON.getActivityFromJSON(wire);
+  const selected = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: ['Grade Adjusted Speed', DataHeartRate.type] } }));
+
+  for (const result of [activity, reopened, EventImporterJSON.getActivityFromJSON(reopened.toJSON()), selected, activity.clone()]) {
+    expect(result.getStreamData(DataHeartRate.type)).toEqual([120, null, 121, 121, 122, null, 122]);
+    const adjusted = result.getStream('Grade Adjusted Speed'), hr = result.getStream(DataHeartRate.type);
+
+    if (!isInternalStream(adjusted) || !isInternalStream(hr)) throw new Error('Expected native streams');
+    expect(adjusted.getSamples().map(sample => sample.origin)).toEqual(['calculated', 'edited', 'calculated']);
+    expect(hr.getSamples()).toEqual(heartSamples);
+    expect(result.generateTimeStream().getData().filter((value, index) => index % 2 === 1)).toEqual([1, 3, 5]);
+  }
+});

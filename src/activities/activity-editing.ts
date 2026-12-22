@@ -1493,9 +1493,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   restorePowerRollingTails(activity, json, streams, available.has(DataPower.type), summaryOnly);
 
   if (json.gradeAdjustmentSource !== undefined) {
-    const supplied = streams?.some(stream => stream.role === undefined && stream.type === DataGradeAdjustedSpeed.type && !json.generatedStreams.includes(stream.type));
-
-    if (supplied || !json.generatedStreams.some(isGradeAdjustedOutput) && !hasRecordingDerivedAdjustment(activity, owner)) throw new RangeError('Invalid native grade adjustment source');
+    if (!json.generatedStreams.some(isGradeAdjustedOutput) && !hasRecordingDerivedAdjustment(activity, owner)) throw new RangeError('Invalid native grade adjustment source');
     owner.gradeAdjustmentSource = json.gradeAdjustmentSource;
   }
 

@@ -816,6 +816,13 @@ it('validates grade adjustment source authority and restores older detached JSON
   const invalid = JSON.parse(JSON.stringify(wire));
   invalid.recording.calculationState.gradeAdjustmentSource = 'another';
   expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Invalid native grade adjustment source');
+  const impossibleTerrain = JSON.parse(JSON.stringify(wire));
+  impossibleTerrain.recording.calculationState.gradeAdjustmentSource = 'terrain';
+
+  for (const options of [undefined, ...[['Grade Adjusted Speed'], ['Grade Smooth'], ['Speed'], ['Heart Rate'], []].map(includeTypes => new ActivityParsingOptions({ streams: { includeTypes } }))]) {
+    expect(() => EventImporterJSON.getActivityFromJSON(impossibleTerrain, options)).toThrow('Invalid native grade adjustment source');
+  }
+
   const contradict = JSON.parse(JSON.stringify(wire));
   contradict.recording.calculationState.generatedStreams = contradict.recording.calculationState.generatedStreams.filter((type: string) => type !== 'Grade Adjusted Speed');
   expect(() => EventImporterJSON.getActivityFromJSON(contradict)).toThrow('Invalid native grade adjustment source');

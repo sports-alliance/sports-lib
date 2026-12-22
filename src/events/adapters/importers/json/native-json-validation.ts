@@ -6,6 +6,8 @@ import type { StreamJSONInterface } from '../../../../streams/stream';
 import type { SuuntoHeartRateSelectionJSON } from '../../../../activities/activity-editing';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { validRollingTailWindow } from '../../../utilities/normalized-intervals';
+import { DataGradeSmooth } from '../../../../data/data.grade-smooth';
+import { DataGradeAdjustedSpeed } from '../../../../data/data.grade-adjusted-speed';
 import { MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONArray, requireJSONIndex, requireJSONRecord } from '../../../../streams/recording-json';
 
 const MAX_EVENT_RECORDING_VALUES = 30_000_000;
@@ -194,13 +196,21 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
   }
 
   let count = 0;
+  const calculation = recording.calculationState;
 
   for (const stream of streams) {
     count += nativeStreamValueCount(stream);
+
+    // A supplied adjustment cannot have a generated grade source. A supplied
+    // smooth grade likewise contradicts a terrain-derived adjustment, while
+    // generated smooth grade may coexist with a detached supplied source.
+    if (calculation?.gradeAdjustmentSource && stream.role === undefined && (stream.type === DataGradeAdjustedSpeed.type ||
+      calculation.gradeAdjustmentSource === 'terrain' && stream.type === DataGradeSmooth.type) && !calculation.generatedStreams.includes(stream.type))
+      throw new RangeError('Invalid native grade adjustment source');
     const edits = stream.recording?.calculatedGridEdits;
 
     if (edits?.length) {
-      if (recording.calculationState?.generatedStreams.includes(stream.type)) throw new RangeError('Edited native calculated grid cannot be a generated stream');
+      if (calculation?.generatedStreams.includes(stream.type)) throw new RangeError('Edited native calculated grid cannot be a generated stream');
 
       const nonFinite = new Set(stream.recording?.nonFinite?.map(tag => tag.index));
 

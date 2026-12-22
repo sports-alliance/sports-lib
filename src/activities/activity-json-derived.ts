@@ -31,6 +31,10 @@ export function rebuildableActivityStreams(activity: ActivityInterface, streams:
     const replay = rebuilt.get(stream.type);
 
     if (!replay || !sameGrid(recordedGrid(stream), recordedGrid(replay)) || !sameGrid(stream.getData(), replay.getData())) return [];
+    const points = isInternalStream(stream) ? stream.getClosingDisplayPoints() ?? [] : [];
+    const replayPoints = isInternalStream(replay) ? replay.getClosingDisplayPoints() ?? [] : [];
+
+    if (points.length !== replayPoints.length || points.some((point, position) => point.time !== replayPoints[position].time || point.value !== replayPoints[position].value)) return [];
 
     return [{ type: stream.type, index }];
   });

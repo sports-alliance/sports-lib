@@ -16,6 +16,7 @@ import { DataHeartRateZoneOneDuration } from '../../data/data.heart-rate-zone-on
 import { DataPower } from '../../data/data.power';
 import { DataSpeed } from '../../data/data.speed';
 import { Creator } from '../../creators/creator';
+import { Stream } from '../../streams/stream';
 import { SwimLengthInterface } from '../../swim-lengths/swim-length.interface';
 import {
   analyzeActivityDurability,
@@ -745,4 +746,29 @@ describe('activity durability', () => {
     ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
     expect((activity.getStat(DataDurabilityEvidence.type)?.getValue() as any).protocolVersion).toBe(1);
   });
+});
+
+
+it('keeps native closing adjustment displays outside durability eligibility and its source fingerprint', () => {
+  const length = 3600, leg = new Activity(new Date(0), new Date(length * 1000), ActivityTypes.Running, new Creator('Test'));
+  leg.addStat(new DataDuration(length));
+  leg.addStream(new Stream(DataHeartRate.type, Array(length + 1).fill(130)));
+  const rows = Array.from({ length }, (_, index) => ({ time: index * 1000, value: 3, origin: 'calculated' as const })).filter(row => row.time !== 1200000);
+  const adjusted = Stream.fromImportedSamples(DataGradeAdjustedSpeed.type, rows, { activityBounds: { start: 0, end: length * 1000 } }, length + 1);
+  leg.addStream(adjusted);
+  const before = analyzeActivityDurability(leg).summary, fingerprint = calculateActivityDurabilitySourceFingerprint(leg);
+
+  adjusted.setClosingDisplayPoints([{ time: 1200000, value: 9 }]);
+  expect(adjusted.getData()[1200]).toBe(9);
+  expect(analyzeActivityDurability(leg).summary).toEqual(before);
+  expect(calculateActivityDurabilitySourceFingerprint(leg)).toBe(fingerprint);
+
+  // Earlier native recordings stored this same extra display cell as a dense transform.
+  adjusted.setClosingDisplayPoints([]);
+  const oldProjection = adjusted.getUnfilteredData().slice();
+  oldProjection[1200] = 9;
+  adjusted.setCompatibilityTransform(oldProjection);
+  expect(adjusted.getData()[1200]).toBe(9);
+  expect(analyzeActivityDurability(leg).summary).toEqual(before);
+  expect(calculateActivityDurabilitySourceFingerprint(leg)).toBe(fingerprint);
 });

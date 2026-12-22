@@ -30,7 +30,7 @@ import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-
 import type { ActivityCalculationEvidence, ConfirmedPaceExclusion } from '../activities/activity-calculation-evidence';
 import type { SuuntoHeartRateSelectionJSON } from '../activities/activity-editing';
 import { afterRecordingEdit, beforeRecordingEdit, streamGeneratedGrid, streamSnapshot } from './recording-edits';
-import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
+import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONArray, requireJSONIndex, requireJSONRecord, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
 
 /** The concrete built-in native factory result, including independently cloned recordings. */
 export type NativeStream = { clone(type?: string): NativeStream } & NativeStreamInterface & Stream;
@@ -58,6 +58,7 @@ export class Stream implements StreamInterface {
   private compatibilityTransform: (number | null)[] | undefined = undefined;
   private compatibilityFill: (number | null)[] | undefined = undefined;
   private boundaryDisplay?: Readonly<{ index: number; value: number | null }>;
+  private closingDisplayPoints?: readonly Readonly<{ time: number; value: number }>[];
   private boundaryDisplayGrid?: (number | null)[];
   private boundaryOwner?: symbol;
   private boundaryOnly = false;
@@ -165,6 +166,7 @@ export class Stream implements StreamInterface {
 
     if (this.compatibilityTransform) result.setCompatibilityTransform(this.compatibilityTransform);
 
+    result.closingDisplayPoints = this.closingDisplayPoints;
     result.boundaryOnly = this.boundaryOnly;
     result.heartRateZeroProjection = type === this.type && this.heartRateZeroProjection;
 
@@ -315,6 +317,12 @@ export class Stream implements StreamInterface {
   private [streamRead](kind: StreamReadKind, honorOverride = true): readonly (number | null)[] {
     if (kind === 'recorded') return this.getOriginalGrid();
 
+    if (kind === 'filtered-recorded') {
+      const original = this.getOriginalGrid();
+
+      return this.filter ? this.filter.filterData(original.slice()) : original;
+    }
+
     if (kind === 'sensor-source') {
       if (this.native?.hasCalculated) return this.projectNativeGrid(this.native, true);
 
@@ -346,7 +354,7 @@ export class Stream implements StreamInterface {
 
   /** Unfilled compatibility grid after a deliberate display-only shape. */
   getUnfilledCompatibilityData(): readonly (number | null)[] {
-    return this.protect(this.compatibilityTransform ?? this.getOriginalGrid());
+    return this.protect(this.displayWithClosings(this.compatibilityTransform ?? this.getOriginalGrid()));
   }
 
   /** Unfiltered display compatibility grid, including a prepared activity fill. */
@@ -385,7 +393,7 @@ export class Stream implements StreamInterface {
 
   /** @internal A display-only stream supplies no original measurement dependency. */
   isBoundaryDisplayOnly(): boolean {
-    return this.boundaryOnly;
+    return this.boundaryOnly || !!this.closingDisplayPoints && (this.native ? this.native.values.length === 0 : !this.data.some(value => value != null));
   }
 
   /** @internal Retain a closing display cell on a subsequently derived recording. */
@@ -411,15 +419,57 @@ export class Stream implements StreamInterface {
     this.boundaryDisplayGrid = this.defaultRead = undefined;
   }
 
+  /** @internal Exact values retained separately from the measurement grid. */
+  getClosingDisplayPoints(): readonly Readonly<{ time: number; value: number }>[] | undefined {
+    return this.closingDisplayPoints;
+  }
+
+  /** @internal These points contribute to public display only, including after alignment. */
+  setClosingDisplayPoints(points: readonly { time: number; value: number }[]): void {
+    const length = this.getOriginalGrid().length;
+    let previous = -Infinity;
+
+    for (const { time, value } of points) {
+      const index = compatibilityCell(time, 'valid', this.importedProjectionEnd);
+
+      if (!Number.isFinite(time) || time < 0 || time < previous || index === undefined || index >= length || !Number.isFinite(value) && value !== Infinity && value !== -Infinity)
+        throw new RangeError('Invalid native closing display point');
+      previous = time;
+    }
+
+    this.closingDisplayPoints = points.length ? Object.freeze(points.map(point => Object.freeze({ ...point }))) : undefined;
+    this.boundaryDisplayGrid = this.defaultRead = undefined;
+  }
+
+  /** @internal Unit conversions inherit the display point without making a measurement. */
+  convertClosingDisplayTo(target: Stream, convert: (value: number) => number): void {
+    if (this.closingDisplayPoints) target.setClosingDisplayPoints(this.closingDisplayPoints.map(({ time, value }) => ({ time, value: convert(value) })));
+  }
+
+  private displayWithClosings(data: (number | null)[]): (number | null)[] {
+    if (!this.closingDisplayPoints) return data;
+    const display = copyGrid(data);
+
+    for (const { time, value } of this.closingDisplayPoints) {
+      const index = compatibilityCell(time, 'valid', this.importedProjectionEnd);
+
+      if (index !== undefined && index < data.length && data[index] == null) display[index] = value;
+    }
+
+    return display;
+  }
+
   private publicDisplayGrid(): (number | null)[] {
     const data = this.compatibilityFill ?? this.compatibilityTransform ?? this.getOriginalGrid();
     const boundary = this.boundaryDisplay;
 
-    if (!boundary) return data;
+    if (!boundary && !this.closingDisplayPoints) return data;
 
     if (!this.boundaryDisplayGrid) {
-      this.boundaryDisplayGrid = copyGrid(data);
-      this.boundaryDisplayGrid[boundary.index] = boundary.value;
+      const display = this.displayWithClosings(data);
+      this.boundaryDisplayGrid = display === data ? copyGrid(data) : display;
+
+      if (boundary) this.boundaryDisplayGrid[boundary.index] = boundary.value;
     }
 
     return this.boundaryDisplayGrid;
@@ -484,7 +534,7 @@ export class Stream implements StreamInterface {
     }
 
     // A subclass can delegate its boolean overload to super without reentering its override.
-    const values = this.boundaryDisplay ? this.readCompatibility() : this[streamRead]('filtered', false);
+    const values = this.boundaryDisplay || this.closingDisplayPoints ? this.readCompatibility() : this[streamRead]('filtered', false);
 
     return values.filter(dataItem => !this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity));
   }
@@ -786,6 +836,7 @@ export class Stream implements StreamInterface {
     this.compatibilityTransform = undefined;
     this.compatibilityFill = undefined;
     this.boundaryDisplay = undefined;
+    this.closingDisplayPoints = undefined;
     this.boundaryOnly = this.boundaryOnly && !(this.native?.values ?? this.data).some(Number.isFinite);
     this.clearViewCaches();
 
@@ -831,7 +882,7 @@ export class Stream implements StreamInterface {
   }
 
   getStreamDataByTime(startDate: Date, onlyNumeric = false, filterInfinity = false): StreamDataItem[] {
-    return (this.boundaryDisplay ? this.getData() : this[streamRead]('filtered')).reduce(
+    return (this.boundaryDisplay || this.closingDisplayPoints ? this.getData() : this[streamRead]('filtered')).reduce(
       (accu, dataItem, index) => {
         if (this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity)) {
           return accu;
@@ -849,7 +900,7 @@ export class Stream implements StreamInterface {
   }
 
   getStreamDataByDuration(offset = 0, onlyNumeric = false, filterInfinity = false): StreamDataItem[] {
-    return (this.boundaryDisplay ? this.getData() : this[streamRead]('filtered')).reduce(
+    return (this.boundaryDisplay || this.closingDisplayPoints ? this.getData() : this[streamRead]('filtered')).reduce(
       (accu, dataItem, index) => {
         if (this.shouldDataBeFiltered(dataItem, onlyNumeric, filterInfinity)) {
           return accu;
@@ -939,6 +990,9 @@ export class Stream implements StreamInterface {
 
     if (this.boundaryDisplay) projection.boundary = { ...this.boundaryDisplay };
 
+    if (this.closingDisplayPoints) projection.closingPoints = this.closingDisplayPoints.map(({ time, value }) => ({ time,
+      value: value === Infinity ? 'Infinity' : value === -Infinity ? '-Infinity' : value }));
+
     if (this.boundaryOnly) projection.boundaryOnly = true;
 
     if (Object.keys(projection).length) recording.projection = projection;
@@ -1026,6 +1080,18 @@ export class Stream implements StreamInterface {
 
         if (projection.boundary.value !== null && !Number.isFinite(projection.boundary.value)) throw new RangeError('Invalid native boundary display');
         this.setBoundaryDisplay(projection.boundary.index, projection.boundary.value);
+      }
+
+      if (projection.closingPoints !== undefined) {
+        requireJSONArray(projection.closingPoints);
+        this.setClosingDisplayPoints(projection.closingPoints.map(point => {
+          requireJSONRecord(point);
+          const { time, value } = point;
+
+          if (!Number.isFinite(value) && value !== 'Infinity' && value !== '-Infinity') throw new RangeError('Invalid native closing display point');
+
+          return { time, value: Number(value) };
+        }));
       }
     }
 

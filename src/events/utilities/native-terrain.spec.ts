@@ -11,7 +11,7 @@ import { DataGradeAdjustedPaceMin } from '../../data/data.grade-adjusted-pace-mi
 import { DataGradeAdjustedSpeedMax } from '../../data/data.grade-adjusted-speed-max';
 import type { NativeSample } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
-import { isNativeStream } from '../../streams/stream-internal';
+import { isInternalStream, isNativeStream } from '../../streams/stream-internal';
 import { recordedGrid } from '../../streams/stream-views';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
@@ -942,4 +942,46 @@ it.each([
       expect(result.getStat(DataGradeAdjustedSpeedMax.type)?.getValue()).toBe(3);
     }
   }
+});
+
+
+it.each([0, 9])('retains the exact closing display through fractional alignment, selection and crop (%s m/s)', tail => {
+  const leg = make(8), speed = Array.from({ length: 6 }, (_, index) => ({ time: index * 1000 + .375, value: index === 5 ? tail : 3 }));
+  leg.parseOptions = new ActivityParsingOptions({ generateUnitStreams: true });
+  leg.addStream(Stream.fromSamples('Speed', speed));
+  leg.addStream(Stream.fromSamples('Grade Smooth', speed.slice(0, -1).map(({ time }) => ({ time, value: 0, evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } } }))));
+  leg.setAllEvents([new DataStopEvent(5.000375), new DataStartEvent(7)]);
+  generate(leg);
+
+  const speedType = 'Grade Adjusted Speed', paceType = 'Grade Adjusted Pace';
+
+  const check = (result: Activity, time: number, expected: number) => {
+    const stream = result.getStream(speedType), pace = result.getStream(paceType), index = Math.round(time / 1000);
+
+    if (!isInternalStream(stream) || !isInternalStream(pace)) throw new Error('Expected native display');
+    const wantedPace = expected === 0 ? Infinity : 1000 / expected;
+    expect(stream.getClosingDisplayPoints()).toEqual([{ time, value: expected }]);
+    expect(pace.getClosingDisplayPoints()).toEqual([{ time, value: wantedPace }]);
+    expect(result.getStreamData(speedType)[index]).toBe(expected);
+    expect(result.getStreamData(paceType)[index]).toBe(wantedPace);
+    expect(recordedGrid(stream)[index]).toBeNull();
+    expect(recordedGrid(pace)[index]).toBeNull();
+    expect(stream.getSamples().some(sample => sample.time === time)).toBe(false);
+    expect(pace.getSamples().some(sample => sample.time === time)).toBe(false);
+    expect(result.getStat('Average Grade Adjusted Speed')?.getValue()).toBe(3);
+    expect(stream.toJSON({ format: 'native' }).recording?.projection?.transform).toBeUndefined();
+  };
+
+  check(leg, 5000.375, tail);
+  const selected = reopen(leg, [speedType, paceType]), receiver = make(10);
+  receiver.transferStreamsFrom(selected, { alignment: { offsetMs: 499.75 } });
+  check(receiver, 5500.125, tail);
+  receiver.cropPrecise({ start: 1000.125, end: 8500 });
+
+  for (const result of [receiver, receiver.clone(), reopen(receiver)]) check(result, 4500, tail);
+  const source = leg.getStream('Speed');
+
+  if (!isNativeStream(source)) throw new Error('Expected native speed');
+  leg.editAndRecalculate(() => source.updateSample?.(5, 6));
+  check(leg, 5000.375, 6);
 });

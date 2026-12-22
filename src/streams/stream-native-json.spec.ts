@@ -5,7 +5,7 @@ import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { Stream } from './stream';
 import { IBIStream } from './ibi-stream';
 import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
-import { isNativeStream, isRawIBI } from './stream-views';
+import { isInternalStream, isNativeStream, isRawIBI, recordedGrid } from './stream-views';
 
 function reopen(stream: Stream) {
   const restored = EventImporterJSON.getStreamFromJSON(JSON.parse(JSON.stringify(stream.toJSON({ format: 'native' }))));
@@ -298,4 +298,36 @@ it('validates ordered distinct omitted source rows in native JSON', () => {
     json.recording!.timing = { omittedMeasurements: [{ times }] };
     expect(() => EventImporterJSON.getStreamFromJSON(json)).toThrow('omitted measurement times');
   }
+});
+
+
+it('retains sparse closing compatibility points without promoting them to native observations', () => {
+  const stream = Stream.fromImportedSamples('Grade Adjusted Speed', [{ time: 0, value: 3, origin: 'calculated' }], {}, 5);
+  const points = [{ time: 1000.125, value: 0 }, { time: 3499.875, value: 9 }];
+  stream.setClosingDisplayPoints(points);
+  const wire = JSON.parse(JSON.stringify(stream.toJSON({ format: 'native' })));
+  expect(wire.recording.projection.closingPoints).toEqual(points);
+  expect(wire.recording.projection.transform).toBeUndefined();
+
+  for (const result of [stream, stream.clone(), reopen(stream)]) {
+    if (!isInternalStream(result)) throw new Error('Expected native display');
+    expect(result.getClosingDisplayPoints()).toEqual(points);
+    expect(result.getData()).toEqual([3, 0, null, 9, null]);
+    expect(recordedGrid(result)).toEqual([3, null, null, null, null]);
+    expect(result.getSamples()).toEqual(stream.getSamples());
+  }
+
+  const converted = new Stream('Grade Adjusted Pace', [333, null, null, null, null]);
+  stream.convertClosingDisplayTo(converted, value => value === 0 ? Infinity : 1000 / value);
+  expect(reopen(converted).getData()).toEqual([333, Infinity, null, 1000 / 9, null]);
+
+  for (const malformed of [[{ time: -1, value: 2 }], [{ time: 6000, value: 2 }], [{ time: 1000, value: '2' }], [...points].reverse()]) {
+    const bad = JSON.parse(JSON.stringify(wire));
+    bad.recording.projection.closingPoints = malformed;
+    expect(() => EventImporterJSON.getStreamFromJSON(bad)).toThrow('Invalid native closing display point');
+  }
+
+  stream.updateSample(0, 2);
+  expect(stream.getData()).toEqual([2, null, null, null, null]);
+  expect(stream.toJSON({ format: 'native' }).recording?.projection?.closingPoints).toBeUndefined();
 });

@@ -317,6 +317,10 @@ export function transformRecording(stream: StreamInterface, transform: Recording
   const result = factory.createLifecycleRecording(samples, timing, length, projection, legacyProjection ? support : projectIntervalSupport(samples, length, projectionEnd), projectionEnd, legacyProjection);
 
   if (!legacy) result.reprojectHeartRateZero();
+  const closingPoints = factory.getClosingDisplayPoints();
+
+  if (closingPoints) result.setClosingDisplayPoints(closingPoints.flatMap(point => contains(point.time, transform.window) ?
+    [{ time: shiftRecordingTime(point.time, transform.shift), value: point.value }] : []));
 
   return result;
 }

@@ -3497,20 +3497,17 @@ export class ActivityUtilities {
     return ActivityTypesHelper.altiDistanceSpeedDerivedDataTypesToUseForActivityType(activityType).reduce(
       (array: StreamInterface[], dataType) => {
         switch (dataType) {
-          case DataGradeAdjustedPace.type:
-            array.push(
-              new Stream(
-                DataGradeAdjustedPace.type,
-                filteredGrid(gradeAdjustedSpeedStream).map(dataValue => {
-                  if (!isNumber(dataValue)) {
-                    return null;
-                  }
-                  return convertSpeedToPace(<number>dataValue);
-                })
-              )
-            );
+          case DataGradeAdjustedPace.type: {
+            const pace = new Stream(DataGradeAdjustedPace.type, filteredGrid(gradeAdjustedSpeedStream).map(dataValue =>
+              isNumber(dataValue) ? convertSpeedToPace(Number(dataValue)) : null));
+
+            if (isInternalStream(gradeAdjustedSpeedStream)) gradeAdjustedSpeedStream.convertClosingDisplayTo(pace, convertSpeedToPace);
+
+            array.push(pace);
 
             return array;
+          }
+
           case DataGradeAdjustedSpeed.type:
             return array.concat(gradeAdjustedSpeedStream);
           default:
@@ -3632,6 +3629,7 @@ export class ActivityUtilities {
             })
           );
 
+          if (isInternalStream(baseStream)) baseStream.convertClosingDisplayTo(converted, convert);
           markGeneratedGrid(converted);
           generatedStreamsByType.set(unitBasedDataType, converted);
         });

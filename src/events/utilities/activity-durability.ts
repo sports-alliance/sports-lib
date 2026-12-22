@@ -34,6 +34,7 @@ import { DataPowerZoneThreeDuration } from '../../data/data.power-zone-three-dur
 import { DataPowerZoneTwoDuration } from '../../data/data.power-zone-two-duration';
 import { DataSpeed } from '../../data/data.speed';
 import { SwimLengthInterface } from '../../swim-lengths/swim-length.interface';
+import { isInternalStream, readInternal } from '../../streams/stream-internal';
 
 export interface DurabilityProtocol {
   smoothingWindowSeconds: number;
@@ -991,6 +992,16 @@ function resolveActivityDurationSeconds(activity: ActivityInterface): number {
 
 function safeGetStream(activity: ActivityInterface, type: string): (number | null)[] {
   try {
+    const stream = activity.getAllStreams?.()?.find(item => item.type === type);
+
+    if (stream && isInternalStream(stream)) {
+      // Earlier native adjusted-speed payloads used a dense display transform.
+      // Both representations must leave the supported rate projection intact.
+      if (type === DataGradeAdjustedSpeed.type && stream.hasNativeObservations()) return readInternal(stream, 'filtered-recorded').slice();
+
+      if (stream.getClosingDisplayPoints()) return readInternal(stream, 'filtered').slice();
+    }
+
     const values = activity.getStreamData?.(type);
     return Array.isArray(values) ? values : [];
   } catch (_error) {

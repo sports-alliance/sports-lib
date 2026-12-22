@@ -1,22 +1,11 @@
 import { Stream, StreamIntervalSupport, StreamJSONInterface } from './stream';
 import { IBIStream } from './ibi-stream';
 import type { NativeStreamInterface, StreamInterface } from './stream.interface';
-import { compatibilityCell, copyGrid, sameGrid, streamRead, StreamReadKind, validateIntervalSupport, isNativeStream, isInternalStream, isRawIBI, type RawIBIStream } from './stream-internal';
+import { compatibilityCell, copyGrid, sameGrid, readInternal, validateIntervalSupport, isNativeStream, isInternalStream, isRawIBI, type RawIBIStream } from './stream-internal';
 
 import { journalWeakMap } from './recording-edits';
 
 export { isNativeStream, isInternalStream, isRawIBI } from './stream-internal';
-
-interface InternalReader {
-  [streamRead](kind: StreamReadKind): readonly (number | null)[];
-}
-
-function readInternal(stream: StreamInterface, kind: StreamReadKind): readonly (number | null)[] {
-  // SAFETY: the built-in capability guard verifies the private read method before calling this bridge.
-  const reader = stream as StreamInterface & InternalReader;
-
-  return reader[streamRead](kind);
-}
 
 // ESM and CommonJS builds have distinct constructors. Use the recording capabilities
 // themselves so an activity never mistakes a native stream for a legacy grid.

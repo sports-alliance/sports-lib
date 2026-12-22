@@ -30,7 +30,7 @@ export function positionPairs(latitude: readonly (number | null)[], longitude: r
 }
 
 function hasBoundaryDisplay(stream: StreamInterface): boolean {
-  return isInternalStream(stream) && stream.hasBoundaryDisplay?.() === true;
+  return isInternalStream(stream) && (stream.hasBoundaryDisplay() || !!stream.getClosingDisplayPoints()?.length);
 }
 
 /** Measurement callers omit adjacent display-only points, preserving legacy structural provider reads. */

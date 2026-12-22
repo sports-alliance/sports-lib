@@ -32,7 +32,19 @@ export function isRawIBI(stream: StreamInterface): stream is RawIBIStream {
   return stream.type === 'IBI' && 'getSampleTimes' in stream && stream.getSampleTimes instanceof Function;
 }
 
-export type StreamReadKind = 'recorded' | 'sensor-source' | 'unfilled' | 'display' | 'filtered';
+export type StreamReadKind = 'recorded' | 'sensor-source' | 'unfilled' | 'display' | 'filtered' | 'filtered-recorded';
+
+interface InternalReader {
+  [streamRead](kind: StreamReadKind): readonly (number | null)[];
+}
+
+/** Read the built-in measurement projection without its public display-only points. */
+export function readInternal(stream: StreamInterface, kind: StreamReadKind): readonly (number | null)[] {
+  // SAFETY: Callers first verify the built-in capability in either module format.
+  const reader = stream as StreamInterface & InternalReader;
+
+  return reader[streamRead](kind);
+}
 
 /** Copy externally supplied grids without invoking caller-controlled array species or filling holes. */
 export function copyGrid(values: readonly (number | null)[]): (number | null)[] {

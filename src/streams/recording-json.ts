@@ -45,6 +45,8 @@ export interface StreamProjectionJSON {
   /** Historical grid cropping omits partially retained interval weights. */
   legacyIntervalSupport?: true;
   boundary?: { index: number; value: number | null };
+  /** Sparse compatibility-only values at exact closing observations. */
+  closingPoints?: { time: number; value: number | 'Infinity' | '-Infinity' }[];
   boundaryOnly?: true;
 }
 

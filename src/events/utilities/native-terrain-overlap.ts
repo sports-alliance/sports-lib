@@ -80,7 +80,7 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
   const samples: NativeSample[] = [], discontinuities: NativeRecordingBreak[] = [];
   const bounds = recordingTimeline(activity), length = compatibilityGridLength(activity.startDate, activity.endDate);
   const projectionEnd = Math.max(bounds.end + 1, +activity.endDate - +activity.startDate + 1);
-  let closingDisplay: Map<number, number> | undefined;
+  let closingDisplay: { time: number; value: number }[] | undefined;
   let previousEnd = -Infinity, previousSpeedRun: number | undefined, previousGradeRun: number | undefined;
   let previousRate: NativeMeasurementInterval | undefined, previousGrade: NativeMeasurementInterval | undefined;
 
@@ -92,7 +92,7 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
     const value = adjustedSpeedValue(point.value, previousGrade);
     const index = compatibilityCell(previousEnd, point.validity, projectionEnd);
 
-    if (value !== undefined && index !== undefined && index < length) (closingDisplay ??= new Map()).set(index, value);
+    if (value !== undefined && index !== undefined && index < length) (closingDisplay ??= []).push({ time: previousEnd, value });
   };
 
   visitTerrainOverlap(rates.intervals, [grades.intervals], (rate, start, end, terrain) => {
@@ -117,12 +117,7 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
   const stream = Stream.fromImportedSamples(DataGradeAdjustedSpeed.type, samples, { activityBounds: bounds, discontinuities: discontinuities.length ? discontinuities : undefined },
     length, undefined, undefined, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
 
-  if (closingDisplay) {
-    const projection = recordedGrid(stream).slice();
-
-    for (const [index, value] of closingDisplay) if (projection[index] == null) projection[index] = value;
-    stream.setCompatibilityTransform(projection);
-  }
+  if (closingDisplay) stream.setClosingDisplayPoints(closingDisplay);
 
   return { stream, supported: samples.length > 0 };
 }

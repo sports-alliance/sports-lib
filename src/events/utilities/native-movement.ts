@@ -9,7 +9,6 @@ import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import type { DataPositionInterface } from '../../data/data.position.interface';
 import { DataSpeed } from '../../data/data.speed';
-import { DataTimerTime } from '../../data/data.timer-time';
 import type { NativeSample, SampleId } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { projectIntervalSupport } from '../../streams/stream-internal';
@@ -19,7 +18,7 @@ import type { MovementCrop, RecordingWindow } from '../../streams/recording-tran
 import { hasLengthDistance, nativeMovementInputs, nativeMovementSources } from './native-movement-source';
 import { coordinateRecording, nativeMovementStream, resolvedMovementSamples, withinSource, type CoordinateRecording, type NativeMovementStream } from './native-movement-clock';
 import { cumulativeSteps, geographicMovement, selectedGeometry, distanceWithinSteps, nativeDistanceWithin, type CounterSteps, type GeographicMovement, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
-import { isGeneratedActivityStream, ownsGeographicOutput, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput, pendingRecordingChanges, retireGeneratedMovementRate } from '../../activities/activity-editing';
+import { isGeneratedActivityStream, ownsGeographicOutput, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput, movementSupportChanged, retireGeneratedMovementRate } from '../../activities/activity-editing';
 import { GEOGRAPHIC_DISTANCE_SOURCE, GEOGRAPHIC_SPEED_SOURCE, GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy, geographicStreamSource } from '../../activities/geographic-policy';
 import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { sameGeographicPosition } from './geographic-smoothing';
@@ -483,7 +482,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const rateSource = inputs.speed?.getNativeTimingEvidence()?.sourceId;
 
   const refreshSpeed = !retainSpeed && isGeneratedActivityStream(activity, DataSpeed.type) && !lengthDerived &&
-    (rateSource === 'calculated:cumulative-distance' || geographicStreamPolicy(rateSource) !== undefined) && pendingRecordingChanges(activity).has(DataTimerTime.type);
+    (rateSource === 'calculated:cumulative-distance' || geographicStreamPolicy(rateSource) !== undefined) && movementSupportChanged(activity);
 
   const needSpeed = (!types.has(DataSpeed.type) || refreshSpeed) && !retainSpeed;
   const needDistance = !types.has(DataDistance.type) && !retained.has(DataDistance.type);

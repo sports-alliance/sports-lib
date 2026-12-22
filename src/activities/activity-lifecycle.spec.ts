@@ -18,6 +18,7 @@ import { DataStopEvent } from '../data/data.stop-event';
 import { DataPowerAvg } from '../data/data.power-avg';
 import { DataPowerWork } from '../data/data.power-work';
 import { DataPowerMax } from '../data/data.power-max';
+import { DataPowerNormalized } from '../data/data.power-normalized';
 import { DataHeartRateAvg } from '../data/data.heart-rate-avg';
 import { DataHeartRateMax } from '../data/data.heart-rate-max';
 import { DataDistance } from '../data/data.distance';
@@ -476,4 +477,29 @@ it('rolls back transfer removal and generated parent results together if parent 
     expect(target.toJSON()).toEqual(prior);
     expect(parent.toJSON()).toEqual(priorParent);
   } finally { spy.mockRestore(); }
+});
+
+it.each([[35.125, 46.725], [40, 40]])('keeps omitted power summaries during partial transfer across existing receiver timer support %s–%s', (stop, start) => {
+  const original = activity(0, 120000, ActivityTypes.Cycling);
+  original.setAllEvents([new DataStopEvent(stop), new DataStartEvent(start)]);
+  original.addStream(Stream.fromSamples('Power', Array.from({ length: 120 }, (_, index) => ({ time: index * 1000, value: index < 60 ? 100 : 350 }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(original);
+  const target = EventImporterJSON.getActivityFromJSON(original.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+
+  if (!(target instanceof Activity)) throw new Error('Expected library activity');
+  const incoming = activity(0, 60000, ActivityTypes.Cycling);
+  incoming.addStream(Stream.fromSamples('Heart Rate', Array.from({ length: 60 }, (_, index) => ({ time: index * 1000, value: 125 }))));
+  const fields = [DataPowerNormalized.type, DataPowerAvg.type, DataPowerWork.type];
+  const before = fields.map(type => target.getStat(type)?.getValue());
+  const timer = target.toJSON().events;
+  expect(before[0]).toBeDefined();
+  expect(target.hasStreamData('Power')).toBe(false);
+  target.transferStreamsFrom(incoming, { alignment: { offsetMs: 10000.25 } });
+
+  for (const result of [target, target.clone(), EventImporterJSON.getActivityFromJSON(target.toJSON())]) {
+    expect(fields.map(type => result.getStat(type)?.getValue())).toEqual(before);
+    expect(result.toJSON().recording?.generatedStatTypes).toContain(DataPowerNormalized.type);
+    expect(result.toJSON().events).toEqual(timer);
+    expect(result.hasStreamData('Power')).toBe(false);
+  }
 });

@@ -20,6 +20,7 @@ export interface EditJournal {
   recalculating: boolean;
   recordingChanged: boolean;
   clearedStreams?: boolean;
+  receivingMovementSupportChanged?: true;
 }
 
 interface EditingScope {

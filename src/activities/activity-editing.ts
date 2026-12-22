@@ -529,7 +529,18 @@ export function retireGeneratedMovementRate(activity: ActivityInterface, type: s
 /** The incoming recording has different effective timer support, even
  * when the receiving activity's own timer events have not changed. */
 export function markTransferredSupportChange(activity: ActivityInterface): void {
-  state(activity).changed.add(DataTimerTime.type);
+  const journal = currentEdit();
+
+  if (journal?.activity === activity && journal.recalculating) journal.receivingMovementSupportChanged = true;
+}
+
+/** The movement generator also reconciles receiving support in this atomic
+ * transfer without invalidating the destination's unrelated timer results. */
+export function movementSupportChanged(activity: ActivityInterface): boolean {
+  const journal = currentEdit();
+
+  return !!states.get(activity)?.changed.has(DataTimerTime.type) ||
+    journal?.activity === activity && journal.recalculating && journal.receivingMovementSupportChanged === true;
 }
 
 /** A crop also replaces generated summaries on complete retained laps. */

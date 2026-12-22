@@ -326,7 +326,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementRate, hasGeneratedGradeAdjustedOutput } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementRate, hasGeneratedGradeAdjustedOutput, movementSupportChanged } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
@@ -3730,7 +3730,7 @@ export class ActivityUtilities {
       this.canGenerateDerivedStream(activity, DataGradeAdjustedSpeed.type)) {
       const speed = activity.getStream(DataSpeed.type), grade = activity.getStream(DataGradeSmooth.type);
 
-      const refresh = retainedAdjustment && (!hasAdjusted || pendingRecordingChanges(activity).has(DataTimerTime.type) ||
+      const refresh = retainedAdjustment && (!hasAdjusted || movementSupportChanged(activity) ||
         !priorInputs?.includes(speed) || !priorInputs?.includes(grade));
 
       if (!retainedAdjustment || refresh) {

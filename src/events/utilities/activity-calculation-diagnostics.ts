@@ -1,0 +1,299 @@
+import type { ActivityInterface } from '../../activities/activity.interface';
+import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { confirmedPaceExclusions } from '../../activities/activity-calculation-evidence';
+import { recordingTimeline } from '../../activities/activity-recording-timeline';
+import { ownsGeographicOutput, retainsDetachedPaceScore } from '../../activities/activity-editing';
+import { geographicStreamPolicy } from '../../activities/geographic-policy';
+import { DataSpeed } from '../../data/data.speed';
+import { DataCadence } from '../../data/data.cadence';
+import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
+import { DataHeartRate } from '../../data/data.heart-rate';
+import { DataAltitude } from '../../data/data.altitude';
+import { DataPower } from '../../data/data.power';
+import { DataDistance } from '../../data/data.distance';
+import { DataGNSSDistance } from '../../data/data.gnss-distance';
+import { DataTrainingStressScore } from '../../data/data.training-stress-score';
+import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../../data/data.training-stress-score-method';
+import { isGeneratedStat } from '../../stats/generated-stat-ownership';
+import type { NativeSample } from '../../streams/native-stream';
+import type { RecordingWindow } from '../../streams/recording-transform';
+import { shiftRecordingTime, compareProducts } from '../../streams/recording-clock';
+import { terrainMeasurementTiming } from './native-terrain-overlap';
+import { firstOverlappingSegment } from './native-measurement-support';
+import { nativeIntervalSummary, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
+import { coordinateRecording, nativeMovementStream, nativeMovementClockIssues } from './native-movement-clock';
+import { cumulativeSteps, distanceWithinSteps, geographicMovement, type MovementStep } from './native-movement-intervals';
+import type { Endpoint } from './native-coordinate-rows';
+import type { NativeTimingIssue } from './native-point-timing';
+import { nativeRunningPaceCandidate, nativeRunningPaceThreshold, type NativeRunningPaceCoverage } from './native-running-pace-score';
+import { supportsRunningPaceTrainingStressScore } from './tss/tss-eligibility';
+import type { TrainingStressScoreReason } from './tss/tss-evaluation';
+
+/** Experimental diagnostic thresholds only. They are never scoring settings. */
+export interface SportConsistencySettings {
+  minimumSpeedMetersPerSecond: number;
+  minimumDurationMs: number;
+  minimumPositiveCadenceDurationMs: number;
+  minimumCoordinateCoveragePercent: number;
+  maximumCoordinateDifferencePercent: number;
+  minimumObservations: number;
+}
+
+const defaults: Readonly<SportConsistencySettings> = Object.freeze({ minimumSpeedMetersPerSecond: 12, minimumDurationMs: 30000,
+  minimumPositiveCadenceDurationMs: 30000, minimumCoordinateCoveragePercent: 90, maximumCoordinateDifferencePercent: 30, minimumObservations: 3 });
+
+export interface CalculationDiagnosticsOptions {
+  sportConsistency?: boolean | Partial<SportConsistencySettings>;
+  /** Independent per-call calibration, used after applicable file calibration. */
+  thresholdRunningSpeed?: number;
+}
+
+export interface DiagnosticSignalSupport {
+  durationMs: number;
+  observationCount: number;
+  average: number | null;
+  minimum: number | null;
+  maximum: number | null;
+}
+
+export interface SportConsistencyCandidate extends RecordingWindow {
+  classification: 'strong' | 'weak';
+  durationMs: number;
+  distanceMeters: number;
+  speed: DiagnosticSignalSupport;
+  cadence: { zero: DiagnosticSignalSupport; positive: DiagnosticSignalSupport; positiveElsewhere: DiagnosticSignalSupport };
+  coordinates: { durationMs: number; observationCount: number; distanceMeters: number; coverageRatio: number; differenceRatio: number | null;
+    independence: 'independent' | 'dependent' | 'potentially-dependent' | 'missing' };
+  context: { heartRate: DiagnosticSignalSupport; altitude: DiagnosticSignalSupport; power: DiagnosticSignalSupport;
+    distanceMeters: number | null; gnssDistanceMeters: number | null };
+  timingIssues: (Pick<NativeTimingIssue, 'kind' | 'start' | 'end'> & { type: string })[];
+  reasons: string[];
+  confirmation: 'confirmed' | 'partial' | 'unconfirmed';
+  hypotheticalRunningPace: { current: DiagnosticPaceResult; excluded: DiagnosticPaceResult };
+}
+
+export interface DiagnosticPaceResult {
+  score: number | null;
+  method: 'PACE' | 'IMPORTED' | null;
+  reason: TrainingStressScoreReason | null;
+  coverage: NativeRunningPaceCoverage | null;
+}
+
+export interface CalculationDiagnostics {
+  version: 1;
+  sportConsistency?: { settings: SportConsistencySettings; candidates: SportConsistencyCandidate[] };
+}
+
+function duration(range: RecordingWindow): number {
+  return shiftRecordingTime(range.end, -range.start);
+}
+
+function clippedIntervals(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow): NativeMeasurementInterval[] {
+  const result: NativeMeasurementInterval[] = [];
+
+  for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
+    const interval = intervals[index], start = Math.max(interval.start, range.start), end = Math.min(interval.end, range.end);
+
+    if (end > start) result.push({ ...interval, start, end });
+  }
+
+  return result;
+}
+
+function originalObservation(sample: NativeSample): boolean {
+  return (sample.origin === 'recorded' || sample.origin === 'edited' || sample.origin === 'unknown') && !sample.evidence?.timestampEdited;
+}
+
+function observationKey(sample: NativeSample): string {
+  return sample.evidence?.sourceRecordId === undefined ? JSON.stringify(['id', sample.id]) : JSON.stringify(['record', sample.evidence.sourceId, sample.evidence.segmentId, sample.evidence.sourceRecordId]);
+}
+
+function summarize(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow): DiagnosticSignalSupport {
+  const selected = clippedIntervals(intervals, range), summary = nativeIntervalSummary(selected, range);
+  const identities = new Set(selected.filter(interval => originalObservation(interval.sample)).map(interval => observationKey(interval.sample)));
+
+  return { durationMs: activeRecordingDurationMs(selected), observationCount: identities.size, average: summary.average,
+    minimum: summary.extrema[0] ?? null, maximum: summary.extrema[1] ?? null };
+}
+
+function continuousWindows(intervals: readonly NativeMeasurementInterval[], predicate: (sample: NativeSample) => boolean): RecordingWindow[] {
+  const windows: RecordingWindow[] = [];
+  let previous: NativeMeasurementInterval | undefined;
+
+  for (const interval of intervals) {
+    if (!predicate(interval.sample)) {
+      previous = undefined;
+      continue;
+    }
+
+    if (previous?.run === interval.run && previous.end === interval.start) windows[windows.length - 1].end = interval.end;
+    else windows.push({ start: interval.start, end: interval.end });
+    previous = interval;
+  }
+
+  return windows;
+}
+
+function identities(sample: NativeSample, timing?: NativeMeasurementTiming): string[] {
+  return [sample.evidence?.sourceId ?? timing?.sourceTiming?.sourceId, sample.evidence?.sensorId ?? timing?.sourceTiming?.sensorId].filter((value): value is string => value !== undefined);
+}
+
+interface GeographicEvidence {
+  steps: MovementStep[];
+  endpoints: { left: Endpoint; right: Endpoint }[];
+}
+
+function geographicEvidence(activity: ActivityInterface, active: readonly RecordingWindow[], bounds: RecordingWindow): GeographicEvidence {
+  const latitude = nativeMovementStream(activity, DataLatitudeDegrees.type), longitude = nativeMovementStream(activity, DataLongitudeDegrees.type);
+  const endpoints: GeographicEvidence['endpoints'] = [];
+
+  if (!latitude || !longitude) return { steps: [], endpoints };
+
+  const movement = geographicMovement(coordinateRecording(latitude, longitude), active, { range: bounds, retainSamples: false,
+    visitStep: (left, right) => { endpoints.push({ left, right }); } });
+
+  return { steps: movement.steps, endpoints };
+}
+
+function coordinateSupport(activity: ActivityInterface, evidence: GeographicEvidence, range: RecordingWindow, speeds: NativeMeasurementTiming): SportConsistencyCandidate['coordinates'] {
+  const windows: RecordingWindow[] = [], observations = new Set<string>(), sources = new Set<string>();
+  let meters = 0, matchedSpeedMeters = 0, knownCoordinateSources = true;
+
+  for (let index = firstOverlappingSegment(evidence.steps, range.start); index < evidence.steps.length && evidence.steps[index].start < range.end; index++) {
+    const step = evidence.steps[index], start = Math.max(step.start, range.start), end = Math.min(step.end, range.end);
+
+    if (end <= start) continue;
+    windows.push({ start, end });
+    meters += step.meters * duration({ start, end }) / duration(step);
+
+    for (const interval of clippedIntervals(speeds.intervals, { start, end })) matchedSpeedMeters += interval.sample.value! * duration(interval) / 1000;
+
+    for (const point of [evidence.endpoints[index].left, evidence.endpoints[index].right]) {
+      if (originalObservation(point.sample) && point.longitudeSample && originalObservation(point.longitudeSample)) observations.add(observationKey(point.sample));
+
+      if (point.source) sources.add(point.source);
+
+      if (point.sensor) sources.add(point.sensor);
+      knownCoordinateSources &&= !!(point.source || point.sensor);
+    }
+  }
+
+  const speedIntervals = clippedIntervals(speeds.intervals, range);
+  const speedSources = new Set(speedIntervals.flatMap(interval => identities(interval.sample, speeds)));
+  const shared = [...speedSources].some(source => sources.has(source));
+  const dependent = ownsGeographicOutput(activity, DataSpeed.type) || geographicStreamPolicy(speeds.sourceTiming?.sourceId) !== undefined;
+  const independentlyRecorded = knownCoordinateSources && speedIntervals.every(interval => originalObservation(interval.sample) && identities(interval.sample, speeds).length > 0);
+  const covered = activeRecordingDurationMs(windows);
+  const independence = covered === 0 ? 'missing' : dependent ? 'dependent' : shared || !speedSources.size || !sources.size || !independentlyRecorded ? 'potentially-dependent' : 'independent';
+
+  return { durationMs: covered, observationCount: observations.size, distanceMeters: meters, coverageRatio: covered / duration(range),
+    differenceRatio: matchedSpeedMeters > 0 ? Math.abs(meters - matchedSpeedMeters) / matchedSpeedMeters : null, independence };
+}
+
+function paceDiagnostic(activity: ActivityInterface, threshold: number | null, excluded: readonly RecordingWindow[]): DiagnosticPaceResult {
+  const stat = activity.getStat<number>(DataTrainingStressScore.type), method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
+
+  const imported = stat && !isGeneratedStat(activity, DataTrainingStressScore.type) && Number.isFinite(stat.getValue()) && stat.getValue() >= 0 &&
+    (method === undefined || method === TrainingStressScoreMethod.IMPORTED);
+
+  if (retainsDetachedPaceScore(activity)) return { score: excluded.length ? null : stat?.getValue() ?? null, method: excluded.length ? null : 'PACE',
+    reason: excluded.length ? 'missing-pace-inputs' : null, coverage: null };
+  const candidate = nativeRunningPaceCandidate(activity, threshold, undefined, excluded);
+
+  return { score: imported ? stat.getValue() : candidate.result ? Math.round(candidate.result.trainingStressScore * 10) / 10 : null,
+    method: imported ? 'IMPORTED' : candidate.result ? 'PACE' : null, reason: imported ? 'imported-score' : candidate.reason, coverage: candidate.coverage ?? null };
+}
+
+/** Optional experimental diagnostics. They never alter instructions, sport, measurements, summaries, or score caches. */
+export function getCalculationDiagnostics(activity: ActivityInterface, options: CalculationDiagnosticsOptions = {}): CalculationDiagnostics {
+  if (!options.sportConsistency) return { version: 1 };
+  const settings = { ...defaults };
+
+  if (options.sportConsistency !== true) Object.assign(settings, options.sportConsistency);
+
+  if (Object.values(settings).some(value => !Number.isFinite(value) || value <= 0) || settings.minimumCoordinateCoveragePercent > 100 ||
+    settings.maximumCoordinateDifferencePercent > 100 || !Number.isSafeInteger(settings.minimumObservations)) throw new RangeError('Invalid sport consistency diagnostic settings');
+  const candidates: SportConsistencyCandidate[] = [];
+  const result: CalculationDiagnostics = { version: 1, sportConsistency: { settings, candidates } };
+
+  if (!supportsRunningPaceTrainingStressScore(activity.type)) return result;
+  const active = activeRecordingSegments(activity), bounds = recordingTimeline(activity), streams = activity.getAllStreams();
+  const timings = new Map<string, NativeMeasurementTiming>();
+
+  for (const type of [DataSpeed.type, DataCadence.type, DataHeartRate.type, DataAltitude.type, DataPower.type]) {
+    const stream = streams.find(item => item.type === type);
+
+    if (stream) timings.set(type, terrainMeasurementTiming(activity, stream, active));
+  }
+
+  const speed = timings.get(DataSpeed.type);
+
+  if (!speed) return result;
+  const fast = continuousWindows(speed.intervals, sample => sample.value! > settings.minimumSpeedMetersPerSecond).filter(window => duration(window) >= settings.minimumDurationMs);
+
+  if (!fast.length) return result;
+  const cadence = timings.get(DataCadence.type)?.intervals.filter(interval => originalObservation(interval.sample)) ?? [];
+  const zeros = cadence.filter(interval => interval.sample.value === 0), positive = cadence.filter(interval => interval.sample.value! > 0);
+  const geo = geographicEvidence(activity, active, bounds);
+  const fallbackThreshold = options.thresholdRunningSpeed;
+  const threshold = nativeRunningPaceThreshold(activity) ?? (fallbackThreshold !== undefined && Number.isFinite(fallbackThreshold) && fallbackThreshold > 0 ? fallbackThreshold : null);
+  const current = paceDiagnostic(activity, threshold, []);
+  const confirmed = confirmedPaceExclusions(activity);
+
+  const counterSteps = (type: string) => {
+    const stream = nativeMovementStream(activity, type);
+
+    return stream ? cumulativeSteps(stream, active).steps : [];
+  };
+
+  const distance = counterSteps(DataDistance.type), gnssDistance = counterSteps(DataGNSSDistance.type);
+  const issues = [...timings].flatMap(([type, timing]) => timing.issues.map(({ kind, start, end }) => ({ type, kind, start, end })));
+
+  for (const type of [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataDistance.type, DataGNSSDistance.type])
+    for (const { kind, start, end } of nativeMovementClockIssues(activity, type)) issues.push({ type, kind, start, end });
+
+  for (const window of fast) {
+    const zeroWindows = continuousWindows(clippedIntervals(zeros, window), () => true).filter(range => duration(range) >= settings.minimumDurationMs);
+
+    for (const range of zeroWindows.length ? zeroWindows : [window]) {
+      const speedSupport = summarize(speed.intervals, range), distanceMeters = (speedSupport.average ?? 0) * speedSupport.durationMs / 1000;
+      const zero = summarize(zeros, range), positiveInside = summarize(positive, range);
+      const elsewhere = [...clippedIntervals(positive, { start: bounds.start, end: range.start }), ...clippedIntervals(positive, { start: range.end, end: bounds.end })];
+      const positiveElsewhere = summarize(elsewhere, bounds), coordinates = coordinateSupport(activity, geo, range, speed);
+      const signalIssues = issues.filter(issue => issue.start <= range.end && issue.end >= range.start);
+      const reasons: string[] = [];
+
+      if (!zeroWindows.length || zero.durationMs < settings.minimumDurationMs) reasons.push('insufficient-zero-cadence');
+
+      if (positiveElsewhere.durationMs < settings.minimumPositiveCadenceDurationMs) reasons.push('insufficient-positive-cadence');
+
+      if (speedSupport.observationCount < settings.minimumObservations || zero.observationCount < settings.minimumObservations ||
+        positiveElsewhere.observationCount < settings.minimumObservations || coordinates.observationCount < settings.minimumObservations) reasons.push('insufficient-distinct-observations');
+
+      if (coordinates.independence !== 'independent') reasons.push('coordinates-' + coordinates.independence);
+
+      if (compareProducts(coordinates.durationMs, 100, duration(range), settings.minimumCoordinateCoveragePercent) < 0) reasons.push('insufficient-coordinate-coverage');
+
+      if (coordinates.differenceRatio === null || coordinates.differenceRatio * 100 > settings.maximumCoordinateDifferencePercent) reasons.push('coordinate-disagreement');
+
+      if (positiveInside.durationMs > 0) reasons.push('positive-cadence');
+
+      const confirmedDuration = activeRecordingDurationMs(confirmed.flatMap(cue => {
+        const start = Math.max(range.start, cue.start), end = Math.min(range.end, cue.end);
+
+        return end > start ? [{ start, end }] : [];
+      }));
+
+      const context = { heartRate: summarize(timings.get(DataHeartRate.type)?.intervals ?? [], range), altitude: summarize(timings.get(DataAltitude.type)?.intervals ?? [], range),
+        power: summarize(timings.get(DataPower.type)?.intervals ?? [], range), distanceMeters: distanceWithinSteps(distance, range), gnssDistanceMeters: distanceWithinSteps(gnssDistance, range) };
+
+      candidates.push({ ...range, classification: reasons.length ? 'weak' : 'strong', durationMs: duration(range), distanceMeters, speed: speedSupport,
+        cadence: { zero, positive: positiveInside, positiveElsewhere }, coordinates, context, timingIssues: signalIssues, reasons,
+        confirmation: confirmedDuration === duration(range) ? 'confirmed' : confirmedDuration ? 'partial' : 'unconfirmed',
+        hypotheticalRunningPace: { current, excluded: paceDiagnostic(activity, threshold, [range]) } });
+    }
+  }
+
+  return result;
+}

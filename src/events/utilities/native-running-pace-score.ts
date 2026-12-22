@@ -1,0 +1,61 @@
+import type { ActivityInterface } from '../../activities/activity.interface';
+import type { RecordingWindow } from '../../streams/recording-transform';
+import { locatedTimerStops } from '../../activities/active-recording-timeline';
+import { DataSpeed } from '../../data/data.speed';
+import type { NativeMeasurementTiming } from './native-measurement-timing';
+import { runningPaceSupport } from './native-running-pace';
+import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } from './normalized-intervals';
+import { gradedRunningSpeed, TssCalculator, type TssCalculationResult } from './tss/tss-calculator';
+import { resolvedScoringTiming } from './tss/scoring-duration';
+import { meetsCoverageRequirement } from './tss/coverage-comparison';
+import type { TrainingStressScoreReason } from './tss/tss-evaluation';
+
+export interface NativeRunningPaceCoverage {
+  representedDurationMs: number;
+  activeDurationMs: number;
+  scoringDurationSeconds: number;
+  meetsMinimum: boolean;
+}
+
+interface NativeRunningPaceCandidate {
+  result: TssCalculationResult | null;
+  reason: TrainingStressScoreReason | null;
+  coverage?: NativeRunningPaceCoverage;
+  paceEvidence?: { windows: readonly RollingTailWindow[]; inputs: readonly string[] };
+}
+
+/** File-first calibration is shared with diagnostics without persisting or exporting it. */
+export function nativeRunningPaceThreshold(activity: ActivityInterface): number | null {
+  const override = activity.parseOptions?.tss?.overrides?.functionalThresholdPace;
+
+  if (override !== undefined && Number.isFinite(override) && override > 0) return override;
+  const threshold = activity.intensityZones.find(zone => zone.type === DataSpeed.type)?.zone5LowerLimit;
+
+  return threshold !== undefined && Number.isFinite(threshold) && threshold > 0 ? threshold : null;
+}
+
+/** Evaluate exactly the same pace support with optional, uncommitted exclusions.
+ * Neither proof nor score is written here; the ordinary calculation owns publication. */
+export function nativeRunningPaceCandidate(activity: ActivityInterface, threshold: number | null,
+  speedTiming?: NativeMeasurementTiming, additionalExclusions: readonly RecordingWindow[] = []): NativeRunningPaceCandidate {
+  const support = runningPaceSupport(activity, speedTiming, undefined, undefined, additionalExclusions);
+
+  if (!support?.eligible) return { result: null, reason: 'missing-pace-inputs' };
+  const activeDurationMs = support.timing.activeDurationMs, scoring = resolvedScoringTiming(activity, activeDurationMs);
+
+  if (!(scoring.seconds > 0)) return { result: null, reason: 'missing-pace-inputs' };
+
+  const intervals = support.intervals.map(interval => ({ ...interval, sample: {
+    ...interval.sample, value: gradedRunningSpeed(interval.sample.value!, interval.grade)
+  } }));
+
+  const stops = [...new Set([...locatedTimerStops(activity), ...support.inheritedStops])].sort((a, b) => a - b);
+  const rolling = normalizeIntervals(intervals, stops);
+  const meetsMinimum = meetsCoverageRequirement(rolling.representedDurationMs, activeDurationMs, scoring, 90);
+
+  const coverage = { representedDurationMs: rolling.representedDurationMs, activeDurationMs, scoringDurationSeconds: scoring.seconds, meetsMinimum };
+  const result = threshold !== null && meetsMinimum ? TssCalculator.calculateNormalizedPaceTss(rolling.value, threshold, scoring.seconds) : null;
+
+  return { result, coverage, reason: threshold === null ? 'missing-pace-inputs' : result === null ? 'calculation-unavailable' : null,
+    paceEvidence: result ? { windows: unblockedRollingTails(rolling.tailWindows ?? [], support.inheritedStops), inputs: support.inputs } : undefined };
+}

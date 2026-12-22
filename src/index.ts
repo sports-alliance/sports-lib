@@ -70,6 +70,8 @@ export { ActivityUtilities } from './events/utilities/activity.utilities';
 
 export * from './events/utilities/activity-calculations';
 
+export * from './events/utilities/activity-calculation-diagnostics';
+
 export * from './events/utilities/rr-analysis';
 
 export * from './events/utilities/activity-durability';

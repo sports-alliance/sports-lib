@@ -25,7 +25,7 @@ import { generateNativeMovement, type NativeMovementGeneration, nativeGeographic
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
 import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
-import { activeRecordingDurationMs, activeRecordingSegments, inheritedTimerStops, locatedTimerStops } from '../../activities/active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, inheritedTimerStops } from '../../activities/active-recording-timeline';
 import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
@@ -331,7 +331,7 @@ import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
 import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, terrainGradeEnabled } from './native-terrain';
 import { createActivityUnitStreams } from './activity-unit-streams';
-import { runningPaceSupport } from './native-running-pace';
+import { nativeRunningPaceCandidate, nativeRunningPaceThreshold } from './native-running-pace-score';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
 import { nativeAdjustedSpeedFromGrade, nativeTerrainTimings, terrainSummaries } from './native-terrain-overlap';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
@@ -384,7 +384,7 @@ import {
   normalizeDurabilityEvidenceValue
 } from '../../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence } from '../../data/data.three-dimensional-strain-evidence';
-import { gradedRunningSpeed, TssCalculator, type TssCalculationResult } from './tss/tss-calculator';
+import { TssCalculator, type TssCalculationResult } from './tss/tss-calculator';
 import { supportsCalculatedTrainingStressScore, supportsRunningPaceTrainingStressScore } from './tss/tss-eligibility';
 import {
   analyzeActivityDurability,
@@ -445,7 +445,6 @@ export class ActivityUtilities {
 
   private static geoLibAdapter = new GeoLibAdapter();
   private static readonly MINIMUM_COMPUTED_POWER_TSS_COVERAGE_PERCENT = 80;
-  private static readonly MINIMUM_COMPUTED_PACE_TSS_COVERAGE_PERCENT = 90;
   private static readonly FTP_DURATION_SECONDS = 1200;
   private static readonly INTENSITY_FACTOR_DECIMALS = 3;
   private static readonly TRAINING_STRESS_SCORE_DECIMALS = 1;
@@ -2691,11 +2690,7 @@ export class ActivityUtilities {
   }
 
   private static resolveFunctionalThresholdPace(activity: ActivityInterface): number | null {
-    const override = this.getTssOverrideValue(activity, 'functionalThresholdPace');
-    if (override !== null) {
-      return override;
-    }
-    return this.getZoneFiveLowerLimit(activity, DataSpeed.type);
+    return nativeRunningPaceThreshold(activity);
   }
 
   private static resolveSwimSpeed(activity: ActivityInterface, nativeAverage?: number | null): number | null {
@@ -2821,25 +2816,8 @@ export class ActivityUtilities {
   private static calculatePaceTss(activity: ActivityInterface,
     functionalThresholdPace = this.resolveFunctionalThresholdPace(activity), speedTiming?: NativeMeasurementTiming): TssCandidate {
     if (functionalThresholdPace === null) return { result: null, reason: 'missing-pace-inputs' };
-    const support = runningPaceSupport(activity, speedTiming);
 
-    if (!support?.eligible) return { result: null, reason: 'missing-pace-inputs' };
-    const scoring = resolvedScoringTiming(activity, support.timing.activeDurationMs);
-
-    if (!(scoring.seconds > 0)) return { result: null, reason: 'missing-pace-inputs' };
-
-    const intervals = support.intervals.map(interval => ({ ...interval, sample: {
-      ...interval.sample, value: gradedRunningSpeed(interval.sample.value!, interval.grade)
-    } }));
-
-    const stops = [...new Set([...locatedTimerStops(activity), ...support.inheritedStops])].sort((a, b) => a - b);
-    const rolling = normalizeIntervals(intervals, stops);
-
-    if (!meetsCoverageRequirement(rolling.representedDurationMs, support.timing.activeDurationMs, scoring, this.MINIMUM_COMPUTED_PACE_TSS_COVERAGE_PERCENT))
-      return { result: null, reason: 'calculation-unavailable' };
-    const result = TssCalculator.calculateNormalizedPaceTss(rolling.value, functionalThresholdPace, scoring.seconds);
-
-    return { ...this.calculatedTssCandidate(result), paceEvidence: result ? { windows: unblockedRollingTails(rolling.tailWindows ?? [], support.inheritedStops), inputs: support.inputs } : undefined };
+    return nativeRunningPaceCandidate(activity, functionalThresholdPace, speedTiming);
   }
 
   private static calculateSwimPaceTss(activity: ActivityInterface, thresholdSwimSpeed: number | null, nativeAverage?: number | null): TssCandidate {

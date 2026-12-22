@@ -15,7 +15,7 @@ export function rebuildableActivityStreams(activity: ActivityInterface, streams:
   const candidates = streams.filter(stream => isGeneratedActivityStream(activity, stream.type) && isUnitConversion(stream.type) && isInternalStream(stream) &&
     !hasNativeRecording(stream) && stream.getRecordingRevision() === 0 && !stream.getUnfilteredIntervalSupport() && !stream.hasBoundaryDisplay());
 
-  const rebuilt = new Set(matchingUnitConversions(streams, candidates));
+  const rebuilt = new Set(matchingUnitConversions(streams, activity.type, candidates));
 
   return streams.flatMap((stream, index) => rebuilt.has(stream.type) ? [{ type: stream.type, index }] : []);
 }
@@ -48,7 +48,7 @@ export function restoreRebuildableStreams(activity: ActivityInterface, order: re
   const requested = order.filter(type => !requestedTypes || requestedTypes.has(type) || byType.has(type));
   const missing = requested.filter(type => !byType.has(type));
 
-  const generated = replayUnitConversions(existing, missing);
+  const generated = replayUnitConversions(existing, activity.type, missing);
 
   for (const [type, stream] of generated) byType.set(type, stream);
 

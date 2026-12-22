@@ -374,7 +374,7 @@ function reprojectGeneratedUnits(source: ActivityInterface, originals: readonly 
 
   if (!types.length) return aligned;
   const projected = filtered.size ? aligned.filter(stream => !filtered.has(stream.type)) : aligned;
-  const replay = replayUnitConversions(projected, types);
+  const replay = replayUnitConversions(projected, source.type, types);
 
   const changed = originals.filter((stream, index) => {
     const converted = replay.get(stream.type);
@@ -382,7 +382,7 @@ function reprojectGeneratedUnits(source: ActivityInterface, originals: readonly 
     return converted && !sameUnitProjection(aligned[index], converted);
   });
 
-  const proven = new Set(matchingUnitConversions(inputs, changed));
+  const proven = new Set(matchingUnitConversions(inputs, source.type, changed));
 
   return aligned.map(stream => proven.has(stream.type) ? replay.get(stream.type)! : stream);
 }

@@ -35,13 +35,18 @@ const rateBaseConversions = new Map<string, RateBaseConversions>([
     conversions: new Map([[DataGradeAdjustedPace.type, convertSpeedToPace]]) }]
 ]);
 
-/** A named, previously retained conversion has the same source relationship
- * in every sport. Default generation still follows the activity preferences. */
-function rateBases(stream: StreamInterface, policy: RateBaseConversions, requested: readonly string[], activityType?: ActivityTypes): StreamInterface[] {
-  const needed = (type: string) => requested.includes(type) || Object.keys(DynamicDataLoader.dataTypeUnitGroups[type] ?? {}).some(unit => requested.includes(unit));
+/** Replay retains the sport's original conversion precedence when both
+ * parents exist, and can supply otherwise unselected missing intermediates. */
+function rateBases(stream: StreamInterface, policy: RateBaseConversions, activityType: ActivityTypes, requested: readonly string[], existing: ReadonlySet<string>, replay: boolean): StreamInterface[] {
+  const selected = policy.defaults(activityType);
 
-  const selected = activityType !== undefined ? policy.defaults(activityType) :
-    [stream.type, ...policy.conversions.keys()].filter(needed);
+  if (replay) {
+    const needed = (type: string) => requested.includes(type) || Object.keys(DynamicDataLoader.dataTypeUnitGroups[type] ?? {}).some(unit => requested.includes(unit));
+
+    for (const type of [stream.type, ...policy.conversions.keys()]) {
+      if (!selected.includes(type) && needed(type) && (type === stream.type || !existing.has(type))) selected.push(type);
+    }
+  }
 
   return selected.flatMap(type => {
     if (type === stream.type) return [stream];
@@ -65,7 +70,7 @@ export function createActivityUnitStreams(
 }
 
 function generateUnitStreams(streams: StreamInterface[], unitStreamTypes: string[] | undefined,
-  options: { includeDerivedTypes?: boolean; includeUnitVariants?: boolean }, activityType?: ActivityTypes): StreamInterface[] {
+  options: { includeDerivedTypes?: boolean; includeUnitVariants?: boolean }, activityType: ActivityTypes, replay = false): StreamInterface[] {
   // @todo perhaps check input to be unitStreamTypesStrictly
   // TODO(sports-lib): make unit-stream generation canonical when both base and pre-existing unit streams
   // are present (or when multiple base streams map to the same unit variant), so downstream apps never
@@ -94,14 +99,14 @@ function generateUnitStreams(streams: StreamInterface[], unitStreamTypes: string
     const ratePolicy = rateBaseConversions.get(baseDataType);
 
     if (ratePolicy && options.includeDerivedTypes) {
-      baseUnitStreams = baseUnitStreams.concat(rateBases(stream, ratePolicy, unitStreamTypesToCreate, activityType));
+      baseUnitStreams = baseUnitStreams.concat(rateBases(stream, ratePolicy, activityType, unitStreamTypesToCreate, existingStreamTypes, replay));
 
       return;
     }
 
     if (baseDataType === DataVerticalSpeed.type) {
       // Vertical speed handling
-      if (activityType === undefined || ActivityTypesHelper.verticalSpeedDerivedDataTypesToUseForActivityType(activityType).length) {
+      if (replay || ActivityTypesHelper.verticalSpeedDerivedDataTypesToUseForActivityType(activityType).length) {
         baseUnitStreams.push(stream);
       }
 
@@ -172,18 +177,18 @@ export function sameUnitProjection(stream: StreamInterface, replay: StreamInterf
 
 
 /** Compute only requested missing conversions from retained base streams. */
-export function replayUnitConversions(streams: readonly StreamInterface[], types: readonly string[]): ReadonlyMap<string, StreamInterface> {
+export function replayUnitConversions(streams: readonly StreamInterface[], activityType: ActivityTypes, types: readonly string[]): ReadonlyMap<string, StreamInterface> {
   const excluded = new Set(types);
 
   return new Map(generateUnitStreams(streams.filter(stream => !excluded.has(stream.type)), [...types],
-    { includeDerivedTypes: true, includeUnitVariants: true }).map(stream => [stream.type, stream]));
+    { includeDerivedTypes: true, includeUnitVariants: true }, activityType, true).map(stream => [stream.type, stream]));
 }
 
 /** The current recording projection must actually reproduce the candidate,
  * including exact closing display evidence, before replacing its representation. */
-export function matchingUnitConversions(streams: readonly StreamInterface[], candidates: readonly StreamInterface[]): string[] {
+export function matchingUnitConversions(streams: readonly StreamInterface[], activityType: ActivityTypes, candidates: readonly StreamInterface[]): string[] {
   if (!candidates.length) return [];
-  const replay = replayUnitConversions(streams, candidates.map(stream => stream.type));
+  const replay = replayUnitConversions(streams, activityType, candidates.map(stream => stream.type));
 
   return candidates.flatMap(stream => {
     const candidate = replay.get(stream.type);

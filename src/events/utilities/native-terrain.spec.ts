@@ -1072,3 +1072,31 @@ it.each([ActivityTypes.Walking, ActivityTypes.Cycling, ActivityTypes.Swimming])(
     expect(result.getStreamData(types[4])).toEqual(result.getStreamData(types[3]).map(value => value == null ? null : value * 1.60934));
   }
 });
+
+
+it.each([ActivityTypes.Running, ActivityTypes.Cycling])('preserves the original per-mile conversion parent when measured speed and supplied pace coexist (%s)', sport => {
+  const leg = new Activity(new Date(0), new Date(6000), sport, new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  const rows = Array.from({ length: 25 }, (_, index) => ({ time: index * 250, value: index % 4 === 3 ? 5 : 4 }));
+  const mile = 'Pace in minutes per mile';
+  leg.addStream(Stream.fromSamples('Speed', rows));
+  leg.addStream(Stream.fromSamples('Pace', rows.map(({ time }) => ({ time, value: 250 }))));
+  generate(leg);
+
+  // Both projections agree at the original seconds, but after a fractional
+  // shift the speed and supplied pace no longer imply the same conversion.
+  const original = leg.getStreamData(mile);
+  expect(original).toEqual(Array(7).fill(250 * 1.60934));
+  expect(reopen(leg, [mile]).getStreamData(mile)).toEqual(original);
+
+  for (const source of [leg, reopen(leg)]) {
+    const receiver = new Activity(new Date(0), new Date(9000), sport, new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: true }));
+    receiver.transferStreamsFrom(source, { alignment: { offsetMs: 1500.125 } });
+
+    for (const result of [receiver, receiver.clone(), reopen(receiver)]) {
+      const basis = result.getStreamData(sport === ActivityTypes.Running ? 'Speed' : 'Pace');
+      const expected = basis.map(value => value === null ? null : (sport === ActivityTypes.Running ? 1000 / value : value) * 1.60934);
+      expect(result.getStreamData(mile)).toEqual(expected);
+      expect(result.getStreamData('Pace').filter(value => value !== null)).toEqual(expect.arrayContaining([250]));
+    }
+  }
+});

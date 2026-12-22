@@ -3726,3 +3726,42 @@ it.each([DataDistance.type, DataGNSSDistance.type])('preserves established reset
     }
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('retains a cropped counter section whose original numeric offset is unavailable (%s)', type => {
+  for (const bulk of [false, true]) {
+    const a = activity(3000), values = [100, 101, 102, 103];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, id) => ({ id, time: id * 1000, value }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end: 3000 });
+    const counter = a.getStream(type);
+
+    if (!isNativeStream(counter)) throw new Error('Expected native counter');
+
+    a.editAndRecalculate(() => bulk ? counter.replaceSamples?.(counter.getSamples().map(sample => sample.id === 2 ? { ...sample, value: 0.5 } : sample)) :
+      counter.updateSample?.(2, 0.5));
+    a.cropPrecise({ start: 1000, end: 2500 });
+    expect(nativeCumulativeDistance(a, type)).toBeCloseTo(1.25, 12);
+    expect(samples(a, type).find(sample => sample.id === 2)).toMatchObject({ value: 0, evidence: { counterResetBefore: true } });
+
+    for (const reopen of [false, true]) for (const inserted of [null, 0.625]) {
+      const candidate = reopen ? EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON()))) : a.clone();
+
+      if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+      const stream = candidate.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native counter');
+      const rows = stream.getSamples();
+
+      candidate.editAndRecalculate(() => bulk ? stream.replaceSamples?.([...rows.slice(0, -1), { time: 1250, value: inserted }, rows[rows.length - 1]]) : stream.insertSample?.({ time: 1250, value: inserted }));
+      const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+      for (const current of [candidate, restored]) {
+        expect(nativeCumulativeDistance(current, type)).toBeCloseTo(1.25, 12);
+        expect(samples(current, type).find(sample => sample.id === 2)).toMatchObject({ value: 0, evidence: { counterResetBefore: true } });
+
+        if (type === DataDistance.type) expect(current.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(2.5, 12);
+      }
+    }
+  }
+});

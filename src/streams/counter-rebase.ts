@@ -46,12 +46,13 @@ function counterGroupBasis(ordered: readonly NativeSample[], first: number, next
 }
 
 interface RecoveredCounterBasis {
-  offset: ExactDecimal;
+  offset?: ExactDecimal;
   anchor?: SampleId;
   reset?: { from: NativeSample; to: NativeSample };
 }
 
-interface RecoveredCounterValue extends RecoveredCounterBasis {
+interface RecoveredCounterValue {
+  basis: RecoveredCounterBasis;
   value: number;
   absolute?: true;
 }
@@ -68,22 +69,27 @@ function counterNumber(value: ExactDecimal): number {
 
 /** Subtract the selected counter anchor in its original frame. Same-frame
  * values subtract directly; different frames apply one exact net adjustment. */
-function counterValueInBasis(value: number, anchor: number, frame?: RecoveredCounterValue, anchorFrame?: RecoveredCounterValue): number {
+function counterValueInBasis(value: number, anchor: number, frame?: RecoveredCounterValue, anchorFrame?: RecoveredCounterValue): number | undefined {
   const relative = frame?.absolute ? undefined : frame, relativeAnchor = anchorFrame?.absolute ? undefined : anchorFrame;
 
   if (!relative && !relativeAnchor) return value - anchor;
-  const sample = relative ?? { value, offset: zeroOffset }, basis = relativeAnchor ?? { value: anchor, offset: zeroOffset };
-  const offsetDifference = differenceOfOffsets(sample.offset, basis.offset);
 
-  if (offsetDifference.coefficient === BigInt(0)) return sample.value - basis.value;
-  const adjustment = addExact(offsetDifference, exactDecimal(-basis.value));
+  if (relative && relativeAnchor && relative.basis === relativeAnchor.basis) return relative.value - relativeAnchor.value;
+  const sampleOffset = relative ? relative.basis.offset : zeroOffset, anchorOffset = relativeAnchor ? relativeAnchor.basis.offset : zeroOffset;
 
-  if (adjustment.coefficient === BigInt(0)) return sample.value;
+  if (!sampleOffset || !anchorOffset) return undefined;
+  const sampleValue = relative?.value ?? value, anchorValue = relativeAnchor?.value ?? anchor;
+  const offsetDifference = differenceOfOffsets(sampleOffset, anchorOffset);
 
-  return counterNumber(addExact(exactDecimal(sample.value), adjustment));
+  if (offsetDifference.coefficient === BigInt(0)) return sampleValue - anchorValue;
+  const adjustment = addExact(offsetDifference, exactDecimal(-anchorValue));
+
+  if (adjustment.coefficient === BigInt(0)) return sampleValue;
+
+  return counterNumber(addExact(exactDecimal(sampleValue), adjustment));
 }
 
-function rebasedCounter(sample: NativeSample, offset: number | undefined, rebased: boolean, resetBefore = false, previousBasis?: RecoveredCounterValue, anchorBasis?: RecoveredCounterValue): NativeSample {
+function rebasedCounter(sample: NativeSample, offset: number | undefined, rebased: boolean, resetBefore = false, previousBasis?: RecoveredCounterValue, anchorBasis?: RecoveredCounterValue): NativeSample | undefined {
   if (offset === undefined && !resetBefore && !sample.evidence?.counterResetBefore) return sample;
 
   const sourceValue = sample.evidence?.cropBoundary ? undefined : sample.evidence?.sourceValue ?? (!rebased && Number.isFinite(sample.value) ? sample.value! : undefined);
@@ -95,7 +101,7 @@ function rebasedCounter(sample: NativeSample, offset: number | undefined, rebase
 
   const value = offset === undefined ? sample.value : counterValueInBasis(sample.value!, offset, previousBasis, anchorBasis);
 
-  return { ...sample, value, evidence };
+  return value === undefined ? undefined : { ...sample, value, evidence };
 }
 
 /** Retaining raw distance does not turn a reset into a negative counter or
@@ -113,11 +119,11 @@ export function rebaseCounterSections(retained: readonly NativeSample[], source:
   const ordered = retained.filter(sample => !resolved || resolved.has(sample.id) || sample.evidence?.cropBoundary).sort((a, b) => position(a) - position(b));
   const rebased = rebaseOrderedCounterSections(ordered, source, position, options);
 
-  return retained.map(sample => rebased.get(sample.id) ?? sample);
+  return retained.map(sample => rebased?.get(sample.id) ?? sample);
 }
 
 function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number,
-  { boundarySamples = [], rebased: previouslyRebased = false, recoveredValues }: CounterRebaseOptions): Map<SampleId, NativeSample> {
+  { boundarySamples = [], rebased: previouslyRebased = false, recoveredValues }: CounterRebaseOptions): Map<SampleId, NativeSample> | undefined {
   const boundaries = new Set(boundarySamples.map(sample => sample.id));
 
   const eligible = (sample?: NativeSample): sample is NativeSample & { value: number } => eligibleCumulativeSample(sample) ||
@@ -135,8 +141,8 @@ function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: 
       const same = previous && sameCounterSource(previous, basis, source);
       const originalA = previous?.evidence?.sourceValue, originalB = basis.evidence?.sourceValue;
       const previousFrame = previous && recoveredValues?.get(previous.id), currentFrame = recoveredValues?.get(basis.id);
-      const sameBasis = currentFrame && previousFrame && currentFrame.offset === previousFrame.offset;
-      const establishedReset = currentFrame?.reset;
+      const sameBasis = currentFrame && previousFrame && currentFrame.basis === previousFrame.basis;
+      const establishedReset = currentFrame?.basis.reset;
       let reset = false;
 
       if (same) {
@@ -151,7 +157,13 @@ function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: 
         if (sameBoundary) reset = true;
         else if (sameBasis) reset = currentFrame.value < previousFrame.value;
         else if (originalA !== undefined && originalB !== undefined) reset = originalB < originalA;
-        else reset = counterValueInBasis(basis.value, previous!.value, currentFrame, previousFrame) < 0 || resetBefore;
+        else {
+          const change = counterValueInBasis(basis.value, previous!.value, currentFrame, previousFrame);
+
+          // Unrelated frames without a recoverable offset cannot establish a
+          // continuous cumulative measurement between them.
+          reset = change === undefined || change < 0 || resetBefore;
+        }
       }
 
       const declaredBreak = !!ordered[first].evidence?.discontinuityBefore;
@@ -159,7 +171,7 @@ function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: 
       if (!same || declaredBreak || reset) {
         offset = basis.value;
         anchorBasis = currentFrame;
-        retainedAnchor = currentFrame?.value === 0 && currentFrame.anchor === basis.id ? basis.id : undefined;
+        retainedAnchor = currentFrame?.value === 0 && currentFrame.basis.anchor === basis.id ? basis.id : undefined;
       }
 
       let markReset = reset && !declaredBreak;
@@ -167,10 +179,14 @@ function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: 
       for (let index = first; index < next; index++) {
         const sample = ordered[index], supplied = sample.validity !== 'missing';
         const frame = recoveredValues?.get(sample.id);
-        const unchanged = eligible(sample) && retainedAnchor !== undefined && frame?.anchor === retainedAnchor;
+        const unchanged = eligible(sample) && retainedAnchor !== undefined && frame?.basis.anchor === retainedAnchor;
 
-        if (unchanged) rebased.set(sample.id, rebasedCounter({ ...sample, value: frame.value }, undefined, previouslyRebased, supplied && markReset));
-        else rebased.set(sample.id, rebasedCounter(sample, eligible(sample) ? offset : undefined, previouslyRebased, supplied && markReset, frame, anchorBasis));
+        const updated = unchanged ? rebasedCounter({ ...sample, value: frame.value }, undefined, previouslyRebased, supplied && markReset) :
+          rebasedCounter(sample, eligible(sample) ? offset : undefined, previouslyRebased, supplied && markReset, frame, anchorBasis);
+
+        if (!updated) return undefined;
+
+        rebased.set(sample.id, updated);
 
         if (supplied) markReset = false;
       }
@@ -187,7 +203,7 @@ export function rebaseUnsegmentedCounter(retained: readonly NativeSample[], posi
 
   for (const sample of retained) if (eligibleCumulativeSample(sample) && (!first || position(sample) < position(first))) first = sample;
 
-  return first ? retained.map(sample => rebasedCounter(sample, eligibleCumulativeSample(sample) ? first!.value : undefined, rebased)) : [...retained];
+  return first ? retained.map(sample => rebasedCounter(sample, eligibleCumulativeSample(sample) ? first!.value : undefined, rebased) ?? sample) : [...retained];
 }
 
 /** Group the same original source sections for edits and restoration of their
@@ -236,15 +252,14 @@ function* counterSections(ordered: readonly NativeSample[], source: CounterSourc
   if (section.length) yield { section, anchor, resetFrom };
 }
 
-function previousCounterOffsets(original: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number): ReadonlyMap<SampleId, RecoveredCounterBasis> {
+function previousCounterBases(original: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number): ReadonlyMap<SampleId, RecoveredCounterBasis> {
   const ordered = [...original].sort((a, b) => position(a) - position(b));
   const offsets = new Map<SampleId, RecoveredCounterBasis>();
 
   for (const { section, anchor, resetFrom } of counterSections(ordered, source, position, true)) {
     const originalValue = section.find(sample => eligibleCumulativeSample(sample) && sample.evidence?.sourceValue !== undefined);
 
-    if (!originalValue) continue;
-    const offset = differenceOfOffsets(exactDecimal(originalValue.evidence!.sourceValue!), exactDecimal(originalValue.value!));
+    const offset = originalValue ? differenceOfOffsets(exactDecimal(originalValue.evidence!.sourceValue!), exactDecimal(originalValue.value!)) : undefined;
     const basis = { offset, anchor: anchor?.value === 0 ? anchor.id : undefined, reset: resetFrom && anchor ? { from: resetFrom, to: anchor } : undefined };
 
     for (const sample of section) offsets.set(sample.id, basis);
@@ -268,8 +283,8 @@ function restoredCounterSection(section: readonly NativeSample[], offsets: Reado
   let preceding: RecoveredCounterBasis | undefined;
 
   for (const [index, sample] of section.entries()) {
-    const previousOffset = offsets.get(sample.id);
-    preceding = previousOffset ?? preceding;
+    const previousBasis = offsets.get(sample.id);
+    preceding = previousBasis ?? preceding;
 
     let value = sample.value;
     const originalValue = sample.evidence?.sourceValue;
@@ -277,15 +292,16 @@ function restoredCounterSection(section: readonly NativeSample[], offsets: Reado
     if (originalValue !== undefined) {
       value = originalValue;
 
-      if (previousOffset && eligibleCumulativeSample(sample)) recoveredValues.set(sample.id, { ...previousOffset, value: sample.value, absolute: true });
+      if (previousBasis && eligibleCumulativeSample(sample)) recoveredValues.set(sample.id, { basis: previousBasis, value: sample.value, absolute: true });
     }
     else if (eligibleCumulativeSample(sample)) {
       const next = following[index];
-      const basis = previousOffset ?? (preceding === undefined || next === undefined || differenceOfOffsets(preceding.offset, next.offset).coefficient === BigInt(0) ? preceding ?? next : undefined);
+      const sameBasis = preceding === next || preceding?.offset && next?.offset && differenceOfOffsets(preceding.offset, next.offset).coefficient === BigInt(0);
+      const basis = previousBasis ?? (preceding === undefined || next === undefined || sameBasis ? preceding ?? next : undefined);
 
       if (basis === undefined) return undefined;
-      recoveredValues.set(sample.id, { ...basis, value: sample.value });
-      value = counterNumber(addExact(exactDecimal(sample.value), basis.offset));
+      recoveredValues.set(sample.id, { basis, value: sample.value });
+      value = basis.offset ? counterNumber(addExact(exactDecimal(sample.value), basis.offset)) : sample.value;
     }
 
     const relativeCounterValue = sample.origin === 'edited' && originalValue === undefined && !sample.evidence?.cropBoundary && eligibleCumulativeSample(sample) ?
@@ -338,7 +354,7 @@ function retainDeclaredCounterBreaks(samples: readonly NativeSample[], original:
 export function reconcileCounterResets(samples: readonly NativeSample[], original: readonly NativeSample[], timing: NativeTimingEvidence | undefined, clockChanged: boolean): readonly NativeSample[] {
   const preserveBreaks = clockChanged && original.some(sample => sample.evidence?.discontinuityBefore);
 
-  const reconcile = original.some(sample => sample.evidence?.sourceValue !== undefined) &&
+  const reconcile = original.some(sample => sample.evidence?.sourceValue !== undefined || sample.evidence?.relativeCounterValue !== undefined || sample.evidence?.cropBoundary || sample.evidence?.counterResetBefore) &&
     (clockChanged || original.some(sample => sample.evidence?.counterResetBefore || cumulativeContinuity(sample) === 'interruption'));
 
   if (!preserveBreaks && !reconcile) return samples;
@@ -355,7 +371,7 @@ export function reconcileCounterResets(samples: readonly NativeSample[], origina
   if (!reconcile) return samples;
 
   const position = clockChanged ? (sample: NativeSample) => sample.time : verifiedPosition;
-  const offsets = previousCounterOffsets(original, source, verifiedPosition);
+  const offsets = previousCounterBases(original, source, verifiedPosition);
   const previous = new Map(original.map(sample => [sample.id, sample]));
   const ordered = samples.filter(sample => sample.evidence?.movementCropRole !== 'non-owner').sort((a, b) => position(a) - position(b));
   const replacements = new Map<SampleId, NativeSample>();
@@ -369,6 +385,7 @@ export function reconcileCounterResets(samples: readonly NativeSample[], origina
       rebased: true, recoveredValues: restored.recoveredValues, boundarySamples: restored.samples.filter(sample => sample.evidence?.cropBoundary)
     });
 
+    if (!updated) continue;
     const rebased = restored.samples.map(sample => updated.get(sample.id) ?? sample);
 
     const changedBoundary = rebased.some((sample, index) => sample.evidence?.counterResetBefore !== section[index].evidence?.counterResetBefore ||

@@ -1,0 +1,192 @@
+import { Activity } from '../../activities/activity';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import { ActivityTypes } from '../../activities/activity.types';
+import { Creator } from '../../creators/creator';
+import { DataStartEvent } from '../../data/data.start-event';
+import { DataStopEvent } from '../../data/data.stop-event';
+import type { NativeSample } from '../../streams/native-stream';
+import { Stream } from '../../streams/stream';
+import { isNativeStream } from '../../streams/stream-internal';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { ActivityUtilities } from './activity.utilities';
+
+const make = (seconds: number, altitudeSmooth = false) => new Activity(new Date(0), new Date(seconds * 1000),
+  ActivityTypes.Running, new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: false,
+    streams: { smooth: { altitudeSmooth, grade: true, gradeSmooth: true } } }));
+
+const generate = (activity: Activity) => ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+
+const samples = (activity: Activity, type: string): readonly NativeSample[] => {
+  const stream = activity.getStream(type);
+
+  if (!isNativeStream(stream)) throw new Error('Expected native stream');
+
+  return stream.getSamples();
+};
+
+const grade = (activity: Activity, type = 'Grade') => samples(activity, type).map(sample => [sample.time, sample.value,
+  sample.evidence?.interval?.durationMs, sample.evidence?.interval?.direction, sample.origin]);
+
+const reopen = (activity: Activity, includeTypes?: string[]): Activity => {
+  const result = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())),
+    includeTypes ? new ActivityParsingOptions({ streams: { includeTypes } }) : undefined);
+
+  if (!(result instanceof Activity)) throw new Error('Expected activity');
+
+  return result;
+};
+
+const counter = (seconds: number) => Array.from({ length: seconds + 1 }, (_, index) => ({ time: index * 1000, value: 100 + 3 * index }));
+const heights = (seconds: number) => counter(seconds).map(({ time }, index) => ({ time, value: 130 + Math.sin(index / 2) * 7 }));
+
+it('selects actual nearest paired terrain rows, preferring exact distance matches on a tie', () => {
+  const activity = make(4);
+  const times = [0, 1125, 2125, 4000];
+
+  const rows = [...times.map(time => ({ time, value: 100 + time * .0003 })), { time: 875, value: 900 }, { time: 1875, value: -90 }]
+    .sort((left, right) => left.time - right.time);
+
+  activity.addStream(Stream.fromSamples('Distance', times.map(time => ({ time, value: time * .003 }))));
+  activity.addStream(Stream.fromSamples('Altitude', rows));
+  const originals = samples(activity, 'Altitude');
+
+  generate(activity);
+  const expected = [[0, 10, 1125, 'starting', 'calculated'], [1125, 10, 1000, 'starting', 'calculated'], [2125, 10, 1875, 'starting', 'calculated']];
+
+  for (const result of [activity, reopen(activity)]) {
+    expect(grade(result)).toEqual(expected);
+    expect(samples(result, 'Altitude')).toEqual(originals);
+  }
+});
+
+it.each(['altitude', 'distance', 'pause'])('resets the terrain look-ahead across a %s interruption', kind => {
+  const activity = make(7);
+  const distance = counter(7), altitude = counter(7).map(({ time }, index) => ({ time, value: index < 3 ? 100 + index * .3 : 200 - index * .6 }));
+
+  if (kind === 'altitude') altitude[3].value = NaN;
+
+  if (kind === 'distance') distance[3].value = NaN;
+
+  if (kind === 'pause') {
+    activity.addEvent(new DataStopEvent(2.5));
+    activity.addEvent(new DataStartEvent(3.5));
+  }
+
+  activity.addStream(Stream.fromSamples('Distance', distance));
+  activity.addStream(Stream.fromSamples('Altitude', altitude));
+  generate(activity);
+  const expected = [[0, 10], [1000, 10], [4000, -20], [5000, -20], [6000, -20]];
+
+  for (const result of [activity, reopen(activity)]) {
+    expect(grade(result).map(row => row.slice(0, 2))).toEqual(expected);
+    expect(grade(result, 'Grade Smooth').map(row => row.slice(0, 2))).toEqual(expected);
+  }
+});
+
+it('uses verified acquisition positions without changing the displayed clock', () => {
+  const exact = make(8), coarse = make(8);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 4 } };
+  const rows = Array.from({ length: 33 }, (_, index) => ({ time: index * 250, value: 150 + Math.sin(index / 8) }));
+
+  for (const activity of [exact, coarse]) {
+    activity.addStream(Stream.fromSamples('Distance', counter(8)));
+    activity.addStream(Stream.fromSamples('Altitude', activity === exact ? rows : rows.map((row, index) => ({ ...row,
+      time: Math.round(row.time / 1000) * 1000, evidence: { acquisitionPosition: index } })), activity === exact ? undefined : timing));
+    generate(activity);
+  }
+
+  expect(grade(coarse)).toEqual(grade(exact));
+  expect(samples(reopen(coarse), 'Altitude').map(row => row.time)).toEqual(rows.map(row => Math.round(row.time / 1000) * 1000));
+});
+
+it('regenerates cropped terrain from retained native altitude, including a selected smoothing clone', () => {
+  const full = make(12, true);
+  full.addStream(Stream.fromSamples('Distance', counter(12)));
+  full.addStream(Stream.fromSamples('Altitude', heights(12)));
+  generate(full);
+  const selected = reopen(full, ['Distance', 'Altitude Smooth', 'Grade', 'Grade Smooth']);
+  const fresh = make(8, true);
+  fresh.addStream(Stream.fromSamples('Distance', counter(12).slice(2, 11).map(row => ({ ...row, time: row.time - 2000 }))));
+  fresh.addStream(Stream.fromSamples('Altitude', heights(12).slice(2, 11).map(row => ({ ...row, time: row.time - 2000 }))));
+  generate(fresh);
+
+  expect(samples(selected, 'Altitude Smooth').map(row => row.value)).toEqual(samples(full, 'Altitude').map(row => row.value));
+
+  for (const result of [full, selected]) {
+    result.cropPrecise({ start: 2000, end: 10000 });
+    expect(grade(result)).toEqual(grade(fresh));
+    expect(grade(reopen(result), 'Grade Smooth')).toEqual(grade(fresh, 'Grade Smooth'));
+  }
+});
+
+it('keeps independently supplied smooth altitude and grade authoritative', () => {
+  const activity = make(8, true);
+  activity.addStream(Stream.fromSamples('Distance', counter(8)));
+  activity.addStream(Stream.fromSamples('Altitude', heights(8)));
+  activity.addStream(Stream.fromSamples('Altitude Smooth', counter(8).map(row => ({ time: row.time, value: row.value / 10 }))));
+  generate(activity);
+  expect(grade(activity).map(row => row[1])).toEqual(Array(8).fill(10));
+
+  const supplied = Stream.fromSamples('Grade', [{ time: 2000, value: 17 }, { time: 4000, value: 42 }]);
+  activity.editAndRecalculate(() => {
+    activity.removeStream('Grade');
+    activity.addStream(supplied);
+  });
+  activity.cropPrecise({ start: 1000, end: 7000 });
+  expect(samples(reopen(activity), 'Grade').map(row => [row.time, row.value])).toEqual([[1000, 17], [3000, 42]]);
+});
+
+it('uses the receiving clock and timer on a fractional partial transfer', () => {
+  const source = make(8, true);
+  source.addStream(Stream.fromSamples('Distance', counter(8)));
+  source.addStream(Stream.fromSamples('Altitude', heights(8)));
+  generate(source);
+  const target = make(12, true), fresh = make(12, true);
+
+  for (const activity of [target, fresh]) {
+    activity.addEvent(new DataStopEvent(4));
+    activity.addEvent(new DataStartEvent(5));
+  }
+
+  target.transferStreamsFrom(reopen(source), { alignment: { offsetMs: 2000.125 } });
+  fresh.addStream(Stream.fromSamples('Distance', counter(8).map(row => ({ ...row, time: row.time + 2000.125 }))));
+  fresh.addStream(Stream.fromSamples('Altitude', heights(8).map(row => ({ ...row, time: row.time + 2000.125 }))));
+  generate(fresh);
+  expect(grade(reopen(target))).toEqual(grade(fresh));
+});
+
+it('rejects an affected retained terrain edit when an original source is unavailable', () => {
+  const source = make(8, true);
+  source.addStream(Stream.fromSamples('Distance', counter(8)));
+  source.addStream(Stream.fromSamples('Altitude', heights(8)));
+  generate(source);
+  const selected = reopen(source, ['Grade', 'Distance']);
+  const before = selected.toJSON();
+
+  expect(() => selected.editAndRecalculate(() => {
+    selected.addEvent(new DataStopEvent(2));
+    selected.addEvent(new DataStartEvent(3));
+  })).toThrow(/terrain support requires/);
+  expect(selected.toJSON()).toEqual(before);
+});
+
+it('tests retained explicit altitude support against its original anchor after clock refinement', () => {
+  const activity = make(6);
+  const timing = { timestampPrecisionMs: 1000, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 2 } };
+
+  const rows = Array.from({ length: 12 }, (_, index) => ({ time: Math.round((index + 1) / 2) * 1000,
+    value: 100 + (index + 1) * .15, evidence: { acquisitionPosition: index + 1, interval: { direction: 'ending' as const, durationMs: 500 } } }));
+
+  activity.addStream(Stream.fromSamples('Distance', counter(6)));
+  activity.addStream(Stream.fromSamples('Altitude', rows, timing));
+  generate(activity);
+  activity.cropPrecise({ start: 250, end: 5750 });
+
+  const grades = grade(reopen(activity));
+
+  expect(grades[0]).toEqual([250, 10, 500, 'starting', 'calculated']);
+  expect(grades.every(row => row[1] === 10)).toBe(true);
+  const last = grades[grades.length - 1];
+
+  expect(Number(last[0]) + Number(last[2])).toBeLessThanOrEqual(5250);
+});

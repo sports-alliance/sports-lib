@@ -109,6 +109,26 @@ export function speedFromDistance(activity: ActivityInterface, distance: readonl
   return createSupportedStream(DataSpeed.type, values, from, to);
 }
 
+/** One slope and smoothing policy for each uninterrupted terrain section. */
+export function visitTerrainGrade(points: readonly { distance: number; altitude: number }[], visit: (index: number, grade: number, smooth: number) => void): void {
+  const filter = new KalmanFilter({ R: 0.01, Q: 0.5 });
+  let ahead = 0;
+
+  for (let index = 0; index < points.length - 1; index++) {
+    const point = points[index];
+    ahead = Math.max(ahead, index + 1);
+
+    while (ahead < points.length - 1 && points[ahead].distance < point.distance + LOOK_AHEAD_IN_METERS) ahead++;
+    const delta = points[ahead].distance - point.distance;
+
+    // Repeated cumulative readings can still have slope over the look-ahead.
+    if (!(delta > 0)) continue;
+    const value = Math.round(Math.max(-CLAMP, Math.min(CLAMP, 100 * (points[ahead].altitude - point.altitude) / delta)) * 10) / 10;
+
+    visit(index, value, filter.filter(value));
+  }
+}
+
 /** Activity-only grade: paired observations, bounded look-ahead, and no carry-forward.
  * Route grade deliberately retains its separate, untimed geometry contract.
  */
@@ -124,32 +144,14 @@ export function gradeFromDistance(
   const from = Array(size).fill(NaN),
     to = Array(size).fill(NaN);
   const flush = (points: number[]) => {
-    const filter = new KalmanFilter({ R: 0.01, Q: 0.5 });
-    let ahead = 0;
-    for (let p = 0; p < points.length - 1; p++) {
+    visitTerrainGrade(points.map(index => ({ distance: distance[index]!, altitude: altitude[index]! })), (p, value, adjusted) => {
       const index = points[p];
-      ahead = Math.max(ahead, p + 1);
-      while (
-        ahead < points.length - 1 &&
-        (distance[points[ahead]] as number) < (distance[index] as number) + LOOK_AHEAD_IN_METERS
-      )
-        ahead++;
-      const delta = (distance[points[ahead]] as number) - (distance[index] as number);
-      // Quantized recorded distance may repeat while recorded speed is positive.
-      // The existing look-ahead, rather than the immediate next reading, establishes slope.
-      if (!(delta > 0)) continue;
-      const value =
-        Math.round(
-          Math.max(
-            -CLAMP,
-            Math.min(CLAMP, (100 * ((altitude[points[ahead]] as number) - (altitude[index] as number))) / delta)
-          ) * 10
-        ) / 10;
+
       grade[index] = value;
-      smoothed[index] = filter.filter(value);
+      smoothed[index] = adjusted;
       from[index] = index;
       to[index] = points[p + 1];
-    }
+    });
   };
   for (const segment of activeDistanceSegments(activity)) {
     let points: number[] = [],

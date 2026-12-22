@@ -175,7 +175,6 @@ import {
   convertSwimPaceToSwimPacePer100Yard,
   isNumber,
   isNumberOrString,
-  medianFilter,
   standardDeviation
 } from './helpers';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
@@ -331,7 +330,7 @@ import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCa
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
-import { LowPassFilter } from './grade-calculator/low-pass-filter';
+import { nativeGradeFromDistance, nativeTerrainInputs, smoothTerrainAltitude } from './native-terrain';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
@@ -394,9 +393,6 @@ import {
 import KalmanFilter from 'kalmanjs';
 
 /* Configure filtering values */
-// Altitude stream
-const ALTITUDE_SPIKES_FILTER_WIN = 3;
-
 // Fix abnormal streams
 const SPEED_STREAM_STD_DEV_THRESHOLD_DEFAULT = 25 / 3.6; // Kph to mps
 const SPEED_STREAM_STD_DEV_THRESHOLD_MAP = new Map<ActivityTypeGroup, number>([
@@ -3638,18 +3634,27 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false, geographicPolicy: GeographicSmoothing = prepareGeographicCalculation(activity)): NativeDistanceRecording | null {
+    const gradeRequested = !ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type) &&
+      !!activity.parseOptions?.streams?.smooth?.grade && !activity.hasStreamData(DataGrade.type);
+
+    const terrain = gradeRequested ? nativeTerrainInputs(activity) : undefined;
+
     // Create derived primitive streams which will be needed for others streams & stats computations
     this.createDerivedStreams(activity);
 
-    // Keep the original altitude support for distance/grade pairing. Generic display
-    // fill replaces its array below; it must not manufacture measured terrain pairs.
-    const gradeAltitudeType = activity.hasStreamData(DataAltitudeSmooth.type) ? DataAltitudeSmooth.type : DataAltitude.type;
-    const gradeAltitude = activity.hasStreamData(gradeAltitudeType) ? unfilledGrid(activity.getStream(gradeAltitudeType)).slice() : [];
+    // The legacy grid path must capture unfilled values before display fill.
+    let gradeAltitude: (number | null)[] = [];
+
+    if (gradeRequested && !terrain) {
+      const type = activity.hasStreamData(DataAltitudeSmooth.type) ? DataAltitudeSmooth.type : DataAltitude.type;
+
+      if (activity.hasStreamData(type)) gradeAltitude = unfilledGrid(activity.getStream(type)).slice();
+    }
 
     // Fill supported non-distance display streams.
     this.addMissingDataToStreams(activity);
 
-    const movement = generateNativeMovement(activity, needDistance, geographicPolicy);
+    const movement = generateNativeMovement(activity, needDistance || !!terrain && !terrain.legacyDistance, geographicPolicy);
     const coordinates = activity.hasStreamData(DataLatitudeDegrees.type) && activity.hasStreamData(DataLongitudeDegrees.type);
     const recordedDistance = activity.hasStreamData(DataDistance.type) ? activity.getStream(DataDistance.type) : undefined;
 
@@ -3686,15 +3691,17 @@ export class ActivityUtilities {
     }
 
     // Check if we can get a grade stream
-    if (
-      !ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type) &&
-      activity.parseOptions?.streams?.smooth?.grade &&
-      !activity.hasStreamData(DataGrade.type) &&
-      this.canGenerateDerivedStream(activity, DataGrade.type)
-    ) {
-      gradeFromDistance(activity, filteredGrid(activity.getStream(DataDistance.type)), gradeAltitude,
-        !!activity.parseOptions?.streams?.smooth?.gradeSmooth && !activity.hasStreamData(DataGradeSmooth.type))
-        .forEach(stream => activity.addStream(stream));
+    if (gradeRequested && this.canGenerateDerivedStream(activity, DataGrade.type)) {
+      const smoothGrade = !!activity.parseOptions?.streams?.smooth?.gradeSmooth && !activity.hasStreamData(DataGradeSmooth.type);
+      const distanceStream = activity.getStream(DataDistance.type);
+
+      if (terrain) {
+        const distance = terrain.legacyDistance ? null : movement.distance ?? nativeDistanceRecording(activity);
+
+        activity.addStreams(nativeGradeFromDistance(activity, terrain, distance, smoothGrade));
+      } else {
+        activity.addStreams(gradeFromDistance(activity, filteredGrid(distanceStream), gradeAltitude, smoothGrade));
+      }
     }
 
     // Get a grade adjusted speed (applies to running and cycling-like activity groups)
@@ -3857,11 +3864,7 @@ export class ActivityUtilities {
       this.cloneStream(activity, DataAltitude.type, DataAltitudeSmooth.type);
 
       // Remove spiky data altitudes
-      this.shapeStream(DataAltitudeSmooth.type, activity, squashedAltData => {
-        squashedAltData = medianFilter(squashedAltData, ALTITUDE_SPIKES_FILTER_WIN); // Remove data spikes
-        squashedAltData = LowPassFilter.smooth(squashedAltData) as number[]; // Remove too high altitude frequencies
-        return squashedAltData;
-      });
+      this.shapeStream(DataAltitudeSmooth.type, activity, smoothTerrainAltitude);
     }
     return activity;
   }

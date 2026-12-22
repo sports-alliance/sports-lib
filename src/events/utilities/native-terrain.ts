@@ -1,0 +1,190 @@
+import type { ActivityInterface } from '../../activities/activity.interface';
+import { isGeneratedActivityStream } from '../../activities/activity-editing';
+import { activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { compatibilityGridLength, recordingTimeline } from '../../activities/activity-recording-timeline';
+import { DataAltitude } from '../../data/data.altitude';
+import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
+import { DataDistance } from '../../data/data.distance';
+import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
+import { DataGrade } from '../../data/data.grade';
+import { DataGradeSmooth } from '../../data/data.grade-smooth';
+import type { NativeSample } from '../../streams/native-stream';
+import { Stream } from '../../streams/stream';
+import { explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
+import { isNativeStream, projectIntervalSupport } from '../../streams/stream-internal';
+import { medianFilter } from './helpers';
+import { LowPassFilter } from './grade-calculator/low-pass-filter';
+import { visitTerrainGrade } from './distance-intervals';
+import { CompensatedSum } from './compensated-sum';
+import { inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
+import { continuousMovement, cumulativeSteps, movementEndpoints, type NativeDistanceRecording } from './native-movement-intervals';
+import { nativeMovementRecording, sourceExtents, withinSource, type NativeMovementStream } from './native-movement-clock';
+import type { Endpoint } from './native-coordinate-rows';
+
+export function smoothTerrainAltitude(values: number[]): number[] {
+  // SAFETY: Both filters preserve finite numeric entries without introducing nulls.
+  return LowPassFilter.smooth(medianFilter(values, 3)) as number[];
+}
+
+interface TerrainInputs {
+  source: NativeMovementStream;
+  smooth: boolean;
+  legacyDistance?: NativeMovementStream;
+}
+
+/** A supplied smoothing stream retains authority. A library-owned smoothing
+ * stream keeps its native original observations independently of its display
+ * transform, including when those originals are retained only in the clone. */
+export function nativeTerrainInputs(activity: ActivityInterface): TerrainInputs | undefined {
+  const streams = activity.getAllStreams();
+  const smooth = streams.find(stream => stream.type === DataAltitudeSmooth.type);
+  const generated = !!smooth && isGeneratedActivityStream(activity, smooth.type);
+  const raw = streams.find(stream => stream.type === DataAltitude.type);
+  const source = smooth && !generated ? smooth : raw ?? smooth;
+  const distance = streams.find(stream => stream.type === DataDistance.type);
+
+  const nativeDistance = distance ? !!nativeMovementRecording(distance) : [DataLatitudeDegrees.type, DataLongitudeDegrees.type].every(type =>
+    nativeMovementRecording(streams.find(stream => stream.type === type)));
+
+  // Grid-only inputs keep the historical grid calculation. In a mixed
+  // recording an owned legacy stream still has its original one-second clock.
+  if (!source || !isNativeStream(source) || distance && !isNativeStream(distance) ||
+    !nativeDistance && !nativeMovementRecording(source)) return undefined;
+
+  if (!distance && !nativeDistance) return undefined;
+
+  return { source, smooth: generated || !smooth && !!activity.parseOptions?.streams?.smooth?.altitudeSmooth,
+    legacyDistance: distance && !nativeDistance ? distance : undefined };
+}
+
+interface TerrainPair {
+  time: number;
+  distance: number;
+  altitude: number;
+  tick: number;
+  deviation: number;
+  exact: boolean;
+  id: NativeSample['id'];
+}
+
+function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDistanceRecording, visit: (pairs: TerrainPair[]) => void): void {
+  const { steps, bounds } = distance;
+  const timing = altitude.getNativeTimingEvidence(), extents = sourceExtents(timing);
+  const discontinuities = timing?.discontinuities ?? [];
+  const gaps = mergeRecordingWindows([...discontinuities]), interiors = recordingGapInteriors(discontinuities);
+  const points = movementEndpoints(altitude), extent = [bounds];
+  let pairs: TerrainPair[] = [], previous: Endpoint | undefined, stepIndex = 0, sum = new CompensatedSum();
+
+  const flush = () => {
+    if (pairs.length > 1) visit(pairs);
+    pairs = [];
+  };
+
+  const advance = () => {
+    const previousStep = steps[stepIndex++];
+    sum.add(previousStep.meters);
+    const next = steps[stepIndex];
+
+    if (next && (next.breakBefore || next.start !== previousStep.end)) {
+      flush();
+      sum = new CompensatedSum();
+    }
+  };
+
+  const pair = (point: Endpoint, value: number) => {
+    const step = steps[stepIndex];
+    const time = point.time, elapsed = shiftRecordingTime(time, -bounds.start), tick = Math.round(elapsed / 1000);
+    const fraction = shiftRecordingTime(time, -step.start) / shiftRecordingTime(step.end, -step.start);
+
+    const candidate: TerrainPair = { time, distance: sum.value + fraction * step.meters, altitude: value, tick,
+      deviation: Math.abs(shiftRecordingTime(elapsed, -tick * 1000)), exact: time === step.start || time === step.end, id: point.sample.id };
+
+    const last = pairs[pairs.length - 1];
+
+    if (!last || last.tick !== tick) pairs.push(candidate);
+    else if (candidate.deviation < last.deviation || candidate.deviation === last.deviation && candidate.exact && !last.exact)
+      pairs[pairs.length - 1] = candidate;
+  };
+
+  for (const [index, point] of points.entries()) {
+    const { sample, time } = point;
+    const value = sample.value;
+    const interval = sample.evidence?.interval?.support && explicitMeasurementBounds({ time: sample.rawTime ?? time, evidence: sample.evidence });
+
+    if (sample.validity !== 'valid' || sample.origin === 'repaired' || value === null || !Number.isFinite(value) ||
+      inRecordingGapInterior(interiors, time) || !withinSource(time, sample, timing, extents) || interval && (time < interval.start || time > interval.end)) {
+      flush();
+      previous = undefined;
+      continue;
+    }
+
+    if (previous && !continuousMovement(previous, point, extent, gaps)) flush();
+    previous = point;
+
+    while (stepIndex < steps.length && steps[stepIndex].end < time) advance();
+    const step = steps[stepIndex];
+
+    if (!step || time < step.start) {
+      flush();
+      continue;
+    }
+
+    pair(point, value);
+
+    // At a shared section endpoint the closing observation can also anchor the
+    // next section. A separately supplied tied observation owns that opening.
+    const next = steps[stepIndex + 1];
+
+    if (time === step.end && next?.breakBefore && next.start === time) {
+      advance();
+
+      if (points[index + 1]?.time !== time) pair(point, value);
+    }
+  }
+
+  flush();
+}
+
+/** Paired terrain is a calculation view on the original clock. Its values
+ * own only the interval ending at the next selected observation. */
+export function nativeGradeFromDistance(activity: ActivityInterface, altitude: TerrainInputs,
+  nativeDistance: NativeDistanceRecording | null, smoothGrade: boolean): Stream[] {
+  const bounds = recordingTimeline(activity);
+
+  const distance = altitude.legacyDistance ? { steps: cumulativeSteps(altitude.legacyDistance, activeRecordingSegments(activity)).steps, bounds, geographic: false } :
+    nativeDistance ?? { steps: [], bounds, geographic: false };
+
+  const raw: NativeSample[] = [], smooth: NativeSample[] = [];
+
+  visitTerrainPairs(altitude.source, distance, pairs => {
+    if (altitude.smooth) {
+      const heights = smoothTerrainAltitude(pairs.map(point => point.altitude));
+
+      for (let index = 0; index < pairs.length; index++) pairs[index].altitude = heights[index];
+    }
+
+    visitTerrainGrade(pairs, (index, grade, filtered) => {
+      const { time, id } = pairs[index];
+
+      const sample: NativeSample = { id, time, value: grade, validity: 'valid', origin: 'calculated',
+        evidence: { interval: { direction: 'starting', durationMs: shiftRecordingTime(pairs[index + 1].time, -time) } } };
+
+      raw.push(sample);
+
+      if (smoothGrade) smooth.push({ ...sample, value: filtered });
+    });
+  });
+
+  const length = compatibilityGridLength(activity.startDate, activity.endDate);
+  const projectionEnd = Math.max(distance.bounds.end + 1, +activity.endDate - +activity.startDate + 1);
+
+  const create = (type: string, samples: NativeSample[]) => Stream.fromImportedSamples(type, samples,
+    { activityBounds: distance.bounds }, length, undefined, undefined, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
+
+  const streams = [create(DataGrade.type, raw)];
+
+  if (smoothGrade) streams.push(create(DataGradeSmooth.type, smooth));
+
+  return streams;
+}

@@ -18,6 +18,10 @@ import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataDistance } from '../data/data.distance';
+import { DataAltitude } from '../data/data.altitude';
+import { DataAltitudeSmooth } from '../data/data.altitude-smooth';
+import { DataGrade } from '../data/data.grade';
+import { DataGradeSmooth } from '../data/data.grade-smooth';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DataSpeed } from '../data/data.speed';
 import { DataActiveLap } from '../data/data-active-lap';
@@ -481,6 +485,21 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const retainMovement = movement.families.flatMap(item => item.retain ? [item.family] : []);
   const separateMovingTime = owner.movement?.sources?.has(DataMovingTime.type);
   const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]));
+
+  // Native terrain is filtered over its original section. A retained derived
+  // recording cannot be recomputed after an input edit using detached sources.
+  if ([DataGrade.type, DataGradeSmooth.type].some(type => owner.generatedStreams.has(type) && affected.types.has(type) &&
+    !sourceChanges.has(type) && activity.getAllStreams().some(stream => stream.type === type && hasNativeRecording(stream)))) {
+    const altitudeInputs = [DataAltitude.type, DataAltitudeSmooth.type];
+    const distanceInputs = [DataDistance.type, DataLatitudeDegrees.type, DataLongitudeDegrees.type];
+    const hasAltitude = altitudeInputs.some(type => attached.has(type));
+    const hasDistance = attached.has(DataDistance.type) || attached.has(DataLatitudeDegrees.type) && attached.has(DataLongitudeDegrees.type);
+
+    const disposingInput = !hasAltitude && altitudeInputs.some(type => sourceChanges.has(type)) ||
+      !hasDistance && distanceInputs.some(type => sourceChanges.has(type) && !attached.has(type));
+
+    if ((!hasAltitude || !hasDistance) && !disposingInput) throw new RangeError('Changing terrain support requires the original altitude and distance recording');
+  }
 
   owner.movement = editedMovementOwnership(owner, movement, attached, sourceChanges, before);
 

@@ -3,13 +3,13 @@ import type { StreamInterface } from './stream.interface';
 
 /** Internal transaction callbacks shared across the two public module formats. */
 export const streamSnapshot = Symbol.for('@sports-alliance/sports-lib/stream-edit-snapshot');
+export const streamGeneratedGrid = Symbol.for('@sports-alliance/sports-lib/stream-generated-grid');
 export const membershipSnapshot = Symbol.for('@sports-alliance/sports-lib/membership-edit-snapshot');
 export const replaceStreamAttachment = Symbol.for('@sports-alliance/sports-lib/replace-stream-attachment');
 
 export interface RecordingOwner {
   activity(): object | undefined;
   changed(type: string): void;
-  isGenerated?(type: string): boolean;
 }
 
 export interface EditJournal {
@@ -67,10 +67,10 @@ export function watchRecording(stream: StreamInterface, owner?: RecordingOwner):
   else shared.owners.delete(stream);
 }
 
-/** Unedited legacy conversions retain generation authority through their
- * owning activity without expanding their one-second storage. */
-export function recordingGeneratedByOwner(stream: StreamInterface): boolean {
-  return shared.owners.get(stream)?.isGenerated?.(stream.type) === true;
+/** Capture generated origin on the actual library recording, independently
+ * of any later attachment or activity ownership decision. */
+export function markGeneratedGrid(stream: StreamInterface): void {
+  if (streamGeneratedGrid in stream && stream[streamGeneratedGrid] instanceof Function) stream[streamGeneratedGrid]();
 }
 
 /** Cross-activity mutations inside an activity transaction are rejected before writes. */

@@ -85,7 +85,7 @@ function nativeStreamValueCount(stream: StreamJSONInterface): number {
   let count = stream.data.length;
 
   for (const array of [stream.sampleTimes, stream.recording?.observations?.timestamps, stream.recording?.observations?.overrides,
-    stream.recording?.reservedIds, stream.recording?.holes, stream.recording?.nonFinite, stream.recording?.projection?.source?.data,
+    stream.recording?.reservedIds, stream.recording?.calculatedGridEdits, stream.recording?.holes, stream.recording?.nonFinite, stream.recording?.projection?.source?.data,
     stream.recording?.projection?.transform?.data, stream.recording?.projection?.source?.holes, stream.recording?.projection?.transform?.holes,
     stream.recording?.projection?.source?.nonFinite, stream.recording?.projection?.transform?.nonFinite, stream.intervalSupport?.durations,
     stream.recording?.timing?.counterObservations, stream.recording?.timing?.fractionalCadence, stream.recording?.timing?.compressedPowerCounters,
@@ -179,6 +179,19 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
   for (const stream of streams) {
     count += nativeStreamValueCount(stream);
+    const edits = stream.recording?.calculatedGridEdits;
+
+    if (edits?.length) {
+      if (recording.calculationState?.generatedStreams.includes(stream.type)) throw new RangeError('Edited native calculated grid cannot be a generated stream');
+
+      const nonFinite = new Set(stream.recording?.nonFinite?.map(tag => tag.index));
+
+      for (const index of edits) {
+        requireJSONIndex(index, stream.data.length);
+
+        if (stream.data[index] == null && !nonFinite.has(index)) throw new RangeError('Invalid native calculated grid edit');
+      }
+    }
 
     if (count > MAX_EVENT_RECORDING_VALUES) throw new RangeError('Oversized native activity recording');
   }

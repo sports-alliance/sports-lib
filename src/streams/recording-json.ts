@@ -59,7 +59,7 @@ export interface StreamRecordingJSON {
   holes?: number[];
   nextEditId?: number;
   reservedIds?: SampleId[];
-  /** Sparse edited indices of a formerly library-generated regular grid. */
+  /** Origin of a library-generated regular grid, with sparse explicitly edited indices. */
   calculatedGridEdits?: number[];
   projection?: StreamProjectionJSON;
   nullBeatIsInvalid?: true;
@@ -380,7 +380,7 @@ export function validateRecordingJSON(recording: StreamRecordingJSON): void {
   if (recording.calculatedGridEdits !== undefined) {
     requireJSONArray(recording.calculatedGridEdits);
 
-    if (recording.kind !== 'grid' || !recording.revision || !recording.calculatedGridEdits.length ||
+    if (recording.kind !== 'grid' || recording.calculatedGridEdits.length > recording.revision ||
       new Set(recording.calculatedGridEdits).size !== recording.calculatedGridEdits.length) throw new RangeError('Invalid native calculated grid edits');
   }
 

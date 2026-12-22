@@ -29,11 +29,13 @@ import { compatibilityCell, copyGrid, matchesProjectedIntervalSupport, projectIn
 import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
 import type { ActivityCalculationEvidence, ConfirmedPaceExclusion } from '../activities/activity-calculation-evidence';
 import type { SuuntoHeartRateSelectionJSON } from '../activities/activity-editing';
-import { afterRecordingEdit, beforeRecordingEdit, recordingGeneratedByOwner, streamSnapshot } from './recording-edits';
+import { afterRecordingEdit, beforeRecordingEdit, streamGeneratedGrid, streamSnapshot } from './recording-edits';
 import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
 
 /** The concrete built-in native factory result, including independently cloned recordings. */
 export type NativeStream = { clone(type?: string): NativeStream } & NativeStreamInterface & Stream;
+
+const uneditedCalculatedGrid: ReadonlySet<number> = new Set<number>();
 
 export class Stream implements StreamInterface {
   public readonly type: string;
@@ -210,7 +212,7 @@ export class Stream implements StreamInterface {
 
     const start = Math.max(0, Math.ceil((range?.start ?? 0) / 1000));
     const end = Math.min(this.data.length, Math.ceil((range?.end ?? this.data.length * 1000) / 1000));
-    const calculated = !!this.calculatedGridEdits || !!this.intervalSupport || recordingGeneratedByOwner(this);
+    const calculated = !!this.calculatedGridEdits || !!this.intervalSupport;
 
     for (let index = start; index < end; index++) {
       const value = this.data[index];
@@ -766,7 +768,7 @@ export class Stream implements StreamInterface {
         this.dataProtected = false;
       }
 
-      if (this.calculatedGridEdits || recordingGeneratedByOwner(this)) this.calculatedGridEdits = new Set([...this.calculatedGridEdits ?? [], index]);
+      if (this.calculatedGridEdits) this.calculatedGridEdits = new Set([...this.calculatedGridEdits, index]);
       this.data[index] = value;
       this.recordingChanged();
     } catch (error) {
@@ -790,6 +792,15 @@ export class Stream implements StreamInterface {
     if (restoreHRZero && this.native) this.applyHeartRateZeroProjection();
 
     afterRecordingEdit(this);
+  }
+
+  /** @internal Generated regular grids share an empty origin witness until edited. */
+  [streamGeneratedGrid](): void {
+    if (this.hasNativeObservations()) return;
+
+    if (this.calculatedGridEdits?.size) throw new RangeError('Edited native calculated grid cannot be a generated stream');
+
+    this.calculatedGridEdits ??= uneditedCalculatedGrid;
   }
 
   /** @internal Snapshot references independently of their subsequently prepared replacements. */
@@ -973,7 +984,7 @@ export class Stream implements StreamInterface {
         if (this.data[index] === null || this.data[index] === undefined) throw new RangeError('Invalid native calculated grid edit');
       }
 
-      this.calculatedGridEdits = new Set(recording.calculatedGridEdits);
+      this.calculatedGridEdits = recording.calculatedGridEdits.length ? new Set(recording.calculatedGridEdits) : uneditedCalculatedGrid;
     }
 
     const projection = recording.projection;

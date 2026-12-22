@@ -331,6 +331,7 @@ import { normalizeActivityMetricSemanticsForActivity } from '../../activities/ac
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
 import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, smoothTerrainAltitude, terrainGradeEnabled } from './native-terrain';
+import { markGeneratedGrid } from '../../streams/recording-edits';
 import { nativeAdjustedSpeedFromGrade, nativeTerrainTimings, terrainSummaries } from './native-terrain-overlap';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
@@ -3587,6 +3588,8 @@ export class ActivityUtilities {
       if (existingStreamTypes.has(stream.type) || generatedStreamsByType.has(stream.type)) {
         return;
       }
+
+      markGeneratedGrid(stream);
       generatedStreamsByType.set(stream.type, stream);
     });
 
@@ -3610,20 +3613,20 @@ export class ActivityUtilities {
           const unitGroup = DynamicDataLoader.dataTypeUnitGroups[baseDataType];
           const convert = unitGroup[unitBasedDataType].bind(unitGroup);
 
-          generatedStreamsByType.set(
+          const converted = new Stream(
             unitBasedDataType,
-            new Stream(
-              unitBasedDataType,
-              filteredGrid(baseStream).map(dataValue => {
-                if (!isNumber(dataValue)) {
-                  return null;
-                }
+            filteredGrid(baseStream).map(dataValue => {
+              if (!isNumber(dataValue)) {
+                return null;
+              }
 
-                // SAFETY: isNumber verified the numeric conversion input.
-                return convert(<number>dataValue);
-              })
-            )
+              // SAFETY: isNumber verified the numeric conversion input.
+              return convert(<number>dataValue);
+            })
           );
+
+          markGeneratedGrid(converted);
+          generatedStreamsByType.set(unitBasedDataType, converted);
         });
     });
 

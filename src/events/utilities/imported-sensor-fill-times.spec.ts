@@ -285,7 +285,7 @@ it('retains sparse calculated grid origins across repeated independent compatibi
   if (!isInternalStream(pace)) throw new Error('Expected library stream');
   expect(pace.hasNativeObservations()).toBe(false);
   expect(pace.getSamples().map(sample => sample.origin)).toEqual(['calculated', 'calculated', 'calculated']);
-  expect(pace.toJSON({ format: 'native' }).recording?.calculatedGridEdits).toBeUndefined();
+  expect(pace.toJSON({ format: 'native' }).recording?.calculatedGridEdits).toEqual([]);
   activity.editAndRecalculate(() => pace.setDataAtIndex(3, 275.5));
   activity.editAndRecalculate(() => pace.setDataAtIndex(5, 280));
   expect(pace.hasNativeObservations()).toBe(false);
@@ -305,8 +305,75 @@ it('retains sparse calculated grid origins across repeated independent compatibi
   expect(restored.toJSON({ format: 'native' }).recording?.calculatedGridEdits).toBeUndefined();
   expect(restored.getSamples().map(sample => sample.origin)).toEqual(['unknown', 'unknown']);
   const forged = JSON.parse(JSON.stringify(pace.toJSON({ format: 'native' })));
-  forged.recording.calculatedGridEdits.push(999);
+  forged.recording.calculatedGridEdits[1] = 999;
   expect(() => EventImporterJSON.getStreamFromJSON(forged)).toThrow('Invalid native JSON index');
+});
+
+it.each(['grid', 'sample', 'replacement'])('starts a new source recording before a second %s edit in the same batch', edit => {
+  const type = 'Grade Adjusted Pace', original = adjustedDisplayActivity();
+  const batch = original.clone(), sequential = original.clone();
+  const values = [null, 251, null, 253, null, 255, null];
+  const replace = (activity: Activity) => activity.getStream(type).setData(values);
+
+  const change = (activity: Activity) => {
+    const stream = activity.getStream(type);
+
+    if (!isInternalStream(stream)) throw new Error('Expected library stream');
+
+    if (edit === 'grid') stream.setDataAtIndex(3, 277);
+    else if (edit === 'sample') stream.updateSample(3, 277);
+    else stream.replaceSamples(stream.getSamples().map(row => row.id === 3 ? { ...row, value: 277 } : row));
+  };
+
+  const before = batch.toJSON();
+  expect(() => batch.editAndRecalculate(() => {
+    replace(batch);
+    change(batch);
+    throw new Error('cancel');
+  })).toThrow('cancel');
+  expect(batch.toJSON()).toEqual(before);
+  batch.editAndRecalculate(() => {
+    replace(batch);
+    change(batch);
+  });
+  sequential.editAndRecalculate(() => replace(sequential));
+  sequential.editAndRecalculate(() => change(sequential));
+
+  const actual = batch.getStream(type), expected = sequential.getStream(type);
+
+  if (!isInternalStream(actual) || !isInternalStream(expected)) throw new Error('Expected library stream');
+  expect(actual.getSamples()).toEqual(expected.getSamples());
+  expect(actual.getSamples().map(row => row.origin)).not.toContain('calculated');
+  expect(batch.getStreamData(DataHeartRate.type)).toEqual(sequential.getStreamData(DataHeartRate.type));
+  expect(EventImporterJSON.getActivityFromJSON(batch.toJSON()).getStreamData(DataHeartRate.type)).toEqual(batch.getStreamData(DataHeartRate.type));
+});
+
+it('retains the calculated origin of standalone grid clones and recordings and rejects contradictory ownership', () => {
+  const activity = adjustedDisplayActivity(), type = 'Grade Adjusted Pace';
+  const pace = activity.getStream(type);
+
+  if (!isInternalStream(pace)) throw new Error('Expected library stream');
+
+  for (const stream of [pace.clone(), EventImporterJSON.getStreamFromJSON(JSON.parse(JSON.stringify(pace.toJSON({ format: 'native' }))))]) {
+    if (!isInternalStream(stream)) throw new Error('Expected library stream');
+    const target = new Activity(new Date(0), new Date(6000), ActivityTypes.Running, new Creator('Test'));
+    target.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: 0, value: 120 }, { time: 2000, value: 121 }, { time: 4000, value: 122 }]));
+    target.addStream(stream);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(target);
+    expect(stream.getSamples()).toEqual(pace.getSamples());
+    expect(target.getStreamData(DataHeartRate.type)).toEqual([120, null, 121, null, 122, null, null]);
+    expect(EventImporterJSON.getActivityFromJSON(target.toJSON()).getStreamData(DataHeartRate.type)).toEqual(target.getStreamData(DataHeartRate.type));
+  }
+
+  activity.editAndRecalculate(() => pace.setDataAtIndex(3, 277));
+  const contradicted = JSON.parse(JSON.stringify(activity.toJSON()));
+  contradicted.recording.calculationState.generatedStreams.push(type);
+  expect(() => EventImporterJSON.getActivityFromJSON(contradicted)).toThrow('Edited native calculated grid cannot be a generated stream');
+  expect(() => EventImporterJSON.getActivityFromJSON(contradicted, new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }))).toThrow('Edited native calculated grid cannot be a generated stream');
+  const impossible = JSON.parse(JSON.stringify(pace.toJSON({ format: 'native' })));
+  impossible.recording.calculatedGridEdits = [1, 3, 5];
+  impossible.recording.revision = 1;
+  expect(() => EventImporterJSON.getStreamFromJSON(impossible)).toThrow('Invalid native calculated grid edits');
 });
 
 it('keeps stale native reopening and live recalculation on the same edited source fill clock', () => {

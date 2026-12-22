@@ -39,7 +39,7 @@ import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { ActivityTypes } from './activity.types';
-import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal, type RecordingOwner } from '../streams/recording-edits';
+import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, recordingMovingTimeSource, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
@@ -377,7 +377,10 @@ export function trackActivityGeneration<T>(activity: ActivityInterface, work: ()
       const currentStreams = activity.getAllStreams();
 
       for (const stream of currentStreams) {
-        if (!streams.has(stream.type) || previouslyGenerated.has(stream.type) && streams.get(stream.type) !== stream) owner.generatedStreams.add(stream.type);
+        if (!streams.has(stream.type) || previouslyGenerated.has(stream.type) && streams.get(stream.type) !== stream) {
+          markGeneratedGrid(stream);
+          owner.generatedStreams.add(stream.type);
+        }
       }
 
       // Once regenerated from current measurements, the duration uses the
@@ -774,9 +777,12 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     if (!clone && pending) throw new RangeError(pending);
     const owner = state(target);
     retainInstructions(target, clone);
-    const incomingGenerated = new Set(target.getAllStreams().filter(stream => generated.has(stream.type)).map(stream => stream.type));
+    const streams = target.getAllStreams();
+    const incomingGenerated = new Set(streams.filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated, refreshFamilies, { wholeTransfer, movingSource });
     owner.generatedStreams = incomingGenerated;
+
+    for (const stream of streams) if (incomingGenerated.has(stream.type)) markGeneratedGrid(stream);
 
     if (clone || source === target) owner.summaryOnlySpeed = summaryOnlySpeed;
     owner.rrHeartRateSelected = selected;
@@ -831,7 +837,7 @@ export function attachEditingOwner(activity: ActivityInterface, stream: StreamIn
   let reference = ownerRefs.get(activity);
 
   if (!reference) {
-    reference = { activity: () => activity, changed: type => recordingEdited(activity, type), isGenerated: type => isGeneratedActivityStream(activity, type) };
+    reference = { activity: () => activity, changed: type => recordingEdited(activity, type) };
     ownerRefs.set(activity, reference);
   }
 
@@ -1327,10 +1333,13 @@ export function suuntoHeartRateSelectionToJSON(activity: ActivityInterface): Suu
 /** Display reconstruction uses the ownership of hydrated streams before
  * reproducible unit streams are rebuilt. Final restoration validates membership. */
 export function restoreGeneratedActivityStreamOwnership(activity: ActivityInterface, generated: readonly string[], allowMissing: boolean): ReadonlySet<string> {
-  const available = new Set(activity.getAllStreams().map(stream => stream.type));
+  const streams = activity.getAllStreams(), available = new Set(streams.map(stream => stream.type));
 
   if (!allowMissing && generated.some(type => !available.has(type))) throw new RangeError('Native generated stream has no corresponding recording');
-  state(activity).generatedStreams = new Set(generated.filter(type => available.has(type)));
+  const selected = new Set(generated.filter(type => available.has(type)));
+
+  for (const stream of streams) if (selected.has(stream.type)) markGeneratedGrid(stream);
+  state(activity).generatedStreams = selected;
 
   return available;
 }

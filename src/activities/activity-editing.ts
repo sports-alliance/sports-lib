@@ -1353,7 +1353,7 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
       storeCalculationEvidence(activity, aggregations?.length || evidence.powerCapacityWitness ? { aggregations, powerCapacityWitness: evidence.powerCapacityWitness } : undefined);
     }
 
-    for (const target of [activity, ...parents(activity)]) {
+    if (ownsPacePolicyScore(activity)) for (const target of [activity, ...parents(activity)]) {
       removeGeneratedStat(target, DataTrainingStressScore.type);
       removeGeneratedStat(target, DataTrainingStressScoreMethod.type);
     }

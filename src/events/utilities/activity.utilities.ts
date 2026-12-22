@@ -2823,7 +2823,7 @@ export class ActivityUtilities {
     if (functionalThresholdPace === null) return { result: null, reason: 'missing-pace-inputs' };
     const support = runningPaceSupport(activity, speedTiming);
 
-    if (!support?.intervals.length) return { result: null, reason: 'missing-pace-inputs' };
+    if (!support?.eligible) return { result: null, reason: 'missing-pace-inputs' };
     const scoring = resolvedScoringTiming(activity, support.timing.activeDurationMs);
 
     if (!(scoring.seconds > 0)) return { result: null, reason: 'missing-pace-inputs' };

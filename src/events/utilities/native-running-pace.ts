@@ -1,5 +1,7 @@
 import type { StreamInterface } from '../../streams/stream.interface';
 import type { ActivityInterface } from '../../activities/activity.interface';
+import { confirmedPaceExclusions } from '../../activities/activity-calculation-evidence';
+import type { RecordingWindow } from '../../streams/recording-transform';
 import { activeRecordingSegments, inheritedTimerStops } from '../../activities/active-recording-timeline';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { DataGrade } from '../../data/data.grade';
@@ -8,6 +10,7 @@ import { DataSpeed } from '../../data/data.speed';
 import { DataVerticalSpeed } from '../../data/data.vertical-speed';
 import type { NativeMeasurementInterval, NativeMeasurementTiming } from './native-measurement-timing';
 import { terrainMeasurementTiming, visitTerrainOverlap } from './native-terrain-overlap';
+import { clipMeasurementWindow, mergeRecordingWindows } from './native-measurement-support';
 
 const terrainTypes = [DataGradeSmooth.type, DataGrade.type, DataVerticalSpeed.type];
 export const runningPaceInputTypes = [DataSpeed.type, ...terrainTypes];
@@ -17,10 +20,28 @@ interface RunningPaceInterval extends NativeMeasurementInterval {
   grade: number;
 }
 
+/** The calculation-only complement of excluded time. Clip already resolved
+ * intervals so exclusions cannot change acquisition timing or sample ownership. */
+function includedWindows(bounds: RecordingWindow, exclusions: readonly RecordingWindow[]): RecordingWindow[] {
+  const included: RecordingWindow[] = [];
+  let start = bounds.start;
+
+  for (const range of exclusions) {
+    const end = Math.min(range.start, bounds.end);
+
+    if (end > start) included.push({ start, end });
+    start = Math.max(start, range.end);
+  }
+
+  if (bounds.end > start) included.push({ start, end: bounds.end });
+
+  return included;
+}
+
 /** Resolve actual grade support on the horizontal-speed clock. A subdivision
  * retains the speed observation's identity and period for rolling eligibility. */
 export function runningPaceSupport(activity: ActivityInterface, speedTiming?: NativeMeasurementTiming, streams: readonly StreamInterface[] = activity.getAllStreams(),
-  allowFlat = activity.parseOptions?.tss?.enableHeuristicFallbacks ?? true) {
+  allowFlat = activity.parseOptions?.tss?.enableHeuristicFallbacks ?? true, additionalExclusions: readonly RecordingWindow[] = []) {
   const speed = streams.find(stream => stream.type === DataSpeed.type);
 
   if (!speed) return null;
@@ -61,6 +82,18 @@ export function runningPaceSupport(activity: ActivityInterface, speedTiming?: Na
   for (const layer of usedLayers) for (const time of inheritedTimerStops(layers[layer]?.sourceTiming, bounds)) inherited.add(time);
 
   const inputs = [DataSpeed.type, ...terrainTypes.filter((_, layer) => usedLayers.has(layer))];
+  const confirmed = confirmedPaceExclusions(activity);
+  const exclusions = additionalExclusions.length ? mergeRecordingWindows([...confirmed, ...additionalExclusions.flatMap(range => clipMeasurementWindow(range, [bounds]))]) : confirmed;
+  let retained = intervals;
 
-  return { timing, intervals, inputs, inheritedStops: [...inherited].sort((a, b) => a - b) };
+  if (exclusions.length) {
+    const included = includedWindows(bounds, exclusions);
+
+    // An intentional exclusion is a fixed rolling boundary, including the
+    // final-window shortfall rule. Each gap restarts the one-second cadence.
+    for (const range of exclusions) inherited.add(range.start);
+    retained = intervals.flatMap(interval => clipMeasurementWindow(interval, included).map(window => ({ ...interval, ...window })));
+  }
+
+  return { timing, intervals: retained, inputs, eligible: intervals.length > 0, inheritedStops: [...inherited].sort((a, b) => a - b) };
 }

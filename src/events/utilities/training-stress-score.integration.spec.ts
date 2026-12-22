@@ -36,6 +36,7 @@ import { isNativeStream } from '../../streams/stream-internal';
 import { inheritedTimerStops, locatedTimerStops } from '../../activities/active-recording-timeline';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { resolvedScoringTiming } from './tss/scoring-duration';
+import { runningPaceSupport } from './native-running-pace';
 
 const creator = new Creator('test');
 
@@ -1067,6 +1068,94 @@ describe('Training Stress Score integration', () => {
       if (!isNativeStream(stream)) throw new Error('Expected native speed evidence');
       expect(stream.getSamples()).toHaveLength(1);
     }
+  });
+
+  it.each([60000, 60001, 600000])('applies confirmed pace exclusions without reducing the coverage denominator (%s ms)', length => {
+    const activity = new Activity(new Date(0), new Date(600000), ActivityTypes.Running, creator, new ActivityParsingOptions({
+      tss: { overrides: { functionalThresholdPace: 3.5 } } }));
+
+    const speed = Stream.fromSamples(DataSpeed.type, Array.from({ length: 600 }, (_, second) => ({
+      time: second * 1000, value: second >= 200 && second < 260 ? 16 : 3.5,
+      evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } }
+    })));
+
+    activity.addStream(speed);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const original = speed.getSamples(), timer = activity.getStat(DataTimerTime.type)?.getValue();
+    const range = length === 600000 ? { start: 0, end: length } : { start: 200000, end: 200000 + length };
+    const initial = activity.getStat(DataTrainingStressScore.type)?.getValue();
+    expect(initial).toBe(99.4);
+    activity.setConfirmedPaceExclusions([range]);
+    expect(activity.hasStaleCalculations()).toBe(true);
+    expect(activity.getStat(DataTrainingStressScore.type)).toBeUndefined();
+    activity.recalculate();
+
+    for (const result of [activity, activity.clone(), EventImporterJSON.getActivityFromJSON(activity.toJSON())]) {
+      ActivityUtilities.getTrainingStressScoreEvaluations(result);
+      const evaluation = ActivityUtilities.evaluateTrainingStressScoreWithCalibration(result, { thresholdRunningSpeed: 3.5 }).runningPace;
+      expect(evaluation?.score).toBe(length === 60000 ? 16.7 : null);
+
+      if (length !== 60000) expect(evaluation?.reasons).toContain('calculation-unavailable');
+      expect(result.getConfirmedPaceExclusions!()).toEqual([range]);
+      expect(result.getStat(DataTimerTime.type)?.getValue()).toBe(timer);
+      const retainedSpeed = result.getStream(DataSpeed.type);
+
+      if (!isNativeStream(retainedSpeed)) throw new Error('Expected native speed evidence');
+      expect(retainedSpeed.getSamples()).toEqual(original);
+      result.editAndRecalculate!(() => result.setConfirmedPaceExclusions!([]));
+      expect(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(result, { thresholdRunningSpeed: 3.5 }).runningPace?.score).toBe(initial);
+    }
+  });
+
+  it('preserves independent power scoring while confirming pace exclusions', () => {
+    const activity = createActivity(ActivityTypes.Running, 60, new ActivityParsingOptions({
+      tss: { overrides: { functionalThresholdPace: 3, functionalThresholdPower: 250 } } }));
+
+    addNumericStream(activity, DataPower.type, Array(60).fill(200));
+    addNumericStream(activity, DataSpeed.type, Array(60).fill(3));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const score = activity.getStat(DataTrainingStressScore.type), normalized = activity.getStat(DataPowerNormalized.type);
+
+    expect(score?.getValue()).toBe(1.1);
+    expect(activity.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe('POWER');
+    activity.setConfirmedPaceExclusions([{ start: 10000, end: 20000 }]);
+    expect(activity.getStat(DataTrainingStressScore.type)).toBe(score);
+    expect(activity.getStat(DataPowerNormalized.type)).toBe(normalized);
+    activity.recalculate();
+    expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(1.1);
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).runningPace).toMatchObject({ method: 'POWER', reasons: expect.arrayContaining(['calculation-unavailable']) });
+  });
+
+  it('unions hypothetical and confirmed pace exclusions without changing recording or calculation state', () => {
+    const activity = createActivity(ActivityTypes.Running, 60);
+    activity.addStream(Stream.fromSamples(DataSpeed.type, [{ time: 0, value: 3,
+      evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+    activity.addStream(Stream.fromSamples(DataGrade.type, [{ time: 0, value: 10,
+      evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+    activity.setConfirmedPaceExclusions([{ start: 15000, end: 20000 }]);
+    const before = activity.toJSON();
+
+    const support = runningPaceSupport(activity, undefined, activity.getAllStreams(), false,
+      [{ start: 18000, end: 22250 }, { start: 10000, end: 16000 }, { start: 15000, end: 20000 }]);
+
+    expect(support?.intervals.map(({ start, end, grade }) => ({ start, end, grade }))).toEqual([
+      { start: 0, end: 10000, grade: 0.1 }, { start: 22250, end: 60000, grade: 0.1 }
+    ]);
+    expect(support?.timing.activeDurationMs).toBe(60000);
+    expect(activity.toJSON()).toEqual(before);
+  });
+
+  it('does not use a shifted final pace window at a confirmed exclusion boundary', () => {
+    const activity = new Activity(new Date(0), new Date(31000), ActivityTypes.Running, creator, new ActivityParsingOptions({
+      tss: { overrides: { functionalThresholdPace: 1 } } }));
+
+    activity.addStream(Stream.fromSamples(DataSpeed.type, Array.from({ length: 31 }, (_, second) => ({ time: second * 1000, value: second < 30 ? 1 : 4 }))));
+    activity.setConfirmedPaceExclusions([{ start: 30999, end: 31000 }]);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const wire = activity.toJSON();
+    expect(wire.recording?.calculationState?.paceRollingTails).toEqual([]);
+    expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0.9);
+    expect(EventImporterJSON.getActivityFromJSON(wire).getStat(DataTrainingStressScore.type)?.getValue()).toBe(0.9);
   });
 
   it('keeps stationary speed support independent of structural gaps in unused grade', () => {

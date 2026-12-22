@@ -42,6 +42,7 @@ import { DataIBI } from '../data/data.ibi';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataTimerTime } from '../data/data.timer-time';
+import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/tss-eligibility';
 import { refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
@@ -484,7 +485,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   if (timingChanged && movement.missing) throw new RangeError(movement.missing);
   const retainMovement = movement.families.flatMap(item => item.retain ? [item.family] : []);
   const separateMovingTime = owner.movement?.sources?.has(DataMovingTime.type);
-  const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]));
+  const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]), supportsRunningPaceTrainingStressScore(activity.type));
 
   // Native terrain is filtered over its original section. A retained derived
   // recording cannot be recomputed after an input edit using detached sources.

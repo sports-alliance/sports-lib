@@ -7,6 +7,7 @@ import { DataSpeed } from '../../../data/data.speed';
 import { DataPower } from '../../../data/data.power';
 import { DataHeartRate } from '../../../data/data.heart-rate';
 import { DataTrainingStressScore } from '../../../data/data.training-stress-score';
+import { DataTrainingStressScoreMethod } from '../../../data/data.training-stress-score-method';
 import { DataStartEvent } from '../../../data/data.start-event';
 import { DataStopEvent } from '../../../data/data.stop-event';
 import { Stream } from '../../../streams/stream';
@@ -116,4 +117,40 @@ it.each(['Grade', 'Grade Smooth', 'Vertical Speed'])('invalidates generated runn
   source.replaceSamples(rows(0));
   expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
   expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).runningPace?.provenance).toBe('imported');
+});
+
+it.each([ActivityTypes.Cycling, ActivityTypes.Walking])('preserves independent non-running score calculations in %s after terrain edits', sport => {
+  for (const type of ['Grade', 'Grade Smooth', 'Vertical Speed']) for (const edit of ['value', 'bulk']) for (const imported of [undefined, 0, 42]) {
+    const activity = workout(sport, 60);
+    const options = sport === ActivityTypes.Cycling ? { functionalThresholdPower: 250 } : { lactateThresholdHR: 160 };
+    activity.parseOptions = new ActivityParsingOptions({ tss: { overrides: options } });
+    const rows = (value: number) => Array.from({ length: 61 }, (_, index) => ({ id: index, time: index * 1000, value }));
+    const source = Stream.fromSamples(type, rows(0));
+    activity.addStream(source);
+    activity.addStream(Stream.fromSamples(sport === ActivityTypes.Cycling ? DataPower.type : DataHeartRate.type, rows(sport === ActivityTypes.Cycling ? 250 : 160)));
+
+    if (imported !== undefined) activity.addStat(new DataTrainingStressScore(imported));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+    const previous = ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+    const score = activity.getStat(DataTrainingStressScore.type)?.getValue();
+    const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
+
+    expect(score).toBe(imported ?? 1.7);
+    expect(previous.automatic.provenance).toBe(imported === undefined ? 'calculated' : 'imported');
+
+    if (imported === undefined) expect(method).toBe(sport === ActivityTypes.Cycling ? 'POWER' : 'HR');
+
+    if (edit === 'value') source.updateSample(0, 9);
+    else source.replaceSamples(rows(9));
+
+    expect(activity.hasStaleCalculations()).toBe(true);
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toEqual(previous);
+    expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(score);
+    expect(activity.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(method);
+    expect(activity.toJSON().stats[DataTrainingStressScore.type]).toBe(score);
+    expect(activity.clone().getStat(DataTrainingStressScore.type)?.getValue()).toBe(score);
+    activity.recalculate();
+    expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(score);
+
+  }
 });

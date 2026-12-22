@@ -56,7 +56,7 @@ const scoringStats = [DataTrainingStressScore.type, DataTrainingStressScoreMetho
 // evidence is conservatively invalidated until the native calculation engine owns it.
 const extraRules = [
   { sources: [DataPower.type], targets: powerDerivedStats },
-  { sources: [DataPower.type, DataHeartRate.type, DataSpeed.type, DataAltitude.type, DataDistance.type, DataGrade.type, DataGradeSmooth.type, DataVerticalSpeed.type], targets: scoringStats },
+  { sources: [DataPower.type, DataHeartRate.type, DataSpeed.type, DataAltitude.type, DataDistance.type], targets: scoringStats },
   { sources: [DataTimerTime.type], targets: [...powerDerivedStats, ...scoringStats, DataMovingTime.type, DataPause.type, DataDistance.type, DataGNSSDistance.type, DataSpeed.type] },
   { sources: [DataSpeed.type], targets: [DataMovingTime.type, DataPause.type] },
   { sources: [DataSpeed.type, DataDistance.type], targets: [DataActiveLap.type, DataSWOLF25m.type, DataSWOLF50m.type] },
@@ -75,10 +75,12 @@ const standardRules = [
     ...extraRules
   ];
 
-export function affectedStreamAndStatTypes(changes: ReadonlySet<string>) {
+export function affectedStreamAndStatTypes(changes: ReadonlySet<string>, runningPace = false) {
   const result = new Set(changes);
   const graph = [...standardRules, ...Object.entries(DynamicDataLoader.dataTypeUnitGroups).map(([source, units]) => ({ sources: [source], targets: Object.keys(units) }))];
   let prior: number;
+
+  if (runningPace) graph.push({ sources: [DataGrade.type, DataGradeSmooth.type, DataVerticalSpeed.type], targets: scoringStats });
 
   do {
     prior = result.size;

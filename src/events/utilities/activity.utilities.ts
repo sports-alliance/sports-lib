@@ -161,7 +161,6 @@ import { Stream } from '../../streams/stream';
 import { recordedGrid, unfilledGrid, filteredGrid, cloneRecording, isNativeStream, isInternalStream, isRawIBI, nativeIBI, hasNativeRecording, writeLegacyGrid, legacyIntervalSupport } from '../../streams/stream-views';
 import {
   convertPaceToPaceInMinutesPerMile,
-  convertSpeedToPace,
   convertSpeedToSpeedInFeetPerHour,
   convertSpeedToSpeedInFeetPerMinute,
   convertSpeedToSpeedInFeetPerSecond,
@@ -331,7 +330,7 @@ import { normalizeActivityMetricSemanticsForActivity } from '../../activities/ac
 import { addMissingStreamSummaryStats } from './stream-summary-policies';
 
 import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, terrainGradeEnabled } from './native-terrain';
-import { markGeneratedGrid } from '../../streams/recording-edits';
+import { createActivityUnitStreams } from './activity-unit-streams';
 import { nativeAdjustedSpeedFromGrade, nativeTerrainTimings, terrainSummaries } from './native-terrain-overlap';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
@@ -3435,99 +3434,7 @@ export class ActivityUtilities {
     );
   }
 
-  /**
-   * Returns streams that derive from speed based on the activity type
-   * @param speedStream
-   * @param activityType
-   */
-  private static createByActivityTypeSpeedBasedStreams(
-    speedStream: StreamInterface,
-    activityType: ActivityTypes
-  ): StreamInterface[] {
-    return ActivityTypesHelper.speedDerivedDataTypesToUseForActivityType(activityType).reduce(
-      (array: StreamInterface[], dataType) => {
-        switch (dataType) {
-          case DataPace.type:
-            array.push(
-              new Stream(
-                DataPace.type,
-                filteredGrid(speedStream).map(dataValue => {
-                  if (!isNumber(dataValue)) {
-                    return null;
-                  }
-                  return convertSpeedToPace(<number>dataValue);
-                })
-              )
-            );
-
-            return array;
-          case DataSwimPace.type:
-            array.push(
-              new Stream(
-                DataSwimPace.type,
-                filteredGrid(speedStream).map(dataValue => {
-                  if (!isNumber(dataValue)) {
-                    return null;
-                  }
-                  return convertSpeedToSwimPace(<number>dataValue);
-                })
-              )
-            );
-
-            return array;
-          case DataSpeed.type:
-            return array.concat(speedStream);
-          default:
-            return array;
-        }
-      },
-      []
-    );
-  }
-
-  /**
-   * Returns streams that derive from grade adjusted speed based on the activity type
-   * @param gradeAdjustedSpeedStream
-   * @param activityType
-   */
-  private static createByActivityTypeAltiDistanceSpeedBasedStreams(
-    gradeAdjustedSpeedStream: StreamInterface,
-    activityType: ActivityTypes
-  ): StreamInterface[] {
-    return ActivityTypesHelper.altiDistanceSpeedDerivedDataTypesToUseForActivityType(activityType).reduce(
-      (array: StreamInterface[], dataType) => {
-        switch (dataType) {
-          case DataGradeAdjustedPace.type: {
-            const pace = new Stream(DataGradeAdjustedPace.type, filteredGrid(gradeAdjustedSpeedStream).map(dataValue =>
-              isNumber(dataValue) ? convertSpeedToPace(Number(dataValue)) : null));
-
-            if (isInternalStream(gradeAdjustedSpeedStream)) gradeAdjustedSpeedStream.convertClosingDisplayTo(pace, convertSpeedToPace);
-
-            array.push(pace);
-
-            return array;
-          }
-
-          case DataGradeAdjustedSpeed.type:
-            return array.concat(gradeAdjustedSpeedStream);
-          default:
-            return array;
-        }
-      },
-      []
-    );
-  }
-
-  /**
-
-   * @todo unit test (get the pun?)
-   * This creates streams that are deriving as unit based streams
-   * For example it will create pace from speed, swim pace from speed but also speed in km/h as a unitstream
-   * @param streams
-   * @param activityType
-   * @param unitStreamTypes DynamicDataLoader.allUnitDerivedDataTypes this acts like a whitelist for the unit derived units ONLY!
-   * @param options
-   */
+  /** Generate requested derived streams and registered unit variants. */
   public static createUnitStreamsFromStreams(
     streams: StreamInterface[],
     activityType: ActivityTypes,
@@ -3537,105 +3444,7 @@ export class ActivityUtilities {
       includeUnitVariants: true
     }
   ): StreamInterface[] {
-    // @todo perhaps check input to be unitStreamTypesStrictly
-    // TODO(sports-lib): make unit-stream generation canonical when both base and pre-existing unit streams
-    // are present (or when multiple base streams map to the same unit variant), so downstream apps never
-    // need dedupe heuristics for semantically-equivalent stream families.
-    streams = streams.filter(stream => !isInternalStream(stream) || !stream.isBoundaryDisplayOnly?.());
-
-    const unitStreamTypesToCreate = unitStreamTypes || [
-      ...DynamicDataLoader.allUnitDerivedDataTypes,
-      ...DynamicDataLoader.speedDerivedDataTypes
-    ];
-    const existingStreamTypes = new Set(streams.map(stream => stream.type));
-    const generatedStreamsByType = new Map<string, StreamInterface>();
-
-    let baseUnitStreams: StreamInterface[] = [];
-
-    // Iterate over all possible base types that can have unit variants
-    // This allows us to dynamically include ALL base streams (like Distance, Power, etc.) that need unit conversion
-    Object.keys(DynamicDataLoader.dataTypeUnitGroups).forEach(baseDataType => {
-      const stream = streams.find(s => s.type === baseDataType);
-      if (!stream) {
-        return;
-      }
-
-      // Special handling for derived types (Pace from Speed, etc.)
-      if (baseDataType === DataSpeed.type && options.includeDerivedTypes) {
-        baseUnitStreams = baseUnitStreams.concat(this.createByActivityTypeSpeedBasedStreams(stream, activityType));
-        return;
-      }
-
-      if (baseDataType === DataGradeAdjustedSpeed.type && options.includeDerivedTypes) {
-        baseUnitStreams = baseUnitStreams.concat(
-          this.createByActivityTypeAltiDistanceSpeedBasedStreams(stream, activityType)
-        );
-        return;
-      }
-
-      if (baseDataType === DataVerticalSpeed.type) {
-        // Vertical speed handling
-        if (ActivityTypesHelper.verticalSpeedDerivedDataTypesToUseForActivityType(activityType).length) {
-          baseUnitStreams.push(stream);
-        }
-        return;
-      }
-
-      // For everything else (like Distance), just add the base stream so it can be used for unit generation
-      baseUnitStreams.push(stream);
-    });
-    const startWith = baseUnitStreams.filter(
-      baseUnitStream => unitStreamTypesToCreate.indexOf(baseUnitStream.type) !== -1
-    );
-
-    startWith.forEach(stream => {
-      if (existingStreamTypes.has(stream.type) || generatedStreamsByType.has(stream.type)) {
-        return;
-      }
-
-      markGeneratedGrid(stream);
-      generatedStreamsByType.set(stream.type, stream);
-    });
-
-    if (options.includeUnitVariants === false) {
-      return Array.from(generatedStreamsByType.values());
-    }
-
-    Object.keys(DynamicDataLoader.dataTypeUnitGroups).forEach(baseDataType => {
-      const baseStream = baseUnitStreams.find(stream => stream.type === baseDataType);
-      if (!baseStream) {
-        return;
-      }
-
-      Object.keys(DynamicDataLoader.dataTypeUnitGroups[baseDataType])
-        .filter(unitBasedDataType => unitStreamTypesToCreate.indexOf(unitBasedDataType) !== -1) // @todo perhaps dont filter
-        .forEach(unitBasedDataType => {
-          if (existingStreamTypes.has(unitBasedDataType) || generatedStreamsByType.has(unitBasedDataType)) {
-            return;
-          }
-
-          const unitGroup = DynamicDataLoader.dataTypeUnitGroups[baseDataType];
-          const convert = unitGroup[unitBasedDataType].bind(unitGroup);
-
-          const converted = new Stream(
-            unitBasedDataType,
-            filteredGrid(baseStream).map(dataValue => {
-              if (!isNumber(dataValue)) {
-                return null;
-              }
-
-              // SAFETY: isNumber verified the numeric conversion input.
-              return convert(<number>dataValue);
-            })
-          );
-
-          if (isInternalStream(baseStream)) baseStream.convertClosingDisplayTo(converted, convert);
-          markGeneratedGrid(converted);
-          generatedStreamsByType.set(unitBasedDataType, converted);
-        });
-    });
-
-    return Array.from(generatedStreamsByType.values());
+    return createActivityUnitStreams(streams, activityType, unitStreamTypes, options);
   }
 
   /**

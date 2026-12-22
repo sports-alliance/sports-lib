@@ -18,6 +18,7 @@ import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoi
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
 import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
+import { isUnitConversion, matchingUnitConversions, replayUnitConversions, sameUnitProjection } from '../events/utilities/activity-unit-streams';
 import { clipMeasurementWindow } from '../events/utilities/native-measurement-support';
 import { lapMovingSummary, movingTimeLimit } from '../events/utilities/lap-moving-time';
 import type { MovingTimeSource } from './activity-movement-ownership';
@@ -360,11 +361,35 @@ function terrainRegenerationStreams(activity: ActivityInterface, streams: readon
   return replacements.size ? streams.filter(stream => !replacements.has(stream)) : streams;
 }
 
+/** Reproduce a still-owned conversion from its actual retained base after
+ * changing the clock; independent and detached conversions keep their recording. */
+function reprojectGeneratedUnits(source: ActivityInterface, originals: readonly StreamInterface[], aligned: StreamInterface[]): StreamInterface[] {
+  const filtered = new Set(originals.flatMap(stream => stream.hasFilter() ? [stream.type] : []));
+  const inputs = filtered.size ? originals.filter(stream => !filtered.has(stream.type)) : originals;
+
+  const types = inputs.flatMap(stream => isInternalStream(stream) && !stream.hasBoundaryDisplay() && isUnitConversion(stream.type) &&
+    isGeneratedActivityStream(source, stream.type) ? [stream.type] : []);
+
+  if (!types.length) return aligned;
+  const projected = filtered.size ? aligned.filter(stream => !filtered.has(stream.type)) : aligned;
+  const replay = replayUnitConversions(projected, source.type, types);
+
+  const changed = originals.filter((stream, index) => {
+    const converted = replay.get(stream.type);
+
+    return converted && !sameUnitProjection(aligned[index], converted);
+  });
+
+  const proven = new Set(matchingUnitConversions(inputs, source.type, changed));
+
+  return aligned.map(stream => proven.has(stream.type) ? replay.get(stream.type)! : stream);
+}
+
 function cropStreams(activity: ActivityInterface, originals: readonly StreamInterface[], transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean, boundaries?: ReturnType<typeof nativeMovementCropBoundaries>['candidates']): StreamInterface[] {
   const duration = shiftRecordingTime(transform.window!.end, transform.shift);
   const size = Math.ceil(duration / 1000) + 1;
 
-  return originals.map(stream => {
+  const aligned = originals.map(stream => {
     if (precise || isRawIBI(stream)) return transformRecording(stream, transform, size, timeProjectionEnd(duration), undefined, boundaries?.get(stream.type));
     const values = measurementGrid(activity, stream, startDate, endDate);
     const evidence = stream.getIntervalSupport?.();
@@ -378,6 +403,8 @@ function cropStreams(activity: ActivityInterface, originals: readonly StreamInte
 
     return transformRecording(stream, transform, size, timeProjectionEnd(duration), { values, support: evidence && { direction: evidence.direction, durations: durations! } });
   });
+
+  return reprojectGeneratedUnits(activity, originals, aligned);
 }
 
 function clearWindowStats(activity: ActivityInterface): void {
@@ -621,7 +648,8 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
 
   if (new Set(originals.map(stream => stream.type)).size !== originals.length) throw new Error('Duplicate transferred stream type');
   const length = Math.ceil(to.end / 1000) + 1;
-  const streams = originals.map(stream => transformRecording(stream, whole && shift === 0 ? { shift } : transform, length, timeProjectionEnd(to.end)));
+  const aligned = originals.map(stream => transformRecording(stream, whole && shift === 0 ? { shift } : transform, length, timeProjectionEnd(to.end)));
+  const streams = whole && shift === 0 ? aligned : reprojectGeneratedUnits(source, originals, aligned);
 
   validateReplacements(originals, streams, target);
   const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform, { wholeTransfer: whole });

@@ -985,3 +985,38 @@ it.each([0, 9])('retains the exact closing display through fractional alignment,
   leg.editAndRecalculate(() => source.updateSample?.(5, 6));
   check(leg, 5000.375, 6);
 });
+
+
+it.each([2, 4, 10])('reprojects generated closing units from their retained %s Hz native base', hz => {
+  const trail = (seconds: number) => new Activity(new Date(0), new Date(seconds * 1000), ActivityTypes.TrailRunning, new Creator('Test'),
+    new ActivityParsingOptions({ generateUnitStreams: true }));
+
+  const leg = trail(12), speedType = 'Grade Adjusted Speed', paceType = 'Grade Adjusted Pace';
+  const milesType = 'Grade Adjusted Pace in minutes per mile', kmhType = 'Grade Adjusted Speed in kilometers per hour';
+  leg.parseOptions = new ActivityParsingOptions({ generateUnitStreams: true });
+  leg.addStream(Stream.fromSamples('Speed', Array.from({ length: 12 * hz + 1 }, (_, index) => ({ time: index * 1000 / hz, value: index === 12 * hz ? 9 : 3 }))));
+  leg.addStream(Stream.fromSamples('Grade Smooth', Array.from({ length: 12 }, (_, index) => ({ time: index * 1000, value: 0,
+    evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } } }))));
+  generate(leg);
+
+  const detached = reopen(leg, [speedType, paceType, milesType, kmhType]);
+  const target = trail(16);
+  target.transferStreamsFrom(detached, { alignment: { offsetMs: 1500.125 } });
+  const onward = trail(18);
+  onward.transferStreamsFrom(reopen(target), { alignment: { offsetMs: 999.875 } });
+
+  for (const [result, index] of [[target, 14], [target.clone(), 14], [reopen(target), 14], [onward, 15], [reopen(onward), 15]] as const) {
+    expect(result.getStreamData(speedType)[index]).toBe(9);
+    expect(result.getStreamData(paceType)[index]).toBe(1000 / 9);
+    expect(result.getStreamData(milesType)[index]).toBe(1000 / 9 * 1.60934);
+    expect(result.getStreamData(kmhType)[index]).toBe(9 * 3.6);
+    expect(recordedGrid(result.getStream(paceType))[index]).toBeNull();
+  }
+
+  const supplied = leg.clone();
+  supplied.editAndRecalculate(() => supplied.getStream(paceType).setData(Array(13).fill(777)));
+  const independent = trail(16);
+  independent.transferStreamsFrom(reopen(supplied, [speedType, paceType]), { alignment: { offsetMs: 1500.125 } });
+  expect(independent.getStreamData(paceType)[14]).toBe(777);
+  expect(independent.getStreamData(speedType)[14]).toBe(9);
+});

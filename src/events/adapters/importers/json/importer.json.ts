@@ -9,7 +9,7 @@ import { setRecordingTimeline, restoreRowRecordingBounds } from '../../../../act
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { restoreGeneratedStatTypes } from '../../../../stats/generated-stat-ownership';
 import { restoreImportedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
-import { nativeReconstructionOrder, restoreRebuildableStreams } from '../../../../activities/activity-json-derived';
+import { nativeReconstructionOrder, restoreRebuildableStreams, restoreUnitConversionParents } from '../../../../activities/activity-json-derived';
 import { restoreImportedFillTimes, withImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-rate';
 import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
@@ -444,13 +444,14 @@ export class EventImporterJSON {
       }
 
       if (recording && Array.isArray(json.streams) && json.streams.length) {
-        const order = nativeReconstructionOrder(nativeMembers, recording.rebuildStreams ?? [], recording.calculationState?.generatedStreams ?? []);
+        const originalStreams = json.streams;
+        const order = nativeReconstructionOrder(nativeMembers, recording.rebuildStreams ?? [], recording.calculationState?.generatedStreams ?? [], recording.unitConversionParents);
 
         if (recording.calculationState?.generatedStreams.some(type => !order.includes(type))) throw new RangeError('Native generated stream has no corresponding recording');
 
         for (const item of recording.rebuildStreams ?? []) revisions.set(item.type, 0);
 
-        if (recording.rebuildStreams?.length) withImportedSensorFillTimes(activity, () => activity.restoreStreamOrder(restoreRebuildableStreams(activity, order, selection?.importAllowSet)));
+        if (recording.rebuildStreams?.length) withImportedSensorFillTimes(activity, () => activity.restoreStreamOrder(restoreRebuildableStreams(activity, order, selection?.importAllowSet, recording.unitConversionParents, originalStreams)));
       }
 
       if (recording && (recording.generatedStatTypes || recording.strokeRateMethod !== undefined))
@@ -467,6 +468,7 @@ export class EventImporterJSON {
     });
 
     if (recording) {
+      if (recording.unitConversionParents?.length) restoreUnitConversionParents(activity, recording.unitConversionParents, Array.isArray(json.streams) ? json.streams : []);
       restoreActivityCalculationState(activity, recording.calculationState, Array.isArray(json.streams) ? json.streams : undefined, !!selection || !activity.getAllStreams().length);
       verifyOriginalCounterAssessment(activity, recording.calculationState?.counterMovement);
     }

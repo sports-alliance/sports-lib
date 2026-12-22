@@ -29,7 +29,7 @@ import { compatibilityCell, copyGrid, nativeProjectionLength, matchesProjectedIn
 import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
 import type { ActivityCalculationEvidence, ConfirmedPaceExclusion } from '../activities/activity-calculation-evidence';
 import type { SuuntoHeartRateSelectionJSON } from '../activities/activity-editing';
-import { afterRecordingEdit, beforeRecordingEdit, streamGeneratedGrid, streamSnapshot } from './recording-edits';
+import { afterRecordingEdit, beforeRecordingEdit, streamGeneratedGrid, streamSnapshot, streamUnitConversionParent } from './recording-edits';
 import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, validateClosingDisplayJSON, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
 
 /** The concrete built-in native factory result, including independently cloned recordings. */
@@ -48,6 +48,8 @@ export class Stream implements StreamInterface {
   protected issuedIds?: ReadonlySet<SampleId>;
   private intervalSupport?: StreamIntervalSupport;
   private calculatedGridEdits?: ReadonlySet<number>;
+  /** @internal @hidden Evidence for a generated unit with competing conversion parents. */
+  [streamUnitConversionParent]?: string;
   private legacyIntervalProjection = false;
   private importedGridLength?: number;
   private importedProjectionDecimals?: number;
@@ -124,6 +126,8 @@ export class Stream implements StreamInterface {
     result.legacyIntervalProjection = legacyIntervalProjection;
     result.boundaryOnly = this.boundaryOnly && samples.length === 0;
     result.heartRateZeroProjection = this.heartRateZeroProjection;
+
+    if (this[streamUnitConversionParent]) result[streamUnitConversionParent] = this[streamUnitConversionParent];
     result.copyLifecycleIdentity(this);
 
     return result;
@@ -171,6 +175,7 @@ export class Stream implements StreamInterface {
     result.heartRateZeroProjection = type === this.type && this.heartRateZeroProjection;
 
     if (type === this.type) {
+      if (this[streamUnitConversionParent]) result[streamUnitConversionParent] = this[streamUnitConversionParent];
       result.boundaryDisplay = this.boundaryDisplay;
       result.boundaryOwner = this.boundaryOwner;
     }
@@ -825,6 +830,7 @@ export class Stream implements StreamInterface {
 
   private recordingChanged(support?: StreamIntervalSupport, restoreHRZero = false): void {
     this.legacyIntervalProjection = false;
+    delete this[streamUnitConversionParent];
     this.revision++;
     this.intervalSupport = support;
     this.compatibilityTransform = undefined;

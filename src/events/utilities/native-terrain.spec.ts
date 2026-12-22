@@ -1100,3 +1100,63 @@ it.each([ActivityTypes.Running, ActivityTypes.Cycling])('preserves the original 
     }
   }
 });
+
+
+it.each([ActivityTypes.Running, ActivityTypes.Cycling])('retains the competing unit conversion parent through a different sport and native JSON (%s)', sport => {
+  const create = (seconds: number, type: ActivityTypes) => new Activity(new Date(0), new Date(seconds * 1000), type,
+    new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: true }));
+
+  const leg = create(6, sport), mile = 'Pace in minutes per mile';
+  const rows = Array.from({ length: 25 }, (_, index) => ({ time: index * 250, value: index % 4 === 3 ? 5 : 4 }));
+  leg.addStream(Stream.fromSamples('Speed', rows));
+  leg.addStream(Stream.fromSamples('Pace', rows.map(({ time }) => ({ time, value: 250 }))));
+  generate(leg);
+
+  const parent = sport === ActivityTypes.Running ? 'Speed' : 'Pace';
+  const middle = create(6, sport === ActivityTypes.Running ? ActivityTypes.Cycling : ActivityTypes.Running);
+  middle.transferStreamsFrom(leg);
+  expect(middle.toJSON().recording?.unitConversionParents).toContainEqual({ type: mile, parent });
+  const direct = create(10, sport);
+  direct.transferStreamsFrom(leg, { alignment: { offsetMs: 1500.125 } });
+
+  for (const result of [middle, middle.clone(), reopen(middle), reopen(middle, ['Speed', 'Pace', mile])]) {
+    const receiver = create(10, sport);
+    receiver.transferStreamsFrom(result, { alignment: { offsetMs: 1500.125 } });
+    expect(receiver.getStreamData(mile)).toEqual(direct.getStreamData(mile));
+    expect(reopen(receiver).getStreamData(mile)).toEqual(direct.getStreamData(mile));
+  }
+
+  const saved = middle.toJSON();
+  const association = saved.recording!.unitConversionParents!.find(item => item.type === mile)!;
+  association.parent = 'Heart Rate';
+  expect(() => EventImporterJSON.getActivityFromJSON(saved, new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } }))).toThrow('Invalid native unit conversion parent');
+  const detached = reopen(middle, [mile]);
+  expect(detached.toJSON().recording?.unitConversionParents).toContainEqual({ type: mile, parent });
+  const unit = detached.getStream(mile);
+
+  if (!isInternalStream(unit)) throw new Error('Expected library unit stream');
+  detached.editAndRecalculate(() => unit.setDataAtIndex(2, 777));
+  expect(detached.toJSON().recording?.unitConversionParents?.some(item => item.type === mile) ?? false).toBe(false);
+});
+
+
+it('rejects a declared competing parent that cannot reproduce a retained unit, even during selective admission', () => {
+  const leg = new Activity(new Date(0), new Date(6000), ActivityTypes.Cycling, new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  const rows = Array.from({ length: 7 }, (_, index) => ({ time: index * 1000, value: 4 }));
+  const mile = 'Pace in minutes per mile';
+  leg.addStream(Stream.fromSamples('Speed', rows));
+  leg.addStream(Stream.fromSamples('Pace', rows.map(({ time }) => ({ time, value: 350 }))));
+  leg.addStream(Stream.fromSamples('Heart Rate', rows.map(({ time }) => ({ time, value: 120 }))));
+  generate(leg);
+
+  // An unrelated filter keeps the original unit recording in the envelope.
+  leg.getStream('Heart Rate').useFilter({ filterData: values => values.slice() });
+  const wire = leg.toJSON();
+  expect(wire.recording?.unitConversionParents).toContainEqual({ type: mile, parent: 'Pace' });
+  expect(Array.isArray(wire.streams) && wire.streams.some(stream => stream.type === mile)).toBe(true);
+  wire.recording!.unitConversionParents!.find(item => item.type === mile)!.parent = 'Speed';
+
+  for (const options of [undefined, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } })]) {
+    expect(() => EventImporterJSON.getActivityFromJSON(wire, options)).toThrow('Invalid native unit conversion parent');
+  }
+});

@@ -23,6 +23,8 @@ export interface ActivityRecordingJSON extends NativeStatMetadata {
   calculationVersion: 1;
   calculationState?: ActivityCalculationStateJSON;
   rebuildStreams?: RebuildableStreamJSON[];
+  /** Original parent when a generated unit has two competing conversion paths. */
+  unitConversionParents?: { type: string; parent: string }[];
   powerCurveShared?: true;
   /** Independent exact short-power association for ratio-relevant generated native curves. */
   powerCapacityCurve?: NativePowerCapacityCurveAssociation;

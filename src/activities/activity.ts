@@ -1,6 +1,6 @@
 import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, retainedTimerBoundary } from './timer-event-clock';
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
-import { rebuildableActivityStreams } from './activity-json-derived';
+import { activityUnitReconstruction } from './activity-json-derived';
 import { calculationEvidence, confirmedPaceExclusions, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { nativePowerCapacityCurve } from './activity-power-capacity-evidence';
 import { reportLegacyActivityLosses } from './activity-json-warnings';
@@ -607,7 +607,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       }
     }
 
-    const rebuild = legacy ? [] : rebuildableActivityStreams(this, allStreams);
+    const unitPlan = legacy ? { rebuild: [], parents: [] } : activityUnitReconstruction(this, allStreams);
+    const { rebuild, parents } = unitPlan;
     const omitted = new Set(rebuild.map(entry => entry.type));
 
     const streams = allStreams.reduce((streams: StreamJSONInterface[], stream) => {
@@ -708,6 +709,9 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       }
 
       if (rebuild.length) activityJSON.recording.rebuildStreams = rebuild.map(entry => ({ ...entry, type: wireNames.get(entry.type) ?? canonicalRecordingType(entry.type) }));
+
+      if (parents.length) activityJSON.recording.unitConversionParents = parents.map(({ type, parent }) => ({ type: wireNames.get(type) ?? canonicalRecordingType(type),
+        parent: wireNames.get(parent) ?? canonicalRecordingType(parent) }));
       Object.assign(activityJSON.recording, nativeStatMetadata(this, stats));
 
       if (this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) activityJSON.recording.powerCurveShared = true;

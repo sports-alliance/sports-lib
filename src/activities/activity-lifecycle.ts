@@ -18,13 +18,13 @@ import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoi
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
 import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
-import { isUnitConversion, matchingUnitConversions, replayUnitConversions, sameUnitProjection } from '../events/utilities/activity-unit-streams';
+import { competingUnitParents, isUnitConversion, matchingUnitConversions, replayUnitConversions, replayUnitFromParent, sameUnitProjection, unitConversionParent } from '../events/utilities/activity-unit-streams';
 import { clipMeasurementWindow } from '../events/utilities/native-measurement-support';
 import { lapMovingSummary, movingTimeLimit } from '../events/utilities/lap-moving-time';
 import type { MovingTimeSource } from './activity-movement-ownership';
 import { hasSupportedCounterMovement } from '../events/utilities/native-movement-intervals';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
-import { currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
+import { streamUnitConversionParent, currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
 import { transformRecording, type RecordingTransform, type RecordingWindow } from '../streams/recording-transform';
 import { isInternalStream, isRawIBI } from '../streams/stream-views';
@@ -376,15 +376,29 @@ function reprojectGeneratedUnits(source: ActivityInterface, originals: readonly 
   const projected = filtered.size ? aligned.filter(stream => !filtered.has(stream.type)) : aligned;
   const replay = replayUnitConversions(projected, source.type, types);
 
-  const changed = originals.filter((stream, index) => {
-    const converted = replay.get(stream.type);
+  const candidates = originals.filter((stream, index) => {
+    if (!types.includes(stream.type)) return false;
+    const converted = replay.get(stream.type), parents = competingUnitParents(stream.type);
+    const competing = parents.length && parents.every(type => !types.includes(type) && inputs.some(input => input.type === type));
 
-    return converted && !sameUnitProjection(aligned[index], converted);
+    return !!unitConversionParent(stream) || !!competing || converted && !sameUnitProjection(aligned[index], converted);
   });
 
-  const proven = new Set(matchingUnitConversions(inputs, source.type, changed));
+  const proven = matchingUnitConversions(inputs, source.type, candidates, types);
 
-  return aligned.map(stream => proven.has(stream.type) ? replay.get(stream.type)! : stream);
+  return aligned.map(stream => {
+    if (!proven.has(stream.type)) return stream;
+    const parent = proven.get(stream.type);
+    const replacement = parent ? replayUnitFromParent(projected, stream.type, parent) : replay.get(stream.type);
+
+    if (!replacement) return stream;
+
+    if (!sameUnitProjection(stream, replacement)) return replacement;
+
+    if (parent && isInternalStream(stream)) stream[streamUnitConversionParent] = parent;
+
+    return stream;
+  });
 }
 
 function cropStreams(activity: ActivityInterface, originals: readonly StreamInterface[], transform: RecordingTransform, startDate: Date, endDate: Date, precise: boolean, boundaries?: ReturnType<typeof nativeMovementCropBoundaries>['candidates']): StreamInterface[] {

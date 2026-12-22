@@ -6,6 +6,7 @@ import type { StreamJSONInterface } from '../../../../streams/stream';
 import type { SuuntoHeartRateSelectionJSON } from '../../../../activities/activity-editing';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { validRollingTailWindow } from '../../../utilities/normalized-intervals';
+import { validUnitConversionParent } from '../../../utilities/activity-unit-streams';
 import { DataGradeSmooth } from '../../../../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../../../../data/data.grade-adjusted-speed';
 import { nativeProjectionLength } from '../../../../streams/stream-internal';
@@ -213,6 +214,19 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
       if (!validGeographicSmoothing(geographic.policy) || !geographic.outputs.length || geographic.outputs.some(type => !GEOGRAPHIC_OUTPUT_TYPES.includes(type)))
         throw new RangeError('Invalid native geographic calculation association');
+    }
+  }
+
+  if (recording.unitConversionParents !== undefined) {
+    requireJSONArray(recording.unitConversionParents, 1024);
+    const generated = new Set(recording.calculationState?.generatedStreams), seen = new Set<string>();
+
+    for (const association of recording.unitConversionParents) {
+      requireJSONRecord(association);
+
+      if (!validUnitConversionParent(association.type, association.parent) || !generated.has(association.type) || seen.has(association.type))
+        throw new RangeError('Invalid native unit conversion parent');
+      seen.add(association.type);
     }
   }
 

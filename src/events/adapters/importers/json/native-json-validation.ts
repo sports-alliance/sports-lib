@@ -62,7 +62,9 @@ export function nativeParsingOptions(recording: ActivityRecordingJSON): Activity
   if (smooth !== undefined) requireJSONRecord(smooth);
 
   if (fixAbnormal !== undefined) requireJSONRecord(fixAbnormal);
-  [smooth?.altitudeSmooth, smooth?.grade, smooth?.gradeSmooth, fixAbnormal?.speed, options.generateUnitStreams].forEach(checkOptionalBoolean);
+
+  if (options.tss !== undefined) requireJSONRecord(options.tss);
+  [smooth?.altitudeSmooth, smooth?.grade, smooth?.gradeSmooth, fixAbnormal?.speed, options.generateUnitStreams, options.tss?.enableHeuristicFallbacks].forEach(checkOptionalBoolean);
 
   if (options.streams?.includeTypes !== undefined) validateNativeTypeList(options.streams.includeTypes);
 
@@ -73,7 +75,8 @@ export function nativeParsingOptions(recording: ActivityRecordingJSON): Activity
 
   return new ActivityParsingOptions({ streams: { smooth: { altitudeSmooth: smooth?.altitudeSmooth, grade: smooth?.grade, gradeSmooth: smooth?.gradeSmooth, geographicSmoothing: smooth?.geographicSmoothing },
     fixAbnormal: { speed: fixAbnormal?.speed }, includeTypes: options.streams?.includeTypes }, generateUnitStreams: options.generateUnitStreams,
-    maxActivityDurationDays: options.maxActivityDurationDays, deviceInfoMode: options.deviceInfoMode });
+    maxActivityDurationDays: options.maxActivityDurationDays, deviceInfoMode: options.deviceInfoMode,
+    tss: { enableHeuristicFallbacks: options.tss?.enableHeuristicFallbacks } });
 }
 
 function nativeStreamValueCount(stream: StreamJSONInterface): number {

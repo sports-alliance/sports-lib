@@ -700,6 +700,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         generateUnitStreams: options.generateUnitStreams, maxActivityDurationDays: options.maxActivityDurationDays, deviceInfoMode: options.deviceInfoMode
       }, calculationState: activityCalculationStateToJSON(this, streams) };
 
+      if (options.tss?.enableHeuristicFallbacks === false) activityJSON.recording.options.tss = { enableHeuristicFallbacks: false };
+
       if (activityJSON.recording.calculationState) {
         activityJSON.recording.calculationState.generatedStreams = Array.from(new Set(activityJSON.recording.calculationState.generatedStreams.map(type => wireNames.get(type) ?? canonicalRecordingType(type))));
         activityJSON.recording.calculationState.changed = Array.from(new Set(activityJSON.recording.calculationState.changed.map(type => wireNames.get(type) ?? canonicalRecordingType(type))));

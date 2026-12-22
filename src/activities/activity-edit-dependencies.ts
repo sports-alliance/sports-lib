@@ -17,6 +17,9 @@ import { DataElapsedTime } from '../data/data.elapsed-time';
 import { DataPause } from '../data/data.pause';
 import { DataAltitude } from '../data/data.altitude';
 import { DataAltitudeSmooth } from '../data/data.altitude-smooth';
+import { DataGrade } from '../data/data.grade';
+import { DataGradeSmooth } from '../data/data.grade-smooth';
+import { DataVerticalSpeed } from '../data/data.vertical-speed';
 import { DataStartAltitude } from '../data/data.start-altitude';
 import { DataEndAltitude } from '../data/data.end-altitude';
 import { DataAscent } from '../data/data.ascent';
@@ -53,7 +56,7 @@ const scoringStats = [DataTrainingStressScore.type, DataTrainingStressScoreMetho
 // evidence is conservatively invalidated until the native calculation engine owns it.
 const extraRules = [
   { sources: [DataPower.type], targets: powerDerivedStats },
-  { sources: [DataPower.type, DataHeartRate.type, DataSpeed.type, DataAltitude.type, DataDistance.type], targets: scoringStats },
+  { sources: [DataPower.type, DataHeartRate.type, DataSpeed.type, DataAltitude.type, DataDistance.type, DataGrade.type, DataGradeSmooth.type, DataVerticalSpeed.type], targets: scoringStats },
   { sources: [DataTimerTime.type], targets: [...powerDerivedStats, ...scoringStats, DataMovingTime.type, DataPause.type, DataDistance.type, DataGNSSDistance.type, DataSpeed.type] },
   { sources: [DataSpeed.type], targets: [DataMovingTime.type, DataPause.type] },
   { sources: [DataSpeed.type, DataDistance.type], targets: [DataActiveLap.type, DataSWOLF25m.type, DataSWOLF50m.type] },

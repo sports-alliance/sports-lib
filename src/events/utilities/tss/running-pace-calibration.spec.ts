@@ -9,6 +9,7 @@ import { DataHeartRate } from '../../../data/data.heart-rate';
 import { DataTrainingStressScore } from '../../../data/data.training-stress-score';
 import { DataStartEvent } from '../../../data/data.start-event';
 import { DataStopEvent } from '../../../data/data.stop-event';
+import { Stream } from '../../../streams/stream';
 import { ActivityUtilities } from '../activity.utilities';
 import { type TrainingStressScoreCalibration } from './tss-evaluation';
 
@@ -92,4 +93,27 @@ describe('independent running pace preference', () => {
     const activity = workout(); ActivityUtilities.getTrainingStressScoreEvaluations(activity);
     expect(() => evaluate(activity, { thresholdRunningSpeed })).toThrow('positive finite');
   });
+});
+
+it.each(['Grade', 'Grade Smooth', 'Vertical Speed'])('invalidates generated running pace scoring after a direct %s edit', type => {
+  const activity = workout(ActivityTypes.Running, 60);
+  activity.getStream(DataSpeed.type).setData(Array(61).fill(4));
+  activity.parseOptions = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPace: 4 } } });
+  const rows = (value: number) => Array.from({ length: 60 }, (_, index) => ({ time: index * 1000, value }));
+  const source = Stream.fromSamples(type, rows(0));
+  activity.addStream(source);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(1.7);
+
+  source.replaceSamples(rows(type === 'Vertical Speed' ? .4 : 10));
+  expect(activity.hasStaleCalculations()).toBe(true);
+  expect(activity.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).runningPace?.score).toBeNull();
+  activity.recalculate();
+  expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(4.6);
+
+  activity.addStat(new DataTrainingStressScore(0));
+  source.replaceSamples(rows(0));
+  expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).runningPace?.provenance).toBe('imported');
 });

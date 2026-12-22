@@ -124,6 +124,32 @@ it('retains existing generated authority but preserves independent zero and omit
   expect(a.getStat(DataEnergy.type)?.getValue()).toBe(0);
 });
 
+it('retains the public pace fallback switch without exporting parser calibration', () => {
+  const activity = child();
+  activity.parseOptions = new ActivityParsingOptions({ tss: { enableHeuristicFallbacks: false, overrides: { functionalThresholdPace: 4.123456 } } });
+  activity.addStream(Stream.fromSamples('Speed', [{ time: 0, value: 3 }]));
+  const direct = activity.toJSON();
+  const wire = JSON.parse(JSON.stringify(direct));
+
+  expect(direct.recording?.options.tss).toEqual({ enableHeuristicFallbacks: false });
+  expect(JSON.stringify(wire)).not.toContain('4.123456');
+
+  for (const json of [direct, wire]) {
+    const restored = EventImporterJSON.getActivityFromJSON(json, new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } }));
+
+    expect(restored.parseOptions.tss?.enableHeuristicFallbacks).toBe(false);
+    expect(restored.parseOptions.tss?.overrides.functionalThresholdPace).toBeUndefined();
+    expect(restored.toJSON().recording?.options.tss).toEqual({ enableHeuristicFallbacks: false });
+  }
+
+  delete wire.recording.options.tss;
+  expect(EventImporterJSON.getActivityFromJSON(wire).parseOptions.tss?.enableHeuristicFallbacks).toBe(true);
+  expect(child().toJSON().recording?.options.tss).toBeUndefined();
+
+  wire.recording.options.tss = { enableHeuristicFallbacks: 'false' };
+  expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native JSON option');
+});
+
 it('keeps the explicit legacy payload and reports applicable losses without exposing source arrays in summary fields', () => {
   const activity = child();
   activity.addStream(Stream.fromSamples('Power', [{ id: 'a', time: 100.25, value: 200 }, { id: 'b', time: 100.25, value: null, validity: 'invalid' }]));

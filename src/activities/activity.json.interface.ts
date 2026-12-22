@@ -12,14 +12,14 @@ import type { RebuildableStreamJSON } from './activity-json-derived';
 import type { NativePowerCapacityCurveAssociation } from './activity-calculation-evidence';
 import type { ActivityCalculationStateJSON } from './activity-editing';
 import type { TimingReconstructionJSON } from '../events/utilities/tss/scoring-duration';
-import type { ActivityParsingOptionsInput } from './activity-parsing-options';
+import type { ActivityParsingOptionsInput, ActivityParsingTssOptions } from './activity-parsing-options';
 
 export type { TimingReconstructionJSON, LegacyTimingValue } from '../events/utilities/tss/scoring-duration';
 
 export interface ActivityRecordingJSON extends NativeStatMetadata {
   timeline: ActivityRecordingTimeline;
   /** Calculation options without parser-only physiological calibration. */
-  options: Pick<ActivityParsingOptionsInput, 'streams' | 'generateUnitStreams' | 'maxActivityDurationDays' | 'deviceInfoMode'>;
+  options: Pick<ActivityParsingOptionsInput, 'streams' | 'generateUnitStreams' | 'maxActivityDurationDays' | 'deviceInfoMode'> & { tss?: Pick<ActivityParsingTssOptions, 'enableHeuristicFallbacks'> };
   calculationVersion: 1;
   calculationState?: ActivityCalculationStateJSON;
   rebuildStreams?: RebuildableStreamJSON[];

@@ -103,7 +103,10 @@ export function restoreUnitConversionParents(activity: ActivityInterface, associ
     const unit = retained ?? (rawUnit && Stream.fromNativeJSON(rawUnit));
     const input = activity.getAllStreams().find(stream => stream.type === parent) ?? (rawParent && Stream.fromNativeJSON(rawParent));
 
-    const pending = changed.has(type) && affected.has(parent);
+    // An available independent parent needs its own edit. A dependency on
+    // another changed type is insufficient to defer validation of its value.
+    const pending = changed.has(type) && (changed.has(parent) || affected.has(parent) &&
+      (!input || calculation?.generatedStreams.includes(parent)));
 
     if (pending && original.length && !rawUnit) throw new RangeError('Pending native unit conversion requires its retained recording');
 

@@ -1362,7 +1362,9 @@ export function pendingRecordingChanges(activity: ActivityInterface): ReadonlySe
 /** Capture the actual parent of each pending conversion before default generation
  * can fill a missing edited source from a competing recording. */
 export function pendingUnitConversions(activity: ActivityInterface): StreamInterface[] {
-  const owner = state(activity);
+  const owner = states.get(activity);
+
+  if (!owner?.generatedStreams.size) return [];
   const streams = activity.getAllStreams();
   const pending = streams.filter(stream => owner.generatedStreams.has(stream.type) && awaitsUnitConversion(stream));
 

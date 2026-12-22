@@ -1227,4 +1227,22 @@ it.each([ActivityTypes.Running, ActivityTypes.Cycling])('refreshes only the actu
   const competing = reopen(full, [other, mile]), pendingCompeting = competing.toJSON();
   expect(() => competing.recalculate()).toThrow('requires its original');
   expect(competing.toJSON()).toEqual(pendingCompeting);
+  expect(() => competing.cropPrecise({ start: 1000, end: 5000 })).toThrow('requires its original');
+  expect(competing.toJSON()).toEqual(pendingCompeting);
+
+  for (const offset of [0, 1500.125]) {
+    const receiver = new Activity(new Date(0), new Date(offset ? 9000 : 6000), middle.type, new Creator('Test'));
+    receiver.addStream(Stream.fromSamples('Heart Rate', rows));
+    generate(receiver);
+    const prior = receiver.toJSON();
+    expect(() => receiver.transferStreamsFrom(competing, { alignment: { offsetMs: offset } })).toThrow('requires its original');
+    expect(receiver.toJSON()).toEqual(prior);
+    expect(competing.toJSON()).toEqual(pendingCompeting);
+  }
+
+  const forged = full.toJSON();
+  const association = forged.recording!.unitConversionParents!.find(item => item.type === mile)!;
+  association.parent = other;
+  expect(() => EventImporterJSON.getActivityFromJSON(forged)).toThrow('Invalid native unit conversion parent');
+  expect(() => EventImporterJSON.getActivityFromJSON(forged, new ActivityParsingOptions({ streams: { includeTypes: [mile] } }))).toThrow('Invalid native unit conversion parent');
 });

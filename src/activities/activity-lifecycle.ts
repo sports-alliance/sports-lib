@@ -6,7 +6,7 @@ import type { ActivityInterface } from './activity.interface';
 import type { DataInterface } from '../data/data.interface';
 import type { NativeRecordingBreak } from '../streams/native-stream';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, recordTransferredMovementSupport, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, recordTransferredMovementSupport, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput, pendingUnitConversions } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -460,6 +460,8 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
     throw new RangeError('Crop must retain a finite activity interval');
   const whole = start === clock.start && end === clock.end;
 
+  pendingUnitConversions(activity);
+
   if (precise && whole) requireWholeMovementCropSources(activity);
   const transform = { window, shift: -start, rebaseDistance: precise };
   const assessment = precise ? assessCounterBeforeCrop(activity) : undefined;
@@ -644,6 +646,7 @@ function explicitSourcePauses(source: ActivityInterface, from: ActivityRecording
 /** Validate every independent replacement before clearing the destination recording. */
 export function transferActivityStreams(target: ActivityInterface, source: ActivityInterface, options: StreamTransferOptions, recalculate: () => void): void {
   if (source === target) return;
+  pendingUnitConversions(source);
   const from = recordingTimeline(source), to = recordingTimeline(target);
   const shift = alignedShift(source, target, from, to, options.alignment);
   const whole = shiftRecordingTime(from.start, shift) === to.start && shiftRecordingTime(from.end, shift) === to.end;

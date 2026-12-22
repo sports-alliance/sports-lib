@@ -102,8 +102,16 @@ interface CounterRebaseOptions {
 }
 
 export function rebaseCounterSections(retained: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number,
-  { resolved, boundarySamples = [], rebased: previouslyRebased = false, recoveredValues }: CounterRebaseOptions = {}): NativeSample[] {
+  options: CounterRebaseOptions = {}): NativeSample[] {
+  const { resolved } = options;
   const ordered = retained.filter(sample => !resolved || resolved.has(sample.id) || sample.evidence?.cropBoundary).sort((a, b) => position(a) - position(b));
+  const rebased = rebaseOrderedCounterSections(ordered, source, position, options);
+
+  return retained.map(sample => rebased.get(sample.id) ?? sample);
+}
+
+function rebaseOrderedCounterSections(ordered: readonly NativeSample[], source: CounterSource, position: (sample: NativeSample) => number,
+  { boundarySamples = [], rebased: previouslyRebased = false, recoveredValues }: CounterRebaseOptions): Map<SampleId, NativeSample> {
   const boundaries = new Set(boundarySamples.map(sample => sample.id));
 
   const eligible = (sample?: NativeSample): sample is NativeSample & { value: number } => eligibleCumulativeSample(sample) ||
@@ -121,9 +129,17 @@ export function rebaseCounterSections(retained: readonly NativeSample[], source:
       const same = previous && sameCounterSource(previous, basis, source);
       const originalA = previous?.evidence?.sourceValue, originalB = basis.evidence?.sourceValue;
       const previousFrame = previous && recoveredValues?.get(previous.id), currentFrame = recoveredValues?.get(basis.id);
+      const sameBasis = currentFrame && previousFrame && currentFrame.offset === previousFrame.offset;
+      let reset = false;
 
-      const reset = !!same && (originalA !== undefined && originalB !== undefined ? originalB < originalA :
-        counterValueInBasis(basis.value, previous!.value, currentFrame, previousFrame) < 0 || !!ordered[first].evidence?.counterResetBefore);
+      if (same) {
+        // A shared recovered frame already contains the represented values.
+        // Converting an edited relative reading to an absolute counter can
+        // round it below an exactly equal neighboring reading.
+        if (sameBasis) reset = currentFrame.value < previousFrame.value;
+        else if (originalA !== undefined && originalB !== undefined) reset = originalB < originalA;
+        else reset = counterValueInBasis(basis.value, previous!.value, currentFrame, previousFrame) < 0 || !!ordered[first].evidence?.counterResetBefore;
+      }
 
       const declaredBreak = !!ordered[first].evidence?.discontinuityBefore;
 
@@ -150,7 +166,7 @@ export function rebaseCounterSections(retained: readonly NativeSample[], source:
     } else if (owner || ordered[first].evidence?.discontinuityBefore) previous = undefined;
   }
 
-  return retained.map(sample => rebased.get(sample.id) ?? sample);
+  return rebased;
 }
 
 export function rebaseUnsegmentedCounter(retained: readonly NativeSample[], position: (sample: NativeSample) => number, rebased: boolean): NativeSample[] {
@@ -324,9 +340,11 @@ export function reconcileCounterResets(samples: readonly NativeSample[], origina
 
     if (!restored) continue;
 
-    const rebased = rebaseCounterSections(restored.samples, source, position, {
+    const updated = rebaseOrderedCounterSections(restored.samples, source, position, {
       rebased: true, recoveredValues: restored.recoveredValues, boundarySamples: restored.samples.filter(sample => sample.evidence?.cropBoundary)
     });
+
+    const rebased = restored.samples.map(sample => updated.get(sample.id) ?? sample);
 
     const changedBoundary = rebased.some((sample, index) => sample.evidence?.counterResetBefore !== section[index].evidence?.counterResetBefore ||
       cumulativeContinuity(section[index]) !== cumulativeContinuity(previous.get(sample.id)));

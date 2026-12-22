@@ -3588,3 +3588,45 @@ it.each([DataDistance.type, DataGNSSDistance.type])('preserves every relative re
     }
   }
 });
+
+it.each([DataDistance.type, DataGNSSDistance.type])('compares edited and original adjacent readings in their shared counter frame (%s)', type => {
+  for (const bulk of [false, true]) for (const delta of [-Number.EPSILON / 16, 0, Number.EPSILON / 16]) {
+    const a = activity(4000), values = [100, 100.1, 102, 103, 105];
+
+    a.addStream(Stream.fromSamples(type, values.map((value, id) => ({ id, time: id * 1000, value }))));
+    generate(a);
+    a.cropPrecise({ start: 0, end: 4000 });
+    const counter = a.getStream(type);
+
+    if (!isNativeStream(counter)) throw new Error('Expected native counter');
+    const adjusted = counter.getSamples()[1].value! + delta;
+
+    a.editAndRecalculate(() => bulk ? counter.replaceSamples?.(counter.getSamples().map(sample => sample.id === 2 ? { ...sample, value: adjusted } : sample)) :
+      counter.updateSample?.(2, adjusted));
+    const before = samples(a, type).map(sample => sample.value), distance = nativeCumulativeDistance(a, type);
+    const speed = a.getStat(DataSpeedAvg.type)?.getValue();
+
+    if (type === DataDistance.type && delta >= 0) expect(speed).toBe(1.25);
+
+    for (const candidate of [a, EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())))]) {
+      if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+      const stream = candidate.getStream(type);
+
+      if (!isNativeStream(stream)) throw new Error('Expected native counter');
+      const rows = stream.getSamples();
+
+      candidate.editAndRecalculate(() => bulk ? stream.replaceSamples?.([...rows.slice(0, -1), { time: 3500, value: null }, rows[rows.length - 1]]) : stream.insertSample?.({ time: 3500, value: null }));
+      const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(candidate.toJSON())));
+
+      for (const current of [candidate, reopened]) {
+        expect(nativeCumulativeDistance(current, type)).toBeCloseTo(distance!, 12);
+        expect(current.getStat(DataSpeedAvg.type)?.getValue()).toBe(speed);
+
+        if (delta >= 0) {
+          expect(samples(current, type).filter(sample => sample.value !== null).map(sample => sample.value)).toEqual(before);
+          expect(samples(current, type).some(sample => sample.evidence?.counterResetBefore)).toBe(false);
+        }
+      }
+    }
+  }
+});

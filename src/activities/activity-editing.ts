@@ -39,7 +39,7 @@ import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { ActivityTypes } from './activity.types';
-import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal } from '../streams/recording-edits';
+import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, membershipSnapshot, watchRecording, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { dependentMovementStream, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, recordingMovingTimeSource, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
@@ -90,7 +90,7 @@ interface ActivityState {
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
 const eventParents = sharedWeakMap<ActivityInterface, readonly EventInterface[]>('activity-event-ownership');
 const eventStale = sharedWeakMap<EventInterface, boolean>('event-calculation-state');
-const ownerRefs = sharedWeakMap<ActivityInterface, { activity(): object | undefined; changed(type: string): void }>('recording-owner-refs');
+const ownerRefs = sharedWeakMap<ActivityInterface, RecordingOwner>('recording-owner-refs');
 
 function state(activity: ActivityInterface): ActivityState {
   let value = states.get(activity);
@@ -823,7 +823,7 @@ export function attachEditingOwner(activity: ActivityInterface, stream: StreamIn
   let reference = ownerRefs.get(activity);
 
   if (!reference) {
-    reference = { activity: () => activity, changed: type => recordingEdited(activity, type) };
+    reference = { activity: () => activity, changed: type => recordingEdited(activity, type), isGenerated: type => isGeneratedActivityStream(activity, type) };
     ownerRefs.set(activity, reference);
   }
 

@@ -168,14 +168,12 @@ export function withImportedSensorFillTimes<Result>(activity: ActivityInterface,
   }
 }
 
-/** Read only inside an active generation scope. Never persisted in legacy JSON. */
-export function getImportedSensorFillTimes(activity: ActivityInterface): Iterable<number> {
-  return importedSensorFillTimes.get(activity)?.indices.values() ?? [];
-}
+/** Prepared generation can use its retained source clock. Outside that scope
+ * an edit that supersedes the clock must not revive it through a display read. */
+export function importedSensorFillClock(activity: ActivityInterface) {
+  const evidence = importedSensorFillTimes.get(activity);
 
-/** A source-specific clock can be the complete eligible fill occupancy. */
-export function hasExclusiveImportedSensorFillTimes(activity: ActivityInterface): boolean {
-  return importedSensorFillTimes.get(activity)?.exclusive ?? false;
+  return evidence && (evidence.depth > 0 || unchangedRecording(activity, evidence.basis)) ? { indices: evidence.indices.values(), exclusive: evidence.exclusive } : undefined;
 }
 
 /** @internal Restore imported occupancy and its revision witness on failed edits. */

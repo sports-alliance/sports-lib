@@ -29,7 +29,7 @@ import { compatibilityCell, copyGrid, matchesProjectedIntervalSupport, projectIn
 import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
 import type { ActivityCalculationEvidence, ConfirmedPaceExclusion } from '../activities/activity-calculation-evidence';
 import type { SuuntoHeartRateSelectionJSON } from '../activities/activity-editing';
-import { afterRecordingEdit, beforeRecordingEdit, streamSnapshot } from './recording-edits';
+import { afterRecordingEdit, beforeRecordingEdit, recordingGeneratedByOwner, streamSnapshot } from './recording-edits';
 import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
 
 /** The concrete built-in native factory result, including independently cloned recordings. */
@@ -45,6 +45,7 @@ export class Stream implements StreamInterface {
   /** @internal @hidden */
   protected issuedIds?: ReadonlySet<SampleId>;
   private intervalSupport?: StreamIntervalSupport;
+  private calculatedGridEdits?: ReadonlySet<number>;
   private legacyIntervalProjection = false;
   private importedGridLength?: number;
   private importedProjectionDecimals?: number;
@@ -147,6 +148,7 @@ export class Stream implements StreamInterface {
     // NativeObservations is immutable after construction. A recording replacement
     // assigns new storage to its owner, so clones can share original columns safely.
     result.native = this.native ?? result.native;
+    result.calculatedGridEdits = this.calculatedGridEdits;
 
     if (this.native) result.intervalSupport = this.intervalSupport;
     result.legacyIntervalProjection = this.legacyIntervalProjection;
@@ -208,6 +210,7 @@ export class Stream implements StreamInterface {
 
     const start = Math.max(0, Math.ceil((range?.start ?? 0) / 1000));
     const end = Math.min(this.data.length, Math.ceil((range?.end ?? this.data.length * 1000) / 1000));
+    const calculated = !!this.calculatedGridEdits || !!this.intervalSupport || recordingGeneratedByOwner(this);
 
     for (let index = start; index < end; index++) {
       const value = this.data[index];
@@ -219,7 +222,7 @@ export class Stream implements StreamInterface {
         index * 1000,
         index,
         sampleValidity(value),
-        this.intervalSupport ? 'calculated' : 'unknown',
+        this.calculatedGridEdits?.has(index) ? 'edited' : calculated ? 'calculated' : 'unknown',
         duration != null
           ? { interval: { direction: this.intervalSupport!.direction, durationMs: duration * 1000 } }
           : undefined
@@ -310,7 +313,20 @@ export class Stream implements StreamInterface {
   private [streamRead](kind: StreamReadKind, honorOverride = true): readonly (number | null)[] {
     if (kind === 'recorded') return this.getOriginalGrid();
 
-    if (kind === 'sensor-source') return this.native?.hasCalculated ? this.projectNativeGrid(this.native, true) : this.getOriginalGrid();
+    if (kind === 'sensor-source') {
+      if (this.native?.hasCalculated) return this.projectNativeGrid(this.native, true);
+
+      if (this.calculatedGridEdits) {
+        const values: (number | null)[] = Array(this.data.length).fill(null);
+
+        for (const index of this.calculatedGridEdits) values[index] = this.data[index];
+
+        return values;
+      }
+
+      return this.getOriginalGrid();
+    }
+
     const unfilled = this.compatibilityTransform ?? this.getOriginalGrid();
 
     if (kind === 'unfilled') return unfilled;
@@ -681,6 +697,7 @@ export class Stream implements StreamInterface {
 
     try {
       this.installEditedRecording(recording);
+      this.calculatedGridEdits = undefined;
       this.nextEditId = next;
       this.issuedIds = ids;
       this.dataProtected = false;
@@ -711,6 +728,7 @@ export class Stream implements StreamInterface {
       this.data = owned;
       this.dataProtected = false;
       this.native = undefined;
+      this.calculatedGridEdits = undefined;
       this.nextEditId = undefined;
       this.issuedIds = undefined;
       this.importedGridLength = undefined;
@@ -748,6 +766,7 @@ export class Stream implements StreamInterface {
         this.dataProtected = false;
       }
 
+      if (this.calculatedGridEdits || recordingGeneratedByOwner(this)) this.calculatedGridEdits = new Set([...this.calculatedGridEdits ?? [], index]);
       this.data[index] = value;
       this.recordingChanged();
     } catch (error) {
@@ -889,6 +908,8 @@ export class Stream implements StreamInterface {
     if (this.nextEditId !== undefined) recording.nextEditId = this.nextEditId;
 
     if (this.issuedIds?.size) recording.reservedIds = Array.from(this.issuedIds);
+
+    if (this.calculatedGridEdits) recording.calculatedGridEdits = [...this.calculatedGridEdits].sort((a, b) => a - b);
     const projection: StreamProjectionJSON = {};
 
     if (this.importedGridLength !== undefined) projection.length = this.importedGridLength;
@@ -944,6 +965,17 @@ export class Stream implements StreamInterface {
     this.revision = recording.revision;
     this.nextEditId = recording.nextEditId;
     this.issuedIds = recording.reservedIds && new Set(recording.reservedIds);
+
+    if (recording.calculatedGridEdits) {
+      for (const index of recording.calculatedGridEdits) {
+        requireJSONIndex(index, this.data.length);
+
+        if (this.data[index] === null || this.data[index] === undefined) throw new RangeError('Invalid native calculated grid edit');
+      }
+
+      this.calculatedGridEdits = new Set(recording.calculatedGridEdits);
+    }
+
     const projection = recording.projection;
 
     if (projection !== undefined) {

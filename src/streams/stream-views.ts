@@ -76,22 +76,25 @@ export function sensorSourceGrid(stream: StreamInterface): readonly (number | nu
   const grid = recordedGrid(stream);
 
   if (!isNativeStream(stream)) return grid;
-  const values: (number | null)[] = Array(grid.length).fill(null);
-  let calculated = false;
+  const values: (number | null)[] = Array(grid.length).fill(null), calculatedCells = new Set<number>();
 
   stream.forEachSample((value, time, _id, validity, origin) => {
-    if (origin === 'calculated') {
-      calculated = true;
+    const index = compatibilityCell(time, validity, undefined, origin === 'calculated');
 
-      return;
-    }
+    if (index === undefined || index >= grid.length) return;
 
-    const index = compatibilityCell(time, validity);
-
-    if (index !== undefined && index < values.length) values[index] = validity === 'valid' ? value : null;
+    if (origin === 'calculated') calculatedCells.add(index);
+    else values[index] = value;
   });
 
-  return calculated ? values : grid;
+  if (!calculatedCells.size) return grid;
+  // Retain the structural provider's original projection at cells that do not
+  // contain calculated observations. Mixed cells use ordinary native ownership.
+  const source = copyGrid(grid);
+
+  for (const index of calculatedCells) source[index] = values[index];
+
+  return source;
 }
 
 /** Legacy edits invalidate fill evidence. A preparation write preserves the original recording. */

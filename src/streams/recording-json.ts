@@ -59,6 +59,8 @@ export interface StreamRecordingJSON {
   holes?: number[];
   nextEditId?: number;
   reservedIds?: SampleId[];
+  /** Sparse edited indices of a formerly library-generated regular grid. */
+  calculatedGridEdits?: number[];
   projection?: StreamProjectionJSON;
   nullBeatIsInvalid?: true;
 }
@@ -373,6 +375,13 @@ export function validateRecordingJSON(recording: StreamRecordingJSON): void {
     requireJSONArray(recording.reservedIds);
 
     if (!recording.reservedIds.every(validSampleId) || new Set(recording.reservedIds).size !== recording.reservedIds.length) throw new RangeError('Invalid native JSON reserved identities');
+  }
+
+  if (recording.calculatedGridEdits !== undefined) {
+    requireJSONArray(recording.calculatedGridEdits);
+
+    if (recording.kind !== 'grid' || !recording.revision || !recording.calculatedGridEdits.length ||
+      new Set(recording.calculatedGridEdits).size !== recording.calculatedGridEdits.length) throw new RangeError('Invalid native calculated grid edits');
   }
 
   validateTimingJSON(recording.timing);

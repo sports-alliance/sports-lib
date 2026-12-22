@@ -6,9 +6,10 @@ export const streamSnapshot = Symbol.for('@sports-alliance/sports-lib/stream-edi
 export const membershipSnapshot = Symbol.for('@sports-alliance/sports-lib/membership-edit-snapshot');
 export const replaceStreamAttachment = Symbol.for('@sports-alliance/sports-lib/replace-stream-attachment');
 
-interface RecordingOwner {
+export interface RecordingOwner {
   activity(): object | undefined;
   changed(type: string): void;
+  isGenerated?(type: string): boolean;
 }
 
 export interface EditJournal {
@@ -64,6 +65,12 @@ export function watchRecording(stream: StreamInterface, owner?: RecordingOwner):
 
   if (owner) shared.owners.set(stream, owner);
   else shared.owners.delete(stream);
+}
+
+/** Unedited legacy conversions retain generation authority through their
+ * owning activity without expanding their one-second storage. */
+export function recordingGeneratedByOwner(stream: StreamInterface): boolean {
+  return shared.owners.get(stream)?.isGenerated?.(stream.type) === true;
 }
 
 /** Cross-activity mutations inside an activity transaction are rejected before writes. */

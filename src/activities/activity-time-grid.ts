@@ -1,7 +1,7 @@
 import { DataPower } from '../data/data.power';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
-import { getImportedSensorFillTimes, hasExclusiveImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
+import { importedSensorFillClock } from '../events/utilities/imported-sensor-fill-times';
 import type { ActivityInterface } from './activity.interface';
 import type { StreamInterface } from '../streams/stream.interface';
 import { DataIBI } from '../data/data.ibi';
@@ -65,11 +65,11 @@ export function activitySensorFillGrid(activity: ActivityInterface, length: numb
   const types = poolHR || hasPoolLengths ? activity.getAllStreams().filter(stream =>
     stream.type !== DataIBI.type && !(stream.type === DataHeartRate.type && poolHR) && !(stream.type === DataPower.type && hasPoolLengths)).map(stream => stream.type) : [];
 
-  const exclusive = hasExclusiveImportedSensorFillTimes(activity);
-  const grid: (number | null)[] = exclusive ? Array(length).fill(null) : occupancyGrid(activity, length, types, sensorSourceGrid, isGenerated);
+  const clock = importedSensorFillClock(activity);
+  const grid: (number | null)[] = clock?.exclusive ? Array(length).fill(null) : occupancyGrid(activity, length, types, sensorSourceGrid, isGenerated);
 
-  if (exclusive || !hasPoolLengths && !poolHR) {
-    for (const index of getImportedSensorFillTimes(activity)) if (index < grid.length) grid[index] = index;
+  if (clock && (clock.exclusive || !hasPoolLengths && !poolHR)) {
+    for (const index of clock.indices) if (index < grid.length) grid[index] = index;
   }
 
   return grid;

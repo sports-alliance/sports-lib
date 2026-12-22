@@ -10,8 +10,9 @@ import { ActivityUtilities } from './activity.utilities';
 import { DOMParser } from '@xmldom/xmldom';
 import { SportsLib } from '../../index';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
-import { hasNativeRecording, isInternalStream, recordedGrid } from '../../streams/stream-views';
+import { hasNativeRecording, isInternalStream, recordedGrid, sensorSourceGrid } from '../../streams/stream-views';
 import { FitBaseType, FitEncoder } from 'fit-file-parser/encoder';
+import { streamRead } from '../../streams/stream-internal';
 
 const seconds = [0, 1, 2, 4, 5, 6];
 const timestamp = (second: number) => new Date(Date.UTC(2025, 0, 1, 0, 0, second));
@@ -262,4 +263,83 @@ it.each(['sample', 'replacement'] as const)('does not turn untouched calculated 
     expect(hr.getSamples()).toEqual(heartSamples);
     expect(result.generateTimeStream().getData().filter((value, index) => index % 2 === 1)).toEqual([1, 3, 5]);
   }
+});
+
+function adjustedDisplayActivity(): Activity {
+  const activity = new Activity(new Date(0), new Date(6000), ActivityTypes.Running, new Creator('Synthetic'));
+  const rows = Array.from({ length: 3 }, (_, index) => ({ time: index * 2000, value: 120 + index }));
+  activity.addStream(Stream.fromSamples(DataHeartRate.type, rows));
+  activity.addStream(Stream.fromSamples('Speed', rows.map(row => ({ time: row.time + 2000, value: 4,
+    evidence: { interval: { direction: 'ending' as const, durationMs: 1000 } } }))));
+  activity.addStream(Stream.fromSamples('Grade Smooth', rows.map(row => ({ time: row.time, value: 0,
+    evidence: { interval: { direction: 'starting' as const, durationMs: 2000 } } }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+
+  return activity;
+}
+
+it('retains sparse calculated grid origins across repeated independent compatibility-index edits', () => {
+  const activity = adjustedDisplayActivity(), type = 'Grade Adjusted Pace';
+  const pace = activity.getStream(type);
+
+  if (!isInternalStream(pace)) throw new Error('Expected library stream');
+  expect(pace.hasNativeObservations()).toBe(false);
+  expect(pace.getSamples().map(sample => sample.origin)).toEqual(['calculated', 'calculated', 'calculated']);
+  expect(pace.toJSON({ format: 'native' }).recording?.calculatedGridEdits).toBeUndefined();
+  activity.editAndRecalculate(() => pace.setDataAtIndex(3, 275.5));
+  activity.editAndRecalculate(() => pace.setDataAtIndex(5, 280));
+  expect(pace.hasNativeObservations()).toBe(false);
+  expect(pace.getSamples().map(sample => [sample.id, sample.time, sample.origin])).toEqual([[1, 1000, 'calculated'], [3, 3000, 'edited'], [5, 5000, 'edited']]);
+  expect(pace.toJSON({ format: 'native' }).recording?.calculatedGridEdits).toEqual([3, 5]);
+  expect(activity.getStreamData(DataHeartRate.type)).toEqual([120, null, 121, 121, 122, 122, 122]);
+  const wire = JSON.parse(JSON.stringify(activity.toJSON()));
+  const reopened = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: [type, DataHeartRate.type] } }));
+  const restored = reopened.getStream(type);
+
+  if (!isInternalStream(restored)) throw new Error('Expected library stream');
+  expect(restored.getSamples()).toEqual(pace.getSamples());
+  expect(reopened.getStreamData(DataHeartRate.type)).toEqual(activity.getStreamData(DataHeartRate.type));
+  restored.setDataAtIndex(3, 300);
+  expect(restored.getSamples().map(sample => sample.origin)).toEqual(['calculated', 'edited', 'edited']);
+  restored.setData([100, 200]);
+  expect(restored.toJSON({ format: 'native' }).recording?.calculatedGridEdits).toBeUndefined();
+  expect(restored.getSamples().map(sample => sample.origin)).toEqual(['unknown', 'unknown']);
+  const forged = JSON.parse(JSON.stringify(pace.toJSON({ format: 'native' })));
+  forged.recording.calculatedGridEdits.push(999);
+  expect(() => EventImporterJSON.getStreamFromJSON(forged)).toThrow('Invalid native JSON index');
+});
+
+it('keeps stale native reopening and live recalculation on the same edited source fill clock', () => {
+  const activity = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(adjustedDisplayActivity().toJSON())));
+  const adjusted = activity.getStream('Grade Adjusted Speed');
+
+  if (!(activity instanceof Activity) || !isInternalStream(adjusted)) throw new Error('Expected library activity');
+  adjusted.updateSample(adjusted.getSamples()[1].id, 4.125);
+  expect(activity.hasStaleCalculations()).toBe(true);
+  const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())));
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected library activity');
+  activity.recalculate();
+  reopened.recalculate();
+  expect(activity.getStreamData(DataHeartRate.type)).toEqual([120, null, 121, 121, 122, null, 122]);
+  expect(reopened.getStreamData(DataHeartRate.type)).toEqual(activity.getStreamData(DataHeartRate.type));
+});
+
+it('preserves ordinary structural native occupancy with a later invalid duplicate alongside a calculated cell', () => {
+  const native = Stream.fromSamples('Temperature', [{ time: 1000, value: 15 }, { time: 1050, value: null, validity: 'invalid' },
+    { time: 3000, value: 19, origin: 'calculated' }]);
+
+  const structural = new Proxy(native, {
+    has: (target, key) => key !== streamRead && Reflect.has(target, key),
+    get: (target, key) => {
+      if (!(key in target)) return undefined;
+      // SAFETY: the proxy forwards existing stream members only.
+      const value = target[key as keyof Stream];
+
+      return value instanceof Function ? value.bind(target) : value;
+    }
+  });
+
+  expect(sensorSourceGrid(structural)).toEqual([null, 15, null, null]);
+  expect(sensorSourceGrid(structural)).toEqual(sensorSourceGrid(native));
 });

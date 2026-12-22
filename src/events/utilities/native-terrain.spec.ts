@@ -1046,3 +1046,29 @@ it('validates and counts closing display points before selective native stream a
     }
   }
 });
+
+
+it.each([ActivityTypes.Walking, ActivityTypes.Cycling, ActivityTypes.Swimming])('replays retained generated units independently of the receiving sport (%s)', sport => {
+  const leg = make(6), rows = Array.from({ length: 25 }, (_, index) => ({ time: index * 250, value: 2 + index % 5 }));
+  leg.parseOptions = new ActivityParsingOptions({ generateUnitStreams: true });
+  leg.addStream(Stream.fromSamples('Speed', rows));
+  leg.addStream(Stream.fromSamples('Grade Smooth', rows.slice(0, -1).map(({ time }) => ({ time, value: 0,
+    evidence: { interval: { direction: 'starting' as const, durationMs: 250 } } }))));
+  generate(leg);
+
+  const types = ['Speed', 'Pace', 'Grade Adjusted Speed', 'Grade Adjusted Pace', 'Grade Adjusted Pace in minutes per mile'];
+  const source = reopen(leg, types), mid = new Activity(new Date(0), new Date(6000), sport, new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  mid.transferStreamsFrom(source);
+  const saved = mid.toJSON();
+  expect(saved.recording?.rebuildStreams?.some(unit => unit.type === 'Grade Adjusted Pace')).toBe(true);
+  const onward = make(10);
+  onward.transferStreamsFrom(reopen(mid), { alignment: { offsetMs: 1500.125 } });
+
+  for (const result of [mid, reopen(mid), onward, onward.clone(), reopen(onward)]) {
+    for (const [speed, pace] of [['Speed', 'Pace'], ['Grade Adjusted Speed', 'Grade Adjusted Pace']]) {
+      expect(result.getStreamData(pace)).toEqual(result.getStreamData(speed).map(value => value == null ? null : value === 0 ? Infinity : 1000 / value));
+    }
+
+    expect(result.getStreamData(types[4])).toEqual(result.getStreamData(types[3]).map(value => value == null ? null : value * 1.60934));
+  }
+});

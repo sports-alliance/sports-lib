@@ -1317,7 +1317,7 @@ at most 100, and `minimumObservations` must be a positive safe integer. These ex
 The `hypotheticalRunningPace` field reports the current running pace result and the result with that candidate additionally
 excluded. Both use the same complete rolling-window coverage rule and the original full-duration scoring factor. Applicable
 file calibration takes priority. An optional positive, finite independent `thresholdRunningSpeed` in m/s can supply fallback calibration for this call.
-The per-call calibration value is absent from the returned diagnostics and native JSON. A `null` score indicates that scoring is unavailable. A `null` coverage indicates that represented time could not be established.
+The per-call calibration value is absent from the returned diagnostics and native JSON. A `null` score indicates that scoring is unavailable. A `null` coverage indicates that represented time could not be established. If a selection omits contributing terrain, the diagnostic cannot calculate a replacement score or hypothetical coverage from that incomplete recording. Pending effective timer changes also prevent reporting a previously calculated pace score as current.
 Imported scores, including zero, retain authority in both alternatives. These results concern running pace and imported
 scores. Automatic selection of other score methods remains available through the normal TSS evaluation API.
 

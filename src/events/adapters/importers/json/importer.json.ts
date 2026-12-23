@@ -477,7 +477,7 @@ export class EventImporterJSON {
     }
 
     if (options) {
-      pruneActivityStreamsBySelection(activity, selection);
+      pruneActivityStreamsBySelection(activity, selection, recording && Array.isArray(json.streams) ? json.streams : undefined);
 
       if (recording && options.streams.includeTypes) activity.parseOptions.streams.includeTypes = options.streams.includeTypes.slice();
     }

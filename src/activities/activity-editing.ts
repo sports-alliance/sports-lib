@@ -90,6 +90,7 @@ interface ActivityState {
   gradeAdjustmentSource?: 'terrain' | 'supplied';
   powerRollingTails?: RollingTailEvidence;
   paceRollingTails?: RollingTailEvidence;
+  paceOmittedInputs?: readonly string[];
   appliedPaceFallbacks?: boolean;
 }
 
@@ -194,11 +195,59 @@ function missingPaceInputs(activity: ActivityInterface, inputs: readonly string[
   return inputs.filter(type => !streams.some(stream => stream.type === type));
 }
 
+/** Original pace inputs omitted from a selection, independent of the saved
+ * Automatic method. Actual recording edits can supply or retire these inputs. */
+export function omittedPaceInputs(activity: ActivityInterface): string[] {
+  const owner = states.get(activity), rolling = currentRollingEvidence(activity, 'pace', owner);
+  const inputs = runningPaceInputTypes.filter(type => owner?.paceOmittedInputs?.includes(type) || rolling?.inputs?.includes(type));
+
+  return inputs.length ? missingPaceInputs(activity, inputs) : [];
+}
+
+function rememberPaceOmissions(owner: ActivityState, types: readonly string[]): void {
+  const omitted = runningPaceInputTypes.filter(type => types.includes(type));
+  owner.paceOmittedInputs = omitted.length ? Object.freeze(omitted) : undefined;
+}
+
+/** Read the original pace recordings only when a selection or proof needs them. */
+function paceInputRecordings(activity: ActivityInterface, original?: readonly StreamJSONInterface[]): StreamInterface[] {
+  const recordings = activity.getAllStreams().filter(stream => runningPaceInputTypes.includes(stream.type));
+
+  for (const source of original ?? []) if (source.role === undefined && runningPaceInputTypes.includes(source.type) && !recordings.some(stream => stream.type === source.type))
+    recordings.push(Stream.fromNativeJSON(source));
+
+  return recordings;
+}
+
+/** Selection must remember material terrain even when another scoring method
+ * won or no private pace calibration was available. Unused layers need not follow. */
+export function recordPaceSelectionOmissions(activity: ActivityInterface, retained: ReadonlySet<string>, original?: readonly StreamJSONInterface[]): void {
+  const previous = omittedPaceInputs(activity);
+
+  if (!supportsRunningPaceTrainingStressScore(activity.type) && !previous.length) return;
+
+  const attached = activity.getAllStreams();
+
+  const removed = runningPaceInputTypes.filter(type => !retained.has(type) &&
+    (attached.some(stream => stream.type === type) || original?.some(stream => stream.role === undefined && stream.type === type)));
+
+  if (!removed.length) return;
+  // Without retained speed, the missing original columns suffice. Do not
+  // reconstruct complete unrelated recordings just to inspect their overlap.
+
+  const inputs = currentRollingEvidence(activity, 'pace')?.inputs ??
+    (retained.has(DataSpeed.type) ? runningPaceSupport(activity, undefined, paceInputRecordings(activity, original))?.inputs ?? [] : removed);
+
+  const omitted = removed.filter(type => inputs.includes(type));
+
+  if (previous.length || omitted.length) rememberPaceOmissions(state(activity), [...previous, ...omitted]);
+}
+
 /** Genuine selection retains the generated result until its support changes. */
 export function retainsDetachedPaceScore(activity: ActivityInterface): boolean {
   const evidence = currentRollingEvidence(activity, 'pace');
 
-  return evidence?.windows !== undefined && missingPaceInputs(activity, evidence.inputs ?? [DataSpeed.type]).length > 0;
+  return evidence?.windows !== undefined && omittedPaceInputs(activity).length > 0;
 }
 
 interface TimerSupportChange {
@@ -767,6 +816,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   owner.movement = editedMovementOwnership(owner, movement, attached, sourceChanges, before);
 
   withCalculationPreparation(activity, () => {
+    rememberPaceOmissions(owner, currentEdit()?.clearedStreams ? [] : omittedPaceInputs(activity).filter(type => !sourceChanges.has(type)));
+
     for (const type of changes) owner.changed.add(type);
 
     const canonicalTypes = new Set(Array.from(affected.types, canonicalRecordingType));
@@ -951,6 +1002,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const initialized = prior?.initialized ?? false, stale = prior?.stale ?? false;
   const selected = prior?.rrHeartRateSelected;
   const appliedPaceFallbacks = prior?.appliedPaceFallbacks;
+  const paceOmissions = omittedPaceInputs(source);
   const boundary = prior?.heartRateBoundary;
   const powerEvidence = currentRollingEvidence(source, 'power', prior), paceEvidence = currentRollingEvidence(source, 'pace', prior);
   const adjustmentSource = currentGradeAdjustmentSource(source);
@@ -989,6 +1041,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     if (!clone && pending) throw new RangeError(pending);
     const owner = state(target);
     retainInstructions(target, clone);
+    rememberPaceOmissions(owner, missingPaceInputs(target, paceOmissions));
     const streams = target.getAllStreams();
     const incomingGenerated = new Set(streams.filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated, refreshFamilies, { wholeTransfer, movingSource: movingSource?.kind === 'recording' ? movingSource.source : undefined });
@@ -1081,6 +1134,7 @@ export function membershipEdited(activity: ActivityInterface, type: string): voi
   const owner = states.get(activity);
 
   if (hasCalculatedState(activity, owner) || currentEdit()?.activity === activity) recordingEdited(activity, type, false);
+  else if (owner?.paceOmittedInputs && !owner.depth) rememberPaceOmissions(owner, owner.paceOmittedInputs.filter(omitted => omitted !== type));
 }
 
 /** Membership operations join a batch or obtain their own rollback boundary once calculations exist. */
@@ -1096,7 +1150,10 @@ export function atomicMembershipEdit<T>(
   const perform = () => {
     const edit = currentEdit();
 
-    if (clear && edit && !owner?.depth && activity.getAllStreams().length) edit.clearedStreams = true;
+    if (clear && !owner?.depth && activity.getAllStreams().length) {
+      if (edit) edit.clearedStreams = true;
+      else if (owner) owner.paceOmittedInputs = undefined;
+    }
 
     return work();
   };
@@ -1343,7 +1400,7 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
   const apply = () => {
     if (!storeConfirmedPaceExclusions(activity, ranges, () => {
       const pace = currentRollingEvidence(activity, 'pace');
-      const missing = pace && missingPaceInputs(activity, pace.inputs ?? [DataSpeed.type]).find(type => !currentEdit()?.changes.has(type));
+      const missing = pace && omittedPaceInputs(activity).find(type => !currentEdit()?.changes.has(type));
 
       if (missing) throw new RangeError(`Changing pace exclusions requires the original ${missing} recording`);
     })) return;
@@ -1557,7 +1614,7 @@ export interface ActivityCalculationStateJSON {
   powerRollingTails?: (RecordingWindow & { scheduledEnd: number })[];
   /** Eligible shifted windows of a generated running-pace score, including known empty support. */
   paceRollingTails?: (RecordingWindow & { scheduledEnd: number })[];
-  /** Omitted or historically unresolved input types needed to verify the retained pace support. */
+  /** Omitted or historically unresolved input types needed for pace support, independent of the saved score method. */
   paceOmittedInputs?: string[];
   /** Public heuristic policy of an owned pace or MET score awaiting recalculation. */
   appliedPaceFallbacks?: boolean;
@@ -1581,7 +1638,7 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
 
   // A cache-only timer association need not be persisted in an activity
   // without generated results or other calculation ownership.
-  if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size &&
+  if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && !owner.paceOmittedInputs?.length &&
     (owner.lastTimerSupport === undefined || !generatedStatOwnership(activity)?.size && !owner.movement && !owner.summaryOnlySpeed)) return undefined;
 
   const pending = pendingTimerSupport(activity, owner);
@@ -1620,14 +1677,12 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
 
   if (pace?.windows) json.paceRollingTails = pace.windows.map(tail => ({ ...tail }));
 
-  if (pace?.inputs) {
-    const omitted = missingPaceInputs(activity, pace.inputs);
+  const omitted = omittedPaceInputs(activity);
 
-    // An empty list identifies a known complete selection even when an older
-    // payload with the same requested types would have uncertain omissions.
-    if (omitted.length || activity.parseOptions.streams.includeTypes?.length && missingPaceInputs(activity, runningPaceInputTypes).length)
-      json.paceOmittedInputs = omitted;
-  }
+  // An empty list identifies a known complete selection of a generated pace
+  // score even when earlier payloads with the same types had uncertain omissions.
+  if (omitted.length || pace?.inputs && activity.parseOptions.streams.includeTypes?.length && missingPaceInputs(activity, runningPaceInputTypes).length)
+    json.paceOmittedInputs = omitted;
 
   if (ownsPacePolicyScore(activity) && pendingPacePolicy(activity, owner)) json.appliedPaceFallbacks = owner.appliedPaceFallbacks;
 
@@ -1707,17 +1762,21 @@ function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalc
   const dependent = ownsPacePolicyScore(activity);
   const requested = requestedPaceFallbacks(activity), applied = json.appliedPaceFallbacks ?? requested;
 
-  if ((declared !== undefined || omitted !== undefined) && !generated) throw new RangeError('Native rolling pace evidence requires generated pace score');
+  if (declared !== undefined && !generated) throw new RangeError('Native rolling pace evidence requires generated pace score');
+
+  if (omitted !== undefined && !generated && !omitted.length) throw new RangeError('Invalid native omitted pace input');
 
   if (json.appliedPaceFallbacks !== undefined && (!dependent || !json.stale || applied === requested))
     throw new RangeError('Invalid native applied pace fallback policy');
 
   if (dependent) state(activity).appliedPaceFallbacks = applied;
-
-  if (!generated) return;
   const present = runningPaceInputTypes.filter(type => streams?.some(stream => stream.type === type && stream.role === undefined));
 
   if (omitted?.some(type => present.includes(type))) throw new RangeError('Invalid native omitted pace input');
+
+  if (omitted?.length) rememberPaceOmissions(state(activity), omitted);
+
+  if (!generated) return;
 
   // Old partial payloads cannot establish which otherwise eligible inputs
   // were omitted. Keep their unresolved input scope conservative.
@@ -1729,11 +1788,7 @@ function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalc
   let actual: RollingTailWindow[] | undefined;
 
   if (sameDuration && streams && inputs.every(type => present.includes(type)) && (summaryOnly || declared !== undefined)) {
-    const recordings = activity.getAllStreams().slice();
-
-    for (const source of streams) if (source.role === undefined && runningPaceInputTypes.includes(source.type) && !recordings.some(stream => stream.type === source.type))
-      recordings.push(Stream.fromNativeJSON(source));
-    const pace = runningPaceSupport(activity, undefined, recordings, applied);
+    const pace = runningPaceSupport(activity, undefined, paceInputRecordings(activity, streams), applied);
 
     if (pace) {
       actual = rollingTailWindows(pace.intervals, pace.inheritedStops);

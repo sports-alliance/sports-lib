@@ -1,5 +1,8 @@
 import { Activity } from '../../activities/activity';
 import { ActivityTypes } from '../../activities/activity.types';
+import type { ActivityInterface } from '../../activities/activity.interface';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import { DataStopEvent } from '../../data/data.stop-event';
 import { Creator } from '../../creators/creator';
 import { Stream } from '../../streams/stream';
 import type { NativeTimingEvidence } from '../../streams/native-stream';
@@ -129,4 +132,65 @@ it('compares valid fractional diagnostic thresholds directly', () => {
 
   expect(atLimit.sportConsistency?.candidates[0]?.classification).toBe('strong');
   expect(outside.sportConsistency?.candidates[0]?.reasons).toEqual(expect.arrayContaining(['insufficient-coordinate-coverage', 'coordinate-disagreement']));
+});
+
+
+it.each(['POWER', 'HR'] as const)('retains material omitted pace inputs independently of a saved %s score', method => {
+  const original = recording(16);
+  const options = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPace: 4, functionalThresholdPower: 250, lactateThresholdHR: 160 } } });
+  original.parseOptions = options;
+
+  const signal = (type: string, value: (i: number) => number | null) => Stream.fromSamples(type,
+    Array.from({ length: 120 }, (_, i) => ({ time: i * 1000, value: value(i), evidence: { interval: { direction: 'starting', durationMs: 1000 } } })));
+
+  const grade = signal('Grade', () => -9);
+  original.editAndRecalculate(() => original.addStreams([signal('Grade Smooth', i => i < 60 ? 10 : null), grade,
+    signal(method === 'POWER' ? 'Power' : 'Heart Rate', () => method === 'POWER' ? 200 : 152)]));
+
+  const inspect = (activity: ActivityInterface) => getCalculationDiagnostics(activity, { sportConsistency: true, thresholdRunningSpeed: 4 })
+    .sportConsistency?.candidates[0]?.hypotheticalRunningPace;
+
+  const expected = inspect(original);
+
+  expect(expected?.current.score).toBeGreaterThan(0);
+  expect(original.getStat('Training Stress Score Method')?.getValue()).toBe(method);
+  const selected = EventImporterJSON.getActivityFromJSON(original.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Speed', 'Grade Smooth', 'Cadence'] } }));
+  const cycling = new Activity(new Date(0), new Date(120000), ActivityTypes.Cycling, new Creator('synthetic'));
+  cycling.transferStreamsFrom(selected, { alignment: 'relative' });
+  const running = new Activity(new Date(0), new Date(120000), ActivityTypes.Running, new Creator('synthetic'), options);
+  running.transferStreamsFrom(EventImporterJSON.getActivityFromJSON(cycling.toJSON()), { alignment: 'relative' });
+
+  for (const activity of [selected, selected.clone!(), EventImporterJSON.getActivityFromJSON(selected.toJSON()), running]) {
+    ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+    const before = activity.toJSON();
+    expect(before.recording?.calculationState?.paceOmittedInputs).toContain('Grade');
+    expect(inspect(activity)).toMatchObject({ current: { score: null, reason: 'missing-pace-inputs', coverage: null },
+      excluded: { score: null, reason: 'missing-pace-inputs', coverage: null } });
+    expect(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(activity, { thresholdRunningSpeed: 4 }).runningPace?.score ?? null).toBeNull();
+    expect(activity.toJSON()).toEqual(before);
+  }
+
+  selected.parseOptions = options;
+  selected.editAndRecalculate!(() => selected.addStream(grade.clone()));
+  expect(inspect(selected)).toEqual(expected);
+  const conflicting = original.toJSON();
+  conflicting.recording!.calculationState!.paceOmittedInputs = ['Grade'];
+  expect(() => EventImporterJSON.getActivityFromJSON(conflicting, new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } }))).toThrow('Invalid native omitted pace input');
+});
+
+it('does not expose a retained pace score as current during a pending timer edit', () => {
+  const original = recording(16);
+  original.parseOptions = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPace: 4 } } });
+  original.setAllEvents([new DataStopEvent(120)]);
+  original.editAndRecalculate(() => original.addStream(Stream.fromSamples('Grade Smooth', Array.from({ length: 120 }, (_, i) => ({
+    time: i * 1000, value: 10, evidence: { interval: { direction: 'starting', durationMs: 1000 } }
+  })))));
+  const selected = EventImporterJSON.getActivityFromJSON(original.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } }));
+  const inspect = () => getCalculationDiagnostics(selected, { sportConsistency: true, thresholdRunningSpeed: 4 }).sportConsistency?.candidates[0]?.hypotheticalRunningPace;
+
+  expect(inspect()?.current.method).toBe('PACE');
+  selected.getAllEvents()[0].setValue(90);
+  const before = selected.toJSON();
+  expect(inspect()).toMatchObject({ current: { score: null, coverage: null }, excluded: { score: null, coverage: null } });
+  expect(selected.toJSON()).toEqual(before);
 });

@@ -1,10 +1,11 @@
-import { recordIndependentMovementSources, withCalculationPreparation } from '../activities/activity-editing';
+import { recordIndependentMovementSources, recordPaceSelectionOmissions, withCalculationPreparation } from '../activities/activity-editing';
 import { ActivityParsingOptions } from '../activities/activity-parsing-options';
 import { ActivityInterface } from '../activities/activity.interface';
 import { DynamicDataLoader } from '../data/data.store';
 import { ParsingEventLibError } from '../errors/parsing-event-lib.error';
 import { getDependencyTypesForResolution } from './stream.derivation.registry';
 import { withImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
+import type { StreamJSONInterface } from './stream';
 
 export interface StreamSelection {
   importAllowSet: Set<string>;
@@ -90,7 +91,8 @@ export function isStreamTypeAllowedForImport(dataType: string, streamSelection: 
 
 export function pruneActivityStreamsBySelection(
   activity: ActivityInterface,
-  streamSelection: StreamSelection | null
+  streamSelection: StreamSelection | null,
+  original?: readonly StreamJSONInterface[]
 ): void {
   if (!streamSelection) {
     return;
@@ -102,6 +104,7 @@ export function pruneActivityStreamsBySelection(
     const omitted = activity.getAllStreams().filter(stream => !streamSelection.outputAllowSet.has(stream.type));
 
     recordIndependentMovementSources(activity, omitted.map(stream => stream.type));
+    recordPaceSelectionOmissions(activity, streamSelection.outputAllowSet, original);
     omitted.forEach(stream => activity.removeStream(stream));
   }));
 }

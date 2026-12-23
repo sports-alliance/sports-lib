@@ -2,7 +2,7 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { confirmedPaceExclusions } from '../../activities/activity-calculation-evidence';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
-import { ownsGeographicOutput, retainsDetachedPaceScore } from '../../activities/activity-editing';
+import { ownsGeographicOutput, retainsDetachedPaceScore, hasPendingTimerSupport, isActivityEditPending, pendingPacePolicy } from '../../activities/activity-editing';
 import { geographicStreamPolicy } from '../../activities/geographic-policy';
 import { DataSpeed } from '../../data/data.speed';
 import { DataCadence } from '../../data/data.cadence';
@@ -259,14 +259,22 @@ function coordinateSupport(activity: ActivityInterface, evidence: GeographicEvid
     differenceRatio, independence } satisfies SportConsistencyCandidate['coordinates'], agrees };
 }
 
-function paceDiagnostic(activity: ActivityInterface, threshold: number | null, excluded: readonly RecordingWindow[]): DiagnosticPaceResult {
+function paceDiagnostic(activity: ActivityInterface, threshold: number | null, excluded: readonly RecordingWindow[], pending: boolean): DiagnosticPaceResult {
   const stat = activity.getStat<number>(DataTrainingStressScore.type), method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
   const imported = stat && !isGeneratedStat(activity, DataTrainingStressScore.type) && Number.isFinite(stat.getValue()) && stat.getValue() >= 0 &&
     (method === undefined || method === TrainingStressScoreMethod.IMPORTED);
 
-  if (retainsDetachedPaceScore(activity)) return { score: excluded.length ? null : stat?.getValue() ?? null, method: excluded.length ? null : 'PACE',
-    reason: excluded.length ? 'missing-pace-inputs' : null, coverage: null };
+  if (pending) return { score: imported ? stat.getValue() : null, method: imported ? 'IMPORTED' : null,
+    reason: imported ? 'imported-score' : 'calculation-unavailable', coverage: null };
+
+  if (retainsDetachedPaceScore(activity)) {
+    const unavailable = excluded.length > 0 || pendingPacePolicy(activity);
+
+    return { score: unavailable ? null : stat?.getValue() ?? null, method: unavailable ? null : 'PACE',
+      reason: unavailable ? 'missing-pace-inputs' : null, coverage: null };
+  }
+
   const candidate = nativeRunningPaceCandidate(activity, threshold, undefined, excluded);
 
   return { score: imported ? stat.getValue() : candidate.result ? Math.round(candidate.result.trainingStressScore * 10) / 10 : null,
@@ -315,7 +323,8 @@ export function getCalculationDiagnostics(activity: ActivityInterface, options: 
   const geo = geographicEvidence(activity, active, bounds);
   const fallbackThreshold = options.thresholdRunningSpeed;
   const threshold = nativeRunningPaceThreshold(activity) ?? (fallbackThreshold !== undefined && Number.isFinite(fallbackThreshold) && fallbackThreshold > 0 ? fallbackThreshold : null);
-  const current = paceDiagnostic(activity, threshold, []);
+  const pending = isActivityEditPending(activity) || hasPendingTimerSupport(activity);
+  const current = paceDiagnostic(activity, threshold, [], pending);
   const confirmed = confirmedPaceExclusions(activity);
 
   const counterSteps = (type: string) => {
@@ -369,7 +378,7 @@ export function getCalculationDiagnostics(activity: ActivityInterface, options: 
       candidates.push({ ...range, classification: reasons.length ? 'weak' : 'strong', durationMs: duration(range), distanceMeters, speed: speedSupport,
         cadence: { zero, positive: positiveInside, positiveElsewhere }, coordinates, context, timingIssues: signalIssues, reasons,
         confirmation: confirmedDuration === duration(range) ? 'confirmed' : confirmedDuration ? 'partial' : 'unconfirmed',
-        hypotheticalRunningPace: { current, excluded: paceDiagnostic(activity, threshold, [range]) } });
+        hypotheticalRunningPace: { current, excluded: paceDiagnostic(activity, threshold, [range], pending) } });
     }
   }
 

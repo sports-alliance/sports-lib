@@ -1,4 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
+import { omittedPaceInputs } from '../../activities/activity-editing';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { locatedTimerStops } from '../../activities/active-recording-timeline';
 import { DataSpeed } from '../../data/data.speed';
@@ -43,6 +44,7 @@ export function nativeRunningPaceThreshold(activity: ActivityInterface): number 
  * Neither proof nor score is written here; the ordinary calculation owns publication. */
 export function nativeRunningPaceCandidate(activity: ActivityInterface, threshold: number | null,
   speedTiming?: NativeMeasurementTiming, additionalExclusions: readonly RecordingWindow[] = []): NativeRunningPaceCandidate {
+  if (omittedPaceInputs(activity).length) return { result: null, reason: 'missing-pace-inputs' };
   const support = runningPaceSupport(activity, speedTiming, undefined, undefined, additionalExclusions);
 
   if (!support?.eligible) return { result: null, reason: 'missing-pace-inputs' };

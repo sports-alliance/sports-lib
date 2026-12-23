@@ -72,6 +72,10 @@ export * from './events/utilities/activity-calculations';
 
 export * from './events/utilities/activity-calculation-diagnostics';
 
+export type { NativeRunningPaceCoverage } from './events/utilities/native-running-pace-score';
+
+export type { NativeTimingIssueKind } from './events/utilities/native-point-timing';
+
 export * from './events/utilities/rr-analysis';
 
 export * from './events/utilities/activity-durability';

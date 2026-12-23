@@ -10,10 +10,15 @@ import { resolvedScoringTiming } from './tss/scoring-duration';
 import { meetsCoverageRequirement } from './tss/coverage-comparison';
 import type { TrainingStressScoreReason } from './tss/tss-evaluation';
 
+/** Coverage of the union of complete represented running pace windows. */
 export interface NativeRunningPaceCoverage {
+  /** Distinct elapsed milliseconds represented by complete rolling windows. */
   representedDurationMs: number;
+  /** Located active time before confirmed or hypothetical exclusions, in milliseconds. */
   activeDurationMs: number;
+  /** Independently resolved full scoring duration in seconds. */
   scoringDurationSeconds: number;
+  /** Whether represented support covers at least 90% of both active and scoring duration. */
   meetsMinimum: boolean;
 }
 

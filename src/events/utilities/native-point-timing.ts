@@ -3,9 +3,12 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import { acquisitionProjection, acquisitionTimeAt, explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
 import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, PERIOD_CONTEXT, recoveredSupport, repeatedSnapshots, settledClock } from './native-continuity';
 
+/** The timing evidence exposed by calculation diagnostics. */
+export type NativeTimingIssueKind = 'source-conflict' | 'missing' | 'unresolved-timing' | 'recovered-delivery' | 'rate-transition' | 'insufficient-context' |
+  'invalid' | 'discontinuity' | 'overlap' | 'repeated-snapshot';
+
 export interface NativeTimingIssue extends RecordingWindow {
-  kind: 'source-conflict' | 'missing' | 'unresolved-timing' | 'recovered-delivery' | 'rate-transition' | 'insufficient-context' |
-    'invalid' | 'discontinuity' | 'overlap' | 'repeated-snapshot';
+  kind: NativeTimingIssueKind;
   periodMs?: number;
   nextPeriodMs?: number;
   missingCount?: number;

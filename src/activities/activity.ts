@@ -272,6 +272,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     return confirmedPaceExclusions(this);
   }
 
+  /** Replace the full confirmed range set on the exact activity clock. Recalculate to refresh dependent scores. */
   setConfirmedPaceExclusions(ranges: readonly ConfirmedPaceExclusion[]): this {
     confirmPaceExclusions(this, ranges);
 

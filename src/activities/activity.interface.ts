@@ -43,7 +43,9 @@ export interface ActivityInterface
   editAndRecalculate?<T>(edit: () => T): T;
   clone?(): ActivityInterface;
   getRecordingTimeline?(): ActivityRecordingTimeline;
+  /** Immutable, explicitly confirmed half-open ranges on the exact activity-relative millisecond clock. */
   getConfirmedPaceExclusions?(): readonly ConfirmedPaceExclusion[];
+  /** Replace the full confirmed range set; an empty set clears it. Missing required pace inputs reject the edit atomically. */
   setConfirmedPaceExclusions?(ranges: readonly ConfirmedPaceExclusion[]): this;
   getCalculationEvidence?(): ActivityCalculationEvidence | undefined;
   setCalculationEvidence?(evidence?: ActivityCalculationEvidence): this;

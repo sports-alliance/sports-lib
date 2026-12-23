@@ -25,63 +25,94 @@ import { nativeIntervalSummary, type NativeMeasurementInterval, type NativeMeasu
 import { coordinateRecording, nativeMovementStream, nativeMovementClockIssues } from './native-movement-clock';
 import { cumulativeSteps, distanceWithinSteps, geographicMovement, type MovementStep } from './native-movement-intervals';
 import type { Endpoint } from './native-coordinate-rows';
-import type { NativeTimingIssue } from './native-point-timing';
+import type { NativeTimingIssueKind } from './native-point-timing';
 import { nativeRunningPaceCandidate, nativeRunningPaceThreshold, type NativeRunningPaceCoverage } from './native-running-pace-score';
 import { supportsRunningPaceTrainingStressScore } from './tss/tss-eligibility';
 import type { TrainingStressScoreReason } from './tss/tss-evaluation';
 
 /** Experimental diagnostic thresholds only. They are never scoring settings. */
 export interface SportConsistencySettings {
+  /** Speed must strictly exceed this value (default 12 m/s). */
   minimumSpeedMetersPerSecond: number;
+  /** Minimum continuous high-speed or zero-cadence overlap (default 30,000 elapsed ms). */
   minimumDurationMs: number;
+  /** Minimum supported positive cadence outside the candidate (default 30,000 ms). */
   minimumPositiveCadenceDurationMs: number;
+  /** Minimum independently supported coordinate coverage (default 90%). */
   minimumCoordinateCoveragePercent: number;
+  /** Maximum speed difference on matched coordinate and speed support (default 30%). */
   maximumCoordinateDifferencePercent: number;
+  /** Minimum distinct supporting original observations per required signal (default 3). */
   minimumObservations: number;
 }
 
 const defaults: Readonly<SportConsistencySettings> = Object.freeze({ minimumSpeedMetersPerSecond: 12, minimumDurationMs: 30000,
   minimumPositiveCadenceDurationMs: 30000, minimumCoordinateCoveragePercent: 90, maximumCoordinateDifferencePercent: 30, minimumObservations: 3 });
 
+/** Optional calculation-only diagnostics and independent calibration for a single call. */
 export interface CalculationDiagnosticsOptions {
+  /** Enable the sport diagnostic with defaults or experimental overrides. Omission or false disables it. */
   sportConsistency?: boolean | Partial<SportConsistencySettings>;
-  /** Independent per-call calibration, used after applicable file calibration. */
+  /** Independent running threshold speed in m/s, used after applicable file calibration. It is not stored or returned. */
   thresholdRunningSpeed?: number;
 }
 
+/** Native signal support in the candidate or specified context, using the signal's canonical units. */
 export interface DiagnosticSignalSupport {
+  /** Duration of eligible support in elapsed milliseconds. */
   durationMs: number;
+  /** Distinct original supporting observations, counted once across interval subdivisions. */
   observationCount: number;
+  /** Interval-weighted mean, or null without eligible measurements. */
   average: number | null;
+  /** Minimum supported value, or null without eligible measurements. */
   minimum: number | null;
+  /** Maximum supported value, or null without eligible measurements. */
   maximum: number | null;
 }
 
+/** A candidate on the exact activity-relative millisecond clock. Classification describes signal evidence; intent remains a consumer decision. */
 export interface SportConsistencyCandidate extends RecordingWindow {
+  /** Strong when all corroboration gates pass; otherwise weak. */
   classification: 'strong' | 'weak';
   durationMs: number;
+  /** Distance integrated from eligible speed over the candidate, in metres. */
   distanceMeters: number;
   speed: DiagnosticSignalSupport;
+  /** Actual zero/positive cadence within the interval and positive cadence elsewhere in the activity. */
   cadence: { zero: DiagnosticSignalSupport; positive: DiagnosticSignalSupport; positiveElsewhere: DiagnosticSignalSupport };
+  /** Coordinate coverage as a fraction of candidate duration, and relative speed difference on matched support (null when unavailable). */
   coordinates: { durationMs: number; observationCount: number; distanceMeters: number; coverageRatio: number; differenceRatio: number | null;
     independence: 'independent' | 'dependent' | 'potentially-dependent' | 'missing' };
+  /** Additional signal and counter evidence. Missing counter displacement is null. */
   context: { heartRate: DiagnosticSignalSupport; altitude: DiagnosticSignalSupport; power: DiagnosticSignalSupport;
     distanceMeters: number | null; gnssDistanceMeters: number | null };
-  timingIssues: (Pick<NativeTimingIssue, 'kind' | 'start' | 'end'> & { type: string })[];
+  /** Applicable timing uncertainty, without private original record identities. */
+  timingIssues: (RecordingWindow & { kind: NativeTimingIssueKind; type: string })[];
+  /** Reasons the candidate does not satisfy the strong-evidence gates. */
   reasons: string[];
+  /** Coverage of the interval by existing explicit confirmation instructions. */
   confirmation: 'confirmed' | 'partial' | 'unconfirmed';
+  /** Current running pace result and the result if this interval were additionally excluded. */
   hypotheticalRunningPace: { current: DiagnosticPaceResult; excluded: DiagnosticPaceResult };
 }
 
+/** A calculation-only running pace or authoritative imported result. */
 export interface DiagnosticPaceResult {
+  /** Rounded score, including valid zero; null when unavailable. */
   score: number | null;
+  /** Running pace, imported authority, or null when unavailable. */
   method: 'PACE' | 'IMPORTED' | null;
+  /** Explains missing prerequisites, calculation unavailability or imported authority. */
   reason: TrainingStressScoreReason | null;
+  /** Available represented-window coverage, or null when it cannot be established. */
   coverage: NativeRunningPaceCoverage | null;
 }
 
+/** Versioned, transient calculation diagnostics. No diagnostic result is automatically persisted. */
 export interface CalculationDiagnostics {
   version: 1;
+  /** Present only when requested. An empty candidate list means no qualifying interval was found in the available evidence. */
   sportConsistency?: { settings: SportConsistencySettings; candidates: SportConsistencyCandidate[] };
 }
 
@@ -205,7 +236,16 @@ function paceDiagnostic(activity: ActivityInterface, threshold: number | null, e
     method: imported ? 'IMPORTED' : candidate.result ? 'PACE' : null, reason: imported ? 'imported-score' : candidate.reason, coverage: candidate.coverage ?? null };
 }
 
-/** Optional experimental diagnostics. They never alter instructions, sport, measurements, summaries, or score caches. */
+/**
+ * Inspect optional experimental calculation diagnostics on the native activity clock.
+ * The result never changes instructions, sport, measurements, summaries, or score caches.
+ * A candidate's hypothetical pace uses the same rolling coverage rule as normal scoring.
+ * @param activity Activity whose available recordings are inspected.
+ * @param options Enable diagnostics and optionally provide independent running threshold speed.
+ * @returns Transient, versioned diagnostics. Without opt-in, returns only the version.
+ * @throws RangeError for invalid sport consistency settings.
+ * @category Analytics
+ */
 export function getCalculationDiagnostics(activity: ActivityInterface, options: CalculationDiagnosticsOptions = {}): CalculationDiagnostics {
   if (!options.sportConsistency) return { version: 1 };
   const settings = { ...defaults };

@@ -1285,8 +1285,6 @@ PACE TSS (running/trail groups):
 - Running pace is eligible only when the union of complete represented windows covers at least **90%** of both located active duration and the independently resolved scoring duration. The exact scoring duration supplies the full duration factor. Incomplete support uses the existing eligible fallback order, including when heuristic fallback is disabled. An all-zero complete and eligible recording can produce valid zero TSS.
 - Generated native pace scores retain eligible terminal-window evidence through selection so a timer-only stop change invalidates them only when it can affect the rolling calculation. Private physiological calibration remains absent from JSON.
 
-Optional experimental sport-consistency diagnostics are available through `getCalculationDiagnostics(activity, { sportConsistency: true })`. A supported high-speed running interval (strictly above 12 m/s for at least 30 seconds) is a diagnostic candidate. Strong evidence additionally requires at least 30 seconds of supported zero cadence during the high-speed interval, 30 seconds of positive cadence elsewhere, three distinct original observations per required signal, and independent coordinate support covering at least 90% of the interval with speed agreement within 30% on the matched clock. Missing or contradictory signals leave a weak candidate. The diagnostic reports signal context, timing uncertainty, existing confirmation, and a calculation-only pace comparison using the ordinary coverage rule. Its optional thresholds affect diagnostics only. A candidate does not establish intent, change the activity type, confirm an exclusion, or modify any recording or score. Consumers may explicitly confirm an elapsed interval through `setConfirmedPaceExclusions`.
-
 ```text
 Cost(g) = 155.4*g^5 - 30.4*g^4 - 43.3*g^3 + 46.3*g^2 + 19.5*g + 3.6
 AdjustedSpeed = Speed * (Cost(g) / 3.6)
@@ -1297,6 +1295,86 @@ TSS = 100 * (durationWithoutPauses/3600) * IF^2
 The cost ratio follows the equal-energy relation `Cost(g) * Speed = Cost(0) * AdjustedSpeed` from the
 [Minetti running-cost model](https://journals.physiology.org/doi/full/10.1152/japplphysiol.01177.2001).
 Forty active minutes at threshold pace with a twenty-minute explicit pause produce 66.7 TSS.
+
+#### Sport consistency diagnostics
+
+Import `getCalculationDiagnostics` from the package root to inspect optional, experimental sport consistency evidence.
+A supported high-speed running interval strictly above 12 m/s for at least 30 seconds is a candidate. Strong evidence
+additionally requires a continuous 30-second overlap of supported zero cadence and high speed, at least 30 seconds of
+positive cadence elsewhere, three distinct original observations per required signal, and independent coordinate support
+covering at least 90% of the interval with speed agreement within 30% on the matched clock. Missing or contradictory
+signals leave weak evidence. Both classifications describe observed signals and leave the interpretation of intent to the consumer.
+
+`getCalculationDiagnostics(activity, { sportConsistency: true })` returns a `CalculationDiagnostics` result with `version: 1`
+and `sportConsistency.candidates`. The default call without opt-in returns only the version. An empty candidate list means the available evidence yielded no qualifying interval. Candidate bounds are exact elapsed milliseconds on the activity's recording clock.
+A partial `SportConsistencySettings` object can replace `true` to change diagnostic thresholds. The settings returned with
+the candidates describe the thresholds actually used. All settings must be positive and finite, percentage settings are
+at most 100, and `minimumObservations` must be a positive safe integer. These experimental options affect diagnostics only.
+
+The `hypotheticalRunningPace` field reports the current running pace result and the result with that candidate additionally
+excluded. Both use the same complete rolling-window coverage rule and the original full-duration scoring factor. Applicable
+file calibration takes priority. An optional positive, finite independent `thresholdRunningSpeed` in m/s can supply fallback calibration for this call.
+The per-call calibration value is absent from the returned diagnostics and native JSON. A `null` score indicates that scoring is unavailable. A `null` coverage indicates that represented time could not be established.
+Imported scores, including zero, retain authority in both alternatives. These results concern running pace and imported
+scores. Automatic selection of other score methods remains available through the normal TSS evaluation API.
+
+For example, expose evidence, uncertainty, missing measurements and hypothetical coverage together in a review UI.
+
+```ts
+import { getCalculationDiagnostics, type ActivityInterface } from '@sports-alliance/sports-lib';
+
+function reviewPace(activity: ActivityInterface, thresholdRunningSpeed?: number) {
+  const diagnostics = getCalculationDiagnostics(activity, {
+    sportConsistency: true,
+    thresholdRunningSpeed,
+  });
+
+  return (diagnostics.sportConsistency?.candidates ?? []).map(candidate => ({
+    start: candidate.start,
+    end: candidate.end,
+    classification: candidate.classification,
+    reasons: candidate.reasons,
+    timingIssues: candidate.timingIssues,
+    zeroCadenceMs: candidate.cadence.zero.durationMs,
+    positiveCadenceMs: candidate.cadence.positive.durationMs,
+    positiveCadenceElsewhereMs: candidate.cadence.positiveElsewhere.durationMs,
+    coordinateIndependence: candidate.coordinates.independence,
+    coordinateCoverage: candidate.coordinates.coverageRatio,
+    confirmation: candidate.confirmation,
+    hypothetical: candidate.hypotheticalRunningPace,
+  }));
+}
+```
+
+A zero-cadence duration of zero means no supported zero-cadence interval in that range. Check positive cadence support
+and reasons to distinguish positive observations from missing or invalid readings. A signal summary with no supported
+measurements has a null mean and extrema. Coordinates can be missing, dependent or potentially dependent. In each case
+strong corroboration is unavailable. Use `timingIssues` to disclose uncertainty and `hypothetical.excluded.coverage` to
+explain a candidate's effect on represented scoring time. Diagnostic reads create no confirmation, sport changes, measurement
+edits, summary writes, or score-cache changes.
+
+Explicit confirmation is a separate consumer action. Pass the complete reviewed set of ranges, including any previous
+confirmations to retain, to a built-in activity's coordinated edit. Ranges must be sorted, nonoverlapping, finite half-open
+intervals within the activity timeline. An empty list clears confirmations.
+
+```ts
+import type { ActivityInterface, ConfirmedPaceExclusion } from '@sports-alliance/sports-lib';
+
+function saveConfirmedPaceRanges(
+  activity: ActivityInterface,
+  approvedRanges: readonly ConfirmedPaceExclusion[],
+) {
+  if (!activity.editAndRecalculate || !activity.setConfirmedPaceExclusions) {
+    throw new Error('Confirmed pace exclusions require activity editing support');
+  }
+  activity.editAndRecalculate(() => activity.setConfirmedPaceExclusions!(approvedRanges));
+}
+```
+
+`getConfirmedPaceExclusions()` exposes the currently retained instructions. A changed instruction invalidates affected
+calculated pace scores and coordinated recalculation refreshes them. If a selective activity omitted a required input
+for its retained generated running pace score, the edit rejects atomically. See [native stream and confirmation lifecycle](native-streams.md#activity-and-event-json)
+for exact alignment and serialization behavior.
 
 #### Independent consumer calibration
 

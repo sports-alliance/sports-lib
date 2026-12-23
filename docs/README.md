@@ -13,6 +13,13 @@ statistics and existing saved results remain unchanged. Explicit HR formula sele
 resting/threshold/maximum-HR tuple; omitting the choice retains existing behavior. See
 [consumer calibration](guides/metrics-and-calculations.md#independent-consumer-calibration).
 
+Optional `getCalculationDiagnostics` inspects supported running speed, cadence and independent coordinate evidence on
+request. Its versioned result includes weak and strong candidates, timing uncertainty, missing signal support, existing
+confirmation and hypothetical running pace coverage. Diagnostics leave recordings, sport, statistics and scores unchanged.
+Consumers can explicitly review and confirm elapsed-time ranges before recalculating. See
+[sport consistency diagnostics](guides/metrics-and-calculations.md#sport-consistency-diagnostics) and the
+[API reference](https://sports-alliance.github.io/sports-lib/functions/API.getCalculationDiagnostics.html).
+
 Sports Lib normalizes GPX, TCX, FIT, and service-specific JSON into shared activity and route models. Activity imports
 and historical JSON hydration consistently fill missing speed-derived pace summaries on events, activities, and laps while
 preserving applicable explicit values except Diving-group terrain summaries. Supported activity aliases are normalized to

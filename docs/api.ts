@@ -814,6 +814,24 @@ export { isValidTrainingStressScoreHrCalibration } from '../src/events/utilities
  */
 export { supportsRunningPaceTrainingStressScore } from '../src/events/utilities/tss/tss-eligibility';
 
+/**
+ * Optional read-only sport consistency diagnostics, including native signal evidence and hypothetical running pace.
+ * Diagnostic candidates do not change sport, score, or confirmation instructions.
+ * @category Analytics
+ */
+export { getCalculationDiagnostics } from '../src/index';
+
+export type {
+  CalculationDiagnostics,
+  CalculationDiagnosticsOptions,
+  SportConsistencySettings,
+  SportConsistencyCandidate,
+  DiagnosticSignalSupport,
+  DiagnosticPaceResult,
+  NativeRunningPaceCoverage,
+  NativeTimingIssueKind
+} from '../src/index';
+
 export type { TrainingStressScoreMethodType } from '../src/data/data.training-stress-score-method';
 
 export { TrainingStressScoreMethod } from '../src/data/data.training-stress-score-method';

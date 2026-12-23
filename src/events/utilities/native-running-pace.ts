@@ -9,7 +9,7 @@ import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataSpeed } from '../../data/data.speed';
 import { DataVerticalSpeed } from '../../data/data.vertical-speed';
 import type { NativeMeasurementInterval, NativeMeasurementTiming } from './native-measurement-timing';
-import { terrainMeasurementTiming, visitTerrainOverlap } from './native-terrain-overlap';
+import { streamMeasurementTiming, visitTerrainOverlap } from './native-terrain-overlap';
 import { clipMeasurementWindow, mergeRecordingWindows } from './native-measurement-support';
 
 const terrainTypes = [DataGradeSmooth.type, DataGrade.type, DataVerticalSpeed.type];
@@ -57,12 +57,12 @@ export function prepareRunningPaceSupport(activity: ActivityInterface, speedTimi
 
   if (!speed) return null;
   const active = activeRecordingSegments(activity), bounds = recordingTimeline(activity);
-  const timing = speedTiming ?? terrainMeasurementTiming(activity, speed, active);
+  const timing = speedTiming ?? streamMeasurementTiming(activity, speed, active);
 
   const layers = terrainTypes.map(type => {
     const stream = streams.find(candidate => candidate.type === type);
 
-    return stream ? terrainMeasurementTiming(activity, stream, active) : undefined;
+    return stream ? streamMeasurementTiming(activity, stream, active) : undefined;
   });
 
   const intervals: RunningPaceInterval[] = [], usedLayers = new Set<number>();

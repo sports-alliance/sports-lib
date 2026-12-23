@@ -54,13 +54,13 @@ describe('TCX trackpoint cadence', () => {
       expect(leg.getAllStreams().filter(s => s.type === 'Cadence')).toHaveLength(1);
       expect(json.activities[0].stats).toMatchObject({
         'Minimum Cadence': 85,
-        'Maximum Cadence': 86,
-        'Average Cadence': 86
+        'Maximum Cadence': 86
       });
+      expect(json.activities[0].stats['Average Cadence']).toBeUndefined();
       expect(event.toJSON({ format: 'legacy' }).activities[0]).toEqual(control.toJSON({ format: 'legacy' }).activities[0]);
       const restored = SportsLib.importFromJSON(JSON.parse(JSON.stringify(json)));
       expect(restored.toJSON().activities[0].streams).toEqual(json.activities[0].streams);
-      expect(restored.getStat('Average Cadence')?.getValue()).toBe(86);
+      expect(restored.getStat('Average Cadence')).toBeUndefined();
     }
   });
 
@@ -192,7 +192,8 @@ describe('TCX trackpoint cadence', () => {
     const type = sport === 'Swimming' ? 'Stroke Rate' : 'Cadence';
     expect(leg.getAllStreams().map(s => s.type)).toEqual([type]);
     expect(leg.getStreamData(type)).toEqual([null, 60, 70, 80, 90]);
-    expect(leg.getStat(`Average ${type}`)?.getValue()).toBe(75);
+    // The recorded terminal value remains an extremum without a duration weight.
+    expect(leg.getStat(`Average ${type}`)?.getValue()).toBe(70);
     expect(leg.getLaps()).toHaveLength(2);
     for (const recordedLap of leg.getLaps()) expect(recordedLap.getStat(type)).toBeUndefined();
   });

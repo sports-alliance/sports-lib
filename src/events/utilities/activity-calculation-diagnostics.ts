@@ -20,7 +20,7 @@ import type { NativeSample } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { shiftRecordingTime, compareProducts, exactDecimal, scaledExactDecimal } from '../../streams/recording-clock';
 import { exactRatioAsNumber } from '../../streams/exact-rational';
-import { terrainMeasurementTiming } from './native-terrain-overlap';
+import { streamMeasurementTiming } from './native-terrain-overlap';
 import { firstOverlappingSegment } from './native-measurement-support';
 import { CompensatedSum } from './compensated-sum';
 import { nativeIntervalSummary, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
@@ -325,7 +325,7 @@ export function getCalculationDiagnostics(activity: ActivityInterface, options: 
   for (const type of [DataSpeed.type, DataCadence.type, DataHeartRate.type, DataAltitude.type, DataPower.type]) {
     const stream = streams.find(item => item.type === type);
 
-    if (stream) timings.set(type, terrainMeasurementTiming(activity, stream, active));
+    if (stream) timings.set(type, streamMeasurementTiming(activity, stream, active));
   }
 
   const speed = timings.get(DataSpeed.type);

@@ -2,6 +2,7 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { DataSpeed } from '../../data/data.speed';
 import { DataHeartRate } from '../../data/data.heart-rate';
+import { DataStrokeRate } from '../../data/data.stroke-rate';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import type { NativeStreamInterface } from '../../streams/stream.interface';
 import type { Stream } from '../../streams/stream';
@@ -201,7 +202,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   const timing = stream.getNativeTimingEvidence();
   const original = stream.getSamples();
 
-  const lengthDerived = (stream.type === DataSpeed.type || stream.type === DataHeartRate.type) &&
+  const lengthDerived = (stream.type === DataSpeed.type || stream.type === DataHeartRate.type || stream.type === DataStrokeRate.type) &&
     original.some(sample => !!sample.evidence?.interval && isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId));
 
   const issues: NativeTimingIssue[] = [];
@@ -394,7 +395,7 @@ export function nativeClosingObservation(timing: NativeMeasurementTiming, interv
 
 /** Summarize actual supported intervals, clipping their duration to a native
  * activity or lap window. Values already passed the family's eligibility rule. */
-export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow) {
+export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow, eligible?: (value: number) => boolean) {
   let minimum = Infinity, maximum = -Infinity;
   const weighted = new WeightedMean();
 
@@ -402,7 +403,7 @@ export function nativeIntervalSummary(intervals: readonly NativeMeasurementInter
     const interval = intervals[index], value = interval.sample.value!;
     const overlap = shiftRecordingTime(Math.min(interval.end, range.end), -Math.max(interval.start, range.start));
 
-    if (overlap <= 0) continue;
+    if (overlap <= 0 || eligible && !eligible(value)) continue;
     minimum = Math.min(minimum, value);
     maximum = Math.max(maximum, value);
     weighted.add(value, overlap);

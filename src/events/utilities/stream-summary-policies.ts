@@ -116,6 +116,11 @@ import { DataVerticalSpeedMax } from '../../data/data.vertical-speed-max';
 import { DataVerticalSpeedMin } from '../../data/data.vertical-speed-min';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
 
+import type { ActivityInterface } from '../../activities/activity.interface';
+import type { RecordingWindow } from '../../streams/recording-transform';
+import { nativeTerrainTimings, streamMeasurementTiming } from './native-terrain-overlap';
+import { nativeExtremaWithin, nativeIntervalSummary, type NativeMeasurementTiming } from './native-measurement-timing';
+
 type NumericDataConstructor = { type: string; new (value: number): DataInterface };
 
 interface StreamSummaryAggregatePolicy {
@@ -131,6 +136,7 @@ interface StreamSummaryFamilyPolicy {
   max?: StreamSummaryAggregatePolicy;
   avg?: StreamSummaryAggregatePolicy;
   isActivityTypeEligible?: (activityType: ActivityTypes) => boolean;
+  nativeRate?: boolean;
 }
 
 export interface StreamSummaryPolicyContext {
@@ -159,6 +165,7 @@ function family(
     avgFilter?: (value: number) => boolean;
     avgTransform?: (value: number) => number;
     isActivityTypeEligible?: (activityType: ActivityTypes) => boolean;
+    nativeRate?: boolean;
   } = {}
 ): StreamSummaryFamilyPolicy {
   return {
@@ -167,7 +174,8 @@ function family(
     min: { target: min, isValueValid: options.minFilter },
     max: { target: max, isValueValid: options.maxFilter },
     avg: { target: avg, isValueValid: options.avgFilter, transform: options.avgTransform },
-    isActivityTypeEligible: options.isActivityTypeEligible
+    isActivityTypeEligible: options.isActivityTypeEligible,
+    nativeRate: options.nativeRate
   };
 }
 
@@ -192,12 +200,14 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
   family('cadence', [DataCadence.type], DataCadenceMin, DataCadenceMax, DataCadenceAvg, {
     minFilter: isPositive,
     avgFilter: isPositive,
-    avgTransform: Math.round
+    avgTransform: Math.round,
+    nativeRate: true
   }),
   family('stroke-rate', [DataStrokeRate.type], DataStrokeRateMin, DataStrokeRateMax, DataStrokeRateAvg, {
     minFilter: isPositive,
     avgFilter: isPositive,
-    avgTransform: Math.round
+    avgTransform: Math.round,
+    nativeRate: true
   }),
   family('speed', [DataSpeed.type], DataSpeedMin, DataSpeedMax, DataSpeedAvg),
   family('effort-pace', [DataEffortPace.type], DataEffortPaceMin, DataEffortPaceMax, DataEffortPaceAvg),
@@ -211,7 +221,7 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
   family('grade', [DataGradeSmooth.type, DataGrade.type], DataGradeMin, DataGradeMax, DataGradeAvg, {
     isActivityTypeEligible: excludesTerrainSummary
   }),
-  family('vertical-speed', [DataVerticalSpeed.type], DataVerticalSpeedMin, DataVerticalSpeedMax, DataVerticalSpeedAvg),
+  family('vertical-speed', [DataVerticalSpeed.type], DataVerticalSpeedMin, DataVerticalSpeedMax, DataVerticalSpeedAvg, { nativeRate: true }),
   family('power', [DataPower.type], DataPowerMin, DataPowerMax, DataPowerAvg),
   family('air-power', [DataAirPower.type], DataAirPowerMin, DataAirPowerMax, DataAirPowerAvg),
   family(
@@ -291,6 +301,40 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     DataPotentialStaminaAvg
   )
 ];
+
+/** Prepare original rate and terrain timings once for the activity and laps. */
+export function nativeSummaryTimings(activity: ActivityInterface, options: { active?: readonly RecordingWindow[]; adjustedActive?: readonly RecordingWindow[] } = {}) {
+  const timings = nativeTerrainTimings(activity, options);
+  const streams = activity.getAllStreams();
+
+  for (const policy of STREAM_SUMMARY_FAMILY_POLICIES) if (policy.nativeRate) {
+    const stream = streams.find(item => policy.sourceTypes.includes(item.type));
+
+    if (stream) timings.set(stream.type, streamMeasurementTiming(activity, stream, options.active));
+  }
+
+  return timings;
+}
+
+/** Apply the registry's aggregate eligibility to the resolved support. A
+ * positive minimum can coexist with an eligible stationary maximum of zero. */
+export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTiming>, bounds: RecordingWindow, range = bounds) {
+  return new Map([...timings].map(([type, timing]) => {
+    const policy = STREAM_SUMMARY_FAMILY_POLICIES.find(family => family.sourceTypes.includes(type));
+    const mean = nativeIntervalSummary(timing.intervals, range, policy?.avg?.isValueValid);
+    let extrema = timing.lengthDerived ? nativeIntervalSummary(timing.intervals, range).extrema : nativeExtremaWithin(timing, bounds, range);
+    const minimumFilter = policy?.min?.isValueValid;
+
+    if (minimumFilter && extrema.length && !minimumFilter(extrema[0])) {
+      const positive = timing.lengthDerived ? minimumFilter === policy?.avg?.isValueValid ? mean.extrema : nativeIntervalSummary(timing.intervals, range, minimumFilter).extrema :
+        nativeExtremaWithin(timing, bounds, range, minimumFilter);
+
+      extrema = [...positive.slice(0, 1), extrema[extrema.length - 1]];
+    }
+
+    return [type, { average: mean.average, extrema }];
+  }));
+}
 
 function deriveAggregate(
   target: StatsClassInterface,

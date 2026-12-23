@@ -171,7 +171,8 @@ describe('activity metric semantics', () => {
     ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
 
     expect(activity.getStat(DataStrokeRateMin.type)?.getValue()).toBe(28);
-    expect(activity.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(30);
+    // The final 32 is an observation without additional recording duration.
+    expect(activity.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(29);
     expect(activity.getStat(DataStrokeRateMax.type)?.getValue()).toBe(32);
     [DataStrokeRateMin.type, DataStrokeRateAvg.type, DataStrokeRateMax.type].forEach(type => {
       expect(Number.isFinite(activity.getStat(type)?.getValue())).toBe(true);

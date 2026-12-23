@@ -32,8 +32,8 @@ describe('TCX lap cadence ownership', () => {
       const leg = event.getFirstActivity();
       expect(leg.getStreamData(type)).toEqual([60, 80, 100]);
       expect(leg.getLaps()[0].getStat(type)).toBeUndefined();
-      // Valid stream-derived averages remain available through the existing summary path.
-      expect(leg.getStat(sport === 'Swimming' ? 'Average Stroke Rate' : DataCadenceAvg.type)?.getValue()).toBe(80);
+      // The first two readings each support one second; the terminal 100 supports no additional time.
+      expect(leg.getStat(sport === 'Swimming' ? 'Average Stroke Rate' : DataCadenceAvg.type)?.getValue()).toBe(70);
       const restored = SportsLib.importFromJSON(JSON.parse(JSON.stringify(event.toJSON())));
       expect(restored.getFirstActivity().getLaps()[0].getStat(type)).toBeUndefined();
       expect(restored.getFirstActivity().getStreamData(type)).toEqual([60, 80, 100]);

@@ -13,11 +13,11 @@ import { compatibilityCell, projectIntervalSupport } from '../../streams/stream-
 import { calculatedMeasurementInterval } from '../../streams/recording-clock';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { GradeCalculator } from './grade-calculator/grade-calculator';
-import { nativeClosingObservation, nativeExtremaWithin, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
+import { nativeClosingObservation, nativeMeasurementTiming, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
 
 /** A legacy recording retains its original grid clock and any explicit
  * durations. A native recording never acquires coverage from its display. */
-export function terrainMeasurementTiming(activity: ActivityInterface, stream: StreamInterface, active?: readonly RecordingWindow[]): NativeMeasurementTiming {
+export function streamMeasurementTiming(activity: ActivityInterface, stream: StreamInterface, active?: readonly RecordingWindow[]): NativeMeasurementTiming {
   const source = isNativeStream(stream) && hasNativeRecording(stream) ? stream :
     new Stream(stream.type, recordedGrid(stream, true), legacyIntervalSupport(stream));
 
@@ -76,7 +76,7 @@ function adjustedSpeedValue(speed: number, grade?: NativeMeasurementInterval): n
  * from graded running cost in training stress. Every native piece has support. */
 export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed: StreamInterface, grade: StreamInterface) {
   const active = activeRecordingSegments(activity);
-  const rates = terrainMeasurementTiming(activity, speed, active), grades = terrainMeasurementTiming(activity, grade, active);
+  const rates = streamMeasurementTiming(activity, speed, active), grades = streamMeasurementTiming(activity, grade, active);
   const samples: NativeSample[] = [], discontinuities: NativeRecordingBreak[] = [];
   const bounds = recordingTimeline(activity), length = compatibilityGridLength(activity.startDate, activity.endDate);
   const projectionEnd = Math.max(bounds.end + 1, +activity.endDate - +activity.startDate + 1);
@@ -126,19 +126,14 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
  * their generation. Each lap then clips these intervals to its exact bounds. */
 export function nativeTerrainTimings(activity: ActivityInterface, { active, adjustedActive }: {
   active?: readonly RecordingWindow[]; adjustedActive?: readonly RecordingWindow[];
-} = {}): ReadonlyMap<string, NativeMeasurementTiming> {
+} = {}): Map<string, NativeMeasurementTiming> {
   const streams = activity.getAllStreams(), timings = new Map<string, NativeMeasurementTiming>();
   const grade = streams.find(stream => stream.type === DataGradeSmooth.type) ?? streams.find(stream => stream.type === DataGrade.type);
   const adjusted = streams.find(stream => stream.type === DataGradeAdjustedSpeed.type);
 
-  if (grade && hasNativeRecording(grade)) timings.set(grade.type, terrainMeasurementTiming(activity, grade, active));
+  if (grade && hasNativeRecording(grade)) timings.set(grade.type, streamMeasurementTiming(activity, grade, active));
 
-  if (adjusted && hasNativeRecording(adjusted)) timings.set(adjusted.type, terrainMeasurementTiming(activity, adjusted, adjustedActive ?? active));
+  if (adjusted && hasNativeRecording(adjusted)) timings.set(adjusted.type, streamMeasurementTiming(activity, adjusted, adjustedActive ?? active));
 
   return timings;
-}
-
-export function terrainSummaries(timings: ReadonlyMap<string, NativeMeasurementTiming>, bounds: RecordingWindow, range = bounds) {
-  return new Map([...timings].map(([type, timing]) => [type, { average: nativeIntervalSummary(timing.intervals, range).average,
-    extrema: nativeExtremaWithin(timing, bounds, range) }]));
 }

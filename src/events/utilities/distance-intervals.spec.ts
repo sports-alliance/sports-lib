@@ -4,6 +4,7 @@ import { ActivityParsingOptions } from '../../activities/activity-parsing-option
 import { Creator } from '../../creators/creator';
 import { Stream, StreamIntervalSupport } from '../../streams/stream';
 import type { StreamInterface } from '../../streams/stream.interface';
+import { isNativeStream } from '../../streams/stream-views';
 import { DataDuration } from '../../data/data.duration';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataMovingTime } from '../../data/data.moving-time';
@@ -1045,4 +1046,36 @@ describe('sparse distance generation and persistence', () => {
     first.addStat(new DataMovingTime(1));
     expect(total()).toBeUndefined();
   });
+});
+
+
+it.each([
+  ['Cadence', ActivityTypes.Cycling, [80, 100, 200, 0, 120, 150], [80, 150, 105], [80, 100, 91]],
+  ['Stroke Rate', ActivityTypes.Rowing, [80, 100, 200, 0, 120, 150], [80, 150, 105], [80, 100, 91]],
+  ['Vertical Speed', ActivityTypes.Running, [-3, -1, 7, 0, 2, 9], [-3, 9, 0], [-3, 0, -1625 / 1375]]
+] as const)('weights native %s on the active clock and exact lap window', (type, sport, readings, expected, lapExpected) => {
+  const activity = new Activity(new Date(0), new Date(4000), sport, new Creator('synthetic'));
+  const lap = new Lap(new Date(125), new Date(2500), 1, LapTypes.Manual);
+  activity.addLap(lap);
+  activity.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]);
+  const times = [0, 500, 1000, 2000, 3000, 4000];
+
+  const stream = Stream.fromSamples(type, readings.map((value, i) => ({ time: times[i], value, evidence: i < 5 ?
+    { interval: { direction: 'starting', durationMs: times[i + 1] - times[i] } } : undefined })));
+
+  const original = stream.getSamples();
+  activity.addStream(stream);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  activity.recalculate();
+
+  for (const copy of [activity, activity.clone(), EventImporterJSON.getActivityFromJSON(activity.toJSON())]) {
+    const names = ['Minimum ', 'Maximum ', 'Average '].map(prefix => prefix + type);
+    expect(names.map(name => copy.getStat<number>(name)?.getValue())).toEqual(expected);
+    expect(names.map(name => copy.getLaps()[0].getStat<number>(name)?.getValue())).toEqual(lapExpected.map((value, i) =>
+      i === 2 && type === 'Vertical Speed' ? expect.closeTo(value, 9) : value));
+    const retained = copy.getStream(type);
+
+    if (!isNativeStream(retained)) throw new Error('Expected native rate recording');
+    expect(retained.getSamples()).toEqual(original);
+  }
 });

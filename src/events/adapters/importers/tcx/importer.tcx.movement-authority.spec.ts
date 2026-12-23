@@ -26,7 +26,7 @@ import { DataMovingTime } from '../../../../data/data.moving-time';
 import { DataSpeed, DataSpeedKilometersPerHour } from '../../../../data/data.speed';
 import { DataSpeedAvg } from '../../../../data/data.speed-avg';
 import { DataSpeedMax } from '../../../../data/data.speed-max';
-import { isGeneratedStat } from '../../../../stats/generated-stat-ownership';
+import { generatedStatOwnership, isGeneratedStat } from '../../../../stats/generated-stat-ownership';
 import { isNativeStream } from '../../../../streams/stream-views';
 import { nativeSpeedRecording, nativeSpeedSummary } from '../../../utilities/native-speed';
 import { EventImporterJSON } from '../json/importer.json';
@@ -600,7 +600,7 @@ it('uses precise prior lap endpoints when deciding whether a later stated start 
 
 it.each([false, true])('preserves independent recorded stroke rate after a selective movement edit (cycles=%s)', async cycles => {
   const summary = cycles ? '<Extensions><ae:LX><ae:Steps>3</ae:Steps></ae:LX></Extensions>' : '';
-  const rows = [point(0, 100, '<Cadence>20</Cadence>'), point(1, 102, '<Cadence>20</Cadence>'), point(5, 106, '<Cadence>20</Cadence>')];
+  const rows = [100, 102, 103, 104, 105, 106].map((distance, second) => point(second, distance, '<Cadence>20</Cadence>'));
   const full = await importActivity([lap(5, rows, summary)], '', undefined, 'Swimming');
   const saved = JSON.parse(JSON.stringify(full.toJSON()));
   const selected = EventImporterJSON.getActivityFromJSON(saved, new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } }));
@@ -628,6 +628,44 @@ it.each([false, true])('preserves independent recorded stroke rate after a selec
 
   for (const row of [restored, restored.getLaps()[0]]) for (const type of [DataStrokeRateMin.type, DataStrokeRateAvg.type, DataStrokeRateMax.type]) expect(row.getStat(type)?.getValue()).toBe(20);
   expect(restored.getStat(DataSWOLF25m.type)?.getValue()).toBe(23.8);
+});
+
+
+it.each([false, true])('keeps sparse stroke observations separate from cycle-derived rate (cycles=%s)', async cycles => {
+  const summary = cycles ? '<Extensions><ae:LX><ae:Steps>3</ae:Steps></ae:LX></Extensions>' : '';
+  const rows = (terminal: number) => [point(0, 100, '<Cadence>20</Cadence>'), point(1, 102, '<Cadence>20</Cadence>'), point(5, terminal, '<Cadence>20</Cadence>')];
+  const original = await importActivity([lap(5, rows(106), summary)], '', undefined, 'Swimming');
+  const expected = await importActivity([lap(5, rows(107), summary)], '', undefined, 'Swimming');
+  const stroke = original.getStream('Stroke Rate');
+
+  if (!isNativeStream(stroke)) throw new Error('Expected native stroke recording');
+  expect(stroke.getSamples().map(({ time, value }) => [time, value])).toEqual([[0, 20], [1000, 20], [5000, 20]]);
+
+  for (const [index, row] of [original, original.getLaps()[0]].entries()) {
+    expect(row.getStat(DataStrokeRateMin.type)?.getValue()).toBe(20);
+    expect(row.getStat(DataStrokeRateMax.type)?.getValue()).toBe(20);
+    expect(row.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(cycles ? 36 : undefined);
+    expect(isGeneratedStat(row, DataStrokeRateMin.type)).toBe(true);
+    expect(isGeneratedStat(row, DataStrokeRateMax.type)).toBe(true);
+    expect(generatedStatOwnership(row)?.get(DataStrokeRateAvg.type)?.method).toBe(cycles ? index === 0 ? 'laps' : 'cycles' : undefined);
+  }
+
+  const selected = EventImporterJSON.getActivityFromJSON(original.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const counter = selected.getStream(DataDistance.type);
+
+  if (!isNativeStream(counter)) throw new Error('Expected native counter');
+  selected.editAndRecalculate(() => counter.updateSample?.(counter.getSamples().find(sample => sample.time === 5000)!.id, 107));
+
+  for (const copy of [selected, EventImporterJSON.getActivityFromJSON(selected.toJSON())]) {
+    const reference = [expected, expected.getLaps()[0]];
+
+    for (const [index, row] of [copy, copy.getLaps()[0]].entries()) for (const type of [DataStrokeRateMin.type, DataStrokeRateMax.type, DataStrokeRateAvg.type, DataSWOLF25m.type, DataSWOLF50m.type]) {
+      expect(row.getStat(type)?.getValue()).toBe(reference[index].getStat(type)?.getValue());
+      expect(isGeneratedStat(row, type)).toBe(isGeneratedStat(reference[index], type));
+    }
+  }
 });
 
 

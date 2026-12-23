@@ -20,7 +20,7 @@ interface RunningPaceInterval extends NativeMeasurementInterval {
   grade: number;
 }
 
-interface RunningPaceSupport {
+export interface RunningPaceSupport {
   timing: NativeMeasurementTiming;
   intervals: RunningPaceInterval[];
   inputs: string[];

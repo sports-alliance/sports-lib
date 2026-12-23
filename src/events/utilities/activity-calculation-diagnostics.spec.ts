@@ -3,6 +3,7 @@ import { ActivityTypes } from '../../activities/activity.types';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { DataStopEvent } from '../../data/data.stop-event';
+import { DataStartEvent } from '../../data/data.start-event';
 import { Creator } from '../../creators/creator';
 import { Stream } from '../../streams/stream';
 import type { NativeTimingEvidence } from '../../streams/native-stream';
@@ -283,7 +284,10 @@ it('uses complete higher-priority terrain without forgetting omitted lower-prior
   expect(inspect(selected)).toEqual(expected);
   expect(selected.getStat('Training Stress Score')?.getValue()).toBe(expected?.current.score);
 
-  for (const copy of [selected.clone(), EventImporterJSON.getActivityFromJSON(selected.toJSON())]) {
+  const selectedAfterReplacement = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Speed', 'Grade Smooth', 'Grade'] } }));
+
+  for (const copy of [selected.clone(), EventImporterJSON.getActivityFromJSON(selected.toJSON()), selectedAfterReplacement,
+    EventImporterJSON.getActivityFromJSON(selectedAfterReplacement.toJSON())]) {
     if (!(copy instanceof Activity)) throw new Error('Expected native activity');
     const before = copy.toJSON();
     expect(before.recording?.calculationState?.paceOmittedInputs).toEqual(['Vertical Speed']);
@@ -316,4 +320,65 @@ it('validates generated pace rolling proof when higher-priority terrain resolves
   saved.recording!.calculationState!.paceRollingTails = [];
   expect(() => EventImporterJSON.getActivityFromJSON(saved)).toThrow('Invalid native rolling pace evidence');
   expect(() => EventImporterJSON.getActivityFromJSON(saved, new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } }))).toThrow('Invalid native rolling pace evidence');
+});
+
+
+it('retains the lower-priority terrain identity when a paused gap is exposed after selection', () => {
+  const options = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPace: 4 } } });
+  const activity = new Activity(new Date(0), new Date(120000), ActivityTypes.Running, new Creator('synthetic'), options);
+
+  const signal = (type: string, value: (i: number) => number | null) => Stream.fromSamples(type,
+    Array.from({ length: 120 }, (_, i) => ({ time: i * 1000, value: value(i), evidence: { interval: { direction: 'starting', durationMs: 1000 } } })));
+
+  activity.addStreams([signal('Speed', i => i >= 40 && i < 70 ? 16 : 4), signal('Grade Smooth', i => i >= 80 && i < 90 ? null : 6), signal('Grade', () => 10)]);
+  activity.setAllEvents([new DataStopEvent(80), new DataStartEvent(90)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Speed', 'Grade Smooth'] } }));
+  const reopened = EventImporterJSON.getActivityFromJSON(selected.toJSON());
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  reopened.parseOptions = options;
+  const inspect = (target: ActivityInterface) => getCalculationDiagnostics(target, { sportConsistency: true, thresholdRunningSpeed: 4 }).sportConsistency?.candidates[0]?.hypotheticalRunningPace;
+
+  expect(inspect(reopened)).toEqual(inspect(activity));
+  expect(reopened.toJSON().recording?.calculationState?.paceOmittedInputs).toEqual(['Grade']);
+  reopened.editAndRecalculate(() => reopened.setAllEvents([]));
+  expect(inspect(reopened)?.current).toMatchObject({ score: null, reason: 'missing-pace-inputs' });
+  expect(inspect(EventImporterJSON.getActivityFromJSON(reopened.toJSON()))?.current).toMatchObject({ score: null, reason: 'missing-pace-inputs' });
+});
+
+
+it.each([false, true])('preserves saved pace proof consistently when omitted terrain is idle (empty=%s)', empty => {
+  const options = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPace: 4 } } });
+  const activity = new Activity(new Date(0), new Date(600000), ActivityTypes.Running, new Creator('synthetic'), options);
+
+  const signal = (type: string, value: (i: number) => number | null) => Stream.fromSamples(type,
+    Array.from({ length: 600 }, (_, i) => ({ time: i * 1000, value: value(i), evidence: { interval: { direction: 'starting', durationMs: 1000 } } })));
+
+  activity.addStreams([signal('Speed', i => i >= 200 && i < 230 ? 16 : 4), signal('Grade', () => 10),
+    signal('Grade Smooth', i => !empty && i >= 300 && i < 302 ? 6 : null)]);
+  activity.setAllEvents([new DataStopEvent(300), new DataStartEvent(302)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Speed', 'Grade'] } }));
+  const inspect = (target: ActivityInterface) => getCalculationDiagnostics(target, { sportConsistency: true, thresholdRunningSpeed: 4 }).sportConsistency?.candidates[0]?.hypotheticalRunningPace;
+  const expected = inspect(activity);
+
+  expect(expected?.excluded.score).toBeGreaterThan(0);
+
+  for (const copy of [selected, selected.clone!(), EventImporterJSON.getActivityFromJSON(selected.toJSON())]) {
+    if (!(copy instanceof Activity)) throw new Error('Expected native activity');
+    const before = copy.toJSON();
+    expect(inspect(copy)?.current.score).toBe(expected?.current.score);
+
+    if (empty) expect(inspect(copy)).toEqual(expected);
+    else {
+      expect(inspect(copy)).toMatchObject({ current: { method: 'PACE', coverage: null }, excluded: { score: null, reason: 'missing-pace-inputs', coverage: null } });
+      expect(() => copy.setConfirmedPaceExclusions([{ start: 200000, end: 230000 }])).toThrow('Changing pace exclusions requires the original Grade Smooth recording');
+    }
+
+    expect(copy.toJSON()).toEqual(before);
+    copy.parseOptions = options;
+    copy.recalculate();
+    expect(copy.getStat('Training Stress Score')?.getValue()).toBe(expected?.current.score);
+  }
 });

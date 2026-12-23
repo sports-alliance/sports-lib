@@ -3223,7 +3223,7 @@ export class ActivityUtilities {
     const { evaluations, paceEvidence } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'generate', undefined, power, heart, nativeSwimAverage, speedTiming);
     const result = evaluations.automatic;
 
-    if (retainsDetachedPaceScore(activity)) return;
+    if (!paceEvidence && retainsDetachedPaceScore(activity)) return;
     // A failed recalculation must remove a previous calculated result, including its method.
     if (result.score === null || result.method === null) {
       activity.removeStat(DataTrainingStressScore.type);

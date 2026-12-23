@@ -14,7 +14,7 @@ import { DataPowerNormalized } from '../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { powerIntervals } from '../events/utilities/power-intervals';
 import { rollingTailStopsChanged, rollingTailWindows, rollingTimerStopsChanged, type RollingTailWindow } from '../events/utilities/normalized-intervals';
-import { hasUnresolvedPaceInputs, runningPaceSupport, runningPaceInputTypes } from '../events/utilities/native-running-pace';
+import { hasUnresolvedPaceInputs, prepareRunningPaceSupport, runningPaceSupport, runningPaceInputTypes, type RunningPaceSupport } from '../events/utilities/native-running-pace';
 import { awaitsUnitConversion, replayUnitFromParent, unitConversionParent } from '../events/utilities/activity-unit-streams';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
@@ -209,18 +209,18 @@ function rememberPaceOmissions(owner: ActivityState, types: readonly string[]): 
   owner.paceOmittedInputs = omitted.length ? Object.freeze(omitted) : undefined;
 }
 
-/** Read the original pace recordings only when a selection or proof needs them. */
-function paceInputRecordings(activity: ActivityInterface, original?: readonly StreamJSONInterface[]): StreamInterface[] {
+/** Read the original pace recordings only when validating retained proof. */
+function paceInputRecordings(activity: ActivityInterface, original: readonly StreamJSONInterface[]): StreamInterface[] {
   const recordings = activity.getAllStreams().filter(stream => runningPaceInputTypes.includes(stream.type));
 
-  for (const source of original ?? []) if (source.role === undefined && runningPaceInputTypes.includes(source.type) && !recordings.some(stream => stream.type === source.type))
+  for (const source of original) if (source.role === undefined && runningPaceInputTypes.includes(source.type) && !recordings.some(stream => stream.type === source.type))
     recordings.push(Stream.fromNativeJSON(source));
 
   return recordings;
 }
 
-/** Selection must remember material terrain regardless of the current sport,
- * scoring method or calibration. Unused layers need not follow. */
+/** Remember omitted recording identities even when a higher-priority terrain
+ * layer covers them now. Later edits can expose their support again. */
 export function recordPaceSelectionOmissions(activity: ActivityInterface, retained: ReadonlySet<string>, original?: readonly StreamJSONInterface[]): void {
   const previous = omittedPaceInputs(activity);
 
@@ -229,25 +229,26 @@ export function recordPaceSelectionOmissions(activity: ActivityInterface, retain
   const present = runningPaceInputTypes.filter(type => attached.some(stream => stream.type === type) ||
     original?.some(stream => stream.role === undefined && stream.type === type));
 
-  const removed = present.filter(type => !retained.has(type));
+  const removed = present.filter(type => {
+    if (retained.has(type)) return false;
+    const source = original?.find(stream => stream.type === type && stream.role === undefined);
+
+    return type === DataSpeed.type || !source || source.data.some(Number.isFinite);
+  });
 
   if (!removed.length || !present.includes(DataSpeed.type) && !previous.includes(DataSpeed.type)) return;
-  // Without retained speed, the missing original columns suffice. Do not
-  // reconstruct complete unrelated recordings just to inspect their overlap.
 
-  const inputs = currentRollingEvidence(activity, 'pace')?.inputs ??
-    (retained.has(DataSpeed.type) ? runningPaceSupport(activity, undefined, paceInputRecordings(activity, original))?.inputs ?? [] : removed);
-
-  const omitted = removed.filter(type => inputs.includes(type));
-
-  if (previous.length || omitted.length) rememberPaceOmissions(state(activity), [...previous, ...omitted]);
+  rememberPaceOmissions(state(activity), [...previous, ...removed]);
 }
 
 /** Genuine selection retains the generated result until its support changes. */
-export function retainsDetachedPaceScore(activity: ActivityInterface): boolean {
+export function retainsDetachedPaceScore(activity: ActivityInterface, support?: RunningPaceSupport | null): boolean {
   const evidence = currentRollingEvidence(activity, 'pace');
 
-  return evidence?.windows !== undefined && missingPaceInputs(activity, evidence.inputs ?? [DataSpeed.type]).length > 0;
+  if (evidence?.windows === undefined) return false;
+  const omitted = omittedPaceInputs(activity);
+
+  return omitted.length > 0 && hasUnresolvedPaceInputs(support === undefined ? prepareRunningPaceSupport(activity) : support, omitted);
 }
 
 interface TimerSupportChange {
@@ -1400,7 +1401,7 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
   const apply = () => {
     if (!storeConfirmedPaceExclusions(activity, ranges, () => {
       const pace = currentRollingEvidence(activity, 'pace');
-      const missing = pace && missingPaceInputs(activity, pace.inputs ?? [DataSpeed.type]).filter(type => !currentEdit()?.changes.has(type));
+      const missing = pace && omittedPaceInputs(activity).filter(type => !currentEdit()?.changes.has(type));
 
       if (missing?.length && hasUnresolvedPaceInputs(missing.includes(DataSpeed.type) ? null : runningPaceSupport(activity), missing))
         throw new RangeError(`Changing pace exclusions requires the original ${missing[0]} recording`);

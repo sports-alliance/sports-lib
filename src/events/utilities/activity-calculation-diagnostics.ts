@@ -29,6 +29,7 @@ import { cumulativeSteps, distanceWithinSteps, geographicMovement, type Movement
 import type { Endpoint } from './native-coordinate-rows';
 import type { NativeTimingIssueKind } from './native-point-timing';
 import { prepareNativeRunningPaceCandidate, nativeRunningPaceThreshold, type NativeRunningPaceCoverage } from './native-running-pace-score';
+import { prepareRunningPaceSupport } from './native-running-pace';
 import { supportsRunningPaceTrainingStressScore } from './tss/tss-eligibility';
 import type { TrainingStressScoreReason } from './tss/tss-evaluation';
 
@@ -268,7 +269,9 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
   if (isActivityEditPending(activity) || hasPendingTimerSupport(activity)) return () => ({ score: imported ? stat.getValue() : null, method: imported ? 'IMPORTED' : null,
     reason: imported ? 'imported-score' : 'calculation-unavailable', coverage: null });
 
-  if (retainsDetachedPaceScore(activity)) {
+  const support = prepareRunningPaceSupport(activity, speed);
+
+  if (retainsDetachedPaceScore(activity, support)) {
     const pending = pendingPacePolicy(activity);
 
     return excluded => {
@@ -279,7 +282,7 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
     };
   }
 
-  const evaluate = prepareNativeRunningPaceCandidate(activity, threshold, speed);
+  const evaluate = prepareNativeRunningPaceCandidate(activity, threshold, support);
 
   return excluded => {
     const candidate = evaluate(excluded);

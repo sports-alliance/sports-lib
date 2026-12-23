@@ -4,7 +4,7 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import { locatedTimerStops } from '../../activities/active-recording-timeline';
 import { DataSpeed } from '../../data/data.speed';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
-import { excludeRunningPaceSupport, hasUnresolvedPaceInputs, prepareRunningPaceSupport } from './native-running-pace';
+import { excludeRunningPaceSupport, hasUnresolvedPaceInputs, prepareRunningPaceSupport, type RunningPaceSupport } from './native-running-pace';
 import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } from './normalized-intervals';
 import { gradedRunningSpeed, TssCalculator, type TssCalculationResult } from './tss/tss-calculator';
 import { resolvedScoringTiming } from './tss/scoring-duration';
@@ -43,13 +43,10 @@ export function nativeRunningPaceThreshold(activity: ActivityInterface): number 
 /** Resolve one call's pace support and evaluate it with optional uncommitted
  * exclusions. All alternatives share the paired and corrected speed intervals. */
 export function prepareNativeRunningPaceCandidate(activity: ActivityInterface, threshold: number | null,
-  speedTiming?: NativeMeasurementTiming): (additionalExclusions?: readonly RecordingWindow[]) => NativeRunningPaceCandidate {
+  support: RunningPaceSupport | null): (additionalExclusions?: readonly RecordingWindow[]) => NativeRunningPaceCandidate {
   const unavailable = (): NativeRunningPaceCandidate => ({ result: null, reason: 'missing-pace-inputs' });
 
   const omitted = omittedPaceInputs(activity);
-
-  if (omitted.includes(DataSpeed.type)) return unavailable;
-  const support = prepareRunningPaceSupport(activity, speedTiming);
 
   if (!support?.eligible || hasUnresolvedPaceInputs(support, omitted)) return unavailable;
   const activeDurationMs = support.timing.activeDurationMs, scoring = resolvedScoringTiming(activity, activeDurationMs);
@@ -77,5 +74,5 @@ export function prepareNativeRunningPaceCandidate(activity: ActivityInterface, t
 
 /** The ordinary calculation owns publication of the resulting score and proof. */
 export function nativeRunningPaceCandidate(activity: ActivityInterface, threshold: number | null, speedTiming?: NativeMeasurementTiming): NativeRunningPaceCandidate {
-  return prepareNativeRunningPaceCandidate(activity, threshold, speedTiming)();
+  return prepareNativeRunningPaceCandidate(activity, threshold, prepareRunningPaceSupport(activity, speedTiming))();
 }

@@ -18,9 +18,11 @@ import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../../
 import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 import type { NativeSample } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { shiftRecordingTime, compareProducts } from '../../streams/recording-clock';
+import { shiftRecordingTime, compareProducts, exactDecimal, scaledExactDecimal } from '../../streams/recording-clock';
+import { exactRatioAsNumber } from '../../streams/exact-rational';
 import { terrainMeasurementTiming } from './native-terrain-overlap';
 import { firstOverlappingSegment } from './native-measurement-support';
+import { CompensatedSum } from './compensated-sum';
 import { nativeIntervalSummary, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
 import { coordinateRecording, nativeMovementStream, nativeMovementClockIssues } from './native-movement-clock';
 import { cumulativeSteps, distanceWithinSteps, geographicMovement, type MovementStep } from './native-movement-intervals';
@@ -166,8 +168,31 @@ function continuousWindows(intervals: readonly NativeMeasurementInterval[], pred
   return windows;
 }
 
-function identities(sample: NativeSample, timing?: NativeMeasurementTiming): string[] {
-  return [sample.evidence?.sourceId ?? timing?.sourceTiming?.sourceId, sample.evidence?.sensorId ?? timing?.sourceTiming?.sensorId].filter((value): value is string => value !== undefined);
+interface MeasurementIdentity {
+  source?: string;
+  sensor?: string;
+}
+
+function measurementIdentity(sample: NativeSample, timing: NativeMeasurementTiming): MeasurementIdentity {
+  return { source: sample.evidence?.sourceId ?? timing.sourceTiming?.sourceId, sensor: sample.evidence?.sensorId ?? timing.sourceTiming?.sensorId };
+}
+
+/** Importer field paths identify a location in the file, not a sensor. An
+ * explicit sensor association can establish independence even within a file. */
+function independentSourceId(source?: string): boolean {
+  return !!source && !/^(fit|gpx|tcx|suunto):/.test(source);
+}
+
+function independentlyIdentified(left: readonly MeasurementIdentity[], right: readonly MeasurementIdentity[]): boolean {
+  const sensors = new Set(right.map(identity => identity.sensor));
+
+  if (left.some(identity => identity.sensor && sensors.has(identity.sensor))) return false;
+
+  if (left.every(identity => !!identity.sensor) && right.every(identity => !!identity.sensor)) return true;
+  const sources = new Set(right.map(identity => identity.source));
+
+  return right.every(identity => independentSourceId(identity.source)) &&
+    left.every(identity => independentSourceId(identity.source) && !sources.has(identity.source));
 }
 
 interface GeographicEvidence {
@@ -187,39 +212,51 @@ function geographicEvidence(activity: ActivityInterface, active: readonly Record
   return { steps: movement.steps, endpoints };
 }
 
-function coordinateSupport(activity: ActivityInterface, evidence: GeographicEvidence, range: RecordingWindow, speeds: NativeMeasurementTiming): SportConsistencyCandidate['coordinates'] {
-  const windows: RecordingWindow[] = [], observations = new Set<string>(), sources = new Set<string>();
-  let meters = 0, matchedSpeedMeters = 0, knownCoordinateSources = true;
+/** Compare the represented distances and percentage without rounding their
+ * difference or its ratio before testing the inclusive boundary. */
+function coordinateAgreement(meters: number, matchedSpeedMeters: number, maximumDifferencePercent: number) {
+  if (!Number.isFinite(meters) || !Number.isFinite(matchedSpeedMeters) || matchedSpeedMeters <= 0) return { differenceRatio: null, agrees: false };
+  const actual = exactDecimal(meters), reference = exactDecimal(matchedSpeedMeters), limit = exactDecimal(maximumDifferencePercent);
+  const scale = Math.max(actual.scale, reference.scale), percentScale = Math.max(0, limit.scale);
+  const observed = scaledExactDecimal(actual, scale), expected = scaledExactDecimal(reference, scale);
+  const difference = observed >= expected ? observed - expected : expected - observed;
+  const hundred = scaledExactDecimal(exactDecimal(100), percentScale);
+  const allowed = scaledExactDecimal(limit, percentScale);
+
+  return { differenceRatio: exactRatioAsNumber(difference, expected), agrees: difference * hundred <= expected * allowed };
+}
+
+function coordinateSupport(activity: ActivityInterface, evidence: GeographicEvidence, range: RecordingWindow, speeds: NativeMeasurementTiming,
+  maximumDifferencePercent: number) {
+  const windows: RecordingWindow[] = [], observations = new Set<string>(), coordinateIdentities: MeasurementIdentity[] = [];
+  const distance = new CompensatedSum(), speedIntegral = new CompensatedSum();
 
   for (let index = firstOverlappingSegment(evidence.steps, range.start); index < evidence.steps.length && evidence.steps[index].start < range.end; index++) {
     const step = evidence.steps[index], start = Math.max(step.start, range.start), end = Math.min(step.end, range.end);
 
     if (end <= start) continue;
     windows.push({ start, end });
-    meters += step.meters * duration({ start, end }) / duration(step);
+    distance.add(step.meters * (duration({ start, end }) / duration(step)));
 
-    for (const interval of clippedIntervals(speeds.intervals, { start, end })) matchedSpeedMeters += interval.sample.value! * duration(interval) / 1000;
+    for (const interval of clippedIntervals(speeds.intervals, { start, end })) speedIntegral.add(interval.sample.value! * duration(interval));
 
     for (const point of [evidence.endpoints[index].left, evidence.endpoints[index].right]) {
       if (originalObservation(point.sample) && point.longitudeSample && originalObservation(point.longitudeSample)) observations.add(observationKey(point.sample));
-
-      if (point.source) sources.add(point.source);
-
-      if (point.sensor) sources.add(point.sensor);
-      knownCoordinateSources &&= !!(point.source || point.sensor);
+      coordinateIdentities.push(point);
     }
   }
 
   const speedIntervals = clippedIntervals(speeds.intervals, range);
-  const speedSources = new Set(speedIntervals.flatMap(interval => identities(interval.sample, speeds)));
-  const shared = [...speedSources].some(source => sources.has(source));
+  const speedIdentities = speedIntervals.map(interval => measurementIdentity(interval.sample, speeds));
   const dependent = ownsGeographicOutput(activity, DataSpeed.type) || geographicStreamPolicy(speeds.sourceTiming?.sourceId) !== undefined;
-  const independentlyRecorded = knownCoordinateSources && speedIntervals.every(interval => originalObservation(interval.sample) && identities(interval.sample, speeds).length > 0);
+  const independent = speedIntervals.every(interval => originalObservation(interval.sample)) && independentlyIdentified(speedIdentities, coordinateIdentities);
   const covered = activeRecordingDurationMs(windows);
-  const independence = covered === 0 ? 'missing' : dependent ? 'dependent' : shared || !speedSources.size || !sources.size || !independentlyRecorded ? 'potentially-dependent' : 'independent';
+  const independence = covered === 0 ? 'missing' : dependent ? 'dependent' : independent ? 'independent' : 'potentially-dependent';
+  const meters = distance.value, matchedSpeedMeters = speedIntegral.value / 1000;
+  const { differenceRatio, agrees } = coordinateAgreement(meters, matchedSpeedMeters, maximumDifferencePercent);
 
-  return { durationMs: covered, observationCount: observations.size, distanceMeters: meters, coverageRatio: covered / duration(range),
-    differenceRatio: matchedSpeedMeters > 0 ? Math.abs(meters - matchedSpeedMeters) / matchedSpeedMeters : null, independence };
+  return { coordinates: { durationMs: covered, observationCount: observations.size, distanceMeters: meters, coverageRatio: covered / duration(range),
+    differenceRatio, independence } satisfies SportConsistencyCandidate['coordinates'], agrees };
 }
 
 function paceDiagnostic(activity: ActivityInterface, threshold: number | null, excluded: readonly RecordingWindow[]): DiagnosticPaceResult {
@@ -300,7 +337,8 @@ export function getCalculationDiagnostics(activity: ActivityInterface, options: 
       const speedSupport = summarize(speed.intervals, range), distanceMeters = (speedSupport.average ?? 0) * speedSupport.durationMs / 1000;
       const zero = summarize(zeros, range), positiveInside = summarize(positive, range);
       const elsewhere = [...clippedIntervals(positive, { start: bounds.start, end: range.start }), ...clippedIntervals(positive, { start: range.end, end: bounds.end })];
-      const positiveElsewhere = summarize(elsewhere, bounds), coordinates = coordinateSupport(activity, geo, range, speed);
+      const positiveElsewhere = summarize(elsewhere, bounds);
+      const { coordinates, agrees } = coordinateSupport(activity, geo, range, speed, settings.maximumCoordinateDifferencePercent);
       const signalIssues = issues.filter(issue => issue.start <= range.end && issue.end >= range.start);
       const reasons: string[] = [];
 
@@ -315,7 +353,7 @@ export function getCalculationDiagnostics(activity: ActivityInterface, options: 
 
       if (compareProducts(coordinates.durationMs, 100, duration(range), settings.minimumCoordinateCoveragePercent) < 0) reasons.push('insufficient-coordinate-coverage');
 
-      if (coordinates.differenceRatio === null || coordinates.differenceRatio * 100 > settings.maximumCoordinateDifferencePercent) reasons.push('coordinate-disagreement');
+      if (!agrees) reasons.push('coordinate-disagreement');
 
       if (positiveInside.durationMs > 0) reasons.push('positive-cadence');
 

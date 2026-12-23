@@ -1304,6 +1304,9 @@ additionally requires a continuous 30-second overlap of supported zero cadence a
 positive cadence elsewhere, three distinct original observations per required signal, and independent coordinate support
 covering at least 90% of the interval with speed agreement within 30% on the matched clock. Missing or contradictory
 signals leave weak evidence. Both classifications describe observed signals and leave the interpretation of intent to the consumer.
+Importer-generated field paths identify file locations. Independent sensor evidence requires distinct explicit sensor identities
+or independently identified source recordings. Shared or missing source identity remains potentially dependent. Coordinate
+agreement compares displacement on matched time support using compensated sums and an inclusive limit at the represented measurement precision.
 
 `getCalculationDiagnostics(activity, { sportConsistency: true })` returns a `CalculationDiagnostics` result with `version: 1`
 and `sportConsistency.candidates`. The default call without opt-in returns only the version. An empty candidate list means the available evidence yielded no qualifying interval. Candidate bounds are exact elapsed milliseconds on the activity's recording clock.

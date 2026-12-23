@@ -4,7 +4,7 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import { locatedTimerStops } from '../../activities/active-recording-timeline';
 import { DataSpeed } from '../../data/data.speed';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
-import { runningPaceSupport } from './native-running-pace';
+import { excludeRunningPaceSupport, prepareRunningPaceSupport } from './native-running-pace';
 import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } from './normalized-intervals';
 import { gradedRunningSpeed, TssCalculator, type TssCalculationResult } from './tss/tss-calculator';
 import { resolvedScoringTiming } from './tss/scoring-duration';
@@ -40,29 +40,40 @@ export function nativeRunningPaceThreshold(activity: ActivityInterface): number 
   return threshold !== undefined && Number.isFinite(threshold) && threshold > 0 ? threshold : null;
 }
 
-/** Evaluate exactly the same pace support with optional, uncommitted exclusions.
- * Neither proof nor score is written here; the ordinary calculation owns publication. */
-export function nativeRunningPaceCandidate(activity: ActivityInterface, threshold: number | null,
-  speedTiming?: NativeMeasurementTiming, additionalExclusions: readonly RecordingWindow[] = []): NativeRunningPaceCandidate {
-  if (omittedPaceInputs(activity).length) return { result: null, reason: 'missing-pace-inputs' };
-  const support = runningPaceSupport(activity, speedTiming, undefined, undefined, additionalExclusions);
+/** Resolve one call's pace support and evaluate it with optional uncommitted
+ * exclusions. All alternatives share the paired and corrected speed intervals. */
+export function prepareNativeRunningPaceCandidate(activity: ActivityInterface, threshold: number | null,
+  speedTiming?: NativeMeasurementTiming): (additionalExclusions?: readonly RecordingWindow[]) => NativeRunningPaceCandidate {
+  const unavailable = (): NativeRunningPaceCandidate => ({ result: null, reason: 'missing-pace-inputs' });
 
-  if (!support?.eligible) return { result: null, reason: 'missing-pace-inputs' };
+  if (omittedPaceInputs(activity).length) return unavailable;
+  const support = prepareRunningPaceSupport(activity, speedTiming);
+
+  if (!support?.eligible) return unavailable;
   const activeDurationMs = support.timing.activeDurationMs, scoring = resolvedScoringTiming(activity, activeDurationMs);
 
-  if (!(scoring.seconds > 0)) return { result: null, reason: 'missing-pace-inputs' };
+  if (!(scoring.seconds > 0)) return unavailable;
 
-  const intervals = support.intervals.map(interval => ({ ...interval, sample: {
+  const prepared = { ...support, intervals: support.intervals.map(interval => ({ ...interval, sample: {
     ...interval.sample, value: gradedRunningSpeed(interval.sample.value!, interval.grade)
-  } }));
+  } })) };
 
-  const stops = [...new Set([...locatedTimerStops(activity), ...support.inheritedStops])].sort((a, b) => a - b);
-  const rolling = normalizeIntervals(intervals, stops);
-  const meetsMinimum = meetsCoverageRequirement(rolling.representedDurationMs, activeDurationMs, scoring, 90);
+  const activityStops = locatedTimerStops(activity);
 
-  const coverage = { representedDurationMs: rolling.representedDurationMs, activeDurationMs, scoringDurationSeconds: scoring.seconds, meetsMinimum };
-  const result = threshold !== null && meetsMinimum ? TssCalculator.calculateNormalizedPaceTss(rolling.value, threshold, scoring.seconds) : null;
+  return (additionalExclusions = []) => {
+    const { intervals, inheritedStops, inputs } = excludeRunningPaceSupport(prepared, additionalExclusions);
+    const stops = [...new Set([...activityStops, ...inheritedStops])].sort((a, b) => a - b);
+    const rolling = normalizeIntervals(intervals, stops);
+    const meetsMinimum = meetsCoverageRequirement(rolling.representedDurationMs, activeDurationMs, scoring, 90);
+    const coverage = { representedDurationMs: rolling.representedDurationMs, activeDurationMs, scoringDurationSeconds: scoring.seconds, meetsMinimum };
+    const result = threshold !== null && meetsMinimum ? TssCalculator.calculateNormalizedPaceTss(rolling.value, threshold, scoring.seconds) : null;
 
-  return { result, coverage, reason: threshold === null ? 'missing-pace-inputs' : result === null ? 'calculation-unavailable' : null,
-    paceEvidence: result ? { windows: unblockedRollingTails(rolling.tailWindows ?? [], support.inheritedStops), inputs: support.inputs } : undefined };
+    return { result, coverage, reason: threshold === null ? 'missing-pace-inputs' : result === null ? 'calculation-unavailable' : null,
+      paceEvidence: result ? { windows: unblockedRollingTails(rolling.tailWindows ?? [], inheritedStops), inputs } : undefined };
+  };
+}
+
+/** The ordinary calculation owns publication of the resulting score and proof. */
+export function nativeRunningPaceCandidate(activity: ActivityInterface, threshold: number | null, speedTiming?: NativeMeasurementTiming): NativeRunningPaceCandidate {
+  return prepareNativeRunningPaceCandidate(activity, threshold, speedTiming)();
 }

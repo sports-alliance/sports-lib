@@ -1312,7 +1312,7 @@ agreement compares displacement on matched time support using compensated sums a
 and `sportConsistency.candidates`. The default call without opt-in returns only the version. An empty candidate list means the available evidence yielded no qualifying interval. Candidate bounds are exact elapsed milliseconds on the activity's recording clock.
 A partial `SportConsistencySettings` object can replace `true` to change diagnostic thresholds. The settings returned with
 the candidates describe the thresholds actually used. All settings must be positive and finite, percentage settings are
-at most 100, and `minimumObservations` must be a positive safe integer. These experimental options affect diagnostics only.
+at most 100, and `minimumObservations` must be a positive safe integer. These experimental options affect diagnostics only. Only the six declared diagnostic settings are copied into the returned settings.
 
 The `hypotheticalRunningPace` field reports the current running pace result and the result with that candidate additionally
 excluded. Both use the same complete rolling-window coverage rule and the original full-duration scoring factor. Applicable

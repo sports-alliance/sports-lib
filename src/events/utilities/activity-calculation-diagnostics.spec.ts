@@ -194,3 +194,49 @@ it('does not expose a retained pace score as current during a pending timer edit
   expect(inspect()).toMatchObject({ current: { score: null, coverage: null }, excluded: { score: null, coverage: null } });
   expect(selected.toJSON()).toEqual(before);
 });
+
+
+it('prepares paired pace support once and evaluates each hypothetical exclusion independently', () => {
+  const options = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPace: 4 } } });
+  const activity = new Activity(new Date(0), new Date(360000), ActivityTypes.Running, new Creator('synthetic'), options);
+  const starts = [40000, 140000, 240000], confirmed = { start: 41000.125, end: 43000 };
+  const fast = (i: number) => starts.some(time => i * 1000 >= time && i * 1000 < time + 30000);
+
+  const signal = (type: string, value: (i: number) => number) => Stream.fromSamples(type,
+    Array.from({ length: 360 }, (_, i) => ({ time: i * 1000, value: value(i), evidence: { interval: { direction: 'starting', durationMs: 1000 } } })));
+
+  const speed = signal('Speed', i => fast(i) ? 16 : 3.5 + i % 3 / 2), grade = signal('Grade Smooth', i => i % 13 - 6);
+  activity.addStreams([speed, grade, signal('Cadence', i => fast(i) ? 0 : 80)]);
+  activity.setConfirmedPaceExclusions([confirmed]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+
+  const expected = starts.map(start => {
+    const reference = activity.clone();
+    const end = start + 30000;
+    reference.setConfirmedPaceExclusions(confirmed.end <= start ? [confirmed, { start, end }] : [{ start, end }]);
+    reference.recalculate();
+
+    return reference.getStat('Training Stress Score')?.getValue() ?? null;
+  });
+
+  const before = activity.toJSON();
+  const speedRead = jest.spyOn(speed, 'getSamples'), gradeRead = jest.spyOn(grade, 'getSamples');
+  const result = getCalculationDiagnostics(activity, { sportConsistency: true }).sportConsistency!;
+
+  expect(result.candidates.map(candidate => candidate.start)).toEqual(starts);
+  expect(result.candidates.map(candidate => candidate.hypotheticalRunningPace.excluded.score)).toEqual(expected);
+  expect(speedRead.mock.calls.length).toBeLessThanOrEqual(2);
+  expect(gradeRead).toHaveBeenCalledTimes(1);
+  speedRead.mockRestore();
+  gradeRead.mockRestore();
+  expect(activity.toJSON()).toEqual(before);
+});
+
+it('copies only declared experimental settings from compatible input objects', () => {
+  const activity = recording(16);
+  const settings = { minimumDurationMs: 30125.5, functionalThresholdPower: 313.125, thresholdRunningSpeed: 3.125 };
+  const result = getCalculationDiagnostics(activity, { sportConsistency: settings });
+
+  expect(result.sportConsistency?.settings).toEqual({ minimumDurationMs: 30125.5, minimumSpeedMetersPerSecond: 12,
+    minimumPositiveCadenceDurationMs: 30000, minimumCoordinateCoveragePercent: 90, maximumCoordinateDifferencePercent: 30, minimumObservations: 3 });
+});

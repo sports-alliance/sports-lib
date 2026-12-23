@@ -28,7 +28,7 @@ import { coordinateRecording, nativeMovementStream, nativeMovementClockIssues } 
 import { cumulativeSteps, distanceWithinSteps, geographicMovement, type MovementStep } from './native-movement-intervals';
 import type { Endpoint } from './native-coordinate-rows';
 import type { NativeTimingIssueKind } from './native-point-timing';
-import { nativeRunningPaceCandidate, nativeRunningPaceThreshold, type NativeRunningPaceCoverage } from './native-running-pace-score';
+import { prepareNativeRunningPaceCandidate, nativeRunningPaceThreshold, type NativeRunningPaceCoverage } from './native-running-pace-score';
 import { supportsRunningPaceTrainingStressScore } from './tss/tss-eligibility';
 import type { TrainingStressScoreReason } from './tss/tss-evaluation';
 
@@ -259,26 +259,34 @@ function coordinateSupport(activity: ActivityInterface, evidence: GeographicEvid
     differenceRatio, independence } satisfies SportConsistencyCandidate['coordinates'], agrees };
 }
 
-function paceDiagnostic(activity: ActivityInterface, threshold: number | null, excluded: readonly RecordingWindow[], pending: boolean): DiagnosticPaceResult {
+function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | null, speed: NativeMeasurementTiming): (excluded: readonly RecordingWindow[]) => DiagnosticPaceResult {
   const stat = activity.getStat<number>(DataTrainingStressScore.type), method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
   const imported = stat && !isGeneratedStat(activity, DataTrainingStressScore.type) && Number.isFinite(stat.getValue()) && stat.getValue() >= 0 &&
     (method === undefined || method === TrainingStressScoreMethod.IMPORTED);
 
-  if (pending) return { score: imported ? stat.getValue() : null, method: imported ? 'IMPORTED' : null,
-    reason: imported ? 'imported-score' : 'calculation-unavailable', coverage: null };
+  if (isActivityEditPending(activity) || hasPendingTimerSupport(activity)) return () => ({ score: imported ? stat.getValue() : null, method: imported ? 'IMPORTED' : null,
+    reason: imported ? 'imported-score' : 'calculation-unavailable', coverage: null });
 
   if (retainsDetachedPaceScore(activity)) {
-    const unavailable = excluded.length > 0 || pendingPacePolicy(activity);
+    const pending = pendingPacePolicy(activity);
 
-    return { score: unavailable ? null : stat?.getValue() ?? null, method: unavailable ? null : 'PACE',
-      reason: unavailable ? 'missing-pace-inputs' : null, coverage: null };
+    return excluded => {
+      const unavailable = excluded.length > 0 || pending;
+
+      return { score: unavailable ? null : stat?.getValue() ?? null, method: unavailable ? null : 'PACE',
+        reason: unavailable ? 'missing-pace-inputs' : null, coverage: null };
+    };
   }
 
-  const candidate = nativeRunningPaceCandidate(activity, threshold, undefined, excluded);
+  const evaluate = prepareNativeRunningPaceCandidate(activity, threshold, speed);
 
-  return { score: imported ? stat.getValue() : candidate.result ? Math.round(candidate.result.trainingStressScore * 10) / 10 : null,
-    method: imported ? 'IMPORTED' : candidate.result ? 'PACE' : null, reason: imported ? 'imported-score' : candidate.reason, coverage: candidate.coverage ?? null };
+  return excluded => {
+    const candidate = evaluate(excluded);
+
+    return { score: imported ? stat.getValue() : candidate.result ? Math.round(candidate.result.trainingStressScore * 10) / 10 : null,
+      method: imported ? 'IMPORTED' : candidate.result ? 'PACE' : null, reason: imported ? 'imported-score' : candidate.reason, coverage: candidate.coverage ?? null };
+  };
 }
 
 /**
@@ -295,7 +303,12 @@ export function getCalculationDiagnostics(activity: ActivityInterface, options: 
   if (!options.sportConsistency) return { version: 1 };
   const settings = { ...defaults };
 
-  if (options.sportConsistency !== true) Object.assign(settings, options.sportConsistency);
+  if (options.sportConsistency !== true) {
+    const requested = options.sportConsistency;
+
+    // SAFETY: defaults contains exactly the declared numeric settings.
+    for (const key of Object.keys(defaults) as (keyof SportConsistencySettings)[]) if (Object.prototype.hasOwnProperty.call(requested, key)) settings[key] = requested[key]!;
+  }
 
   if (Object.values(settings).some(value => !Number.isFinite(value) || value <= 0) || settings.minimumCoordinateCoveragePercent > 100 ||
     settings.maximumCoordinateDifferencePercent > 100 || !Number.isSafeInteger(settings.minimumObservations)) throw new RangeError('Invalid sport consistency diagnostic settings');
@@ -323,8 +336,8 @@ export function getCalculationDiagnostics(activity: ActivityInterface, options: 
   const geo = geographicEvidence(activity, active, bounds);
   const fallbackThreshold = options.thresholdRunningSpeed;
   const threshold = nativeRunningPaceThreshold(activity) ?? (fallbackThreshold !== undefined && Number.isFinite(fallbackThreshold) && fallbackThreshold > 0 ? fallbackThreshold : null);
-  const pending = isActivityEditPending(activity) || hasPendingTimerSupport(activity);
-  const current = paceDiagnostic(activity, threshold, [], pending);
+  const paceDiagnostic = preparePaceDiagnostic(activity, threshold, speed);
+  const current = paceDiagnostic([]);
   const confirmed = confirmedPaceExclusions(activity);
 
   const counterSteps = (type: string) => {
@@ -378,7 +391,7 @@ export function getCalculationDiagnostics(activity: ActivityInterface, options: 
       candidates.push({ ...range, classification: reasons.length ? 'weak' : 'strong', durationMs: duration(range), distanceMeters, speed: speedSupport,
         cadence: { zero, positive: positiveInside, positiveElsewhere }, coordinates, context, timingIssues: signalIssues, reasons,
         confirmation: confirmedDuration === duration(range) ? 'confirmed' : confirmedDuration ? 'partial' : 'unconfirmed',
-        hypotheticalRunningPace: { current, excluded: paceDiagnostic(activity, threshold, [range], pending) } });
+        hypotheticalRunningPace: { current, excluded: paceDiagnostic([range]) } });
     }
   }
 

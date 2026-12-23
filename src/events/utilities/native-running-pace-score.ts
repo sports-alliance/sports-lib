@@ -4,7 +4,7 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import { locatedTimerStops } from '../../activities/active-recording-timeline';
 import { DataSpeed } from '../../data/data.speed';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
-import { excludeRunningPaceSupport, prepareRunningPaceSupport } from './native-running-pace';
+import { excludeRunningPaceSupport, hasUnresolvedPaceInputs, prepareRunningPaceSupport } from './native-running-pace';
 import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } from './normalized-intervals';
 import { gradedRunningSpeed, TssCalculator, type TssCalculationResult } from './tss/tss-calculator';
 import { resolvedScoringTiming } from './tss/scoring-duration';
@@ -46,10 +46,12 @@ export function prepareNativeRunningPaceCandidate(activity: ActivityInterface, t
   speedTiming?: NativeMeasurementTiming): (additionalExclusions?: readonly RecordingWindow[]) => NativeRunningPaceCandidate {
   const unavailable = (): NativeRunningPaceCandidate => ({ result: null, reason: 'missing-pace-inputs' });
 
-  if (omittedPaceInputs(activity).length) return unavailable;
+  const omitted = omittedPaceInputs(activity);
+
+  if (omitted.includes(DataSpeed.type)) return unavailable;
   const support = prepareRunningPaceSupport(activity, speedTiming);
 
-  if (!support?.eligible) return unavailable;
+  if (!support?.eligible || hasUnresolvedPaceInputs(support, omitted)) return unavailable;
   const activeDurationMs = support.timing.activeDurationMs, scoring = resolvedScoringTiming(activity, activeDurationMs);
 
   if (!(scoring.seconds > 0)) return unavailable;

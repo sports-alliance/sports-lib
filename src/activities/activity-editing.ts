@@ -14,7 +14,7 @@ import { DataPowerNormalized } from '../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { powerIntervals } from '../events/utilities/power-intervals';
 import { rollingTailStopsChanged, rollingTailWindows, rollingTimerStopsChanged, type RollingTailWindow } from '../events/utilities/normalized-intervals';
-import { runningPaceSupport, runningPaceInputTypes } from '../events/utilities/native-running-pace';
+import { hasUnresolvedPaceInputs, runningPaceSupport, runningPaceInputTypes } from '../events/utilities/native-running-pace';
 import { awaitsUnitConversion, replayUnitFromParent, unitConversionParent } from '../events/utilities/activity-unit-streams';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
@@ -219,19 +219,19 @@ function paceInputRecordings(activity: ActivityInterface, original?: readonly St
   return recordings;
 }
 
-/** Selection must remember material terrain even when another scoring method
- * won or no private pace calibration was available. Unused layers need not follow. */
+/** Selection must remember material terrain regardless of the current sport,
+ * scoring method or calibration. Unused layers need not follow. */
 export function recordPaceSelectionOmissions(activity: ActivityInterface, retained: ReadonlySet<string>, original?: readonly StreamJSONInterface[]): void {
   const previous = omittedPaceInputs(activity);
 
-  if (!supportsRunningPaceTrainingStressScore(activity.type) && !previous.length) return;
-
   const attached = activity.getAllStreams();
 
-  const removed = runningPaceInputTypes.filter(type => !retained.has(type) &&
-    (attached.some(stream => stream.type === type) || original?.some(stream => stream.role === undefined && stream.type === type)));
+  const present = runningPaceInputTypes.filter(type => attached.some(stream => stream.type === type) ||
+    original?.some(stream => stream.role === undefined && stream.type === type));
 
-  if (!removed.length) return;
+  const removed = present.filter(type => !retained.has(type));
+
+  if (!removed.length || !present.includes(DataSpeed.type) && !previous.includes(DataSpeed.type)) return;
   // Without retained speed, the missing original columns suffice. Do not
   // reconstruct complete unrelated recordings just to inspect their overlap.
 
@@ -247,7 +247,7 @@ export function recordPaceSelectionOmissions(activity: ActivityInterface, retain
 export function retainsDetachedPaceScore(activity: ActivityInterface): boolean {
   const evidence = currentRollingEvidence(activity, 'pace');
 
-  return evidence?.windows !== undefined && omittedPaceInputs(activity).length > 0;
+  return evidence?.windows !== undefined && missingPaceInputs(activity, evidence.inputs ?? [DataSpeed.type]).length > 0;
 }
 
 interface TimerSupportChange {
@@ -1400,9 +1400,10 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
   const apply = () => {
     if (!storeConfirmedPaceExclusions(activity, ranges, () => {
       const pace = currentRollingEvidence(activity, 'pace');
-      const missing = pace && omittedPaceInputs(activity).find(type => !currentEdit()?.changes.has(type));
+      const missing = pace && missingPaceInputs(activity, pace.inputs ?? [DataSpeed.type]).filter(type => !currentEdit()?.changes.has(type));
 
-      if (missing) throw new RangeError(`Changing pace exclusions requires the original ${missing} recording`);
+      if (missing?.length && hasUnresolvedPaceInputs(missing.includes(DataSpeed.type) ? null : runningPaceSupport(activity), missing))
+        throw new RangeError(`Changing pace exclusions requires the original ${missing[0]} recording`);
     })) return;
     const owner = state(activity);
     owner.stale = true;
@@ -1787,10 +1788,11 @@ function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalc
   const sameDuration = !json.pendingTimerSupport || json.pendingTimerSupport.split('|', 1)[0] === activityTimerSupportKey(activity).split('|', 1)[0];
   let actual: RollingTailWindow[] | undefined;
 
-  if (sameDuration && streams && inputs.every(type => present.includes(type)) && (summaryOnly || declared !== undefined)) {
+  if (sameDuration && streams && present.includes(DataSpeed.type) && (summaryOnly || declared !== undefined)) {
     const pace = runningPaceSupport(activity, undefined, paceInputRecordings(activity, streams), applied);
+    const missing = inputs.filter(type => !present.includes(type));
 
-    if (pace) {
+    if (pace && !hasUnresolvedPaceInputs(pace, missing)) {
       actual = rollingTailWindows(pace.intervals, pace.inheritedStops);
       inputs = pace.inputs;
 

@@ -159,8 +159,13 @@ it.each(['POWER', 'HR'] as const)('retains material omitted pace inputs independ
   cycling.transferStreamsFrom(selected, { alignment: 'relative' });
   const running = new Activity(new Date(0), new Date(120000), ActivityTypes.Running, new Creator('synthetic'), options);
   running.transferStreamsFrom(EventImporterJSON.getActivityFromJSON(cycling.toJSON()), { alignment: 'relative' });
+  const intermediate = new Activity(new Date(0), new Date(120000), ActivityTypes.Cycling, new Creator('synthetic'));
+  intermediate.transferStreamsFrom(original, { alignment: 'relative' });
+  const lateSelection = EventImporterJSON.getActivityFromJSON(intermediate.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Speed', 'Grade Smooth', 'Cadence'] } }));
+  const onward = new Activity(new Date(0), new Date(120000), ActivityTypes.Running, new Creator('synthetic'), options);
+  onward.transferStreamsFrom(EventImporterJSON.getActivityFromJSON(lateSelection.toJSON()), { alignment: 'relative' });
 
-  for (const activity of [selected, selected.clone!(), EventImporterJSON.getActivityFromJSON(selected.toJSON()), running]) {
+  for (const activity of [selected, selected.clone!(), EventImporterJSON.getActivityFromJSON(selected.toJSON()), running, onward]) {
     ActivityUtilities.getTrainingStressScoreEvaluations(activity);
     const before = activity.toJSON();
     expect(before.recording?.calculationState?.paceOmittedInputs).toContain('Grade');
@@ -239,4 +244,76 @@ it('copies only declared experimental settings from compatible input objects', (
 
   expect(result.sportConsistency?.settings).toEqual({ minimumDurationMs: 30125.5, minimumSpeedMetersPerSecond: 12,
     minimumPositiveCadenceDurationMs: 30000, minimumCoordinateCoveragePercent: 90, maximumCoordinateDifferencePercent: 30, minimumObservations: 3 });
+});
+
+
+it('uses complete higher-priority terrain without forgetting omitted lower-priority measurements', () => {
+  const options = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPace: 4 } } });
+  const activity = new Activity(new Date(0), new Date(120000), ActivityTypes.Running, new Creator('synthetic'), options);
+
+  const segment = (type: string, from: number, to: number, value: (time: number) => number) => {
+    const rows = [];
+
+    for (let time = from; time < to; time += 1000) rows.push({ time, value: value(time), evidence: { interval: { direction: 'starting' as const, durationMs: Math.min(1000, to - time) } } });
+
+    return Stream.fromSamples(type, rows);
+  };
+
+  activity.addStreams([segment('Speed', 0, 120000, time => time >= 40000 && time < 70000 ? 16 : 4), segment('Vertical Speed', 0, 120000, () => .4)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.parseOptions = options;
+  const cutoff = 60000.125;
+
+  const addTerrain = (target: Activity, gap: number) => target.editAndRecalculate(() => target.addStreams([
+    segment('Grade Smooth', 0, cutoff, () => 6), segment('Grade', cutoff + gap, 120000, () => 6)
+  ]));
+
+  const inspect = (target: ActivityInterface) => getCalculationDiagnostics(target, { sportConsistency: true, thresholdRunningSpeed: 4 }).sportConsistency?.candidates[0]?.hypotheticalRunningPace;
+  const gap = selected.clone();
+  addTerrain(gap, 0.125);
+  expect(inspect(gap)?.current).toMatchObject({ score: null, reason: 'missing-pace-inputs' });
+  addTerrain(activity, 0);
+  addTerrain(selected, 0);
+  const expected = inspect(activity);
+
+  expect(expected?.current.score).toBeGreaterThan(0);
+  expect(inspect(selected)).toEqual(expected);
+  expect(selected.getStat('Training Stress Score')?.getValue()).toBe(expected?.current.score);
+
+  for (const copy of [selected.clone(), EventImporterJSON.getActivityFromJSON(selected.toJSON())]) {
+    if (!(copy instanceof Activity)) throw new Error('Expected native activity');
+    const before = copy.toJSON();
+    expect(before.recording?.calculationState?.paceOmittedInputs).toEqual(['Vertical Speed']);
+    expect(inspect(copy)).toEqual(expected);
+    expect(copy.toJSON()).toEqual(before);
+    copy.parseOptions = options;
+    copy.setConfirmedPaceExclusions([{ start: 10000, end: 11000 }]);
+    copy.editAndRecalculate(() => copy.removeStream('Grade'));
+    expect(inspect(copy)?.current).toMatchObject({ score: null, reason: 'missing-pace-inputs' });
+    expect(inspect(EventImporterJSON.getActivityFromJSON(copy.toJSON()))?.current).toMatchObject({ score: null, reason: 'missing-pace-inputs' });
+  }
+});
+
+
+it('validates generated pace rolling proof when higher-priority terrain resolves a recorded omission', () => {
+  const options = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPace: 4 } } });
+  const original = new Activity(new Date(0), new Date(30999), ActivityTypes.Running, new Creator('synthetic'), options);
+  const samples = (value: number) => Array.from({ length: 31 }, (_, i) => ({ time: i * 1000, value }));
+  original.addStreams([Stream.fromSamples('Speed', samples(4)), Stream.fromSamples('Vertical Speed', samples(.4))]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(original);
+  const selected = EventImporterJSON.getActivityFromJSON(original.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.parseOptions = options;
+  selected.editAndRecalculate(() => selected.addStream(Stream.fromSamples('Grade', samples(6))));
+  const saved = selected.toJSON();
+  expect(saved.recording?.calculationState?.paceOmittedInputs).toEqual(['Vertical Speed']);
+  expect(saved.recording?.calculationState?.paceRollingTails).toEqual([{ start: 0, end: 30999, scheduledEnd: 31000 }]);
+  expect(EventImporterJSON.getActivityFromJSON(saved).toJSON()).toEqual(saved);
+  saved.recording!.calculationState!.paceRollingTails = [];
+  expect(() => EventImporterJSON.getActivityFromJSON(saved)).toThrow('Invalid native rolling pace evidence');
+  expect(() => EventImporterJSON.getActivityFromJSON(saved, new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } }))).toThrow('Invalid native rolling pace evidence');
 });

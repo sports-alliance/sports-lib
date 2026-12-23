@@ -25,6 +25,7 @@ interface RunningPaceSupport {
   intervals: RunningPaceInterval[];
   inputs: string[];
   eligible: boolean;
+  unpairedPositiveSpeed: boolean;
   inheritedStops: number[];
   bounds: RecordingWindow;
   confirmed: readonly RecordingWindow[];
@@ -67,11 +68,14 @@ export function prepareRunningPaceSupport(activity: ActivityInterface, speedTimi
   const intervals: RunningPaceInterval[] = [], usedLayers = new Set<number>();
   let previous: NativeMeasurementInterval | undefined, previousSpeedRun: number | undefined;
   let previousLayer: number | undefined, previousTerrainRun: number | undefined, run = -1;
+  let unpairedPositiveSpeed = false;
 
   visitTerrainOverlap(timing.intervals, layers.map(layer => layer?.intervals ?? []), (rate, start, end, terrain, layer) => {
     const speedValue = rate.sample.value!;
     const usedLayer = speedValue === 0 ? undefined : layer;
     const grade = speedValue === 0 ? 0 : terrain ? terrain.sample.value! / (layer !== undefined && terrainTypes[layer] === DataVerticalSpeed.type ? speedValue : 100) : allowFlat ? 0 : undefined;
+
+    if (speedValue > 0 && usedLayer === undefined) unpairedPositiveSpeed = true;
 
     if (grade === undefined) return;
 
@@ -93,8 +97,19 @@ export function prepareRunningPaceSupport(activity: ActivityInterface, speedTimi
 
   const inputs = [DataSpeed.type, ...terrainTypes.filter((_, layer) => usedLayers.has(layer))];
 
-  return { timing, intervals, inputs, eligible: intervals.length > 0, inheritedStops: [...inherited].sort((a, b) => a - b),
+  return { timing, intervals, inputs, eligible: intervals.length > 0, unpairedPositiveSpeed, inheritedStops: [...inherited].sort((a, b) => a - b),
     bounds, confirmed: confirmedPaceExclusions(activity) };
+}
+
+/** An omitted terrain layer can still contribute wherever positive speed is
+ * not entirely covered by the available higher-priority layers. */
+export function hasUnresolvedPaceInputs(support: RunningPaceSupport | null, omitted: readonly string[]): boolean {
+  if (!omitted.length) return false;
+
+  if (!support || omitted.includes(DataSpeed.type)) return true;
+  const priority = terrainTypes.findIndex(type => omitted.includes(type));
+
+  return priority >= 0 && (support.unpairedPositiveSpeed || terrainTypes.slice(priority).some(type => support.inputs.includes(type)));
 }
 
 /** Apply exclusions to resolved support. Each alternative retains the exact

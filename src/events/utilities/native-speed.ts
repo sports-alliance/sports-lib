@@ -1,11 +1,14 @@
 import { canHydrateSummaryOnlySpeed } from '../../activities/activity-editing';
-import { dependentMovementStream } from '../../activities/activity-movement-families';
+import { dependentMovementStream, movementSummaryConversion, movementSummaryFields } from '../../activities/activity-movement-families';
 import { DataDistance } from '../../data/data.distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataSpeedMax } from '../../data/data.speed-max';
-import { addGeneratedStat, isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { DataSWOLF25m } from '../../data/data.swolf-25m';
+import { DataSWOLF50m } from '../../data/data.swolf-50m';
+import { retireSpeedDerivedStats } from '../../stats/speed-derived-stats';
+import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { CompensatedSum } from './compensated-sum';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
@@ -80,7 +83,8 @@ export function hydrateSummaryOnlySpeed(activity: ActivityInterface): void {
   if (types.has(DataDistance.type) || types.has(DataLatitudeDegrees.type) && types.has(DataLongitudeDegrees.type)) return;
 
   for (const type of types) if (dependentMovementStream(DataSpeed.type, type)) return;
-  const needAverage = !activity.getStat(DataSpeedAvg.type), needMaximum = !activity.getStat(DataSpeedMax.type);
+  const needAverage = !activity.getStat(DataSpeedAvg.type) || isGeneratedStat(activity, DataSpeedAvg.type);
+  const needMaximum = !activity.getStat(DataSpeedMax.type) || isGeneratedStat(activity, DataSpeedMax.type);
 
   if (!needAverage && !needMaximum) return;
   const weighted = new CompensatedSum();
@@ -100,7 +104,28 @@ export function hydrateSummaryOnlySpeed(activity: ActivityInterface): void {
       maximum = Math.max(maximum ?? 0, peak);
   }
 
-  if (total > 0) addGeneratedStat(activity, new DataSpeedAvg(weighted.value / total));
+  if (needAverage) refreshLapSpeedStat(activity, DataSpeedAvg, total > 0 ? weighted.value / total : undefined);
 
-  if (maximum !== undefined) addGeneratedStat(activity, new DataSpeedMax(maximum));
+  if (needMaximum) refreshLapSpeedStat(activity, DataSpeedMax, maximum);
+}
+
+/** Retire only generated conversions whose actual parent result changed. */
+function refreshLapSpeedStat(activity: ActivityInterface, Stat: typeof DataSpeedAvg | typeof DataSpeedMax, value?: number): void {
+  if (Object.is(activity.getStat(Stat.type)?.getValue(), value)) return;
+
+  removeGeneratedStat(activity, Stat.type);
+  const changed = new Set([Stat.type, ...retireSpeedDerivedStats(activity, Stat.type)]);
+
+  for (const type of movementSummaryFields(DataSpeed.type)) {
+    const unit = movementSummaryConversion(type);
+
+    if (unit && changed.has(unit.source)) removeGeneratedStat(activity, type);
+  }
+
+  if (Stat.type === DataSpeedAvg.type) {
+    removeGeneratedStat(activity, DataSWOLF25m.type);
+    removeGeneratedStat(activity, DataSWOLF50m.type);
+  }
+
+  if (value !== undefined) addGeneratedStat(activity, new Stat(value));
 }

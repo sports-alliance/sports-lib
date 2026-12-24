@@ -17,7 +17,7 @@ import { DataSwimPaceMin } from '../data/data.swim-pace-min';
 import { convertSpeedToPace, convertSpeedToSwimPace } from '../events/utilities/helpers';
 import { StatsClassInterface } from './stats.class.interface';
 import { StatsUtilities } from './stats.utilities';
-import { isGeneratedStat } from './generated-stat-ownership';
+import { isGeneratedStat, removeGeneratedStat } from './generated-stat-ownership';
 
 type SpeedDerivedStatsTarget = Pick<StatsClassInterface, 'addStat' | 'getStat'>;
 
@@ -127,6 +127,20 @@ export function isIndependentSpeedDerivedStat(target: StatsClassInterface, type:
   const value = speedDerivedValue(target, rule);
 
   return value !== undefined && Object.is(target.getStat(type)?.getValue(), value);
+}
+
+/** Retire generated pace summaries that used a changed canonical speed. Their
+ * units can follow the returned parent types without affecting supplied pace. */
+export function retireSpeedDerivedStats(target: StatsClassInterface, sourceType: string): string[] {
+  const retired: string[] = [];
+
+  for (const rule of SPEED_DERIVED_STAT_RULES) {
+    if (rule.sourceType !== sourceType && (rule.relatedSourceType !== sourceType || !target.getStat(rule.sourceType))) continue;
+
+    if (removeGeneratedStat(target, rule.target.type)) retired.push(rule.target.type);
+  }
+
+  return retired;
 }
 
 /**

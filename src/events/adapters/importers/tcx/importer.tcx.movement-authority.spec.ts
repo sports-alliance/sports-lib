@@ -6,7 +6,7 @@ import { DataElapsedTime } from '../../../../data/data.elapsed-time';
 import { DataDuration } from '../../../../data/data.duration';
 import { DataPause } from '../../../../data/data.pause';
 import { DataPace } from '../../../../data/data.pace';
-import { DataPaceAvg } from '../../../../data/data.pace-avg';
+import { DataPaceAvg, DataPaceAvgMinutesPerMile } from '../../../../data/data.pace-avg';
 import { DOMParser } from '@xmldom/xmldom';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { Activity } from '../../../../activities/activity';
@@ -24,7 +24,7 @@ import { DataDistance } from '../../../../data/data.distance';
 import { DataGNSSDistance } from '../../../../data/data.gnss-distance';
 import { DataMovingTime } from '../../../../data/data.moving-time';
 import { DataSpeed, DataSpeedKilometersPerHour } from '../../../../data/data.speed';
-import { DataSpeedAvg } from '../../../../data/data.speed-avg';
+import { DataSpeedAvg, DataSpeedAvgKilometersPerHour } from '../../../../data/data.speed-avg';
 import { DataSpeedMax } from '../../../../data/data.speed-max';
 import { generatedStatOwnership, isGeneratedStat } from '../../../../stats/generated-stat-ownership';
 import { isNativeStream } from '../../../../streams/stream-views';
@@ -770,4 +770,57 @@ it.each([false, true])('withdraws generated lap estimates when the independent t
   a.editAndRecalculate(() => row.addStat(new DataTimerTime(8)));
   expect(row.getStat(DataPause.type)?.getValue()).toBe(supplied ? 0 : 2);
   expect(row.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(23);
+});
+
+
+it('refreshes timer-weighted lap speed, its generated conversions and SWOLF without changing supplied summaries', async () => {
+  const lapSummary = (speed: number, cycles: number) => `<Extensions><ae:LX><ae:AvgSpeed>${speed}</ae:AvgSpeed><ae:Steps>${cycles}</ae:Steps></ae:LX></Extensions>`;
+  const rows = (offset: number) => [0, 5, 10].map(delta => `<Trackpoint><Time>${time(offset + delta)}</Time><HeartRateBpm><Value>140</Value></HeartRateBpm></Trackpoint>`);
+  const fresh = (timer: number) => importActivity([lap(timer, rows(0), lapSummary(1, 3)), lap(10, rows(10), lapSummary(2, 4), 10)], '', undefined, 'Swimming');
+  const original = await fresh(10), expected = await fresh(5);
+
+  if (!(original instanceof Activity)) throw new Error('Expected native activity');
+  const types = [DataSpeedAvg.type, DataPaceAvg.type, DataPaceAvgMinutesPerMile.type, DataSpeedAvgKilometersPerHour.type, DataStrokeRateAvg.type, DataSWOLF25m.type, DataSWOLF50m.type];
+  const values = (a: Pick<Activity, 'getStat'>) => types.map(type => a.getStat(type)?.getValue());
+
+  expect(expected.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(5 / 3, 12);
+  expect(expected.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(30);
+  expect(expected.getStat(DataSWOLF25m.type)?.getValue()).toBe(22.5);
+
+  for (const candidate of [original, original.clone(), EventImporterJSON.getActivityFromJSON(original.toJSON())]) {
+    if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+    const supplied = new DataPaceAvgMinutesPerMile(candidate.getStat<number>(DataPaceAvgMinutesPerMile.type)!.getValue());
+    candidate.addStat(supplied);
+    candidate.editAndRecalculate(() => {
+      candidate.getLaps()[0].addStat(new DataTimerTime(5));
+      candidate.addStat(new DataTimerTime(15));
+    });
+    const target = values(expected);
+    target[types.indexOf(DataPaceAvgMinutesPerMile.type)] = supplied.getValue();
+
+    expect(values(candidate)).toEqual(target);
+    expect(values(EventImporterJSON.getActivityFromJSON(candidate.toJSON()))).toEqual(target);
+    expect(candidate.getStat(DataPaceAvgMinutesPerMile.type)).toBe(supplied);
+    expect(candidate.getLaps().map(row => row.getStat(DataSpeedAvg.type)?.getValue())).toEqual([1, 2]);
+    expect(candidate.getLaps().every(row => !isGeneratedStat(row, DataSpeedAvg.type))).toBe(true);
+  }
+});
+
+it('retires the summary-only speed average when its eligible lap timers disappear while retaining an independent pace', async () => {
+  const a = await importActivity([lap(10, [], `<MaximumSpeed>2</MaximumSpeed>${average(1)}`), lap(10, [], `<MaximumSpeed>3</MaximumSpeed>${average(2)}`, 10)]);
+
+  if (!(a instanceof Activity)) throw new Error('Expected native activity');
+  const pace = new DataPaceAvg(a.getStat<number>(DataPaceAvg.type)!.getValue());
+  a.addStat(pace);
+  const milePace = a.getStat(DataPaceAvgMinutesPerMile.type);
+  expect(milePace).toBeDefined();
+  a.editAndRecalculate(() => a.getLaps().forEach(row => row.removeStat(DataTimerTime.type)));
+
+  for (const candidate of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+    expect(candidate.getStat(DataSpeedAvg.type)).toBeUndefined();
+    expect(candidate.getStat(DataSpeedAvgKilometersPerHour.type)).toBeUndefined();
+    expect(candidate.getStat(DataSpeedMax.type)?.getValue()).toBe(3);
+    expect(candidate.getStat(DataPaceAvg.type)?.getValue()).toBe(pace.getValue());
+    expect(candidate.getStat(DataPaceAvgMinutesPerMile.type)?.getValue()).toBe(milePace!.getValue());
+  }
 });

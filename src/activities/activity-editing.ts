@@ -38,7 +38,7 @@ import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
-import { detachedNativeSummaries, nativePointSummaryDependencies } from '../events/utilities/stream-summary-policies';
+import { altitudeSummaryTargets, detachedNativeSummaries, nativePointSummaryDependencies } from '../events/utilities/stream-summary-policies';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
@@ -786,6 +786,11 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const retainMovement = movement.families.flatMap(item => item.retain ? [item.family] : []);
   const separateMovingTime = owner.movement?.sources?.has(DataMovingTime.type);
   const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]), supportsRunningPaceTrainingStressScore(activity.type));
+
+  const generatedAltitudeProfile = owner.generatedStreams.has(DataAltitudeSmooth.type) ||
+    attached.has(DataAltitude.type) && !attached.has(DataAltitudeSmooth.type) && !!activity.parseOptions?.streams?.smooth?.altitudeSmooth;
+
+  if (generatedAltitudeProfile && affected.types.has(DataDistance.type)) for (const type of altitudeSummaryTargets) affected.types.add(type);
 
   const inputChanges = timingChanged ? new Set([...sourceChanges].filter(type => type !== DataTimerTime.type)) : sourceChanges;
   let inputAffected: ReadonlySet<string> = affected.types;

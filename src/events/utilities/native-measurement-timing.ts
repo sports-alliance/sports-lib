@@ -263,9 +263,10 @@ export function retainedObservationDependency(stream: NativeStreamInterface | St
  * HR, IBI and cumulative endpoint semantics have their own integration policies. */
 export function nativeMeasurementTiming(activity: ActivityInterface, stream: NativeStreamInterface | Stream,
   active: readonly RecordingWindow[] = activeRecordingSegments(activity), eligible: (value: number) => boolean = () => true,
-  pointIntegration: 'forward' | 'midpoint' = 'forward'): NativeMeasurementTiming {
+  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward'): NativeMeasurementTiming {
   const timing = stream.getNativeTimingEvidence();
   const original = stream.getSamples(), midpoint = pointIntegration === 'midpoint';
+  const observationsOnly = pointIntegration === 'observations';
 
   const lengthDerived = (stream.type === DataSpeed.type || stream.type === DataHeartRate.type || stream.type === DataStrokeRate.type) &&
     original.some(sample => !!sample.evidence?.interval && isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId));
@@ -277,7 +278,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   // Distinct verified acquisition positions can share a rounded source clock
   // value. Resolve the real clock before applying ordinary tied-field ownership.
   if (resolved.some((point, index) => index > 0 && point.time < resolved[index - 1].time)) resolved.sort((left, right) => left.time - right.time);
-  const owners = lengthDerived ? resolved : ordinaryDurationOwners(resolved, point => point.sample.validity);
+  const owners = lengthDerived || observationsOnly ? resolved : ordinaryDurationOwners(resolved, point => point.sample.validity);
   const breaks: RecordingWindow[] = Array.from(timing?.discontinuities ?? []);
   const invalidity: RecordingWindow[] = [];
   const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
@@ -300,7 +301,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 
     if (id !== undefined) sourceSegment = id;
 
-    if (!validValue(sample, eligible) && !(midpoint && sample.validity === 'missing' && !sample.evidence?.interval)) {
+    if (!observationsOnly && !validValue(sample, eligible) && !(midpoint && sample.validity === 'missing' && !sample.evidence?.interval)) {
       const bounds = pointIntervalBounds(point, timing) ?? { start: point.time, end: point.time };
       invalidity.push(bounds);
       issues.push({ kind: sample.validity === 'missing' ? 'missing' : 'invalid', ...bounds });
@@ -308,7 +309,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   }
 
   for (const range of timing?.discontinuities ?? []) if (range.start < range.end || !range.originalBounds) issues.push({ kind: 'discontinuity', ...range });
-  const rowClocks = lengthDerived || midpoint ? undefined : sourceRowClocks(resolved, timing);
+  const rowClocks = lengthDerived || midpoint || observationsOnly ? undefined : sourceRowClocks(resolved, timing);
 
   for (const clock of rowClocks?.values() ?? []) {
     for (const time of clock.missing) issues.push({ kind: 'missing', start: time, end: time });
@@ -316,8 +317,6 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 
   const mergedBreaks = mergeRecordingWindows(breaks);
   const observationSegments = recordingSupportSegments(active, mergedBreaks, timing?.activityBounds);
-  const segments = invalidity.length ? recordingSupportSegments(active, mergeRecordingWindows([...mergedBreaks, ...invalidity]), timing?.activityBounds) : observationSegments;
-  const candidates: Candidate[] = [];
   const closingTimes = new Set(active.map(segment => segment.end));
 
   for (const stop of timing?.inheritedTimerStopsMs ?? []) closingTimes.add(stop);
@@ -330,9 +329,15 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   }
 
   const legacyPeriod = hasNativeRecording(stream) ? undefined : 1000;
-  const midpointBounds = midpoint ? recordingTimeline(activity) : undefined;
-  const terminal = midpointBounds ? observationTerminal(midpointBounds.end, timing) : undefined;
-  const pointAvailable = terminal === undefined ? undefined : observedPointEligibility(active, terminal, timing, retainedTimerEndpoints(activity, midpointBounds), extents);
+  const observationBounds = midpoint || observationsOnly ? recordingTimeline(activity) : undefined;
+  const terminal = observationBounds ? observationTerminal(observationBounds.end, timing) : undefined;
+  const pointAvailable = terminal === undefined ? undefined : observedPointEligibility(active, terminal, timing, retainedTimerEndpoints(activity, observationBounds), extents);
+
+  if (observationsOnly) return { observations: resolved, supportSegments: observationSegments, closingDisplayTimes: closingTimes,
+    sourceExtents: extents, maximumExplicitDurationMs, intervals: [], issues, activeDurationMs: activeRecordingDurationMs(active),
+    sourceTiming: timing, lengthDerived, pointAvailable };
+  const segments = invalidity.length ? recordingSupportSegments(active, mergeRecordingWindows([...mergedBreaks, ...invalidity]), timing?.activityBounds) : observationSegments;
+  const candidates: Candidate[] = [];
   const clock = timing?.acquisitionClock;
   const verifiedNumerator = clock?.verified ? clock.periodNumeratorMs : legacyPeriod;
   const verifiedDenominator = clock?.verified ? clock.periodDenominator : 1;
@@ -512,6 +517,12 @@ function supportedObservation(timing: NativeMeasurementTiming, point: TimingPoin
   return timing.pointAvailable?.(point) ?? activeObservation(point.time, timing.supportSegments, bounds.end);
 }
 
+/** Original observations can qualify independently of inferred duration. */
+export function eligibleSummaryObservation(timing: NativeMeasurementTiming, point: TimingPoint, bounds: RecordingWindow,
+  eligible: (value: number) => boolean = () => true): boolean {
+  return originalObservation(point.sample) && validValue(point.sample, eligible) && supportedObservation(timing, point, bounds);
+}
+
 /** Eligible original point extrema and actual interval overlap share the
  * resolved clock. Return just the two extrema for summary aggregation. */
 export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: RecordingWindow, range = bounds,
@@ -519,8 +530,8 @@ export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: Rec
   let minimum = Infinity, maximum = -Infinity;
   const terminal = range.end === bounds.end;
 
-  const include = (sample: NativeSample) => {
-    if (!validValue(sample, eligible)) return;
+  const include = (sample: NativeSample, qualified = false) => {
+    if (!qualified && !validValue(sample, eligible)) return;
     minimum = Math.min(minimum, sample.value!);
     maximum = Math.max(maximum, sample.value!);
   };
@@ -546,7 +557,7 @@ export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: Rec
 
       if (end > start && segment && segment.start < end) include(sample);
     } else if (time >= range.start && (time < range.end || terminal && time === range.end) &&
-      originalObservation(sample) && supportedObservation(timing, point, bounds)) include(sample);
+      eligibleSummaryObservation(timing, point, bounds, eligible)) include(sample, true);
   }
 
   const intervals = timing.intervals;
@@ -583,8 +594,7 @@ export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, boun
   for (const point of owners) {
     const { sample } = point;
 
-    if (!sample.evidence?.interval && validValue(sample, () => true) &&
-      originalObservation(sample) && supportedObservation(timing, point, bounds))
+    if (!sample.evidence?.interval && eligibleSummaryObservation(timing, point, bounds))
       weighted.add(sample.value!, 1);
   }
 

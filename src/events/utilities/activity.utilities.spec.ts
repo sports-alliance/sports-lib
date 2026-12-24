@@ -928,8 +928,8 @@ describe('Activity Utilities', () => {
 
     it('should NOT generate ascent but SHOULD generate descent for AlpineSkiing', () => {
       const activity = new Activity(
-        new Date(),
-        new Date(),
+        new Date(0),
+        new Date(4000),
         ActivityTypes.AlpineSkiing,
         new Creator('test'),
         new ActivityParsingOptions({
@@ -947,8 +947,8 @@ describe('Activity Utilities', () => {
 
     it('should generate ascent/descent for Running (NOT excluded)', () => {
       const activity = new Activity(
-        new Date(),
-        new Date(),
+        new Date(0),
+        new Date(4000),
         ActivityTypes.Running,
         new Creator('test'),
         new ActivityParsingOptions({
@@ -966,7 +966,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should generate ascent/descent for Kayaking (specifically NOT excluded)', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Kayaking, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Kayaking, new Creator('test'));
       activity.addStream(new Stream(DataAltitude.type, [100, 150, 200, 150, 100]));
 
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
@@ -1008,7 +1008,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should NOT generate ascent OR descent for Swimming (excluded)', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Swimming, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Swimming, new Creator('test'));
       activity.addStream(new Stream(DataAltitude.type, [100, 150, 200, 150, 100]));
 
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
@@ -1019,8 +1019,8 @@ describe('Activity Utilities', () => {
 
     it('should NOT generate ascent OR descent for Diving', () => {
       const activity = new Activity(
-        new Date(),
-        new Date(),
+        new Date(0),
+        new Date(4000),
         ActivityTypes.Diving,
         new Creator('test'),
         new ActivityParsingOptions({
@@ -1275,8 +1275,8 @@ describe('Activity Utilities', () => {
 
     it('should generate BOTH ascent and descent for Kitesurfing', () => {
       const activity = new Activity(
-        new Date(),
-        new Date(),
+        new Date(0),
+        new Date(4000),
         ActivityTypes.Kitesurfing,
         new Creator('test'),
         new ActivityParsingOptions({

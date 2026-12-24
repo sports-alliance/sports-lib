@@ -327,7 +327,8 @@ import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
 import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
-import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings } from './stream-summary-policies';
+import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile } from './stream-summary-policies';
+import { altitudeSummaryWithin, nativeAltitudeProfile, type NativeAltitudeProfile } from './native-altitude';
 
 import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, terrainGradeEnabled } from './native-terrain';
 import { createActivityUnitStreams } from './activity-unit-streams';
@@ -1058,7 +1059,13 @@ export class ActivityUtilities {
     if (!isEditingRecalculation(activity) || pendingRecordingChanges(activity).has(DataPower.type) || pendingRecordingChanges(activity).has(DataTimerTime.type)) this.invalidateCalculatedPower(activity);
     const geographicPolicy = prepareGeographicCalculation(activity);
     const needDistance = !activity.getStat(DataDistance.type) || activity.getLaps().some(lap => !lap.getStat(DataDistance.type));
-    const generatedMovement = this.generateMissingStreamsInternal(activity, needDistance, geographicPolicy);
+    const hadSmoothAltitude = activity.hasStreamData(DataAltitudeSmooth.type), hasAltitude = activity.hasStreamData(DataAltitude.type);
+    const needAltitude = (hadSmoothAltitude || hasAltitude) && needsAltitudeProfile(activity);
+
+    const generatedSmoothAltitude = isGeneratedActivityStream(activity, DataAltitudeSmooth.type) ||
+      !hadSmoothAltitude && hasAltitude && !!activity.parseOptions?.streams?.smooth?.altitudeSmooth;
+
+    const generatedMovement = this.generateMissingStreamsInternal(activity, needDistance || needAltitude && generatedSmoothAltitude, geographicPolicy);
 
     this.fixAbnormalStreamData(activity);
     const power = activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null;
@@ -1073,7 +1080,11 @@ export class ActivityUtilities {
     const clock = recordingTimeline(activity);
     const adjustedWithoutRate = generatedMovement.rateSupported === false && isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
     const timings = nativeSummaryTimings(activity, { active: power?.active ?? heart?.active, adjustedActive: adjustedWithoutRate ? [] : undefined });
-    this.generateMissingStatsForActivity(activity, power, heart, speed, distance, nativeSummaries(timings, clock, activity));
+    const altitude = needAltitude ? nativeAltitudeProfile(activity, generatedSmoothAltitude, generatedMovement.distance, power?.active ?? heart?.active) : undefined;
+    const activityNative = nativeSummaries(timings, clock, activity);
+
+    if (altitude) activityNative.set(altitude.type, altitudeSummaryWithin(altitude, clock));
+    this.generateMissingStatsForActivity(activity, power, heart, speed, distance, activityNative, altitude);
     hydrateMissingSpeedDerivedStats(activity, true);
 
     activity.getLaps().forEach(lap => {
@@ -1113,6 +1124,8 @@ export class ActivityUtilities {
       const lapHeart = heart && nativeRange.start >= clock.start ? heartRateSummary(heart, nativeRange, !lap.getStat(DataHeartRateAvg.type)) : null;
       const lapSpeed = speed && nativeRange.start >= clock.start ? nativeSpeedSummary(speed, nativeRange) : null;
       const lapNative = nativeSummaries(timings, clock, lap, nativeRange);
+
+      if (altitude) lapNative.set(altitude.type, altitudeSummaryWithin(altitude, clock, nativeRange));
 
       addMissingStreamSummaryStats({
         activityType: activity.type,
@@ -3979,7 +3992,7 @@ export class ActivityUtilities {
    * @todo move to factory with next version
    * @param activity
    */
-  private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, speed: NativeSpeedRecording | null, distanceSupport: NativeDistanceRecording | null, native: ReturnType<typeof nativeSummaries>) {
+  private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, speed: NativeSpeedRecording | null, distanceSupport: NativeDistanceRecording | null, native: ReturnType<typeof nativeSummaries>, altitude?: NativeAltitudeProfile) {
     if (power || isGeneratedStat(activity, DataPowerWork.type)) {
       const activeMs = power?.timing.activeDurationMs ?? activeRecordingDurationMs(activeRecordingSegments(activity));
       const coveredMs = power?.coveredDurationMs ?? activeMs;
@@ -4057,70 +4070,20 @@ export class ActivityUtilities {
       }
     }
 
-    // Ascent (altitude gain)
-    if (
-      !ActivityTypesHelper.shouldExcludeAscent(activity.type) &&
-      !activity.getStat(DataAscent.type) &&
-      (activity.hasStreamData(DataAltitudeSmooth.type) || activity.hasStreamData(DataAltitude.type))
-    ) {
-      const gain = this.getActivityDataTypeGain(
-        activity,
-        activity.hasStreamData(DataAltitudeSmooth.type) ? DataAltitudeSmooth.type : DataAltitude.type
-      );
-      if (gain !== null) {
-        activity.addStat(new DataAscent(gain));
-      }
-    }
-    // Descent (altitude loss)
-    if (
-      !ActivityTypesHelper.shouldExcludeDescent(activity.type) &&
-      !activity.getStat(DataDescent.type) &&
-      (activity.hasStreamData(DataAltitudeSmooth.type) || activity.hasStreamData(DataAltitude.type))
-    ) {
-      const loss = this.getActivityDataTypeLoss(
-        activity,
-        activity.hasStreamData(DataAltitudeSmooth.type) ? DataAltitudeSmooth.type : DataAltitude.type
-      );
-      if (loss !== null) {
-        activity.addStat(new DataDescent(loss));
-      }
-    }
-    // Altitude start
-    if (
-      !activity.getStat(DataStartAltitude.type) &&
-      (activity.hasStreamData(DataAltitudeSmooth.type) || activity.hasStreamData(DataAltitude.type)) &&
-      this.getDataTypeFirst(
-        activity,
-        activity.hasStreamData(DataAltitudeSmooth.type) ? DataAltitudeSmooth.type : DataAltitude.type
-      )
-    ) {
-      activity.addStat(
-        new DataStartAltitude(
-          this.getDataTypeFirst(
-            activity,
-            activity.hasStreamData(DataAltitudeSmooth.type) ? DataAltitudeSmooth.type : DataAltitude.type
-          )
-        )
-      );
-    }
+    if (altitude?.observations.length) {
+      const { observations, sections } = altitude;
+      const heights = sections.map(section => section.map(point => point.value));
+      const change = (gain: boolean) => heights.reduce((total, section) => total + (this.getGainOrLoss(section, gain) ?? 0), 0);
 
-    // Altitude end
-    if (
-      !activity.getStat(DataEndAltitude.type) &&
-      (activity.hasStreamData(DataAltitudeSmooth.type) || activity.hasStreamData(DataAltitude.type)) &&
-      this.getDataTypeLast(
-        activity,
-        activity.hasStreamData(DataAltitudeSmooth.type) ? DataAltitudeSmooth.type : DataAltitude.type
-      )
-    ) {
-      activity.addStat(
-        new DataEndAltitude(
-          this.getDataTypeLast(
-            activity,
-            activity.hasStreamData(DataAltitudeSmooth.type) ? DataAltitudeSmooth.type : DataAltitude.type
-          )
-        )
-      );
+      if (!ActivityTypesHelper.shouldExcludeAscent(activity.type) && !activity.getStat(DataAscent.type))
+        activity.addStat(new DataAscent(change(true)));
+
+      if (!ActivityTypesHelper.shouldExcludeDescent(activity.type) && !activity.getStat(DataDescent.type))
+        activity.addStat(new DataDescent(change(false)));
+
+      if (!activity.getStat(DataStartAltitude.type)) activity.addStat(new DataStartAltitude(observations[0].value));
+
+      if (!activity.getStat(DataEndAltitude.type)) activity.addStat(new DataEndAltitude(observations[observations.length - 1].value));
     }
 
     // Power-to-Weight Ratio (W/kg) from average power and body weight

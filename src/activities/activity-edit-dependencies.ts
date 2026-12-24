@@ -1,6 +1,6 @@
 import { DynamicDataLoader } from '../data/data.store';
 import { getStreamDerivationRules } from '../streams/stream.derivation.registry';
-import { STREAM_SUMMARY_FAMILY_POLICIES } from '../events/utilities/stream-summary-policies';
+import { STREAM_SUMMARY_FAMILY_POLICIES, streamSummaryTargets } from '../events/utilities/stream-summary-policies';
 import { gradeAdjustedOutputTypes, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { DataPower } from '../data/data.power';
 import { DataPowerNormalized } from '../data/data.power-normalized';
@@ -16,15 +16,10 @@ import { DataTimerTime } from '../data/data.timer-time';
 import { DataElapsedTime } from '../data/data.elapsed-time';
 import { DataPause } from '../data/data.pause';
 import { DataAltitude } from '../data/data.altitude';
-import { DataAltitudeSmooth } from '../data/data.altitude-smooth';
 import { DataGrade } from '../data/data.grade';
 import { DataGradeSmooth } from '../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataVerticalSpeed } from '../data/data.vertical-speed';
-import { DataStartAltitude } from '../data/data.start-altitude';
-import { DataEndAltitude } from '../data/data.end-altitude';
-import { DataAscent } from '../data/data.ascent';
-import { DataDescent } from '../data/data.descent';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataStartPosition } from '../data/data.start-position';
@@ -63,7 +58,6 @@ const extraRules = [
   { sources: [DataSpeed.type, DataDistance.type], targets: [DataActiveLap.type, DataSWOLF25m.type, DataSWOLF50m.type] },
   { sources: [DataCadence.type, DataStrokeRate.type, DataStrokeRateAvg.type], targets: [DataSWOLF25m.type, DataSWOLF50m.type] },
   { sources: [DataTotalCycles.type, DataTimerTime.type], targets: [DataStrokeRateAvg.type] },
-  { sources: [DataAltitude.type, DataAltitudeSmooth.type], targets: [DataAscent.type, DataDescent.type, DataStartAltitude.type, DataEndAltitude.type] },
   { sources: [DataLatitudeDegrees.type, DataLongitudeDegrees.type], targets: [DataStartPosition.type, DataEndPosition.type] },
   { sources: [DataBatteryCharge.type], targets: [DataBatteryConsumption.type, DataBatteryLifeEstimation.type] },
   { sources: [DataIBI.type], targets: [DataHeartRate.type] }
@@ -71,7 +65,7 @@ const extraRules = [
 
 const standardRules = [
     ...getStreamDerivationRules().map(rule => ({ sources: [...rule.requiresAll ?? [], ...rule.requiresOneOf ?? [], ...rule.importDependencies ?? []], targets: [rule.provides] })),
-    ...STREAM_SUMMARY_FAMILY_POLICIES.map(family => ({ sources: [...family.sourceTypes, DataTimerTime.type], targets: [family.min, family.max, family.avg].flatMap(policy => policy ? [policy.target.type] : []) })),
+    ...STREAM_SUMMARY_FAMILY_POLICIES.map(family => ({ sources: [...family.sourceTypes, DataTimerTime.type], targets: streamSummaryTargets(family) })),
     ...movementFamilies.map(family => ({ sources: [family], targets: movementSummaryFields(family) })),
     { sources: [DataGradeAdjustedSpeed.type], targets: [...gradeAdjustedOutputTypes()] },
     ...extraRules

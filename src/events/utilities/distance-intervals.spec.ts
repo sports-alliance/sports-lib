@@ -1605,6 +1605,72 @@ it.each(['Temperature', 'Absolute Pressure'])('preserves detached %s summaries w
 });
 
 
+it('filters native altitude by the nearest observed second within active sections', () => {
+  const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({
+    generateUnitStreams: false, streams: { smooth: { altitudeSmooth: true, grade: false, gradeSmooth: false } }
+  }));
+
+  a.setAllEvents([new DataStopEvent(2.5), new DataStartEvent(3.5)]);
+  const rows = [[0, 0], [1000, 8], [1250, 99], [2000, 12], [3000, 100], [4000, 0], [5000, 4]];
+  const heights = Stream.fromSamples('Altitude', rows.map(([time, value]) => ({ time, value })));
+  a.addStream(heights);
+  a.addStream(Stream.fromSamples('Heart Rate', [120, 120, 120, 120, 120, 120].map((value, i) => ({ time: i * 1000, value }))));
+  a.addLap(new Lap(new Date(0), new Date(1250), 1, LapTypes.Manual));
+  a.addLap(new Lap(new Date(1250), new Date(5000), 2, LapTypes.Manual));
+  const original = heights.getSamples();
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+
+  for (const activity of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+    expect(activity.getStat('Starting Altitude')?.getValue()).toBe(0);
+    expect(activity.getStat('End Altitude')?.getValue()).toBe(2);
+    expect(activity.getStat('Average Altitude')?.getValue()).toBe(2.8);
+    expect(activity.getStat('Minimum Altitude')?.getValue()).toBe(0);
+    expect(activity.getStat('Maximum Altitude')?.getValue()).toBe(8);
+    expect(activity.getStat('Ascent')?.getValue()).toBe(10);
+    expect(activity.getStat('Descent')?.getValue()).toBe(0);
+    expect(activity.getLaps()[0].getStat('Average Altitude')?.getValue()).toBe(2);
+    expect(activity.getLaps()[1].getStat('Average Altitude')?.getValue()).toBeCloseTo(10 / 3, 12);
+    const source = activity.getStream('Altitude');
+
+    if (!isNativeStream(source)) throw new Error('Expected native altitude');
+    expect(source.getSamples()).toEqual(original);
+  }
+
+  const detached = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+
+  if (!(detached instanceof Activity)) throw new Error('Expected native activity');
+  const before = detached.toJSON();
+
+  expect(() => detached.editAndRecalculate(() => detached.setAllEvents([]))).toThrow('original Altitude Smooth recording');
+  expect(detached.toJSON()).toEqual(before);
+});
+
+
+it.each([false, true])('uses an isolated retained restart height without joining its earlier section (smooth=%s)', smooth => {
+  const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({
+    generateUnitStreams: false, streams: { smooth: { altitudeSmooth: smooth, grade: false, gradeSmooth: false } }
+  }));
+
+  a.setAllEvents([new DataStopEvent(1.25), new DataStartEvent(2)]);
+  a.addStream(Stream.fromSamples('Altitude', [10, 20, 40].map((value, i) => ({ time: i * 1000, value }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  a.cropPrecise({ start: 0, end: 2000 });
+
+  expect(a.getStat('End Altitude')?.getValue()).toBe(40);
+  expect(a.getStat('Maximum Altitude')?.getValue()).toBe(40);
+  expect(a.getStat('Ascent')?.getValue()).toBe(smooth ? 5 : 10);
+
+  const reopened = EventImporterJSON.getActivityFromJSON(a.toJSON());
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  reopened.editAndRecalculate(() => reopened.setAllEvents(reopened.getAllEvents().filter(event => event.getType() !== DataStartEvent.type)));
+
+  expect(reopened.getStat('End Altitude')?.getValue()).toBe(smooth ? 15 : 20);
+  expect(reopened.getStat('Maximum Altitude')?.getValue()).toBe(smooth ? 15 : 20);
+  expect(reopened.getStat('Ascent')?.getValue()).toBe(smooth ? 5 : 10);
+});
+
+
 it('rejects malformed pending timer support before reopening detached native rate summaries', () => {
   const a = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('synthetic'));
   a.addLap(new Lap(new Date(0), new Date(3000), 1, LapTypes.Manual));

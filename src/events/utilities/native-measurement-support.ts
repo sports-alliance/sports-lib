@@ -2,7 +2,7 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import type { NativeStreamInterface } from '../../streams/stream.interface';
 import type { Stream } from '../../streams/stream';
 import type { NativeRecordingBreak, NativeSample, SampleValidity } from '../../streams/native-stream';
-import { explicitMeasurementBounds } from '../../streams/recording-clock';
+import { explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
 import type { RecordingWindow } from '../../streams/recording-transform';
 
 /** Ordinary point/interval duration ownership on exact native timestamps.
@@ -185,4 +185,11 @@ export function firstObservationAtOrAfter(observations: readonly { time: number 
   }
 
   return left;
+}
+
+/** Nearest elapsed-second selection keeps the observation's actual timestamp. */
+export function elapsedSecondPosition(time: number, start: number) {
+  const elapsed = shiftRecordingTime(time, -start), tick = Math.round(elapsed / 1000);
+
+  return { tick, deviation: Math.abs(shiftRecordingTime(elapsed, -tick * 1000)) };
 }

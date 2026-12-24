@@ -19,7 +19,7 @@ import { smoothTerrainAltitude, visitTerrainGrade } from './distance-intervals';
 import { nativeTerrainDistanceRecording } from './native-movement';
 import type { NativeMeasurementInterval } from './native-measurement-timing';
 import { CompensatedSum } from './compensated-sum';
-import { inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
+import { elapsedSecondPosition, inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
 import { continuousMovement, cumulativeSteps, movementEndpoints, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
 import { nativeMovementRecording, sourceExtents, withinSource, type NativeMovementStream } from './native-movement-clock';
 import type { Endpoint } from './native-coordinate-rows';
@@ -108,15 +108,15 @@ function visitTerrainPairs(altitude: NativeMovementStream, distance: NativeDista
 
   const pair = (point: Endpoint, value: number) => {
     const step = steps[stepIndex];
-    const time = point.time, elapsed = shiftRecordingTime(time, -bounds.start), tick = Math.round(elapsed / 1000);
+    const time = point.time, position = elapsedSecondPosition(time, bounds.start);
     const fraction = shiftRecordingTime(time, -step.start) / shiftRecordingTime(step.end, -step.start);
 
-    const candidate: TerrainPair = { time, distance: sum.value + fraction * step.meters, altitude: value, tick,
-      deviation: Math.abs(shiftRecordingTime(elapsed, -tick * 1000)), exact: time === step.start || time === step.end, id: point.sample.id };
+    const candidate: TerrainPair = { time, distance: sum.value + fraction * step.meters, altitude: value, ...position,
+      exact: time === step.start || time === step.end, id: point.sample.id };
 
     const last = pairs[pairs.length - 1];
 
-    if (!last || last.tick !== tick) pairs.push(candidate);
+    if (!last || last.tick !== position.tick) pairs.push(candidate);
     else if (candidate.deviation < last.deviation || candidate.deviation === last.deviation && candidate.exact && !last.exact)
       pairs[pairs.length - 1] = candidate;
   };

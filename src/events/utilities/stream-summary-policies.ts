@@ -16,6 +16,10 @@ import { DataAltitudeAvg } from '../../data/data.altitude-avg';
 import { DataAltitudeMax } from '../../data/data.altitude-max';
 import { DataAltitudeMin } from '../../data/data.altitude-min';
 import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
+import { DataStartAltitude } from '../../data/data.start-altitude';
+import { DataEndAltitude } from '../../data/data.end-altitude';
+import { DataAscent } from '../../data/data.ascent';
+import { DataDescent } from '../../data/data.descent';
 import { DataCadence } from '../../data/data.cadence';
 import { DataCadenceAvg } from '../../data/data.cadence-avg';
 import { DataCadenceMax } from '../../data/data.cadence-max';
@@ -141,7 +145,8 @@ interface StreamSummaryFamilyPolicy {
   max?: StreamSummaryAggregatePolicy;
   avg?: StreamSummaryAggregatePolicy;
   isActivityTypeEligible?: (activityType: ActivityTypes) => boolean;
-  nativeWeighting?: 'forward' | 'midpoint';
+  nativeWeighting?: 'forward' | 'midpoint' | 'observations';
+  additionalActivityStats?: readonly NumericDataConstructor[];
 }
 
 interface IntervalMean { average: number | null | undefined; roundedAverage?: number | null }
@@ -172,7 +177,8 @@ function family(
     avgFilter?: (value: number) => boolean;
     avgTransform?: (value: number) => number;
     isActivityTypeEligible?: (activityType: ActivityTypes) => boolean;
-    nativeWeighting?: 'forward' | 'midpoint';
+    nativeWeighting?: 'forward' | 'midpoint' | 'observations';
+    additionalActivityStats?: readonly NumericDataConstructor[];
   } = {}
 ): StreamSummaryFamilyPolicy {
   return {
@@ -182,7 +188,8 @@ function family(
     max: { target: max, isValueValid: options.maxFilter },
     avg: { target: avg, isValueValid: options.avgFilter, transform: options.avgTransform },
     isActivityTypeEligible: options.isActivityTypeEligible,
-    nativeWeighting: options.nativeWeighting
+    nativeWeighting: options.nativeWeighting,
+    additionalActivityStats: options.additionalActivityStats
   };
 }
 
@@ -199,7 +206,9 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     min: { target: DataEstimatedSustainableDistanceMin, isValueValid: isNonNegative }
   },
   family('altitude', [DataAltitudeSmooth.type, DataAltitude.type], DataAltitudeMin, DataAltitudeMax, DataAltitudeAvg, {
-    isActivityTypeEligible: excludesTerrainSummary
+    isActivityTypeEligible: excludesTerrainSummary,
+    nativeWeighting: 'observations',
+    additionalActivityStats: [DataStartAltitude, DataEndAltitude, DataAscent, DataDescent]
   }),
   family('heart-rate', [DataHeartRate.type], DataHeartRateMin, DataHeartRateMax, DataHeartRateAvg, {
     avgTransform: Math.round
@@ -312,13 +321,27 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
 
 const nativeSummaryFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting);
 
+export function streamSummaryTargets(policy: StreamSummaryFamilyPolicy, includeActivity = true): string[] {
+  return [...[policy.min, policy.max, policy.avg].flatMap(field => field ? [field.target.type] : []),
+    ...(includeActivity ? policy.additionalActivityStats ?? [] : []).map(field => field.type)];
+}
+
+const altitudePolicy = STREAM_SUMMARY_FAMILY_POLICIES.find(policy => policy.sourceTypes.includes(DataAltitude.type))!;
+
+/** Altitude profile results depend on the actual section boundaries when the library filters the heights. */
+export const altitudeSummaryTargets = streamSummaryTargets(altitudePolicy);
+const lapAltitudeSummaryTargets = streamSummaryTargets(altitudePolicy, false);
+
+export function needsAltitudeProfile(activity: ActivityInterface): boolean {
+  return altitudeSummaryTargets.some(type => !activity.getStat(type)) ||
+    activity.getLaps().some(lap => lapAltitudeSummaryTargets.some(type => !lap.getStat(type)));
+}
+
 type NativeSummaryDependencies = Map<ActivityInterface | LapInterface, Map<string, string>>;
 
-function addSummaryDependencies(dependencies: NativeSummaryDependencies, target: ActivityInterface | LapInterface, policy: StreamSummaryFamilyPolicy, sourceType = policy.sourceTypes[0]): void {
-  for (const field of [policy.avg, policy.min, policy.max]) {
-    const type = field?.target.type;
-
-    if (!type || !isGeneratedStat(target, type) || generatedStatOwnership(target)?.get(type)?.method) continue;
+function addSummaryDependencies(dependencies: NativeSummaryDependencies, target: ActivityInterface | LapInterface, policy: StreamSummaryFamilyPolicy, forActivity: boolean, sourceType = policy.sourceTypes[0]): void {
+  for (const type of streamSummaryTargets(policy, forActivity)) {
+    if (!isGeneratedStat(target, type) || generatedStatOwnership(target)?.get(type)?.method) continue;
     let summaries = dependencies.get(target);
 
     if (!summaries) dependencies.set(target, summaries = new Map());
@@ -338,7 +361,7 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
 
     if (sources.some(type => attached.has(type) || changed.has(type))) continue;
 
-    for (const target of targets) addSummaryDependencies(retained, target, policy);
+    for (const target of targets) addSummaryDependencies(retained, target, policy, target === activity);
   }
 
   return retained;
@@ -373,7 +396,7 @@ export function nativePointSummaryDependencies(activity: ActivityInterface, poin
       const range = target === activity ? clock : recordingRowBounds(activity, target, clock);
 
       if (affected.some(time => time >= range.start && (time < range.end || time === range.end && time === clock.end)))
-        addSummaryDependencies(dependencies, target, policy, sourceType);
+        addSummaryDependencies(dependencies, target, policy, target === activity, sourceType);
     }
   }
 
@@ -386,6 +409,8 @@ export function nativeSummaryTimings(activity: ActivityInterface, options: { act
   const streams = activity.getAllStreams();
 
   for (const policy of nativeSummaryFamilies) {
+    // Altitude has its own prepared observation profile, including library smoothing.
+    if (policy === altitudePolicy) continue;
     const stream = streams.find(item => policy.sourceTypes.includes(item.type));
 
     if (stream) timings.set(stream.type, streamMeasurementTiming(activity, stream, options.active, policy.nativeWeighting));

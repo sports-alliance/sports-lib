@@ -709,8 +709,11 @@ Registering a metric relationship in `DataStore` alone does not opt a new family
   averages exclude zero. Ground-contact-time percentages must be greater than zero and at most 100; running flight
   time and contact-time-to-flight-time ratio accept non-negative values.
 - Altitude and grade prefer their smoothed streams when present. Their summary families remain excluded for Diving
-  activity types.
-- Existing laps use their activity's normalized 1 Hz streams. Lap windows are half-open (`[start, end)`), assigning an
+  activity types. Generated altitude summaries use the original eligible heights or the library-filtered nearest-second
+  height profile. Start, end, mean and extrema use the same height sequence, and ascent and descent apply the two-metre
+  change threshold separately within uninterrupted sections. Lap membership uses the exact selected observation time.
+- Existing laps use native support for migrated families and their activity's normalized 1 Hz streams for other families.
+  Lap windows are half-open (`[start, end)`), assigning an
   exact recorded-sample boundary to the next lap; a lap ending at the activity endpoint includes that final endpoint.
   Calculated interval streams instead use wholly contained intervals for both extrema and averages: a rate ending
   exactly at the lap end belongs to the interval that just finished. Overlapping

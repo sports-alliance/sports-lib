@@ -1,8 +1,9 @@
 import { compatibilityGridLength } from '../../activities/activity-recording-timeline';
 import { cropActivity } from '../../activities/activity-lifecycle';
 import { recordingDateRange, recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
-import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
-import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
+import { exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
+import { multiplyExact, roundedExactRatio } from './compensated-sum';
+import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import { retainPreparedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
@@ -1082,12 +1083,12 @@ export class ActivityUtilities {
       const lapStart = lap.startDate.getTime();
       const lapEnd = lap.endDate.getTime();
 
-      if (!lap.getStat(DataPause.type)) {
-        const elapsed = lap.getStat<number>(DataElapsedTime.type)?.getValue(), timer = lap.getTimer()?.getValue();
+      const elapsed = lap.getStat<number>(DataElapsedTime.type)?.getValue(), timer = lap.getTimer()?.getValue();
 
-        if (elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) && timer >= 0 && elapsed >= timer)
-          lap.addStat(new DataPause(shiftRecordingTime(elapsed, -timer)));
-      }
+      const pause = elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) && timer >= 0 && elapsed >= timer ?
+        shiftRecordingTime(elapsed, -timer) : undefined;
+
+      this.refreshGeneratedPause(lap, pause);
 
       // A lap beginning before its ending leg may span sports. This leg's
       // streams cannot supply a whole-lap average. Keep terminal clipping
@@ -1172,29 +1173,27 @@ export class ActivityUtilities {
           lap.addStat(new DataActiveLap((distance ?? 0) > 0 || (average ?? 0) > 0 || (maximum ?? 0) > 0));
 
         if (lap.getStat(DataActiveLap.type)?.getValue()) {
-          let cadence = lap.getStat<number>(DataStrokeRateAvg.type) ?? lap.getStat<number>(DataCadenceAvg.type) ??
-            lap.getStat<number>(DataStrokeRate.type) ?? lap.getStat<number>(DataCadence.type);
+          const otherRate = lap.getStat<number>(DataCadenceAvg.type) ?? lap.getStat<number>(DataStrokeRate.type) ?? lap.getStat<number>(DataCadence.type);
+          const cycles = lap.getStat<number>(DataTotalCycles.type)?.getValue();
 
-          const cycles = lap.getStat<number>(DataTotalCycles.type)?.getValue(), timer = lap.getTimer()?.getValue();
+          if (this.needsStrokeRateEstimate(lap, 'cycles')) {
+            const rate = !otherRate && cycles && cycles > 0 && Number.isFinite(cycles) && timer && timer > 0 && Number.isFinite(timer) ?
+              roundedExactRatio(multiplyExact(exactDecimal(cycles), exactDecimal(60)), exactDecimal(timer)) : undefined;
 
-          if (!cadence && cycles && cycles > 0 && timer && timer > 0) {
-            cadence = new DataStrokeRateAvg(Math.round(cycles / timer * 60));
-            addGeneratedStat(lap, cadence, 'cycles');
+            this.refreshStrokeRateEstimate(lap, 'cycles', rate);
           }
 
-          this.hydrateMissingSwolf(lap, average, cadence?.getValue());
+          this.hydrateMissingSwolf(lap, average, (lap.getStat<number>(DataStrokeRateAvg.type) ?? otherRate)?.getValue());
         }
       }
     });
 
-    if ((activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming) && !activity.getStat(DataStrokeRateAvg.type)) {
+    if ((activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming) && activity.getLaps().length && this.needsStrokeRateEstimate(activity, 'laps')) {
       const rates = activity.getLaps().map(lap => lap.getStat<number>(DataStrokeRateAvg.type)?.getValue()).filter((value): value is number => value !== undefined && value > 0);
+      const rate = rates.length ? Math.round(this.getAverage(rates)) : undefined;
 
-      if (rates.length) {
-        const rate = Math.round(this.getAverage(rates));
-        addGeneratedStat(activity, new DataStrokeRateAvg(rate), 'laps');
-        this.hydrateMissingSwolf(activity, activity.getStat<number>(DataSpeedAvg.type)?.getValue(), rate);
-      }
+      this.refreshStrokeRateEstimate(activity, 'laps', rate);
+      this.hydrateMissingSwolf(activity, activity.getStat<number>(DataSpeedAvg.type)?.getValue(), rate);
     }
 
     const existingDurability = activity.getStat<DurabilityEvidenceValue>(DataDurabilityEvidence.type)?.getValue();
@@ -3882,6 +3881,31 @@ export class ActivityUtilities {
     return this.round((secondsPerMeter + strokesPerMeter) * poolLength, 1);
   }
 
+  /** Refresh only estimates with an actual current source and generated ownership. */
+  private static needsStrokeRateEstimate(target: StatsClassInterface, method: 'cycles' | 'laps'): boolean {
+    return !target.getStat(DataStrokeRateAvg.type) || isGeneratedStat(target, DataStrokeRateAvg.type) && generatedStatOwnership(target)?.get(DataStrokeRateAvg.type)?.method === method;
+  }
+
+  private static refreshStrokeRateEstimate(target: StatsClassInterface, method: 'cycles' | 'laps', rate?: number): void {
+    if (target.getStat(DataStrokeRateAvg.type)?.getValue() === rate) return;
+
+    if (removeGeneratedStat(target, DataStrokeRateAvg.type)) {
+      removeGeneratedStat(target, DataSWOLF25m.type);
+      removeGeneratedStat(target, DataSWOLF50m.type);
+    }
+
+    if (rate !== undefined) addGeneratedStat(target, new DataStrokeRateAvg(rate), method);
+  }
+
+  private static refreshGeneratedPause(target: StatsClassInterface, pause?: number): void {
+    const current = target.getStat(DataPause.type);
+
+    if (current?.getValue() === pause || current && !isGeneratedStat(target, DataPause.type)) return;
+
+    if (pause === undefined) removeGeneratedStat(target, DataPause.type);
+    else target.addStat(new DataPause(pause));
+  }
+
   private static hydrateMissingSwolf(target: StatsClassInterface, speed?: number, cadence?: number): void {
     if (!speed || speed <= 0 || !cadence || cadence <= 0 || target.getStat(DataSWOLF25m.type) && target.getStat(DataSWOLF50m.type)) return;
     const pace = convertSpeedToSwimPace(speed);
@@ -4847,10 +4871,14 @@ export class ActivityUtilities {
     }
 
     // Preserve recorded moving time; use complete nonoverlapping source laps or observed speed intervals.
+    const previousMoving = activity.getStat<number>(DataMovingTime.type)?.getValue();
+    const timerTime = movingTimeLimit(activity);
     const refreshedLaps = refreshAttachedLapMovingTime(activity);
+    const retainedMoving = activity.getStat<number>(DataMovingTime.type)?.getValue();
+
+    if (retainedMoving !== undefined && retainedMoving > timerTime) removeGeneratedStat(activity, DataMovingTime.type);
 
     if (!activity.getStat(DataMovingTime.type)) {
-      const timerTime = movingTimeLimit(activity);
       const laps = refreshedLaps === undefined ? lapMovingSummary(activity, timerTime) : refreshedLaps;
       let movingTime = laps?.seconds ?? null;
 
@@ -4866,22 +4894,19 @@ export class ActivityUtilities {
       }
     }
 
-    // If there is no pause defined, derive it from explicit paused time semantics: elapsed - timer.
-    if (!activity.getStat(DataPause.type)) {
-      const elapsed = activity.getStat<number>(DataElapsedTime.type)?.getValue();
-      const timer = activity.getStat<number>(DataTimerTime.type)?.getValue();
-      const sourcePause = elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) ? shiftRecordingTime(elapsed, -timer) : undefined;
-      const clock = recordingTimeline(activity);
-      const reconstructedPause = reconstructed === undefined ? undefined : shiftRecordingTime(secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start)), -reconstructed);
-      const exactPause = reconstructedPause ?? sourcePause;
+    // Generated pause time continues to follow the current independent clock.
+    const elapsed = activity.getStat<number>(DataElapsedTime.type)?.getValue();
+    const timer = activity.getStat<number>(DataTimerTime.type)?.getValue();
+    const sourcePause = elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) ? shiftRecordingTime(elapsed, -timer) : undefined;
+    const clock = recordingTimeline(activity);
+    const reconstructedPause = reconstructed === undefined ? undefined : shiftRecordingTime(secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start)), -reconstructed);
+    const exactPause = reconstructedPause ?? sourcePause;
+    const moving = activity.getStat<number>(DataMovingTime.type)?.getValue();
 
-      if (exactPause !== undefined) activity.addStat(new DataPause(Math.max(exactPause, 0)));
-      else {
-        const moving = activity.getStat<number>(DataMovingTime.type)?.getValue();
-        const pause = moving ? durationStat.getValue() - moving : 0;
-
-        activity.addStat(new DataPause(this.round(Math.max(pause, 0), 2)));
-      }
+    if (exactPause !== undefined) this.refreshGeneratedPause(activity, Math.max(exactPause, 0));
+    else if (!activity.getStat(DataPause.type) || previousMoving !== moving) {
+      const pause = moving ? durationStat.getValue() - moving : 0;
+      this.refreshGeneratedPause(activity, this.round(Math.max(pause, 0), 2));
     }
   }
 }

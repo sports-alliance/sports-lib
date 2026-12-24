@@ -692,3 +692,82 @@ it('regenerates a lap-derived activity stroke rate when a stationary cycle lap b
   selected.editAndRecalculate(() => counter.updateSample?.(terminal.id, 10));
   expect(selected.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(30);
 });
+
+
+it.each([[14.399999, 13], [14.4, 13], [14.400001, 12]])('refreshes timer-owned cycle estimates and pause summaries from the current totals (%s s)', async (timer, rate) => {
+  const points = Array.from({ length: 16 }, (_, index) => point(index, index));
+  const cycles = '<Extensions><ae:LX><ae:Steps>3</ae:Steps></ae:LX></Extensions>';
+  const fresh = (seconds: number) => importActivity([lap(seconds, points, cycles)], '', undefined, 'Swimming');
+  const original = await fresh(15), expected = await fresh(timer);
+  const reopened = EventImporterJSON.getActivityFromJSON(original.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } }));
+  const types = [DataTimerTime.type, DataPause.type, DataMovingTime.type, DataStrokeRateAvg.type, DataSWOLF25m.type, DataSWOLF50m.type];
+  const snapshot = (a: typeof original) => [a, ...a.getLaps()].map(row => types.map(type => [row.getStat(type)?.getValue(), isGeneratedStat(row, type)]));
+  const initial = snapshot(original), updated = snapshot(expected);
+
+  if (!(original instanceof Activity)) throw new Error('Expected native activity');
+  expect(expected.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(rate);
+  expect(expected.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(rate);
+
+  for (const candidate of [original, reopened, original.clone()]) {
+    if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+    const write = (value: number) => [candidate, ...candidate.getLaps()].forEach(row => row.addStat(new DataTimerTime(value)));
+
+    candidate.editAndRecalculate(() => write(timer));
+    expect(snapshot(candidate)).toEqual(updated);
+    expect(snapshot(EventImporterJSON.getActivityFromJSON(candidate.toJSON()))).toEqual(updated);
+    write(15);
+    candidate.recalculate();
+    expect(snapshot(candidate)).toEqual(initial);
+  }
+});
+
+it('preserves independent zero swim summaries while refreshing timer-derived siblings', async () => {
+  const points = Array.from({ length: 16 }, (_, index) => point(index, index));
+  const a = await importActivity([lap(15, points, '<Extensions><ae:LX><ae:Steps>3</ae:Steps></ae:LX></Extensions>')], '', undefined, 'Swimming');
+
+  if (!(a instanceof Activity)) throw new Error('Expected native activity');
+  const targets = [a, ...a.getLaps()];
+  targets.forEach(row => {
+    row.addStat(new DataPause(0));
+    row.addStat(new DataMovingTime(0));
+    row.addStat(new DataSWOLF25m(0));
+  });
+  a.editAndRecalculate(() => targets.forEach(row => row.addStat(new DataTimerTime(14.4))));
+
+  for (const row of targets) {
+    for (const type of [DataPause.type, DataMovingTime.type, DataSWOLF25m.type]) {
+      expect(row.getStat(type)?.getValue()).toBe(0);
+      expect(isGeneratedStat(row, type)).toBe(false);
+    }
+
+    expect(row.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(13);
+    expect(row.getStat(DataSWOLF50m.type)?.getValue()).toBeCloseTo(60.8);
+  }
+});
+
+
+it.each([false, true])('withdraws generated lap estimates when the independent timer is removed (supplied pause=%s)', async supplied => {
+  const a = await importActivity([lap(8, [point(0, 0), point(5, 5), point(10, 10)], '<Extensions><ae:LX><ae:Steps>3</ae:Steps></ae:LX></Extensions>')], '', undefined, 'Swimming');
+
+  if (!(a instanceof Activity)) throw new Error('Expected native activity');
+  const row = a.getLaps()[0];
+
+  expect(row.getStat(DataPause.type)?.getValue()).toBe(2);
+  expect(row.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(23);
+
+  if (supplied) row.addStat(new DataPause(0));
+  a.editAndRecalculate(() => row.removeStat(DataTimerTime.type));
+
+  for (const candidate of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+    const lap = candidate.getLaps()[0];
+
+    expect(lap.getStat(DataPause.type)?.getValue()).toBe(supplied ? 0 : undefined);
+    expect(lap.getStat(DataStrokeRateAvg.type)).toBeUndefined();
+    expect(lap.getStat(DataSWOLF25m.type)).toBeUndefined();
+    expect(candidate.getStat(DataStrokeRateAvg.type)).toBeUndefined();
+  }
+
+  a.editAndRecalculate(() => row.addStat(new DataTimerTime(8)));
+  expect(row.getStat(DataPause.type)?.getValue()).toBe(supplied ? 0 : 2);
+  expect(row.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(23);
+});

@@ -29,8 +29,7 @@ export function multiplyExact(left: ExactDecimal, right: ExactDecimal): ExactDec
 /** Resolve an uncertain integer rounding boundary using the represented
  * decimal values and durations. Round only the final rational quotient. */
 function exactRoundedMean(visit: VisitExactWeights): number {
-  const zero = BigInt(0), one = BigInt(1), two = BigInt(2);
-  let weight: ExactDecimal = { coefficient: zero, scale: 0 }, total = weight;
+  let weight: ExactDecimal = { coefficient: BigInt(0), scale: 0 }, total = weight;
 
   // Only clipped guarded pairs require a fractional weight. Keep a common
   // denominator for those terms, which cancels in the final weighted mean.
@@ -47,6 +46,13 @@ function exactRoundedMean(visit: VisitExactWeights): number {
     weight = addExact(weight, scaled);
     total = addExact(total, multiplyExact(value, scaled));
   });
+
+  return roundedExactRatio(total, weight);
+}
+
+/** Round a ratio of exact decimal terms with Math.round's tie direction. */
+export function roundedExactRatio(total: ExactDecimal, weight: ExactDecimal): number {
+  const zero = BigInt(0), one = BigInt(1), two = BigInt(2);
   const scale = Math.max(total.scale, weight.scale);
   const numerator = scaledExactDecimal(total, scale), denominator = scaledExactDecimal(weight, scale);
   const rounded = numerator * two + denominator, divisor = denominator * two;

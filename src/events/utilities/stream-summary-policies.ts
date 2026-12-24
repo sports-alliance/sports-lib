@@ -117,6 +117,7 @@ import { DataVerticalSpeedMin } from '../../data/data.vertical-speed-min';
 import { generatedStatOwnership, isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
 
+import type { LapInterface } from '../../laps/lap.interface';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { nativeTerrainTimings, streamMeasurementTiming } from './native-terrain-overlap';
@@ -307,11 +308,11 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
 
 const nativeRateFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeRate);
 
-/** A retained sensor-derived summary cannot be reassessed against changed
- * located support if its recording was selected out. Independent and
- * cycle/lap-derived estimates have their own authority. */
-export function unavailableNativeRateSource(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>): string | undefined {
+/** Resolve retained sensor-derived summaries with omitted sources. Independent
+ * and cycle/lap-derived estimates have their own authority. */
+export function detachedNativeRateSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>) {
   const targets = [activity, ...activity.getLaps()];
+  const retained = new Map<ActivityInterface | LapInterface, Map<string, string>>();
 
   for (const policy of nativeRateFamilies) {
     const sources = policy.sourceTypes.includes(DataStrokeRate.type) && ActivityTypesHelper.usesStrokeRate(activity.type) ?
@@ -320,11 +321,18 @@ export function unavailableNativeRateSource(activity: ActivityInterface, attache
     if (sources.some(type => attached.has(type) || changed.has(type))) continue;
     const fields = [policy.avg, policy.min, policy.max];
 
-    if (targets.some(target => fields.some(field => field && isGeneratedStat(target, field.target.type) &&
-      !generatedStatOwnership(target)?.get(field.target.type)?.method))) return policy.sourceTypes[0];
+    for (const target of targets) for (const field of fields) {
+      const type = field?.target.type;
+
+      if (!type || !isGeneratedStat(target, type) || generatedStatOwnership(target)?.get(type)?.method) continue;
+      let summaries = retained.get(target);
+
+      if (!summaries) retained.set(target, summaries = new Map());
+      summaries.set(type, policy.sourceTypes[0]);
+    }
   }
 
-  return undefined;
+  return retained;
 }
 
 /** Prepare original rate and terrain timings once for the activity and laps. */

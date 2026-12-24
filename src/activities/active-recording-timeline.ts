@@ -121,6 +121,20 @@ export function recordingSupportKey(segments: readonly RecordingWindow[]): strin
   return segments.map(segment => `${segment.start},${segment.end}`).join(';');
 }
 
+/** Point timing can depend on neighbors throughout an uninterrupted section.
+ * Compare complete old and new sections even when their lap overlaps agree. */
+export function changedRecordingSections(previous: string, current: string): RecordingWindow[] {
+  const before = new Set(previous.split(';').filter(Boolean));
+  const after = new Set(current.split(';').filter(Boolean));
+
+  return [...before, ...after].flatMap(section => {
+    if (before.has(section) === after.has(section)) return [];
+    const [start, end] = section.split(',').map(Number);
+
+    return [{ start, end }];
+  });
+}
+
 /** Duration, retained HR endpoints and located stops have separate calculation
  * dependencies. Keep their clock evidence even when a stop leaves duration unchanged. */
 export function activityTimerSupportKey(activity: ActivityInterface, segments = activeRecordingSegments(activity)): string {

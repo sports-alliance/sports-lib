@@ -1269,6 +1269,56 @@ it.each([
 });
 
 
+it.each([
+  ['Cadence', ActivityTypes.Cycling], ['Stroke Rate', ActivityTypes.Rowing],
+  ['Stroke Rate', ActivityTypes.Swimming], ['Vertical Speed', ActivityTypes.Running]
+] as const)('retains a detached lap %s extremum when a separate active section changes (%s)', (type, sport) => {
+  const fields = ['Average ', 'Minimum ', 'Maximum '].map(prefix => prefix + type);
+  const maximum = fields[2];
+  const pause = [new DataStopEvent(5), new DataStartEvent(7)];
+  const otherPause = [...pause, new DataStopEvent(8.25), new DataStartEvent(9.75)];
+  const a = new Activity(new Date(0), new Date(12000), sport, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  a.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+  a.addLap(new Lap(new Date(7000), new Date(12000), 2, LapTypes.Manual));
+  a.setAllEvents(pause);
+  a.addStream(Stream.fromSamples(type, Array.from({ length: 13 }, (_, i) => ({ time: i * 1000, value: i === 1 ? 70 : 20 }))));
+  a.addStream(Stream.fromSamples('Heart Rate', Array.from({ length: 13 }, (_, i) => ({ time: i * 1000, value: 120 }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+
+  const first = a.getLaps()[0];
+  expect(isGeneratedStat(first, maximum)).toBe(true);
+
+  for (const row of [a, ...a.getLaps()]) for (const field of fields) {
+    if (row === first && field === maximum) continue;
+    row.addStat(DynamicDataLoader.getDataInstanceFromDataType(field, row.getStat(field)!.getValue()));
+  }
+
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+
+  a.editAndRecalculate(() => a.setAllEvents(otherPause));
+  expect(first.getStat(maximum)?.getValue()).toBe(70);
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+
+  for (const candidate of [selected, selected.clone(), EventImporterJSON.getActivityFromJSON(selected.toJSON())]) {
+    if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+
+    candidate.editAndRecalculate(() => candidate.setAllEvents(otherPause));
+    const reopened = EventImporterJSON.getActivityFromJSON(candidate.toJSON());
+
+    for (const copy of [candidate, reopened]) {
+      expect(copy.getLaps()[0].getStat(maximum)?.getValue()).toBe(first.getStat(maximum)?.getValue());
+      expect(isGeneratedStat(copy.getLaps()[0], maximum)).toBe(true);
+      expect(copy.hasStaleCalculations?.()).toBe(false);
+    }
+
+    const before = candidate.toJSON();
+    expect(() => candidate.editAndRecalculate(() => candidate.setAllEvents([new DataStopEvent(1), new DataStartEvent(2), ...otherPause]))).toThrow(`original ${type} recording`);
+    expect(candidate.toJSON()).toEqual(before);
+  }
+});
+
+
 it('cannot infer surviving constant rate support from identical selected summaries alone', () => {
   const make = (times: number[]) => {
     const activity = new Activity(new Date(0), new Date(5000), ActivityTypes.Swimming, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));

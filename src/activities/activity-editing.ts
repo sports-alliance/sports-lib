@@ -1,4 +1,4 @@
-import { recordingTimeline } from './activity-recording-timeline';
+import { recordingRowBounds, recordingTimeline } from './activity-recording-timeline';
 import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation, type CounterMovementSource } from '../events/utilities/native-counter-association';
 import { shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
@@ -36,14 +36,9 @@ import { currentLapMovingSummary, type LapMovingSummary } from '../events/utilit
 import { DataSpeed } from '../data/data.speed';
 import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
-import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
-import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
-import { DataCadence } from '../data/data.cadence';
-import { DataStrokeRate } from '../data/data.stroke-rate';
-import { ActivityTypes } from './activity.types';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
-import { unavailableNativeRateSource } from '../events/utilities/stream-summary-policies';
+import { detachedNativeRateSummaries } from '../events/utilities/stream-summary-policies';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
@@ -62,7 +57,7 @@ import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
-import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, inheritedTimerStops } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, inheritedTimerStops, changedRecordingSections } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
@@ -253,7 +248,7 @@ export function retainsDetachedPaceScore(activity: ActivityInterface, support?: 
 }
 
 interface TimerSupportChange {
-  duration: boolean;
+  duration?: readonly [string, string];
   heartRate: boolean;
   power: boolean;
   pace: boolean;
@@ -265,7 +260,11 @@ function timerSupportChange(activity: ActivityInterface, previous: string | unde
   if (previous === undefined || current === undefined || previous === current) return undefined;
   const [previousDuration, previousHeart = '', previousStops = ''] = previous.split('|');
   const [currentDuration, currentHeart = '', currentStops = ''] = current.split('|');
-  const change = { duration: previousDuration !== currentDuration, heartRate: previousHeart !== currentHeart, power: false, pace: false };
+
+  const change: TimerSupportChange = {
+    duration: previousDuration !== currentDuration ? [previousDuration, currentDuration] : undefined,
+    heartRate: previousHeart !== currentHeart, power: false, pace: false
+  };
 
   if (change.duration || previousStops === currentStops) return change;
   const before = previousStops ? previousStops.split(',').map(Number) : [];
@@ -570,11 +569,9 @@ function retainedMovementStat(type: string, families: readonly string[], separat
   return separateMovingTime && type === DataMovingTime.type ? families.includes(DataMovingTime.type) : families.some(family => movementSummaryFields(family).includes(type));
 }
 
-function removeGeneratedStats(target: StatsClassInterface, affected: ReturnType<typeof affectedStreamAndStatTypes>, { removed, retainSensorStrokeRate = false, retain }: { removed?: Set<string>; retainSensorStrokeRate?: boolean; retain?: (type: string) => boolean } = {}): void {
+function removeGeneratedStats(target: StatsClassInterface, affected: ReturnType<typeof affectedStreamAndStatTypes>, { removed, retain }: { removed?: Set<string>; retain?: (type: string) => boolean } = {}): void {
   for (const [type, witness] of generatedStatOwnership(target) ?? []) {
     const lapDependentStrokeRate = type === DataStrokeRateAvg.type && witness.method !== undefined && affected.types.has(DataActiveLap.type);
-
-    if (retainSensorStrokeRate && [DataStrokeRateAvg.type, DataStrokeRateMin.type, DataStrokeRateMax.type].includes(type) && !witness.method) continue;
 
     if (retain?.(type)) continue;
 
@@ -761,20 +758,29 @@ interface InvalidationOptions {
   before?: MovementBeforeEdit;
   /** Actual input edits can differ from invalidated output families. */
   sourceChanges?: ReadonlySet<string>;
+  durationKeys?: TimerSupportChange['duration'];
 }
 
-function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, { clearSharedFill = false, before, sourceChanges = changes }: InvalidationOptions = {}): void {
+function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, { clearSharedFill = false, before, sourceChanges = changes, durationKeys }: InvalidationOptions = {}): void {
   if (!changes.size) return;
   const owner = state(activity);
   const attached = new Set(activity.getAllStreams().map(stream => stream.type));
   const movement = movementSourceDecisions(activity, owner, { changed: sourceChanges, before, attached });
   const timingChanged = changes.has(DataTimerTime.type);
 
-  if (timingChanged) {
-    if (movement.missing) throw new RangeError(movement.missing);
-    const rateSource = unavailableNativeRateSource(activity, attached, sourceChanges);
+  if (timingChanged && movement.missing) throw new RangeError(movement.missing);
+  const detachedRates = detachedNativeRateSummaries(activity, attached, sourceChanges);
 
-    if (rateSource) throw new RangeError(`Changing rate summary support requires the original ${rateSource} recording`);
+  if (timingChanged && detachedRates.size) {
+    const changedSections = durationKeys && changedRecordingSections(...durationKeys);
+    const clock = recordingTimeline(activity);
+
+    for (const [target, fields] of detachedRates) {
+      const bounds = target === activity ? clock : recordingRowBounds(activity, target, clock);
+
+      if (!changedSections || changedSections.some(section => section.start < bounds.end && section.end > bounds.start))
+        throw new RangeError(`Changing rate summary support requires the original ${fields.values().next().value} recording`);
+    }
   }
 
   const retainMovement = movement.families.flatMap(item => item.retain ? [item.family] : []);
@@ -866,19 +872,14 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     const calibratedFtp = activity.getStat(DataFTP.type);
 
     if (calibratedFtp && calibratedFtp.getValue() === fileFunctionalThresholdPower.get(activity)) forgetGeneratedStat(activity, DataFTP.type);
-    // Selected sensor stroke summaries retain their recorded authority during
-    // unrelated movement edits. A located support change already requires the
-    // original measurements.
-    const swim = activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming;
-    const strokeSources = [DataCadence.type, DataStrokeRate.type];
-    const retainSensorStrokeRate = swim && !strokeSources.some(type => changes.has(type) || activity.getAllStreams().some(stream => stream.type === type));
-
-    removeGeneratedStats(activity, affected, { removed: owner.changed, retainSensorStrokeRate, retain: type => type === DataMovingTime.type && retainLapMoving || retainSummary(type, !!separateMovingTime) });
+    // Detached summaries in unaffected sections retain the same proven support.
+    removeGeneratedStats(activity, affected, { removed: owner.changed, retain: type => detachedRates.get(activity)?.has(type) ||
+      type === DataMovingTime.type && retainLapMoving || retainSummary(type, !!separateMovingTime) });
 
     if (affected.types.has(DataThreeDimensionalStrainEvidence.type)) activity.removeStat(DataThreeDimensionalStrainEvidence.type);
 
     if (affected.types.has(DataDurabilityEvidence.type)) activity.removeStat(DataDurabilityEvidence.type);
-    activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected, { retainSensorStrokeRate, retain: type => retainSummary(type, false) }));
+    activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected, { retain: type => detachedRates.get(lap)?.has(type) || retainSummary(type, false) }));
 
     if (owner.gradeAdjustmentSource && !hasRecordingDerivedAdjustment(activity, owner)) owner.gradeAdjustmentSource = undefined;
 
@@ -1382,7 +1383,7 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
     if (timingChange?.duration) journal.changes.add(DataTimerTime.type);
 
     if (movementBefore) movementBefore.cleared = journal.clearedStreams;
-    invalidate(activity, journal.changes, { clearSharedFill: journal.recordingChanged || occupancyChanged, before: movementBefore });
+    invalidate(activity, journal.changes, { clearSharedFill: journal.recordingChanged || occupancyChanged, before: movementBefore, durationKeys: timingChange?.duration });
 
     if (timingChange && !timingChange.duration) {
       if (timingChange.heartRate) invalidateObservedHeartRateEndpoints(activity);
@@ -1522,7 +1523,7 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
 
   if (change) {
     if (currentEdit()) {
-      if (change.duration) invalidate(activity, new Set([DataTimerTime.type]));
+      if (change.duration) invalidate(activity, new Set([DataTimerTime.type]), { durationKeys: change.duration });
       else {
         if (change.heartRate) invalidateObservedHeartRateEndpoints(activity);
         invalidateRollingResults(activity, change);

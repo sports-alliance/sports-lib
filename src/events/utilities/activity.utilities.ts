@@ -1066,7 +1066,7 @@ export class ActivityUtilities {
     const generatedSmoothAltitude = isGeneratedActivityStream(activity, DataAltitudeSmooth.type) ||
       !hadSmoothAltitude && hasAltitude && !!activity.parseOptions?.streams?.smooth?.altitudeSmooth;
 
-    const generatedMovement = this.generateMissingStreamsInternal(activity, needDistance || needAltitude && generatedSmoothAltitude, geographicPolicy);
+    const generatedMovement = this.generateMissingStreamsInternal(activity, needDistance, geographicPolicy, needAltitude && generatedSmoothAltitude);
 
     this.fixAbnormalStreamData(activity);
     const power = activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null;
@@ -1280,10 +1280,11 @@ export class ActivityUtilities {
     trackActivityGeneration(activity, () => withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () => this.generateMissingStreamsInternal(activity))));
   }
 
-  private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false, geographicPolicy = prepareGeographicCalculation(activity)): NativeMovementGeneration {
+  private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false, geographicPolicy = prepareGeographicCalculation(activity),
+    captureAltitudeSections = false): NativeMovementGeneration {
     const pendingUnits = pendingUnitConversions(activity);
     // Compute missing streams and share the selected displacement calculation.
-    const movement = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy);
+    const movement = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy, captureAltitudeSections);
 
     // Always include derived base streams (like Pace), but conditionally include unit variants
     const includeUnitVariants = !activity.parseOptions || activity.parseOptions.generateUnitStreams;
@@ -3470,7 +3471,8 @@ export class ActivityUtilities {
     })));
   }
 
-  private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false, geographicPolicy: GeographicSmoothing = prepareGeographicCalculation(activity)): NativeMovementGeneration {
+  private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false, geographicPolicy: GeographicSmoothing = prepareGeographicCalculation(activity),
+    captureAltitudeSections = false): NativeMovementGeneration {
     const gradeEnabled = terrainGradeEnabled(activity), hasGrade = activity.hasStreamData(DataGrade.type);
     const suppliedGrade = hasGrade && !isGeneratedActivityStream(activity, DataGrade.type);
     const generatedSmoothGrade = isGeneratedActivityStream(activity, DataGradeSmooth.type);
@@ -3512,7 +3514,7 @@ export class ActivityUtilities {
     // Fill supported non-distance display streams.
     this.addMissingDataToStreams(activity);
 
-    const movement = generateNativeMovement(activity, needDistance || !!terrain && !terrain.legacyDistance, geographicPolicy);
+    const movement = generateNativeMovement(activity, needDistance || captureAltitudeSections || !!terrain && !terrain.legacyDistance, geographicPolicy, captureAltitudeSections);
     const coordinates = activity.hasStreamData(DataLatitudeDegrees.type) && activity.hasStreamData(DataLongitudeDegrees.type);
     const recordedDistance = activity.hasStreamData(DataDistance.type) ? activity.getStream(DataDistance.type) : undefined;
 

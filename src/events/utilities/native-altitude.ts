@@ -52,8 +52,13 @@ export function nativeAltitudeProfile(activity: ActivityInterface, generatedSmoo
   const timing = nativeMeasurementTiming(activity, measurementSource(source, !generatedSmooth), active, undefined, 'observations');
   const points = generatedSmooth ? ordinaryDurationOwners(timing.observations, point => point.sample.validity) : timing.observations;
   const legacyDistance = generatedSmooth && !distance ? streams.find(stream => stream.type === DataDistance.type && !hasNativeRecording(stream)) : undefined;
-  const steps = generatedSmooth ? distance?.steps ?? (legacyDistance ? cumulativeSteps(measurementSource(legacyDistance), active).steps : []) : [];
-  const breaks = steps.flatMap((step, index) => index > 0 && (step.breakBefore || steps[index - 1].end !== step.start) ? [step.start] : []);
+
+  const legacyPath = legacyDistance ? cumulativeSteps(measurementSource(legacyDistance), active, { captureSectionStarts: true }) : undefined;
+  const steps = generatedSmooth ? distance?.steps ?? [] : [];
+
+  const breaks = generatedSmooth ? distance?.sectionStarts ?? legacyPath?.sectionStarts ??
+    steps.flatMap((step, index) => index > 0 && (step.breakBefore || steps[index - 1].end !== step.start) ? [step.start] : []) : [];
+
   const sections: HeightObservation[][] = [];
   let section: HeightObservation[] = [], previousIndex = -1, previousBreak = 0, breakIndex = 0;
   let previousSource: string | number | undefined;

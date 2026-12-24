@@ -504,7 +504,7 @@ export interface NativeMovementGeneration {
   rateSupported?: boolean;
 }
 
-export function generateNativeMovement(activity: ActivityInterface, captureDistance: boolean, policy: GeographicSmoothing): NativeMovementGeneration {
+export function generateNativeMovement(activity: ActivityInterface, captureDistance: boolean, policy: GeographicSmoothing, captureSectionStarts = false): NativeMovementGeneration {
   const inputs = nativeMovementInputs(activity);
   const { latitude, longitude, distance: recordedDistance, geographicDistance, lengthDerived } = inputs;
   const coordinates = !!latitude && !!longitude;
@@ -542,7 +542,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   if (assess && recordedDistance && latitude && longitude) {
     // Assess the uninterrupted original source clock independently of the
     // currently located timer. A timer edit cannot rehabilitate a bad counter.
-    if (whole && (nativeSpeed || captureDistance)) counter = cumulativeSteps(recordedDistance, active);
+    if (whole && (nativeSpeed || captureDistance)) counter = cumulativeSteps(recordedDistance, active, { captureSectionStarts });
 
     const assessment = assessCounterGeometry(recordedDistance, latitude, longitude, range, {
       counter, retainSamples: whole && (needDistance || needGnss), captureSections: whole && policy !== 'raw'
@@ -557,7 +557,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const sources = nativeMovementSources(activity, inputs);
 
   if (sources.rate === 'counter' && recordedDistance && (nativeSpeed || captureDistance && !lengthDerived))
-    counter ??= cumulativeSteps(recordedDistance, active);
+    counter ??= cumulativeSteps(recordedDistance, active, { captureSectionStarts });
 
   const useGeography = sources.rate === 'coordinates';
   const needGeographicSpeed = nativeSpeed && useGeography;
@@ -621,7 +621,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const steps = captureDistance && !lengthDerived ? useGeography ? geometry?.steps : counter?.steps : undefined;
 
   const distance: NativeDistanceRecording | null = steps ? { steps, bounds: range, geographic: useGeography || geographicDistance,
-    pathSource: useGeography ? 'coordinates' : 'counter' } : null;
+    pathSource: useGeography ? 'coordinates' : 'counter', sectionStarts: useGeography ? undefined : counter?.sectionStarts } : null;
 
   return { geography: !!latitude || !!longitude, speed: retainSpeed || !!recordedDistance || nativeSpeed && !!geometry, distance, rateSupported };
 }

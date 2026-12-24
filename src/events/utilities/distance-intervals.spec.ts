@@ -1726,6 +1726,51 @@ it.each(['counter', 'supplied-smooth'] as const)('preserves the altitude summary
 });
 
 
+it.each([false, true])('starts a new filtered altitude section at an isolated counter reset (grid=%s)', grid => {
+  const a = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({
+    generateUnitStreams: false, streams: { smooth: { altitudeSmooth: true, grade: true, gradeSmooth: true } }
+  }));
+
+  const rows = (values: number[]) => values.map((value, i) => ({ time: i * 1000, value }));
+  const path = [5, 10, 15, 20];
+  const distance = grid ? new Stream('Distance', path) : Stream.fromSamples('Distance', rows(path));
+  const height = Stream.fromSamples('Altitude', rows([100, 101, 102, 200]));
+  const original = height.getSamples();
+  a.addStream(distance);
+  a.addStream(height);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  a.editAndRecalculate(() => distance.updateSample(distance.getSamples()[3].id, 0));
+
+  for (const activity of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+    expect(activity.getStat('Starting Altitude')?.getValue()).toBe(100);
+    expect(activity.getStat('End Altitude')?.getValue()).toBe(200);
+    expect(activity.getStat('Average Altitude')?.getValue()).toBe(125.4375);
+    expect(activity.getStat('Maximum Altitude')?.getValue()).toBe(200);
+    expect(activity.getStat('Ascent')?.getValue()).toBe(0);
+    expect(activity.getStat('Descent')?.getValue()).toBe(0);
+    const source = activity.getStream('Altitude');
+
+    if (!isNativeStream(source)) throw new Error('Expected native altitude');
+    expect(source.getSamples()).toEqual(original);
+  }
+});
+
+it('filters resumed altitude independently of the first eligible displacement after a timer pause', () => {
+  const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({
+    generateUnitStreams: false, streams: { smooth: { altitudeSmooth: true, grade: false, gradeSmooth: false } }
+  }));
+
+  a.addStream(Stream.fromSamples('Distance', [0, 3, 6, 9, 12].map((value, i) => ({ time: i * 1000, value }))));
+  a.addStream(Stream.fromSamples('Altitude', [[0, 100], [1000, 101], [2600, 102], [3100, 103], [4000, 104]].map(([time, value]) => ({ time, value }))));
+  a.setAllEvents([new DataStopEvent(1.5), new DataStartEvent(2.5)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+
+  expect(a.getStat('Average Altitude')?.getValue()).toBe(101.75);
+  expect(a.getStat('End Altitude')?.getValue()).toBe(103.5);
+  expect(a.getStat('Ascent')?.getValue()).toBe(0);
+});
+
+
 it('rejects malformed pending timer support before reopening detached native rate summaries', () => {
   const a = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('synthetic'));
   a.addLap(new Lap(new Date(0), new Date(3000), 1, LapTypes.Manual));

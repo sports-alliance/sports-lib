@@ -341,7 +341,7 @@ stream and compatibility chart. Invalid supplied beats retain their original pos
 Legacy cumulative IBI arrays continue to work. Full and selective imports retain each requested sensor's original
 observations and compatibility fill clock. Reparse original DeviceLog JSON to recover this evidence from older projected
 activity JSON. Versioned activity JSON preserves the acquired native observations and source clock. The synchronous `SuuntoSampleMapper`
-export retains the established field mapping and conversion contract. Suunto JSON native collection and summary mapping load asynchronously when requested.
+export retains the established field mapping and conversion contract. Suunto JSON loads its reader, native collection and summary mapping together on demand.
 
 ## Suunto SML observations
 

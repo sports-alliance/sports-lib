@@ -171,15 +171,13 @@ async function verifyModuleFormats() {
   const fitRawEntryPath = require.resolve('fit-file-parser/raw');
   const cjsExports = require(packageJson.name);
 
-  const suuntoImplementationPath = require.resolve(
-    path.join(packageRoot, 'lib/cjs/events/adapters/importers/suunto/suunto-native-records.js')
-  );
+  for (const moduleName of ['suunto-json-reader', 'suunto-native-records']) {
+    const suuntoImplementationPath = require.resolve(
+      path.join(packageRoot, `lib/cjs/events/adapters/importers/suunto/${moduleName}.js`)
+    );
 
-  assert.equal(
-    require.cache[suuntoImplementationPath],
-    undefined,
-    'Loading the package root must defer Suunto native collection'
-  );
+    assert.equal(require.cache[suuntoImplementationPath], undefined, `Loading the package root must defer ${moduleName}`);
+  }
 
   const smlNormalizationPath = require.resolve(
     path.join(packageRoot, 'lib/cjs/events/adapters/importers/suunto/suunto-sml-normalization.js')
@@ -1367,6 +1365,7 @@ async function verifySportsLibFacadeStartup(temporaryDirectory) {
   const streamGrowth = Math.max(0, streamBytes - 2_617);
   assertInputsExcluded(initialOutputs, [
     '/events/adapters/importers/suunto/suunto-summary.js',
+    '/events/adapters/importers/suunto/suunto-json-reader.js',
     '/events/adapters/importers/suunto/suunto-native-records.js',
     '/events/adapters/importers/suunto/suunto-sml-normalization.js'
   ]);

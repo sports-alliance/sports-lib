@@ -182,7 +182,7 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
     if (initialized !== true && initialized !== false || stale !== true && stale !== false || summaryOnlySpeed !== undefined && summaryOnlySpeed !== true ||
       pendingTimerSupport !== undefined && (String(pendingTimerSupport) !== pendingTimerSupport || !stale)) throw new RangeError('Invalid native calculation state');
 
-    if (pendingTimerSupport !== undefined) validateTimerSupportKey(pendingTimerSupport, recording.timeline);
+    if (pendingTimerSupport !== undefined) validateTimerSupportKey(pendingTimerSupport);
     validateNativeTypeList(changed);
     validateNativeTypeList(generatedStreams);
 

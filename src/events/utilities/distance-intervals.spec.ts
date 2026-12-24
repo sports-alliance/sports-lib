@@ -1418,6 +1418,12 @@ it('rejects malformed pending timer support before reopening detached native rat
     expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native timer support');
     expect(() => EventImporterJSON.getActivityFromJSON(wire, selection)).toThrow('Invalid native timer support');
   }
+
+  for (const contradictory of ['6000,6500;7000,10000||5000,6500', '6000,6500;7000,10000||0,5000',
+    '6000,6500;7000,10000||0,6250,6500', '6000,6500;7000,10000|6250|0,6500']) {
+    wire.recording!.calculationState!.pendingTimerSupport = contradictory;
+    expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native timer support');
+  }
 });
 
 
@@ -1438,6 +1444,28 @@ it.each([false, true])('accepts pending all-paused and adjacent active sections 
   a.recalculate();
   expect(reopened.getStat('Average Cadence')?.getValue()).toBe(a.getStat('Average Cadence')?.getValue());
   expect(reopened.hasStaleCalculations()).toBe(false);
+});
+
+
+it.each([false, true])('reopens previous timer support after a public date edit (held=%s)', held => {
+  const a = new Activity(new Date(0), new Date(12000), ActivityTypes.Cycling, new Creator('synthetic'));
+  a.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]);
+  a.addStream(Stream.fromSamples('Cadence', Array.from({ length: 9 }, (_, i) => ({ time: i * 1000, value: i % 2 ? 25 : 50 }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+
+  if (held) a.endDate.setTime(10500);
+  else a.endDate = new Date(10500);
+  const wire = a.toJSON();
+  const previous = wire.recording?.calculationState?.pendingTimerSupport;
+
+  expect(previous).toBe('0,1000;2000,12000||1000');
+  const restored = EventImporterJSON.getActivityFromJSON(wire);
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  restored.recalculate();
+  a.recalculate();
+  expect(restored.getStat('Average Cadence')?.getValue()).toBe(a.getStat('Average Cadence')?.getValue());
+  expect(restored.hasStaleCalculations()).toBe(false);
 });
 
 

@@ -123,17 +123,17 @@ export function recordingSupportKey(segments: readonly RecordingWindow[]): strin
 
 /** Parse the exact section encoding. Neither malformed windows nor unordered
  * or overlapping sections can establish prior calculation support. */
-function readRecordingSupportKey(key: string, bounds?: RecordingWindow): Map<string, RecordingWindow> {
+function readRecordingSupportKey(key: string): Map<string, RecordingWindow> {
   const sections = new Map<string, RecordingWindow>();
 
   if (!key) return sections;
-  let previousEnd = bounds?.start ?? -Infinity;
+  let previousEnd = 0;
 
   for (const section of key.split(';')) {
     const [start, end] = section.split(',').map(Number);
 
     if (!Number.isFinite(start) || !Number.isFinite(end) || section !== `${start},${end}` ||
-      end <= start || start < previousEnd || end > (bounds?.end ?? Infinity)) throw new RangeError('Invalid native timer support');
+      end <= start || start < previousEnd) throw new RangeError('Invalid native timer support');
     sections.set(section, { start, end });
     previousEnd = end;
   }
@@ -141,26 +141,54 @@ function readRecordingSupportKey(key: string, bounds?: RecordingWindow): Map<str
   return sections;
 }
 
-/** Validate retained prior support before selection can discard source evidence. */
-export function validateTimerSupportKey(key: string, bounds: RecordingWindow): void {
+function readTimerPointKey(key?: string): number[] {
+  if (!key) return [];
+  const points: number[] = [];
+
+  for (const point of key.split(',')) {
+    const time = Number(point);
+
+    if (!Number.isFinite(time) || point !== String(time) || time < 0 || time <= (points[points.length - 1] ?? -Infinity))
+      throw new RangeError('Invalid native timer support');
+    points.push(time);
+  }
+
+  return points;
+}
+
+/** Validate a possible prior recording timeline. Public Date edits can change
+ * the current bounds, so earlier activity ends cannot be inferred from them. */
+export function validateTimerSupportKey(key: string): void {
   const parts = key.split('|');
   const [duration, endpoints, stops] = parts;
 
   if (parts.length > 3 || parts.length === 2 && !endpoints || parts.length === 3 && !stops)
     throw new RangeError('Invalid native timer support');
-  readRecordingSupportKey(duration, bounds);
+  const sections = [...readRecordingSupportKey(duration).values()];
+  const retained = readTimerPointKey(endpoints), located = readTimerPointKey(stops);
+  const first = Math.min(sections[0]?.start ?? Infinity, located[0] ?? Infinity);
+  const last = Math.max(sections[sections.length - 1]?.end ?? 0, located[located.length - 1] ?? 0, retained[retained.length - 1] ?? 0);
+  const initial = stops === undefined ? Math.min(first, retained[0] ?? Infinity) : first;
 
-  for (const points of [endpoints, stops]) {
-    if (!points) continue;
-    let previous = -Infinity;
+  // Retained HR points can only be at a recording edge. A native Date's
+  // fractional starting offset is always in the first millisecond.
+  for (const point of retained) if (point !== last && (point !== initial || point >= 1))
+    throw new RangeError('Invalid native timer support');
 
-    for (const point of points.split(',')) {
-      const time = Number(point);
+  // Older documents retain duration and HR endpoints without located stops.
+  // They cannot establish this stronger association.
+  if (stops === undefined) return;
 
-      if (!Number.isFinite(time) || point !== String(time) || time <= previous || time < bounds.start || time > bounds.end)
-        throw new RangeError('Invalid native timer support');
-      previous = time;
-    }
+  if (first >= 1) throw new RangeError('Invalid native timer support');
+  const stopTimes = new Set(located);
+  let index = 0;
+
+  for (const section of sections) {
+    if (section.end < last && !stopTimes.has(section.end)) throw new RangeError('Invalid native timer support');
+
+    while (index < located.length && located[index] <= section.start) index++;
+
+    if (index < located.length && located[index] < section.end) throw new RangeError('Invalid native timer support');
   }
 }
 

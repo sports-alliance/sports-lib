@@ -1185,3 +1185,30 @@ it.each([
     }
   }
 });
+
+
+it.each([
+  ['Cadence', ActivityTypes.Cycling], ['Stroke Rate', ActivityTypes.Rowing], ['Heart Rate', ActivityTypes.Swimming]
+] as const)('resolves %s rounding after cancellation at a displaced lap boundary', (type, sport) => {
+  const middle = 1048576, start = 1048451.0000000002;
+  const ends = [1048700.9999999995, 1048700.9999999998, 1048701];
+
+  for (const [index, end] of ends.entries()) for (const reverse of [false, true]) {
+    const activity = new Activity(new Date(0), new Date(middle + 250), sport, new Creator('synthetic'));
+    const lap = new Lap(new Date(Math.floor(start)), new Date(Math.floor(end)), 1, LapTypes.Manual);
+    setRowBoundsOnClock(0, recordingTimeline(activity), lap, { start, end });
+    activity.addLap(lap);
+    const pool = type === 'Heart Rate', readings = reverse ? [81, 60] : [60, 81];
+
+    activity.addStream(Stream.fromSamples(type, readings.map((value, i) => ({
+      time: middle - 250 + i * 250, value, origin: pool ? 'calculated' as const : 'recorded' as const,
+      evidence: { sourceRecordId: i, interval: { direction: 'starting', durationMs: 250 } }
+    })), pool ? { sourceId: 'fit:length' } : undefined));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+
+    for (const copy of [activity, activity.clone(), EventImporterJSON.getActivityFromJSON(activity.toJSON())]) {
+      expect(copy.getStat<number>(`Average ${type}`)?.getValue()).toBe(71);
+      expect(copy.getLaps()[0].getStat<number>(`Average ${type}`)?.getValue()).toBe((reverse ? index <= 1 : index >= 1) ? 71 : 70);
+    }
+  }
+});

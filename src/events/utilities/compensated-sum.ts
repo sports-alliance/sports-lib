@@ -100,17 +100,27 @@ export class WeightedMean {
 
   /** Replay original operands when the approximate terms themselves contain
    * arithmetic, such as a midpoint or proportional overlap. When the input
-   * values are original, a constant series needs no replay of its weights. */
-  roundedExact(visit: VisitExactWeights, exactValues = false): number | null {
+   * values are original, a constant series needs no replay of its weights.
+   * Endpoint scale bounds cancellation in the approximate duration and, for
+   * guarded pairs, both subtractions used in the proportional weight. */
+  roundedExact(visit: VisitExactWeights, exactValues = false, endpointScale = 0): number | null {
     const mean = this.value;
 
     if (mean === null) return null;
 
     if (exactValues && this.minimum === this.maximum) return Math.round(this.minimum);
-    const magnitude = Math.max(Math.abs(this.minimum), Math.abs(this.maximum));
-    const error = 8 * Number.EPSILON * magnitude * (this.count + 1) + 8 * Number.MIN_VALUE * this.count / this.weights.value;
+    const magnitude = Math.max(Math.abs(this.minimum), Math.abs(this.maximum)), weight = this.weights.value;
+    const error = 8 * Number.EPSILON * magnitude * (this.count + 1) + 8 * Number.MIN_VALUE * this.count / weight;
+    // Bound a clock subtraction by the scale of its two original endpoints.
+    // For guarded weights the period is no greater than the approximate
+    // elapsed time, so the two subtraction errors bound the ratio's error.
+    const weightError = 16 * Number.EPSILON * endpointScale * this.count;
+    const lowerWeight = weight - weightError;
+    // The total absolute weight error shifts the mean by at most the value
+    // range times that error, divided by a lower bound for exact weight.
+    const clockError = lowerWeight > 0 ? (this.maximum - this.minimum) * weightError / lowerWeight : Infinity;
     const distance = Math.abs(mean - Math.floor(mean) - 0.5);
 
-    return distance > error ? Math.round(mean) : exactRoundedMean(visit);
+    return distance > error + clockError ? Math.round(mean) : exactRoundedMean(visit);
   }
 }

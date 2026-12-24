@@ -738,3 +738,35 @@ it.each([[140.1, 141], [140.09999999999997, 140], [140.10000000000002, 141]])('u
     }
   }
 });
+
+
+it.each([1, 2])('accounts for cancellation in displaced HR lap overlaps, including guarded pair ratios (%sx period)', factor => {
+  const middle = 1048576;
+
+  const cuts = factor === 1 ? [
+    { start: 1048451.0000000002, end: 1048700.9999999995, side: -1 },
+    { start: 1048451.0000000002, end: 1048700.9999999998, side: 0 },
+    { start: 1048451.0000000002, end: 1048701, side: 1 }
+  ] : [
+    { start: 1048451.0000000002, end: 1048825.9999999995, side: -1 },
+    { start: 1048451, end: 1048826, side: 0 },
+    { start: 1048451.0000000002, end: 1048825.9999999998, side: 1 }
+  ];
+
+  for (const { start, end, side } of cuts) for (const readings of [[120, 100, 162], [162, 100, 120]]) {
+    const a = activity(middle + 2000, readings.map((value, i) => ({ time: [middle - 1000, middle, middle + 1000 * factor][i], value })));
+    const lap = new Lap(new Date(Math.floor(start)), new Date(Math.floor(end)), 1, LapTypes.Manual);
+    setRowBoundsOnClock(0, recordingTimeline(a), lap, { start, end });
+    a.addLap(lap);
+    generate(a);
+    const expected = (readings[0] === 120 ? side >= 0 : side <= 0) ? 121 : 120;
+    const heart = heartRateRecording(a)!;
+
+    expect(heartRateSummary(heart, { start, end }, true).average).toBe(heartRateSummary(heart, { start, end }).average);
+
+    for (const copy of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+      expect(copy.getStat(DataHeartRateAvg.type)?.getValue()).toBe(121);
+      expect(copy.getLaps()[0].getStat(DataHeartRateAvg.type)?.getValue()).toBe(expected);
+    }
+  }
+});

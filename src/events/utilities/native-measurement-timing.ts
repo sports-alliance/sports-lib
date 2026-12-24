@@ -410,7 +410,7 @@ export function nativeIntervalSummary(intervals: readonly NativeMeasurementInter
   visit((value, start, end) => weighted.add(value, shiftRecordingTime(end, -start)));
 
   const roundedAverage = roundAverage ? weighted.roundedExact(add => visit((value, start, end) => add(exactDecimal(value),
-    addExact(exactDecimal(end), exactDecimal(-start)))), true) : undefined;
+    addExact(exactDecimal(end), exactDecimal(-start)))), true, Math.max(Math.abs(range.start), Math.abs(range.end))) : undefined;
 
   return { extrema: weighted.extrema, average: weighted.value, roundedAverage };
 }

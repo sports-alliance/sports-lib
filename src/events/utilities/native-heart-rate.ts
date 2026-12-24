@@ -309,7 +309,7 @@ export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds
 
   if (roundAverage) {
     roundedAverage = average === null ? observed.rounded(add => visit(point => add(point.value!, 1), () => undefined)) :
-      weighted.roundedExact(add => visit(() => undefined, (point, previous, left, right) => addExactPairWeight(add, point, previous, left, right)));
+      weighted.roundedExact(add => visit(() => undefined, (point, previous, left, right) => addExactPairWeight(add, point, previous, left, right)), false, prefix[prefix.length - 1]);
   }
 
   return { extrema: minimum <= maximum ? [minimum, maximum] : [], average: average ?? observed.value, roundedAverage };

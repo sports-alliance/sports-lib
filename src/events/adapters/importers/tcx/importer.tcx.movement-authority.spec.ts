@@ -988,3 +988,27 @@ it('permits a located pause on a Distance-only import that never created sensor 
   expect(a.getStat(DataStrokeRateMax.type)).toBeUndefined();
   expect(a.getLaps()[0].getStat(DataStrokeRateMax.type)).toBeUndefined();
 });
+
+
+it.each([false, true])('retires a generated pace unit when its immediate parent is deliberately removed (supplied unit=%s)', supplied => {
+  const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Running, new Creator('synthetic'));
+  a.addStat(new DataSpeedAvg(2.5));
+  a.recalculate();
+  const unit = a.getStat<number>(DataPaceAvgMinutesPerMile.type)!;
+  const previous = unit.getValue();
+
+  if (supplied) a.addStat(new DataPaceAvgMinutesPerMile(previous));
+  a.removeStat(DataPaceAvg.type);
+  const pending = EventImporterJSON.getActivityFromJSON(a.toJSON());
+
+  if (!(pending instanceof Activity)) throw new Error('Expected native activity');
+  expect(pending.getStat(DataPaceAvg.type)).toBeUndefined();
+  expect(pending.getStat(DataPaceAvgMinutesPerMile.type)?.getValue()).toBe(supplied ? previous : undefined);
+  pending.removeStat(DataSpeedAvg.type);
+  pending.recalculate();
+  expect(pending.getStat(DataPaceAvgMinutesPerMile.type)?.getValue()).toBe(supplied ? previous : undefined);
+  pending.editAndRecalculate(() => pending.addStat(new DataSpeedAvg(2.5)));
+  expect(pending.getStat(DataPaceAvg.type)?.getValue()).toBe(400);
+  expect(pending.getStat(DataPaceAvgMinutesPerMile.type)?.getValue()).toBe(previous);
+  expect(isGeneratedStat(pending, DataPaceAvgMinutesPerMile.type)).toBe(!supplied);
+});

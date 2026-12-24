@@ -14,7 +14,7 @@ import { DataSWOLF50m } from '../data/data.swolf-50m';
 import { DynamicDataLoader } from '../data/data.store';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
 import { retireSpeedDerivedStats } from '../stats/speed-derived-stats';
-import { generatedStatOwnership, isGeneratedStat, removeGeneratedStat } from '../stats/generated-stat-ownership';
+import { generatedStatOwnership, isGeneratedStat, isGeneratingStats, removeGeneratedStat } from '../stats/generated-stat-ownership';
 
 export const movementFamilies = [DataDistance.type, DataGNSSDistance.type, DataSpeed.type];
 const movementStreamFamily = new Map<string, string>();
@@ -127,10 +127,11 @@ export function retireGeneratedSummaryDependents(target: StatsClassInterface, so
   }
 }
 
-/** A consumer can withdraw an attached independent parent before a later
- * calculation or save. An already missing parent supplies no such evidence. */
+/** A consumer can withdraw an attached parent before a later calculation or
+ * save. An already missing parent or internal generated cleanup supplies no
+ * such evidence. */
 export function retireWithdrawnSummaryDependents(target: StatsClassInterface, type: string, lap = false): void {
-  if (!target.getStat(type) || isGeneratedStat(target, type)) return;
+  if (!target.getStat(type) || isGeneratedStat(target, type) && isGeneratingStats(target)) return;
   const rateType = lap ? (target.getStat(DataStrokeRateAvg.type) ?? lapStrokeRateFallback(target))?.getType() : DataStrokeRateAvg.type;
 
   retireGeneratedSummaryDependents(target, type, rateType);

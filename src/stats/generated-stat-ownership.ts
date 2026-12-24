@@ -28,6 +28,12 @@ export function withGeneratedStats<T>(targets: readonly StatsClassInterface[], g
   }
 }
 
+/** Library generation and retirement must not look like a consumer withdrawing
+ * an existing generated parent. */
+export function isGeneratingStats(target: StatsClassInterface): boolean {
+  return generating.has(target);
+}
+
 export function generatedStatOwnership(target: StatsClassInterface): ReadonlyMap<string, GeneratedStat> | undefined {
   return generated.get(target);
 }
@@ -71,7 +77,11 @@ export function isGeneratedStat(target: StatsClassInterface, type: string): bool
 export function removeGeneratedStat(target: StatsClassInterface, type: string): boolean {
   const owned = isGeneratedStat(target, type);
 
-  if (owned) target.removeStat(type);
+  if (owned) {
+    if (isGeneratingStats(target)) target.removeStat(type);
+    else withGeneratedStats([target], () => target.removeStat(type));
+  }
+
   forgetGeneratedStat(target, type);
 
   return owned;

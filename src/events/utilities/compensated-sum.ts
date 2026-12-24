@@ -95,17 +95,18 @@ export class WeightedMean {
    * accumulation of the centered products and weights, including subnormal
    * arithmetic. Values near the boundary are decided by exact arithmetic. */
   rounded(visit: VisitWeights): number | null {
-    if (this.count && this.minimum === this.maximum && this.weights.value > 0) return Math.round(this.minimum);
-
-    return this.roundedExact(add => visit((value, weight) => add(exactDecimal(value), exactDecimal(weight))));
+    return this.roundedExact(add => visit((value, weight) => add(exactDecimal(value), exactDecimal(weight))), true);
   }
 
   /** Replay original operands when the approximate terms themselves contain
-   * arithmetic, such as a midpoint or proportional overlap. */
-  roundedExact(visit: VisitExactWeights): number | null {
+   * arithmetic, such as a midpoint or proportional overlap. When the input
+   * values are original, a constant series needs no replay of its weights. */
+  roundedExact(visit: VisitExactWeights, exactValues = false): number | null {
     const mean = this.value;
 
     if (mean === null) return null;
+
+    if (exactValues && this.minimum === this.maximum) return Math.round(this.minimum);
     const magnitude = Math.max(Math.abs(this.minimum), Math.abs(this.maximum));
     const error = 8 * Number.EPSILON * magnitude * (this.count + 1) + 8 * Number.MIN_VALUE * this.count / this.weights.value;
     const distance = Math.abs(mean - Math.floor(mean) - 0.5);

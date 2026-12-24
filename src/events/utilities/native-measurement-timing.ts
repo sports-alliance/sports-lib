@@ -7,7 +7,7 @@ import type { NativeSample, NativeTimingEvidence } from '../../streams/native-st
 import type { NativeStreamInterface } from '../../streams/stream.interface';
 import type { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { shiftRecordingTime } from '../../streams/recording-clock';
+import { addExact, exactDecimal, shiftRecordingTime } from '../../streams/recording-clock';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
@@ -398,18 +398,21 @@ export function nativeClosingObservation(timing: NativeMeasurementTiming, interv
 export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow, eligible?: (value: number) => boolean, roundAverage = false) {
   const weighted = new WeightedMean();
 
-  const visit = (add: (value: number, weight: number) => void) => {
+  const visit = (add: (value: number, start: number, end: number) => void) => {
     for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
       const interval = intervals[index], value = interval.sample.value!;
-      const overlap = shiftRecordingTime(Math.min(interval.end, range.end), -Math.max(interval.start, range.start));
+      const start = Math.max(interval.start, range.start), end = Math.min(interval.end, range.end);
 
-      if (overlap > 0 && (!eligible || eligible(value))) add(value, overlap);
+      if (end > start && (!eligible || eligible(value))) add(value, start, end);
     }
   };
 
-  visit((value, overlap) => weighted.add(value, overlap));
+  visit((value, start, end) => weighted.add(value, shiftRecordingTime(end, -start)));
 
-  return { extrema: weighted.extrema, average: weighted.value, roundedAverage: roundAverage ? weighted.rounded(visit) : undefined };
+  const roundedAverage = roundAverage ? weighted.roundedExact(add => visit((value, start, end) => add(exactDecimal(value),
+    addExact(exactDecimal(end), exactDecimal(-start)))), true) : undefined;
+
+  return { extrema: weighted.extrema, average: weighted.value, roundedAverage };
 }
 
 /** Eligible original point extrema and actual interval overlap share the

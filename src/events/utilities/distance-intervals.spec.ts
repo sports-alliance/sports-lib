@@ -1,6 +1,6 @@
 import { Activity } from '../../activities/activity';
 import { ActivityTypes } from '../../activities/activity.types';
-import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
+import { recordingTimeline, setRecordingTimeline, setRowBoundsOnClock } from '../../activities/activity-recording-timeline';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { Creator } from '../../creators/creator';
 import { Stream, StreamIntervalSupport } from '../../streams/stream';
@@ -1145,4 +1145,43 @@ it('does not replay the weights of an unambiguous or constant rounded mean', () 
   expect(ordinary.rounded(replay)).toBe(74);
   expect(constant.rounded(replay)).toBe(61);
   expect(replay).not.toHaveBeenCalled();
+});
+
+
+it.each([
+  ['Cadence', ActivityTypes.Cycling], ['Stroke Rate', ActivityTypes.Rowing], ['Heart Rate', ActivityTypes.Swimming]
+] as const)('rounds %s using the exact clipped endpoints at adjacent representable lap boundaries', (type, sport) => {
+  const clips = [
+    { start: 124.99999999999999, end: 1875, earlier: true, later: false },
+    { start: 125, end: 1875, earlier: true, later: true },
+    { start: 125.00000000000001, end: 1875, earlier: false, later: true },
+    { start: 125, end: 1874.9999999999998, earlier: true, later: false },
+    { start: 125, end: 1875.0000000000002, earlier: false, later: true }
+  ];
+
+  for (const { start, end, earlier, later } of clips) for (const reverse of [false, true]) for (const direction of ['starting', 'ending'] as const) {
+    const activity = new Activity(new Date(0), new Date(2000), sport, new Creator('synthetic'));
+    const lap = new Lap(new Date(Math.floor(start)), new Date(Math.floor(end)), 1, LapTypes.Manual);
+    setRowBoundsOnClock(0, recordingTimeline(activity), lap, { start, end });
+    activity.addLap(lap);
+    const pool = type === 'Heart Rate';
+
+    const stream = Stream.fromSamples(type, [61, 60].map((value, i) => ({
+      time: i * 1000 + (direction === 'ending' ? 1000 : 0), value: reverse ? 121 - value : value,
+      origin: pool ? 'calculated' as const : 'recorded' as const,
+      evidence: { sourceRecordId: i, interval: { direction, durationMs: 1000 } }
+    })), pool ? { sourceId: 'fit:length' } : undefined);
+
+    activity.addStream(stream);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+
+    for (const copy of [activity, activity.clone(), EventImporterJSON.getActivityFromJSON(activity.toJSON())]) {
+      expect(copy.getStat<number>(`Average ${type}`)?.getValue()).toBe(61);
+      expect(copy.getLaps()[0].getStat<number>(`Average ${type}`)?.getValue()).toBe((reverse ? later : earlier) ? 61 : 60);
+      const retained = copy.getStream(type);
+
+      if (!isNativeStream(retained)) throw new Error('Expected native rate recording');
+      expect(retained.getSamples()).toEqual(stream.getSamples());
+    }
+  }
 });

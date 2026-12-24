@@ -1,6 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
-import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoints } from '../../activities/active-recording-timeline';
 import { DataSpeed } from '../../data/data.speed';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataStrokeRate } from '../../data/data.stroke-rate';
@@ -209,17 +209,19 @@ function observationTerminal(end: number, timing?: NativeTimingEvidence): number
 /** Point evidence can survive a crop to a source endpoint or a timer resume
  * even when the retained recording has no positive-duration segment there. */
 function observedPointEligibility(active: readonly RecordingWindow[], terminal: number, timing: NativeTimingEvidence | undefined,
-  breaks: readonly RecordingWindow[], extents: ReadonlyMap<string | number, RecordingWindow>): (point: TimingPoint) => boolean {
+  retainedEndpoints: ReadonlySet<number>, extents: ReadonlyMap<string | number, RecordingWindow>): (point: TimingPoint) => boolean {
   const bounds = timing?.activityBounds, interiors = recordingGapInteriors(timing?.discontinuities ?? []);
 
   return ({ time, sample }) => {
     const id = sample.evidence?.segmentId, extent = id === undefined ? undefined : extents.get(id);
+    const retainedTerminal = time === terminal && retainedEndpoints.has(time);
 
     if (bounds && (time < bounds.start || time > bounds.end) || extent && (time < extent.start || time > extent.end) ||
-      !activeObservation(time, active, terminal) || inRecordingGapInterior(interiors, time)) return false;
-    const gap = breaks[firstOverlappingSegment(breaks, time)];
+      (!retainedTerminal && !activeObservation(time, active, terminal)) || inRecordingGapInterior(interiors, time)) return false;
+    const gap = interiors.ranges[firstOverlappingSegment(interiors.ranges, time)];
 
-    // A real terminal is observable even at the edge of an alignment gap.
+    // Original touching gaps keep their own boundaries for observations.
+    // Only a real terminal may close a gap on its stopped side.
     return time === terminal || !gap || gap.start !== time;
   };
 }
@@ -296,8 +298,9 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   }
 
   const legacyPeriod = hasNativeRecording(stream) ? undefined : 1000;
-  const terminal = midpoint ? observationTerminal(recordingTimeline(activity).end, timing) : undefined;
-  const pointAvailable = terminal === undefined ? undefined : observedPointEligibility(active, terminal, timing, mergedBreaks, extents);
+  const midpointBounds = midpoint ? recordingTimeline(activity) : undefined;
+  const terminal = midpointBounds ? observationTerminal(midpointBounds.end, timing) : undefined;
+  const pointAvailable = terminal === undefined ? undefined : observedPointEligibility(active, terminal, timing, retainedTimerEndpoints(activity, midpointBounds), extents);
   const clock = timing?.acquisitionClock;
   const verifiedNumerator = clock?.verified ? clock.periodNumeratorMs : legacyPeriod;
   const verifiedDenominator = clock?.verified ? clock.periodDenominator : 1;

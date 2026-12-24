@@ -1496,6 +1496,44 @@ it.each(['Temperature', 'Absolute Pressure'])('keeps an eligible %s terminal aft
 });
 
 
+it.each(['Temperature', 'Absolute Pressure'])('distinguishes an ordinary stopped %s point from a retained source terminal', type => {
+  const base = type === 'Temperature' ? 0 : 950;
+  const make = (length: number) => new Activity(new Date(0), new Date(length), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  const ordinary = make(6000);
+  ordinary.setAllEvents([new DataStopEvent(3), new DataStartEvent(3.5)]);
+  ordinary.addStream(Stream.fromSamples(type, [40, 10, 20].map((value, i) => ({ time: 3000 + i * 1000, value: base + value }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(ordinary);
+  ordinary.cropPrecise({ start: 3000, end: 5000 });
+  const shifted = make(8000);
+  shifted.transferStreamsFrom(ordinary, { alignment: { offsetMs: 1000.125 } });
+  shifted.recalculate();
+  expect(shifted.getStat('Average ' + type)?.getValue()).toBe(base + 15);
+  expect(shifted.getStat('Minimum ' + type)?.getValue()).toBe(base + 10);
+  expect(shifted.getStat('Maximum ' + type)?.getValue()).toBe(base + 20);
+
+  const donor = make(2000);
+  donor.addStream(Stream.fromSamples(type, [10, 20, 40].map((value, i) => ({ time: i * 1000, value: base + value }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+
+  for (const resume of [false, true]) {
+    const receiver = make(5000);
+    receiver.setAllEvents(resume ? [new DataStopEvent(2.25), new DataStartEvent(3)] : [new DataStopEvent(3), new DataStartEvent(3.5)]);
+    receiver.transferStreamsFrom(donor, { alignment: { offsetMs: 1000 } });
+    receiver.recalculate();
+    receiver.cropPrecise(resume ? { start: 1000, end: 3000 } : { start: 3000, end: 5000 });
+    const onward = make(8000);
+    onward.transferStreamsFrom(receiver, { alignment: { offsetMs: 1250.25 } });
+    onward.recalculate();
+
+    for (const activity of [receiver, EventImporterJSON.getActivityFromJSON(receiver.toJSON()), onward]) {
+      expect(activity.getStat('Average ' + type)?.getValue()).toBe(base + (resume ? 15 : 40));
+      expect(activity.getStat('Minimum ' + type)?.getValue()).toBe(base + (resume ? 10 : 40));
+      expect(activity.getStat('Maximum ' + type)?.getValue()).toBe(base + 40);
+    }
+  }
+});
+
+
 it('rejects malformed pending timer support before reopening detached native rate summaries', () => {
   const a = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('synthetic'));
   a.addLap(new Lap(new Date(0), new Date(3000), 1, LapTypes.Manual));

@@ -38,7 +38,8 @@ import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
-import { altitudeSummaryTargets, detachedNativeSummaries, nativePointSummaryDependencies } from '../events/utilities/stream-summary-policies';
+import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, nativePointSummaryDependencies, needsAltitudeProfile } from '../events/utilities/stream-summary-policies';
+import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
@@ -84,6 +85,7 @@ interface ActivityState {
   movement?: MovementOwnership;
   summaryOnlySpeed?: true;
   gradeAdjustmentSource?: 'terrain' | 'supplied';
+  altitudeSummarySource?: AltitudeSummarySource;
   powerRollingTails?: RollingTailEvidence;
   paceRollingTails?: RollingTailEvidence;
   paceOmittedInputs?: readonly string[];
@@ -326,6 +328,17 @@ export function hasStaleCalculations(activity: ActivityInterface): boolean {
 
 export function hasStaleEventCalculations(event: EventInterface): boolean {
   return !!eventStale.get(event) || event.getActivities().some(hasStaleCalculations);
+}
+
+/** Reproducing an altitude profile requires its retained summary source. */
+export function unavailableAltitudeSummarySource(activity: ActivityInterface): string | undefined {
+  const source = states.get(activity)?.altitudeSummarySource;
+
+  return source && missingAltitudeSummarySource(source, new Set(activity.getAllStreams().map(stream => stream.type)));
+}
+
+export function recordAltitudeSummarySource(activity: ActivityInterface, source?: AltitudeSummarySource): void {
+  state(activity).altitudeSummarySource = source;
 }
 
 /** Whether the current attached stream is owned by library generation. */
@@ -761,6 +774,37 @@ interface InvalidationOptions {
   durationKeys?: TimerSupportChange['duration'];
 }
 
+/** Refresh only the actual altitude summary source and its path dependency. */
+function updateAltitudeSummaryDependencies(activity: ActivityInterface, owner: ActivityState, attached: ReadonlySet<string>,
+  sourceChanges: ReadonlySet<string>, affected: Set<string>, timingChanged: boolean): boolean {
+  const altitudeSource = owner.altitudeSummarySource;
+  const omittedAltitude = missingAltitudeSummarySource(altitudeSource, attached);
+
+  const generatedAltitudeProfile = altitudeSource !== 'supplied-smooth' && (altitudeSource !== undefined || owner.generatedStreams.has(DataAltitudeSmooth.type) ||
+    attached.has(DataAltitude.type) && !attached.has(DataAltitudeSmooth.type) && !!activity.parseOptions?.streams?.smooth?.altitudeSmooth);
+
+  const suppliedSmooth = sourceChanges.has(DataAltitudeSmooth.type) && attached.has(DataAltitudeSmooth.type);
+
+  const withdrewHeights = altitudeSource !== 'supplied-smooth' && (sourceChanges.has(DataAltitude.type) || sourceChanges.has(DataAltitudeSmooth.type)) &&
+    !attached.has(DataAltitude.type) && (!attached.has(DataAltitudeSmooth.type) || owner.generatedStreams.has(DataAltitudeSmooth.type));
+
+  const withdrewSmoothing = sourceChanges.has(DataAltitudeSmooth.type) && !attached.has(DataAltitudeSmooth.type) && !activity.parseOptions?.streams?.smooth?.altitudeSmooth;
+
+  const sourceInputs = altitudeSource ? altitudeSummarySourceInputs(altitudeSource) : [];
+  const withdrewSource = sourceInputs.some(type => sourceChanges.has(type) && !attached.has(type));
+  const editedSource = sourceInputs.some(type => sourceChanges.has(type));
+
+  if (suppliedSmooth || withdrewHeights || withdrewSmoothing || withdrewSource || currentEdit()?.clearedStreams) owner.altitudeSummarySource = undefined;
+  const pathChanged = affected.has(DataDistance.type) && (!omittedAltitude || editedSource);
+
+  if (generatedAltitudeProfile && pathChanged) for (const type of altitudeSummaryTargets) affected.add(type);
+
+  if (owner.altitudeSummarySource === 'supplied-smooth' && !timingChanged && !sourceChanges.has(DataAltitudeSmooth.type))
+    for (const type of altitudeSummaryTargets) affected.delete(type);
+
+  return editedSource || sourceChanges.has(DataAltitudeSmooth.type) || altitudeSource !== 'supplied-smooth' && sourceChanges.has(DataAltitude.type);
+}
+
 function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, { clearSharedFill = false, before, sourceChanges = changes, durationKeys }: InvalidationOptions = {}): void {
   if (!changes.size) return;
   const owner = state(activity);
@@ -769,28 +813,13 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const timingChanged = changes.has(DataTimerTime.type);
 
   if (timingChanged && movement.missing) throw new RangeError(movement.missing);
-  const detachedSummaries = detachedNativeSummaries(activity, attached, sourceChanges);
-
-  if (timingChanged && detachedSummaries.size) {
-    const changedSections = durationKeys && changedRecordingSections(...durationKeys);
-    const clock = recordingTimeline(activity);
-
-    for (const [target, fields] of detachedSummaries) {
-      const bounds = target === activity ? clock : recordingRowBounds(activity, target, clock);
-
-      if (!changedSections || changedSections.some(section => section.start < bounds.end && section.end > bounds.start))
-        throw new RangeError(`Changing native summary support requires the original ${fields.values().next().value} recording`);
-    }
-  }
 
   const retainMovement = movement.families.flatMap(item => item.retain ? [item.family] : []);
   const separateMovingTime = owner.movement?.sources?.has(DataMovingTime.type);
   const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]), supportsRunningPaceTrainingStressScore(activity.type));
 
-  const generatedAltitudeProfile = owner.generatedStreams.has(DataAltitudeSmooth.type) ||
-    attached.has(DataAltitude.type) && !attached.has(DataAltitudeSmooth.type) && !!activity.parseOptions?.streams?.smooth?.altitudeSmooth;
-
-  if (generatedAltitudeProfile && affected.types.has(DataDistance.type)) for (const type of altitudeSummaryTargets) affected.types.add(type);
+  const altitudeInputEdited = updateAltitudeSummaryDependencies(activity, owner, attached, sourceChanges, affected.types, timingChanged);
+  const detachedSummaries = detachedNativeSummaries(activity, attached, sourceChanges, owner.altitudeSummarySource);
 
   const inputChanges = timingChanged ? new Set([...sourceChanges].filter(type => type !== DataTimerTime.type)) : sourceChanges;
   let inputAffected: ReadonlySet<string> = affected.types;
@@ -820,6 +849,24 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
       !hasDistance && distanceInputs.some(type => sourceChanges.has(type) && !attached.has(type));
 
     if ((!hasAltitude || !hasDistance) && !disposingInput) throw new RangeError('Changing terrain support requires the original altitude and distance recording');
+  }
+
+  if (timingChanged && detachedSummaries.size) {
+    const changedSections = durationKeys && changedRecordingSections(...durationKeys);
+    const clock = recordingTimeline(activity);
+
+    for (const [target, fields] of detachedSummaries) {
+      const bounds = target === activity ? clock : recordingRowBounds(activity, target, clock);
+
+      if (!changedSections || changedSections.some(section => section.start < bounds.end && section.end > bounds.start))
+        throw new RangeError(`Changing native summary support requires the original ${fields.values().next().value} recording`);
+    }
+  }
+
+  if ((!timingChanged || altitudeInputEdited) && owner.altitudeSummarySource) {
+    for (const fields of detachedSummaries.values()) for (const [type, source] of fields) {
+      if (altitudeSummaryTargets.includes(type) && affected.types.has(type)) throw new RangeError(`Changing altitude support requires the original ${source} recording`);
+    }
   }
 
   // Keep the historical intervals until actual receiving speed and grade
@@ -905,7 +952,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 /** Retire only affected generated point summaries, with an atomic missing
  * source guard even when the effective active duration has not changed. */
 function invalidateObservedSummaryEndpoints(activity: ActivityInterface, points: readonly number[], changed: ReadonlySet<string>): void {
-  const dependencies = nativePointSummaryDependencies(activity, points, changed);
+  const prior = states.get(activity);
+  const dependencies = nativePointSummaryDependencies(activity, points, changed, prior?.altitudeSummarySource, prior?.generatedStreams.has(DataAltitudeSmooth.type));
   const available = new Set(activity.getAllStreams().map(stream => stream.type));
 
   for (const fields of dependencies.values()) for (const source of fields.values()) {
@@ -913,6 +961,7 @@ function invalidateObservedSummaryEndpoints(activity: ActivityInterface, points:
   }
 
   if (!dependencies.size) return;
+
   const owner = state(activity), events = parents(activity);
 
   for (const [target, fields] of dependencies) for (const type of fields.keys()) {
@@ -1057,7 +1106,9 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const paceOmissions = omittedPaceInputs(source);
   const boundary = prior?.heartRateBoundary;
   const powerEvidence = currentRollingEvidence(source, 'power', prior), paceEvidence = currentRollingEvidence(source, 'pace', prior);
-  const adjustmentSource = currentGradeAdjustmentSource(source);
+  const adjustmentSource = currentGradeAdjustmentSource(source), altitudeSummarySource = prior?.altitudeSummarySource;
+  const altitudeMissing = unavailableAltitudeSummarySource(source);
+  const requiresAltitude = altitudeMissing && (source.hasStreamData(DataAltitude.type) || source.hasStreamData(DataAltitudeSmooth.type));
   const sourceClock = recordingTimeline(source);
   const clipped = !!transform?.targetBounds || !!transform?.window && (transform.window.start !== sourceClock.start || transform.window.end !== sourceClock.end);
   const movement = prior?.movement && { ...prior.movement, counter: prior.movement.counter && { ...prior.movement.counter, retained: clipped ? true as const : prior.movement.counter.retained } };
@@ -1091,6 +1142,8 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
   const restore = (target: ActivityInterface, terminal: number, clone: boolean) => {
     if (!clone && pending) throw new RangeError(pending);
+
+    if (!clone && requiresAltitude && needsAltitudeProfile(target)) throw new RangeError(`Changing altitude support requires the original ${altitudeMissing} recording`);
     const owner = state(target);
     retainInstructions(target, clone);
     rememberPaceOmissions(owner, missingPaceInputs(target, paceOmissions));
@@ -1098,6 +1151,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     const incomingGenerated = new Set(streams.filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated, refreshFamilies, { wholeTransfer, movingSource: movingSource?.kind === 'recording' ? movingSource.source : undefined });
     owner.generatedStreams = incomingGenerated;
+    owner.altitudeSummarySource = altitudeSummarySource;
 
     if (clone || source === target || [...incomingGenerated].some(isGradeAdjustedOutput)) owner.gradeAdjustmentSource = adjustmentSource;
     else if (streams.some(stream => stream.type === DataGradeAdjustedSpeed.type) || owner.gradeAdjustmentSource && !hasRecordingDerivedAdjustment(target, owner)) owner.gradeAdjustmentSource = undefined;
@@ -1668,6 +1722,8 @@ export interface ActivityCalculationStateJSON {
   appliedPaceFallbacks?: boolean;
   /** Grade source used by the retained library-generated adjusted outputs. */
   gradeAdjustmentSource?: 'terrain' | 'supplied';
+  /** Independent smooth heights or original path used for generated altitude summaries. */
+  altitudeSummarySource?: 'counter' | 'coordinates' | 'supplied-smooth';
   /** Original file had independent lap speed summaries and no movement stream. */
   summaryOnlySpeed?: true;
   /** Independent recording sources of current generated movement results. */
@@ -1706,6 +1762,9 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   const adjustmentSource = currentGradeAdjustmentSource(activity);
 
   if (adjustmentSource) json.gradeAdjustmentSource = adjustmentSource;
+
+  if (owner.altitudeSummarySource && (owner.stale || owner.generatedStreams.has(DataAltitudeSmooth.type) || hasGeneratedAltitudeSummary(activity)))
+    json.altitudeSummarySource = owner.altitudeSummarySource;
 
   if (owner.summaryOnlySpeed) json.summaryOnlySpeed = true;
   const independent = declaredIndependentInputs(ownership);
@@ -1865,6 +1924,18 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   // pending timer association. Restoring its old value can resolve that change.
   owner.stale = json.stale && (json.appliedPaceFallbacks === undefined || json.changed.length > 0);
   owner.changed = new Set(json.changed);
+
+  if (json.altitudeSummarySource && (json.altitudeSummarySource === 'supplied-smooth' && json.generatedStreams.includes(DataAltitudeSmooth.type) ||
+    !json.stale && !json.generatedStreams.includes(DataAltitudeSmooth.type) && !hasGeneratedAltitudeSummary(activity)))
+    throw new RangeError('Invalid native altitude summary source');
+
+  // Earlier complete documents can establish supplied-smooth authority from
+  // the existing original stream and generated-summary witnesses. An already
+  // detached historical payload cannot establish which altitude source it used.
+  const originalSmooth = !json.stale && !json.generatedStreams.includes(DataAltitudeSmooth.type) &&
+    streams?.some(stream => stream.type === DataAltitudeSmooth.type && stream.role === undefined) && hasGeneratedAltitudeSummary(activity);
+
+  owner.altitudeSummarySource = json.altitudeSummarySource ?? (originalSmooth ? 'supplied-smooth' : undefined);
   recordTimerCalculation(activity, json.pendingTimerSupport ?? activityTimerSupportKey(activity));
   const available = restoreGeneratedActivityStreamOwnership(activity, json.generatedStreams, summaryOnly);
 

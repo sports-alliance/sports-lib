@@ -619,7 +619,9 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
 
   recordGeographicCalculation(activity, policy, outputs);
   const steps = captureDistance && !lengthDerived ? useGeography ? geometry?.steps : counter?.steps : undefined;
-  const distance = steps ? { steps, bounds: range, geographic: useGeography || geographicDistance } : null;
+
+  const distance: NativeDistanceRecording | null = steps ? { steps, bounds: range, geographic: useGeography || geographicDistance,
+    pathSource: useGeography ? 'coordinates' : 'counter' } : null;
 
   return { geography: !!latitude || !!longitude, speed: retainSpeed || !!recordedDistance || nativeSpeed && !!geometry, distance, rateSupported };
 }

@@ -7,6 +7,7 @@ import { Stream, StreamIntervalSupport } from '../../streams/stream';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { isNativeStream } from '../../streams/stream-views';
 import { DataDuration } from '../../data/data.duration';
+import { DataDistance } from '../../data/data.distance';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { DataStartEvent } from '../../data/data.start-event';
@@ -1641,18 +1642,19 @@ it('filters native altitude by the nearest observed second within active section
   if (!(detached instanceof Activity)) throw new Error('Expected native activity');
   const before = detached.toJSON();
 
-  expect(() => detached.editAndRecalculate(() => detached.setAllEvents([]))).toThrow('original Altitude Smooth recording');
+  expect(() => detached.editAndRecalculate(() => detached.setAllEvents([]))).toThrow('original Altitude recording');
   expect(detached.toJSON()).toEqual(before);
 });
 
 
-it.each([false, true])('uses an isolated retained restart height without joining its earlier section (smooth=%s)', smooth => {
+it.each([[false, false], [true, false], [false, true], [true, true]])('uses an isolated retained restart height without joining its earlier section (smooth=%s, interval=%s)', (smooth, explicit) => {
   const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({
     generateUnitStreams: false, streams: { smooth: { altitudeSmooth: smooth, grade: false, gradeSmooth: false } }
   }));
 
   a.setAllEvents([new DataStopEvent(1.25), new DataStartEvent(2)]);
-  a.addStream(Stream.fromSamples('Altitude', [10, 20, 40].map((value, i) => ({ time: i * 1000, value }))));
+  a.addStream(Stream.fromSamples('Altitude', [10, 20, 40].map((value, i) => ({ time: i * 1000, value,
+    evidence: explicit && i === 2 ? { interval: { direction: 'ending' as const, durationMs: 1000 } } : undefined }))));
   ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
   a.cropPrecise({ start: 0, end: 2000 });
 
@@ -1668,6 +1670,59 @@ it.each([false, true])('uses an isolated retained restart height without joining
   expect(reopened.getStat('End Altitude')?.getValue()).toBe(smooth ? 15 : 20);
   expect(reopened.getStat('Maximum Altitude')?.getValue()).toBe(smooth ? 15 : 20);
   expect(reopened.getStat('Ascent')?.getValue()).toBe(smooth ? 5 : 10);
+});
+
+
+it.each(['counter', 'supplied-smooth'] as const)('preserves the altitude summary source through selection and rejects affected edits (%s)', source => {
+  const a = new Activity(new Date(0), new Date(6000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({
+    generateUnitStreams: false, streams: { smooth: { altitudeSmooth: true, grade: false, gradeSmooth: false } }
+  }));
+
+  const rows = (values: number[]) => values.map((value, i) => ({ time: i * 1000, value }));
+  a.addStream(Stream.fromSamples('Altitude', rows([10, 20, 22, 90, 95, 92, 81])));
+  a.addStream(Stream.fromSamples('Temperature', rows([15, 15, 15, 15, 15, 15, 15])));
+  a.addStream(Stream.fromSamples('Speed', rows([3, 3, 3, 3, 3, 3, 3])));
+  a.addStat(new DataDistance(15));
+  a.addStat(new DataMovingTime(6));
+
+  if (source === 'counter') a.addStream(Stream.fromSamples('Distance', rows([100, 103, 106, 0, 3, 6, 9])));
+  else a.addStream(Stream.fromSamples('Altitude Smooth', rows([100, 110, 120, 130, 140, 150, 160])));
+  a.setAllEvents([new DataStopEvent(2.5), new DataStartEvent(3)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  const wire = a.toJSON();
+  expect(wire.recording?.calculationState?.altitudeSummarySource).toBe(source);
+  const types = ['Altitude', 'Temperature', 'Speed', ...(source === 'counter' ? ['Altitude Smooth'] : [])];
+  const selected = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: types } }));
+  const reopened = EventImporterJSON.getActivityFromJSON(selected.toJSON());
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  const temperature = reopened.getStream('Temperature');
+
+  if (!(temperature instanceof Stream)) throw new Error('Expected native temperature');
+  const average = reopened.getStat('Average Altitude');
+
+  reopened.editAndRecalculate(() => temperature.updateSample(temperature.getSamples()[0].id, 18));
+  expect(reopened.getStat('Average Altitude')).toBe(average);
+  expect(reopened.getStat('Maximum Temperature')?.getValue()).toBe(18);
+  const before = reopened.toJSON();
+
+  expect(() => reopened.editAndRecalculate(() => reopened.setAllEvents([]))).toThrow(source === 'counter' ? 'original Distance recording' : 'original Altitude Smooth recording');
+  expect(reopened.toJSON()).toEqual(before);
+
+  if (source === 'supplied-smooth') {
+    delete wire.recording!.calculationState!.altitudeSummarySource;
+    const historical = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: types } }));
+
+    if (!(historical instanceof Activity)) throw new Error('Expected native activity');
+    const saved = historical.toJSON();
+
+    expect(() => historical.editAndRecalculate(() => historical.setAllEvents([]))).toThrow('original Altitude Smooth recording');
+    expect(historical.toJSON()).toEqual(saved);
+  }
+
+  Object.assign(wire.recording!.calculationState!, { altitudeSummarySource: 'wrong' });
+
+  expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native altitude summary source');
 });
 
 

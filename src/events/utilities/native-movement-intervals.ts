@@ -257,6 +257,8 @@ export interface NativeDistanceRecording {
   steps: readonly MovementStep[];
   bounds: RecordingWindow;
   geographic: boolean;
+  /** Original path used for a captured movement profile. */
+  pathSource?: 'counter' | 'coordinates';
   lengthDerived?: boolean;
 }
 

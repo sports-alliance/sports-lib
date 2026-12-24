@@ -4,6 +4,8 @@ import { recordingTimeline } from '../../activities/activity-recording-timeline'
 import { DataAltitude } from '../../data/data.altitude';
 import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
 import { DataDistance } from '../../data/data.distance';
+import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { hasNativeRecording } from '../../streams/stream-views';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { smoothTerrainAltitude } from './distance-intervals';
@@ -17,7 +19,20 @@ interface HeightObservation {
   value: number;
 }
 
+export type AltitudeSummarySource = NonNullable<NativeDistanceRecording['pathSource']> | 'supplied-smooth';
+
+export function altitudeSummarySourceInputs(source: AltitudeSummarySource): readonly string[] {
+  if (source === 'supplied-smooth') return [DataAltitudeSmooth.type];
+
+  return source === 'counter' ? [DataDistance.type] : [DataLatitudeDegrees.type, DataLongitudeDegrees.type];
+}
+
+export function missingAltitudeSummarySource(source: AltitudeSummarySource | undefined, attached: ReadonlySet<string>): string | undefined {
+  return source && altitudeSummarySourceInputs(source).find(type => !attached.has(type));
+}
+
 export interface NativeAltitudeProfile {
+  summarySource?: AltitudeSummarySource;
   type: string;
   sections: HeightObservation[][];
   observations: HeightObservation[];
@@ -102,7 +117,8 @@ export function nativeAltitudeProfile(activity: ActivityInterface, generatedSmoo
 
   flush();
 
-  return { type: smooth?.type ?? source.type, sections, observations: sections.flat() };
+  return { type: smooth?.type ?? source.type, sections, observations: sections.flat(),
+    summarySource: generatedSmooth ? distance?.pathSource ?? (legacyDistance ? 'counter' : undefined) : smooth ? 'supplied-smooth' : undefined };
 }
 
 /** Clip selected height observations on the original clock. */

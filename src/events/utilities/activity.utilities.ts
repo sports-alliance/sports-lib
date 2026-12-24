@@ -325,7 +325,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile } from './stream-summary-policies';
 import { altitudeSummaryWithin, nativeAltitudeProfile, type NativeAltitudeProfile } from './native-altitude';
@@ -1060,7 +1060,8 @@ export class ActivityUtilities {
     const geographicPolicy = prepareGeographicCalculation(activity);
     const needDistance = !activity.getStat(DataDistance.type) || activity.getLaps().some(lap => !lap.getStat(DataDistance.type));
     const hadSmoothAltitude = activity.hasStreamData(DataAltitudeSmooth.type), hasAltitude = activity.hasStreamData(DataAltitude.type);
-    const needAltitude = (hadSmoothAltitude || hasAltitude) && needsAltitudeProfile(activity);
+    const unavailableAltitude = unavailableAltitudeSummarySource(activity);
+    const needAltitude = !unavailableAltitude && (hadSmoothAltitude || hasAltitude) && needsAltitudeProfile(activity);
 
     const generatedSmoothAltitude = isGeneratedActivityStream(activity, DataAltitudeSmooth.type) ||
       !hadSmoothAltitude && hasAltitude && !!activity.parseOptions?.streams?.smooth?.altitudeSmooth;
@@ -1083,7 +1084,11 @@ export class ActivityUtilities {
     const altitude = needAltitude ? nativeAltitudeProfile(activity, generatedSmoothAltitude, generatedMovement.distance, power?.active ?? heart?.active) : undefined;
     const activityNative = nativeSummaries(timings, clock, activity);
 
-    if (altitude) activityNative.set(altitude.type, altitudeSummaryWithin(altitude, clock));
+    if (altitude) {
+      recordAltitudeSummarySource(activity, altitude.summarySource);
+      activityNative.set(altitude.type, altitudeSummaryWithin(altitude, clock));
+    } else if (unavailableAltitude) activityNative.set(DataAltitudeSmooth.type, { average: null, extrema: [], roundedAverage: undefined });
+
     this.generateMissingStatsForActivity(activity, power, heart, speed, distance, activityNative, altitude);
     hydrateMissingSpeedDerivedStats(activity, true);
 
@@ -1126,6 +1131,7 @@ export class ActivityUtilities {
       const lapNative = nativeSummaries(timings, clock, lap, nativeRange);
 
       if (altitude) lapNative.set(altitude.type, altitudeSummaryWithin(altitude, clock, nativeRange));
+      else if (unavailableAltitude) lapNative.set(DataAltitudeSmooth.type, { average: null, extrema: [], roundedAverage: undefined });
 
       addMissingStreamSummaryStats({
         activityType: activity.type,
@@ -3730,6 +3736,7 @@ export class ActivityUtilities {
     if (
       activity.parseOptions?.streams?.smooth?.altitudeSmooth &&
       this.canGenerateDerivedStream(activity, DataAltitudeSmooth.type) &&
+      unavailableAltitudeSummarySource(activity) !== DataAltitudeSmooth.type &&
       !activity.hasStreamData(DataAltitudeSmooth.type)
     ) {
       // Duplicate and create an altitude smooth stream (we want to keep original altitude stream available)

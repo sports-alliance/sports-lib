@@ -233,7 +233,7 @@ function observedPointEligibility(active: readonly RecordingWindow[], terminal: 
 /** A retained endpoint matters only if an otherwise unavailable original
  * observation can contribute to the summary. No interval needs rebuilding. */
 export function retainedObservationDependency(stream: NativeStreamInterface | Stream, active: readonly RecordingWindow[],
-  bounds: RecordingWindow, changed: readonly number[]): number | undefined {
+  bounds: RecordingWindow, changed: readonly number[], includeIntervalAnchors = false): number | undefined {
   const timing = stream.getNativeTimingEvidence(), terminal = observationTerminal(bounds.end, timing);
 
   if (!changed.includes(terminal) || activeObservation(terminal, active, terminal)) return undefined;
@@ -248,7 +248,7 @@ export function retainedObservationDependency(stream: NativeStreamInterface | St
 
     if (!verified && sample.time > terminal) break;
 
-    if (sample.evidence?.interval || !originalObservation(sample) || !validValue(sample, () => true)) continue;
+    if (!includeIntervalAnchors && sample.evidence?.interval || !originalObservation(sample) || !validValue(sample, () => true)) continue;
 
     const point = acquisitionPoint(sample, timing, issues);
 

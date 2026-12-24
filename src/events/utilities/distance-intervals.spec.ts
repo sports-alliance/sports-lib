@@ -1470,9 +1470,14 @@ it('rejects malformed pending timer support before reopening detached native rat
   }
 
   for (const contradictory of ['6000,6500;7000,10000||5000,6500', '6000,6500;7000,10000||0,5000',
-    '6000,6500;7000,10000||0,6250,6500', '6000,6500;7000,10000|6250|0,6500']) {
+    '6000,6500;7000,10000||0,6250,6500', '6000,6500;7000,10000|6250|0,6500', '0,1000;5000,10000|0|1000']) {
     wire.recording!.calculationState!.pendingTimerSupport = contradictory;
     expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native timer support');
+  }
+
+  for (const valid of ['0,1000;5000,10000|0|0,1000', '0,1000;5000,10000|0', '0,1000|10000|1000']) {
+    wire.recording!.calculationState!.pendingTimerSupport = valid;
+    expect(() => EventImporterJSON.getActivityFromJSON(wire)).not.toThrow();
   }
 });
 

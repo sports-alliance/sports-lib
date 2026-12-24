@@ -171,8 +171,9 @@ export function validateTimerSupportKey(key: string): void {
   const initial = stops === undefined ? Math.min(first, retained[0] ?? Infinity) : first;
 
   // Retained HR points can only be at a recording edge. A native Date's
-  // fractional starting offset is always in the first millisecond.
-  for (const point of retained) if (point !== last && (point !== initial || point >= 1))
+  // fractional starting offset is always in the first millisecond. A
+  // retained initial point is a stop when located stops are known.
+  for (const point of retained) if (point !== last && (point !== initial || point >= 1 || stops !== undefined && point !== located[0]))
     throw new RangeError('Invalid native timer support');
 
   // Older documents retain duration and HR endpoints without located stops.

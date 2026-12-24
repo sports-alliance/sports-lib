@@ -1396,6 +1396,56 @@ it.each(['Temperature', 'Absolute Pressure'])('limits a known environmental %s g
 });
 
 
+it.each(['Temperature', 'Absolute Pressure'])('retains the original %s terminal across a fractional transfer', type => {
+  const base = type === 'Temperature' ? 0 : 950, shift = 1000.125;
+  const make = (length: number) => new Activity(new Date(0), new Date(length), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+
+  for (const isolated of [false, true]) {
+    const source = make(2000);
+
+    const values = isolated ? [{ time: 2000, value: base + 40 }] :
+      [{ time: 0, value: base + 10 }, { time: 1000, value: base + 20 }, { time: 2000, value: base + 40 }];
+
+    source.addStream(Stream.fromSamples(type, values));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(source);
+
+    for (const mode of ['unpaused', 'restart', 'stop', 'paused']) {
+      const target = make(5000), terminal = shift + 2000;
+      const pause = mode === 'paused';
+      const firstLap = new Lap(new Date(0), new Date(Math.floor(terminal)), 1, LapTypes.Manual);
+      const secondLap = new Lap(new Date(Math.floor(terminal)), new Date(5000), 2, LapTypes.Manual);
+
+      setRowBoundsOnClock(0, recordingTimeline(target), firstLap, { start: 0, end: terminal });
+      setRowBoundsOnClock(0, recordingTimeline(target), secondLap, { start: terminal, end: 5000 });
+      target.addLap(firstLap).addLap(secondLap);
+
+      if (pause) target.setAllEvents([new DataStopEvent((terminal - 250) / 1000), new DataStartEvent((terminal + 250) / 1000)]);
+
+      if (mode === 'restart') target.setAllEvents([new DataStopEvent(terminal / 1000), new DataStartEvent(terminal / 1000)]);
+
+      if (mode === 'stop') target.setAllEvents([new DataStopEvent(terminal / 1000)]);
+
+      target.transferStreamsFrom(source, { alignment: { offsetMs: shift } });
+      target.recalculate();
+      const mean = pause ? (isolated ? undefined : base + 15) : base + (isolated ? 40 : 22.5);
+      const maximum = pause ? (isolated ? undefined : base + 20) : base + 40;
+      const onward = make(7000);
+
+      expect(firstLap.getStat('Maximum ' + type)?.getValue()).toBe(isolated ? undefined : base + 20);
+      expect(secondLap.getStat('Average ' + type)?.getValue()).toBe(pause ? undefined : base + 40);
+
+      onward.transferStreamsFrom(target.clone(), { alignment: { offsetMs: 125.25 } });
+      onward.recalculate();
+
+      for (const activity of [target, EventImporterJSON.getActivityFromJSON(target.toJSON()), onward]) {
+        expect(activity.getStat('Average ' + type)?.getValue()).toBe(mean);
+        expect(activity.getStat('Maximum ' + type)?.getValue()).toBe(maximum);
+      }
+    }
+  }
+});
+
+
 it('rejects malformed pending timer support before reopening detached native rate summaries', () => {
   const a = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('synthetic'));
   a.addLap(new Lap(new Date(0), new Date(3000), 1, LapTypes.Manual));

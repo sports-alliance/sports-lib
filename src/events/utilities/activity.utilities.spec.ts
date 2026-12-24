@@ -1082,17 +1082,24 @@ describe('Activity Utilities', () => {
     });
 
     it('should generate min/max/avg stats for Absolute Pressure when pressure stream exists', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Running, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Running, new Creator('test'));
       activity.addStream(new Stream(DataAbsolutePressure.type, [1000, 1007, 1003]));
 
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
 
       expect((activity.getStat(DataAbsolutePressureMin.type) as DataAbsolutePressureMin).getValue()).toBe(1000);
       expect((activity.getStat(DataAbsolutePressureMax.type) as DataAbsolutePressureMax).getValue()).toBe(1007);
-      expect((activity.getStat(DataAbsolutePressureAvg.type) as DataAbsolutePressureAvg).getValue()).toBeCloseTo(
-        1003.3333333333,
-        10
-      );
+      expect(activity.getStat(DataAbsolutePressureAvg.type)?.getValue()).toBe(1004.25);
+    });
+
+    it('uses the eligible isolated Absolute Pressure observation when no pair has duration', () => {
+      const activity = new Activity(new Date(0), new Date(1000), ActivityTypes.Running, new Creator('test'));
+      activity.addStream(Stream.fromSamples(DataAbsolutePressure.type, [{ time: 1000, value: 1007 }]));
+      ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+
+      expect(activity.getStat(DataAbsolutePressureMin.type)?.getValue()).toBe(1007);
+      expect(activity.getStat(DataAbsolutePressureMax.type)?.getValue()).toBe(1007);
+      expect(activity.getStat(DataAbsolutePressureAvg.type)?.getValue()).toBe(1007);
     });
 
     it('should generate min/max/avg stats for Grade when grade stream exists', () => {

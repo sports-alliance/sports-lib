@@ -121,7 +121,7 @@ import type { LapInterface } from '../../laps/lap.interface';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { nativeTerrainTimings, streamMeasurementTiming } from './native-terrain-overlap';
-import { nativeEnvironmentalAverage, nativeExtremaWithin, nativeIntervalSummary, type NativeMeasurementTiming } from './native-measurement-timing';
+import { nativeEnvironmentalSummary, nativeExtremaWithin, nativeIntervalSummary, type NativeMeasurementTiming } from './native-measurement-timing';
 
 type NumericDataConstructor = { type: string; new (value: number): DataInterface };
 
@@ -356,8 +356,7 @@ export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTi
   return new Map([...timings].map(([type, timing]) => {
     const policy = STREAM_SUMMARY_FAMILY_POLICIES.find(family => family.sourceTypes.includes(type));
 
-    if (policy?.nativeWeighting === 'midpoint') return [type, { average: nativeEnvironmentalAverage(timing, bounds, range),
-      roundedAverage: undefined, extrema: nativeExtremaWithin(timing, bounds, range) }];
+    if (policy?.nativeWeighting === 'midpoint') return [type, nativeEnvironmentalSummary(timing, bounds, range)];
     const roundAverage = policy?.avg?.transform === Math.round && !target.getStat(policy.avg.target.type);
     const mean = nativeIntervalSummary(timing.intervals, range, policy?.avg?.isValueValid, roundAverage);
     let extrema = timing.lengthDerived ? nativeIntervalSummary(timing.intervals, range).extrema : nativeExtremaWithin(timing, bounds, range);

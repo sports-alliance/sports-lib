@@ -199,6 +199,11 @@ function corroborateSnapshots(activity: ActivityInterface, issues: NativeTimingI
   }
 }
 
+/** Alignment can move a genuine recorded terminal inside a longer activity. */
+function observationTerminal(end: number, timing?: NativeTimingEvidence): number {
+  return Math.min(end, timing?.activityBounds?.end ?? Infinity);
+}
+
 /** Shared native timing for ordinary measurement families. Callers may reuse
  * the activity's active timeline across streams and supply family eligibility.
  * HR, IBI and cumulative endpoint semantics have their own integration policies. */
@@ -271,7 +276,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   }
 
   const legacyPeriod = hasNativeRecording(stream) ? undefined : 1000;
-  const terminal = midpoint ? recordingTimeline(activity).end : undefined;
+  const terminal = midpoint ? observationTerminal(recordingTimeline(activity).end, timing) : undefined;
   const clock = timing?.acquisitionClock;
   const verifiedNumerator = clock?.verified ? clock.periodNumeratorMs : legacyPeriod;
   const verifiedDenominator = clock?.verified ? clock.periodDenominator : 1;
@@ -450,7 +455,7 @@ export function nativeIntervalSummary(intervals: readonly NativeMeasurementInter
 /** Eligible original point extrema and actual interval overlap share the
  * resolved clock. Return just the two extrema for summary aggregation. */
 export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: RecordingWindow, range = bounds,
-  eligible: (value: number) => boolean = () => true): number[] {
+  eligible: (value: number) => boolean = () => true, observationEnd = bounds.end): number[] {
   let minimum = Infinity, maximum = -Infinity;
   const terminal = range.end === bounds.end;
 
@@ -481,7 +486,7 @@ export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: Rec
 
       if (end > start && segment && segment.start < end) include(sample);
     } else if (time >= range.start && (time < range.end || terminal && time === range.end) &&
-      (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && activeObservation(time, timing.supportSegments, bounds.end)) include(sample);
+      (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && activeObservation(time, timing.supportSegments, observationEnd)) include(sample);
   }
 
   const intervals = timing.intervals;
@@ -495,10 +500,12 @@ export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: Rec
 
 /** Environmental averages use symmetric pairs and explicit local duration.
  * If there is no duration, report only the observed point mean. */
-export function nativeEnvironmentalAverage(timing: NativeMeasurementTiming, bounds: RecordingWindow, range: RecordingWindow): number | null {
+export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, bounds: RecordingWindow, range: RecordingWindow) {
   // A fixed reference keeps equivalent reversed or reordered pairs on the
   // same compensated arithmetic path, including signed temperatures.
   const weighted = new WeightedMean(0), intervals = timing.intervals;
+  const terminal = observationTerminal(bounds.end, timing.sourceTiming);
+  const extrema = nativeExtremaWithin(timing, bounds, range, undefined, terminal);
 
   for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
     const interval = intervals[index], start = Math.max(interval.start, range.start), end = Math.min(interval.end, range.end);
@@ -507,7 +514,7 @@ export function nativeEnvironmentalAverage(timing: NativeMeasurementTiming, boun
     if (end > start) weighted.add(pair?.value ?? interval.sample.value!, shiftRecordingTime(end, -start) * (pair?.weightScale ?? 1));
   }
 
-  if (weighted.value !== null || range.end <= range.start) return weighted.value;
+  if (weighted.value !== null || range.end <= range.start) return { average: weighted.value, roundedAverage: undefined, extrema };
   const first = firstObservationAtOrAfter(timing.observations, range.start);
   let end = first;
 
@@ -516,9 +523,9 @@ export function nativeEnvironmentalAverage(timing: NativeMeasurementTiming, boun
 
   for (const { time, sample } of owners) {
     if (!sample.evidence?.interval && validValue(sample, () => true) &&
-      (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && activeObservation(time, timing.supportSegments, bounds.end))
+      (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && activeObservation(time, timing.supportSegments, terminal))
       weighted.add(sample.value!, 1);
   }
 
-  return weighted.value;
+  return { average: weighted.value, roundedAverage: undefined, extrema };
 }

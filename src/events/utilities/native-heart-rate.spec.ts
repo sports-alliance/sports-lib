@@ -709,3 +709,32 @@ it('uses the exact clipped pair durations for an unguarded fractional heart-rate
     expect(copy.getLaps()[0].getStat(DataHeartRateAvg.type)?.getValue()).toBe(61);
   }
 });
+
+it.each([[142, 140, 140], [140, 140, 142]])('rounds guarded lap weights from the original clipped pair boundaries (%s, %s, %s)', (...readings) => {
+  for (const delta of [-0.001, 0, 0.001]) {
+    const a = activity(3000, readings.map((value, i) => ({ time: [0, 1000, 3000][i], value })));
+    const lap = new Lap(new Date(499), new Date(2001), 1, LapTypes.Manual);
+    setRowBoundsOnClock(0, recordingTimeline(a), lap, { start: 499.3, end: 2001.4 + delta });
+    a.addLap(lap);
+    generate(a);
+    const expected = (readings[0] === 142 ? delta <= 0 : delta >= 0) ? 141 : 140;
+
+    for (const copy of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+      expect(copy.getStat(DataHeartRateAvg.type)?.getValue()).toBe(141);
+      expect(copy.getLaps()[0].getStat(DataHeartRateAvg.type)?.getValue()).toBe(expected);
+    }
+  }
+});
+
+it.each([[140.1, 141], [140.09999999999997, 140], [140.10000000000002, 141]])('uses the original decimal HR values at the rounding boundary (%s)', (middle, expected) => {
+  for (const readings of [[140.1, middle, 141.7], [141.7, middle, 140.1]]) {
+    const a = activity(2000, readings.map((value, i) => ({ time: i * 1000, value })));
+    a.addLap(new Lap(new Date(0), new Date(2000), 1, LapTypes.Manual));
+    generate(a);
+
+    for (const copy of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+      expect(copy.getStat(DataHeartRateAvg.type)?.getValue()).toBe(expected);
+      expect(copy.getLaps()[0].getStat(DataHeartRateAvg.type)?.getValue()).toBe(expected);
+    }
+  }
+});

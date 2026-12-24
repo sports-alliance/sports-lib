@@ -8,13 +8,13 @@ import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import type { SampleEvidence, SampleId, SampleOrigin, SampleValidity } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { compareProducts, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
+import { addExact, compareProducts, exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, recordingGapInteriors, inRecordingGapInterior, legacyClosingValue } from './native-measurement-support';
 import { guardedPeriod, PERIOD_CONTEXT } from './native-continuity';
 import { acquisitionPoint } from './native-point-timing';
 import { nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval } from './native-measurement-timing';
-import { WeightedMean } from './compensated-sum';
+import { multiplyExact, WeightedMean, type AddExactWeight } from './compensated-sum';
 
 interface HeartRatePoint {
   time: number;
@@ -247,6 +247,19 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
   return { native: !!native, points, active, prefix, bounds, omissions, closingValue };
 }
 
+/** Replay a pair from its original readings and clock boundaries. Full
+ * guarded pairs keep their established weight; cut pairs retain the ratio. */
+function addExactPairWeight(add: AddExactWeight, point: HeartRatePoint, previous: HeartRatePoint, left: number, right: number): void {
+  const sum = addExact(exactDecimal(previous.value!), exactDecimal(point.value!));
+  const midpoint = { coefficient: sum.coefficient * BigInt(5), scale: sum.scale + 1 };
+  const overlap = addExact(exactDecimal(right), exactDecimal(-left));
+  const elapsed = shiftRecordingTime(point.activeTime, -point.pairStart!);
+
+  if (point.pairWeight === elapsed) add(midpoint, overlap);
+  else if (left === point.pairStart && right === point.activeTime) add(midpoint, exactDecimal(point.pairWeight!));
+  else add(midpoint, multiplyExact(exactDecimal(point.pairWeight!), overlap), addExact(exactDecimal(point.activeTime), exactDecimal(-point.pairStart!)));
+}
+
 /** Lap summaries clip the established symmetric pair weights on the active
  * clock and retain half-open original extrema, including the terminal point. */
 export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds, roundAverage = false) {
@@ -259,20 +272,17 @@ export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds
 
   if (range.end <= range.start) return { extrema: [], average: null, roundedAverage: null };
 
-  const visit = (observation: (point: HeartRatePoint) => void, pair: (value: number, weight: number) => void) => {
+  const visit = (observation: (point: HeartRatePoint) => void,
+    pair: (point: HeartRatePoint, previous: HeartRatePoint, left: number, right: number) => void) => {
     for (let index = firstObservationAtOrAfter(points, range.start); index < points.length; index++) {
       const point = points[index];
 
       if ((point.time < range.end || terminal && point.time === range.end) && point.value !== undefined) observation(point);
 
       if (point.pairStart !== undefined && point.pairWeight !== undefined && point.pairMean !== undefined) {
-        const overlap = shiftRecordingTime(Math.min(end, point.activeTime), -Math.max(start, point.pairStart));
+        const left = Math.max(start, point.pairStart), right = Math.min(end, point.activeTime);
 
-        if (overlap > 0) {
-          const elapsed = shiftRecordingTime(point.activeTime, -point.pairStart);
-          const local = point.pairWeight === elapsed ? overlap : point.pairWeight * (overlap / elapsed);
-          pair(point.pairMean, local);
-        }
+        if (right > left) pair(point, points[index - 1], left, right);
       }
 
       if (point.time > range.end || !terminal && point.time === range.end) break;
@@ -283,7 +293,10 @@ export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds
     minimum = Math.min(minimum, point.minimum);
     maximum = Math.max(maximum, point.maximum);
     observed.add(point.value!, 1);
-  }, (value, weight) => weighted.add(value, weight));
+  }, (point, _previous, left, right) => {
+    const overlap = shiftRecordingTime(right, -left), elapsed = shiftRecordingTime(point.activeTime, -point.pairStart!);
+    weighted.add(point.pairMean!, point.pairWeight === elapsed ? overlap : point.pairWeight! * (overlap / elapsed));
+  });
 
   if (terminal && heart.closingValue !== undefined) {
     minimum = Math.min(minimum, heart.closingValue);
@@ -292,8 +305,12 @@ export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds
 
   const average = weighted.value;
 
-  const roundedAverage = roundAverage ? average !== null ? weighted.rounded(add => visit(() => undefined, add)) :
-    observed.rounded(add => visit(point => add(point.value!, 1), () => undefined)) : undefined;
+  let roundedAverage: number | null | undefined;
+
+  if (roundAverage) {
+    roundedAverage = average === null ? observed.rounded(add => visit(point => add(point.value!, 1), () => undefined)) :
+      weighted.roundedExact(add => visit(() => undefined, (point, previous, left, right) => addExactPairWeight(add, point, previous, left, right)));
+  }
 
   return { extrema: minimum <= maximum ? [minimum, maximum] : [], average: average ?? observed.value, roundedAverage };
 }

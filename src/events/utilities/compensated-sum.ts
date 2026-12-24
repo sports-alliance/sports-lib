@@ -18,16 +18,34 @@ export class CompensatedSum {
 
 type VisitWeights = (add: (value: number, weight: number) => void) => void;
 
+export type AddExactWeight = (value: ExactDecimal, weight: ExactDecimal, divisor?: ExactDecimal) => void;
+
+type VisitExactWeights = (add: AddExactWeight) => void;
+
+export function multiplyExact(left: ExactDecimal, right: ExactDecimal): ExactDecimal {
+  return { coefficient: left.coefficient * right.coefficient, scale: left.scale + right.scale };
+}
+
 /** Resolve an uncertain integer rounding boundary using the represented
  * decimal values and durations. Round only the final rational quotient. */
-function exactRoundedMean(visit: VisitWeights): number {
+function exactRoundedMean(visit: VisitExactWeights): number {
   const zero = BigInt(0), one = BigInt(1), two = BigInt(2);
   let weight: ExactDecimal = { coefficient: zero, scale: 0 }, total = weight;
 
-  visit((value, duration) => {
-    const v = exactDecimal(value), w = exactDecimal(duration);
-    weight = addExact(weight, w);
-    total = addExact(total, { coefficient: v.coefficient * w.coefficient, scale: v.scale + w.scale });
+  // Only clipped guarded pairs require a fractional weight. Keep a common
+  // denominator for those terms, which cancels in the final weighted mean.
+  let common: ExactDecimal | undefined;
+  visit((value, duration, divisor) => {
+    const scaled = common ? multiplyExact(duration, common) : duration;
+
+    if (divisor) {
+      weight = multiplyExact(weight, divisor);
+      total = multiplyExact(total, divisor);
+      common = common ? multiplyExact(common, divisor) : divisor;
+    }
+
+    weight = addExact(weight, scaled);
+    total = addExact(total, multiplyExact(value, scaled));
   });
   const scale = Math.max(total.scale, weight.scale);
   const numerator = scaledExactDecimal(total, scale), denominator = scaledExactDecimal(weight, scale);
@@ -71,11 +89,17 @@ export class WeightedMean {
    * accumulation of the centered products and weights, including subnormal
    * arithmetic. Values near the boundary are decided by exact arithmetic. */
   rounded(visit: VisitWeights): number | null {
+    if (this.count && this.minimum === this.maximum && this.weights.value > 0) return Math.round(this.minimum);
+
+    return this.roundedExact(add => visit((value, weight) => add(exactDecimal(value), exactDecimal(weight))));
+  }
+
+  /** Replay original operands when the approximate terms themselves contain
+   * arithmetic, such as a midpoint or proportional overlap. */
+  roundedExact(visit: VisitExactWeights): number | null {
     const mean = this.value;
 
     if (mean === null) return null;
-
-    if (this.minimum === this.maximum) return Math.round(this.minimum);
     const magnitude = Math.max(Math.abs(this.minimum), Math.abs(this.maximum));
     const error = 8 * Number.EPSILON * magnitude * (this.count + 1) + 8 * Number.MIN_VALUE * this.count / this.weights.value;
     const distance = Math.abs(mean - Math.floor(mean) - 0.5);

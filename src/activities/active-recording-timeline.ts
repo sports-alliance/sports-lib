@@ -121,18 +121,56 @@ export function recordingSupportKey(segments: readonly RecordingWindow[]): strin
   return segments.map(segment => `${segment.start},${segment.end}`).join(';');
 }
 
+/** Parse the exact section encoding. Neither malformed windows nor unordered
+ * or overlapping sections can establish prior calculation support. */
+function readRecordingSupportKey(key: string, bounds?: RecordingWindow): Map<string, RecordingWindow> {
+  const sections = new Map<string, RecordingWindow>();
+
+  if (!key) return sections;
+  let previousEnd = bounds?.start ?? -Infinity;
+
+  for (const section of key.split(';')) {
+    const [start, end] = section.split(',').map(Number);
+
+    if (!Number.isFinite(start) || !Number.isFinite(end) || section !== `${start},${end}` ||
+      end <= start || start < previousEnd || end > (bounds?.end ?? Infinity)) throw new RangeError('Invalid native timer support');
+    sections.set(section, { start, end });
+    previousEnd = end;
+  }
+
+  return sections;
+}
+
+/** Validate retained prior support before selection can discard source evidence. */
+export function validateTimerSupportKey(key: string, bounds: RecordingWindow): void {
+  const parts = key.split('|');
+  const [duration, endpoints, stops] = parts;
+
+  if (parts.length > 3 || parts.length === 2 && !endpoints || parts.length === 3 && !stops)
+    throw new RangeError('Invalid native timer support');
+  readRecordingSupportKey(duration, bounds);
+
+  for (const points of [endpoints, stops]) {
+    if (!points) continue;
+    let previous = -Infinity;
+
+    for (const point of points.split(',')) {
+      const time = Number(point);
+
+      if (!Number.isFinite(time) || point !== String(time) || time <= previous || time < bounds.start || time > bounds.end)
+        throw new RangeError('Invalid native timer support');
+      previous = time;
+    }
+  }
+}
+
 /** Point timing can depend on neighbors throughout an uninterrupted section.
  * Compare complete old and new sections even when their lap overlaps agree. */
 export function changedRecordingSections(previous: string, current: string): RecordingWindow[] {
-  const before = new Set(previous.split(';').filter(Boolean));
-  const after = new Set(current.split(';').filter(Boolean));
+  const before = readRecordingSupportKey(previous), after = readRecordingSupportKey(current);
 
-  return [...before, ...after].flatMap(section => {
-    if (before.has(section) === after.has(section)) return [];
-    const [start, end] = section.split(',').map(Number);
-
-    return [{ start, end }];
-  });
+  return [...before].flatMap(([key, section]) => after.has(key) ? [] : [section])
+    .concat([...after].flatMap(([key, section]) => before.has(key) ? [] : [section]));
 }
 
 /** Duration, retained HR endpoints and located stops have separate calculation

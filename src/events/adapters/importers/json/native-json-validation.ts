@@ -1,5 +1,6 @@
 import { GEOGRAPHIC_OUTPUT_TYPES, validGeographicSmoothing } from '../../../../activities/geographic-policy';
 import { isSourceDateOffset } from '../../../../activities/activity-recording-timeline';
+import { validateTimerSupportKey } from '../../../../activities/active-recording-timeline';
 import type { ActivityJSONInterface, ActivityRecordingJSON } from '../../../../activities/activity.json.interface';
 import type { EventJSONInterface } from '../../../event.json.interface';
 import type { StreamJSONInterface } from '../../../../streams/stream';
@@ -180,6 +181,8 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
     if (initialized !== true && initialized !== false || stale !== true && stale !== false || summaryOnlySpeed !== undefined && summaryOnlySpeed !== true ||
       pendingTimerSupport !== undefined && (String(pendingTimerSupport) !== pendingTimerSupport || !stale)) throw new RangeError('Invalid native calculation state');
+
+    if (pendingTimerSupport !== undefined) validateTimerSupportKey(pendingTimerSupport, recording.timeline);
     validateNativeTypeList(changed);
     validateNativeTypeList(generatedStreams);
 

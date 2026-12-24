@@ -1319,6 +1319,51 @@ it.each([
 });
 
 
+it('rejects malformed pending timer support before reopening detached native rate summaries', () => {
+  const a = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('synthetic'));
+  a.addLap(new Lap(new Date(0), new Date(3000), 1, LapTypes.Manual));
+  a.setAllEvents([new DataStopEvent(3), new DataStartEvent(5)]);
+  a.addStream(Stream.fromSamples('Cadence', Array.from({ length: 11 }, (_, i) => ({ time: i * 1000, value: i % 2 ? 25 : 50 }))));
+  a.addStream(Stream.fromSamples('Heart Rate', Array.from({ length: 11 }, (_, i) => ({ time: i * 1000, value: 120 }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } });
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), selection);
+
+  selected.getAllEvents()[0].setValue(0);
+  const wire = selected.toJSON(), pending = wire.recording!.calculationState!.pendingTimerSupport!;
+  const [, ...suffix] = pending.split('|');
+
+  expect(pending.startsWith('0,3000;5000,10000')).toBe(true);
+  expect(() => EventImporterJSON.getActivityFromJSON(wire).recalculate?.()).toThrow('original Cadence recording');
+
+  for (const invalid of ['0,bad', '0,0', '3000,0', '0,3000;2000,5000', '5000,10000;0,3000', '-1,3000', '0,10001', '0,3000;', '0,3e3', '0,Infinity']) {
+    wire.recording!.calculationState!.pendingTimerSupport = [invalid, ...suffix].join('|');
+    expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native timer support');
+    expect(() => EventImporterJSON.getActivityFromJSON(wire, selection)).toThrow('Invalid native timer support');
+  }
+});
+
+
+it.each([false, true])('accepts pending all-paused and adjacent active sections (adjacent=%s)', adjacent => {
+  const a = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('synthetic'));
+  a.addStream(Stream.fromSamples('Cadence', Array.from({ length: 11 }, (_, i) => ({ time: i * 1000, value: 25 + i }))));
+  a.setAllEvents(adjacent ? [new DataStopEvent(3), new DataStartEvent(3)] : [new DataStopEvent(0)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  a.getAllEvents()[0].setValue(adjacent ? 2 : 1);
+  const wire = a.toJSON();
+  const pending = wire.recording?.calculationState?.pendingTimerSupport;
+
+  expect(pending?.split('|', 1)[0]).toBe(adjacent ? '0,3000;3000,10000' : '');
+  const reopened = EventImporterJSON.getActivityFromJSON(wire);
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  reopened.recalculate();
+  a.recalculate();
+  expect(reopened.getStat('Average Cadence')?.getValue()).toBe(a.getStat('Average Cadence')?.getValue());
+  expect(reopened.hasStaleCalculations()).toBe(false);
+});
+
+
 it('cannot infer surviving constant rate support from identical selected summaries alone', () => {
   const make = (times: number[]) => {
     const activity = new Activity(new Date(0), new Date(5000), ActivityTypes.Swimming, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));

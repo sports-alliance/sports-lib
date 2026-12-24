@@ -794,7 +794,8 @@ function updateAltitudeSummaryDependencies(activity: ActivityInterface, owner: A
   const withdrewSource = sourceInputs.some(type => sourceChanges.has(type) && !attached.has(type));
   const editedSource = sourceInputs.some(type => sourceChanges.has(type));
 
-  if (suppliedSmooth || withdrewHeights || withdrewSmoothing || withdrewSource || currentEdit()?.clearedStreams) owner.altitudeSummarySource = undefined;
+  if (suppliedSmooth || withdrewHeights || withdrewSmoothing || withdrewSource || currentEdit()?.clearedStreams && !hasGeneratedAltitudeSummary(activity))
+    owner.altitudeSummarySource = undefined;
   const pathChanged = affected.has(DataDistance.type) && (!omittedAltitude || editedSource);
 
   if (generatedAltitudeProfile && pathChanged) for (const type of altitudeSummaryTargets) affected.add(type);
@@ -1151,7 +1152,10 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     const incomingGenerated = new Set(streams.filter(stream => generated.has(stream.type)).map(stream => stream.type));
     owner.movement = clone || source === target ? movement : transferredMovementOwnership(target, owner, movement, incomingGenerated, refreshFamilies, { wholeTransfer, movingSource: movingSource?.kind === 'recording' ? movingSource.source : undefined });
     owner.generatedStreams = incomingGenerated;
-    owner.altitudeSummarySource = altitudeSummarySource;
+    const incomingAltitude = streams.some(stream => stream.type === DataAltitude.type || stream.type === DataAltitudeSmooth.type);
+
+    if (incomingAltitude || (clone || source === target) && hasGeneratedAltitudeSummary(target)) owner.altitudeSummarySource = altitudeSummarySource;
+    else if (!hasGeneratedAltitudeSummary(target)) owner.altitudeSummarySource = undefined;
 
     if (clone || source === target || [...incomingGenerated].some(isGradeAdjustedOutput)) owner.gradeAdjustmentSource = adjustmentSource;
     else if (streams.some(stream => stream.type === DataGradeAdjustedSpeed.type) || owner.gradeAdjustmentSource && !hasRecordingDerivedAdjustment(target, owner)) owner.gradeAdjustmentSource = undefined;
@@ -1909,6 +1913,27 @@ function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalc
   recordRollingTails(activity, 'pace', declared ?? actual, inputs);
 }
 
+/** Complete earlier recordings establish their available altitude inputs. An
+ * already detached historical recording cannot recover a missing association. */
+function historicalAltitudeSummarySource(activity: ActivityInterface, json: ActivityCalculationStateJSON,
+  streams?: readonly StreamJSONInterface[]): AltitudeSummarySource | undefined {
+  if (json.stale || !streams || !hasGeneratedAltitudeSummary(activity)) return undefined;
+  const types = new Set(streams.flatMap(stream => stream.role === undefined ? [stream.type] : []));
+
+  if (!types.has(DataAltitudeSmooth.type)) return undefined;
+
+  if (!json.generatedStreams.includes(DataAltitudeSmooth.type)) return 'supplied-smooth';
+
+  if (!types.has(DataAltitude.type)) return undefined;
+  const counter = types.has(DataDistance.type), coordinates = types.has(DataLatitudeDegrees.type) && types.has(DataLongitudeDegrees.type);
+
+  if (counter && !coordinates) return 'counter';
+
+  if (coordinates && (!counter || json.counterMovement?.kind === 'geographic' || json.generatedStreams.includes(DataDistance.type))) return 'coordinates';
+
+  return counter && json.counterMovement?.kind === 'counter' ? 'counter' : undefined;
+}
+
 export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): void {
   if (!json) {
     if (summaryOnly && streams) recordIndependentMovementSources(activity, streams.filter(stream => stream.role === undefined && !activity.getAllStreams().some(item => item.type === stream.type)).map(stream => stream.type));
@@ -1929,13 +1954,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
     !json.stale && !json.generatedStreams.includes(DataAltitudeSmooth.type) && !hasGeneratedAltitudeSummary(activity)))
     throw new RangeError('Invalid native altitude summary source');
 
-  // Earlier complete documents can establish supplied-smooth authority from
-  // the existing original stream and generated-summary witnesses. An already
-  // detached historical payload cannot establish which altitude source it used.
-  const originalSmooth = !json.stale && !json.generatedStreams.includes(DataAltitudeSmooth.type) &&
-    streams?.some(stream => stream.type === DataAltitudeSmooth.type && stream.role === undefined) && hasGeneratedAltitudeSummary(activity);
-
-  owner.altitudeSummarySource = json.altitudeSummarySource ?? (originalSmooth ? 'supplied-smooth' : undefined);
+  owner.altitudeSummarySource = json.altitudeSummarySource ?? historicalAltitudeSummarySource(activity, json, streams);
   recordTimerCalculation(activity, json.pendingTimerSupport ?? activityTimerSupportKey(activity));
   const available = restoreGeneratedActivityStreamOwnership(activity, json.generatedStreams, summaryOnly);
 

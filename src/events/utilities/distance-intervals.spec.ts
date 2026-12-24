@@ -1709,16 +1709,14 @@ it.each(['counter', 'supplied-smooth'] as const)('preserves the altitude summary
   expect(() => reopened.editAndRecalculate(() => reopened.setAllEvents([]))).toThrow(source === 'counter' ? 'original Distance recording' : 'original Altitude Smooth recording');
   expect(reopened.toJSON()).toEqual(before);
 
-  if (source === 'supplied-smooth') {
-    delete wire.recording!.calculationState!.altitudeSummarySource;
-    const historical = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: types } }));
+  delete wire.recording!.calculationState!.altitudeSummarySource;
+  const historical = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: types } }));
 
-    if (!(historical instanceof Activity)) throw new Error('Expected native activity');
-    const saved = historical.toJSON();
+  if (!(historical instanceof Activity)) throw new Error('Expected native activity');
+  const saved = historical.toJSON();
 
-    expect(() => historical.editAndRecalculate(() => historical.setAllEvents([]))).toThrow('original Altitude Smooth recording');
-    expect(historical.toJSON()).toEqual(saved);
-  }
+  expect(() => historical.editAndRecalculate(() => historical.setAllEvents([]))).toThrow(source === 'counter' ? 'original Distance recording' : 'original Altitude Smooth recording');
+  expect(historical.toJSON()).toEqual(saved);
 
   Object.assign(wire.recording!.calculationState!, { altitudeSummarySource: 'wrong' });
 
@@ -1768,6 +1766,34 @@ it('filters resumed altitude independently of the first eligible displacement af
   expect(a.getStat('Average Altitude')?.getValue()).toBe(101.75);
   expect(a.getStat('End Altitude')?.getValue()).toBe(103.5);
   expect(a.getStat('Ascent')?.getValue()).toBe(0);
+});
+
+
+it('does not transfer a detached altitude dependency with an unrelated heart-rate recording', () => {
+  const create = () => new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({
+    generateUnitStreams: false, streams: { smooth: { altitudeSmooth: true, grade: false, gradeSmooth: false } }
+  }));
+
+  const donor = create();
+  const rows = (values: number[]) => values.map((value, i) => ({ time: i * 1000, value }));
+  donor.addStream(Stream.fromSamples('Altitude', rows([10, 20, 50, 51, 52])));
+  donor.addStream(Stream.fromSamples('Altitude Smooth', rows([100, 110, 120, 130, 140])));
+  donor.addStream(Stream.fromSamples('Heart Rate', rows([120, 120, 120, 120, 120])));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(donor);
+  const selected = EventImporterJSON.getActivityFromJSON(donor.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+  const target = create();
+  target.transferStreamsFrom(selected);
+  const original = target.toJSON();
+  expect(original.recording?.calculationState?.altitudeSummarySource).toBeUndefined();
+  const reopened = EventImporterJSON.getActivityFromJSON(original);
+
+  for (const activity of [target, target.clone(), reopened]) {
+    if (!(activity instanceof Activity)) throw new Error('Expected native activity');
+    activity.editAndRecalculate(() => activity.addStream(Stream.fromSamples('Altitude', rows([0, 5, 10]))));
+    expect(activity.getStat('Starting Altitude')?.getValue()).toBe(0);
+    expect(activity.getStat('End Altitude')?.getValue()).toBe(6.25);
+    expect(activity.hasStaleCalculations()).toBe(false);
+  }
 });
 
 

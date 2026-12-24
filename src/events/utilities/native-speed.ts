@@ -113,6 +113,12 @@ export function hydrateSummaryOnlySpeed(activity: ActivityInterface): void {
 function refreshLapSpeedStat(activity: ActivityInterface, Stat: typeof DataSpeedAvg | typeof DataSpeedMax, value?: number): void {
   if (Object.is(activity.getStat(Stat.type)?.getValue(), value)) return;
 
+  if (value !== undefined) {
+    addGeneratedStat(activity, new Stat(value));
+
+    return;
+  }
+
   removeGeneratedStat(activity, Stat.type);
   const changed = new Set([Stat.type, ...retireSpeedDerivedStats(activity, Stat.type)]);
 
@@ -126,6 +132,4 @@ function refreshLapSpeedStat(activity: ActivityInterface, Stat: typeof DataSpeed
     removeGeneratedStat(activity, DataSWOLF25m.type);
     removeGeneratedStat(activity, DataSWOLF50m.type);
   }
-
-  if (value !== undefined) addGeneratedStat(activity, new Stat(value));
 }

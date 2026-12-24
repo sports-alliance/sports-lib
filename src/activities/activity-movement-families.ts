@@ -5,6 +5,8 @@ import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataGradeAdjustedPace } from '../data/data.grade-adjusted-pace';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DynamicDataLoader } from '../data/data.store';
+import type { StatsClassInterface } from '../stats/stats.class.interface';
+import { generatedStatOwnership, isGeneratedStat } from '../stats/generated-stat-ownership';
 
 export const movementFamilies = [DataDistance.type, DataGNSSDistance.type, DataSpeed.type];
 const movementStreamFamily = new Map<string, string>();
@@ -72,6 +74,25 @@ export function movementFamilyOfSummary(type: string): string | undefined {
 
 export function movementSummaryConversion(type: string) {
   return summaryConversions.get(type);
+}
+
+/** Refresh unit summaries from their actual current parent. Laps retain their
+ * existing set of units; activity generation also fills missing conversions. */
+export function hydrateMovementSummaryUnits(target: StatsClassInterface, requested?: readonly string[]): void {
+  for (const type of requested ?? generatedStatOwnership(target)?.keys() ?? []) {
+    const rule = movementSummaryConversion(type);
+
+    if (!rule || movementSummaryFamily.get(type) !== DataSpeed.type) continue;
+    const current = target.getStat(type);
+
+    if (current ? !isGeneratedStat(target, type) : !requested) continue;
+    const source = target.getStat<number>(rule.source);
+
+    if (!source) continue;
+    const value = rule.convert(source.getValue());
+
+    if (!Object.is(current?.getValue(), value)) target.addStat(DynamicDataLoader.getDataInstanceFromDataType(type, value));
+  }
 }
 
 export function gradeAdjustedOutputTypes(): ReadonlySet<string> {

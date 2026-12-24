@@ -166,13 +166,11 @@ import {
   convertSpeedToSpeedInFeetPerMinute,
   convertSpeedToSpeedInFeetPerSecond,
   convertSpeedToSpeedInKilometersPerHour,
-  convertSpeedToSpeedInKnots,
   convertSpeedToSpeedInMetersPerHour,
   convertSpeedToSpeedInMetersPerMinute,
   convertSpeedToSpeedInMilesPerHour,
   convertSpeedToSwimPace,
   convertSwimPaceToSpeed,
-  convertSwimPaceToSwimPacePer100Yard,
   isNumber,
   isNumberOrString,
   standardDeviation
@@ -316,6 +314,7 @@ import {
 import { type ActivityParsingTssOverridesOptions, type GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
+import { hydrateMovementSummaryUnits } from '../../activities/activity-movement-families';
 import { hydrateMissingSpeedDerivedStats } from '../../stats/speed-derived-stats';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataElapsedTime } from '../../data/data.elapsed-time';
@@ -1075,7 +1074,7 @@ export class ActivityUtilities {
     const adjustedWithoutRate = generatedMovement.rateSupported === false && isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
     const timings = nativeSummaryTimings(activity, { active: power?.active ?? heart?.active, adjustedActive: adjustedWithoutRate ? [] : undefined });
     this.generateMissingStatsForActivity(activity, power, heart, speed, distance, nativeSummaries(timings, clock, activity));
-    hydrateMissingSpeedDerivedStats(activity);
+    hydrateMissingSpeedDerivedStats(activity, true);
 
     activity.getLaps().forEach(lap => {
       const activityStart = activity.startDate.getTime();
@@ -1094,7 +1093,9 @@ export class ActivityUtilities {
       // streams cannot supply a whole-lap average. Keep terminal clipping
       // unchanged for laps that start locally but have a later source end.
       if (lapStart < activityStart) {
-        hydrateMissingSpeedDerivedStats(lap);
+        hydrateMissingSpeedDerivedStats(lap, true);
+        hydrateMovementSummaryUnits(lap);
+
         return;
       }
       const includesActivityEndpoint = lapEnd >= activityEnd;
@@ -1162,7 +1163,8 @@ export class ActivityUtilities {
         if (moving !== null) lap.addStat(new DataMovingTime(moving));
       }
 
-      hydrateMissingSpeedDerivedStats(lap);
+      hydrateMissingSpeedDerivedStats(lap, true);
+      hydrateMovementSummaryUnits(lap);
 
       if (activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming) {
         const distance = lap.getStat<number>(DataDistance.type)?.getValue();
@@ -1183,7 +1185,7 @@ export class ActivityUtilities {
             this.refreshStrokeRateEstimate(lap, 'cycles', rate);
           }
 
-          this.hydrateMissingSwolf(lap, average, (lap.getStat<number>(DataStrokeRateAvg.type) ?? otherRate)?.getValue());
+          this.hydrateSwolf(lap, average, (lap.getStat<number>(DataStrokeRateAvg.type) ?? otherRate)?.getValue());
         }
       }
     });
@@ -1193,7 +1195,7 @@ export class ActivityUtilities {
       const rate = rates.length ? Math.round(this.getAverage(rates)) : undefined;
 
       this.refreshStrokeRateEstimate(activity, 'laps', rate);
-      this.hydrateMissingSwolf(activity, activity.getStat<number>(DataSpeedAvg.type)?.getValue(), rate);
+      this.hydrateSwolf(activity, activity.getStat<number>(DataSpeedAvg.type)?.getValue(), rate);
     }
 
     const existingDurability = activity.getStat<DurabilityEvidenceValue>(DataDurabilityEvidence.type)?.getValue();
@@ -3889,12 +3891,12 @@ export class ActivityUtilities {
   private static refreshStrokeRateEstimate(target: StatsClassInterface, method: 'cycles' | 'laps', rate?: number): void {
     if (target.getStat(DataStrokeRateAvg.type)?.getValue() === rate) return;
 
-    if (removeGeneratedStat(target, DataStrokeRateAvg.type)) {
+    if (rate !== undefined) {
+      addGeneratedStat(target, new DataStrokeRateAvg(rate), method);
+    } else if (removeGeneratedStat(target, DataStrokeRateAvg.type)) {
       removeGeneratedStat(target, DataSWOLF25m.type);
       removeGeneratedStat(target, DataSWOLF50m.type);
     }
-
-    if (rate !== undefined) addGeneratedStat(target, new DataStrokeRateAvg(rate), method);
   }
 
   private static refreshGeneratedPause(target: StatsClassInterface, pause?: number): void {
@@ -3906,13 +3908,25 @@ export class ActivityUtilities {
     else target.addStat(new DataPause(pause));
   }
 
-  private static hydrateMissingSwolf(target: StatsClassInterface, speed?: number, cadence?: number): void {
-    if (!speed || speed <= 0 || !cadence || cadence <= 0 || target.getStat(DataSWOLF25m.type) && target.getStat(DataSWOLF50m.type)) return;
+  private static hydrateSwolf(target: StatsClassInterface, speed?: number, cadence?: number): void {
+    if (speed !== undefined && !(speed > 0) || cadence !== undefined && !(cadence > 0)) {
+      removeGeneratedStat(target, DataSWOLF25m.type);
+      removeGeneratedStat(target, DataSWOLF50m.type);
+
+      return;
+    }
+
+    if (speed === undefined || cadence === undefined) return;
     const pace = convertSpeedToSwimPace(speed);
 
-    if (!target.getStat(DataSWOLF25m.type)) target.addStat(new DataSWOLF25m(this.computeSwimSwolf(pace, cadence, 25)));
+    for (const [Stat, poolLength] of [[DataSWOLF25m, 25], [DataSWOLF50m, 50]] as const) {
+      const current = target.getStat(Stat.type);
 
-    if (!target.getStat(DataSWOLF50m.type)) target.addStat(new DataSWOLF50m(this.computeSwimSwolf(pace, cadence, 50)));
+      if (current && !isGeneratedStat(target, Stat.type)) continue;
+      const value = this.computeSwimSwolf(pace, cadence, poolLength);
+
+      if (!Object.is(current?.getValue(), value)) target.addStat(new Stat(value));
+    }
   }
 
   private static getActivityDataTypeGainOrLoss(
@@ -4222,25 +4236,13 @@ export class ActivityUtilities {
 
   // @todo move to factory
   private static generateMissingUnitStatsForActivity(activity: ActivityInterface, speed: NativeSpeedRecording | null) {
-    // Pace
-    if (!activity.getStat(DataPaceMaxMinutesPerMile.type)) {
-      const paceMax = activity.getStat(DataPaceMax.type);
-      if (paceMax) {
-        activity.addStat(new DataPaceMaxMinutesPerMile(convertPaceToPaceInMinutesPerMile(<number>paceMax.getValue())));
-      }
-    }
-    if (!activity.getStat(DataPaceMinMinutesPerMile.type)) {
-      const paceMin = activity.getStat(DataPaceMin.type);
-      if (paceMin) {
-        activity.addStat(new DataPaceMinMinutesPerMile(convertPaceToPaceInMinutesPerMile(<number>paceMin.getValue())));
-      }
-    }
-    if (!activity.getStat(DataPaceAvgMinutesPerMile.type)) {
-      const paceAvg = activity.getStat(DataPaceAvg.type);
-      if (paceAvg) {
-        activity.addStat(new DataPaceAvgMinutesPerMile(convertPaceToPaceInMinutesPerMile(<number>paceAvg.getValue())));
-      }
-    }
+    // Keep the existing summary insertion order while using registered conversions.
+    hydrateMovementSummaryUnits(activity, [
+      DataPaceMaxMinutesPerMile.type,
+      DataPaceMinMinutesPerMile.type,
+      DataPaceAvgMinutesPerMile.type,
+    ]);
+
     // Effort Pace
     if (!activity.getStat(DataEffortPaceMaxMinutesPerMile.type)) {
       const effortPaceMax = activity.getStat(DataEffortPaceMax.type);
@@ -4266,348 +4268,51 @@ export class ActivityUtilities {
         );
       }
     }
-    // Grade Adjusted Pace
-    if (!activity.getStat(DataGradeAdjustedPaceMaxMinutesPerMile.type)) {
-      const gradeAdjustedPaceMax = activity.getStat(DataGradeAdjustedPaceMax.type);
-      if (gradeAdjustedPaceMax) {
-        activity.addStat(
-          new DataGradeAdjustedPaceMaxMinutesPerMile(
-            convertPaceToPaceInMinutesPerMile(<number>gradeAdjustedPaceMax.getValue())
-          )
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedPaceMinMinutesPerMile.type)) {
-      const gradeAdjustedPaceMin = activity.getStat(DataGradeAdjustedPaceMin.type);
-      if (gradeAdjustedPaceMin) {
-        activity.addStat(
-          new DataGradeAdjustedPaceMinMinutesPerMile(
-            convertPaceToPaceInMinutesPerMile(<number>gradeAdjustedPaceMin.getValue())
-          )
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedPaceAvgMinutesPerMile.type)) {
-      const gradeAdjustedPaceAvg = activity.getStat(DataGradeAdjustedPaceAvg.type);
-      if (gradeAdjustedPaceAvg) {
-        activity.addStat(
-          new DataGradeAdjustedPaceAvgMinutesPerMile(
-            convertPaceToPaceInMinutesPerMile(<number>gradeAdjustedPaceAvg.getValue())
-          )
-        );
-      }
-    }
-    // Swim Pace
-    if (!activity.getStat(DataSwimPaceMaxMinutesPer100Yard.type)) {
-      const swimPaceMax = activity.getStat(DataSwimPaceMax.type);
-      if (swimPaceMax) {
-        activity.addStat(
-          new DataSwimPaceMaxMinutesPer100Yard(convertSwimPaceToSwimPacePer100Yard(<number>swimPaceMax.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSwimPaceMinMinutesPer100Yard.type)) {
-      const swimPaceMin = activity.getStat(DataSwimPaceMin.type);
-      if (swimPaceMin) {
-        activity.addStat(
-          new DataSwimPaceMinMinutesPer100Yard(convertSwimPaceToSwimPacePer100Yard(<number>swimPaceMin.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSwimPaceAvgMinutesPer100Yard.type)) {
-      const swimPaceAvg = activity.getStat(DataSwimPaceAvg.type);
-      if (swimPaceAvg) {
-        activity.addStat(
-          new DataSwimPaceAvgMinutesPer100Yard(convertSwimPaceToSwimPacePer100Yard(<number>swimPaceAvg.getValue()))
-        );
-      }
-    }
 
-    // Speed
-    if (!activity.getStat(DataSpeedMaxKilometersPerHour.type)) {
-      const speedMax = activity.getStat(DataSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(
-          new DataSpeedMaxKilometersPerHour(convertSpeedToSpeedInKilometersPerHour(<number>speedMax.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedMaxMilesPerHour.type)) {
-      const speedMax = activity.getStat(DataSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(new DataSpeedMaxMilesPerHour(convertSpeedToSpeedInMilesPerHour(<number>speedMax.getValue())));
-      }
-    }
-    if (!activity.getStat(DataSpeedMaxFeetPerSecond.type)) {
-      const speedMax = activity.getStat(DataSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(
-          new DataSpeedMaxFeetPerSecond(convertSpeedToSpeedInFeetPerSecond(<number>speedMax.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedMaxFeetPerMinute.type)) {
-      const speedMax = activity.getStat(DataSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(
-          new DataSpeedMaxFeetPerMinute(convertSpeedToSpeedInFeetPerMinute(<number>speedMax.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedMaxMetersPerMinute.type)) {
-      const speedMax = activity.getStat(DataSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(
-          new DataSpeedMaxMetersPerMinute(convertSpeedToSpeedInMetersPerMinute(<number>speedMax.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedMaxKnots.type)) {
-      const speedMax = activity.getStat(DataSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(new DataSpeedMaxKnots(convertSpeedToSpeedInKnots(<number>speedMax.getValue())));
-      }
-    }
-    if (!activity.getStat(DataSpeedMinKilometersPerHour.type)) {
-      const speedMin = activity.getStat(DataSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(
-          new DataSpeedMinKilometersPerHour(convertSpeedToSpeedInKilometersPerHour(<number>speedMin.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedMinMilesPerHour.type)) {
-      const speedMin = activity.getStat(DataSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(new DataSpeedMinMilesPerHour(convertSpeedToSpeedInMilesPerHour(<number>speedMin.getValue())));
-      }
-    }
-    if (!activity.getStat(DataSpeedMinFeetPerSecond.type)) {
-      const speedMin = activity.getStat(DataSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(
-          new DataSpeedMinFeetPerSecond(convertSpeedToSpeedInFeetPerSecond(<number>speedMin.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedMinFeetPerMinute.type)) {
-      const speedMin = activity.getStat(DataSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(
-          new DataSpeedMinFeetPerMinute(convertSpeedToSpeedInFeetPerMinute(<number>speedMin.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedMinMetersPerMinute.type)) {
-      const speedMin = activity.getStat(DataSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(
-          new DataSpeedMinMetersPerMinute(convertSpeedToSpeedInMetersPerMinute(<number>speedMin.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedMinKnots.type)) {
-      const speedMin = activity.getStat(DataSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(new DataSpeedMinKnots(convertSpeedToSpeedInKnots(<number>speedMin.getValue())));
-      }
-    }
-    if (!activity.getStat(DataSpeedAvgKilometersPerHour.type)) {
-      const speedAvg = activity.getStat(DataSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(
-          new DataSpeedAvgKilometersPerHour(convertSpeedToSpeedInKilometersPerHour(<number>speedAvg.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedAvgMilesPerHour.type)) {
-      const speedAvg = activity.getStat(DataSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(new DataSpeedAvgMilesPerHour(convertSpeedToSpeedInMilesPerHour(<number>speedAvg.getValue())));
-      }
-    }
-    if (!activity.getStat(DataSpeedAvgFeetPerSecond.type)) {
-      const speedAvg = activity.getStat(DataSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(
-          new DataSpeedAvgFeetPerSecond(convertSpeedToSpeedInFeetPerSecond(<number>speedAvg.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedAvgFeetPerMinute.type)) {
-      const speedAvg = activity.getStat(DataSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(
-          new DataSpeedAvgFeetPerMinute(convertSpeedToSpeedInFeetPerMinute(<number>speedAvg.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedAvgMetersPerMinute.type)) {
-      const speedAvg = activity.getStat(DataSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(
-          new DataSpeedAvgMetersPerMinute(convertSpeedToSpeedInMetersPerMinute(<number>speedAvg.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataSpeedAvgKnots.type)) {
-      const speedAvg = activity.getStat(DataSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(new DataSpeedAvgKnots(convertSpeedToSpeedInKnots(<number>speedAvg.getValue())));
-      }
-    }
-
-    // Grade Adjusted Speed
-    if (!activity.getStat(DataGradeAdjustedSpeedMaxKilometersPerHour.type)) {
-      const speedMax = activity.getStat(DataGradeAdjustedSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedMaxKilometersPerHour(
-            convertSpeedToSpeedInKilometersPerHour(<number>speedMax.getValue())
-          )
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedMaxMilesPerHour.type)) {
-      const speedMax = activity.getStat(DataGradeAdjustedSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedMaxMilesPerHour(convertSpeedToSpeedInMilesPerHour(<number>speedMax.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedMaxFeetPerSecond.type)) {
-      const speedMax = activity.getStat(DataGradeAdjustedSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedMaxFeetPerSecond(convertSpeedToSpeedInFeetPerSecond(<number>speedMax.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedMaxFeetPerMinute.type)) {
-      const speedMax = activity.getStat(DataGradeAdjustedSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedMaxFeetPerMinute(convertSpeedToSpeedInFeetPerMinute(<number>speedMax.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedMaxMetersPerMinute.type)) {
-      const speedMax = activity.getStat(DataGradeAdjustedSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedMaxMetersPerMinute(
-            convertSpeedToSpeedInMetersPerMinute(<number>speedMax.getValue())
-          )
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedMaxKnots.type)) {
-      const speedMax = activity.getStat(DataGradeAdjustedSpeedMax.type);
-      if (speedMax) {
-        activity.addStat(new DataGradeAdjustedSpeedMaxKnots(convertSpeedToSpeedInKnots(<number>speedMax.getValue())));
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedMinKilometersPerHour.type)) {
-      const speedMin = activity.getStat(DataGradeAdjustedSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedMinKilometersPerHour(
-            convertSpeedToSpeedInKilometersPerHour(<number>speedMin.getValue())
-          )
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedMinMilesPerHour.type)) {
-      const speedMin = activity.getStat(DataGradeAdjustedSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedMinMilesPerHour(convertSpeedToSpeedInMilesPerHour(<number>speedMin.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedMinFeetPerSecond.type)) {
-      const speedMin = activity.getStat(DataGradeAdjustedSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedMinFeetPerSecond(convertSpeedToSpeedInFeetPerSecond(<number>speedMin.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedMinFeetPerMinute.type)) {
-      const speedMin = activity.getStat(DataGradeAdjustedSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedMinFeetPerMinute(convertSpeedToSpeedInFeetPerMinute(<number>speedMin.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedMinMetersPerMinute.type)) {
-      const speedMin = activity.getStat(DataGradeAdjustedSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedMinMetersPerMinute(
-            convertSpeedToSpeedInMetersPerMinute(<number>speedMin.getValue())
-          )
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedMinKnots.type)) {
-      const speedMin = activity.getStat(DataGradeAdjustedSpeedMin.type);
-      if (speedMin) {
-        activity.addStat(new DataGradeAdjustedSpeedMinKnots(convertSpeedToSpeedInKnots(<number>speedMin.getValue())));
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedAvgKilometersPerHour.type)) {
-      const speedAvg = activity.getStat(DataGradeAdjustedSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedAvgKilometersPerHour(
-            convertSpeedToSpeedInKilometersPerHour(<number>speedAvg.getValue())
-          )
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedAvgMilesPerHour.type)) {
-      const speedAvg = activity.getStat(DataGradeAdjustedSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedAvgMilesPerHour(convertSpeedToSpeedInMilesPerHour(<number>speedAvg.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedAvgFeetPerSecond.type)) {
-      const speedAvg = activity.getStat(DataGradeAdjustedSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedAvgFeetPerSecond(convertSpeedToSpeedInFeetPerSecond(<number>speedAvg.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedAvgFeetPerMinute.type)) {
-      const speedAvg = activity.getStat(DataGradeAdjustedSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedAvgFeetPerMinute(convertSpeedToSpeedInFeetPerMinute(<number>speedAvg.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedAvgMetersPerMinute.type)) {
-      const speedAvg = activity.getStat(DataGradeAdjustedSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(
-          new DataGradeAdjustedSpeedAvgMetersPerMinute(
-            convertSpeedToSpeedInMetersPerMinute(<number>speedAvg.getValue())
-          )
-        );
-      }
-    }
-    if (!activity.getStat(DataGradeAdjustedSpeedAvgKnots.type)) {
-      const speedAvg = activity.getStat(DataGradeAdjustedSpeedAvg.type);
-      if (speedAvg) {
-        activity.addStat(new DataGradeAdjustedSpeedAvgKnots(convertSpeedToSpeedInKnots(<number>speedAvg.getValue())));
-      }
-    }
+    hydrateMovementSummaryUnits(activity, [
+      DataGradeAdjustedPaceMaxMinutesPerMile.type,
+      DataGradeAdjustedPaceMinMinutesPerMile.type,
+      DataGradeAdjustedPaceAvgMinutesPerMile.type,
+      DataSwimPaceMaxMinutesPer100Yard.type,
+      DataSwimPaceMinMinutesPer100Yard.type,
+      DataSwimPaceAvgMinutesPer100Yard.type,
+      DataSpeedMaxKilometersPerHour.type,
+      DataSpeedMaxMilesPerHour.type,
+      DataSpeedMaxFeetPerSecond.type,
+      DataSpeedMaxFeetPerMinute.type,
+      DataSpeedMaxMetersPerMinute.type,
+      DataSpeedMaxKnots.type,
+      DataSpeedMinKilometersPerHour.type,
+      DataSpeedMinMilesPerHour.type,
+      DataSpeedMinFeetPerSecond.type,
+      DataSpeedMinFeetPerMinute.type,
+      DataSpeedMinMetersPerMinute.type,
+      DataSpeedMinKnots.type,
+      DataSpeedAvgKilometersPerHour.type,
+      DataSpeedAvgMilesPerHour.type,
+      DataSpeedAvgFeetPerSecond.type,
+      DataSpeedAvgFeetPerMinute.type,
+      DataSpeedAvgMetersPerMinute.type,
+      DataSpeedAvgKnots.type,
+      DataGradeAdjustedSpeedMaxKilometersPerHour.type,
+      DataGradeAdjustedSpeedMaxMilesPerHour.type,
+      DataGradeAdjustedSpeedMaxFeetPerSecond.type,
+      DataGradeAdjustedSpeedMaxFeetPerMinute.type,
+      DataGradeAdjustedSpeedMaxMetersPerMinute.type,
+      DataGradeAdjustedSpeedMaxKnots.type,
+      DataGradeAdjustedSpeedMinKilometersPerHour.type,
+      DataGradeAdjustedSpeedMinMilesPerHour.type,
+      DataGradeAdjustedSpeedMinFeetPerSecond.type,
+      DataGradeAdjustedSpeedMinFeetPerMinute.type,
+      DataGradeAdjustedSpeedMinMetersPerMinute.type,
+      DataGradeAdjustedSpeedMinKnots.type,
+      DataGradeAdjustedSpeedAvgKilometersPerHour.type,
+      DataGradeAdjustedSpeedAvgMilesPerHour.type,
+      DataGradeAdjustedSpeedAvgFeetPerSecond.type,
+      DataGradeAdjustedSpeedAvgFeetPerMinute.type,
+      DataGradeAdjustedSpeedAvgMetersPerMinute.type,
+      DataGradeAdjustedSpeedAvgKnots.type,
+    ]);
 
     // Vertical speed
     const verticalSpeedAvg = activity.getStat(DataVerticalSpeedAvg.type);
@@ -4838,7 +4543,7 @@ export class ActivityUtilities {
     }
 
     if (activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming)
-      this.hydrateMissingSwolf(activity, activity.getStat<number>(DataSpeedAvg.type)?.getValue(), activity.getStat<number>(DataStrokeRateAvg.type)?.getValue());
+      this.hydrateSwolf(activity, activity.getStat<number>(DataSpeedAvg.type)?.getValue(), activity.getStat<number>(DataStrokeRateAvg.type)?.getValue());
 
     if (fileActiveDuration.get(activity) === null) {
       // Contradictory file timing is unavailable, not zero or elapsed time. This

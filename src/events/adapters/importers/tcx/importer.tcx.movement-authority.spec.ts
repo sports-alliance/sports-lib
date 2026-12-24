@@ -7,6 +7,7 @@ import { DataDuration } from '../../../../data/data.duration';
 import { DataPause } from '../../../../data/data.pause';
 import { DataPace } from '../../../../data/data.pace';
 import { DataPaceAvg, DataPaceAvgMinutesPerMile } from '../../../../data/data.pace-avg';
+import { DataSwimPaceAvg } from '../../../../data/data.swim-pace-avg';
 import { DOMParser } from '@xmldom/xmldom';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { Activity } from '../../../../activities/activity';
@@ -822,5 +823,62 @@ it('retires the summary-only speed average when its eligible lap timers disappea
     expect(candidate.getStat(DataSpeedMax.type)?.getValue()).toBe(3);
     expect(candidate.getStat(DataPaceAvg.type)?.getValue()).toBe(pace.getValue());
     expect(candidate.getStat(DataPaceAvgMinutesPerMile.type)?.getValue()).toBe(milePace!.getValue());
+  }
+});
+
+
+it('refreshes generated speed conversions and SWOLF after supplied activity and lap averages change', async () => {
+  const summary = (speed: number, cycles: number) => `<Extensions><ae:LX><ae:AvgSpeed>${speed}</ae:AvgSpeed><ae:Steps>${cycles}</ae:Steps></ae:LX></Extensions>`;
+  const a = await importActivity([lap(10, [], summary(1, 3)), lap(10, [], summary(2, 4), 10)], '', undefined, 'Swimming');
+
+  if (!(a instanceof Activity)) throw new Error('Expected native activity');
+  const first = a.getLaps()[0];
+  const supplied = new DataSwimPaceAvg(first.getStat<number>(DataSwimPaceAvg.type)!.getValue());
+  first.addStat(supplied);
+  first.addStat(new DataSpeedAvg(2.5));
+  const pending = EventImporterJSON.getActivityFromJSON(a.toJSON());
+
+  if (!(pending instanceof Activity)) throw new Error('Expected native activity');
+  // Reopening retains the pending summaries until explicit recalculation.
+  expect(pending.getLaps()[0].getStat(DataPaceAvg.type)?.getValue()).toBe(1000);
+
+  for (const candidate of [a, a.clone(), pending]) {
+    candidate.recalculate();
+    const lap = candidate.getLaps()[0];
+    expect(lap.getStat(DataPaceAvg.type)?.getValue()).toBe(400);
+    expect(lap.getStat(DataSwimPaceAvg.type)?.getValue()).toBe(supplied.getValue());
+    expect(lap.getStat(DataSWOLF25m.type)?.getValue()).toBe(13);
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(2.25);
+    expect(candidate.getStat(DataPaceAvg.type)?.getValue()).toBeCloseTo(1000 / 2.25, 12);
+    const unit = candidate.getStat<number>(DataSpeedAvgKilometersPerHour.type)!;
+    candidate.addStat(new DataSpeedAvgKilometersPerHour(unit.getValue()));
+    candidate.editAndRecalculate(() => candidate.addStat(new DataSpeedAvg(3.75)));
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(3.75);
+    expect(candidate.getStat(DataPaceAvg.type)?.getValue()).toBeCloseTo(1000 / 3.75, 12);
+    expect(candidate.getStat(DataSpeedAvgKilometersPerHour.type)?.getValue()).toBe(unit.getValue());
+    expect(isGeneratedStat(candidate, DataSpeedAvgKilometersPerHour.type)).toBe(false);
+    expect(candidate.getStat(DataSWOLF25m.type)?.getValue()).toBe(9);
+  }
+});
+
+it('refreshes a generated per-mile pace from its supplied pace and SWOLF from its supplied stroke rate', async () => {
+  const summary = (speed: number, cycles: number) => `<Extensions><ae:LX><ae:AvgSpeed>${speed}</ae:AvgSpeed><ae:Steps>${cycles}</ae:Steps></ae:LX></Extensions>`;
+  const a = await importActivity([lap(10, [], summary(1, 3)), lap(10, [], summary(2, 4), 10)], '', undefined, 'Swimming');
+
+  if (!(a instanceof Activity)) throw new Error('Expected native activity');
+  const swolf = new DataSWOLF25m(a.getStat<number>(DataSWOLF25m.type)!.getValue());
+  a.addStat(swolf);
+  a.editAndRecalculate(() => {
+    a.addStat(new DataPaceAvg(500));
+    a.addStat(new DataStrokeRateAvg(30));
+  });
+
+  for (const candidate of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+    expect(candidate.getStat(DataPaceAvg.type)?.getValue()).toBe(500);
+    expect(candidate.getStat(DataPaceAvgMinutesPerMile.type)?.getValue()).toBeCloseTo(804.67, 12);
+    expect(candidate.getStat(DataSWOLF25m.type)?.getValue()).toBe(swolf.getValue());
+    expect(candidate.getStat(DataSWOLF50m.type)?.getValue()).toBe(50);
+    expect(isGeneratedStat(candidate, DataSWOLF25m.type)).toBe(false);
+    expect(isGeneratedStat(candidate, DataSWOLF50m.type)).toBe(true);
   }
 });

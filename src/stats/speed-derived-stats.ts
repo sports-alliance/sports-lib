@@ -19,8 +19,6 @@ import { StatsClassInterface } from './stats.class.interface';
 import { StatsUtilities } from './stats.utilities';
 import { isGeneratedStat, removeGeneratedStat } from './generated-stat-ownership';
 
-type SpeedDerivedStatsTarget = Pick<StatsClassInterface, 'addStat' | 'getStat'>;
-
 type NumericDataConstructor = {
   readonly type: string;
   new (value: number): DataInterface<number>;
@@ -144,18 +142,19 @@ export function retireSpeedDerivedStats(target: StatsClassInterface, sourceType:
 }
 
 /**
- * Fills missing pace-family summary stats from canonical speed-family stats.
+ * Fills missing pace-family summaries, or refreshes their generated results
+ * during an explicit calculation, from the current canonical speed stats.
  *
  * This is intentionally package-internal. Importers and model hydration paths use it to keep
  * activities, events, and laps consistent without exposing another public calculation API.
  */
-export function hydrateMissingSpeedDerivedStats(target: SpeedDerivedStatsTarget): void {
-  SPEED_DERIVED_STAT_RULES.forEach(rule => {
-    if (target.getStat(rule.target.type)) {
-      return;
-    }
+export function hydrateMissingSpeedDerivedStats(target: StatsClassInterface, refreshGenerated = false): void {
+  for (const rule of SPEED_DERIVED_STAT_RULES) {
+    const current = target.getStat(rule.target.type);
 
-    const stat = createSpeedDerivedStat(target, rule.target.type);
-    if (stat) target.addStat(stat);
-  });
+    if (current && (!refreshGenerated || !isGeneratedStat(target, rule.target.type))) continue;
+    const value = speedDerivedValue(target, rule);
+
+    if (value !== undefined && !Object.is(current?.getValue(), value)) target.addStat(new rule.target(value));
+  }
 }

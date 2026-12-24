@@ -295,11 +295,9 @@ export function getFitStatsFromObject(object: any, activity: ActivityInterface, 
   // Assign is active lap status
   stats.push(new DataActiveLap(!!(totalDistance || avgSpeed)));
 
-  if (totalDistance !== null) {
-    stats.push(new DataDistance(totalDistance));
-  } else if (isLap) {
-    stats.push(new DataDistance(0));
-  }
+  // Missing lap distance leaves native movement free to establish a summary.
+  // An explicitly reported zero remains independently authoritative.
+  if (totalDistance !== null) stats.push(new DataDistance(totalDistance));
 
   // Heart Rate
   if (isNumberOrString(object.avg_heart_rate)) {

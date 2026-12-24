@@ -8,6 +8,9 @@ import { DataPaceAvg } from '../../../../data/data.pace-avg';
 import { DataSpeedAvg } from '../../../../data/data.speed-avg';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { DataPowerAvg } from '../../../../data/data.power-avg';
+import { DataDistance } from '../../../../data/data.distance';
+import { isGeneratedStat } from '../../../../stats/generated-stat-ownership';
+import { EventImporterJSON } from '../json/importer.json';
 import { convertSpeedToPace } from '../../../utilities/helpers';
 
 describe('EventImporterFIT lap boundaries', () => {
@@ -123,6 +126,39 @@ describe('EventImporterFIT lap boundaries', () => {
     expect(() => lap.toJSON(activity)).not.toThrow();
   });
 });
+
+it.each([
+  [undefined, undefined, undefined, false], [3500, undefined, 9, true],
+  [3500, 0, 0, false], [3500, 1234, 12.34, false], [undefined, 0, 0, false]
+] as const)('preserves FIT lap distance authority (counter %s, reported %s)', async (origin, reported, expected, generated) => {
+  const start = FitEncoder.toFitTimestamp(new Date('2026-01-01T10:00:00Z'));
+  const field = (number: number, value: number, baseType = B.Uint32) => ({ number, value, baseType, size: baseType === B.Uint32 ? 4 : baseType === B.Uint16 ? 2 : 1 });
+  const encoder = new FitEncoder();
+  encoder.writeMessage(0, [field(0, 4, B.Enum), field(1, 23, B.Uint16)]);
+
+  for (let i = 0; i <= 8; i++) encoder.writeMessage(20, [field(253, start + i), field(3, 110 + i, B.Uint8),
+    ...(origin === undefined ? [] : [field(5, origin + i * 225)])], 1);
+
+  encoder.writeMessage(19, [field(253, start + 6), field(2, start + 2), field(7, 4000), field(8, 4000), field(15, 134, B.Uint8),
+    ...(reported === undefined ? [] : [field(9, reported)])], 2);
+  encoder.writeMessage(18, [field(253, start + 8), field(2, start), field(7, 8000), field(8, 8000), field(5, 2, B.Enum), field(9, 2800)], 3);
+  const options = new ActivityParsingOptions({ generateUnitStreams: false });
+  const event = await EventImporterFIT.getFromArrayBuffer(new Uint8Array(encoder.close()).buffer, options);
+  const full = event.getFirstActivity(), wire = full.toJSON();
+  const selected = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes: [DataHeartRate.type] } }));
+
+  if (!full.clone) throw new Error('Expected native activity');
+
+  for (const activity of [full, full.clone(), EventImporterJSON.getActivityFromJSON(wire), selected, EventImporterJSON.getActivityFromJSON(selected.toJSON())]) {
+    const lap = activity.getLaps()[0];
+
+    expect(lap.getStat(DataDistance.type)?.getValue()).toBe(expected);
+    expect(isGeneratedStat(lap, DataDistance.type)).toBe(generated);
+    expect(activity.getStat(DataDistance.type)?.getValue()).toBe(28);
+    expect(isGeneratedStat(activity, DataDistance.type)).toBe(false);
+  }
+});
+
 
 it('dispatches concurrent FIT activity and lap processing through each public importer subclass', async () => {
   const start = FitEncoder.toFitTimestamp(new Date('2026-01-01T10:00:00Z'));

@@ -123,6 +123,7 @@ import { activeRecordingSegments } from '../../activities/active-recording-timel
 import { recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { measurementSource, nativeTerrainTimings, streamMeasurementTiming } from './native-terrain-overlap';
+import { activeObservation } from './native-measurement-support';
 import { nativeEnvironmentalSummary, nativeExtremaWithin, nativeIntervalSummary, retainedObservationDependency, type NativeMeasurementTiming } from './native-measurement-timing';
 
 type NumericDataConstructor = { type: string; new (value: number): DataInterface };
@@ -348,16 +349,21 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
 export function nativePointSummaryDependencies(activity: ActivityInterface, points: readonly number[], changed: ReadonlySet<string>): NativeSummaryDependencies {
   const dependencies: NativeSummaryDependencies = new Map();
   const clock = recordingTimeline(activity), active = activeRecordingSegments(activity);
+  // Retained points only confer additional eligibility at a source terminal.
+  // An ordinary active observation there needs no retained endpoint proof.
+  const affectedPoints = points.filter(time => !activeObservation(time, active, time));
+
+  if (!affectedPoints.length) return dependencies;
   const streams = new Map(activity.getAllStreams().map(stream => [stream.type, stream])), targets = [activity, ...activity.getLaps()];
 
   for (const policy of nativeSummaryFamilies) {
     if (policy.nativeWeighting === 'forward' || policy.sourceTypes.some(type => changed.has(type))) continue;
     const sourceType = policy.sourceTypes.find(type => streams.has(type)) ?? policy.sourceTypes[0];
     const stream = streams.get(sourceType);
-    let affected = points;
+    let affected = affectedPoints;
 
     if (stream) {
-      const endpoint = retainedObservationDependency(measurementSource(stream), active, clock, points);
+      const endpoint = retainedObservationDependency(measurementSource(stream), active, clock, affectedPoints);
 
       if (endpoint === undefined) continue;
       affected = [endpoint];

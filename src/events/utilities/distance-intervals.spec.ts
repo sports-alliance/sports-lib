@@ -1577,6 +1577,34 @@ it.each(['Temperature', 'Absolute Pressure'])('refreshes only affected %s summar
 });
 
 
+it.each(['Temperature', 'Absolute Pressure'])('preserves detached %s summaries when a retained resume is redundant', type => {
+  const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  a.setAllEvents([new DataStopEvent(2), new DataStartEvent(2)]);
+  a.addStream(Stream.fromSamples(type, [10, 20, 40].map((value, i) => ({ time: i * 1000, value }))));
+  a.addStream(Stream.fromSamples('Heart Rate', [120, 120, 120].map((value, i) => ({ time: i * 1000, value }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  a.cropPrecise({ start: 0, end: 2000 });
+  const opts = new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } });
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), opts);
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+
+  for (const candidate of [selected, selected.clone()]) {
+    if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+    candidate.editAndRecalculate(() => candidate.setAllEvents(candidate.getAllEvents().filter(event => event.getType() !== DataStartEvent.type)));
+    const reopened = EventImporterJSON.getActivityFromJSON(candidate.toJSON());
+
+    for (const activity of [candidate, reopened]) {
+      expect(activity.getStat('Average ' + type)?.getValue()).toBe(22.5);
+      expect(activity.getStat('Minimum ' + type)?.getValue()).toBe(10);
+      expect(activity.getStat('Maximum ' + type)?.getValue()).toBe(40);
+      expect(isGeneratedStat(activity, 'Maximum ' + type)).toBe(true);
+      expect(activity.hasStaleCalculations?.()).toBe(false);
+    }
+  }
+});
+
+
 it('rejects malformed pending timer support before reopening detached native rate summaries', () => {
   const a = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('synthetic'));
   a.addLap(new Lap(new Date(0), new Date(3000), 1, LapTypes.Manual));

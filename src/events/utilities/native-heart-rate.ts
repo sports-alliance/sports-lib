@@ -249,45 +249,53 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
 
 /** Lap summaries clip the established symmetric pair weights on the active
  * clock and retain half-open original extrema, including the terminal point. */
-export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds) {
-  if (heart.lengthIntervals) return nativeIntervalSummary(heart.lengthIntervals, range);
+export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds, roundAverage = false) {
+  if (heart.lengthIntervals) return nativeIntervalSummary(heart.lengthIntervals, range, undefined, roundAverage);
   let minimum = Infinity, maximum = -Infinity;
   const observed = new WeightedMean(), weighted = new WeightedMean();
   const { points, active, prefix } = heart;
   const start = activePosition(active, prefix, range.start, true)!, end = activePosition(active, prefix, range.end, true)!;
   const terminal = range.end === heart.bounds.end;
 
-  if (range.end <= range.start) return { extrema: [], average: null };
+  if (range.end <= range.start) return { extrema: [], average: null, roundedAverage: null };
 
-  for (let index = firstObservationAtOrAfter(points, range.start); index < points.length; index++) {
-    const point = points[index];
+  const visit = (observation: (point: HeartRatePoint) => void, pair: (value: number, weight: number) => void) => {
+    for (let index = firstObservationAtOrAfter(points, range.start); index < points.length; index++) {
+      const point = points[index];
 
-    if (point.time < range.end || terminal && point.time === range.end) {
-      if (point.value !== undefined) {
-        minimum = Math.min(minimum, point.minimum);
-        maximum = Math.max(maximum, point.maximum);
-        observed.add(point.value, 1);
+      if ((point.time < range.end || terminal && point.time === range.end) && point.value !== undefined) observation(point);
+
+      if (point.pairStart !== undefined && point.pairWeight !== undefined && point.pairMean !== undefined) {
+        const overlap = shiftRecordingTime(Math.min(end, point.activeTime), -Math.max(start, point.pairStart));
+
+        if (overlap > 0) {
+          const elapsed = shiftRecordingTime(point.activeTime, -point.pairStart);
+          const local = point.pairWeight === elapsed ? overlap : point.pairWeight * (overlap / elapsed);
+          pair(point.pairMean, local);
+        }
       }
+
+      if (point.time > range.end || !terminal && point.time === range.end) break;
     }
+  };
 
-    if (point.pairStart !== undefined && point.pairWeight !== undefined && point.pairMean !== undefined) {
-      const overlap = shiftRecordingTime(Math.min(end, point.activeTime), -Math.max(start, point.pairStart));
-
-      if (overlap > 0) {
-        const local = point.pairWeight * (overlap / shiftRecordingTime(point.activeTime, -point.pairStart));
-        weighted.add(point.pairMean, local);
-      }
-    }
-
-    if (point.time > range.end || !terminal && point.time === range.end) break;
-  }
+  visit(point => {
+    minimum = Math.min(minimum, point.minimum);
+    maximum = Math.max(maximum, point.maximum);
+    observed.add(point.value!, 1);
+  }, (value, weight) => weighted.add(value, weight));
 
   if (terminal && heart.closingValue !== undefined) {
     minimum = Math.min(minimum, heart.closingValue);
     maximum = Math.max(maximum, heart.closingValue);
   }
 
-  return { extrema: minimum <= maximum ? [minimum, maximum] : [], average: weighted.value ?? observed.value };
+  const average = weighted.value;
+
+  const roundedAverage = roundAverage ? average !== null ? weighted.rounded(add => visit(() => undefined, add)) :
+    observed.rounded(add => visit(point => add(point.value!, 1), () => undefined)) : undefined;
+
+  return { extrema: minimum <= maximum ? [minimum, maximum] : [], average: average ?? observed.value, roundedAverage };
 }
 
 /** Preserve previous-value interior fill only at actual omitted source rows.

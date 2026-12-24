@@ -1,7 +1,7 @@
 import { Activity } from '../../activities/activity';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
-import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
+import { recordingTimeline, setRecordingTimeline, setRowBoundsOnClock } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
@@ -679,4 +679,33 @@ it.each([false, true].flatMap(resume => ['score', 'generation'].map(operation =>
   expect(opened.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
   expect(calculate).not.toThrow();
   expect(EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(opened.toJSON()))).getStat(DataTimerTime.type)?.getValue()).toBe(1);
+});
+
+
+it('rounds equal fractional native heart-rate pair weights independently of measurement order', () => {
+  for (const readings of [[179, 21, 21], [21, 21, 179]]) {
+    const a = activity(1800, readings.map((value, i) => ({ time: i * 900.1, value })));
+    setRecordingTimeline(a, { originFractionMs: 0, start: 0, end: 1800.2 });
+    a.addLap(new Lap(new Date(0), new Date(1800), 1, LapTypes.Manual));
+    generate(a);
+
+    for (const copy of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+      expect(copy.getStat(DataHeartRateAvg.type)?.getValue()).toBe(61);
+      expect(copy.getLaps()[0].getStat(DataHeartRateAvg.type)?.getValue()).toBe(61);
+    }
+  }
+});
+
+
+it('uses the exact clipped pair durations for an unguarded fractional heart-rate lap', () => {
+  const a = activity(1585, [{ time: 0, value: 21 }, { time: 750.03, value: 21 }, { time: 1585.579, value: 179 }]);
+  setRecordingTimeline(a, { originFractionMs: 0, start: 0, end: 1585.579 });
+  const lap = new Lap(new Date(624), new Date(875), 1, LapTypes.Manual);
+  setRowBoundsOnClock(0, recordingTimeline(a), lap, { start: 624.93, end: 875.13 });
+  a.addLap(lap);
+  generate(a);
+
+  for (const copy of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+    expect(copy.getLaps()[0].getStat(DataHeartRateAvg.type)?.getValue()).toBe(61);
+  }
 });

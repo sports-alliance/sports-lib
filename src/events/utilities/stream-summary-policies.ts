@@ -139,12 +139,14 @@ interface StreamSummaryFamilyPolicy {
   nativeRate?: boolean;
 }
 
+interface IntervalMean { average: number | null | undefined; roundedAverage?: number | null }
+
 export interface StreamSummaryPolicyContext {
   activityType: ActivityTypes;
   target: StatsClassInterface;
   readStream: (streamType: string) => readonly (number | null)[] | undefined;
   /** Calculation-only interval mean. Undefined keeps recorded sample policy; null is unavailable. */
-  readAverage?: (streamType: string) => number | null | undefined;
+  readAverage?: (streamType: string) => IntervalMean | undefined;
 }
 
 const isPositive = (value: number) => value > 0;
@@ -318,10 +320,11 @@ export function nativeSummaryTimings(activity: ActivityInterface, options: { act
 
 /** Apply the registry's aggregate eligibility to the resolved support. A
  * positive minimum can coexist with an eligible stationary maximum of zero. */
-export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTiming>, bounds: RecordingWindow, range = bounds) {
+export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTiming>, bounds: RecordingWindow, target: StatsClassInterface, range = bounds) {
   return new Map([...timings].map(([type, timing]) => {
     const policy = STREAM_SUMMARY_FAMILY_POLICIES.find(family => family.sourceTypes.includes(type));
-    const mean = nativeIntervalSummary(timing.intervals, range, policy?.avg?.isValueValid);
+    const roundAverage = policy?.avg?.transform === Math.round && !target.getStat(policy.avg.target.type);
+    const mean = nativeIntervalSummary(timing.intervals, range, policy?.avg?.isValueValid, roundAverage);
     let extrema = timing.lengthDerived ? nativeIntervalSummary(timing.intervals, range).extrema : nativeExtremaWithin(timing, bounds, range);
     const minimumFilter = policy?.min?.isValueValid;
 
@@ -332,7 +335,7 @@ export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTi
       extrema = [...positive.slice(0, 1), extrema[extrema.length - 1]];
     }
 
-    return [type, { average: mean.average, extrema }];
+    return [type, { average: mean.average, roundedAverage: mean.roundedAverage, extrema }];
   }));
 }
 
@@ -341,19 +344,18 @@ function deriveAggregate(
   values: readonly (number | null)[],
   policy: StreamSummaryAggregatePolicy | undefined,
   aggregate: 'min' | 'max' | 'avg',
-  intervalMean?: number | null
+  intervalMean?: IntervalMean
 ): void {
   if (!policy || target.getStat(policy.target.type)) {
     return;
   }
 
-  if (aggregate === 'avg' && intervalMean !== undefined) {
-    if (
-      typeof intervalMean === 'number' &&
-      Number.isFinite(intervalMean) &&
-      (!policy.isValueValid || policy.isValueValid(intervalMean))
-    ) {
-      target.addStat(new policy.target(policy.transform ? policy.transform(intervalMean) : intervalMean));
+  const mean = intervalMean?.average;
+
+  if (aggregate === 'avg' && mean !== undefined) {
+    if (mean !== null && Number.isFinite(mean) && (!policy.isValueValid || policy.isValueValid(mean))) {
+      const rounded = policy.transform === Math.round ? intervalMean?.roundedAverage : undefined;
+      target.addStat(new policy.target(rounded ?? (policy.transform ? policy.transform(mean) : mean)));
     }
     return;
   }

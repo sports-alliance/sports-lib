@@ -1,5 +1,6 @@
 import { Activity } from '../../activities/activity';
 import { ActivityTypes } from '../../activities/activity.types';
+import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { Creator } from '../../creators/creator';
 import { Stream, StreamIntervalSupport } from '../../streams/stream';
@@ -20,6 +21,8 @@ import { LapTypes } from '../../laps/lap.types';
 import { ActivityUtilities } from './activity.utilities';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { runningPaceSupport } from './native-running-pace';
+import { WeightedMean } from './compensated-sum';
+import { shiftRecordingTime } from '../../streams/recording-clock';
 import {
   adjustedSpeedFromGrade,
   gradeFromDistance,
@@ -1078,4 +1081,68 @@ it.each([
     if (!isNativeStream(retained)) throw new Error('Expected native rate recording');
     expect(retained.getSamples()).toEqual(original);
   }
+});
+
+
+it.each([
+  ['Cadence', ActivityTypes.Cycling], ['Stroke Rate', ActivityTypes.Rowing]
+] as const)('rounds %s once using exact eligible fractional weights at a half boundary', (type, sport) => {
+  const cases = [
+    { pieces: [[100, 900.1], [20.999999999999996, 900.1]], expected: 60 },
+    { pieces: [[100, 900.1], [21, 900.1]], expected: 61 },
+    { pieces: [[100, 900.1], [21.000000000000004, 900.1]], expected: 61 },
+    { pieces: [[124.99999999999997, 125], [39, 375]], expected: 60 },
+    { pieces: [[125, 125], [39, 375]], expected: 61 },
+    { pieces: [[125.00000000000001, 125], [39, 375]], expected: 61 }
+  ];
+
+  for (const { pieces, expected } of cases) for (const ordered of [pieces, pieces.slice().reverse()]) for (const direction of ['starting', 'ending'] as const) {
+    const duration = shiftRecordingTime(ordered[0][1], ordered[1][1]);
+    const activity = new Activity(new Date(0), new Date(Math.floor(duration)), sport, new Creator('synthetic'));
+    setRecordingTimeline(activity, { originFractionMs: 0, start: 0, end: duration });
+    activity.addLap(new Lap(new Date(0), new Date(Math.floor(duration)), 1, LapTypes.Manual));
+    let position = 0;
+
+    const stream = Stream.fromSamples(type, ordered.map(([value, durationMs]) => {
+      const start = position;
+      position = shiftRecordingTime(position, durationMs);
+
+      return { time: direction === 'starting' ? start : position, value, evidence: { interval: { direction, durationMs } } };
+    }));
+
+    activity.addStream(stream);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+
+    for (const copy of [activity, activity.clone(), EventImporterJSON.getActivityFromJSON(activity.toJSON())]) {
+      expect(copy.getStat<number>(`Average ${type}`)?.getValue()).toBe(expected);
+      expect(copy.getLaps()[0].getStat<number>(`Average ${type}`)?.getValue()).toBe(expected);
+      const retained = copy.getStream(type);
+
+      if (!isNativeStream(retained)) throw new Error('Expected native rate recording');
+      expect(retained.getSamples()).toEqual(stream.getSamples());
+    }
+  }
+});
+
+it('retains the positive cadence eligibility when its supported average rounds to zero', () => {
+  const activity = new Activity(new Date(0), new Date(1800), ActivityTypes.Cycling, new Creator('synthetic'));
+  setRecordingTimeline(activity, { originFractionMs: 0, start: 0, end: 1800.2 });
+  activity.addStream(Stream.fromSamples('Cadence', [0.1, 0.2].map((value, i) => ({ time: i * 900.1, value,
+    evidence: { interval: { direction: 'starting', durationMs: 900.1 } } }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  expect(activity.getStat<number>('Average Cadence')?.getValue()).toBe(0);
+});
+
+
+it('does not replay the weights of an unambiguous or constant rounded mean', () => {
+  const ordinary = new WeightedMean(), constant = new WeightedMean();
+  ordinary.add(21, 900.1);
+  ordinary.add(100, 1800.2);
+  constant.add(60.5, 900.1);
+  constant.add(60.5, 125);
+  const replay = jest.fn();
+
+  expect(ordinary.rounded(replay)).toBe(74);
+  expect(constant.rounded(replay)).toBe(61);
+  expect(replay).not.toHaveBeenCalled();
 });

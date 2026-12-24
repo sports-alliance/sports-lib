@@ -1073,7 +1073,7 @@ export class ActivityUtilities {
     const clock = recordingTimeline(activity);
     const adjustedWithoutRate = generatedMovement.rateSupported === false && isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
     const timings = nativeSummaryTimings(activity, { active: power?.active ?? heart?.active, adjustedActive: adjustedWithoutRate ? [] : undefined });
-    this.generateMissingStatsForActivity(activity, power, heart, speed, distance, nativeSummaries(timings, clock));
+    this.generateMissingStatsForActivity(activity, power, heart, speed, distance, nativeSummaries(timings, clock, activity));
     hydrateMissingSpeedDerivedStats(activity);
 
     activity.getLaps().forEach(lap => {
@@ -1108,24 +1108,25 @@ export class ActivityUtilities {
       const bounds = recordingRowBounds(activity, lap, clock);
       const nativeRange = { start: bounds.start, end: Math.min(bounds.end, clock.end) };
       const lapPower = power && nativeRange.start >= clock.start ? powerCoverageWithin(power, nativeRange) : null;
-      const lapHeart = heart && nativeRange.start >= clock.start ? heartRateSummary(heart, nativeRange) : null;
+      const lapHeart = heart && nativeRange.start >= clock.start ? heartRateSummary(heart, nativeRange, !lap.getStat(DataHeartRateAvg.type)) : null;
       const lapSpeed = speed && nativeRange.start >= clock.start ? nativeSpeedSummary(speed, nativeRange) : null;
-      const lapNative = nativeSummaries(timings, clock, nativeRange);
+      const lapNative = nativeSummaries(timings, clock, lap, nativeRange);
 
       addMissingStreamSummaryStats({
         activityType: activity.type,
         target: lap,
         readAverage: streamType => {
-          if (streamType === DataPower.type) return lapPower?.observedAveragePowerWatts ?? null;
+          if (streamType === DataPower.type) return { average: lapPower?.observedAveragePowerWatts ?? null };
 
-          if (streamType === DataHeartRate.type && heart) return lapHeart?.average ?? null;
+          if (streamType === DataHeartRate.type && heart) return lapHeart ?? { average: null };
 
-          if (streamType === DataSpeed.type && speed) return lapSpeed?.average ?? null;
+          if (streamType === DataSpeed.type && speed) return lapSpeed ?? { average: null };
 
-          if (lapNative.has(streamType)) return lapNative.get(streamType)!.average;
+          if (lapNative.has(streamType)) return lapNative.get(streamType)!;
           const stream = activity.getAllStreams().find(item => item.type === streamType);
-          return stream ? intervalAverage(stream, (lapStart - activityStart) / 1000,
-            (Math.min(lapEnd, activityEnd) - activityStart) / 1000) : undefined;
+
+          return stream ? { average: intervalAverage(stream, (lapStart - activityStart) / 1000,
+            (Math.min(lapEnd, activityEnd) - activityStart) / 1000) } : undefined;
         },
         readStream: streamType => {
           if (lapNative.has(streamType)) return lapNative.get(streamType)!.extrema;
@@ -3952,7 +3953,7 @@ export class ActivityUtilities {
     }
     addMissingRRStats(activity);
     hydrateSummaryOnlySpeed(activity);
-    const hrSummary = heart ? heartRateSummary(heart) : null;
+    const hrSummary = heart ? heartRateSummary(heart, heart.bounds, !activity.getStat(DataHeartRateAvg.type)) : null;
     const speedSummary = speed ? nativeSpeedSummary(speed) : null;
 
     addMissingStreamSummaryStats({
@@ -3970,15 +3971,16 @@ export class ActivityUtilities {
         return stream && (streamType === DataPower.type && power ? powerExtremaWithin(power) : filteredGrid(stream));
       },
       readAverage: streamType => {
-        if (streamType === DataPower.type) return power?.coverage.observedAveragePowerWatts ?? null;
+        if (streamType === DataPower.type) return { average: power?.coverage.observedAveragePowerWatts ?? null };
 
-        if (streamType === DataHeartRate.type && heart) return hrSummary?.average ?? null;
+        if (streamType === DataHeartRate.type && heart) return hrSummary ?? { average: null };
 
-        if (streamType === DataSpeed.type && speed) return speedSummary?.average ?? null;
+        if (streamType === DataSpeed.type && speed) return speedSummary ?? { average: null };
 
-        if (native.has(streamType)) return native.get(streamType)!.average;
+        if (native.has(streamType)) return native.get(streamType)!;
         const stream = activity.getAllStreams().find(item => item.type === streamType);
-        return stream ? intervalAverage(stream) : undefined;
+
+        return stream ? { average: intervalAverage(stream) } : undefined;
       }
     });
 

@@ -395,21 +395,21 @@ export function nativeClosingObservation(timing: NativeMeasurementTiming, interv
 
 /** Summarize actual supported intervals, clipping their duration to a native
  * activity or lap window. Values already passed the family's eligibility rule. */
-export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow, eligible?: (value: number) => boolean) {
-  let minimum = Infinity, maximum = -Infinity;
+export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow, eligible?: (value: number) => boolean, roundAverage = false) {
   const weighted = new WeightedMean();
 
-  for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
-    const interval = intervals[index], value = interval.sample.value!;
-    const overlap = shiftRecordingTime(Math.min(interval.end, range.end), -Math.max(interval.start, range.start));
+  const visit = (add: (value: number, weight: number) => void) => {
+    for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
+      const interval = intervals[index], value = interval.sample.value!;
+      const overlap = shiftRecordingTime(Math.min(interval.end, range.end), -Math.max(interval.start, range.start));
 
-    if (overlap <= 0 || eligible && !eligible(value)) continue;
-    minimum = Math.min(minimum, value);
-    maximum = Math.max(maximum, value);
-    weighted.add(value, overlap);
-  }
+      if (overlap > 0 && (!eligible || eligible(value))) add(value, overlap);
+    }
+  };
 
-  return { extrema: minimum <= maximum ? [minimum, maximum] : [], average: weighted.value };
+  visit((value, overlap) => weighted.add(value, overlap));
+
+  return { extrema: weighted.extrema, average: weighted.value, roundedAverage: roundAverage ? weighted.rounded(visit) : undefined };
 }
 
 /** Eligible original point extrema and actual interval overlap share the

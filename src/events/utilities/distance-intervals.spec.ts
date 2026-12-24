@@ -1534,6 +1534,49 @@ it.each(['Temperature', 'Absolute Pressure'])('distinguishes an ordinary stopped
 });
 
 
+it.each(['Temperature', 'Absolute Pressure'])('refreshes only affected %s summaries when a retained resume is removed', type => {
+  const base = type === 'Temperature' ? 0 : 950;
+  const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  a.setAllEvents([new DataStopEvent(1.25), new DataStartEvent(2)]);
+  a.addStream(Stream.fromSamples(type, [10, 20, 40].map((value, i) => ({ time: i * 1000, value: base + value }))));
+  a.addStream(Stream.fromSamples('Heart Rate', [120, 120, 120, 120, 120, 120].map((value, i) => ({ time: i * 1000, value }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  a.cropPrecise({ start: 0, end: 2000 });
+  const early = new Lap(new Date(0), new Date(1250), 1, LapTypes.Manual), full = new Lap(new Date(0), new Date(2000), 2, LapTypes.Manual);
+  a.addLap(early).addLap(full);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  const maximum = 'Maximum ' + type;
+  const removeResume = (activity: Activity) => activity.setAllEvents(activity.getAllEvents().filter(event => event.getType() !== DataStartEvent.type));
+
+  expect(a.getStat(maximum)?.getValue()).toBe(base + 40);
+  expect(full.getStat(maximum)?.getValue()).toBe(base + 40);
+  expect(early.getStat(maximum)?.getValue()).toBe(base + 20);
+  full.addStat(DynamicDataLoader.getDataInstanceFromDataType(maximum, base + 40));
+  const opts = new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } });
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), opts);
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const original = selected.toJSON();
+  expect(() => selected.editAndRecalculate(() => removeResume(selected))).toThrow(`original ${type} recording`);
+  expect(selected.toJSON()).toEqual(original);
+
+  for (const candidate of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+    if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+
+    candidate.editAndRecalculate(() => removeResume(candidate));
+    const reopened = EventImporterJSON.getActivityFromJSON(candidate.toJSON());
+
+    for (const activity of [candidate, reopened]) {
+      expect(activity.getStat(maximum)?.getValue()).toBe(base + 20);
+      expect(activity.getLaps()[0].getStat(maximum)?.getValue()).toBe(base + 20);
+      expect(activity.getLaps()[1].getStat(maximum)?.getValue()).toBe(base + 40);
+      expect(isGeneratedStat(activity.getLaps()[1], maximum)).toBe(false);
+      expect(activity.hasStaleCalculations?.()).toBe(false);
+    }
+  }
+});
+
+
 it('rejects malformed pending timer support before reopening detached native rate summaries', () => {
   const a = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('synthetic'));
   a.addLap(new Lap(new Date(0), new Date(3000), 1, LapTypes.Manual));

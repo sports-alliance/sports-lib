@@ -82,8 +82,12 @@ function recordingSupportSegments(active: readonly RecordingWindow[], merged: re
   return available;
 }
 
+function originalObservation(sample: NativeSample): boolean {
+  return sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited';
+}
+
 function eligiblePoint(sample: NativeSample): boolean {
-  return (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && !sample.evidence?.timestampEdited;
+  return originalObservation(sample) && !sample.evidence?.timestampEdited;
 }
 
 function validValue(sample: NativeSample, eligible: (value: number) => boolean): boolean {
@@ -224,6 +228,34 @@ function observedPointEligibility(active: readonly RecordingWindow[], terminal: 
     // Only a real terminal may close a gap on its stopped side.
     return time === terminal || !gap || gap.start !== time;
   };
+}
+
+/** A retained endpoint matters only if an otherwise unavailable original
+ * observation can contribute to the summary. No interval needs rebuilding. */
+export function retainedObservationDependency(stream: NativeStreamInterface | Stream, active: readonly RecordingWindow[],
+  bounds: RecordingWindow, changed: readonly number[]): number | undefined {
+  const timing = stream.getNativeTimingEvidence(), terminal = observationTerminal(bounds.end, timing);
+
+  if (!changed.includes(terminal) || activeObservation(terminal, active, terminal)) return undefined;
+  const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
+  const available = observedPointEligibility(active, terminal, timing, new Set([terminal]), extents);
+  const samples = stream.getSamples(), verified = timing?.acquisitionClock?.verified;
+  const first = verified ? 0 : firstObservationAtOrAfter(samples, terminal);
+  const issues: NativeTimingIssue[] = [];
+
+  for (let index = first; index < samples.length; index++) {
+    const sample = samples[index];
+
+    if (!verified && sample.time > terminal) break;
+
+    if (sample.evidence?.interval || !originalObservation(sample) || !validValue(sample, () => true)) continue;
+
+    const point = acquisitionPoint(sample, timing, issues);
+
+    if (point.time === terminal && available(point)) return terminal;
+  }
+
+  return undefined;
 }
 
 /** Shared native timing for ordinary measurement families. Callers may reuse
@@ -514,7 +546,7 @@ export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: Rec
 
       if (end > start && segment && segment.start < end) include(sample);
     } else if (time >= range.start && (time < range.end || terminal && time === range.end) &&
-      (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && supportedObservation(timing, point, bounds)) include(sample);
+      originalObservation(sample) && supportedObservation(timing, point, bounds)) include(sample);
   }
 
   const intervals = timing.intervals;
@@ -552,7 +584,7 @@ export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, boun
     const { sample } = point;
 
     if (!sample.evidence?.interval && validValue(sample, () => true) &&
-      (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && supportedObservation(timing, point, bounds))
+      originalObservation(sample) && supportedObservation(timing, point, bounds))
       weighted.add(sample.value!, 1);
   }
 

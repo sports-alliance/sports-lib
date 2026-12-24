@@ -119,9 +119,11 @@ import { StatsClassInterface } from '../../stats/stats.class.interface';
 
 import type { LapInterface } from '../../laps/lap.interface';
 import type { ActivityInterface } from '../../activities/activity.interface';
+import { activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { nativeTerrainTimings, streamMeasurementTiming } from './native-terrain-overlap';
-import { nativeEnvironmentalSummary, nativeExtremaWithin, nativeIntervalSummary, type NativeMeasurementTiming } from './native-measurement-timing';
+import { measurementSource, nativeTerrainTimings, streamMeasurementTiming } from './native-terrain-overlap';
+import { nativeEnvironmentalSummary, nativeExtremaWithin, nativeIntervalSummary, retainedObservationDependency, type NativeMeasurementTiming } from './native-measurement-timing';
 
 type NumericDataConstructor = { type: string; new (value: number): DataInterface };
 
@@ -309,31 +311,67 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
 
 const nativeSummaryFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting);
 
+type NativeSummaryDependencies = Map<ActivityInterface | LapInterface, Map<string, string>>;
+
+function addSummaryDependencies(dependencies: NativeSummaryDependencies, target: ActivityInterface | LapInterface, policy: StreamSummaryFamilyPolicy, sourceType = policy.sourceTypes[0]): void {
+  for (const field of [policy.avg, policy.min, policy.max]) {
+    const type = field?.target.type;
+
+    if (!type || !isGeneratedStat(target, type) || generatedStatOwnership(target)?.get(type)?.method) continue;
+    let summaries = dependencies.get(target);
+
+    if (!summaries) dependencies.set(target, summaries = new Map());
+    summaries.set(type, sourceType);
+  }
+}
+
 /** Resolve retained sensor-derived summaries with omitted sources. Independent
  * and cycle/lap-derived estimates have their own authority. */
 export function detachedNativeSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>) {
   const targets = [activity, ...activity.getLaps()];
-  const retained = new Map<ActivityInterface | LapInterface, Map<string, string>>();
+  const retained: NativeSummaryDependencies = new Map();
 
   for (const policy of nativeSummaryFamilies) {
     const sources = policy.sourceTypes.includes(DataStrokeRate.type) && ActivityTypesHelper.usesStrokeRate(activity.type) ?
       [...policy.sourceTypes, DataCadence.type] : policy.sourceTypes;
 
     if (sources.some(type => attached.has(type) || changed.has(type))) continue;
-    const fields = [policy.avg, policy.min, policy.max];
 
-    for (const target of targets) for (const field of fields) {
-      const type = field?.target.type;
-
-      if (!type || !isGeneratedStat(target, type) || generatedStatOwnership(target)?.get(type)?.method) continue;
-      let summaries = retained.get(target);
-
-      if (!summaries) retained.set(target, summaries = new Map());
-      summaries.set(type, policy.sourceTypes[0]);
-    }
+    for (const target of targets) addSummaryDependencies(retained, target, policy);
   }
 
   return retained;
+}
+
+/** Select only summaries whose original point eligibility can change. Omitted
+ * inputs cannot prove that a changed endpoint was absent from their recording. */
+export function nativePointSummaryDependencies(activity: ActivityInterface, points: readonly number[], changed: ReadonlySet<string>): NativeSummaryDependencies {
+  const dependencies: NativeSummaryDependencies = new Map();
+  const clock = recordingTimeline(activity), active = activeRecordingSegments(activity);
+  const streams = new Map(activity.getAllStreams().map(stream => [stream.type, stream])), targets = [activity, ...activity.getLaps()];
+
+  for (const policy of nativeSummaryFamilies) {
+    if (policy.nativeWeighting === 'forward' || policy.sourceTypes.some(type => changed.has(type))) continue;
+    const sourceType = policy.sourceTypes.find(type => streams.has(type)) ?? policy.sourceTypes[0];
+    const stream = streams.get(sourceType);
+    let affected = points;
+
+    if (stream) {
+      const endpoint = retainedObservationDependency(measurementSource(stream), active, clock, points);
+
+      if (endpoint === undefined) continue;
+      affected = [endpoint];
+    }
+
+    for (const target of targets) {
+      const range = target === activity ? clock : recordingRowBounds(activity, target, clock);
+
+      if (affected.some(time => time >= range.start && (time < range.end || time === range.end && time === clock.end)))
+        addSummaryDependencies(dependencies, target, policy, sourceType);
+    }
+  }
+
+  return dependencies;
 }
 
 /** Prepare original native summary and terrain timings once for the activity and laps. */

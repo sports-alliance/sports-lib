@@ -15,13 +15,17 @@ import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid
 import { GradeCalculator } from './grade-calculator/grade-calculator';
 import { nativeClosingObservation, nativeMeasurementTiming, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
 
+/** Use original native observations or the established legacy measurement grid. */
+export function measurementSource(stream: StreamInterface) {
+  return isNativeStream(stream) && hasNativeRecording(stream) ? stream :
+    new Stream(stream.type, recordedGrid(stream, true), legacyIntervalSupport(stream));
+}
+
 /** A legacy recording retains its original grid clock and any explicit
  * durations. A native recording never acquires coverage from its display. */
 export function streamMeasurementTiming(activity: ActivityInterface, stream: StreamInterface, active?: readonly RecordingWindow[],
   pointIntegration: 'forward' | 'midpoint' = 'forward'): NativeMeasurementTiming {
-  const source = isNativeStream(stream) && hasNativeRecording(stream) ? stream :
-    new Stream(stream.type, recordedGrid(stream, true), legacyIntervalSupport(stream));
-
+  const source = measurementSource(stream);
   const speed = stream.type === DataSpeed.type;
 
   return nativeMeasurementTiming(activity, source, active, value => !speed || value >= 0, pointIntegration);

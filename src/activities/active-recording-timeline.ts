@@ -156,6 +156,13 @@ function readTimerPointKey(key?: string): number[] {
   return points;
 }
 
+/** Point changes use the same retained endpoint encoding as the timer key. */
+export function changedTimerEndpoints(previous: string, current: string): number[] {
+  const before = new Set(readTimerPointKey(previous)), after = new Set(readTimerPointKey(current));
+
+  return [...before, ...after].filter(point => before.has(point) !== after.has(point));
+}
+
 /** Validate a possible prior recording timeline. Public Date edits can change
  * the current bounds, so earlier activity ends cannot be inferred from them. */
 export function validateTimerSupportKey(key: string): void {
@@ -202,7 +209,7 @@ export function changedRecordingSections(previous: string, current: string): Rec
     .concat([...after].flatMap(([key, section]) => before.has(key) ? [] : [section]));
 }
 
-/** Duration, retained HR endpoints and located stops have separate calculation
+/** Duration, retained observation endpoints and located stops have separate calculation
  * dependencies. Keep their clock evidence even when a stop leaves duration unchanged. */
 export function activityTimerSupportKey(activity: ActivityInterface, segments = activeRecordingSegments(activity)): string {
   const durationKey = recordingSupportKey(segments), endpoints = retainedTimerEndpoints(activity);

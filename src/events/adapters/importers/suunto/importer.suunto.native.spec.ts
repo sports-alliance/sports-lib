@@ -8,6 +8,12 @@ import { DataPower } from '../../../../data/data.power';
 import { DataIBI } from '../../../../data/data.ibi';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
 import { DataTemperature } from '../../../../data/data.temperature';
+import { DataTemperatureAvg } from '../../../../data/data.temperature-avg';
+import { DataTemperatureMax } from '../../../../data/data.temperature-max';
+import { DataTemperatureMin } from '../../../../data/data.temperature-min';
+import { isGeneratedStat } from '../../../../stats/generated-stat-ownership';
+import { EventImporterJSON } from '../json/importer.json';
+import { getStats } from './suunto-summary';
 import { Stream } from '../../../../streams/stream';
 import type { SuuntoJSONRecord } from './suunto-native-records';
 import { IBIStream } from '../../../../streams/ibi-stream';
@@ -346,6 +352,68 @@ it('retains independently timed GPS fields and quality when primary coordinates 
     expect(Object.isFrozen(raw.samples[0].evidence?.coordinateQuality)).toBe(true);
   }
 });
+
+it.each([[undefined], [[]], [[null]], [[{}]], [[{ Avg: 0, Min: null, Max: Infinity }]]])('omits unavailable Suunto temperature summaries (%j)', Temperature => {
+  const stats = getStats({ Temperature });
+  const types = [DataTemperatureAvg.type, DataTemperatureMin.type, DataTemperatureMax.type];
+
+  expect(stats.filter(stat => types.includes(stat.getType()))).toEqual([]);
+});
+
+
+it('preserves independent Suunto temperature summaries and generates missing Kelvin fields from recorded observations', async () => {
+  const data = source([
+    activityStart(0), record(0, { Temperature: 293.4 }), record(1000, { Temperature: 0, Events: [{ Lap: { Type: 'Manual' } }] }),
+    record(2000, { Temperature: 293.4 }), stop(2000)
+  ], 2);
+
+  const input = { DeviceLog: { ...data.DeviceLog, Header: { ...data.DeviceLog.Header, Temperature: [{ Avg: 273.15 }] },
+    Windows: [
+      { Window: { Type: 'Activity', ActivityId: 3, Duration: 2, Temperature: [{ Avg: 0, Min: 273.15, Max: 305.35 }] } },
+      { Window: { Type: 'Lap', Duration: 1, Temperature: [{ Avg: 273.15, Min: 0 }] } },
+      { Window: { Type: 'Lap', Duration: 1 } }
+    ] } };
+
+  const event = await EventImporterSuuntoJSON.getFromJSONString(JSON.stringify(input), options());
+  const activity = event.getFirstActivity(), reopened = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+
+  expect(event.getStat(DataTemperatureAvg.type)?.getValue()).toBe(0);
+
+  for (const candidate of [activity, reopened]) {
+    expect(candidate.getStat(DataTemperatureAvg.type)?.getValue()).toBeCloseTo(20.25, 10);
+    expect(isGeneratedStat(candidate, DataTemperatureAvg.type)).toBe(true);
+    expect(candidate.getStat(DataTemperatureMin.type)?.getValue()).toBe(0);
+    expect(isGeneratedStat(candidate, DataTemperatureMin.type)).toBe(false);
+    expect(candidate.getStat(DataTemperatureMax.type)?.getValue()).toBeCloseTo(32.2, 10);
+    expect(isGeneratedStat(candidate, DataTemperatureMax.type)).toBe(false);
+    const lap = candidate.getLaps()[0];
+
+    expect(lap.getStat(DataTemperatureAvg.type)?.getValue()).toBe(0);
+    expect(isGeneratedStat(lap, DataTemperatureAvg.type)).toBe(false);
+    expect(lap.getStat(DataTemperatureMin.type)?.getValue()).toBeCloseTo(20.25, 10);
+    expect(isGeneratedStat(lap, DataTemperatureMin.type)).toBe(true);
+    expect(native(candidate, DataTemperature.type).getSamples().map(sample => sample.validity)).toEqual(['valid', 'invalid', 'valid']);
+  }
+});
+
+
+it('retains invalid-only Kelvin evidence without generating temperature summaries', async () => {
+  const data = source([activityStart(0), record(0, { Temperature: 0 }), record(1000, { Temperature: 0 }), stop(1000)], 1);
+
+  const input = { DeviceLog: { ...data.DeviceLog, Header: { ...data.DeviceLog.Header, Temperature: [] },
+    Windows: [{ Window: { Type: 'Activity', ActivityId: 3, Duration: 1, Temperature: [{ Avg: 0, Min: 0, Max: 0 }] } }] } };
+
+  const event = await EventImporterSuuntoJSON.getFromJSONString(JSON.stringify(input), options([DataTemperature.type]));
+  const full = event.getFirstActivity();
+  const typeNames = [DataTemperatureAvg.type, DataTemperatureMin.type, DataTemperatureMax.type];
+
+  for (const activity of [full, EventImporterJSON.getActivityFromJSON(full.toJSON())]) {
+    expect(typeNames.every(type => activity.getStat(type) === undefined)).toBe(true);
+    expect(ActivityUtilities.getImportedSourceEvidence(activity, DataTemperature.type)?.samples.map(sample => [sample.value, sample.validity]))
+      .toEqual([[-273.15, 'invalid'], [-273.15, 'invalid']]);
+  }
+});
+
 
 it('distinguishes a zero-Kelvin placeholder from genuine zero Celsius and retains invalid raw beat positions', async () => {
   const data = source(

@@ -314,6 +314,8 @@ Direct valid cadence retains precedence over the wrapped RunCadence alternative.
 
 ## Suunto DeviceLog observations
 
+Suunto temperature summaries use finite positive Kelvin fields independently. A zero-Kelvin placeholder or an absent field is unavailable; a supplied 273.15 K remains an authoritative zero Celsius result. Eligible native temperatures can provide missing summaries while invalid raw Kelvin readings remain accessible as original source evidence.
+
 Suunto JSON retains each timed sensor observation with the available fractional timestamp, zero-based
 `sourceRecordId` in the DeviceLog and `sourceSnapshotId` identifying the first occurrence of an equal complete
 non-clock payload. These IDs are independent of stream selection. Equality alone does not classify an observation

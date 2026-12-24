@@ -364,18 +364,20 @@ export function getStats(object: any): DataInterface[] {
     }
   }
 
-  if (Array.isArray(object.Temperature)) {
-    if (isNumber(object.Temperature[0].Avg)) {
-      stats.push(new DataTemperatureAvg(object.Temperature[0].Avg - 273.15));
-    }
+  const temperature = getSummaryObject(object, 'Temperature');
 
-    if (isNumber(object.Temperature[0].Max)) {
-      stats.push(new DataTemperatureMax(object.Temperature[0].Max - 273.15));
-    }
+  if (temperature) {
+    // Suunto reports Kelvin. Zero is its unavailable placeholder, whereas
+    // 273.15 K is a genuine independently reported zero Celsius.
+    const average = getPositiveFiniteSummaryValue(temperature, 'Avg');
+    const maximum = getPositiveFiniteSummaryValue(temperature, 'Max');
+    const minimum = getPositiveFiniteSummaryValue(temperature, 'Min');
 
-    if (object.Temperature[0].Min !== null) {
-      stats.push(new DataTemperatureMin(object.Temperature[0].Min - 273.15));
-    }
+    if (average !== null) stats.push(new DataTemperatureAvg(average - 273.15));
+
+    if (maximum !== null) stats.push(new DataTemperatureMax(maximum - 273.15));
+
+    if (minimum !== null) stats.push(new DataTemperatureMin(minimum - 273.15));
   }
 
   if (Object.prototype.hasOwnProperty.call(object, 'VerticalSpeed')) {

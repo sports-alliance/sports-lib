@@ -1,6 +1,6 @@
 import type { NativeSample } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { shiftRecordingTime } from '../../streams/recording-clock';
+import { compareProducts, shiftRecordingTime } from '../../streams/recording-clock';
 
 export const PERIOD_CONTEXT = 16;
 export const CLOCK_CONTEXT = 7;
@@ -15,6 +15,16 @@ function median(values: number[]): number {
   const middle = Math.floor(values.length / 2);
 
   return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
+}
+
+/** Inclusive 1.5-period loss boundary on the represented elapsed clock. */
+export function atLeastGuardedGap(elapsed: number, period: number): boolean {
+  if (elapsed <= period) return false;
+
+  if (Number.isSafeInteger(elapsed) && Number.isSafeInteger(period) && Number.isSafeInteger(elapsed * 2) && Number.isSafeInteger(period * 3))
+    return elapsed * 2 >= period * 3;
+
+  return compareProducts(elapsed, 2, period, 3) >= 0;
 }
 
 /** A nearest-period count is a clock test, independently of any fixed jitter percentage. */
@@ -68,6 +78,48 @@ export function initialPeriod(times: readonly number[]): PeriodEstimate | undefi
     return { periodMs: first, intervals: prefix };
 
   return guardedPeriod(times, 0, limit);
+}
+
+/** Estimate each side from its nearest settled clock before considering the
+ * larger guarded neighborhood. A local cadence change must not look like loss. */
+function adjacentPeriod(times: readonly number[], anchor: number, direction: -1 | 1): number | undefined {
+  const context: number[] = [];
+
+  for (let i = anchor; i >= 0 && i < times.length && context.length <= PERIOD_CONTEXT; i += direction) context.push(times[i] * direction);
+  const near = context.slice(0, 5);
+
+  return initialPeriod(near)?.periodMs ?? initialPeriod(context)?.periodMs;
+}
+
+/** Symmetric environmental pairs use the whole observed step unless adjacent
+ * independent cadence establishes a loss. A guarded pair has one period of
+ * weight, distributed proportionally across its actual endpoints. */
+export function environmentalPairWeight(times: readonly number[], index: number, verifiedNumerator?: number, verifiedDenominator = 1): number {
+  const elapsed = shiftRecordingTime(times[index], -times[index - 1]);
+
+  if (verifiedNumerator !== undefined) {
+    const period = verifiedNumerator / verifiedDenominator;
+    const guarded = verifiedDenominator === 1 ? atLeastGuardedGap(elapsed, period) : compareProducts(elapsed, verifiedDenominator * 2, verifiedNumerator, 3) >= 0;
+
+    return guarded ? period : elapsed;
+  }
+
+  const before = index > 1 ? shiftRecordingTime(times[index - 1], -times[index - 2]) : undefined;
+  const after = index + 1 < times.length ? shiftRecordingTime(times[index + 1], -times[index]) : undefined;
+
+  if (before === elapsed && after === elapsed) return elapsed;
+  const left = adjacentPeriod(times, index - 1, -1), right = adjacentPeriod(times, index, 1);
+  const fits = (period: number, width: number | undefined) => width !== undefined && width >= period / 2 && !atLeastGuardedGap(width, period);
+  const leftMatches = left !== undefined && fits(left, elapsed) && fits(left, before);
+  const rightMatches = right !== undefined && fits(right, elapsed) && fits(right, after);
+  const fallback = before === elapsed || after === elapsed ? elapsed : 1000;
+  let period = Math.min(left ?? Infinity, right ?? Infinity);
+
+  if (leftMatches) period = left;
+  else if (rightMatches) period = right;
+  else if (!Number.isFinite(period)) period = fallback;
+
+  return atLeastGuardedGap(elapsed, period) ? period : elapsed;
 }
 
 /** Confirm a settled clock from distinct observations, including the total

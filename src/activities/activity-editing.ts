@@ -38,7 +38,7 @@ import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
-import { detachedNativeRateSummaries } from '../events/utilities/stream-summary-policies';
+import { detachedNativeSummaries } from '../events/utilities/stream-summary-policies';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
@@ -769,17 +769,17 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const timingChanged = changes.has(DataTimerTime.type);
 
   if (timingChanged && movement.missing) throw new RangeError(movement.missing);
-  const detachedRates = detachedNativeRateSummaries(activity, attached, sourceChanges);
+  const detachedSummaries = detachedNativeSummaries(activity, attached, sourceChanges);
 
-  if (timingChanged && detachedRates.size) {
+  if (timingChanged && detachedSummaries.size) {
     const changedSections = durationKeys && changedRecordingSections(...durationKeys);
     const clock = recordingTimeline(activity);
 
-    for (const [target, fields] of detachedRates) {
+    for (const [target, fields] of detachedSummaries) {
       const bounds = target === activity ? clock : recordingRowBounds(activity, target, clock);
 
       if (!changedSections || changedSections.some(section => section.start < bounds.end && section.end > bounds.start))
-        throw new RangeError(`Changing rate summary support requires the original ${fields.values().next().value} recording`);
+        throw new RangeError(`Changing native summary support requires the original ${fields.values().next().value} recording`);
     }
   }
 
@@ -873,13 +873,13 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
     if (calibratedFtp && calibratedFtp.getValue() === fileFunctionalThresholdPower.get(activity)) forgetGeneratedStat(activity, DataFTP.type);
     // Detached summaries in unaffected sections retain the same proven support.
-    removeGeneratedStats(activity, affected, { removed: owner.changed, retain: type => detachedRates.get(activity)?.has(type) ||
+    removeGeneratedStats(activity, affected, { removed: owner.changed, retain: type => detachedSummaries.get(activity)?.has(type) ||
       type === DataMovingTime.type && retainLapMoving || retainSummary(type, !!separateMovingTime) });
 
     if (affected.types.has(DataThreeDimensionalStrainEvidence.type)) activity.removeStat(DataThreeDimensionalStrainEvidence.type);
 
     if (affected.types.has(DataDurabilityEvidence.type)) activity.removeStat(DataDurabilityEvidence.type);
-    activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected, { retain: type => detachedRates.get(lap)?.has(type) || retainSummary(type, false) }));
+    activity.getLaps().forEach(lap => removeGeneratedStats(lap, affected, { retain: type => detachedSummaries.get(lap)?.has(type) || retainSummary(type, false) }));
 
     if (owner.gradeAdjustmentSource && !hasRecordingDerivedAdjustment(activity, owner)) owner.gradeAdjustmentSource = undefined;
 

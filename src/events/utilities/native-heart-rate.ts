@@ -8,10 +8,10 @@ import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import type { SampleEvidence, SampleId, SampleOrigin, SampleValidity } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { addExact, compareProducts, exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
+import { addExact, exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, recordingGapInteriors, inRecordingGapInterior, legacyClosingValue } from './native-measurement-support';
-import { guardedPeriod, PERIOD_CONTEXT } from './native-continuity';
+import { atLeastGuardedGap, guardedPeriod, PERIOD_CONTEXT } from './native-continuity';
 import { acquisitionPoint } from './native-point-timing';
 import { nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval } from './native-measurement-timing';
 import { multiplyExact, WeightedMean, type AddExactWeight } from './compensated-sum';
@@ -70,15 +70,6 @@ function structuralBreaks(active: readonly RecordingWindow[], ranges: readonly R
 
     return range.start === range.end || !!segment && segment.start < range.end;
   }));
-}
-
-function atLeastGuardedGap(elapsed: number, period: number): boolean {
-  if (elapsed <= period) return false;
-
-  if (Number.isSafeInteger(elapsed) && Number.isSafeInteger(period) && Number.isSafeInteger(elapsed * 2) && Number.isSafeInteger(period * 3))
-    return elapsed * 2 >= period * 3;
-
-  return compareProducts(elapsed, 2, period, 3) >= 0;
 }
 
 function periodForPair(times: readonly number[], index: number, verified?: number): number {

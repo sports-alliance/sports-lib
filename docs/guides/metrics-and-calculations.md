@@ -694,7 +694,7 @@ Ascent/Loss uses thresholded step accumulation (default minDiff = 2):
 - Loss: accumulate negative deltas when previous - minDiff >= next
 ```
 
-The generic mean above applies to recorded streams. Calculated interval streams use the duration-weighted rule above.
+The generic mean above applies to recorded streams that do not have a dedicated native summary rule. Calculated interval streams use the duration-weighted rule above. Temperature and Absolute Pressure use guarded symmetric adjacent-observation weights on the native clock, with local explicit interval precedence and an observation mean when no interval has support.
 
 Activity and lap min/max/average derivation uses one explicit internal policy registry. It currently covers altitude,
 heart rate, cadence, stroke rate, speed, effort pace, grade-adjusted speed, grade, vertical speed, power, air power,

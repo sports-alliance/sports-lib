@@ -62,8 +62,8 @@ export function roundedExactRatio(total: ExactDecimal, weight: ExactDecimal): nu
   return result === zero && numerator < zero ? -0 : Number(result);
 }
 
-/** Center the weighted sum on an observed value, so a constant mean stays
- * exact even when the supported durations have fractional representations. */
+/** Center the weighted sum on an observed or fixed reference value. Constant
+ * means remain exact even when the supported durations are fractional. */
 export class WeightedMean {
   private reference?: number;
   private readonly weights = new CompensatedSum();
@@ -71,6 +71,10 @@ export class WeightedMean {
   private minimum = Infinity;
   private maximum = -Infinity;
   private count = 0;
+
+  constructor(reference?: number) {
+    this.reference = reference;
+  }
 
   add(value: number, weight: number): void {
     this.reference ??= value;
@@ -88,7 +92,9 @@ export class WeightedMean {
   get value(): number | null {
     const weight = this.weights.value;
 
-    return this.reference !== undefined && weight > 0 ? this.reference + this.deviations.value / weight : null;
+    if (this.reference === undefined || !(weight > 0)) return null;
+
+    return this.minimum === this.maximum && this.reference !== this.minimum ? this.minimum : this.reference + this.deviations.value / weight;
   }
 
   /** The error bound only selects a calculation path. It covers the ordinary

@@ -1271,7 +1271,8 @@ it.each([
 
 it.each([
   ['Cadence', ActivityTypes.Cycling], ['Stroke Rate', ActivityTypes.Rowing],
-  ['Stroke Rate', ActivityTypes.Swimming], ['Vertical Speed', ActivityTypes.Running]
+  ['Stroke Rate', ActivityTypes.Swimming], ['Vertical Speed', ActivityTypes.Running],
+  ['Temperature', ActivityTypes.Cycling], ['Absolute Pressure', ActivityTypes.Running]
 ] as const)('retains a detached lap %s extremum when a separate active section changes (%s)', (type, sport) => {
   const fields = ['Average ', 'Minimum ', 'Maximum '].map(prefix => prefix + type);
   const maximum = fields[2];
@@ -1316,6 +1317,82 @@ it.each([
     expect(() => candidate.editAndRecalculate(() => candidate.setAllEvents([new DataStopEvent(1), new DataStartEvent(2), ...otherPause]))).toThrow(`original ${type} recording`);
     expect(candidate.toJSON()).toEqual(before);
   }
+});
+
+
+it.each(['Temperature', 'Absolute Pressure'])('weights native %s by symmetric eligible pairs and exact lap overlap', type => {
+  const base = type === 'Temperature' ? 0 : 950;
+  const a = new Activity(new Date(0), new Date(12000), ActivityTypes.Cycling, new Creator('synthetic'));
+  const lap = new Lap(new Date(0), new Date(8500), 1, LapTypes.Manual);
+  setRowBoundsOnClock(0, recordingTimeline(a), lap, { start: 0, end: 8500.125 });
+  a.addLap(lap);
+  const times = [...Array.from({ length: 9 }, (_, i) => i * 1000), ...Array.from({ length: 16 }, (_, i) => 8250 + i * 250)];
+  const readings = times.map(time => ({ time, value: base + time / 1000 }));
+  a.addStream(Stream.fromSamples(type, readings));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+
+  // Each whole pair contributes its endpoint mean. The fractional lap cuts
+  // the following pair and keeps only its proportional weight.
+  const expected = base + (8000 * 4 + 250 * 8.125 + 250 * 8.375 + .125 * 8.625) / 8500.125;
+
+  for (const candidate of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+    expect(candidate.getStat('Average ' + type)?.getValue()).toBeCloseTo(base + 6, 10);
+    expect(candidate.getStat('Minimum ' + type)?.getValue()).toBe(base);
+    expect(candidate.getStat('Maximum ' + type)?.getValue()).toBe(base + 12);
+    expect(candidate.getLaps()[0].getStat('Average ' + type)?.getValue()).toBeCloseTo(expected, 10);
+    expect(candidate.getLaps()[0].getStat('Maximum ' + type)?.getValue()).toBe(base + 8.5);
+  }
+});
+
+
+it.each(['Temperature', 'Absolute Pressure'])('keeps native %s extrema and duration authority across tied observations and breaks', type => {
+  const base = type === 'Temperature' ? 0 : 950;
+  const a = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('synthetic'));
+  a.addStream(Stream.fromSamples(type, [
+    { time: 0, value: base }, { time: 1000, value: base + 40 },
+    { time: 1000, value: base + 10 }, { time: 2000, value: base + 20 }
+  ], { discontinuities: [{ start: 1000, end: 1000 }] }));
+  a.setAllEvents([new DataStopEvent(1), new DataStartEvent(1)]);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  expect(a.getStat('Average ' + type)?.getValue()).toBe(base + 15);
+  expect(a.getStat('Minimum ' + type)?.getValue()).toBe(base);
+  expect(a.getStat('Maximum ' + type)?.getValue()).toBe(base + 40);
+
+  const explicit = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('synthetic'));
+  explicit.addStream(Stream.fromSamples(type, [
+    { time: 0, value: base + 10 }, { time: 1000, value: base + 10 },
+    { time: 2000, value: base + 40, evidence: { interval: { direction: 'ending', durationMs: 1000 } } }
+  ]));
+  explicit.addStat(DynamicDataLoader.getDataInstanceFromDataType('Minimum ' + type, base));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(explicit);
+  expect(explicit.getStat('Average ' + type)?.getValue()).toBe(base + 25);
+  expect(explicit.getStat('Minimum ' + type)?.getValue()).toBe(base);
+  expect(isGeneratedStat(explicit, 'Minimum ' + type)).toBe(false);
+  expect(explicit.getStat('Maximum ' + type)?.getValue()).toBe(base + 40);
+
+  const gap = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('synthetic'));
+  gap.addStream(Stream.fromSamples(type, [
+    { time: 0, value: base + 10 }, { time: 1000, value: base + 10 },
+    { time: 1200, value: null, evidence: { interval: { direction: 'starting', durationMs: 500 } } }, { time: 2000, value: base + 30 }
+  ]));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(gap);
+  expect(gap.getStat('Average ' + type)?.getValue()).toBe(base + 10);
+  expect(gap.getStat('Maximum ' + type)?.getValue()).toBe(base + 30);
+});
+
+
+it.each(['Temperature', 'Absolute Pressure'])('limits a known environmental %s gap to one period without extending an observation', type => {
+  const base = type === 'Temperature' ? 0 : 950;
+  const a = new Activity(new Date(0), new Date(750), ActivityTypes.Cycling, new Creator('synthetic'));
+
+  const stream = Stream.fromSamples(type, [0, 1, 3].map((position, i) => ({ time: position * 250, value: base + (i === 2 ? 30 : 10), evidence: { acquisitionPosition: position } })),
+    { acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 4 } });
+
+  const original = stream.getSamples();
+  a.addStream(stream);
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  expect(a.getStat('Average ' + type)?.getValue()).toBe(base + 15);
+  expect(stream.getSamples()).toEqual(original);
 });
 
 

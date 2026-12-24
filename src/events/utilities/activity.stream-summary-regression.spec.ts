@@ -115,7 +115,8 @@ const regressionCases: StreamSummaryRegressionCase[] = [
     name: 'absolute pressure',
     streamType: DataAbsolutePressure.type,
     values: defaultValues,
-    expected: { min: 1, max: 3, avg: 2 }
+    // Equal adjacent intervals contribute (1 + 3)/2 and (3 + 2)/2.
+    expected: { min: 1, max: 3, avg: 2.25 }
   },
   { name: 'EVPE', streamType: DataEVPE.type, values: defaultValues, expected: { min: 1, max: 3, avg: 2 } },
   { name: 'EHPE', streamType: DataEHPE.type, values: defaultValues, expected: { min: 1, max: 3, avg: 2 } },
@@ -135,7 +136,8 @@ const regressionCases: StreamSummaryRegressionCase[] = [
     name: 'temperature',
     streamType: DataTemperature.type,
     values: defaultValues,
-    expected: { min: 1, max: 3, avg: 2 }
+    // Equal adjacent intervals contribute (1 + 3)/2 and (3 + 2)/2.
+    expected: { min: 1, max: 3, avg: 2.25 }
   },
   {
     name: 'ground contact time',

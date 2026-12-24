@@ -17,13 +17,14 @@ import { nativeClosingObservation, nativeMeasurementTiming, type NativeMeasureme
 
 /** A legacy recording retains its original grid clock and any explicit
  * durations. A native recording never acquires coverage from its display. */
-export function streamMeasurementTiming(activity: ActivityInterface, stream: StreamInterface, active?: readonly RecordingWindow[]): NativeMeasurementTiming {
+export function streamMeasurementTiming(activity: ActivityInterface, stream: StreamInterface, active?: readonly RecordingWindow[],
+  pointIntegration: 'forward' | 'midpoint' = 'forward'): NativeMeasurementTiming {
   const source = isNativeStream(stream) && hasNativeRecording(stream) ? stream :
     new Stream(stream.type, recordedGrid(stream, true), legacyIntervalSupport(stream));
 
   const speed = stream.type === DataSpeed.type;
 
-  return nativeMeasurementTiming(activity, source, active, value => !speed || value >= 0);
+  return nativeMeasurementTiming(activity, source, active, value => !speed || value >= 0, pointIntegration);
 }
 
 /** Sweep speed support against ordered terrain sources. Higher priority

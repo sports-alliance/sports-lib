@@ -121,7 +121,7 @@ import type { LapInterface } from '../../laps/lap.interface';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { nativeTerrainTimings, streamMeasurementTiming } from './native-terrain-overlap';
-import { nativeExtremaWithin, nativeIntervalSummary, type NativeMeasurementTiming } from './native-measurement-timing';
+import { nativeEnvironmentalAverage, nativeExtremaWithin, nativeIntervalSummary, type NativeMeasurementTiming } from './native-measurement-timing';
 
 type NumericDataConstructor = { type: string; new (value: number): DataInterface };
 
@@ -138,7 +138,7 @@ interface StreamSummaryFamilyPolicy {
   max?: StreamSummaryAggregatePolicy;
   avg?: StreamSummaryAggregatePolicy;
   isActivityTypeEligible?: (activityType: ActivityTypes) => boolean;
-  nativeRate?: boolean;
+  nativeWeighting?: 'forward' | 'midpoint';
 }
 
 interface IntervalMean { average: number | null | undefined; roundedAverage?: number | null }
@@ -169,7 +169,7 @@ function family(
     avgFilter?: (value: number) => boolean;
     avgTransform?: (value: number) => number;
     isActivityTypeEligible?: (activityType: ActivityTypes) => boolean;
-    nativeRate?: boolean;
+    nativeWeighting?: 'forward' | 'midpoint';
   } = {}
 ): StreamSummaryFamilyPolicy {
   return {
@@ -179,7 +179,7 @@ function family(
     max: { target: max, isValueValid: options.maxFilter },
     avg: { target: avg, isValueValid: options.avgFilter, transform: options.avgTransform },
     isActivityTypeEligible: options.isActivityTypeEligible,
-    nativeRate: options.nativeRate
+    nativeWeighting: options.nativeWeighting
   };
 }
 
@@ -205,13 +205,13 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     minFilter: isPositive,
     avgFilter: isPositive,
     avgTransform: Math.round,
-    nativeRate: true
+    nativeWeighting: 'forward'
   }),
   family('stroke-rate', [DataStrokeRate.type], DataStrokeRateMin, DataStrokeRateMax, DataStrokeRateAvg, {
     minFilter: isPositive,
     avgFilter: isPositive,
     avgTransform: Math.round,
-    nativeRate: true
+    nativeWeighting: 'forward'
   }),
   family('speed', [DataSpeed.type], DataSpeedMin, DataSpeedMax, DataSpeedAvg),
   family('effort-pace', [DataEffortPace.type], DataEffortPaceMin, DataEffortPaceMax, DataEffortPaceAvg),
@@ -225,7 +225,7 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
   family('grade', [DataGradeSmooth.type, DataGrade.type], DataGradeMin, DataGradeMax, DataGradeAvg, {
     isActivityTypeEligible: excludesTerrainSummary
   }),
-  family('vertical-speed', [DataVerticalSpeed.type], DataVerticalSpeedMin, DataVerticalSpeedMax, DataVerticalSpeedAvg, { nativeRate: true }),
+  family('vertical-speed', [DataVerticalSpeed.type], DataVerticalSpeedMin, DataVerticalSpeedMax, DataVerticalSpeedAvg, { nativeWeighting: 'forward' }),
   family('power', [DataPower.type], DataPowerMin, DataPowerMax, DataPowerAvg),
   family('air-power', [DataAirPower.type], DataAirPowerMin, DataAirPowerMax, DataAirPowerAvg),
   family(
@@ -233,7 +233,8 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     [DataAbsolutePressure.type],
     DataAbsolutePressureMin,
     DataAbsolutePressureMax,
-    DataAbsolutePressureAvg
+    DataAbsolutePressureAvg,
+    { nativeWeighting: 'midpoint' }
   ),
   family('evpe', [DataEVPE.type], DataEVPEMin, DataEVPEMax, DataEVPEAvg),
   family('ehpe', [DataEHPE.type], DataEHPEMin, DataEHPEMax, DataEHPEAvg),
@@ -251,7 +252,7 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     DataNumberOfSatellitesMax,
     DataNumberOfSatellitesAvg
   ),
-  family('temperature', [DataTemperature.type], DataTemperatureMin, DataTemperatureMax, DataTemperatureAvg),
+  family('temperature', [DataTemperature.type], DataTemperatureMin, DataTemperatureMax, DataTemperatureAvg, { nativeWeighting: 'midpoint' }),
   family(
     'ground-contact-time',
     [DataGroundContactTime.type],
@@ -306,15 +307,15 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
   )
 ];
 
-const nativeRateFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeRate);
+const nativeSummaryFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting);
 
 /** Resolve retained sensor-derived summaries with omitted sources. Independent
  * and cycle/lap-derived estimates have their own authority. */
-export function detachedNativeRateSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>) {
+export function detachedNativeSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>) {
   const targets = [activity, ...activity.getLaps()];
   const retained = new Map<ActivityInterface | LapInterface, Map<string, string>>();
 
-  for (const policy of nativeRateFamilies) {
+  for (const policy of nativeSummaryFamilies) {
     const sources = policy.sourceTypes.includes(DataStrokeRate.type) && ActivityTypesHelper.usesStrokeRate(activity.type) ?
       [...policy.sourceTypes, DataCadence.type] : policy.sourceTypes;
 
@@ -335,15 +336,15 @@ export function detachedNativeRateSummaries(activity: ActivityInterface, attache
   return retained;
 }
 
-/** Prepare original rate and terrain timings once for the activity and laps. */
+/** Prepare original native summary and terrain timings once for the activity and laps. */
 export function nativeSummaryTimings(activity: ActivityInterface, options: { active?: readonly RecordingWindow[]; adjustedActive?: readonly RecordingWindow[] } = {}) {
   const timings = nativeTerrainTimings(activity, options);
   const streams = activity.getAllStreams();
 
-  for (const policy of nativeRateFamilies) {
+  for (const policy of nativeSummaryFamilies) {
     const stream = streams.find(item => policy.sourceTypes.includes(item.type));
 
-    if (stream) timings.set(stream.type, streamMeasurementTiming(activity, stream, options.active));
+    if (stream) timings.set(stream.type, streamMeasurementTiming(activity, stream, options.active, policy.nativeWeighting));
   }
 
   return timings;
@@ -354,6 +355,9 @@ export function nativeSummaryTimings(activity: ActivityInterface, options: { act
 export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTiming>, bounds: RecordingWindow, target: StatsClassInterface, range = bounds) {
   return new Map([...timings].map(([type, timing]) => {
     const policy = STREAM_SUMMARY_FAMILY_POLICIES.find(family => family.sourceTypes.includes(type));
+
+    if (policy?.nativeWeighting === 'midpoint') return [type, { average: nativeEnvironmentalAverage(timing, bounds, range),
+      roundedAverage: undefined, extrema: nativeExtremaWithin(timing, bounds, range) }];
     const roundAverage = policy?.avg?.transform === Math.round && !target.getStat(policy.avg.target.type);
     const mean = nativeIntervalSummary(timing.intervals, range, policy?.avg?.isValueValid, roundAverage);
     let extrema = timing.lengthDerived ? nativeIntervalSummary(timing.intervals, range).extrema : nativeExtremaWithin(timing, bounds, range);

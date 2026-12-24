@@ -114,6 +114,7 @@ import { DataVerticalSpeed } from '../../data/data.vertical-speed';
 import { DataVerticalSpeedAvg } from '../../data/data.vertical-speed-avg';
 import { DataVerticalSpeedMax } from '../../data/data.vertical-speed-max';
 import { DataVerticalSpeedMin } from '../../data/data.vertical-speed-min';
+import { generatedStatOwnership, isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
 
 import type { ActivityInterface } from '../../activities/activity.interface';
@@ -304,12 +305,34 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
   )
 ];
 
+const nativeRateFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeRate);
+
+/** A retained sensor-derived summary cannot be reassessed against changed
+ * located support if its recording was selected out. Independent and
+ * cycle/lap-derived estimates have their own authority. */
+export function unavailableNativeRateSource(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>): string | undefined {
+  const targets = [activity, ...activity.getLaps()];
+
+  for (const policy of nativeRateFamilies) {
+    const sources = policy.sourceTypes.includes(DataStrokeRate.type) && ActivityTypesHelper.usesStrokeRate(activity.type) ?
+      [...policy.sourceTypes, DataCadence.type] : policy.sourceTypes;
+
+    if (sources.some(type => attached.has(type) || changed.has(type))) continue;
+    const fields = [policy.avg, policy.min, policy.max];
+
+    if (targets.some(target => fields.some(field => field && isGeneratedStat(target, field.target.type) &&
+      !generatedStatOwnership(target)?.get(field.target.type)?.method))) return policy.sourceTypes[0];
+  }
+
+  return undefined;
+}
+
 /** Prepare original rate and terrain timings once for the activity and laps. */
 export function nativeSummaryTimings(activity: ActivityInterface, options: { active?: readonly RecordingWindow[]; adjustedActive?: readonly RecordingWindow[] } = {}) {
   const timings = nativeTerrainTimings(activity, options);
   const streams = activity.getAllStreams();
 
-  for (const policy of STREAM_SUMMARY_FAMILY_POLICIES) if (policy.nativeRate) {
+  for (const policy of nativeRateFamilies) {
     const stream = streams.find(item => policy.sourceTypes.includes(item.type));
 
     if (stream) timings.set(stream.type, streamMeasurementTiming(activity, stream, options.active));

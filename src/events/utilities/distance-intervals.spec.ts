@@ -16,6 +16,8 @@ import { DataJumpEvent } from '../../data/data.jump-event';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
 import { DataPowerWork } from '../../data/data.power-work';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
+import { DynamicDataLoader } from '../../data/data.store';
+import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { Lap } from '../../laps/lap';
 import { LapTypes } from '../../laps/lap.types';
 import { ActivityUtilities } from './activity.utilities';
@@ -1211,4 +1213,88 @@ it.each([
       expect(copy.getLaps()[0].getStat<number>(`Average ${type}`)?.getValue()).toBe((reverse ? index <= 1 : index >= 1) ? 71 : 70);
     }
   }
+});
+
+
+it.each([
+  ['Cadence', ActivityTypes.Cycling], ['Stroke Rate', ActivityTypes.Rowing], ['Vertical Speed', ActivityTypes.Running]
+] as const)('requires omitted %s measurements when a located timer edit changes retained summary support', (type, sport) => {
+  const a = new Activity(new Date(0), new Date(5000), sport, new Creator('synthetic'));
+  a.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+  a.addStream(Stream.fromSamples(type, [20, 70, 20, 20, 20, 20].map((value, i) => ({ time: i * 1000, value }))));
+  a.addStream(Stream.fromSamples('Heart Rate', [120, 120, 120, 120, 120, 120].map((value, i) => ({ time: i * 1000, value }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const fields = ['Average ', 'Minimum ', 'Maximum '].map(prefix => prefix + type);
+  const summaries = (target: Activity) => [target, ...target.getLaps()].map(row => fields.map(field => row.getStat(field)?.getValue()));
+  const original = summaries(selected);
+
+  for (const candidate of [selected, selected.clone()]) {
+    const prior = candidate.toJSON();
+
+    expect(() => candidate.editAndRecalculate(() => candidate.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]))).toThrow(`original ${type} recording`);
+    expect(candidate.toJSON()).toEqual(prior);
+    expect(() => candidate.setAllEvents([new DataStopEvent(1), new DataStartEvent(1)])).toThrow(RangeError);
+    expect(candidate.toJSON()).toEqual(prior);
+    candidate.editAndRecalculate(() => candidate.setAllEvents([new DataStartEvent(1)]));
+    expect(summaries(candidate)).toEqual(original);
+
+    // A single retained generated extremum still depends on the omitted source.
+    for (const row of [candidate, ...candidate.getLaps()]) for (const field of fields.slice(0, 2)) {
+      row.addStat(DynamicDataLoader.getDataInstanceFromDataType(field, row.getStat(field)!.getValue()));
+      expect(isGeneratedStat(row, field)).toBe(false);
+    }
+
+    expect(() => candidate.editAndRecalculate(() => candidate.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]))).toThrow(RangeError);
+
+    // Supplied results do not require measurements for an unrelated timer edit.
+    for (const row of [candidate, ...candidate.getLaps()]) row.addStat(DynamicDataLoader.getDataInstanceFromDataType(fields[2], row.getStat(fields[2])!.getValue()));
+    candidate.editAndRecalculate(() => candidate.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+    expect(summaries(candidate)).toEqual(original);
+  }
+
+  // Actual disposal retires the dependent fields rather than requiring them.
+  const disposed = a.clone();
+  disposed.editAndRecalculate(() => {
+    disposed.removeStream(type);
+    disposed.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]);
+  });
+  expect(disposed.getStat(fields[2])).toBeUndefined();
+
+  // With the original measurements attached the same edit is reproducible.
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+  expect(a.getStat<number>(fields[2])?.getValue()).toBe(20);
+});
+
+
+it('cannot infer surviving constant rate support from identical selected summaries alone', () => {
+  const make = (times: number[]) => {
+    const activity = new Activity(new Date(0), new Date(5000), ActivityTypes.Swimming, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+    activity.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+    activity.addStream(Stream.fromSamples('Distance', [100, 102, 103, 104, 105, 106].map((value, i) => ({ time: i * 1000, value }))));
+    activity.addStream(Stream.fromSamples('Stroke Rate', times.map(time => ({ time, value: 20, evidence: { interval: { direction: 'starting', durationMs: 1000 } } }))));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+
+    return activity;
+  };
+
+  const full = make([0, 1000, 2000, 3000, 4000]), sparseRate = make([1000]);
+  const selection = new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes: ['Distance'] } });
+  const selected = [full, sparseRate].map(a => EventImporterJSON.getActivityFromJSON(a.toJSON(), selection));
+
+  expect(selected[0].toJSON()).toEqual(selected[1].toJSON());
+
+  for (const a of selected) {
+    if (!(a instanceof Activity)) throw new Error('Expected native activity');
+    const before = a.toJSON();
+    expect(() => a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]))).toThrow(RangeError);
+    expect(a.toJSON()).toEqual(before);
+  }
+
+  full.editAndRecalculate(() => full.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+  sparseRate.editAndRecalculate(() => sparseRate.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+  expect(full.getStat('Average Stroke Rate')?.getValue()).toBe(20);
+  expect(sparseRate.getStat('Average Stroke Rate')).toBeUndefined();
 });

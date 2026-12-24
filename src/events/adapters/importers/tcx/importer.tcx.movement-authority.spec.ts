@@ -625,13 +625,22 @@ it.each([false, true])('preserves independent recorded stroke rate after a selec
     expect(row.getStat(DataSWOLF25m.type)?.getValue()).toBe(23.8);
   }
 
-  restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+  const before = restored.toJSON();
+  expect(() => restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]))).toThrow('original Stroke Rate recording');
+  expect(restored.toJSON()).toEqual(before);
 
-  for (const row of [restored, restored.getLaps()[0]]) for (const type of [DataStrokeRateMin.type, DataStrokeRateAvg.type, DataStrokeRateMax.type]) expect(row.getStat(type)?.getValue()).toBe(20);
-  restored.editAndRecalculate(() => restored.setAllEvents([]));
+  if (!(full instanceof Activity)) throw new Error('Expected native activity');
+  const originalCounter = full.getStream(DataDistance.type);
 
-  for (const row of [restored, restored.getLaps()[0]]) for (const type of [DataStrokeRateMin.type, DataStrokeRateAvg.type, DataStrokeRateMax.type]) expect(row.getStat(type)?.getValue()).toBe(20);
-  expect(restored.getStat(DataSWOLF25m.type)?.getValue()).toBe(23.8);
+  if (!isNativeStream(originalCounter)) throw new Error('Expected native counter');
+  full.editAndRecalculate(() => originalCounter.updateSample?.(originalCounter.getSamples().find(sample => sample.time === 5000)!.id, 107));
+  full.editAndRecalculate(() => full.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]));
+
+  for (const row of [full, full.getLaps()[0]]) for (const type of [DataStrokeRateMin.type, DataStrokeRateAvg.type, DataStrokeRateMax.type]) expect(row.getStat(type)?.getValue()).toBe(20);
+  full.editAndRecalculate(() => full.setAllEvents([]));
+
+  for (const row of [full, full.getLaps()[0]]) for (const type of [DataStrokeRateMin.type, DataStrokeRateAvg.type, DataStrokeRateMax.type]) expect(row.getStat(type)?.getValue()).toBe(20);
+  expect(full.getStat(DataSWOLF25m.type)?.getValue()).toBe(23.8);
 });
 
 
@@ -964,4 +973,18 @@ it('retires SWOLF only when the actual selected lap stroke-rate parent is withdr
   expect(lap.getStat(DataSWOLF25m.type)?.getValue()).toBe(18.8);
   lap.removeStat(DataStrokeRate.type);
   expect(lap.getStat(DataSWOLF25m.type)).toBeUndefined();
+});
+
+
+it('permits a located pause on a Distance-only import that never created sensor stroke summaries', async () => {
+  const rows = Array.from({ length: 6 }, (_, index) => point(index, 100 + index, `<Cadence>${index === 1 ? 70 : 20}</Cadence>`));
+  const a = await importActivity([lap(5, rows, '<Extensions><ae:LX><ae:Steps>3</ae:Steps></ae:LX></Extensions>')], '', [DataDistance.type], 'Swimming');
+
+  if (!(a instanceof Activity)) throw new Error('Expected native activity');
+  expect(a.getStat(DataStrokeRateMax.type)).toBeUndefined();
+  expect(a.getLaps()[0].getStat(DataStrokeRateMax.type)).toBeUndefined();
+  expect(generatedStatOwnership(a.getLaps()[0])?.get(DataStrokeRateAvg.type)?.method).toBe('cycles');
+  expect(() => a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]))).not.toThrow();
+  expect(a.getStat(DataStrokeRateMax.type)).toBeUndefined();
+  expect(a.getLaps()[0].getStat(DataStrokeRateMax.type)).toBeUndefined();
 });

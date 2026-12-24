@@ -43,6 +43,7 @@ import { DataStrokeRate } from '../data/data.stroke-rate';
 import { ActivityTypes } from './activity.types';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
+import { unavailableNativeRateSource } from '../events/utilities/stream-summary-policies';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
@@ -769,7 +770,13 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const movement = movementSourceDecisions(activity, owner, { changed: sourceChanges, before, attached });
   const timingChanged = changes.has(DataTimerTime.type);
 
-  if (timingChanged && movement.missing) throw new RangeError(movement.missing);
+  if (timingChanged) {
+    if (movement.missing) throw new RangeError(movement.missing);
+    const rateSource = unavailableNativeRateSource(activity, attached, sourceChanges);
+
+    if (rateSource) throw new RangeError(`Changing rate summary support requires the original ${rateSource} recording`);
+  }
+
   const retainMovement = movement.families.flatMap(item => item.retain ? [item.family] : []);
   const separateMovingTime = owner.movement?.sources?.has(DataMovingTime.type);
   const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]), supportsRunningPaceTrainingStressScore(activity.type));
@@ -859,9 +866,9 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     const calibratedFtp = activity.getStat(DataFTP.type);
 
     if (calibratedFtp && calibratedFtp.getValue() === fileFunctionalThresholdPower.get(activity)) forgetGeneratedStat(activity, DataFTP.type);
-    // Current sensor stroke summaries use their independently recorded values.
-    // In a selective recording an unrelated timer or movement edit cannot
-    // replace them with a cycle estimate just because those values were omitted.
+    // Selected sensor stroke summaries retain their recorded authority during
+    // unrelated movement edits. A located support change already requires the
+    // original measurements.
     const swim = activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming;
     const strokeSources = [DataCadence.type, DataStrokeRate.type];
     const retainSensorStrokeRate = swim && !strokeSources.some(type => changes.has(type) || activity.getAllStreams().some(stream => stream.type === type));

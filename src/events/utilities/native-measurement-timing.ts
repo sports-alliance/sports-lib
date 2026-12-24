@@ -12,7 +12,7 @@ import { addExact, exactDecimal, shiftRecordingTime } from '../../streams/record
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
-import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, ordinaryDurationOwners } from './native-measurement-support';
+import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, inRecordingGapInterior, mergeRecordingWindows, ordinaryDurationOwners, recordingGapInteriors } from './native-measurement-support';
 import { acquisitionPoint, pointIntervalBounds, pointRunSupport, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
 import { WeightedMean } from './compensated-sum';
 import { environmentalPairWeight } from './native-continuity';
@@ -44,6 +44,8 @@ export interface NativeMeasurementTiming {
   sourceTiming?: NativeTimingEvidence;
   /** Explicit pool lengths own the generated metric independently of sensor alternatives. */
   lengthDerived: boolean;
+  /** Optional point eligibility independent of forward duration ownership. */
+  pointAvailable?: (point: TimingPoint) => boolean;
 }
 
 interface Candidate extends NativeMeasurementInterval {
@@ -204,6 +206,24 @@ function observationTerminal(end: number, timing?: NativeTimingEvidence): number
   return Math.min(end, timing?.activityBounds?.end ?? Infinity);
 }
 
+/** Point evidence can survive a crop to a source endpoint or a timer resume
+ * even when the retained recording has no positive-duration segment there. */
+function observedPointEligibility(active: readonly RecordingWindow[], terminal: number, timing: NativeTimingEvidence | undefined,
+  breaks: readonly RecordingWindow[], extents: ReadonlyMap<string | number, RecordingWindow>): (point: TimingPoint) => boolean {
+  const bounds = timing?.activityBounds, interiors = recordingGapInteriors(timing?.discontinuities ?? []);
+
+  return ({ time, sample }) => {
+    const id = sample.evidence?.segmentId, extent = id === undefined ? undefined : extents.get(id);
+
+    if (bounds && (time < bounds.start || time > bounds.end) || extent && (time < extent.start || time > extent.end) ||
+      !activeObservation(time, active, terminal) || inRecordingGapInterior(interiors, time)) return false;
+    const gap = breaks[firstOverlappingSegment(breaks, time)];
+
+    // A real terminal is observable even at the edge of an alignment gap.
+    return time === terminal || !gap || gap.start !== time;
+  };
+}
+
 /** Shared native timing for ordinary measurement families. Callers may reuse
  * the activity's active timeline across streams and supply family eligibility.
  * HR, IBI and cumulative endpoint semantics have their own integration policies. */
@@ -277,6 +297,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 
   const legacyPeriod = hasNativeRecording(stream) ? undefined : 1000;
   const terminal = midpoint ? observationTerminal(recordingTimeline(activity).end, timing) : undefined;
+  const pointAvailable = terminal === undefined ? undefined : observedPointEligibility(active, terminal, timing, mergedBreaks, extents);
   const clock = timing?.acquisitionClock;
   const verifiedNumerator = clock?.verified ? clock.periodNumeratorMs : legacyPeriod;
   const verifiedDenominator = clock?.verified ? clock.periodDenominator : 1;
@@ -400,7 +421,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 
   for (const gap of mergedBreaks) if (gap.start === gap.end && !gap.sharedEndpoint) closingTimes.delete(gap.start);
 
-  return { observations: resolved, supportSegments: observationSegments, closingDisplayTimes: closingTimes, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing, lengthDerived };
+  return { observations: resolved, supportSegments: observationSegments, closingDisplayTimes: closingTimes, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing, lengthDerived, ...(pointAvailable && { pointAvailable }) };
 }
 
 
@@ -452,10 +473,14 @@ export function nativeIntervalSummary(intervals: readonly NativeMeasurementInter
   return { extrema: weighted.extrema, average: weighted.value, roundedAverage };
 }
 
+function supportedObservation(timing: NativeMeasurementTiming, point: TimingPoint, bounds: RecordingWindow): boolean {
+  return timing.pointAvailable?.(point) ?? activeObservation(point.time, timing.supportSegments, bounds.end);
+}
+
 /** Eligible original point extrema and actual interval overlap share the
  * resolved clock. Return just the two extrema for summary aggregation. */
 export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: RecordingWindow, range = bounds,
-  eligible: (value: number) => boolean = () => true, observationEnd = bounds.end): number[] {
+  eligible: (value: number) => boolean = () => true): number[] {
   let minimum = Infinity, maximum = -Infinity;
   const terminal = range.end === bounds.end;
 
@@ -486,7 +511,7 @@ export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: Rec
 
       if (end > start && segment && segment.start < end) include(sample);
     } else if (time >= range.start && (time < range.end || terminal && time === range.end) &&
-      (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && activeObservation(time, timing.supportSegments, observationEnd)) include(sample);
+      (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && supportedObservation(timing, point, bounds)) include(sample);
   }
 
   const intervals = timing.intervals;
@@ -504,8 +529,7 @@ export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, boun
   // A fixed reference keeps equivalent reversed or reordered pairs on the
   // same compensated arithmetic path, including signed temperatures.
   const weighted = new WeightedMean(0), intervals = timing.intervals;
-  const terminal = observationTerminal(bounds.end, timing.sourceTiming);
-  const extrema = nativeExtremaWithin(timing, bounds, range, undefined, terminal);
+  const extrema = nativeExtremaWithin(timing, bounds, range);
 
   for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
     const interval = intervals[index], start = Math.max(interval.start, range.start), end = Math.min(interval.end, range.end);
@@ -521,9 +545,11 @@ export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, boun
   while (end < timing.observations.length && (timing.observations[end].time < range.end || range.end === bounds.end && timing.observations[end].time === range.end)) end++;
   const owners = ordinaryDurationOwners(timing.observations.slice(first, end), point => point.sample.validity);
 
-  for (const { time, sample } of owners) {
+  for (const point of owners) {
+    const { sample } = point;
+
     if (!sample.evidence?.interval && validValue(sample, () => true) &&
-      (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && activeObservation(time, timing.supportSegments, terminal))
+      (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited') && supportedObservation(timing, point, bounds))
       weighted.add(sample.value!, 1);
   }
 

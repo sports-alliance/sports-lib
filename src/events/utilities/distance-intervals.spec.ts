@@ -23,6 +23,7 @@ import { LapTypes } from '../../laps/lap.types';
 import { ActivityUtilities } from './activity.utilities';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { runningPaceSupport } from './native-running-pace';
+import { nativeMeasurementTiming } from './native-measurement-timing';
 import { WeightedMean } from './compensated-sum';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import {
@@ -1440,6 +1441,55 @@ it.each(['Temperature', 'Absolute Pressure'])('retains the original %s terminal 
       for (const activity of [target, EventImporterJSON.getActivityFromJSON(target.toJSON()), onward]) {
         expect(activity.getStat('Average ' + type)?.getValue()).toBe(mean);
         expect(activity.getStat('Maximum ' + type)?.getValue()).toBe(maximum);
+      }
+    }
+  }
+});
+
+
+it.each(['Temperature', 'Absolute Pressure'])('keeps an eligible %s terminal after a point-only crop and onward transfer', type => {
+  const base = type === 'Temperature' ? 0 : 950;
+  const make = (length: number) => new Activity(new Date(0), new Date(length), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  const source = make(2000);
+  source.addStream(Stream.fromSamples(type, [10, 20, 40].map((value, i) => ({ time: i * 1000, value: base + value }))));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(source);
+
+  for (const paused of [false, true]) {
+    const target = make(5000), lap = new Lap(new Date(3000), new Date(5000), 1, LapTypes.Manual);
+    target.addLap(lap);
+    target.setAllEvents([new DataStopEvent(2.25), new DataStartEvent(paused ? 3.25 : 3)]);
+    target.transferStreamsFrom(source, { alignment: { offsetMs: 1000 } });
+    target.recalculate();
+    const expected = paused ? undefined : base + 40;
+
+    expect(target.getStat('Average ' + type)?.getValue()).toBe(base + 15);
+    expect(target.getStat('Maximum ' + type)?.getValue()).toBe(paused ? base + 20 : base + 40);
+    expect(lap.getStat('Average ' + type)?.getValue()).toBe(expected);
+
+    for (const legacy of [false, true]) {
+      const cropped = target.clone();
+
+      if (legacy) {
+        ActivityUtilities.cropTime(cropped, new Date(3000), new Date(5000));
+        cropped.recalculate();
+      } else cropped.cropPrecise({ start: 3000, end: 5000 });
+      const onward = make(5000);
+      onward.transferStreamsFrom(cropped, { alignment: { offsetMs: 1000.125 } });
+      onward.recalculate();
+
+      for (const activity of [cropped, onward]) {
+        const reopened = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+
+        for (const candidate of [activity, reopened]) {
+          const stream = candidate.getStream(type);
+
+          if (!isNativeStream(stream)) throw new Error('Expected native environmental stream');
+          expect(stream.getSamples().map(sample => sample.value)).toEqual([base + 40]);
+          expect(nativeMeasurementTiming(candidate, stream, undefined, undefined, 'midpoint').intervals).toEqual([]);
+          expect(candidate.getStat('Average ' + type)?.getValue()).toBe(expected);
+          expect(candidate.getStat('Minimum ' + type)?.getValue()).toBe(expected);
+          expect(candidate.getStat('Maximum ' + type)?.getValue()).toBe(expected);
+        }
       }
     }
   }

@@ -4,9 +4,17 @@ import { DataSpeed } from '../data/data.speed';
 import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataGradeAdjustedPace } from '../data/data.grade-adjusted-pace';
 import { DataMovingTime } from '../data/data.moving-time';
+import { DataSpeedAvg } from '../data/data.speed-avg';
+import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
+import { DataCadenceAvg } from '../data/data.cadence-avg';
+import { DataStrokeRate } from '../data/data.stroke-rate';
+import { DataCadence } from '../data/data.cadence';
+import { DataSWOLF25m } from '../data/data.swolf-25m';
+import { DataSWOLF50m } from '../data/data.swolf-50m';
 import { DynamicDataLoader } from '../data/data.store';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
-import { generatedStatOwnership, isGeneratedStat } from '../stats/generated-stat-ownership';
+import { retireSpeedDerivedStats } from '../stats/speed-derived-stats';
+import { generatedStatOwnership, isGeneratedStat, removeGeneratedStat } from '../stats/generated-stat-ownership';
 
 export const movementFamilies = [DataDistance.type, DataGNSSDistance.type, DataSpeed.type];
 const movementStreamFamily = new Map<string, string>();
@@ -93,6 +101,39 @@ export function hydrateMovementSummaryUnits(target: StatsClassInterface, request
 
     if (!Object.is(current?.getValue(), value)) target.addStat(DynamicDataLoader.getDataInstanceFromDataType(type, value));
   }
+}
+
+/** Older lap summaries can supply stroke rate in the established fallback order. */
+export function lapStrokeRateFallback(target: StatsClassInterface) {
+  return target.getStat<number>(DataCadenceAvg.type) ?? target.getStat<number>(DataStrokeRate.type) ?? target.getStat<number>(DataCadence.type);
+}
+
+/** Remove generated descendants of a withdrawn summary parent. Independent
+ * children keep their own authority, including values equal to the conversion. */
+export function retireGeneratedSummaryDependents(target: StatsClassInterface, sourceType: string, swolfRateType = DataStrokeRateAvg.type): void {
+  if (movementSummaryFamily.get(sourceType) === DataSpeed.type) {
+    const changed = new Set([sourceType, ...retireSpeedDerivedStats(target, sourceType)]);
+
+    for (const type of generatedStatOwnership(target)?.keys() ?? []) {
+      const unit = movementSummaryConversion(type);
+
+      if (unit && changed.has(unit.source)) removeGeneratedStat(target, type);
+    }
+  }
+
+  if (sourceType === DataSpeedAvg.type || sourceType === swolfRateType) {
+    removeGeneratedStat(target, DataSWOLF25m.type);
+    removeGeneratedStat(target, DataSWOLF50m.type);
+  }
+}
+
+/** A consumer can withdraw an attached independent parent before a later
+ * calculation or save. An already missing parent supplies no such evidence. */
+export function retireWithdrawnSummaryDependents(target: StatsClassInterface, type: string, lap = false): void {
+  if (!target.getStat(type) || isGeneratedStat(target, type)) return;
+  const rateType = lap ? (target.getStat(DataStrokeRateAvg.type) ?? lapStrokeRateFallback(target))?.getType() : DataStrokeRateAvg.type;
+
+  retireGeneratedSummaryDependents(target, type, rateType);
 }
 
 export function gradeAdjustedOutputTypes(): ReadonlySet<string> {

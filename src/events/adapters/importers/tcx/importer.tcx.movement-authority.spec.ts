@@ -1,4 +1,7 @@
 import { DataStrokeRateAvg } from '../../../../data/data.stroke-rate-avg';
+import { DataStrokeRate } from '../../../../data/data.stroke-rate';
+import { Lap } from '../../../../laps/lap';
+import { LapTypes } from '../../../../laps/lap.types';
 import { DataStrokeRateMin } from '../../../../data/data.stroke-rate-min';
 import { DataStrokeRateMax } from '../../../../data/data.stroke-rate-max';
 import { DataTimerTime } from '../../../../data/data.timer-time';
@@ -881,4 +884,84 @@ it('refreshes a generated per-mile pace from its supplied pace and SWOLF from it
     expect(isGeneratedStat(candidate, DataSWOLF25m.type)).toBe(false);
     expect(isGeneratedStat(candidate, DataSWOLF50m.type)).toBe(true);
   }
+});
+
+
+it('retires dependent lap summaries when an independent speed parent is withdrawn before saving', async () => {
+  const summary = (speed: number, cycles: number) => `<MaximumSpeed>${speed + 2}</MaximumSpeed><Extensions><ae:LX><ae:AvgSpeed>${speed}</ae:AvgSpeed><ae:Steps>${cycles}</ae:Steps></ae:LX></Extensions>`;
+  const a = await importActivity([lap(10, [], summary(1, 3)), lap(10, [], summary(2, 4), 10)], '', undefined, 'Swimming');
+
+  if (!(a instanceof Activity)) throw new Error('Expected native activity');
+  const row = a.getLaps()[0];
+  const supplied = new DataSwimPaceAvg(row.getStat<number>(DataSwimPaceAvg.type)!.getValue());
+  row.addStat(supplied);
+  const before = a.toJSON();
+  expect(() => a.editAndRecalculate(() => {
+    row.removeStat(DataSpeedAvg.type);
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(a.toJSON()).toEqual(before);
+  row.removeStat(DataSpeedAvg.type);
+  const pending = EventImporterJSON.getActivityFromJSON(a.toJSON());
+
+  if (!(pending instanceof Activity)) throw new Error('Expected native activity');
+
+  for (const candidate of [a, a.clone(), pending]) {
+    const lap = candidate.getLaps()[0];
+
+    expect(lap.getStat(DataSpeedAvg.type)).toBeUndefined();
+    expect(lap.getStat(DataPaceAvg.type)).toBeUndefined();
+    expect(lap.getStat(DataSWOLF25m.type)).toBeUndefined();
+    expect(lap.getStat(DataSwimPaceAvg.type)?.getValue()).toBe(supplied.getValue());
+    candidate.recalculate();
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+    expect(lap.getStat(DataPaceAvg.type)).toBeUndefined();
+    candidate.editAndRecalculate(() => lap.addStat(new DataSpeedAvg(1)));
+    expect(lap.getStat(DataPaceAvg.type)?.getValue()).toBe(1000);
+    expect(lap.getStat(DataSWOLF25m.type)?.getValue()).toBe(32.5);
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(1.5);
+  }
+});
+
+it('withdraws generated activity pace units and SWOLF only with their actual supplied parent', () => {
+  const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Swimming, new Creator('synthetic'));
+  a.addStat(new DataSpeedAvg(2));
+  a.addStat(new DataStrokeRateAvg(30));
+  a.recalculate();
+  const supplied = new DataPaceAvgMinutesPerMile(a.getStat<number>(DataPaceAvgMinutesPerMile.type)!.getValue());
+  a.addStat(supplied);
+  a.removeStat(DataSpeedAvg.type);
+  const pending = EventImporterJSON.getActivityFromJSON(a.toJSON());
+
+  if (!(pending instanceof Activity)) throw new Error('Expected native activity');
+  pending.recalculate();
+  expect(pending.getStat(DataSpeedAvg.type)).toBeUndefined();
+  expect(pending.getStat(DataPaceAvg.type)).toBeUndefined();
+  expect(pending.getStat(DataSpeedAvgKilometersPerHour.type)).toBeUndefined();
+  expect(pending.getStat(DataSWOLF25m.type)).toBeUndefined();
+  expect(pending.getStat(DataPaceAvgMinutesPerMile.type)?.getValue()).toBe(supplied.getValue());
+  expect(isGeneratedStat(pending, DataPaceAvgMinutesPerMile.type)).toBe(false);
+  pending.editAndRecalculate(() => pending.addStat(new DataSpeedAvg(2)));
+  expect(pending.getStat(DataPaceAvg.type)?.getValue()).toBe(500);
+  expect(pending.getStat(DataSWOLF25m.type)?.getValue()).toBe(18.8);
+});
+
+
+it('retires SWOLF only when the actual selected lap stroke-rate parent is withdrawn', () => {
+  const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Swimming, new Creator('synthetic'));
+  const lap = new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual);
+  lap.addStat(new DataSpeedAvg(2));
+  lap.addStat(new DataStrokeRateAvg(20));
+  lap.addStat(new DataStrokeRate(30));
+  a.addLap(lap);
+  a.recalculate();
+  expect(lap.getStat(DataSWOLF25m.type)?.getValue()).toBe(16.7);
+  lap.removeStat(DataStrokeRate.type);
+  expect(lap.getStat(DataSWOLF25m.type)?.getValue()).toBe(16.7);
+  lap.removeStat(DataStrokeRateAvg.type);
+  expect(lap.getStat(DataSWOLF25m.type)).toBeUndefined();
+  a.editAndRecalculate(() => lap.addStat(new DataStrokeRate(30)));
+  expect(lap.getStat(DataSWOLF25m.type)?.getValue()).toBe(18.8);
+  lap.removeStat(DataStrokeRate.type);
+  expect(lap.getStat(DataSWOLF25m.type)).toBeUndefined();
 });

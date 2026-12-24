@@ -314,7 +314,7 @@ import {
 import { type ActivityParsingTssOverridesOptions, type GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
-import { hydrateMovementSummaryUnits } from '../../activities/activity-movement-families';
+import { hydrateMovementSummaryUnits, lapStrokeRateFallback, retireGeneratedSummaryDependents } from '../../activities/activity-movement-families';
 import { hydrateMissingSpeedDerivedStats } from '../../stats/speed-derived-stats';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataElapsedTime } from '../../data/data.elapsed-time';
@@ -1175,7 +1175,7 @@ export class ActivityUtilities {
           lap.addStat(new DataActiveLap((distance ?? 0) > 0 || (average ?? 0) > 0 || (maximum ?? 0) > 0));
 
         if (lap.getStat(DataActiveLap.type)?.getValue()) {
-          const otherRate = lap.getStat<number>(DataCadenceAvg.type) ?? lap.getStat<number>(DataStrokeRate.type) ?? lap.getStat<number>(DataCadence.type);
+          const otherRate = lapStrokeRateFallback(lap);
           const cycles = lap.getStat<number>(DataTotalCycles.type)?.getValue();
 
           if (this.needsStrokeRateEstimate(lap, 'cycles')) {
@@ -3894,8 +3894,7 @@ export class ActivityUtilities {
     if (rate !== undefined) {
       addGeneratedStat(target, new DataStrokeRateAvg(rate), method);
     } else if (removeGeneratedStat(target, DataStrokeRateAvg.type)) {
-      removeGeneratedStat(target, DataSWOLF25m.type);
-      removeGeneratedStat(target, DataSWOLF50m.type);
+      retireGeneratedSummaryDependents(target, DataStrokeRateAvg.type);
     }
   }
 

@@ -1,13 +1,10 @@
 import { canHydrateSummaryOnlySpeed } from '../../activities/activity-editing';
-import { dependentMovementStream, movementSummaryConversion, movementSummaryFields } from '../../activities/activity-movement-families';
+import { dependentMovementStream, retireGeneratedSummaryDependents } from '../../activities/activity-movement-families';
 import { DataDistance } from '../../data/data.distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataSpeedMax } from '../../data/data.speed-max';
-import { DataSWOLF25m } from '../../data/data.swolf-25m';
-import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { retireSpeedDerivedStats } from '../../stats/speed-derived-stats';
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { CompensatedSum } from './compensated-sum';
 import type { ActivityInterface } from '../../activities/activity.interface';
@@ -120,16 +117,5 @@ function refreshLapSpeedStat(activity: ActivityInterface, Stat: typeof DataSpeed
   }
 
   removeGeneratedStat(activity, Stat.type);
-  const changed = new Set([Stat.type, ...retireSpeedDerivedStats(activity, Stat.type)]);
-
-  for (const type of movementSummaryFields(DataSpeed.type)) {
-    const unit = movementSummaryConversion(type);
-
-    if (unit && changed.has(unit.source)) removeGeneratedStat(activity, type);
-  }
-
-  if (Stat.type === DataSpeedAvg.type) {
-    removeGeneratedStat(activity, DataSWOLF25m.type);
-    removeGeneratedStat(activity, DataSWOLF50m.type);
-  }
+  retireGeneratedSummaryDependents(activity, Stat.type);
 }

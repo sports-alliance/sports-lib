@@ -42,6 +42,7 @@ import { DataJSONInterface } from '../data/data.json.interface';
 import { DataStopAllEvent } from '../data/data.stop-all-event';
 import { DataTime } from '../data/data.time';
 import { DataIBI } from '../data/data.ibi';
+import { retireWithdrawnSummaryDependents } from './activity-movement-families';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
 import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents } from './activity-editing';
@@ -302,6 +303,11 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     transferActivityStreams(this, source, options, () => this.recalculateEditedActivity());
 
     return this;
+  }
+
+  override removeStat(type: string): void {
+    retireWithdrawnSummaryDependents(this, type);
+    super.removeStat(type);
   }
 
   /** Whether a consumer edit invalidated generated results. */

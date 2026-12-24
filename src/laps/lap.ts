@@ -5,6 +5,7 @@ import { DurationClassAbstract } from '../duration/duration.class.abstract';
 import { LapTypes } from './lap.types';
 import { LapJSONInterface } from './lap.json.interface';
 import { ActivityInterface } from '../activities/activity.interface';
+import { retireWithdrawnSummaryDependents } from '../activities/activity-movement-families';
 
 export class Lap extends DurationClassAbstract implements LapInterface {
   public timingValidity?: TimingValidity;
@@ -16,6 +17,11 @@ export class Lap extends DurationClassAbstract implements LapInterface {
     super(startDate, endDate);
     this.lapId = lapId;
     this.type = type;
+  }
+
+  override removeStat(type: string): void {
+    retireWithdrawnSummaryDependents(this, type, true);
+    super.removeStat(type);
   }
 
   getStartIndex(activity: ActivityInterface): number {

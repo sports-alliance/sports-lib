@@ -3,7 +3,7 @@ import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-dura
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries } from '../../../../stats/native-stat-metadata';
-import { generatedAggregationRecordings, normalizedRateAggregationEvidence, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
+import { generatedAggregationRecordings, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
@@ -56,6 +56,7 @@ import { replaceStreamAttachment } from '../../../../streams/recording-edits';
 import { canonicalRecordingType } from '../../../../streams/activity-stream-json';
 import { DataPower } from '../../../../data/data.power';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
+import { DataCadence } from '../../../../data/data.cadence';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { isNativeStream, isRawIBI } from '../../../../streams/stream-views';
 import { DataIBI } from '../../../../data/data.ibi';
@@ -460,9 +461,6 @@ export class EventImporterJSON {
       if (recording && (recording.generatedStatTypes || recording.strokeRateMethod !== undefined))
         restoreGeneratedStatTypes(activity, (recording.generatedStatTypes ?? []).filter(type => !!activity.getStat(type)), recording.strokeRateMethod);
 
-      const normalizedEvidence = normalizedRateAggregationEvidence(activity, sourceContext?.calculationEvidence, revisions.has(DataStrokeRate.type));
-      normalizeActivityMetricSemanticsForActivity(activity);
-
       if (recording?.preparedDisplay && activity.getAllStreams().length) {
         if (recording.calculationState?.generatedStreams.length) restoreGeneratedActivityStreamOwnership(activity, recording.calculationState.generatedStreams, true);
         withRestoredSensorFillTimes(activity, () => ActivityUtilities.addMissingDataToStreams(activity));
@@ -484,10 +482,17 @@ export class EventImporterJSON {
       if (recording?.timingReconstruction !== undefined) restoreTimingReconstruction(activity, recording.timingReconstruction, true);
 
       if (sourceContext?.calculationEvidence !== undefined) {
-        storeCalculationEvidence(activity, normalizedEvidence, { priorTimer: recording?.calculationState?.pendingTimerSupport,
+        storeCalculationEvidence(activity, sourceContext.calculationEvidence, { priorTimer: recording?.calculationState?.pendingTimerSupport,
           priorBounds: recording?.calculationState?.pendingRecordingBounds, powerRollingTails: recording?.calculationState?.powerRollingTails });
         validateDeclaredEvidenceRevisions(sourceContext.calculationEvidence, revisions);
       }
+
+      const original = json.streams;
+
+      const competingNativeRates = Array.isArray(original) && [DataCadence.type, DataStrokeRate.type].every(type =>
+        original.some(stream => stream.type === type && stream.recording?.kind === 'observations'));
+
+      withRestoredSensorFillTimes(activity, () => normalizeActivityMetricSemanticsForActivity(activity, competingNativeRates));
     });
 
     if (recording) {

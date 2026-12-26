@@ -56,7 +56,7 @@ import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/
 import { refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
-import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, retireCalculatedEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
@@ -1005,7 +1005,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const clock = timingChanged ? recordingTimeline(activity) : undefined;
   const previousBalance = currentPowerBalanceSource(activity);
   const balance = powerBalanceRecordingEdit(activity, sourceChanges, !!clock && (!support || support.observationsChanged(clock, true)), support?.observationsChanged);
-  const detachedSummaries = detachedNativeSummaries(activity, attached, sourceChanges, owner.altitudeSummarySource, balance.source);
+  const strokeMeanSource = strokeMeanRecording(activity);
+  const detachedSummaries = detachedNativeSummaries(activity, attached, sourceChanges, owner.altitudeSummarySource, balance.source, strokeMeanSource);
 
   if (previousBalance && sourceChanges.has(previousBalance) && !attached.has(previousBalance)) owner.powerBalanceSource = undefined;
   else owner.powerBalanceSource = balance.source;
@@ -1080,7 +1081,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     for (const type of changes) owner.changed.add(type);
 
     const canonicalTypes = new Set(Array.from(affected.types, canonicalRecordingType));
-    invalidateCalculationEvidence(activity, canonicalTypes, timingChanged);
+    const retainedStrokeMean = strokeMeanSource !== undefined && detachedSummaries.get(activity)?.get(DataStrokeRateAvg.type) === strokeMeanSource;
+    invalidateCalculationEvidence(activity, canonicalTypes, timingChanged, retainedStrokeMean);
     const reconstructed = timingChanged && refreshReconstructedTiming(activity);
 
     for (const stream of activity.getAllStreams()) {

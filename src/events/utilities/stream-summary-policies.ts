@@ -405,7 +405,8 @@ function addSummaryDependencies(dependencies: NativeSummaryDependencies, target:
 
 /** Resolve retained sensor-derived summaries with omitted sources. Independent
  * and cycle/lap-derived estimates have their own authority. */
-export function detachedNativeSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource, balanceSource?: string) {
+export function detachedNativeSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource, balanceSource?: string,
+  strokeMeanSource?: string) {
   const targets = [activity, ...activity.getLaps()];
   const retained: NativeSummaryDependencies = new Map();
 
@@ -426,6 +427,9 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
 
   if (!balanceInputs.some(type => attached.has(type)))
     addSummaryDependencies(retained, activity, observedBalanceSummaries(activity, changed, balanceSource), balanceInputs[0]);
+
+  if (strokeMeanSource && !attached.has(strokeMeanSource) && !changed.has(strokeMeanSource))
+    addSummaryDependencies(retained, activity, [DataStrokeRateAvg.type], strokeMeanSource);
 
   return retained;
 }

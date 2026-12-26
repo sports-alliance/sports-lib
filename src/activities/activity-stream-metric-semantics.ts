@@ -1,10 +1,10 @@
 import type { ActivityInterface } from './activity.interface';
 import { ActivityTypesHelper } from './activity.types';
-import { calculationEvidence, normalizedRateAggregationEvidence, storeCalculationEvidence } from './activity-calculation-evidence';
+import { strokeMeanRecording, normalizeStrokeRateSummaries } from './activity-calculation-evidence';
 import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { replaceStreamAttachment } from '../streams/recording-edits';
-import { cloneRecording } from '../streams/stream-views';
+import { cloneRecording, hasNativeRecording } from '../streams/stream-views';
 import { normalizeActivityMetricSemanticsForStats, removeExcludedTerrainSummaryMetricsForStats } from './activity.metric-semantics';
 
 /**
@@ -12,8 +12,8 @@ import { normalizeActivityMetricSemanticsForStats, removeExcludedTerrainSummaryM
  * importers can remain protocol-focused and emit cadence-shaped fields; adding another supported
  * stroke-rate sport only requires extending ActivityTypesHelper.usesStrokeRate().
  */
-export function normalizeActivityMetricSemanticsForActivity(activity: ActivityInterface): void {
-  normalizeStrokeRateSemanticsForActivity(activity);
+export function normalizeActivityMetricSemanticsForActivity(activity: ActivityInterface, competingNativeRates = false): void {
+  normalizeStrokeRateSemanticsForActivity(activity, competingNativeRates);
   removeExcludedTerrainSummaryMetricsForStats(activity, [activity.type]);
   activity
     .getLaps()
@@ -26,16 +26,19 @@ export function normalizeActivityMetricSemanticsForActivity(activity: ActivityIn
  * Source importers can remain protocol-focused and emit cadence-shaped fields; adding another
  * supported sport only requires extending ActivityTypesHelper.usesStrokeRate().
  */
-export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterface): void {
+export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterface, competingNativeRates = false): void {
   if (!ActivityTypesHelper.usesStrokeRate(activity.type)) {
     return;
   }
 
-  const evidence = calculationEvidence(activity), normalizedEvidence = normalizedRateAggregationEvidence(activity, evidence);
   const cadenceStream = activity.getAllStreams().find(stream => stream.type === DataCadence.type);
   const strokeRateStream = activity.getAllStreams().find(stream => stream.type === DataStrokeRate.type);
+  const selectedCadence = cadenceStream && hasNativeRecording(cadenceStream) && activity.parseOptions.streams.includeTypes?.includes(DataCadence.type);
+  const preserve = competingNativeRates || selectedCadence || !!(cadenceStream && strokeRateStream && hasNativeRecording(cadenceStream)) || strokeMeanRecording(activity) !== undefined;
 
-  if (cadenceStream) {
+  normalizeStrokeRateSummaries(activity, !preserve && !strokeRateStream);
+
+  if (cadenceStream && !preserve) {
     if (strokeRateStream) activity.removeStream(cadenceStream);
     else {
       const replacement = cloneRecording(cadenceStream, DataStrokeRate.type);
@@ -49,11 +52,9 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
     }
   }
 
-  normalizeActivityMetricSemanticsForStats(activity, [activity.type]);
   activity
     .getLaps()
     .filter(lap => +lap.startDate >= +activity.startDate)
     .forEach(lap => normalizeActivityMetricSemanticsForStats(lap, [activity.type]));
 
-  if (normalizedEvidence !== evidence) storeCalculationEvidence(activity, normalizedEvidence);
 }

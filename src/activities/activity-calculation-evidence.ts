@@ -20,7 +20,7 @@ import { DataCadenceAvg } from '../data/data.cadence-avg';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { ActivityTypesHelper } from './activity.types';
-import { activitySummaryStats, activitySummaryStatSource } from './activity.metric-semantics';
+import { activitySummaryStats, activitySummaryStatSource, normalizeActivityMetricSemanticsForStats } from './activity.metric-semantics';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataHeartRateAvg } from '../data/data.heart-rate-avg';
 import { isGeneratedStat } from '../stats/generated-stat-ownership';
@@ -172,22 +172,37 @@ function generatedHeartRateAggregation(item: NativeAggregationEvidence): boolean
   return validCalculatedAggregation(item) && item.family === DataHeartRateAvg.type;
 }
 
-/** When the canonical stroke recording really replaces its cadence-shaped
- * source, carry the generated mean's original proof through that same rename. */
-export function normalizedRateAggregationEvidence(activity: ActivityInterface, input?: ActivityCalculationEvidence, competingStroke = false): ActivityCalculationEvidence | undefined {
-  if (!ActivityTypesHelper.usesStrokeRate(activity.type) || !Array.isArray(input?.aggregations) || competingStroke || activity.getAllStreams().some(stream => stream.type === DataStrokeRate.type)) return input;
-  const items = input.aggregations, cadence = items.filter(item => item?.family === DataCadenceAvg.type);
+/** A canonical stroke-rate mean can still be owned by an original cadence recording. */
+export function strokeMeanRecording(activity: ActivityInterface): string | undefined {
+  if (!isGeneratedStat(activity, DataStrokeRateAvg.type)) return;
 
-  if (cadence.length !== 1 || items.some(item => item?.family === DataStrokeRateAvg.type)) return input;
-  const proof = cadence[0];
+  return instructions.get(activity)?.calculationEvidence?.aggregations?.find(item => generatedNativeAggregation(item) &&
+    item.family === DataStrokeRateAvg.type)?.recordings[0]?.type;
+}
 
-  if (!validCalculatedAggregation(proof) || !Array.isArray(proof.recordings) || proof.recordings.length !== 1 || proof.recordings[0]?.type !== DataCadence.type || !isGeneratedStat(activity, DataCadenceAvg.type)) return input;
+/** Normalize the stats and their admitted proofs using the same actual winner.
+ * Rename a recording association only when that recording itself is renamed. */
+export function normalizeStrokeRateSummaries(activity: ActivityInterface, renameCadence = false): void {
+  if (!ActivityTypesHelper.usesStrokeRate(activity.type)) return;
+  const evidence = instructions.get(activity)?.calculationEvidence, items = evidence?.aggregations;
   const projected = activitySummaryStats(activity, activity.type).get(DataStrokeRateAvg.type);
+  const cadenceWins = projected && activitySummaryStatSource(activity, DataStrokeRateAvg.type, projected) === DataCadenceAvg.type;
+  const proof = isGeneratedStat(activity, DataCadenceAvg.type) ? items?.find(item => item.family === DataCadenceAvg.type && generatedNativeAggregation(item)) : undefined;
 
-  if (!projected || activitySummaryStatSource(activity, DataStrokeRateAvg.type, projected) !== DataCadenceAvg.type) return input;
+  normalizeActivityMetricSemanticsForStats(activity, [activity.type]);
 
-  return { ...input, aggregations: items.map(item => item === proof ? { ...proof, family: DataStrokeRateAvg.type,
-    recordings: [{ ...proof.recordings[0], type: DataStrokeRate.type }] } : item) };
+  if (!items) return;
+
+  const retained = items.filter(item => item.provenance !== 'calculated' ||
+    item.family !== DataCadenceAvg.type && (!cadenceWins || item.family !== DataStrokeRateAvg.type));
+
+  if (cadenceWins && proof && !retained.some(item => item.family === DataStrokeRateAvg.type)) {
+    const recordings = renameCadence ? Object.freeze([Object.freeze({ ...proof.recordings[0], type: DataStrokeRate.type })]) : proof.recordings;
+    retained.push(Object.freeze({ ...proof, family: DataStrokeRateAvg.type, recordings }));
+  }
+
+  if (retained.length !== items.length || retained.some((item, index) => item !== items[index]))
+    installAdmittedEvidence(activity, retained, evidence?.powerCapacityWitness);
 }
 
 /** Complete original sources needed to admit generated measurement evidence. */
@@ -195,7 +210,12 @@ export function generatedAggregationRecordings(evidence?: ActivityCalculationEvi
   const sources = new Set<string>();
 
   if (Array.isArray(evidence?.aggregations)) for (const item of evidence.aggregations) {
-    if (generatedNativeAggregation(item)) sources.add(nativeAggregationSource(item.family)!);
+    if (generatedNativeAggregation(item)) {
+      const source = item.family === DataStrokeRateAvg.type && Array.isArray(item.recordings) && item.recordings[0]?.type === DataCadence.type ?
+        DataCadence.type : nativeAggregationSource(item.family)!;
+
+      sources.add(source);
+    }
   }
 
   return sources;
@@ -299,7 +319,7 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
       if (excessive) throw new RangeError(`Invalid native ${label} aggregation duration`);
     }
 
-    const stream = activity.getAllStreams().find(stream => stream.type === policy.sourceTypes[0]);
+    const stream = activity.getAllStreams().find(stream => stream.type === item.recordings[0].type);
 
     if (!stream) continue;
     let summary;
@@ -382,8 +402,11 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
     const weights = environmental ? ['measurement-integral', 'sample-count'] : ['measurement-integral'];
     const positive = exact ? BigInt(exact.numerator) > BigInt(0) : numerator !== null && numerator > 0;
 
+    const source = recordings[0]?.type;
+    const canonicalStrokeSource = family === DataStrokeRateAvg.type && source === DataCadence.type;
+
     if (!weights.includes(weighting) || meanPolicy.avg?.isValueValid && !positive || weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES ||
-      recordings.length !== 1 || recordings[0].type !== meanPolicy.sourceTypes[0] || support !== undefined)
+      recordings.length !== 1 || source !== meanPolicy.sourceTypes[0] && !canonicalStrokeSource || support !== undefined)
       throw new RangeError(`Invalid native ${environmental ? 'environmental' : 'rate'} aggregation support`);
   }
 
@@ -529,14 +552,22 @@ export function storeGeneratedPowerCapacity(activity: ActivityInterface, timing:
 
 /** Invalidate affected evidence even if the new recording or timer already
  * makes the previous proof unobservable through its public accessor. */
-export function invalidateCalculationEvidence(activity: ActivityInterface, affectedTypes: ReadonlySet<string>, timingChanged: boolean): void {
+export function invalidateCalculationEvidence(activity: ActivityInterface, affectedTypes: ReadonlySet<string>, timingChanged: boolean, retainedStrokeMean = false): void {
   if (timingChanged || affectedTypes.has(DataPower.type)) replaceCapacityCurve(activity);
   const evidence = instructions.get(activity)?.calculationEvidence;
 
   if (!evidence) return;
 
-  const aggregations = evidence.aggregations?.filter(item => (item.provenance !== 'calculated' || item.recordings.length > 0) &&
-    !item.recordings.some(source => affectedTypes.has(source.type)) && (!timingChanged || item.provenance !== 'calculated' && !item.support?.length && item.weighting !== 'active-timer-estimate'));
+  const aggregations = evidence.aggregations?.filter(item => {
+    if (item.provenance === 'calculated' && item.family === DataStrokeRateAvg.type) {
+      if (retainedStrokeMean && !timingChanged) return true;
+
+      if (affectedTypes.has(item.family)) return false;
+    }
+
+    return (item.provenance !== 'calculated' || item.recordings.length > 0) && !item.recordings.some(source => affectedTypes.has(source.type)) &&
+      (!timingChanged || item.provenance !== 'calculated' && !item.support?.length && item.weighting !== 'active-timer-estimate');
+  });
 
   const witness = timingChanged || affectedTypes.has(DataPower.type) ? undefined : calculationEvidence(activity)?.powerCapacityWitness;
 

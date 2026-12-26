@@ -2,9 +2,10 @@ import type { DataInterface } from '../../data/data.interface';
 import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
 import { activitySummaryStatSource, compatibleActivityMeasurementGroup } from '../../activities/activity.metric-semantics';
 import { DataCadenceAvg } from '../../data/data.cadence-avg';
+import { DataCadence } from '../../data/data.cadence';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
+import { calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, strokeMeanRecording, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
 import { pendingAggregationSupport } from '../../activities/activity-editing';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
@@ -68,6 +69,7 @@ export function recordNativeMeanEvidence(activity: ActivityInterface, summaries:
       continue;
     }
 
+    if (stat === DataStrokeRateAvg.type && strokeMeanRecording(activity) === DataCadence.type) continue;
     const aggregation = summaries.get(source)?.aggregation, value = activity.getStat<number>(stat)?.getValue();
 
     if (!aggregation || value === undefined || !matchesMean(aggregation.integral, value, policy.avg?.transform === Math.round)) continue;

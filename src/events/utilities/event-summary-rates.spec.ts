@@ -203,3 +203,61 @@ it('keeps independently recorded canonical stroke support when a cadence recordi
   expect(narrow.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(90);
   expect(narrow.getFirstActivity().getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataStrokeRateAvg.type)?.denominator).toBe(2000);
 });
+
+it.each([0, 80])('retains the actual competing native rate source when stroke is %s', stroke => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000);
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 0, value: stroke, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const source = stroke === 0 ? 'Cadence' : 'Stroke Rate';
+  const alternative = stroke === 0 ? 'Stroke Rate' : 'Cadence';
+  const expected = stroke === 0 ? 40 : 80;
+  const denominator = stroke === 0 ? 1000 : 2000;
+  const proof = (activity: ReturnType<typeof EventImporterJSON.getActivityFromJSON>) => activity.getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataStrokeRateAvg.type);
+  const full = EventImporterJSON.getActivityFromJSON(child.toJSON());
+
+  for (const type of ['Cadence', 'Stroke Rate']) {
+    const original = child.getStream(type), reopened = full.getStream(type);
+
+    if (!isNativeStream(original) || !isNativeStream(reopened)) throw new Error('Expected native rates');
+    expect(reopened.getSamples()).toEqual(original.getSamples());
+  }
+
+  const options = new ActivityParsingOptions({ streams: { includeTypes: [alternative] } });
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), options);
+
+  for (const candidate of [full, partial, EventImporterJSON.getActivityFromJSON(partial.toJSON(), selected)]) {
+    expect(candidate.getStat(DataCadenceAvg.type)).toBeUndefined();
+    candidate.recalculate?.();
+    expect(candidate.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(expected);
+    expect(proof(candidate)).toMatchObject({ denominator, recordings: [{ type: source }] });
+  }
+
+  const unchanged = partial.toJSON();
+  expect(() => partial.editAndRecalculate!(() => partial.addEvent(new DataStopEvent(0.5)))).toThrow(`original ${source} recording`);
+  expect(partial.toJSON()).toEqual(unchanged);
+
+  for (const candidate of [full, partial]) {
+    const alternativeStream = candidate.getStream(alternative);
+
+    if (!isNativeStream(alternativeStream) || !alternativeStream.updateSample) throw new Error('Expected native rate');
+    candidate.editAndRecalculate!(() => alternativeStream.updateSample!(alternativeStream.getSamples()[0].id, 90));
+    expect(candidate.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(stroke === 0 ? 90 : 80);
+    expect(proof(candidate)).toMatchObject({ numerator: stroke === 0 ? 180000 : 160000, denominator: 2000, recordings: [{ type: 'Stroke Rate' }] });
+    expect(candidate.hasStreamData(alternative)).toBe(true);
+  }
+
+  const forged = child.toJSON();
+
+  if (!Array.isArray(forged.streams)) throw new Error('Expected native recordings');
+  const context = forged.streams.find(stream => stream.role === 'source-context')?.sourceContext;
+
+  if (!context?.calculationEvidence) throw new Error('Expected original context');
+  const originalProof = context.calculationEvidence;
+  const aggregations = originalProof.aggregations!.map(item => item.family === DataCadenceAvg.type ? { ...item, numerator: item.numerator! * 2, denominator: item.denominator! * 2 } : item);
+
+  context.calculationEvidence = { ...originalProof, aggregations };
+
+  for (const parsing of [undefined, options, selected])
+    expect(() => EventImporterJSON.getActivityFromJSON(forged, parsing)).toThrow('does not match the original recording support');
+});

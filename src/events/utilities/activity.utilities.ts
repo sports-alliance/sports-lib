@@ -20,7 +20,7 @@ import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, legacyHeartRateScoringSamples } from './tss/hr-observation-coverage';
 import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
-import { storeGeneratedPowerCapacity, storeGeneratedAggregation } from '../../activities/activity-calculation-evidence';
+import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventRates, eligibleEventRateStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
@@ -316,7 +316,7 @@ import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
 import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
-import { activitySummaryStats } from '../../activities/activity.metric-semantics';
+import { activitySummaryStats, normalizeActivityMetricSemanticsForStats } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile } from './stream-summary-policies';
 import { altitudeSummaryWithin, nativeAltitudeProfile, type NativeAltitudeProfile } from './native-altitude';
 
@@ -1169,6 +1169,8 @@ export class ActivityUtilities {
             ?? filteredGrid(stream).slice(startIndex, endIndex);
         }
       });
+
+      if (ActivityTypesHelper.usesStrokeRate(activity.type)) normalizeActivityMetricSemanticsForStats(lap, [activity.type]);
 
       if (!lap.getStat(DataDistance.type) && distance) {
         const value = nativeDistanceWithin(distance, nativeRange);
@@ -3757,6 +3759,11 @@ export class ActivityUtilities {
     const hrSummary = heart ? heartRateSummary(heart, heart.bounds, needHeartRate, needHeartRate && heart.native) : null;
     const speedSummary = speed ? nativeSpeedSummary(speed) : null;
 
+    if (strokeMeanRecording(activity) === DataCadence.type && pendingRecordingChanges(activity).has(DataStrokeRate.type) && native.get(DataStrokeRate.type)?.aggregation) {
+      removeGeneratedStat(activity, DataStrokeRateAvg.type);
+      storeGeneratedAggregation(activity, DataStrokeRateAvg.type);
+    }
+
     addMissingStreamSummaryStats({
       activityType: activity.type,
       target: activity,
@@ -3787,6 +3794,7 @@ export class ActivityUtilities {
 
     recordHeartRateMeanEvidence(activity, heart, hrSummary?.aggregation);
     recordNativeMeanEvidence(activity, native);
+    normalizeStrokeRateSummaries(activity);
 
     // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.
     if (!activity.getStat(DataDistance.type)) {

@@ -16,7 +16,7 @@ import { DataSpeed, DataSpeedKilometersPerHour } from '../data/data.speed';
 import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { Stream } from './stream';
-import { getStreamSelectionFromOptions, isStreamTypeAllowedForImport, pruneActivityStreamsBySelection } from './stream.selection';
+import { getStreamSelectionFromOptions, getStreamSelectionOutputTypes, isStreamTypeAllowedForImport, pruneActivityStreamsBySelection } from './stream.selection';
 
 describe('stream.selection', () => {
   it('should return null when includeTypes is not provided', () => {
@@ -33,6 +33,11 @@ describe('stream.selection', () => {
     expect(() =>
       getStreamSelectionFromOptions(new ActivityParsingOptions({ streams: { includeTypes: ['Not A Stream'] } }))
     ).toThrow('Unknown stream includeTypes');
+  });
+
+  it('reads an existing selection scope without requiring its requested recordings to be registered or present', () => {
+    expect(getStreamSelectionOutputTypes(new ActivityParsingOptions({ streams: { includeTypes: [] } }))).toBeNull();
+    expect(getStreamSelectionOutputTypes(new ActivityParsingOptions({ streams: { includeTypes: ['Not A Stream', ` ${DataSpeed.type} `] } }))).toEqual(new Set(['Not A Stream', DataSpeed.type]));
   });
 
   it('should normalize includeTypes by trimming and deduplicating', () => {

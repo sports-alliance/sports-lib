@@ -83,6 +83,14 @@ it.each(families)('restores earlier owned %s unit grids when their matching orig
     // Earlier writers retained these exact generated grids instead of rebuilding them.
     state.generatedStreams.push(speedUnit, paceUnit, ...competing ? [] : [pace]);
 
+    if (!competing) {
+      const all = JSON.parse(JSON.stringify(json));
+      all.recording.options.streams.includeTypes = activity.getAllStreams().map(stream => stream.type);
+      const complete = EventImporterJSON.getActivityFromJSON(all);
+
+      expect(complete.getStream(paceUnit).getData()).toEqual(expectedUnit);
+    }
+
     for (const select of [undefined, [paceUnit], [speedUnit]]) {
       const options = select && new ActivityParsingOptions({ streams: { includeTypes: select } });
       const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(json)), options);
@@ -151,10 +159,14 @@ it('cannot infer an earlier unit parent from coincident competing projections', 
   const options = new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type, DataPaceMinutesPerMile.type] } });
   const selected = EventImporterJSON.getActivityFromJSON(json, options);
   const reopened = EventImporterJSON.getActivityFromJSON(selected.toJSON(), options);
+  const empty = EventImporterJSON.getActivityFromJSON(reopened.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [] } }));
+  const broadened = EventImporterJSON.getActivityFromJSON(empty.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type, DataPace.type, DataPaceMinutesPerMile.type] } }));
 
   expect(selected.getStream(DataPaceMinutesPerMile.type).getData()).toEqual(unit);
   expect(reopened.getStream(DataPaceMinutesPerMile.type).getData()).toEqual(unit);
   expect(reopened.toJSON().recording?.unitConversionParents).toBeUndefined();
+  expect(EventImporterJSON.getActivityFromJSON(broadened.toJSON()).getStream(DataPaceMinutesPerMile.type).getData()).toEqual(unit);
+  expect(broadened.toJSON().recording?.options.streams?.includeTypes).toEqual([DataSpeed.type, DataPaceMinutesPerMile.type]);
 });
 
 it.each([false, true])('preserves a formerly filtered pace conversion through a possible sport change (%s)', changedSport => {
@@ -181,6 +193,57 @@ it.each([false, true])('preserves a formerly filtered pace conversion through a 
   expect(restored.getStream(DataPace.type).getData()).toEqual([250, 600, Infinity, 500]);
   expect(restored.getStream(type).getData()).toEqual(expected);
   expect(reopened.getStream(type).getData()).toEqual(expected);
+});
+
+it('does not acquire an alternative parent by resaving a coincident filtered conversion', () => {
+  const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  const pace = new Stream(DataPace.type, [250, 600, Infinity, 500]);
+  pace.useFilter({ filterData: values => values.map(value => value === 600 ? 500 : value) });
+  activity.addStreams([new Stream(DataSpeed.type, [4, 2, 0, 2]), pace]);
+  activity.recalculate();
+  const type = DataPaceMinutesPerMile.type;
+  const first = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+  const second = EventImporterJSON.getActivityFromJSON(first.toJSON());
+
+  expect(first.toJSON().recording?.unitConversionParents).toBeUndefined();
+  expect(first.toJSON().recording?.rebuildStreams?.some(unit => unit.type === type) ?? false).toBe(false);
+
+  const receiver = new Activity(new Date(10000), new Date(14000), ActivityTypes.Cycling, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  receiver.transferStreamsFrom(first, { alignment: 'relative' });
+  expect(receiver.getStream(type).getData()).toEqual(first.getStream(type).getData());
+  expect(receiver.toJSON().recording?.unitConversionParents).toBeUndefined();
+
+  const shifted = new Activity(new Date(0), new Date(6000), ActivityTypes.Cycling, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  shifted.transferStreamsFrom(first, { alignment: { offsetMs: 1000.125 } });
+  expect(shifted.toJSON().recording?.unitConversionParents).toBeUndefined();
+  expect(EventImporterJSON.getActivityFromJSON(shifted.toJSON()).getStream(type).getData()).toEqual(shifted.getStream(type).getData());
+
+  for (const result of [first, second]) result.editAndRecalculate?.(() => result.replaceStreamData?.(DataSpeed.type, [4, 3, 0, 2]));
+
+  expect(first.getStream(type).getData()).toEqual(second.getStream(type).getData());
+});
+
+it('retains a proven grade-adjusted conversion parent before selecting away its source', () => {
+  const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.TrailRunning, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  const speed = Stream.fromSamples(DataSpeed.type, [3, 4, 5, 6, 7].map((value, index) => ({ time: index * 1000, value })));
+  const grade = Stream.fromSamples('Grade Smooth', [{ time: 0, value: 0, evidence: { interval: { direction: 'starting', durationMs: 4000 } } }]);
+  const pace = new Stream(DataGradeAdjustedPace.type, [201, 202, 203, 204, 205]);
+  pace.useFilter({ filterData: values => values.slice() });
+  activity.addStreams([speed, grade, pace]);
+  activity.recalculate();
+  const type = DataGradeAdjustedPaceMinutesPerMile.type;
+  const wire = JSON.parse(JSON.stringify(activity.toJSON()));
+  const options = new ActivityParsingOptions({ streams: { includeTypes: [DataGradeAdjustedPace.type, type] } });
+  const full = EventImporterJSON.getActivityFromJSON(wire);
+  const selected = EventImporterJSON.getActivityFromJSON(wire, options);
+  const twice = EventImporterJSON.getActivityFromJSON(selected.toJSON());
+
+  expect(selected.toJSON().recording?.unitConversionParents).toContainEqual({ type, parent: DataGradeAdjustedSpeed.type });
+
+  for (const result of [full, selected, twice]) {
+    result.editAndRecalculate?.(() => result.replaceStreamData?.(DataGradeAdjustedPace.type, [201, 212, 223, 234, 245]));
+    expect(result.getStream(type).getData()).toEqual(full.getStream(type).getData());
+  }
 });
 
 it('replays earlier generated closing points only from the actual original display support', () => {

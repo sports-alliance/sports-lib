@@ -1,12 +1,13 @@
 import type { ActivityInterface } from './activity.interface';
 import type { StreamInterface } from '../streams/stream.interface';
-import { awaitsUnitConversion, historicalHorizontalUnitReplacements, isUnitConversion, matchingUnitConversions, matchesUnitConversionParent, replayUnitConversions, unitConversionParent, type UnitConversionAssociation } from '../events/utilities/activity-unit-streams';
+import { awaitsUnitConversion, competingUnitParents, historicalHorizontalUnitReplacements, isUnitConversion, matchingOriginalUnitConversions, matchesUnitConversionParent, replayUnitConversions, unitConversionParent, type UnitConversionAssociation } from '../events/utilities/activity-unit-streams';
 import { Stream, type StreamJSONInterface } from '../streams/stream';
 import { streamUnitConversionParent } from '../streams/recording-edits';
 import { isInternalStream, hasNativeRecording } from '../streams/stream-views';
 import { isGeneratedActivityStream, type ActivityCalculationStateJSON } from './activity-editing';
 import { affectedStreamAndStatTypes } from './activity-edit-dependencies';
 import { requireJSONArray, requireJSONIndex, requireJSONRecord } from '../streams/recording-json';
+import { getStreamSelectionOutputTypes } from '../streams/stream.selection';
 
 /** An omitted deterministic unit or pace conversion, retaining its original stream position. */
 export interface RebuildableStreamJSON { type: string; index: number }
@@ -18,14 +19,19 @@ function replayableUnitGrid(stream: StreamInterface): boolean {
     stream.getRecordingRevision() === 0 && !stream.getUnfilteredIntervalSupport() && !stream.hasBoundaryDisplay();
 }
 
+function previousUnitSelection(activity: ActivityInterface): ReadonlySet<string> | undefined {
+  return activity.parseOptions && (getStreamSelectionOutputTypes(activity.parseOptions) ?? undefined);
+}
+
 /** Only omit library-owned conversions when the existing generator proves exact replay from retained sources. */
 export function activityUnitReconstruction(activity: ActivityInterface, streams: readonly StreamInterface[]): ActivityUnitReconstruction {
   const filtered = streams.some(stream => stream.hasFilter());
-  const generated = streams.filter(stream => isGeneratedActivityStream(activity, stream.type) && isUnitConversion(stream.type));
+  const generatedTypes = new Set(streams.flatMap(stream => isGeneratedActivityStream(activity, stream.type) ? [stream.type] : []));
+  const generated = streams.filter(stream => generatedTypes.has(stream.type) && isUnitConversion(stream.type));
 
   const candidates = filtered ? [] : generated.filter(replayableUnitGrid);
 
-  const rebuilt = matchingUnitConversions(streams, activity.type, candidates);
+  const rebuilt = matchingOriginalUnitConversions(streams, activity.type, candidates, generatedTypes, previousUnitSelection(activity));
   const parents: UnitConversionAssociation[] = [];
 
   for (const stream of generated) {
@@ -46,17 +52,37 @@ export function activityUnitReconstruction(activity: ActivityInterface, streams:
 export function restoreHistoricalHorizontalUnits(activity: ActivityInterface, calculation?: ActivityCalculationStateJSON,
   instructions: readonly RebuildableStreamJSON[] = [], associations: readonly UnitConversionAssociation[] = []) {
   if (!calculation?.generatedStreams.length || calculation.stale) return [];
-  const generated = new Set(calculation.generatedStreams.filter(isUnitConversion));
+  const generated = new Set(calculation.generatedStreams);
 
   if (!generated.size) return [];
   const reconstructed = new Set([...instructions, ...associations].map(item => item.type));
-  const retained = new Set([...generated].filter(type => !reconstructed.has(type)));
+  const retained = new Set([...generated].filter(type => isUnitConversion(type) && !reconstructed.has(type)));
 
   if (!retained.size) return [];
   const streams = activity.getAllStreams();
   const candidates = streams.filter(stream => retained.has(stream.type) && replayableUnitGrid(stream));
 
-  return historicalHorizontalUnitReplacements(streams, activity.type, candidates, generated, !!activity.parseOptions?.streams?.includeTypes?.length);
+  return historicalHorizontalUnitReplacements(streams, activity.type, candidates, generated, previousUnitSelection(activity));
+}
+
+/** Prove an undeclared current parent while the original inputs are still
+ * present, before the next selection can detach them. */
+export function retainUnitConversionParents(activity: ActivityInterface, selected: ReadonlySet<string>): void {
+  const streams = activity.getAllStreams();
+  const generated = new Set(streams.flatMap(stream => isGeneratedActivityStream(activity, stream.type) ? [stream.type] : []));
+
+  const candidates = streams.filter(stream => generated.has(stream.type) && selected.has(stream.type) && !unitConversionParent(stream) &&
+    competingUnitParents(stream.type).some(type => !selected.has(type)) && replayableUnitGrid(stream));
+
+  if (!candidates.length) return;
+
+  const proven = matchingOriginalUnitConversions(streams, activity.type, candidates, generated, previousUnitSelection(activity));
+
+  for (const stream of candidates) {
+    const parent = proven.get(stream.type), source = streams.find(item => item.type === parent);
+
+    if (parent && source && isInternalStream(stream) && matchesUnitConversionParent(stream, source)) stream[streamUnitConversionParent] = { parent };
+  }
 }
 
 /** Validate the declared recording membership before allocating generated streams. */
@@ -99,8 +125,15 @@ export function restoreRebuildableStreams(activity: ActivityInterface, order: re
   const requested = order.filter(type => !requestedTypes || requestedTypes.has(type) || byType.has(type) || needed.has(type));
   const missing = requested.filter(type => !byType.has(type));
   const generated = replayUnitConversions([...byType.values()], activity.type, missing, associations);
+  const declared = new Set(associations.map(association => association.type));
 
-  for (const [type, stream] of generated) byType.set(type, stream);
+  for (const [type, stream] of generated) {
+    // An older rebuild instruction proves the current value, while only a
+    // declared or independently established parent proves its ownership.
+    if (!declared.has(type) && isInternalStream(stream) && unitConversionParent(stream)) stream[streamUnitConversionParent] = undefined;
+
+    byType.set(type, stream);
+  }
 
   return requested.map(type => {
     const stream = byType.get(type);

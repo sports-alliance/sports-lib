@@ -17,7 +17,8 @@ import { activeRecordingDurationMs, activeRecordingSegments, explicitSourcePause
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
 import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
-import { competingUnitParents, isUnitConversion, matchingUnitConversions, replayUnitConversions, replayUnitFromParent, sameUnitProjection, unitConversionParent } from '../events/utilities/activity-unit-streams';
+import { competingUnitParents, isUnitConversion, matchingOriginalUnitConversions, replayUnitConversions, replayUnitFromParent, sameUnitProjection, unitConversionParent } from '../events/utilities/activity-unit-streams';
+import { getStreamSelectionOutputTypes } from '../streams/stream.selection';
 import { clipMeasurementWindow } from '../events/utilities/native-measurement-support';
 import { lapMovingSummary, movingTimeLimit } from '../events/utilities/lap-moving-time';
 import type { MovingTimeSource } from './activity-movement-ownership';
@@ -392,7 +393,9 @@ function reprojectGeneratedUnits(source: ActivityInterface, originals: readonly 
     return !!unitConversionParent(stream) || !!competing || converted && !sameUnitProjection(aligned[index], converted);
   });
 
-  const proven = matchingUnitConversions(inputs, source.type, candidates, types);
+  const generatedTypes = new Set(originals.flatMap(stream => isGeneratedActivityStream(source, stream.type) ? [stream.type] : []));
+  const selectedTypes = source.parseOptions && (getStreamSelectionOutputTypes(source.parseOptions) ?? undefined);
+  const proven = matchingOriginalUnitConversions(originals, source.type, candidates, generatedTypes, selectedTypes);
 
   return aligned.map(stream => {
     if (!proven.has(stream.type)) return stream;

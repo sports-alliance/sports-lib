@@ -8,18 +8,18 @@ import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeOmittedS
 import { aggregationEvidenceEntries, generatedAggregationRecordings, nativeAggregationSource, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
-import { hasGeneratedLapSupport, recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
+import { hasGeneratedLapSupport, isGeneratedActivityStream, recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
 import { setRecordingTimeline, restoreRowRecordingBounds, recordAppliedRowBounds, restorePendingRowRecordingBounds, restoreAppliedDateWindow } from '../../../../activities/activity-recording-timeline';
 import { appliedRecordingWindow } from '../../../../activities/active-recording-timeline';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { restoreGeneratedStatTypes, withGeneratedStats } from '../../../../stats/generated-stat-ownership';
 import { restoreImportedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
-import { nativeReconstructionOrder, restoreHistoricalHorizontalUnits, restoreRebuildableStreams, restoreUnitConversionParents, settleRebuiltUnitChanges } from '../../../../activities/activity-json-derived';
+import { nativeReconstructionOrder, restoreHistoricalHorizontalUnits, restoreRebuildableStreams, restoreUnitConversionParents, retainUnitConversionParents, settleRebuiltUnitChanges } from '../../../../activities/activity-json-derived';
 import { restoreImportedFillTimes, withRestoredSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-rate';
 import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
-import { getStreamSelectionFromOptions, pruneActivityStreamsBySelection, type StreamSelection } from '../../../../streams/stream.selection';
+import { getStreamSelectionFromOptions, getStreamSelectionOutputTypes, pruneActivityStreamsBySelection, type StreamSelection } from '../../../../streams/stream.selection';
 import { requireJSONArray, requireJSONRecord, validateRecordingJSON } from '../../../../streams/recording-json';
 import { nativeJSONVersion, nativeParsingOptions, validateNativeActivityJSON, validateNativeDates, validateNativeEventJSON, validateNativeHeartRateSelection, validateNativeTypeList, validateNativeSourceRow } from './native-json-validation';
 import { DataDuration } from '../../../../data/data.duration';
@@ -582,11 +582,20 @@ export class EventImporterJSON {
           retainHistoricalPowerEvidence(activity, selection.outputAllowSet, restoredPower);
         }
 
+        if (selection) retainUnitConversionParents(activity, selection.outputAllowSet);
         pruneActivityStreamsBySelection(activity, selection, Array.isArray(json.streams) ? json.streams : undefined, selectionRateTimings);
       });
       else pruneActivityStreamsBySelection(activity, selection);
 
-      if (recording && options.streams.includeTypes) activity.parseOptions.streams.includeTypes = options.streams.includeTypes.slice();
+      if (recording && selection) {
+        const previous = getStreamSelectionOutputTypes(activity.parseOptions);
+        const attached = new Set(activity.getAllStreams().flatMap(stream => !isGeneratedActivityStream(activity, stream.type) ? [stream.type] : []));
+        const known = [...selection.outputAllowSet].filter(type => !previous || previous.has(type) || attached.has(type));
+
+        // Asking for an already omitted recording does not recover its
+        // original membership. Preserve the earlier known selection scope.
+        activity.parseOptions.streams.includeTypes = known.length ? known : [...(previous ?? selection.outputAllowSet)];
+      }
     }
 
     return activity;

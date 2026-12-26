@@ -13,7 +13,7 @@ export interface StreamSelection {
   outputAllowSet: Set<string>;
 }
 
-function validateAndNormalizeRequestedTypes(requestedTypes: string[]): Set<string> {
+function normalizeRequestedTypes(requestedTypes: string[]) {
   const normalizedTypes = new Set<string>();
   const unknownTypes: string[] = [];
 
@@ -25,14 +25,11 @@ function validateAndNormalizeRequestedTypes(requestedTypes: string[]): Set<strin
       normalizedTypes.add(dataClass.type);
     } catch (_error) {
       unknownTypes.push(type);
+      normalizedTypes.add(normalizedType);
     }
   });
 
-  if (unknownTypes.length > 0) {
-    throw new ParsingEventLibError(`Unknown stream includeTypes: ${unknownTypes.join(', ')}`);
-  }
-
-  return normalizedTypes;
+  return { outputAllowSet: normalizedTypes, unknownTypes };
 }
 
 function getUnitDependencyTypes(dataType: string): string[] {
@@ -72,13 +69,29 @@ function expandToImportAllowSet(outputAllowSet: Set<string>): Set<string> {
   return importAllowSet;
 }
 
-export function getStreamSelectionFromOptions(options: ActivityParsingOptions): StreamSelection | null {
+function requestedSelection(options: ActivityParsingOptions) {
   const requestedTypes = options.streams?.includeTypes;
   if (!requestedTypes || requestedTypes.length === 0) {
     return null;
   }
 
-  const outputAllowSet = validateAndNormalizeRequestedTypes(requestedTypes);
+  return normalizeRequestedTypes(requestedTypes);
+}
+
+/** A saved scope is documentary metadata; only an actual selection request
+ * needs to reject unsupported types. */
+export function getStreamSelectionOutputTypes(options: ActivityParsingOptions): Set<string> | null {
+  return requestedSelection(options)?.outputAllowSet ?? null;
+}
+
+export function getStreamSelectionFromOptions(options: ActivityParsingOptions): StreamSelection | null {
+  const requested = requestedSelection(options);
+
+  if (!requested) return null;
+  const { outputAllowSet, unknownTypes } = requested;
+
+  if (unknownTypes.length) throw new ParsingEventLibError(`Unknown stream includeTypes: ${unknownTypes.join(', ')}`);
+
   const importAllowSet = expandToImportAllowSet(outputAllowSet);
   return { importAllowSet, outputAllowSet };
 }

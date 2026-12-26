@@ -307,20 +307,11 @@ function projectUnitConversions(streams: readonly StreamInterface[], activityTyp
   return replay;
 }
 
-/** Prove the existing projection from its retained parent. A unique matching
- * competing path can establish that source; a historical coincidence cannot. */
-export function matchingUnitConversions(streams: readonly StreamInterface[], activityType: ActivityTypes, candidates: readonly StreamInterface[],
-  excludedTypes = candidates.map(stream => stream.type)): Map<string, string | undefined> {
-  return matchingUnitProjections(streams, activityType, candidates, excludedTypes, convertedStream);
-}
-
-function matchingUnitProjections(streams: readonly StreamInterface[], activityType: ActivityTypes, candidates: readonly StreamInterface[],
-  excludedTypes: readonly string[], project: UnitProjection, matchesProjection = sameUnitProjection,
-  competingWitness?: typeof sameUnitClosingPoints): Map<string, string | undefined> {
+function matchingUnitProjections(streams: readonly StreamInterface[], originals: readonly StreamInterface[], activityType: ActivityTypes, candidates: readonly StreamInterface[],
+  project: UnitProjection, matchesProjection = sameUnitProjection): Map<string, string | undefined> {
   const matches = new Map<string, string | undefined>();
 
   if (!candidates.length) return matches;
-  const excluded = new Set(excludedTypes), originals = streams.filter(stream => !excluded.has(stream.type));
   const defaults: StreamInterface[] = [];
 
   for (const stream of candidates) {
@@ -339,12 +330,12 @@ function matchingUnitProjections(streams: readonly StreamInterface[], activityTy
       const supported = possible.filter(type => {
         const converted = projectUnitFromParent(originals, stream.type, type, filteredGrid, project);
 
-        if (converted && competingWitness?.(stream, converted)) witnessedParents++;
+        if (converted && sameUnitClosingPoints(stream, converted)) witnessedParents++;
 
         return converted && matchesProjection(stream, converted);
       });
 
-      if (supported.length === 1 && (!competingWitness || witnessedParents === 1)) matches.set(stream.type, supported[0]);
+      if (supported.length === 1 && witnessedParents === 1) matches.set(stream.type, supported[0]);
       continue;
     }
 
@@ -362,27 +353,56 @@ function matchingUnitProjections(streams: readonly StreamInterface[], activityTy
   return matches;
 }
 
+/** Additional selections can conceal an independent competing parent.
+ * A generated canonical pace is the rate's conversion, not a second original. */
+function originalUnitSources(streams: readonly StreamInterface[], candidates: readonly StreamInterface[], generatedTypes: ReadonlySet<string>, selectedTypes?: ReadonlySet<string>) {
+  const originals = streams.filter(stream => !generatedTypes.has(stream.type) || !isUnitConversion(stream.type));
+  const originalTypes = new Set(originals.map(stream => stream.type));
+  const withClosings = new Set(originals.flatMap(stream => isInternalStream(stream) && stream.getClosingDisplayPoints()?.length ? [stream.type] : []));
+
+  const eligible = candidates.filter(stream => {
+    const parents = competingUnitParents(stream.type);
+
+    if (!parents.length || unitConversionParent(stream)) return true;
+
+    if (selectedTypes && parents.some(type => (!originalTypes.has(type) || generatedTypes.has(type)) && !selectedTypes.has(type))) return false;
+
+    // Independent filters and sport changes can make the grid coincide with
+    // a different parent. Closing-point support is independent of filtering.
+    return parents.some(type => !originalTypes.has(type)) || parents.some(type => withClosings.has(type));
+  });
+
+  return { originals, originalTypes, eligible };
+}
+
+function assignSoleUnitParents(matches: Map<string, string | undefined>, originalTypes: ReadonlySet<string>): Map<string, string | undefined> {
+  for (const [type, parent] of matches) if (!parent) {
+    const sole = competingUnitParents(type).find(candidate => originalTypes.has(candidate));
+
+    if (sole) matches.set(type, sole);
+  }
+
+  return matches;
+}
+
+/** Prove retained current conversions from original sources before pruning or
+ * saving. Numeric coincidence alone cannot establish competing ownership. */
+export function matchingOriginalUnitConversions(streams: readonly StreamInterface[], activityType: ActivityTypes,
+  candidates: readonly StreamInterface[], generatedTypes: ReadonlySet<string>, selectedTypes?: ReadonlySet<string>): Map<string, string | undefined> {
+  if (!candidates.length) return new Map();
+  const { originals, originalTypes, eligible } = originalUnitSources(streams, candidates, generatedTypes, selectedTypes);
+  const matches = matchingUnitProjections(streams, originals, activityType, eligible, convertedStream);
+
+  return assignSoleUnitParents(matches, originalTypes);
+}
+
 /** Recover earlier generated horizontal conversions only when the entire
  * retained projection still proves its actual recording parent. The earlier
  * arithmetic is a comparison witness; the replacement uses current rules. */
 export function historicalHorizontalUnitReplacements(streams: readonly StreamInterface[], activityType: ActivityTypes,
-  candidates: readonly StreamInterface[], generatedTypes: ReadonlySet<string>, previouslySelected: boolean): { previous: StreamInterface; replacement: StreamInterface }[] {
+  candidates: readonly StreamInterface[], generatedTypes: ReadonlySet<string>, selectedTypes?: ReadonlySet<string>): { previous: StreamInterface; replacement: StreamInterface }[] {
   if (!candidates.length) return [];
-  const originals = streams.filter(stream => !generatedTypes.has(stream.type));
-  const originalTypes = new Set(originals.map(stream => stream.type));
-  const withClosings = new Set(originals.flatMap(stream => isInternalStream(stream) && stream.getClosingDisplayPoints()?.length ? [stream.type] : []));
-
-  // An earlier filter or sport change can hide which competing original
-  // produced a retained unit. A previous selection can also omit that input.
-  // With both parents, a distinct closing projection can still establish
-  // the source independently of their previously filtered grid values.
-  const eligible = candidates.filter(stream => {
-    const parents = competingUnitParents(stream.type);
-
-    if (!parents.length) return true;
-
-    return !previouslySelected && (parents.some(type => !originalTypes.has(type)) || parents.some(type => withClosings.has(type)));
-  });
+  const { originals, originalTypes, eligible } = originalUnitSources(streams, candidates, generatedTypes, selectedTypes);
 
   if (!eligible.length) return [];
   const retained = new Set(eligible.map(stream => stream.type));
@@ -411,15 +431,11 @@ export function historicalHorizontalUnitReplacements(streams: readonly StreamInt
 
   if (!affected.size) return [];
   const possible = eligible.filter(stream => affected.has(stream.type));
-  const matches = matchingUnitProjections(originals, activityType, possible, [], historicalUnitProjection, sameHistoricalUnitProjection, sameUnitClosingPoints);
+  const matches = assignSoleUnitParents(matchingUnitProjections(streams, originals, activityType, possible, historicalUnitProjection, sameHistoricalUnitProjection), originalTypes);
 
   if (!matches.size) return [];
 
-  const parents = Array.from(matches).flatMap(([type, parent]) => {
-    const source = parent ?? competingUnitParents(type).find(candidate => originalTypes.has(candidate));
-
-    return source ? [{ type, parent: source }] : [];
-  });
+  const parents = Array.from(matches).flatMap(([type, parent]) => parent ? [{ type, parent }] : []);
 
   const current = replayUnitConversions(originals, activityType, [...matches.keys()], parents);
 

@@ -26,6 +26,35 @@ it('retains original interval endpoints and clips support across repeated fracti
   expect(source.getSamples()[1].evidence?.interval).toEqual({ direction: 'ending', durationMs: 4000 });
 });
 
+
+it('retains inherited timer provenance through clipping, reopening and a coincident structural break', () => {
+  const pause = { start: 1500, end: 2500, inheritedTimerPause: true as const };
+
+  const source = Stream.fromSamples('Distance', [{ time: 0, value: 0 }, { time: 3000, value: 3 }], {
+    discontinuities: [pause], inheritedTimerStopsMs: [1500]
+  });
+
+  const clipped = transformRecording(source, { window: { start: 2000, end: 3000 }, shift: -2000 }, 2, 1000.001);
+
+  if (!isNativeStream(clipped)) throw new Error('Expected native recording');
+  const reopened = EventImporterJSON.getStreamFromJSON(clipped.toJSON({ format: 'native' }));
+
+  if (!isNativeStream(reopened)) throw new Error('Expected native recording');
+  expect(reopened.getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 500, originalBounds: { start: -500, end: 500 }, inheritedTimerPause: true }]);
+  const structural = { start: 1500, end: 2500 };
+  const original = Stream.fromSamples('Distance', source.getSamples(), { discontinuities: [structural] });
+
+  expect(() => Stream.fromSamples('Distance', [], { discontinuities: [{ start: 0, end: 0, inheritedTimerPause: true }] })).toThrow('Invalid inherited timer pause');
+
+  for (const [stream, gap] of [[source, structural], [original, pause]] as const) {
+    const retained = transformRecording(stream, { shift: 0, sourceBounds: { start: 0, end: 3000 }, targetBounds: { start: 0, end: 3000 },
+      sourceDiscontinuities: [gap] }, 4, 3000.001);
+
+    if (!isNativeStream(retained)) throw new Error('Expected native recording');
+    expect(retained.getNativeTimingEvidence()?.discontinuities).toEqual([structural]);
+  }
+});
+
 it('retains beat-ending identities, validity and overlapping boundary intervals without fabricating beats', () => {
   const source = new IBIStream([800, null, 800], [800, 900, 1800], true, { activityBounds: { start: 0, end: 2200 } });
   const cropped = transformRecording(source, { window: { start: 500.25, end: 1500.5 }, shift: -500.25 }, 3, 1000.251);

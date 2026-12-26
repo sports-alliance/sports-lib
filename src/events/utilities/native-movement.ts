@@ -9,7 +9,7 @@ import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import type { DataPositionInterface } from '../../data/data.position.interface';
 import { DataSpeed } from '../../data/data.speed';
-import { recordingBreakKey, type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
+import { rememberRecordingBreak, type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { projectIntervalSupport } from '../../streams/stream-internal';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
@@ -458,7 +458,7 @@ function movementSourceSupport(range: RecordingWindow, sources: readonly (Native
       end = Math.min(end, source.activityBounds.end);
     }
 
-    for (const gap of source?.discontinuities ?? []) breaks.set(recordingBreakKey(gap), gap);
+    for (const gap of source?.discontinuities ?? []) rememberRecordingBreak(breaks, gap);
 
     for (const time of source?.inheritedTimerStopsMs ?? []) stops.add(time);
   }
@@ -471,9 +471,11 @@ function movementSourceSupport(range: RecordingWindow, sources: readonly (Native
 
 function derivedMovementTiming(support: NativeTimingEvidence, sourceId: string, generatedBreaks: readonly NativeRecordingBreak[]): NativeTimingEvidence {
   if (!generatedBreaks.length) return { ...support, sourceId };
-  const breaks = new Map(support.discontinuities?.map(gap => [recordingBreakKey(gap), gap]));
+  const breaks = new Map<string, NativeRecordingBreak>();
 
-  for (const gap of generatedBreaks) breaks.set(recordingBreakKey(gap), gap);
+  for (const gap of support.discontinuities ?? []) rememberRecordingBreak(breaks, gap);
+
+  for (const gap of generatedBreaks) rememberRecordingBreak(breaks, gap);
 
   return { ...support, sourceId, discontinuities: [...breaks.values()] };
 }

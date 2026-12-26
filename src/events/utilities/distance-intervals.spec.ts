@@ -1769,6 +1769,65 @@ it('filters resumed altitude independently of the first eligible displacement af
 });
 
 
+it.each(['pause', 'split', 'reset', 'point break', 'coincident gap', 'overlapping gap', 'coincident split'])('preserves filtered altitude sections after aligned transfer of a %s', kind => {
+  const make = (duration: number) => new Activity(new Date(0), new Date(duration), ActivityTypes.Cycling, new Creator('synthetic'),
+    new ActivityParsingOptions({ generateUnitStreams: false, streams: { smooth: { altitudeSmooth: true, grade: false, gradeSmooth: false } } }));
+
+  const donor = make(5000), target = make(7000), onward = make(9000);
+  const heights = [[0, 100], [1000, 101], [2200, 110], [3100, 210], [4000, 214]].map(([time, value]) => ({ time, value }));
+
+  const counter = [0, 3, kind === 'reset' ? 0 : 9, kind === 'reset' ? 3 : 12].map((value, i) => ({
+    time: [0, 1000, 3000, 4000][i], value, evidence: kind === 'point break' && i === 2 ? { discontinuityBefore: true } : undefined
+  }));
+
+  const gap = kind === 'coincident gap' ? { start: 1500, end: 2100 } : kind === 'overlapping gap' ? { start: 1400, end: 1800 } :
+    kind === 'coincident split' ? { start: 1500, end: 1500 } : undefined;
+
+  donor.addStream(Stream.fromSamples('Distance', counter, gap && { discontinuities: [gap] }));
+  donor.addStream(Stream.fromSamples('Altitude', heights));
+  donor.setAllEvents([new DataStopEvent(1.5), new DataStartEvent(kind === 'split' || kind === 'coincident split' ? 1.5 : 2.1)]);
+  donor.recalculate();
+  const expectedAscent = kind === 'pause' || kind === 'split' ? 77 : 2;
+  const fields = ['Starting Altitude', 'End Altitude', 'Average Altitude', 'Minimum Altitude', 'Maximum Altitude', 'Ascent', 'Descent'];
+
+  const expected = [100, expectedAscent === 77 ? 187 : 212, expectedAscent === 77 ? 131.5 : 146.5, 100,
+    expectedAscent === 77 ? 187 : 212, expectedAscent, 0];
+
+  const original = donor.toJSON();
+  const whole = make(5000);
+  whole.transferStreamsFrom(donor);
+  target.transferStreamsFrom(donor, { alignment: { offsetMs: 1000.125 } });
+  const selected = EventImporterJSON.getActivityFromJSON(target.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Distance', 'Altitude', 'Altitude Smooth', 'Speed'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  onward.transferStreamsFrom(selected.clone(), { alignment: { offsetMs: 125 } });
+  const cropped = target.clone().cropPrecise({ start: 1000.125, end: 6000.125 });
+
+  for (const result of [donor, whole, target, selected, onward, cropped, EventImporterJSON.getActivityFromJSON(onward.toJSON())]) {
+    expect(fields.map(type => result.getStat(type)?.getValue())).toEqual(expected);
+    expect(result.getStat('Distance')?.getValue()).toBe(6);
+    expect(result.hasStaleCalculations?.()).toBe(false);
+  }
+
+  expect(donor.toJSON()).toEqual(original);
+
+  if (kind === 'pause') {
+    const source = selected.getStream('Distance');
+
+    if (!(selected instanceof Activity) || !(source instanceof Stream)) throw new Error('Expected native counter activity');
+    selected.editAndRecalculate(() => source.updateSample(source.getSamples()[2].id, 0));
+    expect(selected.getStat('Ascent')?.getValue()).toBe(2);
+    const invalid: ReturnType<Activity['toJSON']> = JSON.parse(JSON.stringify(target.toJSON()));
+    const distance = Array.isArray(invalid.streams) ? invalid.streams.find(stream => stream.type === 'Distance') : undefined;
+    const pause = distance?.recording?.timing?.discontinuities?.find(range => range.inheritedTimerPause);
+
+    if (!pause) throw new Error('Expected retained timer pause');
+    Object.assign(pause, { inheritedTimerPause: false });
+    expect(() => EventImporterJSON.getActivityFromJSON(invalid, new ActivityParsingOptions({ streams: { includeTypes: ['Altitude'] } }))).toThrow('Invalid inherited timer pause');
+  }
+});
+
+
 it('does not transfer a detached altitude dependency with an unrelated heart-rate recording', () => {
   const create = () => new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({
     generateUnitStreams: false, streams: { smooth: { altitudeSmooth: true, grade: false, gradeSmooth: false } }

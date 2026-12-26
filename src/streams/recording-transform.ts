@@ -4,7 +4,7 @@ import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { isLengthDerivedSample } from './pool-length-projection';
 import { IBIStream } from './ibi-stream';
-import { recordingBreakKey, type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
+import { rememberRecordingBreak, type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
 import { Stream, StreamIntervalSupport } from './stream';
 import { rebaseCounterSections, rebaseUnsegmentedCounter } from './counter-rebase';
 import { projectIntervalSupport } from './stream-internal';
@@ -80,19 +80,15 @@ export function transformTiming(timing: NativeTimingEvidence | undefined, transf
   const originalBounds = timing?.activityBounds ?? transform.sourceBounds;
   const bounds = window && originalBounds ? { start: Math.max(window.start, originalBounds.start), end: Math.min(window.end, originalBounds.end) } : window ?? originalBounds;
 
-  const discontinuities = timing?.discontinuities?.flatMap(range => transformDiscontinuity(range, transform)) ?? [];
+  let discontinuities = timing?.discontinuities?.flatMap(range => transformDiscontinuity(range, transform)) ?? [];
 
   if (transform.sourceDiscontinuities?.length) {
-    const keys = new Set(discontinuities.map(recordingBreakKey));
+    const breaks = new Map<string, NativeRecordingBreak>();
 
-    for (const pause of transform.sourceDiscontinuities) for (const range of transformDiscontinuity(pause, transform)) {
-      const key = recordingBreakKey(range);
+    for (const range of discontinuities) rememberRecordingBreak(breaks, range);
 
-      if (!keys.has(key)) {
-        keys.add(key);
-        discontinuities.push(range);
-      }
-    }
+    for (const pause of transform.sourceDiscontinuities) for (const range of transformDiscontinuity(pause, transform)) rememberRecordingBreak(breaks, range);
+    discontinuities = [...breaks.values()];
   }
 
   const target = transform.targetBounds;

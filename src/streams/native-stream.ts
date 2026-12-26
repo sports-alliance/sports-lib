@@ -146,6 +146,9 @@ export interface NativeTimingEvidence {
     /** A zero-duration timer stop/restart permits the observed point to close
      * one run and open the next. A structural point break excludes arrival. */
     readonly sharedEndpoint?: true;
+    /** A positive unavailable range retained from the donor's located timer.
+     * It interrupts measurement support without establishing a sensor break. */
+    readonly inheritedTimerPause?: true;
     /** Original positive gap extent when clipped. A null endpoint means the
      * recording began or ended while unavailable, without an active boundary.
      * A collapsed retained gap excludes that point without declaring a break. */
@@ -159,6 +162,31 @@ export type NativeRecordingBreak = NonNullable<NativeTimingEvidence['discontinui
 /** Identify identical original breaks without discarding clipped endpoint provenance. */
 export function recordingBreakKey(range: NativeRecordingBreak): string {
   return `${range.start}:${range.end}:${range.originalBounds ? range.originalBounds.start : range.start}:${range.originalBounds ? range.originalBounds.end : range.end}:${range.sharedEndpoint ?? false}`;
+}
+
+/** Preserve structural evidence when the same range is also a timer pause. */
+export function rememberRecordingBreak(breaks: Map<string, NativeRecordingBreak>, range: NativeRecordingBreak): void {
+  const key = recordingBreakKey(range);
+
+  if (!range.inheritedTimerPause || !breaks.has(key)) breaks.set(key, range);
+}
+
+/** Validate source gap provenance before retaining a recording. */
+export function validateRecordingBreak(range: NativeRecordingBreak): void {
+  const { start, end, originalBounds, sharedEndpoint, inheritedTimerPause } = range;
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start > end) throw new RangeError('Invalid discontinuity');
+
+  if (sharedEndpoint !== undefined && (sharedEndpoint !== true || start !== end || originalBounds !== undefined))
+    throw new RangeError('Invalid shared timer endpoint');
+
+  if (originalBounds !== undefined && (!originalBounds || start === end && (originalBounds.start === start || originalBounds.end === end) ||
+    originalBounds.start !== null && (!Number.isFinite(originalBounds.start) || originalBounds.start > start) ||
+    originalBounds.end !== null && (!Number.isFinite(originalBounds.end) || originalBounds.end < end)))
+    throw new RangeError('Invalid original discontinuity bounds');
+
+  if (inheritedTimerPause !== undefined && (inheritedTimerPause !== true || sharedEndpoint || start === end && !originalBounds))
+    throw new RangeError('Invalid inherited timer pause');
 }
 
 /** The physical timestamp layout, independently of any source clock declaration. */
@@ -363,20 +391,15 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
     compressedPowerCounters: protectTimedValues(compressedPowerCounters),
     recordingSegments: segments,
     inheritedTimerStopsMs: inheritedTimerStopsMs?.length ? Object.freeze([...inheritedTimerStopsMs]) : undefined,
-    discontinuities: discontinuities && Object.freeze(Array.from(discontinuities, ({ start, end, originalBounds, sharedEndpoint }) => {
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start > end)
-        throw new RangeError('Invalid discontinuity');
+    discontinuities: discontinuities && Object.freeze(Array.from(discontinuities, range => {
+      validateRecordingBreak(range);
+      const { start, end, originalBounds, sharedEndpoint, inheritedTimerPause } = range;
 
-      if (sharedEndpoint !== undefined && (sharedEndpoint !== true || start !== end || originalBounds !== undefined))
-        throw new RangeError('Invalid shared timer endpoint');
+      const bounds = originalBounds && (originalBounds.start !== start || originalBounds.end !== end) ?
+        Object.freeze({ start: originalBounds.start, end: originalBounds.end }) : undefined;
 
-      if (originalBounds !== undefined && (!originalBounds || start === end && (originalBounds.start === start || originalBounds.end === end) ||
-        originalBounds.start !== null && (!Number.isFinite(originalBounds.start) || originalBounds.start > start) ||
-        originalBounds.end !== null && (!Number.isFinite(originalBounds.end) || originalBounds.end < end)))
-        throw new RangeError('Invalid original discontinuity bounds');
-
-      return originalBounds && (originalBounds.start !== start || originalBounds.end !== end) ?
-        Object.freeze({ start, end, originalBounds: Object.freeze({ start: originalBounds.start, end: originalBounds.end }) }) : sharedEndpoint ? Object.freeze({ start, end, sharedEndpoint }) : Object.freeze({ start, end });
+      return Object.freeze({ start, end, ...(bounds && { originalBounds: bounds }), ...(sharedEndpoint && { sharedEndpoint }),
+        ...(inheritedTimerPause && { inheritedTimerPause }) });
     }).sort((a, b) => a.start - b.start))
   };
 

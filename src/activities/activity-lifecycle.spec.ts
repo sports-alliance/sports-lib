@@ -225,7 +225,7 @@ it('retains independent events and source evidence through aligned transfer, inc
   target.addEvent(stop);
   target.transferStreamsFrom(source, { alignment: { offsetMs: 2000 } });
   expect(target.getAllEvents()).toEqual([stop]);
-  expect(native(target, 'Heart Rate').getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 2000 }, { start: 3000, end: 4000 }, { start: 6000, end: 10000 }]);
+  expect(native(target, 'Heart Rate').getNativeTimingEvidence()?.discontinuities).toEqual([{ start: 0, end: 2000 }, { start: 3000, end: 4000, inheritedTimerPause: true }, { start: 6000, end: 10000 }]);
   expect(importedSourceEvidence(target, 'Power')?.samples[0].time).toBe(3000.25);
   expect(importedSourceEvidence(target, 'Power')?.timing?.compressedPowerCounters).toEqual([{ time: 3250.25, value: 119 }]);
   expect(importedSourceEvidence(source, 'Power')?.samples[0].time).toBe(1000.25);
@@ -688,7 +688,7 @@ it.each(['counter', 'coordinates'])('retains the operative source bounds and inh
       const timing = native(result, type).getNativeTimingEvidence();
       expect(timing?.activityBounds).toEqual({ start: delta, end: delta + 32000 });
       expect(timing?.inheritedTimerStopsMs).toEqual([stop]);
-      expect(timing?.discontinuities).toEqual(expect.arrayContaining([{ start: stop, end: stop + 4000 }]));
+      expect(timing?.discontinuities).toEqual(expect.arrayContaining([{ start: stop, end: stop + 4000, inheritedTimerPause: true }]));
       expect(timing?.sensorId).toBeUndefined();
       expect(timing?.acquisitionClock).toBeUndefined();
     }

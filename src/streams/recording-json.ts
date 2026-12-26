@@ -1,4 +1,4 @@
-import { NativeObservations, NativeSampleInput, NativeSampling, NativeTimingEvidence, SampleEvidence, SampleId, SampleOrigin, SampleValidity, sampleValidity } from './native-stream';
+import { NativeObservations, NativeSampleInput, NativeSampling, NativeTimingEvidence, SampleEvidence, SampleId, SampleOrigin, SampleValidity, sampleValidity, validateRecordingBreak } from './native-stream';
 import { MAX_JSON_STREAM_VALUES, validRecordingShift } from './recording-clock';
 import { compatibilityCell } from './stream-internal';
 
@@ -216,6 +216,8 @@ export function validateTimingJSON(timing?: NativeTimingEvidence): void {
 
     for (const range of ranges) requireJSONRecord(range);
   }
+
+  for (const range of timing.discontinuities ?? []) if (range.inheritedTimerPause !== undefined) validateRecordingBreak(range);
 }
 
 /** Non-finite invalid original numbers need a JSON-safe representation. Legacy undefined grid gaps remain missing. */

@@ -344,7 +344,7 @@ it.each([false, true])('retains exact fractional inherited pauses independently 
 
       partial.transferStreamsFrom(second, { alignment: 'relative' });
       expect(native(partial, DataHeartRate.type).getNativeTimingEvidence()?.discontinuities).toEqual([
-        { start: 0, end: 4000.05, originalBounds: { start: null, end: 4000.05 } }, { start: 6000, end: 7000 }
+        { start: 0, end: 4000.05, originalBounds: { start: null, end: 4000.05 }, ...(malformed && { inheritedTimerPause: true }) }, { start: 6000, end: 7000 }
       ]);
 
       const cropped = cloneActivity(partial).cropPrecise({ start: 0, end: 6000 });
@@ -378,7 +378,7 @@ it.each([false, true])('retains exact fractional inherited pauses independently 
       { start: 0.125, end: 4000.175, originalBounds: { start: null, end: 4000.175 } }
     ]);
     expect(native(partial, DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual([
-      { start: 0, end: 4000.05, originalBounds: { start: null, end: 4000.05 } }, { start: 6000, end: 7000 }
+      { start: 0, end: 4000.05, originalBounds: { start: null, end: 4000.05 }, ...(malformed && { inheritedTimerPause: true }) }, { start: 6000, end: 7000 }
     ]);
     expect(native(reopen(partial), DataPower.type).getNativeTimingEvidence()?.discontinuities).toEqual(native(partial, DataPower.type).getNativeTimingEvidence()?.discontinuities);
   }

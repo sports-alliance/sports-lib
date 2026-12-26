@@ -393,7 +393,7 @@ it.each([0, 2000.375])('keeps a paused HR reading unavailable after transfer wit
 
     if (!isNativeStream(stream)) throw new Error('Expected native heart rate');
     expect(stream.getSamples().find(sample => sample.time === 3000)?.value).toBe(200);
-    expect(stream.getNativeTimingEvidence()?.discontinuities).toEqual(expect.arrayContaining([{ start: 3000, end: 3000 }, { start: 2000, end: 4000 }]));
+    expect(stream.getNativeTimingEvidence()?.discontinuities).toEqual(expect.arrayContaining([{ start: 3000, end: 3000 }, { start: 2000, end: 4000, inheritedTimerPause: true }]));
   }
 });
 

@@ -5,7 +5,9 @@
 [Google Health import metadata](guides/importing-activities.md#google-health-import-metadata) preserves the source of a recorded exercise separately from its device.
 
 Altitude, ascent and descent support an independent metres/feet display preference without changing canonical stored
-metres. See [elevation display units](guides/metrics-and-calculations.md#elevation-display-units).
+metres. Altitude filtering preserves the distinction between retained timer pauses and structural recording breaks
+through aligned transfers and native reopening. See [elevation display units](guides/metrics-and-calculations.md#elevation-display-units)
+and [native timestamped activity streams](guides/native-streams.md).
 
 Independent dated athlete settings can supply FTP, threshold HR, running threshold speed, CSS and body mass through the side-effect-free
 Training stress calibration evaluator. Imported scores and valid file calibration keep priority; recorded activity

@@ -204,7 +204,14 @@ export function movementEndpoints(source: NativeMovementStream, resolved = resol
 
 export function cumulativeSteps(source: NativeMovementStream, active: readonly RecordingWindow[],
   { retainSteps = true, captureSectionStarts = false, visitStep, resolved = resolvedMovementSamples(source), lengthOnly = false }: CounterOptions = {}): CounterSteps {
-  const timing = source.getNativeTimingEvidence(), breaks = mergeRecordingWindows([...(timing?.discontinuities ?? [])]), extents = sourceExtents(timing);
+  const timing = source.getNativeTimingEvidence(), originalBreaks = timing?.discontinuities ?? [], extents = sourceExtents(timing);
+  const breaks = mergeRecordingWindows([...originalBreaks]);
+
+  // The receiving altitude support already splits at retained timer gaps. A
+  // counter's intrinsic section restarts only on actual recording breaks.
+  const structuralBreaks = captureSectionStarts && originalBreaks.some(gap => gap.inheritedTimerPause || gap.sharedEndpoint) ?
+    mergeRecordingWindows(originalBreaks.filter(gap => !gap.inheritedTimerPause && !gap.sharedEndpoint)) : breaks;
+
   const points = movementEndpoints(source, resolved, lengthOnly);
   const sharedEndpoints = sharedMovementEndpoints(active, breaks);
 
@@ -224,10 +231,12 @@ export function cumulativeSteps(source: NativeMovementStream, active: readonly R
       continue;
     }
 
-    const sourceConnected = previous && sample.value >= previous.sample.value! && continuousRecording(previous, point, breaks);
+    const nondecreasing = previous && sample.value >= previous.sample.value!;
+    const sourceConnected = nondecreasing && previous && continuousRecording(previous, point, breaks);
     const connected = sourceConnected && previous && withinActiveMovement(previous, point, active);
 
-    if (sectionStarts && first && !sourceConnected) sectionStarts.push(point.time);
+    if (sectionStarts && first && !sourceConnected &&
+      (structuralBreaks === breaks || !nondecreasing || !previous || !continuousRecording(previous, point, structuralBreaks))) sectionStarts.push(point.time);
     first ??= sample;
 
     if (connected && previous) {

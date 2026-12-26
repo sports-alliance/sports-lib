@@ -634,11 +634,12 @@ function explicitSourcePauses(source: ActivityInterface, from: ActivityRecording
     // Equal adjacent active endpoints still describe a stop/restart boundary.
     if (segment.start > cursor || index > 0) pauses.push({ start: cursor, end: segment.start,
       sharedEndpoint: segment.start === cursor ? true : undefined,
+      inheritedTimerPause: segment.start > cursor ? true : undefined,
       originalBounds: index === 0 && !endpoints.has(cursor) ? { start: null, end: segment.start } : undefined });
     cursor = segment.end;
   }
 
-  if (cursor < from.end) pauses.push({ start: cursor, end: from.end, originalBounds: { start: segments.length || endpoints.has(cursor) ? cursor : null, end: endpoints.has(from.end) ? from.end : null } });
+  if (cursor < from.end) pauses.push({ start: cursor, end: from.end, inheritedTimerPause: true, originalBounds: { start: segments.length || endpoints.has(cursor) ? cursor : null, end: endpoints.has(from.end) ? from.end : null } });
 
   return pauses;
 }

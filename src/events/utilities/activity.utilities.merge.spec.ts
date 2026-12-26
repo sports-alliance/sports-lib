@@ -1,5 +1,11 @@
 import { ActivityUtilities } from './activity.utilities';
 import { ActivityInterface } from '../../activities/activity.interface';
+import { Activity } from '../../activities/activity';
+import { ActivityTypes } from '../../activities/activity.types';
+import { Creator } from '../../creators/creator';
+import { DataDuration } from '../../data/data.duration';
+import { DataDistance } from '../../data/data.distance';
+import { DataPause } from '../../data/data.pause';
 import { DataVO2Max } from '../../data/data.vo2-max';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { DataTotalGrit } from '../../data/data.total-grit';
@@ -86,22 +92,17 @@ import { DataNumberOfSatellitesAvg } from '../../data/data.number-of-satellites-
 import { DataNumberOfSatellitesMax } from '../../data/data.number-of-satellites-max';
 import { DataNumberOfSatellitesMin } from '../../data/data.number-of-satellites-min';
 import { DataWeight } from '../../data/data.weight';
+import type { DataInterface } from '../../data/data.interface';
 
 describe('ActivityUtilities', () => {
   describe('getSummaryStatsForActivities', () => {
-    // Helper to create a mock activity
-    const createMockActivity = (stats: any, events: DataJumpEvent[] = []): ActivityInterface => {
-      return {
-        getDuration: () => ({ getValue: () => 100 }),
-        getPause: () => ({ getValue: () => 0 }),
-        getDistance: () => ({ getValue: () => 1000 }),
-        getAllEvents: () => events,
-        getStatsAsArray: () => [],
-        getStat: (type: string) => {
-          if (stats[type]) return stats[type];
-          return null;
-        }
-      } as unknown as ActivityInterface;
+    // Construct a complete stats-bearing fixture with the original summary totals.
+    const createMockActivity = (stats: Record<string, DataInterface>, events: DataJumpEvent[] = []): ActivityInterface => {
+      const activity = new Activity(new Date(0), new Date(100000), ActivityTypes.unknown, new Creator('Synthetic'));
+      [new DataDuration(100), new DataPause(0), new DataDistance(1000), ...Object.values(stats)].forEach(stat => activity.addStat(stat));
+      activity.setAllEvents(events);
+
+      return activity;
     };
 
     const createJumpEvent = (

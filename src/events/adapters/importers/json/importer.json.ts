@@ -3,7 +3,7 @@ import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-dura
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries } from '../../../../stats/native-stat-metadata';
-import { generatedAggregationRecordings, normalizedRateAggregationEvidence, storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
+import { generatedAggregationRecordings, normalizedRateAggregationEvidence, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
@@ -590,16 +590,15 @@ export class EventImporterJSON {
       activity.addStream(this.getNativeRecording(stream));
     }
 
-    if (context?.confirmedPaceExclusions !== undefined) storeConfirmedPaceExclusions(activity, context.confirmedPaceExclusions);
+    const calculation = recording?.calculationState;
 
-    if (context?.fillTimes !== undefined) {
-      const calculation = recording?.calculationState;
+    const prior = recording && calculation?.pendingTimerSupport !== undefined ?
+      appliedRecordingWindow(calculation.pendingTimerSupport, recording.timeline, calculation.pendingRecordingBounds) : undefined;
 
-      const prior = recording && calculation?.pendingTimerSupport !== undefined ?
-        appliedRecordingWindow(calculation.pendingTimerSupport, recording.timeline, calculation.pendingRecordingBounds) : undefined;
+    if (context?.confirmedPaceExclusions !== undefined) restoreConfirmedPaceExclusions(activity, context.confirmedPaceExclusions, context.confirmedPaceExclusionWindow, prior);
+    else if (context?.confirmedPaceExclusionWindow !== undefined) throw new RangeError('Invalid native confirmed pace exclusion window');
 
-      restoreImportedFillTimes(activity, context.fillTimes, prior);
-    }
+    if (context?.fillTimes !== undefined) restoreImportedFillTimes(activity, context.fillTimes, prior);
 
     if (context?.suuntoHeartRate !== undefined) {
       validateNativeHeartRateSelection(context.suuntoHeartRate, Math.max(0, Math.ceil((+activity.endDate - +activity.startDate) / 1000) + 1));

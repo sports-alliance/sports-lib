@@ -115,6 +115,15 @@ export function appliedDateWindow(activity: ActivityInterface): AppliedRecording
   return { start, end, dateAssociation: { dateStart, dateEnd, originFractionMs } };
 }
 
+/** Copy only the declared clock and Date association fields. */
+export function copyAppliedDateWindow(bounds: AppliedRecordingWindow): AppliedRecordingWindow {
+  const association = bounds.dateAssociation;
+
+  return { start: bounds.start, end: bounds.end, ...(association && { dateAssociation: {
+    dateStart: association.dateStart, dateEnd: association.dateEnd, originFractionMs: association.originFractionMs
+  } }) };
+}
+
 /** The retained precise clock must project to its own original public Dates. */
 export function validateAppliedDateWindow(bounds: AppliedRecordingWindow): void {
   const association = bounds.dateAssociation;

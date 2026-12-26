@@ -1,7 +1,7 @@
 import { compareExactDecimals, exactDecimal, MAX_JSON_STREAM_VALUES, shiftRecordingTime } from '../streams/recording-clock';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
-import { recordingTimeline } from './activity-recording-timeline';
+import { appliedDateWindow, copyAppliedDateWindow, recordingTimeline, validateAppliedDateWindow, type AppliedRecordingWindow } from './activity-recording-timeline';
 import { appliedAggregationBounds } from './activity-editing';
 import { activeRecordingDurationMs, activeRecordingSegments, appliedRecordingWindow, continuousCoverage, locatedTimerStops, readAppliedTimerSupport, retainedTimerEndpoints } from './active-recording-timeline';
 import { normalizeIntervals, representedRollingWindowCount, type RollingTailWindow } from '../events/utilities/normalized-intervals';
@@ -63,6 +63,7 @@ export interface ActivityCalculationEvidence {
 
 interface ActivityInstructions {
   readonly confirmedPaceExclusions?: readonly ConfirmedPaceExclusion[];
+  readonly confirmedPaceExclusionWindow?: AppliedRecordingWindow;
   readonly calculationEvidence?: ActivityCalculationEvidence;
 }
 
@@ -95,13 +96,50 @@ export function confirmedPaceExclusions(activity: ActivityInterface): readonly C
 }
 
 export function storeConfirmedPaceExclusions(activity: ActivityInterface, ranges: readonly ConfirmedPaceExclusion[], beforeChange?: () => void): boolean {
-  const copy = copyRanges(ranges, recordingTimeline(activity)), previous = confirmedPaceExclusions(activity);
+  const window = appliedDateWindow(activity);
+  const copy = copyRanges(ranges, window), previous = confirmedPaceExclusions(activity);
 
   if (copy.length === previous.length && copy.every((range, index) => range.start === previous[index].start && range.end === previous[index].end)) return false;
   beforeChange?.();
-  replace(activity, { ...instructions.get(activity), confirmedPaceExclusions: copy });
+  replace(activity, { ...instructions.get(activity), confirmedPaceExclusions: copy, confirmedPaceExclusionWindow: copy.length ? window : undefined });
 
   return true;
+}
+
+/** An instruction outside the current Date window retains its admitted clock. */
+export function retainedPaceExclusionWindow(activity: ActivityInterface): AppliedRecordingWindow | undefined {
+  const prior = instructions.get(activity), current = recordingTimeline(activity);
+
+  if (!prior?.confirmedPaceExclusions?.some(range => !validRange(range, current))) return undefined;
+
+  return prior.confirmedPaceExclusionWindow && copyAppliedDateWindow(prior.confirmedPaceExclusionWindow);
+}
+
+/** Native reopening may admit earlier instructions against a proven former clock. */
+export function restoreConfirmedPaceExclusions(activity: ActivityInterface, ranges: readonly ConfirmedPaceExclusion[],
+  retained?: AppliedRecordingWindow, applied?: AppliedRecordingWindow): void {
+  requireJSONArray(ranges);
+  const current = appliedDateWindow(activity);
+
+  const outside = ranges.some(range => {
+    requireJSONRecord(range);
+
+    return !validRange(range, current);
+  });
+
+  const window = retained ?? (outside && applied?.dateAssociation ? applied : current);
+
+  if (retained !== undefined) {
+    requireJSONRecord(retained);
+    requireJSONRecord(retained.dateAssociation);
+    validateAppliedDateWindow(retained);
+
+    if (!ranges.length) throw new RangeError('Invalid native confirmed pace exclusion window');
+  }
+
+  const copy = copyRanges(ranges, window);
+
+  replace(activity, { ...instructions.get(activity), confirmedPaceExclusions: copy, confirmedPaceExclusionWindow: copy.length ? copyAppliedDateWindow(window) : undefined });
 }
 
 function nativeAggregationSource(family: string): string | undefined {
@@ -460,6 +498,16 @@ function installAdmittedEvidence(activity: ActivityInterface, aggregations: read
     Object.freeze({ aggregations: aggregations && Object.freeze(aggregations), powerCapacityWitness: witness }) : undefined });
 }
 
+/** Retire only affected calculated families, retaining previously admitted proof. */
+export function retireCalculatedEvidence(activity: ActivityInterface, families: ReadonlySet<string>): void {
+  const evidence = calculationEvidence(activity);
+
+  if (!evidence) return;
+  const aggregations = evidence.aggregations?.filter(item => item.provenance !== 'calculated' || !families.has(item.family.toLowerCase()));
+
+  installAdmittedEvidence(activity, aggregations, evidence.powerCapacityWitness);
+}
+
 /** Publish one generated family without rebuilding other immutable calculation evidence. */
 export function storeGeneratedAggregation(activity: ActivityInterface, family: string, value?: NativeAggregationEvidence): void {
   const prior = instructions.get(activity), evidence = prior?.calculationEvidence;
@@ -527,11 +575,13 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
     }
 
     const ranges = prior.confirmedPaceExclusions ?? emptyRanges;
+    const targetClock = appliedDateWindow(target);
 
     const shifted = transform ? ranges.flatMap(range => {
       const start = Math.max(range.start, transform.window?.start ?? -Infinity), end = Math.min(range.end, transform.window?.end ?? Infinity);
+      const left = Math.max(targetClock.start, shiftRecordingTime(start, transform.shift)), right = Math.min(targetClock.end, shiftRecordingTime(end, transform.shift));
 
-      return end > start ? [{ start: shiftRecordingTime(start, transform.shift), end: shiftRecordingTime(end, transform.shift) }] : [];
+      return right > left ? [{ start: left, end: right }] : [];
     }) : ranges;
 
     const evidence = !transform && +target.startDate === +source.startDate ? sourceEvidence : undefined;
@@ -543,6 +593,9 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
       retained = retainedWitness || aggregations?.length ? Object.freeze({ aggregations, powerCapacityWitness: retainedWitness }) : undefined;
     }
 
-    replace(target, { confirmedPaceExclusions: copyRanges(shifted, recordingTimeline(target)), calculationEvidence: retained });
+    const exclusions = transform ? copyRanges(shifted, targetClock) : ranges;
+    const window = transform ? targetClock : prior.confirmedPaceExclusionWindow;
+
+    replace(target, { confirmedPaceExclusions: exclusions, confirmedPaceExclusionWindow: exclusions.length ? window : undefined, calculationEvidence: retained });
   };
 }

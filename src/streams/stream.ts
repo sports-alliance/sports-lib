@@ -28,6 +28,7 @@ import { sampleBuckets, samplingRequest } from './stream-sampling';
 import { compatibilityCell, copyGrid, nativeProjectionLength, matchesProjectedIntervalSupport, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
 import type { ActivityCalculationEvidence, ConfirmedPaceExclusion } from '../activities/activity-calculation-evidence';
+import type { AppliedRecordingWindow } from '../activities/activity-recording-timeline';
 import type { SuuntoHeartRateSelectionJSON } from '../activities/activity-editing';
 import { afterRecordingEdit, beforeRecordingEdit, streamGeneratedGrid, streamSnapshot, streamUnitConversionParent, type UnitConversionParentEvidence } from './recording-edits';
 import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, validateClosingDisplayJSON, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
@@ -1129,7 +1130,9 @@ export interface StreamJSONInterface {
   /** Native activity-only entries do not become independent stream channels. */
   role?: 'source-evidence' | 'source-context';
   /** Original activity-wide occupancy and HR intent are kept within the streams payload. */
-  sourceContext?: { fillTimes?: ImportedFillTimesJSON; suuntoHeartRate?: SuuntoHeartRateSelectionJSON; confirmedPaceExclusions?: readonly ConfirmedPaceExclusion[]; calculationEvidence?: ActivityCalculationEvidence };
+  sourceContext?: { fillTimes?: ImportedFillTimesJSON; suuntoHeartRate?: SuuntoHeartRateSelectionJSON; confirmedPaceExclusions?: readonly ConfirmedPaceExclusion[];
+    /** Admitted clock for confirmed ranges extending past the current Date window. */
+    confirmedPaceExclusionWindow?: AppliedRecordingWindow; calculationEvidence?: ActivityCalculationEvidence };
 }
 
 /** Nonoverlapping elapsed-clock intervals represented by generated rate samples.

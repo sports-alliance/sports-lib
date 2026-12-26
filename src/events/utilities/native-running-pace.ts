@@ -99,7 +99,7 @@ export function prepareRunningPaceSupport(activity: ActivityInterface, speedTimi
   const inputs = [DataSpeed.type, ...terrainTypes.filter((_, layer) => usedLayers.has(layer))];
 
   return { timing, intervals, inputs, eligible: intervals.length > 0, unpairedPositiveSpeed, inheritedStops: [...inherited].sort((a, b) => a - b),
-    bounds, confirmed: confirmedPaceExclusions(activity) };
+    bounds, confirmed: confirmedPaceExclusions(activity).flatMap(range => clipMeasurementWindow(range, [bounds])) };
 }
 
 /** An omitted terrain layer can still contribute wherever positive speed is

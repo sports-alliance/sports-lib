@@ -264,6 +264,56 @@ it.each(['Temperature', 'Absolute Pressure', 'Cadence'])('reconciles an independ
   }
 });
 
+it.each(['startDate', 'endDate'] as const)('retains the original confirmed pace instruction across a reversible %s edit', boundary => {
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: 1 } } });
+  const ranges = [{ start: 35000.125, end: 55000.5 }];
+  const samples = Array.from({ length: 60 }, (_, index) => ({ time: index * 1000, value: 3 + index % 3 }));
+
+  const make = (start: number, end: number, excluded: typeof ranges) => {
+    const activity = new Activity(new Date(start), new Date(end), ActivityTypes.Running, new Creator('Synthetic'), options);
+    activity.addStream(Stream.fromSamples('Speed', samples));
+    activity.setConfirmedPaceExclusions(excluded);
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const source = make(0, 60000, ranges), originalScore = source.getStat('Training Stress Score')?.getValue();
+  const originalDate = +source[boundary];
+
+  source[boundary].setTime(boundary === 'startDate' ? 15000 : 45000);
+  const pending = source.toJSON();
+
+  for (const activity of [source.clone(), EventImporterJSON.getActivityFromJSON(pending), EventImporterJSON.getActivityFromJSON(pending, selection)]) {
+    expect(activity.getConfirmedPaceExclusions?.()).toEqual(ranges);
+    activity[boundary].setTime(originalDate);
+    expect(activity.hasStaleCalculations?.()).toBe(false);
+    expect(activity.getStat('Training Stress Score')?.getValue()).toBe(originalScore);
+  }
+
+  expect(() => source.setConfirmedPaceExclusions(ranges)).toThrow('Invalid native calculation interval');
+  source.recalculate();
+  const reference = make(+source.startDate, +source.endDate, [{ start: ranges[0].start, end: 45000 }]);
+  const settled = source.toJSON(), reopened = EventImporterJSON.getActivityFromJSON(settled);
+
+  expect(reopened.getConfirmedPaceExclusions?.()).toEqual(ranges);
+  expect(reopened.getStat('Training Stress Score')?.getValue()).toBe(reference.getStat('Training Stress Score')?.getValue());
+
+  if (!Array.isArray(settled.streams)) throw new Error('Expected native recordings');
+  const context = settled.streams.find(stream => stream.sourceContext?.confirmedPaceExclusions)?.sourceContext;
+
+  if (!context?.confirmedPaceExclusionWindow) throw new Error('Expected native confirmed exclusion window');
+  const admitted = context.confirmedPaceExclusionWindow;
+  context.confirmedPaceExclusionWindow = { ...admitted, end: admitted.end + 1000 };
+  expect(() => EventImporterJSON.getActivityFromJSON(settled)).toThrow('Invalid recording timeline');
+  delete context.confirmedPaceExclusionWindow;
+  expect(() => EventImporterJSON.getActivityFromJSON(settled)).toThrow('Invalid native calculation interval');
+  reopened[boundary].setTime(originalDate);
+  reopened.recalculate?.();
+  expect(reopened.getConfirmedPaceExclusions?.()).toEqual(ranges);
+  expect(reopened.getStat('Training Stress Score')?.getValue()).toBe(originalScore);
+});
+
 
 it('keeps independently stale results and conservative historical state after undoing a pending date', () => {
   const source = stoppedTemperature(), legacy = source.toJSON();

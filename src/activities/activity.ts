@@ -1,7 +1,7 @@
 import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, retainedTimerBoundary } from './timer-event-clock';
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
 import { activityUnitReconstruction } from './activity-json-derived';
-import { calculationEvidence, confirmedPaceExclusions, generatedAggregationRecordings, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { calculationEvidence, confirmedPaceExclusions, generatedAggregationRecordings, retainedPaceExclusionWindow, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { nativePowerCapacityCurve } from './activity-power-capacity-evidence';
 import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, copyEvent, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
@@ -657,8 +657,10 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       const suuntoHeartRate = suuntoHeartRateSelectionToJSON(this);
 
       const exclusions = confirmedPaceExclusions(this), evidence = calculationEvidence(this);
+      const exclusionWindow = exclusions.length ? retainedPaceExclusionWindow(this) : undefined;
 
-      if (fillTimes || suuntoHeartRate || exclusions.length || evidence) streams.push({ type: DataTime.type, data: [], role: 'source-context', sourceContext: { fillTimes, suuntoHeartRate, confirmedPaceExclusions: exclusions.length ? exclusions : undefined, calculationEvidence: evidence } });
+      if (fillTimes || suuntoHeartRate || exclusions.length || evidence) streams.push({ type: DataTime.type, data: [], role: 'source-context', sourceContext: { fillTimes, suuntoHeartRate, confirmedPaceExclusions: exclusions.length ? exclusions : undefined,
+        ...(exclusionWindow && { confirmedPaceExclusionWindow: exclusionWindow }), calculationEvidence: evidence } });
     }
 
     const hasDiveSourceRecords =

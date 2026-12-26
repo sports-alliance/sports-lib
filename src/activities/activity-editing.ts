@@ -1,4 +1,4 @@
-import { appliedDateWindow, recordingRowBounds, recordingTimeline, restoreAppliedDateWindow, type AppliedRecordingWindow } from './activity-recording-timeline';
+import { appliedDateWindow, copyAppliedDateWindow, recordingRowBounds, recordingTimeline, restoreAppliedDateWindow, type AppliedRecordingWindow } from './activity-recording-timeline';
 import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation, type CounterMovementSource } from '../events/utilities/native-counter-association';
 import { shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
@@ -56,7 +56,7 @@ import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/
 import { refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
-import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, retireCalculatedEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
@@ -1778,16 +1778,11 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
       if (missing?.length && hasUnresolvedPaceInputs(missing.includes(DataSpeed.type) ? null : runningPaceSupport(activity), missing))
         throw new RangeError(`Changing pace exclusions requires the original ${missing[0]} recording`);
     })) return;
+    recordTimerEvaluationSupport(activity);
     const owner = state(activity);
     owner.stale = true;
     owner.changed.add(DataTrainingStressScore.type);
-    const evidence = calculationEvidence(activity);
-
-    if (evidence) {
-      const affected = new Set(['pace', 'running-pace', 'running pace', 'pace-tss', DataTrainingStressScore.type.toLowerCase(), 'average pace', 'minimum pace', 'maximum pace']);
-      const aggregations = evidence.aggregations?.filter(item => item.provenance !== 'calculated' || !affected.has(item.family.toLowerCase()));
-      storeCalculationEvidence(activity, aggregations?.length || evidence.powerCapacityWitness ? { aggregations, powerCapacityWitness: evidence.powerCapacityWitness } : undefined);
-    }
+    retireCalculatedEvidence(activity, new Set(['pace', 'running-pace', 'running pace', 'pace-tss', DataTrainingStressScore.type.toLowerCase(), 'average pace', 'minimum pace', 'maximum pace']));
 
     if (ownsPacePolicyScore(activity)) for (const target of [activity, ...parents(activity)]) {
       removeGeneratedStat(target, DataTrainingStressScore.type);
@@ -2057,7 +2052,7 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
     json.pendingTimerSupport = pending.key;
 
     if (pending.knownBounds) {
-      json.pendingRecordingBounds = { ...pending.bounds, ...(pending.bounds.dateAssociation && { dateAssociation: { ...pending.bounds.dateAssociation } }) };
+      json.pendingRecordingBounds = copyAppliedDateWindow(pending.bounds);
       const journal = currentEdit();
 
       if (owner.stale || journal?.activity === activity && journal.changes.size > 0) json.pendingRecordingBounds.independentlyStale = true;

@@ -1003,6 +1003,45 @@ it.each([false, true])('preserves omitted supplied terrain and its pace score du
   }
 });
 
+it('retains the proven earlier supplied grade during an unrelated pending source edit before selection', () => {
+  const source = make(90, true);
+  const rows = Array.from({ length: 361 }, (_, index) => ({ time: index * 250, value: index * .75 }));
+  const zones = new IntensityZones('Speed');
+  zones.zone5LowerLimit = 3;
+  zones.zone1Duration = zones.zone2Duration = zones.zone3Duration = zones.zone4Duration = zones.zone5Duration = 0;
+  source.intensityZones.push(zones);
+  source.addStreams([
+    Stream.fromSamples('Distance', rows), Stream.fromSamples('Altitude', rows.map(row => ({ time: row.time, value: 100 }))),
+    Stream.fromSamples('Speed', rows.map(row => ({ time: row.time, value: 3 }))),
+    Stream.fromSamples('Grade Smooth', rows.map(row => ({ time: row.time, value: 9 }))), new Stream('Temperature', Array(91).fill(20))
+  ]);
+  source.recalculate();
+  const score = source.getStat(DataTrainingStressScore.type)?.getValue();
+  const adjusted = samples(source, 'Grade Adjusted Speed');
+  source.replaceStreamData('Temperature', Array(91).fill(21));
+  const wire = source.toJSON();
+  delete wire.recording!.calculationState!.gradeAdjustmentSource;
+  // Earlier edit journals also listed derived pace summaries retired by the edit.
+  delete wire.stats[DataGradeAdjustedPaceMin.type];
+  wire.recording!.generatedStatTypes = wire.recording!.generatedStatTypes?.filter(type => type !== DataGradeAdjustedPaceMin.type);
+  wire.recording!.calculationState!.changed.push(DataGradeAdjustedPaceMin.type);
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Distance', 'Altitude', 'Speed', 'Grade Adjusted Speed', 'Temperature'] } });
+  const selected = EventImporterJSON.getActivityFromJSON(wire, options);
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  expect(selected.hasStaleCalculations()).toBe(true);
+  expect(selected.toJSON().recording?.calculationState?.gradeAdjustmentSource).toBe('supplied');
+  selected.recalculate();
+  expect(samples(selected, 'Grade Adjusted Speed')).toEqual(adjusted);
+  expect(selected.getStat(DataTrainingStressScore.type)?.getValue()).toBe(score);
+  expect(selected.hasStreamData('Grade Smooth')).toBe(false);
+  expect(reopen(selected).toJSON()).toEqual(selected.toJSON());
+
+  const relevant = JSON.parse(JSON.stringify(wire));
+  relevant.recording.calculationState.changed.push('Speed');
+  expect(EventImporterJSON.getActivityFromJSON(relevant, options).toJSON().recording?.calculationState?.gradeAdjustmentSource).toBeUndefined();
+});
+
 it('validates grade adjustment source authority and retains a proven earlier independent grade before selection', () => {
   const source = make(4), rows = counter(4);
   source.addStream(Stream.fromSamples('Speed', rows.map(row => ({ time: row.time, value: 3 }))));

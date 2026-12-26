@@ -49,7 +49,7 @@ import type { NativeMeasurementTiming } from '../events/utilities/native-measure
 import { activeObservation } from '../events/utilities/native-measurement-support';
 import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, hasExposedOmittedStrokeRateFields, hasUnresolvedStrokeRateSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile, recordSelectedStrokeRateFields, transformOmittedStrokeRateSupport, requireSelectedStrokeRateFields, requireCompetingStrokeRateSource } from '../events/utilities/stream-summary-policies';
 import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
-import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
+import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementFamilyOfStream, movementFamilyOfSummary, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementConversion, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
@@ -2477,7 +2477,7 @@ function historicalAltitudeSummarySource(activity: ActivityInterface, json: Acti
  * adjustment before establishing its role. */
 function historicalGradeAdjustmentSource(activity: ActivityInterface, json: ActivityCalculationStateJSON,
   streams?: readonly StreamJSONInterface[]): ActivityState['gradeAdjustmentSource'] {
-  if (json.stale || !streams || !json.generatedStreams.includes(DataGradeAdjustedSpeed.type)) return undefined;
+  if (!streams || !json.generatedStreams.includes(DataGradeAdjustedSpeed.type)) return undefined;
   const required = [DataSpeed.type, DataGradeSmooth.type, DataGradeAdjustedSpeed.type];
   const scope = activity.parseOptions.streams.includeTypes;
 
@@ -2487,8 +2487,23 @@ function historicalGradeAdjustmentSource(activity: ActivityInterface, json: Acti
   const speed = source(DataSpeed.type), smooth = source(DataGradeSmooth.type), adjusted = source(DataGradeAdjustedSpeed.type);
 
   if (!speed || !smooth || !adjusted) return undefined;
+  const gradeAdjustmentSource = json.generatedStreams.includes(DataGradeSmooth.type) ? 'terrain' : 'supplied';
 
-  if (!json.generatedStreams.includes(DataGradeSmooth.type)) return 'supplied';
+  // A pending unrelated source edit does not retire the earlier grade role.
+  // Unknown stale state or an actual movement/adjustment change cannot prove it.
+  if (json.stale || json.changed.length) {
+    // Earlier invalidation journals included retired generated unit summaries
+    // even when the underlying recording itself had not changed.
+    const changed = new Set(json.changed.filter(type => !movementFamilyOfSummary(type) || movementFamilyOfStream(type)));
+
+    if (!changed.size || changed.has(DataTimerTime.type) || json.pendingTimerSupport !== undefined) return undefined;
+    const affected = affectedStreamAndStatTypes(changed).types;
+    const generatedStreams = new Set(json.generatedStreams);
+
+    if (gradeAdjustedInputsChanged({ generatedStreams, gradeAdjustmentSource }, { changed, affected, attached: new Set(required) })) return undefined;
+  }
+
+  if (gradeAdjustmentSource === 'supplied') return gradeAdjustmentSource;
 
   if (smooth.recording?.kind !== 'grid' || adjusted.recording?.kind !== 'grid') return undefined;
   const originals = activity.getAllStreams();

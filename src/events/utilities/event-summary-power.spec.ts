@@ -6,6 +6,14 @@ import { DataDuration } from '../../data/data.duration';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPowerAvg } from '../../data/data.power-avg';
 import { DataPowerMax } from '../../data/data.power-max';
+import { DataPowerNormalized } from '../../data/data.power-normalized';
+import { DataHeartRate } from '../../data/data.heart-rate';
+import { DataStopEvent } from '../../data/data.stop-event';
+import { Stream } from '../../streams/stream';
+import { isNativeStream } from '../../streams/stream-views';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import { aggregateEventPower } from './power-aggregation';
+import type { NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
 import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
 import { DataWeight } from '../../data/data.weight';
 import { ActivityUtilities } from './activity.utilities';
@@ -26,6 +34,147 @@ function leg(watts: number | null, seconds = 10) {
   return a;
 }
 const summary = (legs: Activity[]) => Object.assign({}, ...ActivityUtilities.getSummaryStatsForActivities(legs).map(s => s.toJSON()));
+
+function nativeLeg(offset: number, duration: number, support: number, watts: number, weight: number): Activity {
+  const activity = new Activity(new Date(offset), new Date(offset + duration), ActivityTypes.Cycling, new Creator('Test'));
+  [new DataDuration(duration / 1000), new DataTimerTime(duration / 1000), new DataWeight(weight)].forEach(stat => activity.addStat(stat));
+  activity.addStream(Stream.fromSamples('Power', [{ time: 0, value: watts, evidence: { interval: { direction: 'starting', durationMs: support } } }]));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+
+  return activity;
+}
+
+it('combines actual native power integrals and rolling windows across independently timed legs', () => {
+  const first = nativeLeg(0, 120000, 30000, 100, 50), second = nativeLeg(120000, 60000, 60000, 200, 100);
+  const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+  event.addActivities([second, first]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+  const normalized = Math.pow((100 ** 4 + 31 * 200 ** 4) / 32, 0.25);
+
+  for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()), EventImporterJSON.getEventFromJSON(event.toJSON(), selection)]) {
+    const child = candidate.getFirstActivity(), before = child.toJSON();
+    const evidence = child.getCalculationEvidence?.()?.aggregations;
+
+    expect(evidence?.find(item => item.family === DataPowerAvg.type)).toMatchObject({ numerator: 3000000, denominator: 30000, support: [{ start: 0, end: 30000 }] });
+    expect(evidence?.find(item => item.family === DataPowerNormalized.type)).toMatchObject({ numerator: 100 ** 4, denominator: 1 });
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataPowerAvg.type)?.getValue()).toBeCloseTo(500 / 3, 10);
+    expect(candidate.getStat(DataPowerWattsPerKg.type)?.getValue()).toBe(2);
+    expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBeCloseTo(normalized, 10);
+    expect(aggregateEventPower(candidate.getActivities()).normalized?.method).toBe('native');
+    expect(child.toJSON()).toEqual(before);
+
+    child.addStat(new DataPowerAvg(100));
+    child.addStat(new DataPowerNormalized(210));
+    child.addStat(new DataPowerWattsPerKg(0));
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataPowerAvg.type)?.getValue()).toBeCloseTo(400 / 3, 10);
+    expect(candidate.getStat(DataPowerWattsPerKg.type)?.getValue()).toBeCloseTo(2 / 3, 10);
+    expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBe(205);
+    expect(aggregateEventPower(candidate.getActivities()).normalized?.method).toBe('mixed');
+    expect(child.getCalculationEvidence?.()?.aggregations?.some(item => item.family === DataPowerAvg.type)).not.toBe(true);
+  }
+});
+
+it('retains existing independent evidence and the native family admission limit', () => {
+  const activity = nativeLeg(0, 60000, 30000, 100, 50);
+
+  const supplied: NativeAggregationEvidence = { evidenceVersion: 1, calculationVersion: 1, family: DataPowerAvg.type,
+    provenance: 'device', validity: 'valid', weighting: 'active-timer-estimate', numerator: 6000, denominator: 60, recordings: [] };
+
+  const aggregations = [supplied, ...Array.from({ length: 1023 }, (_, index) => ({ ...supplied, family: `Historical ${index}`, provenance: 'historical' as const }))];
+  activity.setCalculationEvidence({ aggregations });
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  expect(activity.getCalculationEvidence()?.aggregations).toEqual(aggregations);
+  const restored = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+
+  expect(restored.getCalculationEvidence?.()?.aggregations).toEqual(aggregations);
+});
+
+it('rejects native aggregation counts that cannot fit their recorded support', () => {
+  const activity = nativeLeg(0, 120000, 60000, 100, 50);
+  const evidence = activity.getCalculationEvidence()!;
+  const original = evidence.aggregations!;
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+
+  for (const [family, changed] of [[DataPowerAvg.type, { numerator: 12000000, denominator: 120000 }],
+    [DataPowerNormalized.type, { numerator: 3100 * 100 ** 4, denominator: 3100 }],
+    [DataPowerNormalized.type, { numerator: 100 ** 4, denominator: 1, support: [{ start: 0, end: 29999 }] }],
+    [DataPowerAvg.type, { numerator: 3000000, denominator: 30000, support: [{ start: 0, end: 30000 }] }]] as const) {
+    const aggregations = original.map(item => item.family === family ? { ...item, ...changed } : item);
+    expect(() => activity.setCalculationEvidence({ ...evidence, aggregations })).toThrow(/native power aggregation/i);
+    expect(activity.getCalculationEvidence()).toEqual(evidence);
+    const wire = activity.toJSON();
+
+    if (!Array.isArray(wire.streams)) throw new Error('Expected native recordings');
+
+    const malformed = { ...wire, streams: wire.streams.map(stream => stream.sourceContext?.calculationEvidence ?
+      { ...stream, sourceContext: { ...stream.sourceContext, calculationEvidence: { ...evidence, aggregations } } } : stream) };
+
+    expect(() => EventImporterJSON.getActivityFromJSON(malformed)).toThrow(/native power aggregation/i);
+    expect(() => EventImporterJSON.getActivityFromJSON(malformed, selection)).toThrow(/native power aggregation/i);
+  }
+});
+
+it('reconstructs current historical native evidence only while the original power survives', () => {
+  const first = nativeLeg(0, 120000, 30000, 100, 50), second = nativeLeg(120000, 60000, 60000, 200, 100);
+  first.setCalculationEvidence();
+  second.setCalculationEvidence();
+  const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+  event.addActivities([first, second]);
+  const wire = event.toJSON(), restored = EventImporterJSON.getEventFromJSON(wire);
+  const before = restored.toJSON();
+  const selected = EventImporterJSON.getEventFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  expect(aggregateEventPower(restored.getActivities()).mean).toBeCloseTo(500 / 3, 10);
+  expect(aggregateEventPower(restored.getActivities()).normalized?.method).toBe('native');
+  expect(restored.toJSON()).toEqual(before);
+  expect(aggregateEventPower(selected.getActivities()).mean).toBeCloseTo(400 / 3, 10);
+  expect(aggregateEventPower(selected.getActivities()).normalized?.method).toBe('reported-only');
+});
+
+it('retains the applied native proof during a pending timer edit without using it prematurely', () => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(60000, 60000, 60000, 300, 75);
+  first.setAllEvents([new DataStopEvent(60)]);
+  first.recalculate();
+  first.getAllEvents()[0].setValue(30);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+
+  for (const candidate of [first, EventImporterJSON.getActivityFromJSON(first.toJSON()), EventImporterJSON.getActivityFromJSON(first.toJSON(), selection)]) {
+    expect(aggregateEventPower([candidate, second]).mean).toBeNull();
+    expect(aggregateEventPower([candidate, second]).normalized).toBeNull();
+    candidate.getAllEvents()[0].setValue(60);
+    expect(aggregateEventPower([candidate, second]).mean).toBe(200);
+    expect(aggregateEventPower([candidate, second]).normalized?.value).toBeCloseTo(Math.pow((100 ** 4 + 300 ** 4) / 2, 0.25), 10);
+  }
+});
+
+it('refreshes native aggregation evidence atomically after power edits and crops', () => {
+  const activity = nativeLeg(0, 60000, 60000, 100, 50);
+  const power = activity.getStream('Power');
+  const before = activity.toJSON();
+
+  if (!isNativeStream(power) || !power.updateSample) throw new Error('Expected native power');
+  const id = power.getSamples()[0].id;
+
+  expect(() => activity.editAndRecalculate(() => {
+    power.updateSample!(id, 250);
+    throw new Error('Abort');
+  })).toThrow('Abort');
+  expect(activity.toJSON()).toEqual(before);
+  activity.editAndRecalculate(() => power.updateSample!(id, 250));
+  expect(activity.getCalculationEvidence()?.aggregations?.find(item => item.family === DataPowerAvg.type)?.numerator).toBe(15000000);
+  const receiver = new Activity(new Date(0), new Date(61000), ActivityTypes.Cycling, new Creator('Test'));
+
+  receiver.transferStreamsFrom(activity, { alignment: { offsetMs: 1000 } });
+  expect(receiver.getCalculationEvidence()?.aggregations?.find(item => item.family === DataPowerAvg.type)).toMatchObject({ numerator: 15000000, denominator: 60000, support: [{ start: 1000, end: 61000 }] });
+  activity.cropPrecise({ start: 10000.125, end: 40000.125 });
+  const evidence = activity.getCalculationEvidence()?.aggregations;
+
+  expect(evidence?.find(item => item.family === DataPowerAvg.type)).toMatchObject({ numerator: 7500000, denominator: 30000, support: [{ start: 0, end: 30000 }] });
+  expect(evidence?.find(item => item.family === DataPowerNormalized.type)).toMatchObject({ numerator: 250 ** 4, denominator: 1 });
+});
 
 describe('multisport power summaries', () => {
   it('weights leg means by timer duration, independently of leg order and JSON restoration', () => {

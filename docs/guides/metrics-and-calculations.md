@@ -878,15 +878,26 @@ the library treats it as ambiguous and keeps the stream fallback. It never guess
 balances and 0%/100% remain supported. This distinction follows
 [Garmin's explanation of summary versus record balance](https://forums.garmin.com/developer/fit-sdk/f/discussion/426542/questions-about-left-right-balance-and-its-decodification).
 
-For multiple legs, event `Average Power` and `PowerWattsPerKg` are duration-weighted means of their valid nonnegative leg summaries:
-`sum(leg average × leg timer seconds) / sum(leg timer seconds)`. This summarizes the leg means; it does not rescan
-samples or extrapolate their missing values. It is not an observed-sample mean across the entire event when leg
-coverage differs. Legs without power do not contribute zeros. Zero-duration legs contribute no weight; an unknown or
-invalid duration on a power-bearing leg makes the event average unavailable. Legacy active `Duration` is used only
-when no explicit timer statistic exists, never elapsed time or dates. Event maximum power retains genuine zero.
-Equal-duration legs at 100, 200 and 300 W produce 200 W in any order. W/kg uses each leg’s supplied W/kg, including zero,
-or its average watts divided by its own positive body mass (rounded to the existing two decimal places). A leg with no
-available W/kg is omitted from that mean, even if it has watts. Individual leg summaries and streams stay intact.
+For compatible, non-overlapping legs, event `Average Power` uses the sum of unrounded power integrals divided by the
+sum of supported measurement durations. Native calculated leg summaries retain their numerator, denominator and
+exact support in versioned `ActivityCalculationEvidence`. Selecting a subset of streams in native JSON retains this
+calculation evidence. Complete native inputs verify the retained integral and rolling evidence against their original
+power recording at admission, including before selective loading. A reported or historical summary without original measurement support uses its valid active
+`Timer time` as an estimate; legacy `Duration` is used only when no explicit timer statistic exists. Unknown or invalid
+timing on an eligible estimated leg leaves the combined average unavailable. Absent watts and zero-duration estimates
+contribute no weight; a measured zero with positive support is included. For example, 100 W over 30 supported seconds
+of a 120-second leg and 200 W over 60 supported seconds produce 166.67 W.
+
+`PowerWattsPerKg` uses each leg’s independently supplied ratio, including zero, or derives its contribution from
+its power integral and its own positive body mass. Generated event ratios use unrounded contributions. Missing ratio
+and body mass remain unavailable. Incompatible power families and transition legs do not enter these combined power averages and NP. Independent event-level values retain their authority.
+
+For native normalized power, combine the fourth-power sums and valid 30-second rolling-window counts from the
+individual legs, then take the fourth root. Windows never extend across leg boundaries. Reported-only normalized
+power uses an arithmetic mean of reported summaries. Mixed native and reported normalized power uses one unrounded
+value per eligible leg with an arithmetic mean; the estimate does not manufacture rolling-window counts. These
+cases are separately identifiable from each leg's calculation evidence and authority. Historical complete native
+recordings can reconstruct their existing contribution for event aggregation without editing activity summaries.
 
 The legacy `FTP` statistic can still contain a same-activity 20-minute estimate. That estimate is not evidence of an
 athlete threshold and cannot supply IF or power TSS. Only an explicit `functionalThresholdPower` override or original-file
@@ -1593,7 +1604,7 @@ SWOLF uses `Average Stroke Rate`; the naming change does not alter the calculati
 - Multi-activity event:
   - Sums duration, pause, distance, ascent, descent, energy; generated distance requires complete nonnegative leg totals.
   - Aggregates zone durations by summation.
-  - Averages many average-like stats using iterative pairwise averaging.
+  - Combines native power averages and rolling normalized power using retained measurement evidence; other average-like statistics retain their existing policies pending their family-specific aggregation work.
   - Keeps cadence and stroke-rate min/avg/max families separate. When homogeneous stroke-rate summaries are canonicalized, an independently supplied cadence-shaped value may replace a generated stroke-rate value; an independently supplied stroke-rate value retains precedence. Event-only regeneration resolves each child’s rate contribution using its own authority and sport, without editing the child or mixing swimming/rowing stroke rates into cycling cadence.
   - Copies a positive `Recovery Time` from the chronologically final activity. Recovery is a post-activity estimate,
     so it is not summed, averaged, maximized, or promoted from an earlier activity when the final activity omits it.

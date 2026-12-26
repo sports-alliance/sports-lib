@@ -762,7 +762,9 @@ export type {
  * curves are independently owned by the event. Generated homogeneous Diving-group event summaries omit
  * terrain ascent/descent, altitude min/max/avg, and grade min/max/avg; mixed event summaries
  * aggregate those metrics only from their non-diving activities. Distance and timer/elapsed/moving totals each require complete,
- * finite nonnegative child values; missing generated totals remain unavailable.
+ * finite nonnegative child values; missing generated totals remain unavailable. Compatible non-overlapping native power means use
+ * unrounded measurement integrals and durations. Normalized power combines native fourth-power sums and counts
+ * or uses the reported-only or mixed arithmetic estimate without creating windows across activities.
  *
  * @category Activities and events
  */

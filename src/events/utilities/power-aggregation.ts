@@ -1,0 +1,261 @@
+import type { ActivityInterface } from '../../activities/activity.interface';
+import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
+import { calculationEvidence, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
+import { requireRecordingRevision } from '../../activities/activity-evidence-validation';
+import { pendingPowerAggregationSupport } from '../../activities/activity-editing';
+import { DataPower } from '../../data/data.power';
+import { DataPowerAvg } from '../../data/data.power-avg';
+import { DataPowerNormalized } from '../../data/data.power-normalized';
+import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
+import { DataTimerTime } from '../../data/data.timer-time';
+import { DataWeight } from '../../data/data.weight';
+import { isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { millisecondsFromSeconds } from '../../streams/recording-clock';
+import type { RecordingWindow } from '../../streams/recording-transform';
+import { CompensatedSum } from './compensated-sum';
+import { normalizeIntervals, type RollingNormalization } from './normalized-intervals';
+import { powerIntervals, type PowerIntervals } from './power-intervals';
+import { hasNativeRecording } from '../../streams/stream-views';
+
+interface Integral {
+  numerator: number;
+  denominator: number;
+}
+
+function nonnegativeStat(activity: ActivityInterface, type: string): number | undefined {
+  const value = activity.getStat<number>(type)?.getValue();
+
+  return value !== undefined && Number.isFinite(value) && value >= 0 ? value : undefined;
+}
+
+function nativeEvidence(family: string, weighting: NativeAggregationEvidence['weighting'], integral: Integral,
+  support: readonly RecordingWindow[], power: PowerIntervals): NativeAggregationEvidence | undefined {
+  if (power.recordingRevision === undefined || integral.denominator <= 0 || !Number.isFinite(integral.numerator)) return;
+
+  return { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'valid', weighting,
+    ...integral, support, recordings: [{ type: DataPower.type, revision: power.recordingRevision }] };
+}
+
+/** Retain the actual integral used by the activity mean, not its timer duration. */
+export function recordPowerMeanEvidence(activity: ActivityInterface, power: PowerIntervals | null): void {
+  const family = DataPowerAvg.type;
+
+  if (!isGeneratedStat(activity, family)) {
+    storeGeneratedAggregation(activity, family);
+
+    return;
+  }
+
+  if (!power) return;
+
+  const evidence = nonnegativeStat(activity, family) === power.coverage.observedAveragePowerWatts ? nativeEvidence(family, 'measurement-integral',
+    { numerator: power.integral, denominator: power.coveredDurationMs }, power.support, power) : undefined;
+
+  storeGeneratedAggregation(activity, family, evidence);
+}
+
+/** Use the rolling result already produced by the activity calculation. */
+export function recordNormalizedPowerEvidence(activity: ActivityInterface, power: PowerIntervals, normalization: RollingNormalization): void {
+  const family = DataPowerNormalized.type;
+
+  const evidence = nativeEvidence(family, 'rolling-window-fourth-power',
+    { numerator: normalization.fourthSum, denominator: normalization.windowCount }, normalization.representedSupport, power);
+
+  storeGeneratedAggregation(activity, family, evidence);
+}
+
+/** Only an independently current generated summary can use calculated evidence. */
+function currentIntegral(activity: ActivityInterface, family: string, value: number, proofs: readonly NativeAggregationEvidence[] | undefined): Integral | null | undefined {
+  if (!isGeneratedStat(activity, family)) return;
+  const evidence = proofs?.find(item => item.family === family && item.provenance === 'calculated');
+
+  if (!evidence) return;
+  const normalized = family === DataPowerNormalized.type;
+  const { numerator, denominator, recordings } = evidence;
+
+  if (evidence.validity !== 'valid' || evidence.weighting !== (normalized ? 'rolling-window-fourth-power' : 'measurement-integral') ||
+    numerator === null || denominator === null ||
+    (normalized ? Math.pow(numerator / denominator, 0.25) : numerator / denominator) !== value) return null;
+
+  try {
+    requireRecordingRevision(activity, recordings[0]);
+
+    return { numerator, denominator };
+  } catch (_error) {
+    return null;
+  }
+}
+
+/** A reported or historical average has only an estimated active-duration denominator. */
+function durationEstimate(activity: ActivityInterface, value: number): Integral | null {
+  const seconds = (activity.getStat<number>(DataTimerTime.type) ?? activity.getDuration())?.getValue();
+
+  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return null;
+  const denominator = millisecondsFromSeconds(seconds);
+
+  return { numerator: value * denominator, denominator };
+}
+
+interface NormalizedContribution {
+  value: number;
+  windows?: Integral;
+}
+
+type ReadNativePower = () => PowerIntervals | null;
+
+/** Complete historical recordings can establish their actual contribution
+ * without mutating the old activity or fabricating evidence for an omitted source. */
+function historicalIntegral(read: ReadNativePower, value: number, normalized = false): Integral | null | undefined {
+  const power = read();
+
+  if (!power) return;
+
+  if (!normalized) return power.coverage.observedAveragePowerWatts === value ? { numerator: power.integral, denominator: power.coveredDurationMs } : null;
+  const rolling = normalizeIntervals(power.timing.intervals, power.timerStops);
+
+  return rolling.value === value ? { numerator: rolling.fourthSum, denominator: rolling.windowCount } : null;
+}
+
+function meanContribution(activity: ActivityInterface, pending: boolean, read: ReadNativePower, proofs: readonly NativeAggregationEvidence[] | undefined): Integral | null | undefined {
+  const value = nonnegativeStat(activity, DataPowerAvg.type);
+
+  if (value === undefined) return;
+
+  if (pending && isGeneratedStat(activity, DataPowerAvg.type)) return null;
+  let actual = currentIntegral(activity, DataPowerAvg.type, value, proofs);
+
+  if (actual === undefined && isGeneratedStat(activity, DataPowerAvg.type)) actual = historicalIntegral(read, value);
+
+  return actual === undefined ? durationEstimate(activity, value) : actual;
+}
+
+function relativeContribution(activity: ActivityInterface, mean: Integral | null | undefined, pending: boolean): Integral | null | undefined {
+  const ratio = nonnegativeStat(activity, DataPowerWattsPerKg.type);
+  const generated = isGeneratedStat(activity, DataPowerWattsPerKg.type);
+
+  if (ratio !== undefined && !generated) return durationEstimate(activity, ratio);
+
+  if (pending && generated) return null;
+  const weight = nonnegativeStat(activity, DataWeight.type);
+
+  if (weight !== undefined && weight > 0 && mean !== undefined) {
+    return mean && { numerator: mean.numerator / weight, denominator: mean.denominator };
+  }
+
+  return ratio === undefined ? undefined : durationEstimate(activity, ratio);
+}
+
+function normalizedContribution(activity: ActivityInterface, pending: boolean, read: ReadNativePower, proofs: readonly NativeAggregationEvidence[] | undefined): NormalizedContribution | null | undefined {
+  const value = nonnegativeStat(activity, DataPowerNormalized.type);
+
+  if (value === undefined) return;
+
+  if (pending && isGeneratedStat(activity, DataPowerNormalized.type)) return null;
+  let windows = currentIntegral(activity, DataPowerNormalized.type, value, proofs);
+
+  if (windows === undefined && isGeneratedStat(activity, DataPowerNormalized.type)) windows = historicalIntegral(read, value, true);
+
+  return windows === null ? null : { value, windows };
+}
+
+function compatiblePowerGroup(activity: ActivityInterface): string {
+  const group = ActivityTypesHelper.getActivityGroupForActivityType(activity.type);
+
+  if (group === ActivityTypeGroups.TrailRunningGroup) return ActivityTypeGroups.RunningGroup;
+
+  if (group === ActivityTypeGroups.MountainBikingGroup) return ActivityTypeGroups.CyclingGroup;
+
+  return group;
+}
+
+interface LegPower {
+  group: string;
+  mean?: Integral | null;
+  relative?: Integral | null;
+  normalized?: NormalizedContribution | null;
+}
+
+/** Keep absent measurements distinct from unresolved evidence or incompatible contributors. */
+function compatibleContributions<T>(legs: readonly LegPower[], read: (leg: LegPower) => T | null | undefined): T[] | null {
+  const groups = new Set<string>(), contributions: T[] = [];
+
+  for (const leg of legs) {
+    const value = read(leg);
+
+    if (value === null) return null;
+
+    if (value === undefined) continue;
+    groups.add(leg.group);
+    contributions.push(value);
+  }
+
+  return groups.size > 1 ? null : contributions;
+}
+
+/** A deterministic compensated combination shared by actual and estimated weights. */
+function combineIntegrals(contributions: Integral[]): Integral | null {
+  const numerator = new CompensatedSum(), denominator = new CompensatedSum();
+
+  for (const item of contributions.sort((a, b) => a.numerator - b.numerator || a.denominator - b.denominator)) {
+    numerator.add(item.numerator);
+    denominator.add(item.denominator);
+  }
+
+  return denominator.value > 0 && Number.isFinite(numerator.value) && Number.isFinite(denominator.value) ?
+    { numerator: numerator.value, denominator: denominator.value } : null;
+}
+
+function aggregateMean(contributions: Integral[] | null): number | null {
+  const combined = contributions && combineIntegrals(contributions);
+
+  return combined ? combined.numerator / combined.denominator : null;
+}
+
+interface NormalizedAggregate extends Integral {
+  value: number;
+  method: 'native' | 'reported-only' | 'mixed';
+}
+
+/** Never construct a window across legs or invent window counts for reported NP. */
+function aggregateNormalized(contributions: NormalizedContribution[] | null): NormalizedAggregate | null {
+  if (!contributions?.length) return null;
+  const native = contributions.filter(item => item.windows).length;
+  const method = native === contributions.length ? 'native' : native ? 'mixed' : 'reported-only';
+  const combined = combineIntegrals(contributions.map(item => method === 'native' ? item.windows! : { numerator: item.value, denominator: 1 }));
+
+  if (!combined) return null;
+  const quotient = combined.numerator / combined.denominator;
+
+  return { ...combined, value: method === 'native' ? Math.pow(quotient, 0.25) : quotient, method };
+}
+
+/** Combine compatible activity summaries without recalculating or editing the children. */
+export function aggregateEventPower(activities: readonly ActivityInterface[]) {
+  const legs: LegPower[] = [];
+
+  for (const activity of activities) {
+    if (activity.type === ActivityTypes.Transition) continue;
+    const generated = isGeneratedStat(activity, DataPowerAvg.type) || isGeneratedStat(activity, DataPowerNormalized.type) || isGeneratedStat(activity, DataPowerWattsPerKg.type);
+    const pending = generated ? pendingPowerAggregationSupport(activity) : { mean: false, normalized: false };
+    const proofs = generated ? calculationEvidence(activity)?.aggregations : undefined;
+
+    let history: PowerIntervals | null | undefined;
+
+    const readHistorical = (): PowerIntervals | null => {
+      if (history !== undefined) return history;
+      const power = activity.getAllStreams().find(stream => stream.type === DataPower.type);
+
+      history = power && hasNativeRecording(power) ? powerIntervals(activity, power) : null;
+
+      return history;
+    };
+
+    const mean = meanContribution(activity, pending.mean, readHistorical, proofs);
+
+    legs.push({ group: compatiblePowerGroup(activity), mean, relative: relativeContribution(activity, mean, pending.mean), normalized: normalizedContribution(activity, pending.normalized, readHistorical, proofs) });
+  }
+
+  return { mean: aggregateMean(compatibleContributions(legs, leg => leg.mean?.denominator === 0 ? undefined : leg.mean)),
+    relative: aggregateMean(compatibleContributions(legs, leg => leg.relative?.denominator === 0 ? undefined : leg.relative)),
+    normalized: aggregateNormalized(compatibleContributions(legs, leg => leg.normalized)) };
+}

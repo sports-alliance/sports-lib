@@ -237,7 +237,9 @@ it('retains explicit exclusions, versioned aggregation and original power eviden
   const crop = reopened.clone!();
   crop.cropPrecise!({ start: 500.125, end: 2500.125 });
   expect(crop.getConfirmedPaceExclusions!()).toEqual([{ start: 0, end: 500.625 }, { start: 1499.875, end: 2000 }]);
-  expect(crop.getCalculationEvidence!()).toBeUndefined();
+  expect(crop.getCalculationEvidence!()?.powerCapacityWitness).toBeUndefined();
+  expect(crop.getCalculationEvidence!()?.aggregations).toEqual([expect.objectContaining({ family: 'Average Power',
+    numerator: 900 * (1600 - 500.125), denominator: 1600 - 500.125, support: [{ start: 0, end: 1600 - 500.125 }] })]);
   const stripped = JSON.parse(JSON.stringify(output));
   delete stripped.activities[0].streams;
   expect(SportsLib.importFromJSON(stripped).getFirstActivity().getCalculationEvidence!()).toBeUndefined();

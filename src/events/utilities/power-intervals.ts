@@ -1,5 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { activeRecordingDurationMs, activeRecordingSegments, locatedTimerStops } from '../../activities/active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, inheritedTimerStops, locatedTimerStops } from '../../activities/active-recording-timeline';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { DataPower } from '../../data/data.power';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
@@ -18,6 +18,9 @@ export interface PowerIntervals {
   active: readonly RecordingWindow[];
   timerStops: readonly number[];
   coveredDurationMs: number;
+  integral: number;
+  support: readonly RecordingWindow[];
+  recordingRevision?: number;
   legacyClosingValue?: number;
   coverage: PowerCoverage;
 }
@@ -51,16 +54,17 @@ function coverageWithin(timing: NativeMeasurementTiming, start: number, end: num
   const coveredDurationSeconds = secondsFromMilliseconds(covered);
   const ratio = scoring?.nativeMs === undefined ? coveredDurationSeconds / durationSeconds : covered / Math.max(activeDuration, scoring.nativeMs);
 
-  return { coveredDurationMs: covered, coverage: { durationSeconds, coveredDurationSeconds,
+  return { coveredDurationMs: covered, integral: energy, support: runs, coverage: { durationSeconds, coveredDurationSeconds,
     coverageRatio: durationSeconds > 0 ? ratio : 0,
     observedAveragePowerWatts: covered > 0 ? energy / covered : null, observedWorkKilojoules: energy / 1000000 } };
 }
 
 /** Resolve native power once per calculation. Historical grid inputs retain
  * their original one-second measurement layout and deliberate shaping. */
-export function powerIntervals(activity: ActivityInterface, recording?: StreamInterface): PowerIntervals {
+export function powerIntervals(activity: ActivityInterface, recording?: StreamInterface,
+  appliedTimer?: { active: readonly RecordingWindow[]; stops: readonly number[] }): PowerIntervals {
   const stream = recording ?? activity.getAllStreams().find(item => item.type === DataPower.type);
-  const active = activeRecordingSegments(activity);
+  const active = appliedTimer?.active ?? activeRecordingSegments(activity);
   const clock = recordingTimeline(activity);
 
   const native = stream && isNativeStream(stream) && hasNativeRecording(stream);
@@ -71,9 +75,10 @@ export function powerIntervals(activity: ActivityInterface, recording?: StreamIn
   const timing = nativeMeasurementTiming(activity, source, active, value => value >= 0);
   const closing = native ? undefined : legacyClosingValue(activity, source, clock, timing.supportSegments, value => value >= 0);
 
-  const timerStops = locatedTimerStops(activity, timing.sourceTiming);
+  const timerStops = appliedTimer ? [...new Set([...appliedTimer.stops, ...inheritedTimerStops(timing.sourceTiming, clock)])].sort((a, b) => a - b) :
+    locatedTimerStops(activity, timing.sourceTiming);
 
-  return { timing, bounds: clock, active, timerStops, legacyClosingValue: closing, ...coverageWithin(timing, -Infinity, Infinity, timing.activeDurationMs, resolvedScoringTiming(activity, timing.activeDurationMs)) };
+  return { timing, bounds: clock, active, timerStops, recordingRevision: native ? stream.getRecordingRevision() : undefined, legacyClosingValue: closing, ...coverageWithin(timing, -Infinity, Infinity, timing.activeDurationMs, resolvedScoringTiming(activity, timing.activeDurationMs)) };
 }
 
 /** Lap queries reuse the full activity timing; only locally overlapping pieces

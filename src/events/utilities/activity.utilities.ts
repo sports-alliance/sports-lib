@@ -11,6 +11,7 @@ import { activitySensorFillGrid } from '../../activities/activity-time-grid';
 import { measurementValues, measurementPositions, measurementSamplesByDuration, withOwnedBoundaryStreams } from '../../activities/activity-stream-data';
 import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
 import { powerIntervals, powerCoverageWithin, powerExtremaWithin, type PowerIntervals } from './power-intervals';
+import { aggregateEventPower, recordPowerMeanEvidence, recordNormalizedPowerEvidence } from './power-aggregation';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import { DataEvent } from '../../data/data.event';
 import { DataStartEvent } from '../../data/data.start-event';
@@ -19,7 +20,7 @@ import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, legacyHeartRateScoringSamples } from './tss/hr-observation-coverage';
 import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
-import { storeGeneratedPowerCapacity } from '../../activities/activity-calculation-evidence';
+import { storeGeneratedPowerCapacity, storeGeneratedAggregation } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
@@ -1319,8 +1320,9 @@ export class ActivityUtilities {
   }
 
   /** Aggregates child summaries; distance and timer/elapsed/moving totals require finite nonnegative values on every leg.
-   * Average power and W/kg weight valid leg means by timer duration (legacy Duration when no timer exists).
-   * A power-bearing leg with unknown timing makes that average unavailable; absent power is never zero.
+   * Compatible non-overlapping native power and W/kg use supported measurement integrals; reported leg means
+   * use timer estimates. Native normalized power combines valid rolling-window evidence. Reported-only and mixed
+   * normalized power use one value per leg. Absent watts do not contribute zeros.
    */
   public static getSummaryStatsForActivities(activities: ActivityInterface[]): DataInterface[] {
     const stats: DataInterface[] = [];
@@ -1341,8 +1343,6 @@ export class ActivityUtilities {
     let energy = 0;
     let pauseTime = 0;
     let averageHeartRate = 0;
-    let averagePowerNormalized = 0;
-    let hasAveragePowerNormalized = false;
     let averageCadence = 0;
     let averageStrokeRate = 0;
     let averageSpeed = 0;
@@ -1460,27 +1460,13 @@ export class ActivityUtilities {
       stats.push(new DataHeartRateAvg(averageHeartRate));
     }
 
-    // Both power units use the same timing policy; absent values are never zero.
-    const averagePower = this.getDurationWeightedPowerMean(activities, activity =>
-      this.getFiniteStatValue(activity, DataPowerAvg.type));
-    if (averagePower !== null) stats.push(new DataPowerAvg(averagePower));
-    const averagePowerWattsPerKg = this.getDurationWeightedPowerMean(activities, activity =>
-      this.resolvePowerWattsPerKg(activity));
-    if (averagePowerWattsPerKg !== null) stats.push(new DataPowerWattsPerKg(averagePowerWattsPerKg));
+    const power = aggregateEventPower(activities);
 
-    // Avg Normalized Power
-    activities.forEach(activity => {
-      const activityPowerNormalized = activity.getStat(DataPowerNormalized.type);
-      if (activityPowerNormalized) {
-        averagePowerNormalized = hasAveragePowerNormalized
-          ? (averagePowerNormalized + <number>activityPowerNormalized.getValue()) / 2
-          : <number>activityPowerNormalized.getValue();
-        hasAveragePowerNormalized = true;
-      }
-    });
-    if (hasAveragePowerNormalized) {
-      stats.push(new DataPowerNormalized(averagePowerNormalized));
-    }
+    if (power.mean !== null) stats.push(new DataPowerAvg(power.mean));
+
+    if (power.relative !== null) stats.push(new DataPowerWattsPerKg(power.relative));
+
+    if (power.normalized) stats.push(new DataPowerNormalized(power.normalized.value));
 
     // Avg Avg Cadence
     activities.forEach(activity => {
@@ -2596,23 +2582,6 @@ export class ActivityUtilities {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
   }
 
-  /** Weight available nonnegative power summaries by active duration, without reading or filling streams. */
-  private static getDurationWeightedPowerMean(
-    activities: ActivityInterface[], readValue: (activity: ActivityInterface) => number | null
-  ): number | null {
-    let weighted = 0, duration = 0;
-    for (const activity of activities) {
-      const value = readValue(activity);
-      if (value === null || !Number.isFinite(value) || value < 0) continue;
-      // An explicit invalid timer must not fall back to the legacy active Duration.
-      const seconds = (activity.getStat(DataTimerTime.type) ?? activity.getDuration())?.getValue();
-      if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null;
-      weighted += value * seconds;
-      duration += seconds;
-    }
-    return duration > 0 && Number.isFinite(duration) && Number.isFinite(weighted) ? weighted / duration : null;
-  }
-
   private static resolvePowerWattsPerKg(activity: ActivityInterface): number | null {
     const existingPowerWattsPerKg = this.getFiniteStatValue(activity, DataPowerWattsPerKg.type);
     if (existingPowerWattsPerKg !== null && existingPowerWattsPerKg >= 0) {
@@ -2664,6 +2633,7 @@ export class ActivityUtilities {
 
     if (persist) {
       this.setCalculatedNormalizedPower(activity, computed);
+      recordNormalizedPowerEvidence(activity, analysis, normalization);
       const inherited = normalization.tailWindows ? inheritedTimerStops(analysis.timing.sourceTiming, analysis.bounds).sort((a, b) => a - b) : [];
 
       recordRollingTails(activity, 'power', normalization.tailWindows ? unblockedRollingTails(normalization.tailWindows, inherited) : []);
@@ -4118,6 +4088,8 @@ export class ActivityUtilities {
       if (!activity.getStat(DataEndAltitude.type)) activity.addStat(new DataEndAltitude(observations[observations.length - 1].value));
     }
 
+    recordPowerMeanEvidence(activity, power);
+
     // Power-to-Weight Ratio (W/kg) from average power and body weight
     if (!activity.getStat(DataPowerWattsPerKg.type)) {
       const powerWattsPerKg = this.resolvePowerWattsPerKg(activity);
@@ -4128,6 +4100,8 @@ export class ActivityUtilities {
 
     // A file-supplied summary wins; calculated NP uses only complete active windows.
     if (!activity.getStat(DataPowerNormalized.type)) this.resolveNormalizedPower(activity, true, power);
+
+    if (!isGeneratedStat(activity, DataPowerNormalized.type)) storeGeneratedAggregation(activity, DataPowerNormalized.type);
 
     // Power Curve and its exact estimated FTP (if eligible).
     const generatedCurve = !activity.getStat(DataPowerCurve.type) && power ? this.powerCurveFromIntervals(activity, power) : null;

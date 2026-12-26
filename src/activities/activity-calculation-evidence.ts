@@ -2,10 +2,17 @@ import { shiftRecordingTime } from '../streams/recording-clock';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
 import { recordingTimeline } from './activity-recording-timeline';
+import { activeRecordingDurationMs, readAppliedTimerSupport } from './active-recording-timeline';
+import { normalizeIntervals, representedRollingWindowCount } from '../events/utilities/normalized-intervals';
+import { powerIntervals } from '../events/utilities/power-intervals';
+import { hasNativeRecording } from '../streams/stream-views';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
 import { requireJSONArray, requireJSONRecord } from '../streams/recording-json';
 import { journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
 import { DataPower } from '../data/data.power';
+import { DataPowerAvg } from '../data/data.power-avg';
+import { DataPowerNormalized } from '../data/data.power-normalized';
+import { isGeneratedStat } from '../stats/generated-stat-ownership';
 import type { DataPowerCurvePoint } from '../data/data.power-curve';
 import type { NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 import type { ExactShortPowerAnchors } from '../events/utilities/power-capacity-proof';
@@ -83,6 +90,38 @@ export function storeConfirmedPaceExclusions(activity: ActivityInterface, ranges
   return true;
 }
 
+function generatedPowerAggregation(item: NativeAggregationEvidence): boolean {
+  return !!item && item.provenance === 'calculated' && item.validity === 'valid' && (item.family === DataPowerAvg.type || item.family === DataPowerNormalized.type);
+}
+
+export function hasGeneratedPowerAggregations(evidence?: ActivityCalculationEvidence): boolean {
+  return Array.isArray(evidence?.aggregations) && evidence.aggregations.some(generatedPowerAggregation);
+}
+
+/** A complete recording verifies its own generated numerical proof at admission.
+ * Already selective documents retain the bounded, revision-associated evidence. */
+function validateOriginalPowerAggregations(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[], priorTimer?: string): void {
+  const items = aggregations.filter(generatedPowerAggregation);
+
+  if (!items.length) return;
+  const stream = activity.getAllStreams().find(item => item.type === DataPower.type);
+
+  if (!stream) return;
+
+  if (!hasNativeRecording(stream)) throw new RangeError('Native power aggregation requires its original recording');
+  const power = powerIntervals(activity, stream, priorTimer === undefined ? undefined : readAppliedTimerSupport(priorTimer));
+
+  for (const item of items) {
+    const normalized = item.family === DataPowerNormalized.type ? normalizeIntervals(power.timing.intervals, power.timerStops) : undefined;
+    const numerator = normalized?.fourthSum ?? power.integral, denominator = normalized?.windowCount ?? power.coveredDurationMs;
+    const support = normalized?.representedSupport ?? power.support;
+
+    if (item.numerator !== numerator || item.denominator !== denominator || item.support?.length !== support.length ||
+      !item.support.every((range, index) => range.start === support[index].start && range.end === support[index].end))
+      throw new RangeError('Native power aggregation does not match the original recording support');
+  }
+}
+
 function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvidence): NativeAggregationEvidence {
   requireJSONRecord(item);
   const { evidenceVersion, calculationVersion, family, provenance, validity, weighting, numerator, denominator } = item;
@@ -110,27 +149,47 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
 
   const support = item.support === undefined ? undefined : copyRanges(item.support, recordingTimeline(activity));
 
+  if (generatedPowerAggregation(item)) {
+    const normalized = family === DataPowerNormalized.type;
+    let expected: number | null = null;
+
+    if (support?.length) expected = normalized ? representedRollingWindowCount(support) : activeRecordingDurationMs(support);
+
+    if (weighting !== (normalized ? 'rolling-window-fourth-power' : 'measurement-integral') || expected !== denominator || numerator === null || numerator < 0 ||
+      recordings.length !== 1 || recordings[0].type !== DataPower.type) throw new RangeError('Invalid native power aggregation support');
+  }
+
   return Object.freeze({ evidenceVersion, calculationVersion, family, provenance, validity, weighting, numerator, denominator, recordings, support });
 }
 
 export function calculationEvidence(activity: ActivityInterface): ActivityCalculationEvidence | undefined {
-  const prior = instructions.get(activity), evidence = prior?.calculationEvidence;
+  const evidence = instructions.get(activity)?.calculationEvidence;
 
-  if (!evidence?.powerCapacityWitness) return evidence;
+  if (!evidence) return;
+  let clock: RecordingWindow | undefined;
 
-  try {
-    // A stored exact proof was checked against its full original recording at
-    // admission. Immutable support, the current recording revision and located
-    // timer/curve association suffice for subsequent reads.
-    if (evidence.powerCapacityWitness.exactSupport) validateWitnessAssociation(activity, evidence.powerCapacityWitness);
-    else copyWitness(activity, evidence.powerCapacityWitness);
+  const obsolete = (item: NativeAggregationEvidence) => item.provenance === 'calculated' &&
+    (item.family === DataPowerAvg.type || item.family === DataPowerNormalized.type) &&
+    (!isGeneratedStat(activity, item.family) || item.support?.some(range => !validRange(range, clock ??= recordingTimeline(activity))));
 
-    return evidence;
-  } catch (_error) {
-    const retained = evidence.aggregations?.length ? Object.freeze({ aggregations: evidence.aggregations }) : undefined;
+  const aggregations = evidence.aggregations?.some(obsolete) ? Object.freeze(evidence.aggregations.filter(item => !obsolete(item))) : evidence.aggregations;
+  let witness = evidence.powerCapacityWitness;
 
-    return retained;
+  if (witness) {
+    try {
+      // A stored exact proof was checked against its full original recording at
+      // admission. Immutable support, the current recording revision and located
+      // timer/curve association suffice for subsequent reads.
+      if (witness.exactSupport) validateWitnessAssociation(activity, witness);
+      else copyWitness(activity, witness);
+    } catch (_error) {
+      witness = undefined;
+    }
   }
+
+  if (aggregations === evidence.aggregations && witness === evidence.powerCapacityWitness) return evidence;
+
+  return aggregations?.length || witness ? Object.freeze({ aggregations, powerCapacityWitness: witness }) : undefined;
 }
 
 /** Validate associations against declared recordings even when selective reopening omits their storage. */
@@ -156,7 +215,7 @@ export function revalidateCalculationEvidence(activity: ActivityInterface): void
   if (prior?.calculationEvidence !== value) replace(activity, { ...prior, calculationEvidence: value });
 }
 
-export function storeCalculationEvidence(activity: ActivityInterface, input?: ActivityCalculationEvidence): void {
+export function storeCalculationEvidence(activity: ActivityInterface, input?: ActivityCalculationEvidence, verify?: { priorTimer?: string }): void {
   if (input === undefined) {
     replace(activity, { ...instructions.get(activity), calculationEvidence: undefined });
 
@@ -177,8 +236,26 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
     return copy;
   }));
 
+  if (verify && aggregations) validateOriginalPowerAggregations(activity, aggregations, verify.priorTimer);
   const powerCapacityWitness = input.powerCapacityWitness === undefined ? undefined : copyWitness(activity, input.powerCapacityWitness);
   replace(activity, { ...instructions.get(activity), calculationEvidence: Object.freeze({ aggregations, powerCapacityWitness }) });
+}
+
+/** Publish one generated family without rebuilding other immutable calculation evidence. */
+export function storeGeneratedAggregation(activity: ActivityInterface, family: string, value?: NativeAggregationEvidence): void {
+  const prior = instructions.get(activity), evidence = prior?.calculationEvidence;
+  const previous = evidence?.aggregations ?? [];
+  const existing = previous.find(item => item.family === family);
+
+  // External device and historical evidence remains independent; a full
+  // admitted family set must remain within the same native envelope limit.
+  if (existing && existing.provenance !== 'calculated' || !existing && (!value || previous.length >= 1024)) return;
+  const aggregations = previous.filter(item => item !== existing);
+
+  if (value) aggregations.push(copyAggregation(activity, value));
+  const witness = evidence?.powerCapacityWitness;
+
+  replace(activity, { ...prior, calculationEvidence: aggregations.length || witness ? Object.freeze({ aggregations: Object.freeze(aggregations), powerCapacityWitness: witness }) : undefined });
 }
 
 /** The native curve just calculated this immutable proof from its current

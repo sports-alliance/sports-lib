@@ -222,6 +222,13 @@ export function validateTimerSupportKey(key: string): void {
   }
 }
 
+/** Applied power support for validating proof retained during a pending timer edit. */
+export function readAppliedTimerSupport(key: string) {
+  const [duration, , stops] = key.split('|');
+
+  return { active: Array.from(readRecordingSupportKey(duration).values()), stops: readTimerPointKey(stops) };
+}
+
 /** The union of active windows determines original point membership. Adjacent
  * stop/restart sections remain distinct for duration-dependent calculations. */
 function continuousCoverage(sections: Iterable<RecordingWindow>): RecordingWindow[] {

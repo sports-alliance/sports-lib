@@ -12,12 +12,32 @@ export interface RollingNormalization {
   fourthSum: number;
   windowCount: number;
   representedDurationMs: number;
+  representedSupport: readonly RecordingWindow[];
   tailWindows?: RollingTailWindow[];
 }
 
 /** Actual uninterrupted run and its otherwise eligible shifted final window. */
 export interface RollingTailWindow extends RecordingWindow {
   scheduledEnd: number;
+}
+
+/** Each represented run owns its own 30-second start and one-second window cadence. */
+export function representedRollingWindowCount(support: readonly RecordingWindow[]): number | null {
+  let count = 0;
+
+  for (const { start, end } of support) {
+    const duration = shiftRecordingTime(end, -start);
+
+    if (end < shiftRecordingTime(start, WINDOW_MS)) return null;
+    const additional = Math.round(shiftRecordingTime(duration, -WINDOW_MS) / CADENCE_MS);
+    const scheduledEnd = shiftRecordingTime(start, WINDOW_MS + additional * CADENCE_MS);
+    const shortfall = shiftRecordingTime(scheduledEnd, -end);
+
+    if (shortfall < 0 || shortfall > 5 || !additional && shortfall > 0) return null;
+    count += additional + 1;
+  }
+
+  return Number.isSafeInteger(count) ? count : null;
 }
 
 interface Cursor {
@@ -185,5 +205,5 @@ export function normalizeIntervals(intervals: readonly NativeMeasurementInterval
     first = limit;
   }
 
-  return { value: windowCount ? Math.pow(fourthSum / windowCount, 0.25) : null, fourthSum, windowCount, representedDurationMs: activeRecordingDurationMs(represented), tailWindows };
+  return { value: windowCount ? Math.pow(fourthSum / windowCount, 0.25) : null, fourthSum, windowCount, representedDurationMs: activeRecordingDurationMs(represented), representedSupport: represented, tailWindows };
 }

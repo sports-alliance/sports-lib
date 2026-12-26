@@ -54,8 +54,9 @@ and [migration guidance](guides/exporting.md#missing-power).
 Lap power extrema include actively supported partial readings at fractional starts, consistently with their averages.
 Valid FIT session/lap balance summaries retain their hundredths precision, while record balance and side watts remain
 independent. Invalid FIT record balance percentages become missing on both sides, preserving recorded total power
-and valid 0–100% observations. Multisport average power and W/kg weight leg summaries by active duration and retain
-zero; see
+and valid 0–100% observations. Compatible non-overlapping native legs combine power and W/kg using actual
+measurement integrals and durations. Native normalized power combines fourth-power sums and valid window counts;
+reported summaries use documented estimates. Measured and supplied zeroes retain their authority. See
 [balance and multisport power](guides/metrics-and-calculations.md#fit-balance-summaries-and-multisport-power).
 
 Browser charts and workers can use the public `@sports-alliance/sports-lib/metrics` entry to keep file importers and

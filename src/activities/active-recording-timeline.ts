@@ -6,6 +6,7 @@ import { DataStartEvent } from '../data/data.start-event';
 import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
 import type { RecordingWindow } from '../streams/recording-transform';
 import type { NativeTimingEvidence } from '../streams/native-stream';
+import { activeObservation, clipMeasurementWindow } from '../events/utilities/native-measurement-support';
 
 /** Active recording intervals on the native millisecond clock. Only located,
  * leg-owned timer events establish pauses; stream gaps and timer totals do not. */
@@ -200,13 +201,39 @@ export function validateTimerSupportKey(key: string): void {
   }
 }
 
-/** Point timing can depend on neighbors throughout an uninterrupted section.
- * Compare complete old and new sections even when their lap overlaps agree. */
-export function changedRecordingSections(previous: string, current: string): RecordingWindow[] {
+/** The union of active windows determines original point membership. Adjacent
+ * stop/restart sections remain distinct for duration-dependent calculations. */
+function continuousCoverage(sections: Iterable<RecordingWindow>): RecordingWindow[] {
+  const coverage: RecordingWindow[] = [];
+
+  for (const section of sections) {
+    const previous = coverage[coverage.length - 1];
+
+    if (previous?.end === section.start) previous.end = section.end;
+    else coverage.push({ ...section });
+  }
+
+  return coverage;
+}
+
+/** Compare whole sections for neighbor-dependent calculations, and actual
+ * active point coverage for observation-only summaries. Unknown source terminals
+ * may close an active window exactly at a lap boundary. */
+export function changedRecordingSupport(previous: string, current: string) {
   const before = readRecordingSupportKey(previous), after = readRecordingSupportKey(current);
 
-  return [...before].flatMap(([key, section]) => after.has(key) ? [] : [section])
+  const sections = [...before].flatMap(([key, section]) => after.has(key) ? [] : [section])
     .concat([...after].flatMap(([key, section]) => before.has(key) ? [] : [section]));
+
+  const beforeCoverage = continuousCoverage(before.values()), afterCoverage = continuousCoverage(after.values());
+  const changedPoint = (time: number) => activeObservation(time, beforeCoverage, time) !== activeObservation(time, afterCoverage, time);
+
+  return {
+    sections,
+    observationsChanged: (range: RecordingWindow, includesEnd: boolean) =>
+      recordingSupportKey(clipMeasurementWindow(range, beforeCoverage)) !== recordingSupportKey(clipMeasurementWindow(range, afterCoverage)) ||
+      changedPoint(range.start) || includesEnd && changedPoint(range.end)
+  };
 }
 
 /** Duration, retained observation endpoints and located stops have separate calculation

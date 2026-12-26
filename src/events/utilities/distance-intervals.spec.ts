@@ -1535,7 +1535,7 @@ it.each(['Temperature', 'Absolute Pressure'])('distinguishes an ordinary stopped
 });
 
 
-it.each(['Temperature', 'Absolute Pressure'])('refreshes only affected %s summaries when a retained resume is removed', type => {
+it.each(['Temperature', 'Absolute Pressure', 'Stamina', 'Air Power', 'Effort Pace'])('refreshes only affected %s summaries when a retained resume is removed', type => {
   const base = type === 'Temperature' ? 0 : 950;
   const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
   a.setAllEvents([new DataStopEvent(1.25), new DataStartEvent(2)]);
@@ -1549,6 +1549,13 @@ it.each(['Temperature', 'Absolute Pressure'])('refreshes only affected %s summar
   const maximum = 'Maximum ' + type;
   const removeResume = (activity: Activity) => activity.setAllEvents(activity.getAllEvents().filter(event => event.getType() !== DataStartEvent.type));
 
+  const maximumUnit = Object.keys(DynamicDataLoader.dataTypeUnitGroups[maximum] ?? {})[0];
+  const averageUnit = Object.keys(DynamicDataLoader.dataTypeUnitGroups['Average ' + type] ?? {})[0];
+  const convertMaximum = DynamicDataLoader.dataTypeUnitGroups[maximum]?.[maximumUnit];
+
+  if (convertMaximum) expect(a.getStat(maximumUnit)?.getValue()).toBe(convertMaximum(base + 40));
+
+  if (averageUnit) a.addStat(DynamicDataLoader.getDataInstanceFromDataType(averageUnit, 17));
   expect(a.getStat(maximum)?.getValue()).toBe(base + 40);
   expect(full.getStat(maximum)?.getValue()).toBe(base + 40);
   expect(early.getStat(maximum)?.getValue()).toBe(base + 20);
@@ -1569,6 +1576,14 @@ it.each(['Temperature', 'Absolute Pressure'])('refreshes only affected %s summar
 
     for (const activity of [candidate, reopened]) {
       expect(activity.getStat(maximum)?.getValue()).toBe(base + 20);
+
+      if (convertMaximum) expect(activity.getStat(maximumUnit)?.getValue()).toBe(convertMaximum(base + 20));
+
+      if (averageUnit) {
+        expect(activity.getStat(averageUnit)?.getValue()).toBe(17);
+        expect(isGeneratedStat(activity, averageUnit)).toBe(false);
+      }
+
       expect(activity.getLaps()[0].getStat(maximum)?.getValue()).toBe(base + 20);
       expect(activity.getLaps()[1].getStat(maximum)?.getValue()).toBe(base + 40);
       expect(isGeneratedStat(activity.getLaps()[1], maximum)).toBe(false);
@@ -1578,7 +1593,7 @@ it.each(['Temperature', 'Absolute Pressure'])('refreshes only affected %s summar
 });
 
 
-it.each(['Temperature', 'Absolute Pressure'])('preserves detached %s summaries when a retained resume is redundant', type => {
+it.each([['Temperature', 22.5], ['Absolute Pressure', 22.5], ['Stamina', 70 / 3]])('preserves detached %s summaries when a retained resume is redundant', (type, mean) => {
   const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
   a.setAllEvents([new DataStopEvent(2), new DataStartEvent(2)]);
   a.addStream(Stream.fromSamples(type, [10, 20, 40].map((value, i) => ({ time: i * 1000, value }))));
@@ -1596,11 +1611,80 @@ it.each(['Temperature', 'Absolute Pressure'])('preserves detached %s summaries w
     const reopened = EventImporterJSON.getActivityFromJSON(candidate.toJSON());
 
     for (const activity of [candidate, reopened]) {
-      expect(activity.getStat('Average ' + type)?.getValue()).toBe(22.5);
+      expect(activity.getStat('Average ' + type)?.getValue()).toBe(mean);
       expect(activity.getStat('Minimum ' + type)?.getValue()).toBe(10);
       expect(activity.getStat('Maximum ' + type)?.getValue()).toBe(40);
       expect(isGeneratedStat(activity, 'Maximum ' + type)).toBe(true);
       expect(activity.hasStaleCalculations?.()).toBe(false);
+    }
+  }
+});
+
+
+it.each(['Stamina', 'Ground Contact Time Percentage'])('summarizes each eligible %s observation at its original time', type => {
+  const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  const first = new Lap(new Date(0), new Date(1800), 1, LapTypes.Manual), second = new Lap(new Date(1800), new Date(5000), 2, LapTypes.Manual);
+  a.addLap(first).addLap(second);
+  a.setAllEvents([new DataStopEvent(1.95), new DataStartEvent(2.75)]);
+
+  const stream = Stream.fromSamples(type, [
+    { time: 0, value: 21 }, { time: 1000, value: 40 },
+    { time: 1750.125, value: 7 }, { time: 1750.125, value: 89 },
+    { time: 1800, value: 0 }, { time: 2250, value: 99 },
+    { time: 3000, value: 90, validity: 'invalid' }, { time: 3500, value: 98, origin: 'calculated' },
+    { time: 4000, value: 20 }, { time: 5000, value: 10 }
+  ]);
+
+  a.addStream(stream);
+  stream.setCompatibilityFill([21, 40, 89, 90, 20, 10]);
+  const average = 'Average ' + type, minimum = 'Minimum ' + type, maximum = 'Maximum ' + type;
+  second.addStat(DynamicDataLoader.getDataInstanceFromDataType(average, 0));
+  const original = stream.getSamples();
+  const validZero = type === 'Stamina';
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+
+  for (const candidate of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON())]) {
+    const recorded = candidate.getStream(type);
+
+    if (!isNativeStream(recorded)) throw new Error('Expected native observation stream');
+    expect(recorded.getSamples()).toEqual(original);
+    expect(candidate.getStat(average)?.getValue()).toBe(187 / (validZero ? 7 : 6));
+    expect(candidate.getStat(maximum)?.getValue()).toBe(89);
+    expect(candidate.getLaps()[0].getStat(average)?.getValue()).toBe(157 / 4);
+    expect(candidate.getLaps()[1].getStat(minimum)?.getValue()).toBe(validZero ? 0 : 10);
+    expect(candidate.getLaps()[1].getStat(maximum)?.getValue()).toBe(20);
+    expect(candidate.getLaps()[1].getStat(average)?.getValue()).toBe(0);
+    expect(isGeneratedStat(candidate.getLaps()[1], average)).toBe(false);
+  }
+});
+
+it('retains detached observation summaries when a timer edit leaves their point membership unchanged', () => {
+  const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  const early = new Lap(new Date(0), new Date(2000), 1, LapTypes.Manual);
+  a.addLap(early);
+  a.addStream(Stream.fromSamples('Stamina', [20, 40, 60, 80, 90, 10].map((value, i) => ({ time: i * 1000, value }))));
+  a.addStream(new Stream('Heart Rate', [120, 120, 120, 120, 120, 120]));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
+  const types = ['Minimum Stamina', 'Average Stamina', 'Maximum Stamina'];
+
+  for (const type of types) a.addStat(DynamicDataLoader.getDataInstanceFromDataType(type, a.getStat<number>(type)!.getValue()));
+  const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+
+  for (const candidate of [selected, selected.clone()]) {
+    candidate.editAndRecalculate(() => candidate.setAllEvents([new DataStopEvent(3), new DataStartEvent(4)]));
+    candidate.editAndRecalculate(() => candidate.setAllEvents([new DataStopEvent(1.5), new DataStartEvent(1.5), ...candidate.getAllEvents()]));
+    const reopened = EventImporterJSON.getActivityFromJSON(candidate.toJSON());
+
+    for (const activity of [candidate, reopened]) {
+      expect(types.map(type => activity.getLaps()[0].getStat(type)?.getValue())).toEqual([20, 30, 40]);
+      expect(types.every(type => isGeneratedStat(activity.getLaps()[0], type))).toBe(true);
+
+      if (!(activity instanceof Activity)) throw new Error('Expected native activity');
+      const before = activity.toJSON();
+      expect(() => activity.editAndRecalculate(() => activity.setAllEvents([new DataStopEvent(0.5), new DataStartEvent(1.25), ...activity.getAllEvents()]))).toThrow('original Stamina recording');
+      expect(activity.toJSON()).toEqual(before);
     }
   }
 });

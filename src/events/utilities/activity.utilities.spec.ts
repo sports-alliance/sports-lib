@@ -1114,7 +1114,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should generate min/max/avg stats for EVPE when stream exists', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Running, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Running, new Creator('test'));
       activity.addStream(new Stream(DataEVPE.type, [4.1, 5.3, 4.7]));
 
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
@@ -1125,7 +1125,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should generate min/max/avg stats for EHPE when stream exists', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Running, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Running, new Creator('test'));
       activity.addStream(new Stream(DataEHPE.type, [3.2, 4.1, 3.7]));
 
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
@@ -1136,7 +1136,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should generate min/max/avg stats for Satellite 5 Best SNR when stream exists', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Running, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Running, new Creator('test'));
       activity.addStream(new Stream(DataSatellite5BestSNR.type, [31.1, 34.5, 32.9]));
 
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
@@ -1150,7 +1150,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should generate min/max/avg stats for Number of Satellites when stream exists', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Running, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Running, new Creator('test'));
       activity.addStream(new Stream(DataNumberOfSatellites.type, [9, 11, 10]));
 
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
@@ -1164,7 +1164,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should generate min/max/avg stats for Leg Stiffness when stream exists', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Running, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Running, new Creator('test'));
       activity.addStream(new Stream(DataLegStiffness.type, [8.2, 9.1, 8.7]));
 
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
@@ -1216,7 +1216,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should skip all-sentinel running dynamics streams without constructing non-finite stats', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Running, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Running, new Creator('test'));
       activity.addStream(new Stream(DataGroundContactTimePercentage.type, [0, null, -1, 100.01]));
       activity.addStream(new Stream(DataContactTimeToFlightTimeRatio.type, [-1, null, -2]));
 
@@ -1230,7 +1230,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should retain zero as a valid running flight time when generating stats', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Running, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Running, new Creator('test'));
       activity.addStream(new Stream(DataRunningFlightTime.type, [0, null, 0]));
 
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
@@ -1241,7 +1241,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should generate min/max/avg stats for Vertical Ratio when stream exists', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Running, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Running, new Creator('test'));
       activity.addStream(new Stream(DataVerticalRatio.type, [7.5, 8.1, 7.9]));
 
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
@@ -1255,7 +1255,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should generate min/max/avg stats for Garmin stamina streams', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Running, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Running, new Creator('test'));
       activity.addStream(new Stream(DataStamina.type, [95, 66, 34]));
       activity.addStream(new Stream(DataPotentialStamina.type, [95, 80, 66]));
 

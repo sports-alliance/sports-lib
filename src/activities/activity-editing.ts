@@ -38,7 +38,7 @@ import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
-import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, nativePointSummaryDependencies, needsAltitudeProfile } from '../events/utilities/stream-summary-policies';
+import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, needsAltitudeProfile } from '../events/utilities/stream-summary-policies';
 import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
@@ -58,7 +58,7 @@ import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
-import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, inheritedTimerStops, changedRecordingSections, changedTimerEndpoints } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, inheritedTimerStops, changedRecordingSupport, changedTimerEndpoints } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
@@ -853,14 +853,17 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   }
 
   if (timingChanged && detachedSummaries.size) {
-    const changedSections = durationKeys && changedRecordingSections(...durationKeys);
+    const support = durationKeys && changedRecordingSupport(...durationKeys);
     const clock = recordingTimeline(activity);
 
     for (const [target, fields] of detachedSummaries) {
       const bounds = target === activity ? clock : recordingRowBounds(activity, target, clock);
 
-      if (!changedSections || changedSections.some(section => section.start < bounds.end && section.end > bounds.start))
-        throw new RangeError(`Changing native summary support requires the original ${fields.values().next().value} recording`);
+      for (const source of new Set(fields.values())) {
+        if (!support || (isOrdinaryObservationSummarySource(source) ? support.observationsChanged(bounds, bounds.end === clock.end) :
+          support.sections.some(section => section.start < bounds.end && section.end > bounds.start)))
+          throw new RangeError(`Changing native summary support requires the original ${source} recording`);
+      }
     }
   }
 

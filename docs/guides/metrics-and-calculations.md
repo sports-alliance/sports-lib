@@ -694,17 +694,17 @@ Ascent/Loss uses thresholded step accumulation (default minDiff = 2):
 - Loss: accumulate negative deltas when previous - minDiff >= next
 ```
 
-The generic mean above applies to recorded streams that do not have a dedicated native summary rule. Calculated interval streams use the duration-weighted rule above. Temperature and Absolute Pressure use guarded symmetric adjacent-observation weights on the native clock, with local explicit interval precedence and an observation mean when no interval has support.
+Ordinary observation families use the arithmetic mean of eligible original readings on their resolved recording clock. Calculated movement and terrain intervals use the duration-weighted rule above. Temperature and Absolute Pressure use guarded symmetric adjacent-observation weights on the native clock, with local explicit interval precedence and an observation mean when no interval has support.
 
 Activity and lap min/max/average derivation uses one explicit internal policy registry. It currently covers altitude,
 heart rate, cadence, stroke rate, speed, effort pace, grade-adjusted speed, grade, vertical speed, power, air power,
 absolute pressure, EVPE/EHPE, satellite SNR/count, temperature, ground contact time and its percentage, running flight
-time, contact-time-to-flight-time ratio, leg stiffness, vertical oscillation/ratio, stamina, and potential stamina.
+time, contact-time-to-flight-time ratio, leg stiffness, vertical oscillation/ratio, stamina, potential stamina, and the minimum estimated sustainable distance.
 Registering a metric relationship in `DataStore` alone does not opt a new family into stream-summary generation.
 
 - Every target is filled independently. An imported minimum, maximum, or average remains authoritative while missing
   siblings may still be derived.
-- Only finite samples that pass the family policy contribute. No summary is added when no eligible samples exist.
+- Only finite samples that pass the family policy contribute. Ordinary observation families retain genuine tied readings and zeroes where the family permits them. Paused and invalid readings and compatibility display fills are excluded. No summary is added when no eligible samples exist.
 - Heart-rate, cadence, and stroke-rate averages are rounded to whole values. Cadence and stroke-rate minimums and
   averages exclude zero. Ground-contact-time percentages must be greater than zero and at most 100; running flight
   time and contact-time-to-flight-time ratio accept non-negative values.
@@ -712,11 +712,10 @@ Registering a metric relationship in `DataStore` alone does not opt a new family
   activity types. Generated altitude summaries use the original eligible heights or the library-filtered nearest-second
   height profile. Start, end, mean and extrema use the same height sequence, and ascent and descent apply the two-metre
   change threshold separately within uninterrupted sections. Lap membership uses the exact selected observation time.
-- Existing laps use native support for migrated families and their activity's normalized 1 Hz streams for other families.
+- Observation-based activity and lap summaries use the original measurement clock, including for legacy recorded grids.
   Lap windows are half-open (`[start, end)`), assigning an
   exact recorded-sample boundary to the next lap; a lap ending at the activity endpoint includes that final endpoint.
-  Calculated interval streams instead use wholly contained intervals for both extrema and averages: a rate ending
-  exactly at the lap end belongs to the interval that just finished. Overlapping
+  Duration-based families use their established interval support: a rate ending exactly at the lap end belongs to the interval that just finished. Overlapping
   laps are evaluated independently. A lap beginning before the containing activity keeps source summaries, but does
   not derive whole-lap averages from that leg's partial streams. Existing terminal clipping remains unchanged. Speed-derived pace can still use its own source speed.
 - Generated lap summaries store canonical stats only. Unit variants are resolved by consumers from the canonical stat

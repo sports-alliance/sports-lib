@@ -56,7 +56,7 @@ export function restoreHistoricalHorizontalUnits(activity: ActivityInterface, ca
   const streams = activity.getAllStreams();
   const candidates = streams.filter(stream => retained.has(stream.type) && replayableUnitGrid(stream));
 
-  return historicalHorizontalUnitReplacements(streams, activity.type, candidates, generated);
+  return historicalHorizontalUnitReplacements(streams, activity.type, candidates, generated, !!activity.parseOptions?.streams?.includeTypes?.length);
 }
 
 /** Validate the declared recording membership before allocating generated streams. */

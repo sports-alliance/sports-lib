@@ -58,13 +58,13 @@ export function copyGrid(values: readonly (number | null)[]): (number | null)[] 
 }
 
 /** Recording witnesses distinguish missing positions from explicit undefined and preserve numeric states. */
-export function sameGrid(a: readonly (number | null)[], b: readonly (number | null)[]): boolean {
+export function sameGrid(a: readonly (number | null)[], b: readonly (number | null)[], equal = Object.is): boolean {
   if (a.length !== b.length) return false;
 
   for (let index = 0; index < a.length; index++) {
     const value = a[index];
 
-    if (!Object.is(value, b[index]) || (value === undefined &&
+    if (!equal(value, b[index]) || (value === undefined &&
       (index in a) !== (index in b))) return false;
   }
 

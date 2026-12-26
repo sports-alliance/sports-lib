@@ -248,7 +248,14 @@ export function isUnitConversion(type: string): boolean {
 }
 
 export function sameUnitRecordingProjection(stream: StreamInterface, replay: StreamInterface): boolean {
-  if (!sameGrid(recordedGrid(stream), recordedGrid(replay))) return false;
+  return sameRecordedUnitProjection(stream, replay, sameGrid);
+}
+
+function sameRecordedUnitProjection(stream: StreamInterface, replay: StreamInterface, compareGrid: typeof sameGrid): boolean {
+  return compareGrid(recordedGrid(stream), recordedGrid(replay)) && sameUnitClosingPoints(stream, replay);
+}
+
+function sameUnitClosingPoints(stream: StreamInterface, replay: StreamInterface): boolean {
   const points = isInternalStream(stream) ? stream.getClosingDisplayPoints() ?? [] : [];
   const replayPoints = isInternalStream(replay) ? replay.getClosingDisplayPoints() ?? [] : [];
 
@@ -258,6 +265,14 @@ export function sameUnitRecordingProjection(stream: StreamInterface, replay: Str
 
 export function sameUnitProjection(stream: StreamInterface, replay: StreamInterface): boolean {
   return sameUnitRecordingProjection(stream, replay) && sameGrid(stream.getData(), replay.getData());
+}
+
+/** JSON represents both signs of zero with the same numeric value. This
+ * correspondence is only used to recognize an earlier saved conversion. */
+function sameHistoricalUnitProjection(stream: StreamInterface, replay: StreamInterface): boolean {
+  const compare: typeof sameGrid = (left, right) => sameGrid(left, right, (a, b) => Object.is(a, b) || a === 0 && b === 0);
+
+  return sameRecordedUnitProjection(stream, replay, compare) && compare(stream.getData(), replay.getData());
 }
 
 /** Serialized ownership can be proved only from the retained unfiltered
@@ -300,7 +315,8 @@ export function matchingUnitConversions(streams: readonly StreamInterface[], act
 }
 
 function matchingUnitProjections(streams: readonly StreamInterface[], activityType: ActivityTypes, candidates: readonly StreamInterface[],
-  excludedTypes: readonly string[], project: UnitProjection): Map<string, string | undefined> {
+  excludedTypes: readonly string[], project: UnitProjection, matchesProjection = sameUnitProjection,
+  competingWitness?: typeof sameUnitClosingPoints): Map<string, string | undefined> {
   const matches = new Map<string, string | undefined>();
 
   if (!candidates.length) return matches;
@@ -313,18 +329,22 @@ function matchingUnitProjections(streams: readonly StreamInterface[], activityTy
     if (parent) {
       const converted = projectUnitFromParent(streams, stream.type, parent, filteredGrid, project);
 
-      if (converted && sameUnitProjection(stream, converted)) matches.set(stream.type, parent);
+      if (converted && matchesProjection(stream, converted)) matches.set(stream.type, parent);
       continue;
     }
 
     if (possible.length && possible.every(type => originals.some(source => source.type === type))) {
+      let witnessedParents = 0;
+
       const supported = possible.filter(type => {
         const converted = projectUnitFromParent(originals, stream.type, type, filteredGrid, project);
 
-        return converted && sameUnitProjection(stream, converted);
+        if (converted && competingWitness?.(stream, converted)) witnessedParents++;
+
+        return converted && matchesProjection(stream, converted);
       });
 
-      if (supported.length === 1) matches.set(stream.type, supported[0]);
+      if (supported.length === 1 && (!competingWitness || witnessedParents === 1)) matches.set(stream.type, supported[0]);
       continue;
     }
 
@@ -336,7 +356,7 @@ function matchingUnitProjections(streams: readonly StreamInterface[], activityTy
   for (const stream of defaults) {
     const converted = replay.get(stream.type);
 
-    if (converted && sameUnitProjection(stream, converted)) matches.set(stream.type, unitConversionParent(converted));
+    if (converted && matchesProjection(stream, converted)) matches.set(stream.type, unitConversionParent(converted));
   }
 
   return matches;
@@ -346,10 +366,26 @@ function matchingUnitProjections(streams: readonly StreamInterface[], activityTy
  * retained projection still proves its actual recording parent. The earlier
  * arithmetic is a comparison witness; the replacement uses current rules. */
 export function historicalHorizontalUnitReplacements(streams: readonly StreamInterface[], activityType: ActivityTypes,
-  candidates: readonly StreamInterface[], generatedTypes: ReadonlySet<string>): { previous: StreamInterface; replacement: StreamInterface }[] {
+  candidates: readonly StreamInterface[], generatedTypes: ReadonlySet<string>, previouslySelected: boolean): { previous: StreamInterface; replacement: StreamInterface }[] {
   if (!candidates.length) return [];
   const originals = streams.filter(stream => !generatedTypes.has(stream.type));
-  const retained = new Set(candidates.map(stream => stream.type));
+  const originalTypes = new Set(originals.map(stream => stream.type));
+  const withClosings = new Set(originals.flatMap(stream => isInternalStream(stream) && stream.getClosingDisplayPoints()?.length ? [stream.type] : []));
+
+  // An earlier filter or sport change can hide which competing original
+  // produced a retained unit. A previous selection can also omit that input.
+  // With both parents, a distinct closing projection can still establish
+  // the source independently of their previously filtered grid values.
+  const eligible = candidates.filter(stream => {
+    const parents = competingUnitParents(stream.type);
+
+    if (!parents.length) return true;
+
+    return !previouslySelected && (parents.some(type => !originalTypes.has(type)) || parents.some(type => withClosings.has(type)));
+  });
+
+  if (!eligible.length) return [];
+  const retained = new Set(eligible.map(stream => stream.type));
   const affected = new Set<string>();
 
   for (const stream of originals) {
@@ -374,11 +410,17 @@ export function historicalHorizontalUnitReplacements(streams: readonly StreamInt
   }
 
   if (!affected.size) return [];
-  const possible = candidates.filter(stream => affected.has(stream.type));
-  const matches = matchingUnitProjections(originals, activityType, possible, [], historicalUnitProjection);
+  const possible = eligible.filter(stream => affected.has(stream.type));
+  const matches = matchingUnitProjections(originals, activityType, possible, [], historicalUnitProjection, sameHistoricalUnitProjection, sameUnitClosingPoints);
 
   if (!matches.size) return [];
-  const parents = Array.from(matches).flatMap(([type, parent]) => parent ? [{ type, parent }] : []);
+
+  const parents = Array.from(matches).flatMap(([type, parent]) => {
+    const source = parent ?? competingUnitParents(type).find(candidate => originalTypes.has(candidate));
+
+    return source ? [{ type, parent: source }] : [];
+  });
+
   const current = replayUnitConversions(originals, activityType, [...matches.keys()], parents);
 
   return possible.flatMap(previous => {

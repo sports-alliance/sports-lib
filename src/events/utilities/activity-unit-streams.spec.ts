@@ -64,16 +64,17 @@ it.each(families)('applies the same %s eligibility to closing display points and
   expect(replay?.getData()).toEqual([100 * multiplier, null, Infinity]);
 });
 
-it.each(families)('restores earlier owned %s unit grids from a matching original conversion', (sport, rate, pace, speedUnit, paceUnit, scale, multiplier) => {
+it.each(families)('restores earlier owned %s unit grids when their matching original is established', (sport, rate, pace, speedUnit, paceUnit, scale, multiplier) => {
   for (const competing of [false, true]) {
-    const activity = new Activity(new Date(0), new Date(4000), sport, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
-    const source = [0, -1, 4, Infinity];
-    const oldPace = [Infinity, -scale, scale / 4, 0];
-    const independent = [200, 300, 400, 500];
+    const activity = new Activity(new Date(0), new Date(5000), sport, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+    const source = [0, -1, 4, Infinity, -Infinity];
+    const oldPace = [Infinity, -scale, scale / 4, 0, -0];
+    const independent = [200, 300, 400, 500, 600];
+    const expectedUnit = competing ? oldPace.map(value => value === 0 ? 0 : value * multiplier) : [Infinity, null, scale / 4 * multiplier, null, null];
 
     activity.addStreams([
       new Stream(rate, source), new Stream(pace, competing ? independent : oldPace),
-      new Stream(speedUnit, [0, -3.6, 14.4, Infinity]), new Stream(paceUnit, oldPace.map(value => value * multiplier))
+      new Stream(speedUnit, [0, -3.6, 14.4, Infinity, -Infinity]), new Stream(paceUnit, oldPace.map(value => value * multiplier))
     ]);
     activity.recalculate();
     const json = activity.toJSON();
@@ -84,18 +85,25 @@ it.each(families)('restores earlier owned %s unit grids from a matching original
 
     for (const select of [undefined, [paceUnit], [speedUnit]]) {
       const options = select && new ActivityParsingOptions({ streams: { includeTypes: select } });
-      const restored = EventImporterJSON.getActivityFromJSON(json, options);
+      const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(json)), options);
       const reopened = EventImporterJSON.getActivityFromJSON(restored.toJSON());
+
+      if (select?.includes(paceUnit)) {
+        const associations = restored.toJSON().recording?.unitConversionParents;
+
+        if (competing) expect(associations).toBeUndefined();
+        else expect(associations).toContainEqual({ type: paceUnit, parent: rate });
+      }
 
       for (const result of [restored, reopened]) {
         if (!select) {
           expect(result.getStream(rate).getData()).toEqual(source);
-          expect(result.getStream(pace).getData()).toEqual(competing ? independent : [Infinity, null, scale / 4, null]);
+          expect(result.getStream(pace).getData()).toEqual(competing ? independent : [Infinity, null, scale / 4, null, null]);
         }
 
-        if (!select || select.includes(speedUnit)) expect(result.getStream(speedUnit).getData()).toEqual([0, null, 14.4, null]);
+        if (!select || select.includes(speedUnit)) expect(result.getStream(speedUnit).getData()).toEqual([0, null, 14.4, null, null]);
 
-        if (!select || select.includes(paceUnit)) expect(result.getStream(paceUnit).getData()).toEqual([Infinity, null, scale / 4 * multiplier, null]);
+        if (!select || select.includes(paceUnit)) expect(result.getStream(paceUnit).getData()).toEqual(expectedUnit);
       }
     }
   }
@@ -139,6 +147,40 @@ it('cannot infer an earlier unit parent from coincident competing projections', 
   const restored = EventImporterJSON.getActivityFromJSON(json);
 
   expect(restored.getStream(DataPaceMinutesPerMile.type).getData()).toEqual(unit);
+
+  const options = new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type, DataPaceMinutesPerMile.type] } });
+  const selected = EventImporterJSON.getActivityFromJSON(json, options);
+  const reopened = EventImporterJSON.getActivityFromJSON(selected.toJSON(), options);
+
+  expect(selected.getStream(DataPaceMinutesPerMile.type).getData()).toEqual(unit);
+  expect(reopened.getStream(DataPaceMinutesPerMile.type).getData()).toEqual(unit);
+  expect(reopened.toJSON().recording?.unitConversionParents).toBeUndefined();
+});
+
+it.each([false, true])('preserves a formerly filtered pace conversion through a possible sport change (%s)', changedSport => {
+  const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  const pace = new Stream(DataPace.type, [250, 600, Infinity, 500]);
+  pace.useFilter({ filterData: values => values.map(value => value === 600 ? 0 : value) });
+  activity.addStreams([new Stream(DataSpeed.type, [4, Infinity, 0, 2]), pace]);
+  activity.recalculate();
+  const type = DataPaceMinutesPerMile.type;
+  const expected = [250 * 1.60934, 0, Infinity, 500 * 1.60934];
+  expect(activity.getStream(type).getData()).toEqual(expected);
+
+  if (changedSport) {
+    activity.type = ActivityTypes.Running;
+    activity.recalculate();
+  }
+
+  const json = JSON.parse(JSON.stringify(activity.toJSON()));
+  const restored = EventImporterJSON.getActivityFromJSON(json);
+  const options = new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type, type] } });
+  const selected = EventImporterJSON.getActivityFromJSON(json, options);
+  const reopened = EventImporterJSON.getActivityFromJSON(selected.toJSON(), options);
+
+  expect(restored.getStream(DataPace.type).getData()).toEqual([250, 600, Infinity, 500]);
+  expect(restored.getStream(type).getData()).toEqual(expected);
+  expect(reopened.getStream(type).getData()).toEqual(expected);
 });
 
 it('replays earlier generated closing points only from the actual original display support', () => {
@@ -163,6 +205,27 @@ it('replays earlier generated closing points only from the actual original displ
   expect(pace.getClosingDisplayPoints()).toEqual([
     { time: 2000, value: Infinity }, { time: 3000, value: 500 }
   ]);
+});
+
+it('can distinguish competing originals by retained closing support independent of their filtered grids', () => {
+  const activity = new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  const source = Stream.fromImportedSamples(DataSpeed.type, [{ time: 0, value: 4, origin: 'calculated' }], {}, 5);
+  const points = [{ time: 1000.125, value: -1 }, { time: 2000, value: 0 }, { time: 3000, value: 2 }];
+  source.setClosingDisplayPoints(points);
+  const unit = new Stream(DataPaceMinutesPerMile.type, [250 * 1.60934, null, null, null, null]);
+  unit.setClosingDisplayPoints(points.map(({ time, value }) => ({ time, value: 1000 / value * 1.60934 })));
+  activity.addStreams([source, new Stream(DataPace.type, [250, -1000, Infinity, 500, null]), unit]);
+  activity.recalculate();
+  const json = activity.toJSON();
+  json.recording!.calculationState!.generatedStreams.push(unit.type);
+
+  const restored = EventImporterJSON.getActivityFromJSON(json);
+  const selected = EventImporterJSON.getActivityFromJSON(json, new ActivityParsingOptions({ streams: { includeTypes: [unit.type] } }));
+
+  for (const result of [restored, selected, EventImporterJSON.getActivityFromJSON(selected.toJSON())]) {
+    expect(result.getStream(unit.type).getData()).toEqual([250 * 1.60934, null, Infinity, 500 * 1.60934, null]);
+    expect(result.toJSON().recording?.unitConversionParents).toContainEqual({ type: unit.type, parent: DataSpeed.type });
+  }
 });
 
 

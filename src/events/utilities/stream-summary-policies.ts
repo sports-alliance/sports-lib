@@ -452,18 +452,32 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
 }
 
 /** Determine which generated or currently missing fields may need a source. */
-function affectedRateFields(target: StatsClassInterface, changed: ReadonlySet<string>, timingChanged: boolean): string[] {
+function affectedRateFields(target: StatsClassInterface, changed: ReadonlySet<string> | undefined, timingChanged: boolean): string[] {
   const projected = strokeRateSummaryStats(target);
 
   return strokeRateFields.filter(field => {
     const stat = projected.get(field);
 
-    if (!stat) return timingChanged || changed.has(field);
+    if (!stat) return timingChanged || changed?.has(field) === true;
 
     const source = activitySummaryStatSource(target, field, stat);
 
     return isGeneratedStat(target, source) && !generatedStatOwnership(target)?.get(source)?.method;
   });
+}
+
+function retainedStrokeRateSource(activity: ActivityInterface, target: StatsClassInterface, field: string, strokeMeanSource?: string): string | undefined {
+  return generatedStrokeRateSource(target, field) ?? (target === activity && field === DataStrokeRateAvg.type ? strokeMeanSource : undefined);
+}
+
+/** A known omitted source remains a dependency while independently supplied
+ * fields mask it. Only currently exposed fields can make the summary stale. */
+export function hasUnresolvedStrokeRateSummary(activity: ActivityInterface, unresolved: readonly string[], strokeMeanSource?: string): boolean {
+  if (!ActivityTypesHelper.usesStrokeRate(activity.type)) return false;
+  const preferredOmitted = unresolved.includes(DataStrokeRate.type);
+
+  return [activity, ...activity.getLaps()].some(target => affectedRateFields(target, undefined, true).some(field =>
+    preferredOmitted || retainedStrokeRateSource(activity, target, field, strokeMeanSource) !== DataStrokeRate.type));
 }
 
 /** Selection during a staged edit may hide an input whose current eligible
@@ -482,9 +496,9 @@ export function pendingStrokeRateSelectionSources(activity: ActivityInterface, r
   const timingChanged = changed.has(DataTimerTime.type);
 
   for (const target of [activity, ...activity.getLaps()]) {
-    const fields = affectedRateFields(target, changed, true);
-
-    if (!fields.length) continue;
+    // Supplied fields can temporarily mask a changed source, but neither a
+    // mask nor a competing input edit makes an unchanged source unresolved.
+    const exposed = affectedRateFields(target, changed, true), fields = strokeRateFields;
     const row = target === activity ? clock : recordingRowBounds(activity, target, clock);
     const range = { start: row.start, end: Math.min(row.end, clock.end) };
     const primary = primaryTiming ? rateFieldValues(policy, primaryTiming, clock, range, fields, false) : [];
@@ -496,9 +510,9 @@ export function pendingStrokeRateSelectionSources(activity: ActivityInterface, r
 
       for (const { field, value } of values) {
         if (value === undefined) continue;
-        const retained = generatedStrokeRateSource(target, field) ?? (target === activity && field === DataStrokeRateAvg.type ? strokeMeanSource : undefined);
+        const retained = retainedStrokeRateSource(activity, target, field, strokeMeanSource);
 
-        if (retained !== source || timingChanged || changed.has(source)) required.add(source);
+        if (timingChanged || changed.has(source) || exposed.includes(field) && retained !== source) required.add(source);
       }
     }
   }
@@ -517,7 +531,7 @@ export function requireCompetingStrokeRateSource(activity: ActivityInterface, om
   if (!strokeEdited && !fallbackEdited && !timingChanged) return;
   const clock = recordingTimeline(activity);
   const stream = fallbackOmitted ? activity.getAllStreams().find(item => item.type === DataStrokeRate.type) : undefined;
-  const timing = stream && streamMeasurementTiming(activity, stream);
+  let timing: NativeMeasurementTiming | undefined;
   const policy = RATE_SUMMARY_POLICIES.find(item => item.sourceTypes.includes(DataStrokeRate.type))!;
 
   for (const target of [activity, ...activity.getLaps()]) {
@@ -529,6 +543,8 @@ export function requireCompetingStrokeRateSource(activity: ActivityInterface, om
     if (preferredOmitted && (changedTiming || strokeEdited)) throw new RangeError('Changing stroke-rate support requires the original Stroke Rate recording');
 
     if (!fallbackOmitted || !strokeEdited && !fallbackEdited && !changedTiming) continue;
+
+    if (stream) timing ??= streamMeasurementTiming(activity, stream);
     const dependencies = retained.get(target);
     const row = target === activity ? clock : recordingRowBounds(activity, target, clock);
     const range = { start: row.start, end: Math.min(row.end, clock.end) };

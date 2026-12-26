@@ -735,9 +735,91 @@ it.each(['Cadence', 'Stroke Rate'])('preserves an unresolved edited %s when sele
   expect(independent.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(42);
   expect(independent.getLaps()[0].getStat(DataStrokeRateMin.type)?.getValue()).toBe(0);
   expect(independent.hasStaleCalculations?.()).toBe(false);
+  expect(independent.toJSON().recording?.calculationState?.strokeRateUnresolvedInputs).toEqual([omitted]);
+
+  for (const candidate of [independent.clone!(), EventImporterJSON.getActivityFromJSON(independent.toJSON())]) {
+    candidate.getLaps()[0].removeStat(DataStrokeRateAvg.type);
+    const before = candidate.toJSON();
+
+    expect(() => candidate.recalculate?.()).toThrow(`original ${omitted} recording`);
+    expect(candidate.toJSON()).toEqual(before);
+    expect(candidate.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(42);
+    expect(candidate.getLaps()[0].getStat(DataStrokeRateMax.type)?.getValue()).toBe(90);
+  }
+
+  if (omitted === 'Cadence') {
+    const sufficient = independent.clone!(), primary = sufficient.getStream('Stroke Rate');
+
+    if (!isNativeStream(primary)) throw new Error('Expected native stroke recording');
+    sufficient.editAndRecalculate!(() => primary.updateSample!(primary.getSamples()[0].id, 70));
+    sufficient.removeStat(DataStrokeRateAvg.type);
+    sufficient.recalculate?.();
+    expect(sufficient.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(70);
+    expect(sufficient.getStat(DataStrokeRateMin.type)?.getValue()).toBe(0);
+    expect(sufficient.hasStaleCalculations?.()).toBe(false);
+  }
 
   const forged = partial.toJSON();
 
   forged.recording!.calculationState!.strokeRateUnresolvedInputs = [kept];
   expect(() => EventImporterJSON.getActivityFromJSON(forged)).toThrow('Invalid native unresolved stroke-rate input');
+});
+
+
+it('retains the unresolved stroke input when independent fields cover it before selection', () => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000);
+  child.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 1000, value: 80, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  child.recalculate();
+  const stream = child.getStream('Stroke Rate');
+
+  if (!isNativeStream(stream)) throw new Error('Expected native stroke recording');
+  stream.updateSample!(stream.getSamples()[0].id, 60);
+
+  for (const target of [child, ...child.getLaps()]) {
+    target.addStat(new DataStrokeRateAvg(42));
+    target.addStat(new DataStrokeRateMin(0));
+    target.addStat(new DataStrokeRateMax(90));
+  }
+
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Cadence'] } }));
+  partial.recalculate?.();
+  partial.type = ActivityTypes.Rowing;
+  partial.recalculate?.();
+  expect(partial.hasStaleCalculations?.()).toBe(false);
+  expect(partial.toJSON().recording?.calculationState?.strokeRateUnresolvedInputs).toEqual(['Stroke Rate']);
+  const reopened = EventImporterJSON.getActivityFromJSON(partial.toJSON());
+
+  reopened.removeStat(DataStrokeRateMin.type);
+  const before = reopened.toJSON();
+
+  expect(() => reopened.recalculate?.()).toThrow('original Stroke Rate recording');
+  expect(reopened.toJSON()).toEqual(before);
+  expect(reopened.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(42);
+  child.type = ActivityTypes.Rowing;
+  child.removeStat(DataStrokeRateMin.type);
+  child.recalculate();
+  expect(child.getStat(DataStrokeRateMin.type)?.getValue()).toBe(60);
+});
+
+
+it('keeps current omitted stroke summaries when selection follows an unrelated cadence edit and a supplied sibling', () => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000);
+  child.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 1000, value: 80, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const complete = EventImporterJSON.getActivityFromJSON(child.toJSON());
+  complete.getLaps()[0].addStat(new DataStrokeRateMax(90));
+  const cadence = complete.getStream('Cadence');
+
+  if (!isNativeStream(cadence)) throw new Error('Expected native cadence recording');
+  cadence.updateSample!(cadence.getSamples()[0].id, 60);
+  const partial = EventImporterJSON.getActivityFromJSON(complete.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Cadence'] } }));
+
+  partial.recalculate?.();
+  expect(partial.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(80);
+  expect(partial.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(80);
+  expect(partial.getLaps()[0].getStat(DataStrokeRateMax.type)?.getValue()).toBe(90);
+  expect(partial.hasStaleCalculations?.()).toBe(false);
 });

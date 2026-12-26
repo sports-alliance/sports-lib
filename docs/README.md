@@ -387,7 +387,8 @@ The generated stroke fields and native reopening use the same recorded inputs, i
 Selecting only one of two competing recordings retains the contributing source for each generated field. Recalculation
 requires the omitted original if an edit eliminates the preferred support or a timing change can expose the omitted source.
 A pending edit narrowed while cycling also preserves an unresolved competing input through a valid cycling recalculation
-and native reopening. If a later sport change needs that input for stroke rate, recalculation requires the original recording.
+and native reopening. Supplied stroke-rate fields can also mask that dependency while remaining current. If a later sport change
+or withdrawal needs the input for stroke rate, recalculation requires the original recording.
 
 Activity groups distinguish generic and inline skating from Ice Skating, retain flight altitude metrics with vertical
 speed for aerial activities, and classify motorized and adaptive-mobility activities without deriving training stress or

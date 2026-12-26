@@ -45,7 +45,7 @@ import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-
 import { getStreamDerivationRule, powerBalanceSides, powerBalanceSummaryTypes } from '../streams/stream.derivation.registry';
 import { generatedPowerBalanceSummaryTypes, hasIndependentPowerBalanceSummary, pairedPowerEndpointAffected, potentialBalanceBounds, powerBalanceAverage } from '../events/utilities/native-power-balance';
 import { activeObservation } from '../events/utilities/native-measurement-support';
-import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile, pendingStrokeRateSelectionSources, requireCompetingStrokeRateSource } from '../events/utilities/stream-summary-policies';
+import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, hasUnresolvedStrokeRateSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile, pendingStrokeRateSelectionSources, requireCompetingStrokeRateSource } from '../events/utilities/stream-summary-policies';
 import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementConversion, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
@@ -159,7 +159,7 @@ export function setEventMembership(activity: ActivityInterface, event: EventInte
 function staleCalculationState(activity: ActivityInterface, owner?: ActivityState): boolean {
   const journal = currentEdit(), requested = activity.parseOptions?.streams?.smooth?.geographicSmoothing;
 
-  return !!owner?.stale || !!owner?.strokeRateUnresolvedInputs?.length && ActivityTypesHelper.usesStrokeRate(activity.type) || journal?.activity === activity && journal.changes.size > 0 ||
+  return !!owner?.stale || !!owner?.strokeRateUnresolvedInputs?.length && hasUnresolvedStrokeRateSummary(activity, owner.strokeRateUnresolvedInputs, strokeMeanRecording(activity)) || journal?.activity === activity && journal.changes.size > 0 ||
     pendingPacePolicy(activity, owner) && ownsPacePolicyScore(activity) ||
     !!owner?.movement?.policy && geographicFamilies(owner.movement).length > 0 && requested !== undefined && requested !== owner.movement.policy;
 }
@@ -1991,12 +1991,17 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
   const omittedRates = omittedStrokeRateInputs(activity);
 
   if (ActivityTypesHelper.usesStrokeRate(activity.type) && omittedRates.length) {
-    const rateChanges = owner.strokeRateUnresolvedInputs ? new Set([...owner.changed, ...owner.strokeRateUnresolvedInputs]) : owner.changed;
+    const latent = owner.strokeRateUnresolvedInputs, meanSource = strokeMeanRecording(activity);
+
+    const exposed = latent && (owner.changed.has(DataTimerTime.type) || competingStrokeRateInputs.some(type => owner.changed.has(type)) ||
+      hasUnresolvedStrokeRateSummary(activity, latent, meanSource));
+
+    const rateChanges = exposed ? new Set([...owner.changed, ...latent]) : owner.changed;
     const unresolvedRate = omittedRates.some(type => rateChanges.has(type));
 
     if (unresolvedRate || rateChanges.has(DataStrokeRate.type) && !currentEdit()?.checkedStrokeRateSource) {
       const attached = new Set(activity.getAllStreams().map(stream => stream.type));
-      const detached = detachedNativeSummaries(activity, attached, rateChanges, undefined, undefined, strokeMeanRecording(activity));
+      const detached = detachedNativeSummaries(activity, attached, rateChanges, undefined, undefined, meanSource);
 
       requireCompetingStrokeRateSource(activity, omittedRates, rateChanges, detached, unresolvedRate && rateChanges.has(DataTimerTime.type) ? () => true : undefined);
     }
@@ -2049,14 +2054,10 @@ export function finishActivityCalculation(activity: ActivityInterface, support?:
   const owner = state(activity);
   owner.stale = false;
 
-  // A successful calculation in a different sport cannot resolve a missing
-  // competing input for a later stroke-rate calculation.
-  if (owner.strokeRateOmittedInputs?.length) {
-    const unresolved = ActivityTypesHelper.usesStrokeRate(activity.type) ? [] :
-      [...(owner.strokeRateUnresolvedInputs ?? []), ...owner.changed];
-
-    rememberStrokeRateOmissions(owner, owner.strokeRateOmittedInputs, unresolved);
-  }
+  // A calculation in another sport or with supplied rate fields can be
+  // current without recovering the omitted input for a future withdrawal.
+  if (owner.strokeRateOmittedInputs?.length)
+    rememberStrokeRateOmissions(owner, owner.strokeRateOmittedInputs, [...(owner.strokeRateUnresolvedInputs ?? []), ...owner.changed]);
 
   owner.changed.clear();
 

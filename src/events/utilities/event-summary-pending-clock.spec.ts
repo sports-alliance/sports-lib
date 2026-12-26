@@ -385,6 +385,33 @@ it.each(['device', 'historical'] as const)('associates %s evidence before its fi
   extended.setCalculationEvidence(proof);
   expect(EventImporterJSON.getActivityFromJSON(extended.toJSON()).getCalculationEvidence?.()).toEqual(proof);
 
+  // An earlier native writer could retain a pending timer association after
+  // its only proof was cleared. Admission must recheck the actual owners.
+  for (const empty of [undefined, {}, { aggregations: [] }]) {
+    const wire = extended.toJSON();
+
+    if (!Array.isArray(wire.streams)) throw new Error('Expected native streams');
+    const index = wire.streams.findIndex(stream => stream.role === 'source-context');
+    const context = wire.streams[index]?.sourceContext;
+
+    if (!context) throw new Error('Expected calculation context');
+
+    if (empty === undefined) wire.streams.splice(index, 1);
+    else context.calculationEvidence = empty;
+
+    for (const parsing of [undefined, selection]) {
+      const restored = EventImporterJSON.getActivityFromJSON(wire, parsing);
+      expect(restored.hasStaleCalculations?.()).toBe(false);
+      expect(restored.getCalculationEvidence?.()).toBeUndefined();
+      expect(restored.toJSON().recording?.calculationState?.pendingTimerSupport).toBeUndefined();
+      restored.setCalculationEvidence?.({ aggregations: [{ ...accepted, numerator: 13000000, denominator: 65000,
+        support: [{ start: 0, end: 65000 }] }] });
+      const reopened = EventImporterJSON.getActivityFromJSON(restored.toJSON());
+      expect(reopened.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
+      expect(reopened.getCalculationEvidence?.()?.aggregations?.[0].denominator).toBe(65000);
+    }
+  }
+
   for (const empty of [undefined, {}, { aggregations: [] }]) {
     const cleared = activity.clone();
     cleared.setCalculationEvidence(empty);

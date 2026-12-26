@@ -1917,7 +1917,7 @@ export function recordRetainedEvidenceSupport(activity: ActivityInterface): void
   else {
     const owner = states.get(activity);
 
-    if (owner && !hasCalculatedState(activity, owner)) owner.lastTimerSupport = undefined;
+    if (owner && !owner.generatedStreams.size && !hasCalculatedState(activity, owner)) owner.lastTimerSupport = undefined;
   }
 }
 
@@ -2354,6 +2354,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
 
   owner.movement = reconcileMovementOwnership({ ...owner.movement, sources, counter: counter && { kind: counter.kind === 'geographic' ? 'geographic' : 'counter', retained: counter.retained } }, { families, independent, actualInputs, summaryOnlySpeed: json.summaryOnlySpeed });
   owner.summaryOnlySpeed = json.summaryOnlySpeed;
+  recordRetainedEvidenceSupport(activity);
 }
 
 export function restoreEventStaleState(event: EventInterface, stale: boolean): void {

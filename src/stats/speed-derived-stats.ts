@@ -120,6 +120,14 @@ export function hasInvalidSpeedDerivedSource(target: Pick<StatsClassInterface, '
   return !!source && !validHorizontalSpeed(source.getValue());
 }
 
+/** A saved generated speed can predate current sample eligibility. Keep its
+ * existing generated conversions until the actual parent can be refreshed. */
+export function hasRetainedInvalidSpeedSource(target: StatsClassInterface, type: string): boolean {
+  const source = speedDerivedRulesByType.get(type)?.sourceType ?? type;
+
+  return isHorizontalSpeedSummary(source) && isGeneratedStat(target, source) && !validHorizontalSpeed(target.getStat<number>(source)?.getValue());
+}
+
 /** Event pace uses compatible sporting evidence, excluding transitions. */
 export function eventPaceGroup(activityType: ActivityTypes, scope: EventPaceScope): string | undefined {
   if (activityType === ActivityTypes.Transition) return;
@@ -277,6 +285,7 @@ export function hydrateMissingSpeedDerivedStats(target: StatsClassInterface, ref
     const value = eventTypes === undefined ? speedDerivedValue(target, rule) : eventSpeedDerivedValue(target, rule, eventTypes);
 
     if (value !== undefined && !Object.is(current?.getValue(), value)) target.addStat(new rule.target(value));
-    else if (current && value === undefined && hasInvalidSpeedDerivedSource(target, rule.target.type)) removeGeneratedStat(target, rule.target.type);
+    else if (current && value === undefined && hasInvalidSpeedDerivedSource(target, rule.target.type) && !hasRetainedInvalidSpeedSource(target, rule.target.type))
+      removeGeneratedStat(target, rule.target.type);
   }
 }

@@ -307,7 +307,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, refreshesGeneratedSummaries, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, omittedStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { activitySummaryStats, competingRateRecordings, normalizeStrokeRateStats } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile, type StreamSummaryPolicyContext } from './stream-summary-policies';
@@ -1064,8 +1064,15 @@ export class ActivityUtilities {
 
     this.fixAbnormalStreamData(activity);
     const power = activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null;
+    const terrainProfiles = [DataAltitude.type, DataAltitudeSmooth.type, DataGrade.type, DataGradeSmooth.type];
 
-    const needHeartRateAverage = !activity.getStat(DataHeartRateAvg.type) || activity.getLaps().some(lap => !lap.getStat(DataHeartRateAvg.type));
+    const refreshGeneratedSources = refreshesGeneratedSummaries(activity) ? new Set(activity.getAllStreams()
+      .filter(stream => !isGeneratedActivityStream(activity, stream.type) && !terrainProfiles.includes(stream.type)).map(stream => stream.type)) : undefined;
+
+    const refreshHeartRate = refreshGeneratedSources?.has(DataHeartRate.type);
+
+    const needsHeartRateMean = (target: StatsClassInterface) => !target.getStat(DataHeartRateAvg.type) || refreshHeartRate && isGeneratedStat(target, DataHeartRateAvg.type);
+    const needHeartRateAverage = needsHeartRateMean(activity) || activity.getLaps().some(needsHeartRateMean);
     const heart = heartRateRecording(activity, needHeartRateAverage, power?.active);
     const speed = nativeSpeedRecording(activity, power?.active ?? heart?.active);
     const distance = generatedMovement.distance ?? (needDistance ? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null);
@@ -1077,13 +1084,14 @@ export class ActivityUtilities {
     const timings = nativeSummaryTimings(activity, { active: power?.active ?? heart?.active, adjustedActive: adjustedWithoutRate ? [] : undefined });
     const altitude = needAltitude ? nativeAltitudeProfile(activity, generatedSmoothAltitude, generatedMovement.distance, power?.active ?? heart?.active) : undefined;
     const nativeMeanSources = new Set(activity.getAllStreams().filter(hasNativeRecording).map(stream => stream.type));
-    const activityNative = nativeSummaries(timings, clock, activity, clock, nativeMeanSources);
+    const activityNative = nativeSummaries(timings, clock, activity, clock, { nativeMeanSources, refreshGeneratedSources });
     const competingRates = hasCompetingStrokeRateInputs(activity) || competingRateRecordings(activity);
 
     const rateSources = {
       attributeStrokeSources: competingRates || timings.has(DataStrokeRate.type) && (strokeMeanRecording(activity) === DataCadence.type ||
         [activity, ...activity.getLaps()].some(target => strokeRateFields.some(field => generatedStrokeRateSource(target, field) !== undefined))),
-      strokeRecordingEdited: pendingRecordingChanges(activity).has(DataStrokeRate.type) || pendingRecordingChanges(activity).has(DataTimerTime.type)
+      strokeRecordingEdited: pendingRecordingChanges(activity).has(DataStrokeRate.type) || pendingRecordingChanges(activity).has(DataTimerTime.type),
+      refreshGeneratedSources, omittedStrokeRateInputs: omittedStrokeRateInputs(activity)
     };
 
     if (altitude) {
@@ -1128,9 +1136,9 @@ export class ActivityUtilities {
       const bounds = recordingRowBounds(activity, lap, clock);
       const nativeRange = { start: bounds.start, end: Math.min(bounds.end, clock.end) };
       const lapPower = power && nativeRange.start >= clock.start ? powerCoverageWithin(power, nativeRange) : null;
-      const lapHeart = heart && nativeRange.start >= clock.start ? heartRateSummary(heart, nativeRange, !lap.getStat(DataHeartRateAvg.type)) : null;
+      const lapHeart = heart && nativeRange.start >= clock.start ? heartRateSummary(heart, nativeRange, needsHeartRateMean(lap)) : null;
       const lapSpeed = speed && nativeRange.start >= clock.start ? nativeSpeedSummary(speed, nativeRange) : null;
-      const lapNative = nativeSummaries(timings, clock, lap, nativeRange);
+      const lapNative = nativeSummaries(timings, clock, lap, nativeRange, { refreshGeneratedSources });
 
       if (altitude) lapNative.set(altitude.type, altitudeSummaryWithin(altitude, clock, nativeRange));
       else if (unavailableAltitude) lapNative.set(DataAltitudeSmooth.type, { average: null, extrema: [], roundedAverage: undefined });
@@ -3565,7 +3573,7 @@ export class ActivityUtilities {
    * @param activity
    */
   private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, speed: NativeSpeedRecording | null, distanceSupport: NativeDistanceRecording | null, native: ReturnType<typeof nativeSummaries>,
-    rateSources: Pick<StreamSummaryPolicyContext, 'attributeStrokeSources' | 'strokeRecordingEdited'>, altitude?: NativeAltitudeProfile) {
+    rateSources: Pick<StreamSummaryPolicyContext, 'attributeStrokeSources' | 'strokeRecordingEdited' | 'refreshGeneratedSources' | 'omittedStrokeRateInputs'>, altitude?: NativeAltitudeProfile) {
     if (power || isGeneratedStat(activity, DataPowerWork.type)) {
       const activeMs = power?.timing.activeDurationMs ?? activeRecordingDurationMs(activeRecordingSegments(activity));
       const coveredMs = power?.coveredDurationMs ?? activeMs;
@@ -3576,7 +3584,10 @@ export class ActivityUtilities {
     }
     addMissingRRStats(activity);
     hydrateSummaryOnlySpeed(activity);
-    const needHeartRate = !activity.getStat(DataHeartRateAvg.type);
+
+    const needHeartRate = !activity.getStat(DataHeartRateAvg.type) ||
+      rateSources.refreshGeneratedSources?.has(DataHeartRate.type) && isGeneratedStat(activity, DataHeartRateAvg.type);
+
     const hrSummary = heart ? heartRateSummary(heart, heart.bounds, needHeartRate, needHeartRate && heart.native) : null;
     const speedSummary = speed ? nativeSpeedSummary(speed, speed.bounds, !activity.getStat(DataSpeedAvg.type) || isGeneratedStat(activity, DataSpeedAvg.type)) : null;
 
@@ -3589,6 +3600,7 @@ export class ActivityUtilities {
       activityType: activity.type,
       target: activity,
       ...rateSources,
+      strokeMeanSource: strokeMeanRecording(activity),
       readStream: streamType => {
         const stream = activity.getAllStreams().find(item => item.type === streamType);
 

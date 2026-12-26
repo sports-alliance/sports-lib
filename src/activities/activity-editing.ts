@@ -1891,6 +1891,21 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
   }
 }
 
+/** Only an explicit recalculation without pending recording or timing edits
+ * requests a fresh comparison of all available generated summaries. */
+export function recalculateActivity(activity: ActivityInterface, calculate: () => void): void {
+  atomicActivityEdit(activity, () => {
+    if (!states.get(activity)?.changed.size && !hasStaleCalculations(activity))
+      currentEdit()!.refreshGeneratedSummaries = true;
+  }, calculate);
+}
+
+export function refreshesGeneratedSummaries(activity: ActivityInterface): boolean {
+  const edit = currentEdit();
+
+  return edit?.activity === activity && edit.recalculating && edit.refreshGeneratedSummaries === true;
+}
+
 /** Record an explicit calculation instruction without changing measurements or timer ownership. */
 export function confirmPaceExclusions(activity: ActivityInterface, ranges: readonly ConfirmedPaceExclusion[]): void {
   const apply = () => {

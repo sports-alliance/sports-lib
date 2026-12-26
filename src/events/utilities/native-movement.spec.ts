@@ -1,5 +1,7 @@
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPace } from '../../data/data.pace';
+import { DataPaceAvg } from '../../data/data.pace-avg';
+import { DataPaceMax } from '../../data/data.pace-max';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataHeartRateMax } from '../../data/data.heart-rate-max';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
@@ -36,6 +38,7 @@ import { nativeSpeedRecording, nativeSpeedSummary } from './native-speed';
 import { nativeCumulativeDistance, nativeGeographicDistance } from './native-movement';
 import { nativeMovementClockIssues } from './native-movement-clock';
 import type { ActivityInterface } from '../../activities/activity.interface';
+import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/native-stream';
 
 const longitudeForMeters = (meters: number) => meters * 180 / (6378137 * Math.PI);
@@ -4291,4 +4294,66 @@ it.each([DataDistance.type, DataSpeed.type, DataGNSSDistance.type])('retires the
   const before = retained.toJSON();
   expect(() => retained.transferStreamsFrom(select(make(DataSpeed.type, true)))).toThrow('requires the original native');
   expect(retained.toJSON()).toEqual(before);
+});
+
+it.each([true, false])('refreshes historical generated speed only on a complete deliberate calculation (generated mean %s)', generated => {
+  const source = activity(3000), types = [DataSpeedAvg.type, DataSpeedMin.type, DataPaceAvg.type, DataPaceMax.type];
+
+  source.addStat(new DataTimerTime(3));
+  source.addStat(new DataDistance(0));
+  source.addLap(new Lap(new Date(0), new Date(3000), 1, LapTypes.Manual));
+  source.addStream(Stream.fromSamples(DataSpeed.type, [0, -1, 4].map((value, index) => ({
+    time: index * 1000, value, evidence: { interval: { direction: 'starting', durationMs: 1000 } }
+  }))));
+  source.addStream(Stream.fromSamples(DataHeartRate.type, [110, 125, 140].map((value, index) => ({ time: index * 1000, value, id: index }))));
+  source.recalculate();
+  source.setCalculationEvidence();
+
+  const wire = source.toJSON(), oldValues = [1, -1, 1000, -1000];
+
+  for (const [stats, metadata] of [[wire.stats, wire.recording!], [wire.laps[0].stats, wire.laps[0]]] as const) {
+    for (const [index, type] of types.entries()) stats[type] = oldValues[index];
+
+    metadata.nonFiniteStats = metadata.nonFiniteStats?.filter(stat => stat.type !== DataPaceMax.type);
+
+    if (!generated) metadata.generatedStatTypes = metadata.generatedStatTypes?.filter(type => type !== DataSpeedAvg.type);
+  }
+
+  const read = (selected?: boolean) => EventImporterJSON.getActivityFromJSON(wire,
+    new ActivityParsingOptions({ generateUnitStreams: false, ...(selected && { streams: { includeTypes: [DataHeartRate.type] } }) }));
+
+  const values = (a: ActivityInterface) => [a, ...a.getLaps()].map(row => types.map(type => row.getStat(type)?.getValue()));
+
+  const edit = (a: ActivityInterface) => {
+    const stream = a.getStream(DataHeartRate.type);
+
+    if (!isNativeStream(stream) || !stream.updateSample) throw new Error('Expected editable native heart rate');
+    stream.updateSample(stream.getSamples()[1].id, 135);
+  };
+
+  for (const stage of ['held', 'coordinated', 'detached']) {
+    const a = read(stage === 'detached');
+
+    expect(values(a)).toEqual([oldValues, oldValues]);
+
+    if (stage === 'coordinated') a.editAndRecalculate!(() => edit(a));
+    else {
+      if (stage === 'held') edit(a);
+
+      a.recalculate?.();
+    }
+
+    expect(values(a)).toEqual([oldValues, oldValues]);
+    expect(values(EventImporterJSON.getActivityFromJSON(a.toJSON()))).toEqual(values(a));
+  }
+
+  const refreshed = read();
+
+  refreshed.recalculate?.();
+  const expected = [generated ? 2 : 1, 0, generated ? 500 : 1000, Infinity];
+
+  expect(values(refreshed)).toEqual([expected, expected]);
+  expect(isGeneratedStat(refreshed, DataSpeedAvg.type)).toBe(generated);
+  expect(samples(refreshed, DataSpeed.type)).toEqual(samples(source, DataSpeed.type));
+  expect(values(EventImporterJSON.getActivityFromJSON(refreshed.toJSON()))).toEqual([expected, expected]);
 });

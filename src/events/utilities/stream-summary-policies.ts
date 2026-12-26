@@ -123,6 +123,7 @@ import { DataVerticalSpeed } from '../../data/data.vertical-speed';
 import { DataVerticalSpeedAvg } from '../../data/data.vertical-speed-avg';
 import { DataVerticalSpeedMax } from '../../data/data.vertical-speed-max';
 import { DataVerticalSpeedMin } from '../../data/data.vertical-speed-min';
+import { retireGeneratedSummaryDependents } from '../../activities/activity-movement-families';
 import { generatedStatOwnership, isGeneratedStat, generatedStrokeRateSource, markGeneratedStrokeRateSource, removeGeneratedStat, strokeRateFields, omittedStrokeRateSupport, storeOmittedStrokeRateSupport, type StrokeRateOmissionScope, type OmittedStrokeRateSupport } from '../../stats/generated-stat-ownership';
 import { validHorizontalSpeed } from '../../stats/speed-derived-stats';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
@@ -170,6 +171,9 @@ export interface StreamSummaryPolicyContext {
   readAverage?: (streamType: string) => IntervalMean | undefined;
   attributeStrokeSources?: boolean;
   strokeRecordingEdited?: boolean;
+  refreshGeneratedSources?: ReadonlySet<string>;
+  strokeMeanSource?: string;
+  omittedStrokeRateInputs?: readonly string[];
 }
 
 const isPositive = (value: number) => value > 0;
@@ -923,7 +927,13 @@ function nativeSummaryExtrema(policy: StreamSummaryFamilyPolicy | undefined, tim
   return extrema;
 }
 
-export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTiming>, bounds: RecordingWindow, target: StatsClassInterface, range = bounds, nativeMeanSources?: ReadonlySet<string>) {
+interface NativeSummaryOptions {
+  nativeMeanSources?: ReadonlySet<string>;
+  refreshGeneratedSources?: ReadonlySet<string>;
+}
+
+export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTiming>, bounds: RecordingWindow, target: StatsClassInterface, range = bounds,
+  { nativeMeanSources, refreshGeneratedSources }: NativeSummaryOptions = {}) {
   return new Map<string, NativeStreamSummary>([...timings].map(([type, timing]) => {
     const policy = STREAM_SUMMARY_FAMILY_POLICIES.find(family => family.sourceTypes.includes(type));
 
@@ -931,7 +941,10 @@ export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTi
 
     if (policy?.nativeWeighting === 'midpoint') return [type, nativeEnvironmentalSummary(timing, bounds, range)];
     const rounded = policy?.avg?.transform === Math.round;
-    const roundAverage = rounded && (!target.getStat(policy.avg!.target.type) || type === DataStrokeRate.type && generatedStrokeRateSource(target, DataStrokeRateAvg.type) === DataCadence.type);
+
+    const roundAverage = rounded && (!target.getStat(policy.avg!.target.type) || refreshGeneratedSources?.has(type) && isGeneratedStat(target, policy.avg!.target.type) ||
+      type === DataStrokeRate.type && generatedStrokeRateSource(target, DataStrokeRateAvg.type) === DataCadence.type);
+
     const retainIntegral = !!nativeMeanSources?.has(type) && policy?.nativeWeighting === 'forward';
     const mean = nativeIntervalSummary(timing.intervals, range, policy?.avg?.isValueValid, roundAverage, retainIntegral);
     const extrema = nativeSummaryExtrema(policy, timing, bounds, range, mean.extrema);
@@ -1013,30 +1026,46 @@ function rateFieldValues(policy: StreamSummaryFamilyPolicy, timing: NativeMeasur
 }
 
 function deriveAggregate(
-  target: StatsClassInterface,
+  context: StreamSummaryPolicyContext,
+  source: string,
   values: readonly (number | null)[],
   policy: StreamSummaryAggregatePolicy | undefined,
   aggregate: 'min' | 'max' | 'avg',
-  intervalMean?: IntervalMean,
-  attributeStroke = false,
-  strokeRecordingEdited = false
+  intervalMean?: IntervalMean
 ): void {
   if (!policy) return;
-  const field = policy.target.type;
-  const replaceCadence = strokeRecordingEdited && generatedStrokeRateSource(target, field) === 'Cadence';
+  const { target } = context, field = policy.target.type;
+  const current = target.getStat(field);
+  const attributed = generatedStrokeRateSource(target, field);
+  const owner = attributed ?? (field === DataStrokeRateAvg.type ? context.strokeMeanSource : undefined);
+  const replaceCadence = source === DataStrokeRate.type && context.strokeRecordingEdited && attributed === DataCadence.type;
+  const omittedRate = strokeRateFields.includes(field) && !!context.omittedStrokeRateInputs?.length;
 
-  if (target.getStat(field) && !replaceCadence) return;
+  const refresh = context.refreshGeneratedSources?.has(source) && isGeneratedStat(target, field) && !generatedStatOwnership(target)?.get(field)?.method &&
+    (owner === undefined || owner === source) && (!omittedRate || owner !== undefined);
+
+  if (current && !replaceCadence && !refresh) return;
   const value = summaryAggregateValue(policy, aggregate, values, intervalMean);
 
-  if (value === undefined) return;
+  if (value === undefined) {
+    if (refresh && !omittedRate) {
+      removeGeneratedStat(target, field);
+      retireGeneratedSummaryDependents(target, field);
+    }
+
+    return;
+  }
+
+  if (!replaceCadence && current && Object.is(current.getValue(), value)) return;
 
   if (replaceCadence) removeGeneratedStat(target, field);
   target.addStat(new policy.target(value));
 
-  if (attributeStroke || replaceCadence) markGeneratedStrokeRateSource(target, field, 'Stroke Rate');
+  if (source === DataStrokeRate.type && (context.attributeStrokeSources || replaceCadence)) markGeneratedStrokeRateSource(target, field, 'Stroke Rate');
 }
 
-/** Fill missing canonical min/max/average stats using the registered stream policies. */
+/** Fill missing canonical summaries and refresh generated results from
+ * their available original recording during explicit recalculation. */
 export function addMissingStreamSummaryStats(context: StreamSummaryPolicyContext): void {
   STREAM_SUMMARY_FAMILY_POLICIES.forEach(policy => {
     if (policy.isActivityTypeEligible && !policy.isActivityTypeEligible(context.activityType)) {
@@ -1052,21 +1081,11 @@ export function addMissingStreamSummaryStats(context: StreamSummaryPolicyContext
         break;
       }
     }
-    if (!values) {
-      return;
-    }
 
-    const attributeStroke = selectedType === DataStrokeRate.type && context.attributeStrokeSources;
-    const editedStroke = selectedType === DataStrokeRate.type && context.strokeRecordingEdited;
-    deriveAggregate(context.target, values, policy.min, 'min', undefined, attributeStroke, editedStroke);
-    deriveAggregate(context.target, values, policy.max, 'max', undefined, attributeStroke, editedStroke);
-    deriveAggregate(
-      context.target,
-      values,
-      policy.avg,
-      'avg',
-      selectedType ? context.readAverage?.(selectedType) : undefined,
-      attributeStroke, editedStroke
-    );
+    if (!values || selectedType === undefined) return;
+
+    deriveAggregate(context, selectedType, values, policy.min, 'min');
+    deriveAggregate(context, selectedType, values, policy.max, 'max');
+    deriveAggregate(context, selectedType, values, policy.avg, 'avg', context.readAverage?.(selectedType));
   });
 }

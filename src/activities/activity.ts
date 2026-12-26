@@ -46,7 +46,7 @@ import { DataIBI } from '../data/data.ibi';
 import { retireWithdrawnSummaryDependents } from './activity-movement-families';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, pendingLapRecordingBounds, pendingAggregationSupport, currentPowerRollingTails, retirePowerBalanceSource, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents, appliedAggregationBounds, recordRetainedEvidenceSupport } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, recalculateActivity, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, pendingLapRecordingBounds, pendingAggregationSupport, currentPowerRollingTails, retirePowerBalanceSource, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents, appliedAggregationBounds, recordRetainedEvidenceSupport } from './activity-editing';
 import { currentEdit, assertActivityEditOwner, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -332,7 +332,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
   /** Recalculate existing compatibility results and the attached event summary. */
   recalculate(): this {
-    atomicActivityEdit(this, () => undefined, () => this.recalculateEditedActivity());
+    recalculateActivity(this, () => this.recalculateEditedActivity());
 
     return this;
   }

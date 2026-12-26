@@ -287,3 +287,23 @@ it.each(['start', 'end'] as const)('does not revive a replaced precise %s after 
     expect(EventImporterJSON.getActivityFromJSON(target.toJSON()).toJSON().laps[0].recordingBounds).toEqual(expected);
   }
 });
+
+it.each([true, false])('requalifies a saved generated lap mean from its original recording (%s)', generated => {
+  const activity = regularFixture('Temperature'), wire = activity.toJSON();
+
+  wire.laps[0].stats[DataTemperatureAvg.type] = 3;
+  wire.laps[0].stats[DataTemperatureMin.type] = 2;
+
+  if (!generated) wire.laps[0].generatedStatTypes = wire.laps[0].generatedStatTypes?.filter(type => type !== DataTemperatureAvg.type);
+  const reopened = EventImporterJSON.getActivityFromJSON(wire);
+  const row = reopened.getLaps()[0];
+
+  expect(row.getStat(DataTemperatureAvg.type)?.getValue()).toBe(3);
+  expect(row.getStat(DataTemperatureMin.type)?.getValue()).toBe(2);
+
+  reopened.recalculate?.();
+  expect(row.getStat(DataTemperatureAvg.type)?.getValue()).toBe(generated ? 4 : 3);
+  expect(isGeneratedStat(row, DataTemperatureAvg.type)).toBe(generated);
+  expect(row.getStat(DataTemperatureMin.type)?.getValue()).toBe(4);
+  expect(row.getStat(DataTemperatureMax.type)?.getValue()).toBe(4);
+});

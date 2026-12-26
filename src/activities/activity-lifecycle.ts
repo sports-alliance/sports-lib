@@ -7,7 +7,7 @@ import type { DataInterface } from '../data/data.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
 import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, recordTransferredMovementSupport, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput, pendingUnitConversions } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, retainedPreciseDateWindow, restoreAppliedDateWindow, type ActivityRecordingTimeline } from './activity-recording-timeline';
-import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
+import { measurementGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
@@ -410,16 +410,8 @@ function cropStreams(activity: ActivityInterface, originals: readonly StreamInte
   const aligned = originals.map(stream => {
     if (precise || isRawIBI(stream)) return transformRecording(stream, transform, size, timeProjectionEnd(duration), undefined, boundaries?.get(stream.type));
     const values = measurementGrid(activity, stream, startDate, endDate);
-    const evidence = stream.getIntervalSupport?.();
 
-    const durations = evidence && rangeActivityGrid(evidence.durations, activity.startDate, startDate, endDate).map((value, index) => {
-      if (value === null) return null;
-      const left = evidence.direction === 'ending' ? index - value : index;
-
-      return left >= 0 && left + value < values.length ? value : null;
-    });
-
-    return transformRecording(stream, transform, size, timeProjectionEnd(duration), { values, support: evidence && { direction: evidence.direction, durations: durations! } });
+    return transformRecording(stream, transform, size, timeProjectionEnd(duration), values);
   });
 
   return reprojectGeneratedUnits(activity, originals, aligned);

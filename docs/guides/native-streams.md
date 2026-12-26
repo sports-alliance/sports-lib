@@ -145,7 +145,7 @@ The native calculation engine and versioned persistence remain subsequent milest
 ### Cropping, cloning, merging and transfer
 
 `ActivityUtilities.cropTime(activity, startDate, endDate)` retains the historical inclusive one-second convention. A fractional
-start advances to the first retained grid slot. This operation keeps the legacy display projection, projects complete native interval weights when the original has no legacy weight vector, and invalidates generated
+start advances to the first retained grid slot. This operation keeps the legacy display projection, projects complete interval weights from the retained original observations, omits clipped compatibility weights, and invalidates generated
 results when necessary. Independent historical summaries are still available to the caller for the legacy crop path. Native metadata identifies unchanged former-window timing summaries and retains the reconciled active duration of the current window, including located pauses. Newly supplied timer or pause evidence remains authoritative for reconciliation.
 
 ```typescript

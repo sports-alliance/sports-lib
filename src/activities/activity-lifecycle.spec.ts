@@ -167,6 +167,36 @@ it.each(['starting', 'ending'] as const)('retains explicit native %s interval we
   }
 });
 
+it.each(['starting', 'ending'] as const)('projects complete %s weights on repeated legacy crops from native and authored grids', direction => {
+  for (const end of [4250, 6000]) for (const authored of [false, true]) {
+    const source = activity(0, 6000);
+    const values = Array.from({ length: 7 }, (_, index) => 3 + index);
+    source.addStream(authored ? new Stream('Speed', values, { direction,
+      durations: values.map((_, index) => index === (direction === 'starting' ? 6 : 0) ? null : 1) }) :
+      Stream.fromSamples('Speed', Array.from({ length: 6 }, (_, id) => ({ id,
+        time: (id + Number(direction === 'ending')) * 1000, value: 3 + id, evidence: { interval: { direction, durationMs: 1000 } } }))));
+    const direct = source.clone();
+    ActivityUtilities.cropTime(direct, new Date(2000), new Date(end));
+    ActivityUtilities.cropTime(source, new Date(1), new Date(end));
+
+    for (const repeated of [source, source.clone(), EventImporterJSON.getActivityFromJSON(source.toJSON())]) {
+      ActivityUtilities.cropTime(repeated, new Date(2000), new Date(end));
+      const expected = native(direct, 'Speed'), stream = native(repeated, 'Speed');
+
+      const weights = end === 4250 ? (direction === 'starting' ? [1, 1, null, null] : [null, 1, 1, null]) :
+        direction === 'starting' ? [1, 1, 1, 1, null] : [null, 1, 1, 1, 1];
+
+      expect(stream.getIntervalSupport?.()).toEqual({ direction, durations: weights });
+      expect(stream.getIntervalSupport?.()).toEqual(expected.getIntervalSupport?.());
+      expect(stream.getSamples()).toEqual(expected.getSamples());
+      expect(stream.getData()).toEqual(expected.getData());
+      const reopened = native(EventImporterJSON.getActivityFromJSON(repeated.toJSON()), 'Speed');
+      expect(reopened.getSamples()).toEqual(stream.getSamples());
+      expect(reopened.getIntervalSupport?.()).toEqual(stream.getIntervalSupport?.());
+    }
+  }
+});
+
 it('owns independently cloned summaries, raw beats, interval evidence, filters and event membership', () => {
   const source = activity();
   source.setID('source');

@@ -121,7 +121,7 @@ export function compatibilityCell(time: number, validity: SampleValidity, projec
 /** A parallel legacy weight vector is eligible only when its native positions are
  * unambiguous exact grid cells. Fractional or tied cells retain their native support. */
 export function projectIntervalSupport(samples: readonly NativeSample[], length: number, projectionEnd?: number,
-  preferredDirection?: StreamIntervalSupport['direction']): StreamIntervalSupport | undefined {
+  preferredDirection?: StreamIntervalSupport['direction'], legacyCrop = false): StreamIntervalSupport | undefined {
   const direction = preferredDirection ?? samples.find(sample => sample.evidence?.interval)?.evidence?.interval?.direction;
 
   if (!direction || length > 10000000) return undefined;
@@ -143,6 +143,8 @@ export function projectIntervalSupport(samples: readonly NativeSample[], length:
 
     if (interval.direction !== direction) return undefined;
     const support = interval.support;
+
+    if (legacyCrop && support && support.endOffsetMs - support.startOffsetMs < interval.durationMs) continue;
     const duration = support ? (support.endOffsetMs - support.startOffsetMs) / 1000 : interval.durationMs / 1000;
     const anchored = !support || (direction === 'ending' ? support.endOffsetMs === 0 : support.startOffsetMs === 0);
 

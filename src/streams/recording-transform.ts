@@ -5,7 +5,7 @@ import { DataIBI } from '../data/data.ibi';
 import { isLengthDerivedSample } from './pool-length-projection';
 import { IBIStream } from './ibi-stream';
 import { isOriginalSampleOrigin, rememberRecordingBreak, type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
-import { Stream, StreamIntervalSupport } from './stream';
+import { Stream } from './stream';
 import { rebaseCounterSections, rebaseUnsegmentedCounter } from './counter-rebase';
 import { projectIntervalSupport } from './stream-internal';
 import type { StreamInterface } from './stream.interface';
@@ -275,7 +275,7 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
 
 /** Produce independent recordings before making any activity membership changes. */
 export function transformRecording(stream: StreamInterface, transform: RecordingTransform, length: number, projectionEnd: number,
-  legacy?: { values: readonly (number | null)[]; support?: StreamIntervalSupport }, movementCrop?: MovementCrop): StreamInterface {
+  legacy?: readonly (number | null)[], movementCrop?: MovementCrop): StreamInterface {
   if (!transform.window && !transform.targetBounds && transform.shift === 0 && !legacy) return cloneRecording(stream);
   const source = isRawIBI(stream) ? nativeIBI(stream) : isNativeStream(stream) ? stream : new Stream(stream.type, recordedGrid(stream), legacyIntervalSupport(stream));
   const factory = isInternalStream(source) ? source : new Stream(stream.type);
@@ -286,7 +286,7 @@ export function transformRecording(stream: StreamInterface, transform: Recording
   const samples = transformSamples(stream.type, movement, intersectRecordingWindow(source.getNativeTimingEvidence(), transform), { movement: movementCrop, sourceSamples: originals, sourceTiming: source.getNativeTimingEvidence(), targetTiming: timing });
 
   if (isRawIBI(stream)) return IBIStream.fromRetainedBeats(factory, samples, timing);
-  let projection = legacy?.values, support = legacy?.support;
+  let projection = legacy;
   let legacyProjection = !!legacy;
 
   if (!legacy && !transform.window && transform.shift % 1000 === 0) {
@@ -304,15 +304,11 @@ export function transformRecording(stream: StreamInterface, transform: Recording
 
     projection = shiftGrid(unfilledGrid(stream));
 
-    if (isInternalStream(stream) && stream.hasLegacyIntervalProjection()) {
-      legacyProjection = true;
-      const original = stream.getUnfilteredIntervalSupport();
-
-      if (original) support = { direction: original.direction, durations: shiftGrid(original.durations) };
-    }
+    if (isInternalStream(stream) && stream.hasLegacyIntervalProjection()) legacyProjection = true;
   }
 
-  const result = factory.createLifecycleRecording(samples, timing, length, projection, support ?? projectIntervalSupport(samples, length, projectionEnd), projectionEnd, legacyProjection);
+  const support = projectIntervalSupport(samples, length, projectionEnd, undefined, legacyProjection);
+  const result = factory.createLifecycleRecording(samples, timing, length, projection, support, projectionEnd, legacyProjection);
 
   if (!legacy) result.reprojectHeartRateZero();
   const closingPoints = factory.getClosingDisplayPoints();

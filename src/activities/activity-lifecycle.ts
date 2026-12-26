@@ -676,6 +676,16 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
     // moving duration must not require its source during this replacement.
     if (whole) removeGeneratedStat(target, DataMovingTime.type);
     replaceActivityStreams(target, streams);
+
+    // Both transfer modes replace all recording streams. The donor's known
+    // selection scope remains relevant to conversions with omitted inputs;
+    // keep the receiving calculation options independently owned.
+    const sourceScope = source.parseOptions.streams.includeTypes;
+
+    if (sourceScope?.length || target.parseOptions.streams.includeTypes?.length) target.parseOptions = new ActivityParsingOptions({
+      ...target.parseOptions, streams: { ...target.parseOptions.streams, includeTypes: sourceScope }
+    });
+
     evidence.retireTransferred(target, geographicSupport);
 
     if (events) {

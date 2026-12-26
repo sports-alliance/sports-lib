@@ -96,12 +96,7 @@ it.each(families)('restores earlier owned %s unit grids when their matching orig
       const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(json)), options);
       const reopened = EventImporterJSON.getActivityFromJSON(restored.toJSON());
 
-      if (select?.includes(paceUnit)) {
-        const associations = restored.toJSON().recording?.unitConversionParents;
-
-        if (competing) expect(associations).toBeUndefined();
-        else expect(associations).toContainEqual({ type: paceUnit, parent: rate });
-      }
+      if (select?.includes(paceUnit)) expect(restored.toJSON().recording?.unitConversionParents).toBeUndefined();
 
       for (const result of [restored, reopened]) {
         if (!select) {
@@ -193,6 +188,48 @@ it.each([false, true])('preserves a formerly filtered pace conversion through a 
   expect(restored.getStream(DataPace.type).getData()).toEqual([250, 600, Infinity, 500]);
   expect(restored.getStream(type).getData()).toEqual(expected);
   expect(reopened.getStream(type).getData()).toEqual(expected);
+});
+
+it.each([{ includeTypes: undefined }, { includeTypes: [] }, { includeTypes: [DataSpeed.type, DataPace.type, DataPaceMinutesPerMile.type] }])('keeps ordinary unit generation consistent after changing sports with saved selection $includeTypes', ({ includeTypes }) => {
+  const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  activity.addStream(new Stream(DataSpeed.type, [3, 2, 0, 4]));
+  activity.recalculate();
+  const options = includeTypes ? new ActivityParsingOptions({ streams: { includeTypes } }) : undefined;
+  const reopened = EventImporterJSON.getActivityFromJSON(activity.toJSON(), options);
+  const results = [activity, activity.clone(), reopened, EventImporterJSON.getActivityFromJSON(reopened.toJSON(), options)];
+  const type = DataPaceMinutesPerMile.type;
+
+  for (const result of results) {
+    if (!(result instanceof Activity)) throw new Error('Expected native activity');
+    expect(result.toJSON().recording?.unitConversionParents).toBeUndefined();
+    result.type = ActivityTypes.Cycling;
+    result.recalculate();
+    result.editAndRecalculate(() => result.replaceStreamData(DataPace.type, [201, 212, 223, 234]));
+    expect(result.toJSON().recording?.unitConversionParents).toContainEqual({ type, parent: DataPace.type });
+    expect(result.getStream(type).getData()).toEqual(activity.getStream(type).getData());
+  }
+});
+
+it.each(['relative', { offsetMs: 1000 }] as const)('transfers the original narrowed unit scope (%s)', alignment => {
+  const donor = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  const pace = new Stream(DataPace.type, [250, 600, Infinity, 500]);
+  pace.useFilter({ filterData: values => values.map(value => value === 600 ? 0 : value) });
+  donor.addStreams([new Stream(DataSpeed.type, [4, Infinity, 0, 2]), pace]);
+  donor.recalculate();
+  const type = DataPaceMinutesPerMile.type;
+  const selected = EventImporterJSON.getActivityFromJSON(donor.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type, type] } }));
+  const receiverOptions = new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes: [DataPace.type] } });
+  const receiver = new Activity(new Date(30000), new Date(alignment === 'relative' ? 34000 : 36000), ActivityTypes.Cycling, new Creator('Synthetic'), receiverOptions);
+  receiver.transferStreamsFrom(selected, { alignment });
+  const before = receiver.getStream(type).getData().slice();
+  const restored = EventImporterJSON.getActivityFromJSON(receiver.toJSON());
+
+  expect(receiverOptions.streams.includeTypes).toEqual([DataPace.type]);
+  expect(receiver.parseOptions.streams.includeTypes).toEqual([DataSpeed.type, type]);
+  expect(receiver.parseOptions.generateUnitStreams).toBe(false);
+  expect(restored.toJSON().recording?.unitConversionParents).toBeUndefined();
+  expect(restored.getStream(type).getData()).toEqual(before);
+  expect(EventImporterJSON.getActivityFromJSON(restored.toJSON()).getStream(type).getData()).toEqual(before);
 });
 
 it('does not acquire an alternative parent by resaving a coincident filtered conversion', () => {

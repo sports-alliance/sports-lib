@@ -372,17 +372,7 @@ function originalUnitSources(streams: readonly StreamInterface[], candidates: re
     return parents.some(type => !originalTypes.has(type)) || parents.some(type => withClosings.has(type));
   });
 
-  return { originals, originalTypes, eligible };
-}
-
-function assignSoleUnitParents(matches: Map<string, string | undefined>, originalTypes: ReadonlySet<string>): Map<string, string | undefined> {
-  for (const [type, parent] of matches) if (!parent) {
-    const sole = competingUnitParents(type).find(candidate => originalTypes.has(candidate));
-
-    if (sole) matches.set(type, sole);
-  }
-
-  return matches;
+  return { originals, eligible };
 }
 
 /** Prove retained current conversions from original sources before pruning or
@@ -390,10 +380,9 @@ function assignSoleUnitParents(matches: Map<string, string | undefined>, origina
 export function matchingOriginalUnitConversions(streams: readonly StreamInterface[], activityType: ActivityTypes,
   candidates: readonly StreamInterface[], generatedTypes: ReadonlySet<string>, selectedTypes?: ReadonlySet<string>): Map<string, string | undefined> {
   if (!candidates.length) return new Map();
-  const { originals, originalTypes, eligible } = originalUnitSources(streams, candidates, generatedTypes, selectedTypes);
-  const matches = matchingUnitProjections(streams, originals, activityType, eligible, convertedStream);
+  const { originals, eligible } = originalUnitSources(streams, candidates, generatedTypes, selectedTypes);
 
-  return assignSoleUnitParents(matches, originalTypes);
+  return matchingUnitProjections(streams, originals, activityType, eligible, convertedStream);
 }
 
 /** Recover earlier generated horizontal conversions only when the entire
@@ -402,7 +391,7 @@ export function matchingOriginalUnitConversions(streams: readonly StreamInterfac
 export function historicalHorizontalUnitReplacements(streams: readonly StreamInterface[], activityType: ActivityTypes,
   candidates: readonly StreamInterface[], generatedTypes: ReadonlySet<string>, selectedTypes?: ReadonlySet<string>): { previous: StreamInterface; replacement: StreamInterface }[] {
   if (!candidates.length) return [];
-  const { originals, originalTypes, eligible } = originalUnitSources(streams, candidates, generatedTypes, selectedTypes);
+  const { originals, eligible } = originalUnitSources(streams, candidates, generatedTypes, selectedTypes);
 
   if (!eligible.length) return [];
   const retained = new Set(eligible.map(stream => stream.type));
@@ -431,7 +420,7 @@ export function historicalHorizontalUnitReplacements(streams: readonly StreamInt
 
   if (!affected.size) return [];
   const possible = eligible.filter(stream => affected.has(stream.type));
-  const matches = assignSoleUnitParents(matchingUnitProjections(streams, originals, activityType, possible, historicalUnitProjection, sameHistoricalUnitProjection), originalTypes);
+  const matches = matchingUnitProjections(streams, originals, activityType, possible, historicalUnitProjection, sameHistoricalUnitProjection);
 
   if (!matches.size) return [];
 

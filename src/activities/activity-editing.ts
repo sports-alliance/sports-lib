@@ -2471,6 +2471,21 @@ function historicalAltitudeSummarySource(activity: ActivityInterface, json: Acti
   return counter && json.counterMovement?.kind === 'counter' ? 'counter' : undefined;
 }
 
+/** Older complete recordings identify an independent adjustment grade before
+ * selection can hide it. An already detached or edited document cannot infer
+ * which terrain layer supplied a historical adjustment. */
+function historicalSuppliedAdjustment(activity: ActivityInterface, json: ActivityCalculationStateJSON,
+  streams?: readonly StreamJSONInterface[]): 'supplied' | undefined {
+  if (json.stale || !streams || !json.generatedStreams.includes(DataGradeAdjustedSpeed.type) ||
+    json.generatedStreams.includes(DataGradeSmooth.type)) return undefined;
+  const required = [DataSpeed.type, DataGradeSmooth.type, DataGradeAdjustedSpeed.type];
+  const scope = activity.parseOptions.streams.includeTypes;
+
+  if (scope?.length && required.some(type => !scope.includes(type))) return undefined;
+
+  return required.every(type => streams.some(stream => stream.role === undefined && stream.type === type)) ? 'supplied' : undefined;
+}
+
 export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): PowerIntervals | undefined {
   const fieldSources = new Set<string>();
 
@@ -2545,7 +2560,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   if (json.gradeAdjustmentSource !== undefined) {
     if (!json.generatedStreams.some(isGradeAdjustedOutput) && !hasRecordingDerivedAdjustment(activity, owner)) throw new RangeError('Invalid native grade adjustment source');
     owner.gradeAdjustmentSource = json.gradeAdjustmentSource;
-  }
+  } else owner.gradeAdjustmentSource = historicalSuppliedAdjustment(activity, json, streams);
 
   const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams ?? [], json.counterMovement, new Set(json.generatedStreams), streams === undefined);
 

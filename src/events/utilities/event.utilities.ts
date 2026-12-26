@@ -75,7 +75,7 @@ export class EventUtilities {
    *   from streams (for example, Average Speed from speed stream mean, Ascent from altitude gain).
    *
    * Distance behavior:
-   * - Generated event distance is rebuilt from activities during event summarization.
+   * - Generated event distance requires a complete finite nonnegative total from the activities.
    * - Activity distance is recomputed only when missing or equal to zero (in activity generation path).
    */
   public static reGenerateStatsForEvent(event: EventInterface) {

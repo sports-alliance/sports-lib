@@ -241,7 +241,9 @@ review Help and the safe numeric projection. No package publication, production 
 
 `EventUtilities.reGenerateStatsForEvent` independently sums `Timer time` and `Elapsed time` when every leg supplies a
 finite nonnegative value for that clock. Zero is valid. A missing or invalid child value leaves a generated parent clock
-unavailable; wall-clock dates and other clocks are not substitutes. Child timing and rests are unchanged.
+unavailable; wall-clock dates and other clocks are not substitutes. A generated multisport distance likewise requires an
+eligible finite nonnegative distance from every contributing leg. A supplied total retains its existing authority. Child
+timing and rests are unchanged.
 
 Event regeneration refreshes library-generated summaries and fills missing eligible siblings independently. Independently
 supplied event summaries, including zero and same-valued caller replacements, retain their authority. The same rule applies
@@ -1583,7 +1585,7 @@ SWOLF uses `Average Stroke Rate`; the naming change does not alter the calculati
 
 - Single-activity event: copies activity stats directly to event stats.
 - Multi-activity event:
-  - Sums duration, pause, distance, ascent, descent, energy.
+  - Sums duration, pause, distance, ascent, descent, energy; generated distance requires complete nonnegative leg totals.
   - Aggregates zone durations by summation.
   - Averages many average-like stats using iterative pairwise averaging.
   - Keeps cadence and stroke-rate min/avg/max families separate.

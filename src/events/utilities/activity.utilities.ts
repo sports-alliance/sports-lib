@@ -1308,7 +1308,15 @@ export class ActivityUtilities {
     return movement;
   }
 
-  /** Aggregates child summaries; timer/elapsed/moving totals require finite nonnegative values on every leg.
+  private static completeNonnegativeTotal(values: readonly unknown[]): number | undefined {
+    if (!values.length || !values.every((value): value is number => Number.isFinite(value) && Number(value) >= 0))
+      return undefined;
+    const total = values.reduce((sum, value) => sum + value, 0);
+
+    return Number.isFinite(total) ? total : undefined;
+  }
+
+  /** Aggregates child summaries; distance and timer/elapsed/moving totals require finite nonnegative values on every leg.
    * Average power and W/kg weight valid leg means by timer duration (legacy Duration when no timer exists).
    * A power-bearing leg with unknown timing makes that average unavailable; absent power is never zero.
    */
@@ -1332,7 +1340,6 @@ export class ActivityUtilities {
     let ascent = 0;
     let descent = 0;
     let energy = 0;
-    let distance = 0;
     let pauseTime = 0;
     let averageHeartRate = 0;
     let averagePowerNormalized = 0;
@@ -1378,14 +1385,9 @@ export class ActivityUtilities {
 
     // Keep independent clocks independent: never substitute elapsed time or dates for a missing timer.
     for (const TimeData of [DataTimerTime, DataElapsedTime]) {
-      const values = activities.map(activity => activity.getStat(TimeData.type)?.getValue());
-      if (
-        activities.length > 0 &&
-        values.every((value): value is number => typeof value === 'number' && Number.isFinite(value) && value >= 0)
-      ) {
-        const total = values.reduce((sum, value) => sum + value, 0);
-        if (Number.isFinite(total)) stats.push(new TimeData(total));
-      }
+      const total = this.completeNonnegativeTotal(activities.map(activity => activity.getStat(TimeData.type)?.getValue()));
+
+      if (total !== undefined) stats.push(new TimeData(total));
     }
 
     // Sum pause time
@@ -1395,11 +1397,10 @@ export class ActivityUtilities {
       stats.push(new DataPause(pauseTime));
     }
 
-    // Sum Distance
-    activities.forEach(activity => {
-      distance += activity.getDistance().getValue();
-    });
-    stats.push(new DataDistance(distance));
+    // A missing leg distance cannot establish a total for the whole event.
+    const distance = this.completeNonnegativeTotal(activities.map(activity => activity.getDistance()?.getValue()));
+
+    if (distance !== undefined) stats.push(new DataDistance(distance));
 
     // Sum ascent
     if (terrainSummaryActivities.length > 0) {

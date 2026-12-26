@@ -6,9 +6,12 @@ import { DataDuration } from '../../data/data.duration';
 import { DataElapsedTime } from '../../data/data.elapsed-time';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { Event } from '../event';
+import type { EventInterface } from '../event.interface';
 import { FileType } from '../adapters/file-type.enum';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { EventUtilities } from './event.utilities';
+import { Stream } from '../../streams/stream';
+import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 
 function workout() {
   const event = new Event('Synthetic multisport', new Date(0), new Date(100000), FileType.FIT);
@@ -56,5 +59,64 @@ describe('complete event timer and elapsed summaries', () => {
     event.getActivities().forEach(activity => activity.addStat(new DataTimerTime(Number.MAX_VALUE)));
     EventUtilities.reGenerateStatsForEvent(event);
     expect(event.getStat(DataTimerTime.type)).toBeUndefined();
+  });
+});
+
+describe('complete event distance summaries', () => {
+  it.each([undefined, -1])('withdraws an incomplete generated distance and preserves a supplied total (%p)', value => {
+    let event: EventInterface = workout();
+    event.getFirstActivity().setDistance(new DataDistance(2));
+    event.getLastActivity().setDistance(new DataDistance(3));
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getDistance()?.getValue()).toBe(5);
+    expect(isGeneratedStat(event, DataDistance.type)).toBe(true);
+    event.getFirstActivity().removeStat(DataDistance.type);
+
+    if (value !== undefined) event.getFirstActivity().setDistance(new DataDistance(value));
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getDistance()).toBeUndefined();
+    expect(event.getStat(DataTimerTime.type)?.getValue()).toBe(30);
+    const supplied = new DataDistance(0);
+    event.setDistance(supplied);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getDistance()).toBe(supplied);
+    expect(isGeneratedStat(event, DataDistance.type)).toBe(false);
+    event = EventImporterJSON.getEventFromJSON(event.toJSON());
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getDistance()?.getValue()).toBe(0);
+    event.removeStat(DataDistance.type);
+    event.getFirstActivity().setDistance(new DataDistance(0));
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getDistance()?.getValue()).toBe(3);
+    expect(isGeneratedStat(event, DataDistance.type)).toBe(true);
+  });
+
+  it('withholds an overflowing distance total', () => {
+    const event = workout();
+    event.getActivities().forEach(activity => activity.setDistance(new DataDistance(Number.MAX_VALUE)));
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getDistance()).toBeUndefined();
+    expect(event.getStat(DataTimerTime.type)?.getValue()).toBe(30);
+  });
+
+  it('regenerates a legacy event with raw streams but no leg summaries without manufacturing distance', () => {
+    const event = new Event('Synthetic legacy event', new Date(0), new Date(6000), FileType.FIT);
+
+    for (const offset of [0, 3000]) {
+      const activity = new Activity(new Date(offset), new Date(offset + 3000), ActivityTypes.Cycling, new Creator('Test'));
+      activity.addStream(new Stream('Power', [0, null, 200, 300]));
+      activity.addStream(new Stream('Heart Rate', [120, null, 125, 130]));
+      event.addActivity(activity);
+    }
+
+    const restored = EventImporterJSON.getEventFromJSON(event.toJSON({ format: 'legacy' }));
+    const before = restored.getActivities().map(activity => activity.toJSON());
+    expect(restored.getActivities().every(activity => !activity.getDistance())).toBe(true);
+    EventUtilities.reGenerateStatsForEvent(restored);
+    expect(restored.getDistance()).toBeUndefined();
+    restored.setDistance(new DataDistance(42));
+    EventUtilities.reGenerateStatsForEvent(restored);
+    expect(restored.getDistance()?.getValue()).toBe(42);
+    expect(restored.getActivities().map(activity => activity.toJSON())).toEqual(before);
   });
 });

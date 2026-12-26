@@ -96,6 +96,19 @@ describe('EventSummary', () => {
     expect(summary.getStat('Missing')).toBeUndefined();
   });
 
+  it('prefers supplied cadence over generated stroke rate for a homogeneous swimming summary', () => {
+    const json = fixture({
+      [DataActivityTypes.type]: [ActivityTypes.Swimming],
+      [DataCadenceAvg.type]: 0,
+      [DataStrokeRateAvg.type]: 35
+    });
+
+    const summary = EventSummary.fromJSON({ ...json, generatedStatTypes: [DataStrokeRateAvg.type] });
+    expect(summary.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(0);
+    expect(summary.getStat(DataCadenceAvg.type)).toBeUndefined();
+    expect(EventSummary.fromJSON(json).getStat(DataStrokeRateAvg.type)?.getValue()).toBe(35);
+  });
+
   it('retains legacy instance redirection and lazy alias identity', () => {
     const summary = EventSummary.fromJSON(fixture({ 'Stance Time': 250, heart_rate: 140 }));
     expect(summary.getStat('Ground Contact Time')?.getValue()).toBe(250);

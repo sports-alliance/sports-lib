@@ -115,6 +115,26 @@ it('preserves canonicalized supplied rate authority and a missing sibling on a s
   expect(isGeneratedStat(restored, DataStrokeRateAvg.type)).toBe(false);
 });
 
+it.each([0, 38])('prefers supplied cadence %s over generated stroke rate on native events', cadence => {
+  const event = workout(1, ActivityTypes.Swimming);
+  event.getFirstActivity().addStat(new DataStrokeRateAvg(35));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(isGeneratedStat(event, DataStrokeRateAvg.type)).toBe(true);
+  event.addStat(new DataCadenceAvg(cadence));
+  const options = new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } });
+
+  for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()), EventImporterJSON.getEventFromJSON(event.toJSON(), options)]) {
+    EventUtilities.generateStatsForAll(candidate);
+    expect(candidate.getStat(DataCadenceAvg.type)).toBeUndefined();
+    expect(candidate.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(cadence);
+    expect(isGeneratedStat(candidate, DataStrokeRateAvg.type)).toBe(false);
+    expect(candidate.getFirstActivity().getStat(DataStrokeRateAvg.type)?.getValue()).toBe(35);
+    candidate.addStat(new DataCadenceAvg(20));
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(cadence);
+  }
+});
+
 it('preserves the independent curve and refreshes the shared property after explicit withdrawal', () => {
   const event = workout(2);
   const curve = new DataPowerCurve([{ duration: new DataDuration(10), power: new DataPower(300) }]);

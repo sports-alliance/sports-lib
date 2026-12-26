@@ -221,7 +221,8 @@ export type {
 } from '../src/activities/dive-source-records';
 /**
  * Canonicalizes unambiguous activity-summary semantics: cadence-shaped stroke-rate summaries
- * become `Stroke Rate`, and homogeneous Diving-group summaries omit terrain metrics.
+ * become `Stroke Rate`, with independently supplied values preferred over generated siblings.
+ * Homogeneous Diving-group summaries omit terrain metrics.
  *
  * @category Activities and events
  */

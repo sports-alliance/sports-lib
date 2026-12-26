@@ -11,6 +11,8 @@ import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
 import { Event } from '../events/event';
+import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
+import { addGeneratedStat, isGeneratedStat } from '../stats/generated-stat-ownership';
 import { FileType } from '../events/adapters/file-type.enum';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { Lap } from '../laps/lap';
@@ -135,6 +137,23 @@ describe('activity metric semantics', () => {
     expect(activity.getAllStreams().map(stream => stream.type)).toEqual([DataStrokeRate.type]);
     expect(activity.getStream(DataStrokeRate.type).getData()).toEqual([30, 31, 32]);
     expect(activity.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(31);
+  });
+
+  it('preserves supplied activity and lap rate authority on native reopening', () => {
+    const event = new Event('Synthetic', new Date(0), new Date(2000), FileType.FIT);
+    const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Swimming, new Creator('Test'));
+    const lap = new Lap(new Date(0), new Date(2000), 1, LapTypes.Manual);
+    activity.addLap(lap);
+    event.addActivity(activity);
+    addGeneratedStat(activity, new DataStrokeRateAvg(35));
+    activity.addStat(new DataCadenceAvg(0));
+    addGeneratedStat(lap, new DataCadenceAvg(32));
+    const restored = EventImporterJSON.getEventFromJSON(event.toJSON()).getFirstActivity();
+    expect(restored.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(0);
+    expect(isGeneratedStat(restored, DataStrokeRateAvg.type)).toBe(false);
+    expect(restored.getStat(DataCadenceAvg.type)).toBeUndefined();
+    expect(restored.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(32);
+    expect(isGeneratedStat(restored.getLaps()[0], DataStrokeRateAvg.type)).toBe(true);
   });
 
   it('preserves stream order when cadence is relabeled', () => {

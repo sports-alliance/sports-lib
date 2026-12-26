@@ -48,17 +48,24 @@ const DIVING_TERRAIN_SUMMARY_DATA_TYPES = [
   DataGradeAvg.type
 ] as const;
 
+/** A supplied cadence value has priority over a generated stroke-rate sibling. */
+function preferCadenceRate(hasStrokeRate: boolean, generatedCadence: boolean, generatedStrokeRate: boolean): boolean {
+  return !hasStrokeRate || !generatedCadence && generatedStrokeRate;
+}
+
 /** Package-internal raw-stat counterpart for summary readers; constructs no metric instances. */
 export function normalizeActivityMetricSemanticsForJSONStats(
   stats: Map<string, DataJSONValue>,
-  activityTypes: readonly unknown[]
+  activityTypes: readonly unknown[],
+  generated?: ReadonlySet<string>
 ): void {
   const resolved = resolveActivityTypes(activityTypes);
   if (resolved.length === 0 || resolved.length !== activityTypes.length) return;
   if (resolved.every(type => ActivityTypesHelper.usesStrokeRate(type))) {
     CADENCE_TO_STROKE_RATE_STATS.forEach(({ source, target }) => {
       if (!stats.has(source.type)) return;
-      if (!stats.has(target.type)) stats.set(target.type, stats.get(source.type)!);
+
+      if (preferCadenceRate(stats.has(target.type), generated?.has(source.type) === true, generated?.has(target.type) === true)) stats.set(target.type, stats.get(source.type)!);
       stats.delete(source.type);
     });
   }
@@ -78,8 +85,9 @@ function normalizeStrokeRateStats(target: StatsClassInterface): void {
       return;
     }
 
-    if (!target.getStat(mapping.target.type)) {
-      const generated = isGeneratedStat(target, mapping.source.type);
+    const generated = isGeneratedStat(target, mapping.source.type);
+
+    if (preferCadenceRate(!!target.getStat(mapping.target.type), generated, isGeneratedStat(target, mapping.target.type))) {
       const replacement = new mapping.target(sourceStat.getValue());
       target.addStat(replacement);
 
@@ -97,8 +105,8 @@ function normalizeStrokeRateStats(target: StatsClassInterface): void {
  * canonical Sports Lib activity types. Homogeneous stroke-rate summaries convert cadence-shaped
  * values, while homogeneous Diving-group summaries remove terrain values that misrepresent dive
  * vertical movement. Empty, unknown, and mixed-family inputs are preserved because their
- * semantics are ambiguous. Explicit stroke-rate stats take precedence over cadence-shaped
- * compatibility values.
+ * semantics are ambiguous. Independently supplied stroke-rate stats take precedence over cadence-shaped
+ * compatibility values; independently supplied cadence replaces a generated stroke-rate sibling.
  *
  * Host applications that persist summary-only projections can call this after restoring the
  * projection and determining the activity types that contributed to it.

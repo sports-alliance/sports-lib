@@ -445,6 +445,9 @@ export class EventImporterJSON {
         });
       }
 
+      if (recording && (recording.generatedStatTypes || recording.strokeRateMethod !== undefined))
+        restoreGeneratedStatTypes(activity, (recording.generatedStatTypes ?? []).filter(type => !!activity.getStat(type)), recording.strokeRateMethod);
+
       normalizeActivityMetricSemanticsForActivity(activity);
 
       if (recording?.preparedDisplay && activity.getAllStreams().length) {
@@ -462,9 +465,6 @@ export class EventImporterJSON {
 
         if (recording.rebuildStreams?.length) withImportedSensorFillTimes(activity, () => activity.restoreStreamOrder(restoreRebuildableStreams(activity, order, selection?.importAllowSet, recording.unitConversionParents, originalStreams)));
       }
-
-      if (recording && (recording.generatedStatTypes || recording.strokeRateMethod !== undefined))
-        restoreGeneratedStatTypes(activity, (recording.generatedStatTypes ?? []).filter(type => !!activity.getStat(type)), recording.strokeRateMethod);
 
       if (recording?.powerCapacityCurve !== undefined) restorePowerCapacityCurve(activity, recording.powerCapacityCurve);
 

@@ -110,7 +110,8 @@ export class EventSummary {
     this.activityTypes = Array.isArray(storedTypes) ? (storedTypes.slice() as string[]) : embeddedTypes;
     normalizeActivityMetricSemanticsForJSONStats(
       this.rawStats,
-      embeddedTypes.length ? embeddedTypes : this.activityTypes
+      embeddedTypes.length ? embeddedTypes : this.activityTypes,
+      Array.isArray(json.generatedStatTypes) ? new Set(json.generatedStatTypes) : undefined
     );
   }
 

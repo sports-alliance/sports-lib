@@ -1973,7 +1973,7 @@ export interface ActivityCalculationStateJSON {
   counterMovement?: CounterMovementAssociation;
   /** Prior support is retained only when an unsupported direct timer mutation is pending. */
   pendingTimerSupport?: string;
-  /** Former elapsed window, only when a pending Date edit changes its bounds.
+  /** Former elapsed window and Date association of pending timer or Date edits.
    * Independent invalidation remains stale even if the Date edit is undone. */
   pendingRecordingBounds?: AppliedRecordingWindow & { independentlyStale?: true };
   /** Only otherwise eligible shifted windows of a generated normalized power. */
@@ -2056,7 +2056,7 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   if (pending !== undefined) {
     json.pendingTimerSupport = pending.key;
 
-    if (pending.knownBounds && !sameAppliedWindow(pending.bounds, appliedDateWindow(activity))) {
+    if (pending.knownBounds) {
       json.pendingRecordingBounds = { ...pending.bounds, ...(pending.bounds.dateAssociation && { dateAssociation: { ...pending.bounds.dateAssociation } }) };
       const journal = currentEdit();
 

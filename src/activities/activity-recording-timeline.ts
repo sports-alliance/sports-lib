@@ -107,13 +107,12 @@ export function setRecordingTimeline(activity: ActivityInterface, clock: Activit
   timelines.set(activity, { dateStart: +activity.startDate, dateEnd: +activity.endDate, clock: Object.freeze({ ...clock }) });
 }
 
-/** Ordinary Date-based clocks need no separate origin or absolute date witness. */
+/** Record the exact elapsed clock and the Dates to which it belongs. */
 export function appliedDateWindow(activity: ActivityInterface): AppliedRecordingWindow {
   const { start, end, originFractionMs } = recordingTimeline(activity);
   const dateStart = +activity.startDate, dateEnd = +activity.endDate;
 
-  return originFractionMs === 0 && start === 0 && end === dateEnd - dateStart ? { start, end } :
-    { start, end, dateAssociation: { dateStart, dateEnd, originFractionMs } };
+  return { start, end, dateAssociation: { dateStart, dateEnd, originFractionMs } };
 }
 
 /** The retained precise clock must project to its own original public Dates. */

@@ -1979,11 +1979,21 @@ it.each(['none', 'heart-rate', 'cadence'])('rejects malformed pending timer supp
   }
 
   for (const valid of ['0,1000;5000,10000|0|0,1000', '0,1000;5000,10000|0', '0,1000|10000|1000']) {
-    wire.recording!.calculationState!.pendingTimerSupport = valid;
+    const state = wire.recording!.calculationState!;
+    state.pendingTimerSupport = valid;
+    const applied = state.pendingRecordingBounds;
+
+    if (valid === '0,1000;5000,10000|0') {
+      // The earlier duration/endpoint-only key remains readable without a
+      // newly declared applied clock that requires the corresponding stop.
+      expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native applied recording window');
+      delete state.pendingRecordingBounds;
+    }
 
     if (proof === 'heart-rate') expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native heart-rate aggregation duration');
     else if (proof === 'cadence') expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native rate aggregation duration');
     else expect(() => EventImporterJSON.getActivityFromJSON(wire)).not.toThrow();
+    state.pendingRecordingBounds = applied;
   }
 });
 

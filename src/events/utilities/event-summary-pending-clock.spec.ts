@@ -37,7 +37,7 @@ it.each(fields)('replays the original native %s proof against its applied clock 
   const wire = source.toJSON();
 
   expect(source.hasStaleCalculations()).toBe(true);
-  expect(wire.recording?.calculationState?.pendingRecordingBounds).toEqual({ start: 0, end: 10000 });
+  expect(wire.recording?.calculationState?.pendingRecordingBounds).toEqual({ start: 0, end: 10000, dateAssociation: { dateStart: 0, dateEnd: 10000, originFractionMs: 0 } });
   expect(source.getCalculationEvidence()?.aggregations?.find(item => item.family === family)).toEqual(proof);
 
   for (const options of [undefined, selection]) {
@@ -145,6 +145,39 @@ it.each([
 
     expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Invalid recording timeline');
     source[boundary].setTime(original);
+  }
+});
+
+it.each([0, 0.125])('recovers the applied clock and freshness across a timer-first reopen with origin %s', originFractionMs => {
+  const clock = { originFractionMs, start: 0, end: originFractionMs ? 10000.375 : 10000 };
+  const source = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  setRecordingTimeline(source, clock);
+  source.setAllEvents([new DataStopEvent(8)]);
+  source.addStream(Stream.fromSamples('Temperature', [{ time: 0, value: 10, evidence: { interval: { direction: 'starting', durationMs: clock.end } } }]));
+  source.recalculate();
+  const original = source.getCalculationEvidence();
+
+  for (const independentlyStale of [false, true]) {
+    const wire = source.toJSON();
+
+    if (independentlyStale) wire.recording!.calculationState!.stale = true;
+    const first = EventImporterJSON.getActivityFromJSON(wire);
+    first.getAllEvents()[0].setValue(5);
+    const pending = first.toJSON();
+
+    expect(pending.recording?.calculationState?.pendingRecordingBounds?.independentlyStale).toBe(independentlyStale ? true : undefined);
+
+    for (const options of [undefined, selection]) {
+      const second = EventImporterJSON.getActivityFromJSON(pending, options);
+      second.endDate.setTime(6000);
+      const third = EventImporterJSON.getActivityFromJSON(second.toJSON(), options);
+      third.endDate.setTime(10000);
+      expect(recordingTimeline(third)).toEqual(clock);
+      expect(third.hasStaleCalculations?.()).toBe(true);
+      third.getAllEvents()[0].setValue(8);
+      expect(third.hasStaleCalculations?.()).toBe(independentlyStale);
+      expect(third.getCalculationEvidence?.()).toEqual(original);
+    }
   }
 });
 

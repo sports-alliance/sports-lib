@@ -315,7 +315,7 @@ import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
 import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
-import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
+import { competingRateRecordings, normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { activitySummaryStats, normalizeStrokeRateStats } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile, type StreamSummaryPolicyContext } from './stream-summary-policies';
 import { altitudeSummaryWithin, nativeAltitudeProfile, type NativeAltitudeProfile } from './native-altitude';
@@ -1050,7 +1050,7 @@ export class ActivityUtilities {
         trackActivityGeneration(activity, () => this.generateMissingStreamsAndStatsForActivityInternal(activity), () => {
           timerSupport = prepareTimerCalculation(activity);
           requirePendingPowerBalanceInputs(activity);
-          normalizeActivityMetricSemanticsForActivity(activity);
+          normalizeActivityMetricSemanticsForActivity(activity, { deferLapCadenceMean: pendingRecordingChanges(activity).has(DataStrokeRate.type) });
         })));
     });
     finishActivityCalculation(activity, timerSupport);
@@ -1085,10 +1085,10 @@ export class ActivityUtilities {
     const altitude = needAltitude ? nativeAltitudeProfile(activity, generatedSmoothAltitude, generatedMovement.distance, power?.active ?? heart?.active) : undefined;
     const nativeMeanSources = new Set(activity.getAllStreams().filter(hasNativeRecording).map(stream => stream.type));
     const activityNative = nativeSummaries(timings, clock, activity, clock, nativeMeanSources);
-    const competingRateExtrema = nativeMeanSources.has(DataCadence.type) && nativeMeanSources.has(DataStrokeRate.type);
+    const competingRateExtrema = competingRateRecordings(activity.getAllStreams());
 
     const rateExtrema = {
-      attributeStrokeExtrema: competingRateExtrema || nativeMeanSources.has(DataStrokeRate.type) && (strokeMeanRecording(activity) === DataCadence.type ||
+      attributeStrokeExtrema: competingRateExtrema || timings.has(DataStrokeRate.type) && (strokeMeanRecording(activity) === DataCadence.type ||
         [activity, ...activity.getLaps()].some(target => strokeExtremumFields.some(field => generatedStrokeExtremumSource(target, field) !== undefined))),
       strokeRecordingEdited: pendingRecordingChanges(activity).has(DataStrokeRate.type)
     };
@@ -1178,7 +1178,7 @@ export class ActivityUtilities {
         }
       });
 
-      if (ActivityTypesHelper.usesStrokeRate(activity.type)) normalizeStrokeRateStats(lap, true, competingRateExtrema);
+      if (ActivityTypesHelper.usesStrokeRate(activity.type)) normalizeStrokeRateStats(lap, { retainCadenceRecording: true, competingNativeRates: competingRateExtrema });
 
       if (!lap.getStat(DataDistance.type) && distance) {
         const value = nativeDistanceWithin(distance, nativeRange);
@@ -3768,7 +3768,7 @@ export class ActivityUtilities {
     const hrSummary = heart ? heartRateSummary(heart, heart.bounds, needHeartRate, needHeartRate && heart.native) : null;
     const speedSummary = speed ? nativeSpeedSummary(speed) : null;
 
-    if (strokeMeanRecording(activity) === DataCadence.type && pendingRecordingChanges(activity).has(DataStrokeRate.type) && native.get(DataStrokeRate.type)?.aggregation) {
+    if (strokeMeanRecording(activity) === DataCadence.type && pendingRecordingChanges(activity).has(DataStrokeRate.type) && native.get(DataStrokeRate.type)?.average != null) {
       removeGeneratedStat(activity, DataStrokeRateAvg.type);
       storeGeneratedAggregation(activity, DataStrokeRateAvg.type);
     }

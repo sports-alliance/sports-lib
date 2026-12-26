@@ -37,6 +37,8 @@ const CADENCE_TO_STROKE_RATE_STATS: MetricSemanticMapping[] = [
   { source: DataCadenceMax, target: DataStrokeRateMax }
 ];
 
+export const competingStrokeRateInputs = [DataCadence.type, DataStrokeRate.type] as const;
+
 const DIVING_TERRAIN_SUMMARY_DATA_TYPES = [
   DataAscent.type,
   DataDescent.type,
@@ -125,7 +127,7 @@ export function activitySummaryStatSource(target: StatsClassInterface, type: str
  * Re-labels cadence-shaped stats as stroke rate while preferring an explicitly supplied
  * stroke-rate value when both semantic families are present.
  */
-export function normalizeStrokeRateStats(target: StatsClassInterface, retainCadenceRecording = false, competingNativeRates = false): void {
+export function normalizeStrokeRateStats(target: StatsClassInterface, { retainCadenceRecording = false, competingNativeRates = false, deferGeneratedCadenceMean = false } = {}): void {
   CADENCE_TO_STROKE_RATE_STATS.forEach(mapping => {
     const sourceStat = target.getStat<number>(mapping.source.type);
     if (!sourceStat) {
@@ -133,6 +135,8 @@ export function normalizeStrokeRateStats(target: StatsClassInterface, retainCade
     }
 
     const generated = isGeneratedStat(target, mapping.source.type);
+
+    if (deferGeneratedCadenceMean && mapping.source.type === DataCadenceAvg.type && generated && !target.getStat(mapping.target.type)) return;
     const replacement = cadenceRateReplacement(target, mapping, sourceStat);
     const extremum = mapping.target.type === DataStrokeRateMin.type || mapping.target.type === DataStrokeRateMax.type;
 

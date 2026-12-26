@@ -1,3 +1,4 @@
+import type { StreamInterface } from '../streams/stream.interface';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityTypesHelper } from './activity.types';
 import { strokeMeanRecording, normalizeStrokeRateSummaries } from './activity-calculation-evidence';
@@ -6,15 +7,27 @@ import { DataStrokeRate } from '../data/data.stroke-rate';
 import { replaceStreamAttachment } from '../streams/recording-edits';
 import { cloneRecording, hasNativeRecording } from '../streams/stream-views';
 import { generatedStrokeExtremumSource, strokeExtremumFields } from '../stats/generated-stat-ownership';
-import { normalizeStrokeRateStats, removeExcludedTerrainSummaryMetricsForStats } from './activity.metric-semantics';
+import { competingStrokeRateInputs, normalizeStrokeRateStats, removeExcludedTerrainSummaryMetricsForStats } from './activity.metric-semantics';
+
+/** Native observations can coexist with a separately edited compatibility grid. */
+export function competingRateRecordings(streams: readonly StreamInterface[]): boolean {
+  const rates = streams.filter(stream => competingStrokeRateInputs.includes(stream.type));
+
+  return rates.length === competingStrokeRateInputs.length && rates.some(hasNativeRecording);
+}
+
+interface RateNormalizationOptions {
+  competingNativeRates?: boolean;
+  deferLapCadenceMean?: boolean;
+}
 
 /**
  * Applies activity-aware stream and summary semantics to an activity and its laps. Source
  * importers can remain protocol-focused and emit cadence-shaped fields; adding another supported
  * stroke-rate sport only requires extending ActivityTypesHelper.usesStrokeRate().
  */
-export function normalizeActivityMetricSemanticsForActivity(activity: ActivityInterface, competingNativeRates = false): void {
-  normalizeStrokeRateSemanticsForActivity(activity, competingNativeRates);
+export function normalizeActivityMetricSemanticsForActivity(activity: ActivityInterface, options: RateNormalizationOptions = {}): void {
+  normalizeStrokeRateSemanticsForActivity(activity, options);
   removeExcludedTerrainSummaryMetricsForStats(activity, [activity.type]);
   activity
     .getLaps()
@@ -27,7 +40,7 @@ export function normalizeActivityMetricSemanticsForActivity(activity: ActivityIn
  * Source importers can remain protocol-focused and emit cadence-shaped fields; adding another
  * supported sport only requires extending ActivityTypesHelper.usesStrokeRate().
  */
-export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterface, competingNativeRates = false): void {
+export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterface, { competingNativeRates = false, deferLapCadenceMean = false }: RateNormalizationOptions = {}): void {
   if (!ActivityTypesHelper.usesStrokeRate(activity.type)) {
     return;
   }
@@ -35,7 +48,7 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
   const cadenceStream = activity.getAllStreams().find(stream => stream.type === DataCadence.type);
   const strokeRateStream = activity.getAllStreams().find(stream => stream.type === DataStrokeRate.type);
   const selectedCadence = cadenceStream && hasNativeRecording(cadenceStream) && activity.parseOptions.streams.includeTypes?.includes(DataCadence.type);
-  const competition = competingNativeRates || !!(cadenceStream && strokeRateStream && hasNativeRecording(cadenceStream));
+  const competition = competingNativeRates || competingRateRecordings(activity.getAllStreams());
 
   const preserve = competition || selectedCadence || strokeMeanRecording(activity) !== undefined || !!cadenceStream &&
     [activity, ...activity.getLaps()].some(target => strokeExtremumFields.some(field => generatedStrokeExtremumSource(target, field) !== undefined));
@@ -59,6 +72,6 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
   activity
     .getLaps()
     .filter(lap => +lap.startDate >= +activity.startDate)
-    .forEach(lap => normalizeStrokeRateStats(lap, !!preserve, competition));
+    .forEach(lap => normalizeStrokeRateStats(lap, { retainCadenceRecording: !!preserve, competingNativeRates: competition, deferGeneratedCadenceMean: !!strokeRateStream && deferLapCadenceMean }));
 
 }

@@ -134,7 +134,6 @@ import { activeObservation, firstObservationAtOrAfter } from './native-measureme
 import { missingAltitudeSummarySource, type AltitudeSummarySource } from './native-altitude';
 import type { NativeMeanIntegral } from './aggregation-integrals';
 import { eligibleSummaryObservation, nativeEnvironmentalSummary, nativeExtremaWithin, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, retainedObservationDependency, type NativeMeasurementTiming } from './native-measurement-timing';
-import { hasNativeRecording, isNativeStream } from '../../streams/stream-views';
 
 type NumericDataConstructor = { type: string; new (value: number): DataInterface };
 
@@ -598,9 +597,8 @@ export function validateStrokeExtremumSources(activity: ActivityInterface, prior
 
     if (!stream) continue;
 
-    if (!isNativeStream(stream) || !hasNativeRecording(stream)) throw new RangeError('Invalid native stroke-rate extremum source');
     const policy = RATE_SUMMARY_POLICIES.find(item => item.sourceTypes.includes(source))!;
-    const timing = nativeMeasurementTiming(activity, stream, support.active, undefined, 'forward', false, endpoints, bounds);
+    const timing = nativeMeasurementTiming(activity, measurementSource(stream), support.active, undefined, 'forward', false, endpoints, bounds);
 
     for (const target of targets) {
       const fields = strokeExtremumFields.filter(field => generatedStrokeExtremumSource(target, field) === source);

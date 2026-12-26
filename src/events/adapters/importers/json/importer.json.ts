@@ -499,10 +499,10 @@ export class EventImporterJSON {
 
       const original = json.streams;
 
-      const competingNativeRates = Array.isArray(original) && [DataCadence.type, DataStrokeRate.type].every(type =>
-        original.some(stream => stream.type === type && stream.recording?.kind === 'observations'));
+      const rateRecordings = Array.isArray(original) ? original.filter(stream => stream.type === DataCadence.type || stream.type === DataStrokeRate.type) : [];
+      const competingNativeRates = rateRecordings.length === 2 && rateRecordings.some(stream => stream.recording?.kind === 'observations');
 
-      withRestoredSensorFillTimes(activity, () => normalizeActivityMetricSemanticsForActivity(activity, competingNativeRates));
+      withRestoredSensorFillTimes(activity, () => normalizeActivityMetricSemanticsForActivity(activity, { competingNativeRates }));
     });
 
     if (recording) {

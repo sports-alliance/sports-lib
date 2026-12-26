@@ -326,3 +326,57 @@ it('validates original generated extremum attribution before selection, includin
   invalid.recording!.generatedStatTypes = invalid.recording!.generatedStatTypes!.filter(type => type !== DataStrokeRateMax.type);
   expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Invalid native stroke-rate extremum source');
 });
+
+it.each(['setData', 'replaceStreamData'] as const)('preserves rate attribution when the selected stroke recording becomes a grid via %s', operation => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1500);
+  child.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 0, value: 0, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Stroke Rate'] } });
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), options);
+  const readings = Array(10).fill(60);
+
+  partial.editAndRecalculate!(() => {
+    if (operation === 'setData') partial.getStream('Stroke Rate').setData(readings);
+    else partial.replaceStreamData('Stroke Rate', readings);
+  });
+
+  for (const candidate of [partial, EventImporterJSON.getActivityFromJSON(partial.toJSON()), EventImporterJSON.getActivityFromJSON(partial.toJSON(), selected)]) {
+    for (const target of [candidate, candidate.getLaps()[0]]) {
+      expect(target.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(60);
+      expect(target.getStat(DataStrokeRateMin.type)?.getValue()).toBe(60);
+      expect(target.getStat(DataStrokeRateMax.type)?.getValue()).toBe(60);
+    }
+  }
+
+  expect(partial.getCalculationEvidence?.()?.aggregations?.some(item => item.family === DataStrokeRateAvg.type)).not.toBe(true);
+});
+
+it('recomputes the actual stroke mean before projecting a former cadence lap mean', () => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1500);
+  const lap = new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual);
+  child.addLap(lap);
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 0, value: 0, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const stroke = child.getStream('Stroke Rate');
+
+  if (!isNativeStream(stroke)) throw new Error('Expected native stroke recording');
+  child.editAndRecalculate(() => stroke.updateSample!(stroke.getSamples()[0].id, 70));
+  expect(lap.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(70);
+  expect(EventImporterJSON.getActivityFromJSON(child.toJSON()).getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(70);
+});
+
+it('retains independently recorded cadence with a competing stroke grid across repeated native reads', () => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1500);
+  child.addStream(new Stream('Stroke Rate', Array(10).fill(0)));
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const full = EventImporterJSON.getActivityFromJSON(child.toJSON());
+  const reopened = EventImporterJSON.getActivityFromJSON(full.toJSON());
+  expect(reopened.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(40);
+  expect(reopened.getStat(DataStrokeRateMax.type)?.getValue()).toBe(0);
+  expect(reopened.getStream('Cadence').toJSON()).toEqual(full.getStream('Cadence').toJSON());
+  expect(reopened.getStream('Stroke Rate').toJSON()).toEqual(full.getStream('Stroke Rate').toJSON());
+});

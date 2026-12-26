@@ -189,7 +189,7 @@ export function normalizeStrokeRateSummaries(activity: ActivityInterface, rename
   const cadenceWins = projected && activitySummaryStatSource(activity, DataStrokeRateAvg.type, projected) === DataCadenceAvg.type;
   const proof = isGeneratedStat(activity, DataCadenceAvg.type) ? items?.find(item => item.family === DataCadenceAvg.type && generatedNativeAggregation(item)) : undefined;
 
-  normalizeStrokeRateStats(activity, !renameCadence, competingNativeRates);
+  normalizeStrokeRateStats(activity, { retainCadenceRecording: !renameCadence, competingNativeRates });
 
   if (!items) return;
 

@@ -381,7 +381,9 @@ numeric metrics, do not enter activity JSON, and cannot by themselves establish 
 
 Activity-aware cadence semantics produce stroke rate for swimming, rowing, and paddle sports. Consumers that store event
 summaries separately from activities can explicitly canonicalize those projections with
-`normalizeActivityMetricSemanticsForStats` after determining the contributing activity types.
+`normalizeActivityMetricSemanticsForStats` after determining the contributing activity types. Independently recorded
+cadence and stroke rate retain their source identity when one recording is replaced with an editable one-second grid.
+The generated stroke fields and native reopening use the same recorded inputs, including the edited grid support.
 
 Activity groups distinguish generic and inline skating from Ice Skating, retain flight altitude metrics with vertical
 speed for aerial activities, and classify motorized and adaptive-mobility activities without deriving training stress or

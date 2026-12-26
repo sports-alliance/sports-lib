@@ -194,6 +194,16 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
     if (powerBalanceSource !== undefined && !powerBalanceSummaryTypes.includes(powerBalanceSource)) throw new RangeError('Invalid native power balance source');
 
+    const balanceOmission = recording.calculationState.powerBalanceOmittedInput;
+
+    if (balanceOmission !== undefined) {
+      requireJSONRecord(balanceOmission);
+
+      if (!powerBalanceSource || balanceOmission.type === powerBalanceSource || !powerBalanceSummaryTypes.includes(balanceOmission.type) ||
+        !Number.isFinite(balanceOmission.start) || !Number.isFinite(balanceOmission.end) || balanceOmission.end < balanceOmission.start)
+        throw new RangeError('Invalid native omitted power balance input');
+    }
+
     if (appliedPaceFallbacks !== undefined && appliedPaceFallbacks !== true && appliedPaceFallbacks !== false) throw new RangeError('Invalid native applied pace fallback policy');
 
     const omitted = recording.calculationState.paceOmittedInputs;

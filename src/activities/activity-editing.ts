@@ -39,7 +39,7 @@ import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { getStreamDerivationRule, powerBalanceSides, powerBalanceSummaryTypes } from '../streams/stream.derivation.registry';
-import { generatedPowerBalanceSummaryTypes, hasIndependentPowerBalanceSummary, pairedPowerEndpointAffected, powerBalanceAverage } from '../events/utilities/native-power-balance';
+import { generatedPowerBalanceSummaryTypes, hasIndependentPowerBalanceSummary, pairedPowerEndpointAffected, potentialBalanceBounds, powerBalanceAverage } from '../events/utilities/native-power-balance';
 import { activeObservation } from '../events/utilities/native-measurement-support';
 import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile } from '../events/utilities/stream-summary-policies';
 import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
@@ -61,7 +61,7 @@ import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
-import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, inheritedTimerStops, changedRecordingSupport, changedTimerEndpoints } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, inheritedTimerStops, retainedTimerEndpoints, changedRecordingSupport, changedTimerEndpoints } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
@@ -74,6 +74,8 @@ export interface ImportedHeartRateBoundary {
   independentEligible: boolean;
   closing?: { value: number | null; validity: SampleValidity };
 }
+
+type OmittedBalanceInput = Readonly<RecordingWindow & { type: string }>;
 
 interface ActivityState {
   depth: number;
@@ -90,6 +92,7 @@ interface ActivityState {
   gradeAdjustmentSource?: 'terrain' | 'supplied';
   altitudeSummarySource?: AltitudeSummarySource;
   powerBalanceSource?: string;
+  powerBalanceOmittedInput?: OmittedBalanceInput;
   powerRollingTails?: RollingTailEvidence;
   paceRollingTails?: RollingTailEvidence;
   paceOmittedInputs?: readonly string[];
@@ -344,8 +347,35 @@ export function currentPowerBalanceSource(activity: ActivityInterface): string |
     owner.powerBalanceSource : undefined;
 }
 
+function omittedPowerBalanceInput(activity: ActivityInterface): OmittedBalanceInput | undefined {
+  const omitted = states.get(activity)?.powerBalanceOmittedInput;
+
+  return omitted && !activity.getAllStreams().some(stream => stream.type === omitted.type) ? omitted : undefined;
+}
+
 export function recordPowerBalanceSource(activity: ActivityInterface, source?: string): void {
-  state(activity).powerBalanceSource = source;
+  const owner = state(activity);
+  const omitted = omittedPowerBalanceInput(activity);
+  owner.powerBalanceSource = source;
+  owner.powerBalanceOmittedInput = source && omitted?.type !== source ? omitted : undefined;
+}
+
+/** Selection retains an omitted competing recording only while a generated
+ * pair has a known source and the alternative could furnish an observation. */
+export function recordPowerBalanceSelectionOmission(activity: ActivityInterface, retained: ReadonlySet<string>, original?: readonly StreamJSONInterface[]): void {
+  const source = currentPowerBalanceSource(activity);
+
+  if (!source) return;
+  const other = powerBalanceSummaryTypes.find(type => type !== source)!;
+
+  if (retained.has(other)) return;
+  const attached = activity.getAllStreams().find(stream => stream.type === other);
+  const wire = original?.find(stream => stream.type === other && stream.role === undefined);
+  const recording = attached ?? (wire?.data.some(Number.isFinite) ? Stream.fromNativeJSON(wire) : undefined);
+
+  const bounds = recording && potentialBalanceBounds(activity, recording);
+
+  if (bounds) state(activity).powerBalanceOmittedInput = { type: other, ...bounds };
 }
 
 /** Explicit withdrawal of the last owned percentage discards its recording
@@ -356,21 +386,47 @@ export function retirePowerBalanceSource(activity: ActivityInterface, type?: str
   if (!owner?.powerBalanceSource || isGeneratingStats(activity)) return;
 
   if (type === undefined || powerBalanceSummaryTypes.includes(type) && !generatedPowerBalanceSummaryTypes(activity).length)
-    owner.powerBalanceSource = undefined;
+    recordPowerBalanceSource(activity);
 }
 
-/** An actual higher priority left input can establish a new balance source.
- * Editing a competing right input cannot change an existing left association. */
-function powerBalanceRecordingEdit(activity: ActivityInterface, changed: ReadonlySet<string>, timingChanged: boolean) {
-  const source = currentPowerBalanceSource(activity), preferred = powerBalanceSummaryTypes[0];
+/** Reconsider precedence when eligible support or the preferred input changes.
+ * An omitted alternative is required only if it could determine the result. */
+function reconsiderPowerBalanceSource(activity: ActivityInterface, source: string, omitted?: OmittedBalanceInput, omittedMayChange = true): string {
+  const preferred = powerBalanceSummaryTypes[0];
+  const stream = activity.getAllStreams().find(item => item.type === preferred);
 
-  const replace = source && source !== preferred && (timingChanged || changed.has(preferred)) && activity.hasStreamData(preferred) &&
-    powerBalanceAverage(activity, activity.getStream(preferred)) !== undefined;
+  if (omitted?.type === preferred && omittedMayChange && balanceOmissionMayContribute(activity, omitted) ||
+    omitted && source === preferred && (!stream || powerBalanceAverage(activity, stream) === undefined))
+    throw new RangeError(`Changing power balance support requires the original ${omitted.type} recording`);
+
+  if (source !== preferred && stream && powerBalanceAverage(activity, stream) !== undefined) return preferred;
+
+  return source;
+}
+
+function balanceOmissionMayContribute(activity: ActivityInterface, omitted: RecordingWindow): boolean {
+  const overlaps = (window: RecordingWindow) => window.start <= omitted.end && window.end >= omitted.start;
+
+  return activeRecordingSegments(activity).some(overlaps) || [...retainedTimerEndpoints(activity)].some(time => time >= omitted.start && time <= omitted.end);
+}
+
+function powerBalanceRecordingEdit(activity: ActivityInterface, changed: ReadonlySet<string>, timingChanged: boolean,
+  omissionsChanged?: (range: RecordingWindow, includesEnd: boolean) => boolean) {
+  const source = currentPowerBalanceSource(activity), preferred = powerBalanceSummaryTypes[0];
+  const owner = state(activity);
+  const omitted = omittedPowerBalanceInput(activity);
+  const withdrawing = source && (currentEdit()?.clearedStreams || changed.has(source) && !activity.hasStreamData(source));
+
+  if (withdrawing || owner.powerBalanceOmittedInput && changed.has(owner.powerBalanceOmittedInput.type)) owner.powerBalanceOmittedInput = undefined;
+
+  const next = source && !withdrawing && (timingChanged || changed.has(preferred)) ?
+    reconsiderPowerBalanceSource(activity, source, omitted && !changed.has(omitted.type) ? omitted : undefined,
+      timingChanged && (!omitted || !omissionsChanged || omissionsChanged(omitted, true))) : source;
 
   const edited = source ? changed.has(source) : powerBalanceSummaryTypes.some(type => changed.has(type));
-  const retain = !timingChanged && !edited && !replace && generatedPowerBalanceSummaryTypes(activity).length > 0;
+  const retain = !timingChanged && !edited && source === next && generatedPowerBalanceSummaryTypes(activity).length > 0;
 
-  return { source: replace ? preferred : source, retain };
+  return { source: next, retain };
 }
 
 /** Reproducing an altitude profile requires its retained summary source. */
@@ -877,7 +933,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const support = timingChanged && durationKeys ? changedRecordingSupport(...durationKeys) : undefined;
   const clock = timingChanged ? recordingTimeline(activity) : undefined;
   const previousBalance = currentPowerBalanceSource(activity);
-  const balance = powerBalanceRecordingEdit(activity, sourceChanges, !!clock && (!support || support.observationsChanged(clock, true)));
+  const balance = powerBalanceRecordingEdit(activity, sourceChanges, !!clock && (!support || support.observationsChanged(clock, true)), support?.observationsChanged);
   const detachedSummaries = detachedNativeSummaries(activity, attached, sourceChanges, owner.altitudeSummarySource, balance.source);
 
   if (previousBalance && sourceChanges.has(previousBalance) && !attached.has(previousBalance)) owner.powerBalanceSource = undefined;
@@ -1015,8 +1071,10 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
  * source guard even when the effective active duration has not changed. */
 function invalidateObservedSummaryEndpoints(activity: ActivityInterface, points: readonly number[], changed: ReadonlySet<string>): void {
   const prior = states.get(activity);
-  const balance = powerBalanceRecordingEdit(activity, changed, true);
-  const dependencies = nativePointSummaryDependencies(activity, points, changed, prior?.altitudeSummarySource, prior?.generatedStreams.has(DataAltitudeSmooth.type), balance.source);
+  const active = activeRecordingSegments(activity);
+  const effective = points.filter(time => !activeObservation(time, active, time));
+  const balance = powerBalanceRecordingEdit(activity, changed, effective.length > 0, range => effective.some(time => time >= range.start && time <= range.end));
+  const dependencies = nativePointSummaryDependencies(activity, points, changed, prior?.altitudeSummarySource, prior?.generatedStreams.has(DataAltitudeSmooth.type), balance.source, active);
   const available = new Set(activity.getAllStreams().map(stream => stream.type));
 
   for (const fields of dependencies.values()) for (const source of fields.values()) {
@@ -1191,8 +1249,17 @@ export function refreshEditedSuuntoHeartRate(activity: ActivityInterface): void 
   refreshSuuntoHeartRate(activity, owner.heartRateBoundary);
 }
 
+function transformedBalanceOmission(omitted: OmittedBalanceInput | undefined, transform?: RecordingTransform): OmittedBalanceInput | undefined {
+  if (!omitted || !transform) return omitted;
+  const start = shiftRecordingTime(Math.max(omitted.start, transform.window?.start ?? -Infinity), transform.shift);
+  const end = shiftRecordingTime(Math.min(omitted.end, transform.window?.end ?? Infinity), transform.shift);
+  const clipped = { type: omitted.type, start: Math.max(start, transform.targetBounds?.start ?? -Infinity), end: Math.min(end, transform.targetBounds?.end ?? Infinity) };
+
+  return clipped.start <= clipped.end ? clipped : undefined;
+}
+
 /** Copy calculation ownership without sharing mutable state or retaining source activity objects. */
-export function prepareLifecycleCalculationState(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false } = {}) {
+export function prepareLifecycleCalculationState(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false, receivingSupportChanged = false } = {}) {
   const prior = states.get(source);
   const retainInstructions = prepareCalculationInstructions(source, transform);
   const generated = new Set(prior?.generatedStreams);
@@ -1206,6 +1273,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const powerEvidence = currentRollingEvidence(source, 'power', prior), paceEvidence = currentRollingEvidence(source, 'pace', prior);
   const adjustmentSource = currentGradeAdjustmentSource(source), altitudeSummarySource = prior?.altitudeSummarySource;
   const balanceSource = currentPowerBalanceSource(source);
+  const balanceOmission = balanceSource ? transformedBalanceOmission(omittedPowerBalanceInput(source), transform) : undefined;
   const altitudeMissing = unavailableAltitudeSummarySource(source);
   const requiresAltitude = altitudeMissing && (source.hasStreamData(DataAltitude.type) || source.hasStreamData(DataAltitudeSmooth.type));
   const sourceClock = recordingTimeline(source);
@@ -1226,9 +1294,17 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const incomingSupportChanged = transferring && (pendingActiveSupportChange || !!prior?.changed.has(DataTimerTime.type));
   const movingSource = wholeTransfer && prior && !incomingSupportChanged ? movingTimeSource(source, prior) : undefined;
 
+  const retireBalanceSelection = (target: ActivityInterface) => {
+    const changed = currentEdit()?.changes;
+
+    if (source === target || changed && powerBalanceSummaryTypes.some(type => changed.has(type))) state(target).powerBalanceOmittedInput = undefined;
+  };
+
   const retireTransferred = (target: ActivityInterface, geographicSupport?: () => boolean) => {
-    if (!refreshFamilies.size) return;
+    retireBalanceSelection(target);
     const owner = state(target);
+
+    if (!refreshFamilies.size) return;
     const decisions = movementSourceDecisions(target, owner).families;
     const refresh = new Set(refreshFamilies);
     const distance = decisions.find(item => item.family === DataDistance.type);
@@ -1269,6 +1345,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
       owner.summaryOnlySpeed = summaryOnlySpeed;
       owner.appliedPaceFallbacks = appliedPaceFallbacks;
       owner.powerBalanceSource = balanceSource;
+      owner.powerBalanceOmittedInput = balanceOmission;
 
       for (const [metric, evidence] of [['power', powerEvidence], ['pace', paceEvidence]] as const) {
         if (evidence && !clipped) {
@@ -1277,6 +1354,12 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
             end: shiftRecordingTime(tail.end, shift), scheduledEnd: shiftRecordingTime(tail.scheduledEnd, shift) })), evidence.inputs);
         } else if (clipped) owner[rollingTailFields[metric]] = undefined;
       }
+    }
+
+    if (!clone && balanceOmission && balanceSource && !hasIndependentPowerBalanceSummary(target) && streams.some(stream => stream.type === balanceSource)) {
+      if ((source === target ? clipped : receivingSupportChanged || incomingSupportChanged) || balanceOmission.type === powerBalanceSummaryTypes[1])
+        reconsiderPowerBalanceSource(target, balanceSource, balanceOmission);
+      owner.powerBalanceOmittedInput = balanceOmission;
     }
 
     owner.rrHeartRateSelected = selected;
@@ -1293,7 +1376,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     }
   };
 
-  return { retireTransferred, restore, incomingSupportChanged, movingSource };
+  return { retireTransferred, retireBalanceSelection, restore, incomingSupportChanged, movingSource };
 }
 
 /** A changed cropped interval must requalify the importer-selected HR source. */
@@ -1821,6 +1904,8 @@ export interface ActivityCalculationStateJSON {
   altitudeSummarySource?: 'counter' | 'coordinates' | 'supplied-smooth';
   /** Original percentage recording used for the retained generated balance summaries. */
   powerBalanceSource?: string;
+  /** Competing original percentage recording omitted by selection. */
+  powerBalanceOmittedInput?: OmittedBalanceInput;
   /** Original file had independent lap speed summaries and no movement stream. */
   summaryOnlySpeed?: true;
   /** Independent recording sources of current generated movement results. */
@@ -1865,7 +1950,12 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
 
   const balanceSource = currentPowerBalanceSource(activity);
 
-  if (balanceSource) json.powerBalanceSource = balanceSource;
+  if (balanceSource) {
+    json.powerBalanceSource = balanceSource;
+    const omitted = omittedPowerBalanceInput(activity);
+
+    if (omitted) json.powerBalanceOmittedInput = { ...omitted };
+  }
 
   if (owner.summaryOnlySpeed) json.summaryOnlySpeed = true;
   const independent = declaredIndependentInputs(ownership);
@@ -2058,6 +2148,16 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
       !generatedPowerBalanceSummaryTypes(activity).length && (!json.stale || !powerBalanceSummaryTypes.some(type => json.changed.includes(type))))
       throw new RangeError('Invalid native power balance source');
     owner.powerBalanceSource = json.powerBalanceSource;
+
+    if (json.powerBalanceOmittedInput !== undefined) {
+      const omitted = json.powerBalanceOmittedInput;
+      const bounds = recordingTimeline(activity);
+
+      if (streams?.some(stream => stream.role === undefined && stream.type === omitted.type) ||
+        !json.pendingTimerSupport && (omitted.start < bounds.start || omitted.end > bounds.end))
+        throw new RangeError('Invalid native omitted power balance input');
+      owner.powerBalanceOmittedInput = { ...omitted };
+    }
   }
 
   recordTimerCalculation(activity, json.pendingTimerSupport ?? activityTimerSupportKey(activity));

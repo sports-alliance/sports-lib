@@ -426,9 +426,9 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
 
 /** Select only summaries whose original point eligibility can change. Omitted
  * inputs cannot prove that a changed endpoint was absent from their recording. */
-export function nativePointSummaryDependencies(activity: ActivityInterface, points: readonly number[], changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource, generatedSmooth = false, balanceSource?: string): NativeSummaryDependencies {
+export function nativePointSummaryDependencies(activity: ActivityInterface, points: readonly number[], changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource, generatedSmooth = false, balanceSource?: string, active = activeRecordingSegments(activity)): NativeSummaryDependencies {
   const dependencies: NativeSummaryDependencies = new Map();
-  const clock = recordingTimeline(activity), active = activeRecordingSegments(activity);
+  const clock = recordingTimeline(activity);
   // Retained points only confer additional eligibility at a source terminal.
   // An ordinary active observation there needs no retained endpoint proof.
   const affectedPoints = points.filter(time => !activeObservation(time, active, time));

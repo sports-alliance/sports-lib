@@ -50,6 +50,28 @@ export function powerBalanceAverage(activity: ActivityInterface, stream: StreamI
   return count && Number.isFinite(sum) ? sum / count : undefined;
 }
 
+/** Bounds of original observations that could qualify under a changed timer.
+ * These contain no omitted values or fabricated interval support. */
+export function potentialBalanceBounds(activity: ActivityInterface, stream: StreamInterface): RecordingWindow | undefined {
+  const bounds = recordingTimeline(activity);
+  const timing = powerBalanceTiming(activity, stream, [bounds]);
+  let start = Infinity, end = -Infinity;
+
+  for (const point of timing.observations) {
+    if (!eligibleSummaryObservation(timing, point, bounds)) continue;
+    start = Math.min(start, point.time);
+    end = Math.max(end, point.time);
+  }
+
+  for (const interval of timing.intervals) {
+    if (!interval.sample.evidence?.interval || !eligibleOriginalValue(interval.sample)) continue;
+    start = Math.min(start, interval.start);
+    end = Math.max(end, interval.end);
+  }
+
+  return end >= start ? { start, end } : undefined;
+}
+
 /** Balance families use the first eligible recording in left-to-right order. */
 export function firstBalanceReading(types: readonly string[], readAverage: (type: string) => number | undefined) {
   for (const type of types) {

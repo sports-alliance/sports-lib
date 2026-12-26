@@ -406,3 +406,102 @@ it('rejects a paired power input edit if its other source was selected out, but 
   selected.editAndRecalculate(() => selected.removeStream(DataPowerBalanceLeft.type));
   expect(selected.hasStreamData(DataPowerLeft.type)).toBe(false);
 });
+
+function switchingBalanceActivity(paused = false) {
+  const a = nativeActivity(5000);
+  a.addStream(Stream.fromSamples(DataPowerBalanceLeft.type, [{ time: 2000, value: 34 }]));
+  a.addStream(new Stream(DataPowerBalanceRight.type, [40, 40, 40, 40, 40]));
+  a.addStream(new Stream('Cadence', [80, 80, 80, 80, 80]));
+
+  if (paused) a.setAllEvents([new DataStopEvent(1.5), new DataStartEvent(2.5)]);
+  a.recalculate();
+
+  return a;
+}
+
+it.each([false, true])('requires an omitted competing balance input when timing can change precedence (paused=%s)', paused => {
+  const a = switchingBalanceActivity(paused);
+  const kept = paused ? DataPowerBalanceRight.type : DataPowerBalanceLeft.type;
+  const omitted = paused ? DataPowerBalanceLeft.type : DataPowerBalanceRight.type;
+  const options = new ActivityParsingOptions({ streams: { includeTypes: [kept, 'Cadence'] } });
+  const selected = reopen(a, options);
+  const edited = paused ? [] : [new DataStopEvent(1.5), new DataStartEvent(2.5)];
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  a.editAndRecalculate(() => a.setAllEvents(edited));
+  expect(a.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(paused ? 34 : 60);
+
+  for (const candidate of [selected, selected.clone(), reopen(selected)]) {
+    if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+    const before = candidate.toJSON();
+    expect(before.recording?.calculationState?.powerBalanceOmittedInput?.type).toBe(omitted);
+    expect(() => candidate.editAndRecalculate(() => candidate.setAllEvents(edited))).toThrow('original Power Balance');
+    expect(candidate.toJSON()).toEqual(before);
+    candidate.editAndRecalculate(() => candidate.getStream('Cadence').setData([60, 80, 80, 80, 80]));
+    expect(candidate.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(paused ? 60 : 34);
+    expect(candidate.toJSON().recording?.calculationState?.powerBalanceOmittedInput?.type).toBe(omitted);
+
+    if (paused) {
+      candidate.editAndRecalculate(() => candidate.setAllEvents([new DataStopEvent(1.75), new DataStartEvent(2.25)]));
+      expect(candidate.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
+    }
+  }
+});
+
+it('retains the competing balance omission on exact transfer and rejects a cut that loses the preferred reading', () => {
+  const a = switchingBalanceActivity();
+  const selected = reopen(a, new ActivityParsingOptions({ streams: { includeTypes: [DataPowerBalanceLeft.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const before = selected.toJSON();
+  expect(() => selected.cropPrecise({ start: 0, end: 1000 })).toThrow('original Power Balance Right');
+  expect(selected.toJSON()).toEqual(before);
+  const target = nativeActivity(5000);
+  target.transferStreamsFrom(selected, { alignment: { offsetMs: 0 } });
+  expect(target.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(34);
+  expect(target.toJSON().recording?.calculationState?.powerBalanceOmittedInput?.type).toBe(DataPowerBalanceRight.type);
+  const restored = reopen(target);
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  const copied = restored.toJSON();
+  expect(() => restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(1.5), new DataStartEvent(2.5)]))).toThrow('original Power Balance Right');
+  expect(restored.toJSON()).toEqual(copied);
+  restored.editAndRecalculate(() => restored.addStream(new Stream(DataPowerBalanceRight.type, [40, 40, 40, 40, 40])));
+  restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(1.5), new DataStartEvent(2.5)]));
+  expect(restored.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
+  expect(restored.toJSON().recording?.calculationState?.powerBalanceOmittedInput).toBeUndefined();
+});
+
+it.each([false, true])('shifts omitted balance observation bounds on a retained cut (precise=%s)', precise => {
+  const a = switchingBalanceActivity(true);
+  const selected = reopen(a, new ActivityParsingOptions({ streams: { includeTypes: [DataPowerBalanceRight.type, 'Cadence'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+
+  if (precise) selected.cropPrecise({ start: 1000, end: 4000 });
+  else {
+    ActivityUtilities.cropTime(selected, new Date(1000), new Date(4000));
+    selected.recalculate();
+  }
+
+  expect(selected.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
+  expect(selected.toJSON().recording?.calculationState?.powerBalanceOmittedInput).toEqual({ type: DataPowerBalanceLeft.type, start: 1000, end: 1000 });
+  const before = selected.toJSON();
+  expect(() => selected.editAndRecalculate(() => selected.setAllEvents([]))).toThrow('original Power Balance Left');
+  expect(selected.toJSON()).toEqual(before);
+});
+
+it('rejects a declared omitted balance input that is present in the original document', () => {
+  const wire = switchingBalanceActivity().toJSON();
+
+  if (!wire.recording?.calculationState) throw new Error('Expected calculation state');
+  wire.recording.calculationState.powerBalanceOmittedInput = { type: DataPowerBalanceRight.type, start: 0, end: 4000 };
+  expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native omitted power balance input');
+  expect(() => EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: [DataPowerBalanceLeft.type] } }))).toThrow('Invalid native omitted power balance input');
+  const selected = reopen(switchingBalanceActivity(), new ActivityParsingOptions({ streams: { includeTypes: [DataPowerBalanceLeft.type] } })).toJSON();
+  const omission = selected.recording?.calculationState?.powerBalanceOmittedInput;
+
+  if (!omission || !selected.recording?.calculationState) throw new Error('Expected omitted balance input');
+  selected.recording.calculationState.powerBalanceOmittedInput = { ...omission, end: 6000 };
+  expect(() => EventImporterJSON.getActivityFromJSON(selected)).toThrow('Invalid native omitted power balance input');
+});

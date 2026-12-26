@@ -226,9 +226,9 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
   return retainedMoving;
 }
 
-function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false } = {}) {
+function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false, receivingSupportChanged = false } = {}) {
   const retainSource = prepareSourceEvidence(source, transform), retainFill = prepareImportedFillTimes(source, transform);
-  const retainOwnership = prepareLifecycleCalculationState(source, transform, { wholeTransfer });
+  const retainOwnership = prepareLifecycleCalculationState(source, transform, { wholeTransfer, receivingSupportChanged });
   const ftp = fileFunctionalThresholdPower.get(source), hr = fileHeartRateCalibration.get(source), active = currentFileActiveDuration(source);
   const evaluations = trainingStressScoreEvaluations.get(source), pool = recordedPoolHeartRate.has(source);
   const timing = timingReconstructionToJSON(source);
@@ -274,7 +274,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
     return retainedMoving;
   };
 
-  return { retireTransferred: retainOwnership.retireTransferred, restore, incomingSupportChanged: retainOwnership.incomingSupportChanged };
+  return { retireTransferred: retainOwnership.retireTransferred, retireBalanceSelection: retainOwnership.retireBalanceSelection, restore, incomingSupportChanged: retainOwnership.incomingSupportChanged };
 }
 
 function preserveClosingDisplay(source: readonly StreamInterface[], target: ActivityInterface, index?: number): void {
@@ -540,6 +540,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
 
   const replace = (): void => {
     replaceActivityStreams(activity, streams);
+    evidence.retireBalanceSelection(activity);
     activity.startDate = startDate;
     activity.endDate = endDate;
     setRecordingTimeline(activity, retainedClock);
@@ -672,7 +673,7 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   const streams = whole && shift === 0 ? aligned : reprojectGeneratedUnits(source, originals, aligned);
 
   validateReplacements(originals, streams, target);
-  const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform, { wholeTransfer: whole });
+  const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform, { wholeTransfer: whole, receivingSupportChanged: changedSupport });
   const events = whole ? ownedEvents(source, from).map(({ event, time }) => shiftEvent(event, time, shift, to.start)) : undefined;
   const incomingGnss = geographicCounterInput(streams.find(stream => stream.type === DataGNSSDistance.type));
   let geographicSupport: (() => boolean) | undefined;

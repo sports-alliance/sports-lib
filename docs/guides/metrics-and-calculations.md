@@ -1590,7 +1590,7 @@ SWOLF uses `Average Stroke Rate`; the naming change does not alter the calculati
   - Sums duration, pause, distance, ascent, descent, energy; generated distance requires complete nonnegative leg totals.
   - Aggregates zone durations by summation.
   - Averages many average-like stats using iterative pairwise averaging.
-  - Keeps cadence and stroke-rate min/avg/max families separate. When homogeneous stroke-rate summaries are canonicalized, an independently supplied cadence-shaped value may replace a generated stroke-rate value; an independently supplied stroke-rate value retains precedence.
+  - Keeps cadence and stroke-rate min/avg/max families separate. When homogeneous stroke-rate summaries are canonicalized, an independently supplied cadence-shaped value may replace a generated stroke-rate value; an independently supplied stroke-rate value retains precedence. Event-only regeneration resolves each child’s rate contribution using its own authority and sport, without editing the child or mixing swimming/rowing stroke rates into cycling cadence.
   - Copies a positive `Recovery Time` from the chronologically final activity. Recovery is a post-activity estimate,
     so it is not summed, averaged, maximized, or promoted from an earlier activity when the final activity omits it.
   - Aggregates power curves by duration-wise maxima (power and W/kg) without inferring event-level CP/W′.

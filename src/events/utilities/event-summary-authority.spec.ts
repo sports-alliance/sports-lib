@@ -22,7 +22,7 @@ import { DataStartPosition } from '../../data/data.start-position';
 import type { DataPositionInterface } from '../../data/data.position.interface';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
-import { isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { addGeneratedStat, isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { Event } from '../event';
 import { FileType } from '../adapters/file-type.enum';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
@@ -135,6 +135,43 @@ it.each([0, 38])('prefers supplied cadence %s over generated stroke rate on nati
     EventUtilities.reGenerateStatsForEvent(candidate);
     expect(candidate.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(cadence);
   }
+});
+
+it.each([0, 38])('resolves a swimming child’s supplied cadence %s without modifying its live stats', cadence => {
+  const event = workout(1, ActivityTypes.Swimming);
+  const activity = event.getFirstActivity();
+  addGeneratedStat(activity, new DataStrokeRateAvg(35));
+  EventUtilities.reGenerateStatsForEvent(event);
+  activity.addStat(new DataCadenceAvg(cadence));
+  const options = new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } });
+
+  for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()), EventImporterJSON.getEventFromJSON(event.toJSON(), options)]) {
+    const child = candidate.getFirstActivity(), before = child.toJSON();
+
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataCadenceAvg.type)).toBeUndefined();
+    expect(candidate.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(cadence);
+    expect(isGeneratedStat(candidate, DataStrokeRateAvg.type)).toBe(true);
+    expect(child.toJSON()).toEqual(before);
+  }
+});
+
+it('keeps canonical stroke rate and cycling cadence distinct in a mixed event', () => {
+  const event = workout(2);
+  const swim = event.getFirstActivity(), cycling = event.getLastActivity();
+  swim.type = ActivityTypes.Swimming;
+  cycling.addStat(new DataCadenceAvg(81));
+  addGeneratedStat(swim, new DataStrokeRateAvg(35));
+  swim.addStat(new DataCadenceAvg(39));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(39);
+  expect(event.getStat(DataCadenceAvg.type)?.getValue()).toBe(81);
+  expect(swim.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(35);
+  expect(swim.getStat(DataCadenceAvg.type)?.getValue()).toBe(39);
+  swim.addStat(new DataStrokeRateAvg(24));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(24);
+  expect(event.getStat(DataCadenceAvg.type)?.getValue()).toBe(81);
 });
 
 it.each([DataActivityTypes.type, DataDeviceNames.type])('preserves in-place edits to generated %s arrays across serialization', type => {

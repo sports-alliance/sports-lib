@@ -325,6 +325,7 @@ import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
 import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
+import { activitySummaryStats } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile } from './stream-summary-policies';
 import { altitudeSummaryWithin, nativeAltitudeProfile, type NativeAltitudeProfile } from './native-altitude';
 
@@ -1323,14 +1324,11 @@ export class ActivityUtilities {
    */
   public static getSummaryStatsForActivities(activities: ActivityInterface[]): DataInterface[] {
     const stats: DataInterface[] = [];
-    // If only one
+    const childSummaries = new Map(activities.map(activity => [activity, activitySummaryStats(activity, activity.type)]));
+
     if (activities.length === 1) {
-      return activities[0]
-        .getStatsAsArray()
-        .filter(
-          stat =>
-            stat.getType() !== DataDurabilityEvidence.type && stat.getType() !== DataThreeDimensionalStrainEvidence.type
-        );
+      return Array.from(childSummaries.get(activities[0])!.values()).filter(stat =>
+        stat.getType() !== DataDurabilityEvidence.type && stat.getType() !== DataThreeDimensionalStrainEvidence.type);
     }
 
     const terrainSummaryActivities = activities.filter(
@@ -1486,7 +1484,8 @@ export class ActivityUtilities {
 
     // Avg Avg Cadence
     activities.forEach(activity => {
-      const activityAvgCadence = activity.getStat(DataCadenceAvg.type);
+      const activityAvgCadence = childSummaries.get(activity)!.get(DataCadenceAvg.type);
+
       if (activityAvgCadence) {
         // The below will fallback for 0
         averageCadence = averageCadence
@@ -1500,7 +1499,8 @@ export class ActivityUtilities {
 
     // Avg Avg Stroke Rate
     activities.forEach(activity => {
-      const activityAvgStrokeRate = activity.getStat(DataStrokeRateAvg.type);
+      const activityAvgStrokeRate = childSummaries.get(activity)!.get(DataStrokeRateAvg.type);
+
       if (activityAvgStrokeRate) {
         // Preserve the existing event-summary averaging behavior used by cadence.
         averageStrokeRate = averageStrokeRate
@@ -1923,7 +1923,8 @@ export class ActivityUtilities {
     // Max Cadence
     let maxCadence = 0;
     activities.forEach(activity => {
-      const activityMaxCadence = activity.getStat(DataCadenceMax.type);
+      const activityMaxCadence = childSummaries.get(activity)!.get(DataCadenceMax.type);
+
       if (activityMaxCadence) {
         maxCadence = Math.max(maxCadence, <number>activityMaxCadence.getValue());
       }
@@ -1935,7 +1936,8 @@ export class ActivityUtilities {
     // Min Cadence
     let minCadence: number | null = null;
     activities.forEach(activity => {
-      const activityMinCadence = activity.getStat(DataCadenceMin.type);
+      const activityMinCadence = childSummaries.get(activity)!.get(DataCadenceMin.type);
+
       if (activityMinCadence) {
         const val = <number>activityMinCadence.getValue();
         minCadence = minCadence === null ? val : Math.min(minCadence, val);
@@ -1948,7 +1950,8 @@ export class ActivityUtilities {
     // Max Stroke Rate
     let maxStrokeRate = 0;
     activities.forEach(activity => {
-      const activityMaxStrokeRate = activity.getStat(DataStrokeRateMax.type);
+      const activityMaxStrokeRate = childSummaries.get(activity)!.get(DataStrokeRateMax.type);
+
       if (activityMaxStrokeRate) {
         maxStrokeRate = Math.max(maxStrokeRate, <number>activityMaxStrokeRate.getValue());
       }
@@ -1960,7 +1963,8 @@ export class ActivityUtilities {
     // Min Stroke Rate
     let minStrokeRate: number | null = null;
     activities.forEach(activity => {
-      const activityMinStrokeRate = activity.getStat(DataStrokeRateMin.type);
+      const activityMinStrokeRate = childSummaries.get(activity)!.get(DataStrokeRateMin.type);
+
       if (activityMinStrokeRate) {
         const val = <number>activityMinStrokeRate.getValue();
         minStrokeRate = minStrokeRate === null ? val : Math.min(minStrokeRate, val);

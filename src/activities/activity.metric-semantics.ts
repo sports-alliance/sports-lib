@@ -74,6 +74,35 @@ export function normalizeActivityMetricSemanticsForJSONStats(
   }
 }
 
+function cadenceRateReplacement(target: StatsClassInterface, mapping: MetricSemanticMapping, source: DataInterface<number>): DataInterface<number> | undefined {
+  if (preferCadenceRate(!!target.getStat(mapping.target.type), isGeneratedStat(target, mapping.source.type), isGeneratedStat(target, mapping.target.type))) {
+    return new mapping.target(source.getValue());
+  }
+}
+
+/** Resolve a child's rate contribution without changing its stats or ownership. */
+export function activitySummaryStats(target: StatsClassInterface, activityType: ActivityTypes): ReadonlyMap<string, DataInterface> {
+  const stats = target.getStats();
+
+  if (!ActivityTypesHelper.usesStrokeRate(activityType)) return stats;
+  let projected = stats;
+
+  for (const mapping of CADENCE_TO_STROKE_RATE_STATS) {
+    const source = target.getStat<number>(mapping.source.type);
+
+    if (!source) continue;
+
+    if (projected === stats) projected = new Map(stats);
+
+    projected.delete(mapping.source.type);
+    const replacement = cadenceRateReplacement(target, mapping, source);
+
+    if (replacement) projected.set(mapping.target.type, replacement);
+  }
+
+  return projected;
+}
+
 /**
  * Re-labels cadence-shaped stats as stroke rate while preferring an explicitly supplied
  * stroke-rate value when both semantic families are present.
@@ -86,9 +115,9 @@ function normalizeStrokeRateStats(target: StatsClassInterface): void {
     }
 
     const generated = isGeneratedStat(target, mapping.source.type);
+    const replacement = cadenceRateReplacement(target, mapping, sourceStat);
 
-    if (preferCadenceRate(!!target.getStat(mapping.target.type), generated, isGeneratedStat(target, mapping.target.type))) {
-      const replacement = new mapping.target(sourceStat.getValue());
+    if (replacement) {
       target.addStat(replacement);
 
       if (generated) markGeneratedStat(target, mapping.target.type, replacement);

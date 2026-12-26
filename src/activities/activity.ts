@@ -1,7 +1,7 @@
 import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, retainedTimerBoundary } from './timer-event-clock';
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
 import { activityUnitReconstruction } from './activity-json-derived';
-import { calculationEvidence, confirmedPaceExclusions, generatedAggregationRecordings, retainedPaceExclusionWindow, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { calculationEvidence, confirmedPaceExclusions, retainedPaceExclusionWindow, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { nativePowerCapacityCurve } from './activity-power-capacity-evidence';
 import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, copyEvent, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
@@ -45,7 +45,7 @@ import { DataIBI } from '../data/data.ibi';
 import { retireWithdrawnSummaryDependents } from './activity-movement-families';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, pendingAggregationSupport, currentPowerRollingTails, retirePowerBalanceSource, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents, appliedAggregationBounds } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, pendingAggregationSupport, currentPowerRollingTails, retirePowerBalanceSource, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents, appliedAggregationBounds, recordRetainedEvidenceSupport } from './activity-editing';
 import { currentEdit, assertActivityEditOwner, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -288,12 +288,13 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   setCalculationEvidence(evidence?: ActivityCalculationEvidence): this {
     assertActivityEditOwner(this);
 
-    const pending = generatedAggregationRecordings(evidence).size ? pendingAggregationSupport(this) : undefined;
+    const pending = evidence ? pendingAggregationSupport(this) : undefined;
 
     const verify = pending ? { priorTimer: pending.priorTimer, priorBounds: pending.priorBounds,
       powerRollingTails: currentPowerRollingTails(this) } : undefined;
 
     storeCalculationEvidence(this, evidence, verify);
+    recordRetainedEvidenceSupport(this);
 
     return this;
   }

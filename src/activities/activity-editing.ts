@@ -1909,6 +1909,18 @@ export function recordTimerEvaluationSupport(activity: ActivityInterface): void 
   owner.lastTimerSupport ??= appliedTimerClock(activity);
 }
 
+/** An accepted first proof is already associated with the current recording. */
+export function recordRetainedEvidenceSupport(activity: ActivityInterface): void {
+  const evidence = calculationEvidence(activity);
+
+  if (evidence?.aggregations?.length || evidence?.powerCapacityWitness) recordTimerEvaluationSupport(activity);
+  else {
+    const owner = states.get(activity);
+
+    if (owner && !hasCalculatedState(activity, owner)) owner.lastTimerSupport = undefined;
+  }
+}
+
 /** Standalone evaluation can persist generated NP/IF and score evidence. */
 export function recordTimerCalculation(activity: ActivityInterface, support: string, bounds?: AppliedRecordingWindow, knownBounds = true): void {
   retireEditedTimerMetadata(activity.getAllEvents());
@@ -2003,12 +2015,17 @@ export interface SuuntoHeartRateSelectionJSON {
 export function activityCalculationStateToJSON(activity: ActivityInterface, streams?: readonly StreamJSONInterface[]): ActivityCalculationStateJSON | undefined {
   const owner = states.get(activity);
 
+  if (!owner) return undefined;
+
   // A cache-only timer association need not be persisted in an activity
   // without generated results or other calculation ownership.
-  if (!owner || !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && !owner.paceOmittedInputs?.length &&
-    (owner.lastTimerSupport === undefined || !generatedStatOwnership(activity)?.size && !owner.movement && !owner.summaryOnlySpeed)) return undefined;
+  const dormant = !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && !owner.paceOmittedInputs?.length &&
+    (owner.lastTimerSupport === undefined || !generatedStatOwnership(activity)?.size && !owner.movement && !owner.summaryOnlySpeed);
 
+  if (dormant && (owner.lastTimerSupport === undefined || !calculationEvidence(activity))) return undefined;
   const pending = pendingTimerSupport(activity, owner);
+
+  if (dormant && !pending) return undefined;
 
   const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: staleCalculationState(activity, owner) || pending !== undefined,
     changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };

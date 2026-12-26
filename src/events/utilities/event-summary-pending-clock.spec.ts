@@ -264,6 +264,58 @@ it.each(['Temperature', 'Absolute Pressure', 'Cadence'])('reconciles an independ
   }
 });
 
+it.each(['device', 'historical'] as const)('associates %s evidence before its first calculation', provenance => {
+  const activity = new Activity(new Date(0), new Date(60000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  activity.addStream(Stream.fromSamples('Temperature', [{ time: 0, value: 15 }, { time: 1000, value: 17 }]));
+  const supplied = new DataPowerAvg(200);
+  activity.addStat(supplied);
+  activity.setCalculationEvidence({ aggregations: [{ evidenceVersion: 1, calculationVersion: 1, family: DataPowerAvg.type, provenance, validity: 'valid',
+    weighting: 'measurement-integral', numerator: 12000000, denominator: 60000, recordings: [], support: [{ start: 0, end: 60000 }] }] });
+  const proof = activity.getCalculationEvidence();
+
+  expect(activity.hasStaleCalculations()).toBe(false);
+  const extended = activity.clone();
+  extended.endDate.setTime(65000);
+  const before = extended.toJSON(), accepted = proof!.aggregations![0];
+
+  expect(() => extended.setCalculationEvidence({ aggregations: [{ ...accepted, numerator: 13000000, denominator: 65000,
+    support: [{ start: 0, end: 65000 }] }] })).toThrow('Invalid native calculation interval');
+  expect(extended.toJSON()).toEqual(before);
+  expect(extended.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
+  extended.setCalculationEvidence(proof);
+  expect(EventImporterJSON.getActivityFromJSON(extended.toJSON()).getCalculationEvidence?.()).toEqual(proof);
+  const cleared = activity.clone();
+  cleared.setCalculationEvidence(undefined);
+  cleared.endDate.setTime(30000);
+  expect(cleared.hasStaleCalculations()).toBe(false);
+  activity.endDate.setTime(30000);
+  const pending = activity.toJSON();
+
+  expect(activity.hasStaleCalculations()).toBe(true);
+  expect(pending.recording?.calculationState?.pendingRecordingBounds?.end).toBe(60000);
+
+  for (const candidate of [activity.clone(), EventImporterJSON.getActivityFromJSON(pending), EventImporterJSON.getActivityFromJSON(pending, selection)]) {
+    expect(candidate.hasStaleCalculations?.()).toBe(true);
+    expect(candidate.getCalculationEvidence?.()).toEqual(proof);
+    candidate.endDate.setTime(60000);
+    expect(candidate.hasStaleCalculations?.()).toBe(false);
+    expect(candidate.getCalculationEvidence?.()).toEqual(proof);
+    expect(candidate.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
+  }
+
+  const temperature = activity.getStream('Temperature');
+
+  if (!isInternalStream(temperature)) throw new Error('Expected native measurement');
+  temperature.updateSample(temperature.getSamples()[0].id, 16);
+  activity.recalculate();
+  const settled = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+
+  expect(settled.hasStaleCalculations?.()).toBe(false);
+  expect(activity.getStat(DataPowerAvg.type)).toBe(supplied);
+  expect(settled.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
+  expect(settled.getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataPowerAvg.type)).toBeUndefined();
+});
+
 it.each(['startDate', 'endDate'] as const)('retains the original confirmed pace instruction across a reversible %s edit', boundary => {
   const options = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: 1 } } });
   const ranges = [{ start: 35000.125, end: 55000.5 }];

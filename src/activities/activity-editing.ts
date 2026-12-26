@@ -39,6 +39,7 @@ import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { competingRateRecordings, competingStrokeRateInputs } from './activity.metric-semantics';
+import { ActivityTypesHelper } from './activity.types';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { getStreamDerivationRule, powerBalanceSides, powerBalanceSummaryTypes } from '../streams/stream.derivation.registry';
@@ -118,6 +119,7 @@ interface ActivityState {
   paceRollingTails?: RollingTailEvidence;
   paceOmittedInputs?: readonly string[];
   strokeRateOmittedInputs?: readonly string[];
+  strokeRateUnresolvedInputs?: readonly string[];
   appliedPaceFallbacks?: boolean;
 }
 
@@ -157,7 +159,7 @@ export function setEventMembership(activity: ActivityInterface, event: EventInte
 function staleCalculationState(activity: ActivityInterface, owner?: ActivityState): boolean {
   const journal = currentEdit(), requested = activity.parseOptions?.streams?.smooth?.geographicSmoothing;
 
-  return !!owner?.stale || journal?.activity === activity && journal.changes.size > 0 ||
+  return !!owner?.stale || !!owner?.strokeRateUnresolvedInputs?.length && ActivityTypesHelper.usesStrokeRate(activity.type) || journal?.activity === activity && journal.changes.size > 0 ||
     pendingPacePolicy(activity, owner) && ownsPacePolicyScore(activity) ||
     !!owner?.movement?.policy && geographicFamilies(owner.movement).length > 0 && requested !== undefined && requested !== owner.movement.policy;
 }
@@ -282,8 +284,11 @@ export function hasCompetingStrokeRateInputs(activity: ActivityInterface): boole
   return states.get(activity)?.strokeRateOmittedInputs !== undefined;
 }
 
-function rememberStrokeRateOmissions(owner: ActivityState, types: readonly string[] | undefined): void {
+function rememberStrokeRateOmissions(owner: ActivityState, types: readonly string[] | undefined, unresolved = owner.strokeRateUnresolvedInputs): void {
   owner.strokeRateOmittedInputs = types === undefined ? undefined : Object.freeze(competingStrokeRateInputs.filter(type => types.includes(type)));
+  const pending = owner.strokeRateOmittedInputs?.filter(type => unresolved?.includes(type));
+
+  owner.strokeRateUnresolvedInputs = pending?.length ? Object.freeze(pending) : undefined;
 }
 
 export function recordStrokeRateCompetition(activity: ActivityInterface): void {
@@ -1496,7 +1501,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
     if (clone || source === target) {
       owner.summaryOnlySpeed = summaryOnlySpeed;
-      rememberStrokeRateOmissions(owner, rateOmissions?.filter(type => !streams.some(stream => stream.type === type)));
+      rememberStrokeRateOmissions(owner, rateOmissions?.filter(type => !streams.some(stream => stream.type === type)), prior?.strokeRateUnresolvedInputs);
       owner.appliedPaceFallbacks = appliedPaceFallbacks;
       owner.powerBalanceSource = balanceSource;
       owner.powerBalanceOmittedInput = balanceOmission;
@@ -1618,7 +1623,7 @@ export function atomicMembershipEdit<T>(
       if (edit) edit.clearedStreams = true;
       else if (owner) {
         owner.paceOmittedInputs = undefined;
-        owner.strokeRateOmittedInputs = undefined;
+        rememberStrokeRateOmissions(owner, undefined);
       }
     }
 
@@ -1985,13 +1990,16 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
   // Selection may remove a fallback after a full recording edit was staged.
   const omittedRates = omittedStrokeRateInputs(activity);
 
-  const unresolvedRate = omittedRates.some(type => owner.changed.has(type));
+  if (ActivityTypesHelper.usesStrokeRate(activity.type) && omittedRates.length) {
+    const rateChanges = owner.strokeRateUnresolvedInputs ? new Set([...owner.changed, ...owner.strokeRateUnresolvedInputs]) : owner.changed;
+    const unresolvedRate = omittedRates.some(type => rateChanges.has(type));
 
-  if (unresolvedRate || omittedRates.length && owner.changed.has(DataStrokeRate.type) && !currentEdit()?.checkedStrokeRateSource) {
-    const attached = new Set(activity.getAllStreams().map(stream => stream.type));
-    const detached = detachedNativeSummaries(activity, attached, owner.changed, undefined, undefined, strokeMeanRecording(activity));
+    if (unresolvedRate || rateChanges.has(DataStrokeRate.type) && !currentEdit()?.checkedStrokeRateSource) {
+      const attached = new Set(activity.getAllStreams().map(stream => stream.type));
+      const detached = detachedNativeSummaries(activity, attached, rateChanges, undefined, undefined, strokeMeanRecording(activity));
 
-    requireCompetingStrokeRateSource(activity, omittedRates, owner.changed, detached, unresolvedRate && owner.changed.has(DataTimerTime.type) ? () => true : undefined);
+      requireCompetingStrokeRateSource(activity, omittedRates, rateChanges, detached, unresolvedRate && rateChanges.has(DataTimerTime.type) ? () => true : undefined);
+    }
   }
 
   if (pendingPacePolicy(activity, owner)) {
@@ -2040,6 +2048,16 @@ export function appliedAggregationBounds(activity: ActivityInterface): AppliedRe
 export function finishActivityCalculation(activity: ActivityInterface, support?: string): void {
   const owner = state(activity);
   owner.stale = false;
+
+  // A successful calculation in a different sport cannot resolve a missing
+  // competing input for a later stroke-rate calculation.
+  if (owner.strokeRateOmittedInputs?.length) {
+    const unresolved = ActivityTypesHelper.usesStrokeRate(activity.type) ? [] :
+      [...(owner.strokeRateUnresolvedInputs ?? []), ...owner.changed];
+
+    rememberStrokeRateOmissions(owner, owner.strokeRateOmittedInputs, unresolved);
+  }
+
   owner.changed.clear();
 
   for (const metric of ['power', 'pace'] as const) if (owner[rollingTailFields[metric]] && !currentRollingEvidence(activity, metric, owner))
@@ -2096,6 +2114,8 @@ export interface ActivityCalculationStateJSON {
   paceOmittedInputs?: string[];
   /** Known competing original rate recordings: an empty list retains both inputs; otherwise these inputs were omitted by selection. */
   strokeRateOmittedInputs?: string[];
+  /** Omitted competing inputs still required after a calculation under another sport. */
+  strokeRateUnresolvedInputs?: string[];
   /** Public heuristic policy of an owned pace or MET score awaiting recalculation. */
   appliedPaceFallbacks?: boolean;
   /** Grade source used by the retained library-generated adjusted outputs. */
@@ -2165,6 +2185,9 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   if (owner.summaryOnlySpeed) json.summaryOnlySpeed = true;
 
   if (owner.strokeRateOmittedInputs !== undefined) json.strokeRateOmittedInputs = [...owner.strokeRateOmittedInputs];
+
+  if (owner.strokeRateUnresolvedInputs?.length) json.strokeRateUnresolvedInputs = [...owner.strokeRateUnresolvedInputs];
+
   const independent = declaredIndependentInputs(ownership);
 
   if (independent.size) json.movementSources = [...independent];
@@ -2365,7 +2388,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
 
     if (json.strokeRateOmittedInputs.some(type => present.has(type)) || competingStrokeRateInputs.some(type => !present.has(type) && !json.strokeRateOmittedInputs!.includes(type)))
       throw new RangeError('Invalid native omitted stroke-rate input');
-    rememberStrokeRateOmissions(owner, json.strokeRateOmittedInputs);
+    rememberStrokeRateOmissions(owner, json.strokeRateOmittedInputs, json.strokeRateUnresolvedInputs);
   }
 
 

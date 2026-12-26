@@ -238,6 +238,15 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
       if (rateOmissions.some(type => !competingStrokeRateInputs.includes(type))) throw new RangeError('Invalid native omitted stroke-rate input');
     }
 
+    const unresolvedRates = recording.calculationState.strokeRateUnresolvedInputs;
+
+    if (unresolvedRates !== undefined) {
+      validateNativeTypeList(unresolvedRates, competingStrokeRateInputs.length);
+
+      if (!unresolvedRates.length || unresolvedRates.some(type => !rateOmissions?.includes(type)))
+        throw new RangeError('Invalid native unresolved stroke-rate input');
+    }
+
     const rollingBounds = pendingTimerSupport === undefined ? recording.timeline : appliedRecordingWindow(pendingTimerSupport, recording.timeline, pendingBounds);
 
     for (const [metric, tails] of [['power', recording.calculationState.powerRollingTails], ['pace', recording.calculationState.paceRollingTails]] as const) if (tails !== undefined) {

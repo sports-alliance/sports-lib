@@ -684,3 +684,60 @@ it.each([true, false])('distinguishes unresolved originals from an actual recons
 
   expect(selected[0]).toEqual(selected[1]);
 });
+
+it.each(['Cadence', 'Stroke Rate'])('preserves an unresolved edited %s when selection and calculation precede the sport change', omitted => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1500);
+  child.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 2000, value: omitted === 'Cadence' ? 0 : 80, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  child.recalculate();
+  const edited = child.getStream(omitted);
+
+  if (!isNativeStream(edited)) throw new Error('Expected native rate recording');
+  edited.updateSample!(edited.getSamples()[0].id, 60);
+  const kept = omitted === 'Cadence' ? 'Stroke Rate' : 'Cadence';
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [kept] } }));
+
+  partial.recalculate?.();
+  expect(partial.hasStaleCalculations?.()).toBe(false);
+  expect(partial.toJSON().recording?.calculationState?.strokeRateUnresolvedInputs).toEqual([omitted]);
+
+  for (const candidate of [partial, partial.clone!(), EventImporterJSON.getActivityFromJSON(partial.toJSON())]) {
+    candidate.type = ActivityTypes.Rowing;
+    const before = candidate.toJSON(), stream = candidate.getStream(kept), lap = candidate.getLaps()[0];
+
+    expect(candidate.hasStaleCalculations?.()).toBe(true);
+    expect(() => candidate.recalculate?.()).toThrow(`original ${omitted} recording`);
+    expect(candidate.toJSON()).toEqual(before);
+    expect(candidate.getStream(kept)).toBe(stream);
+    expect(candidate.getLaps()[0]).toBe(lap);
+  }
+
+  child.type = ActivityTypes.Rowing;
+  child.recalculate();
+  expect(child.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(60);
+  expect(child.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(60);
+  const restored = EventImporterJSON.getActivityFromJSON(partial.toJSON());
+
+  restored.addStream(Stream.fromSamples(omitted, [{ time: 2000, value: 60, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  restored.recalculate?.();
+  expect(restored.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(60);
+  expect(restored.toJSON().recording?.calculationState?.strokeRateUnresolvedInputs).toBeUndefined();
+
+  const independent = EventImporterJSON.getActivityFromJSON(partial.toJSON());
+
+  for (const target of [independent, ...independent.getLaps()]) {
+    target.addStat(new DataStrokeRateAvg(42));
+    target.addStat(new DataStrokeRateMin(0));
+    target.addStat(new DataStrokeRateMax(90));
+  }
+
+  independent.recalculate?.();
+  expect(independent.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(42);
+  expect(independent.getLaps()[0].getStat(DataStrokeRateMin.type)?.getValue()).toBe(0);
+  expect(independent.hasStaleCalculations?.()).toBe(false);
+
+  const forged = partial.toJSON();
+
+  forged.recording!.calculationState!.strokeRateUnresolvedInputs = [kept];
+  expect(() => EventImporterJSON.getActivityFromJSON(forged)).toThrow('Invalid native unresolved stroke-rate input');
+});

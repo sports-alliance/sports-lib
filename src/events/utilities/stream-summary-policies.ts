@@ -1,5 +1,6 @@
 import { DataTimerTime } from '../../data/data.timer-time';
 import { ActivityTypes, ActivityTypesHelper } from '../../activities/activity.types';
+import { strokeRateSummaryStats, activitySummaryStatSource } from '../../activities/activity.metric-semantics';
 import { DynamicDataLoader } from '../../data/data.store';
 import { powerBalanceSummaryTypes } from '../../streams/stream.derivation.registry';
 import { generatedPowerBalanceSummaryTypes } from './native-power-balance';
@@ -452,10 +453,16 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
 
 /** Determine which generated or currently missing fields may need a source. */
 function affectedRateFields(target: StatsClassInterface, changed: ReadonlySet<string>, timingChanged: boolean): string[] {
-  return strokeRateFields.filter(field => {
-    if (!target.getStat(field)) return timingChanged || changed.has(field);
+  const projected = strokeRateSummaryStats(target);
 
-    return isGeneratedStat(target, field) && !generatedStatOwnership(target)?.get(field)?.method;
+  return strokeRateFields.filter(field => {
+    const stat = projected.get(field);
+
+    if (!stat) return timingChanged || changed.has(field);
+
+    const source = activitySummaryStatSource(target, field, stat);
+
+    return isGeneratedStat(target, source) && !generatedStatOwnership(target)?.get(source)?.method;
   });
 }
 
@@ -465,7 +472,8 @@ export function pendingStrokeRateSelectionSources(activity: ActivityInterface, r
   changed: ReadonlySet<string>, strokeMeanSource?: string): ReadonlySet<string> {
   const required = new Set<string>();
 
-  if (!ActivityTypesHelper.usesStrokeRate(activity.type)) return required;
+  // Selection can precede a later sport change, so resolve the potential
+  // stroke-rate contribution even while the activity uses cadence semantics.
   const clock = recordingTimeline(activity), active = activeRecordingSegments(activity);
   const policy = RATE_SUMMARY_POLICIES.find(item => item.sourceTypes.includes(DataStrokeRate.type))!;
   const preferred = recordings.find(stream => stream.type === DataStrokeRate.type), fallback = recordings.find(stream => stream.type === DataCadence.type);

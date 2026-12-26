@@ -99,9 +99,12 @@ function cadenceRateReplacement(target: StatsClassInterface, mapping: MetricSema
 
 /** Resolve a child's rate contribution without changing its stats or ownership. */
 export function activitySummaryStats(target: StatsClassInterface, activityType: ActivityTypes): ReadonlyMap<string, DataInterface> {
-  const stats = target.getStats();
+  return ActivityTypesHelper.usesStrokeRate(activityType) ? strokeRateSummaryStats(target) : target.getStats();
+}
 
-  if (!ActivityTypesHelper.usesStrokeRate(activityType)) return stats;
+/** Resolve the stroke-rate interpretation without altering original stats. */
+export function strokeRateSummaryStats(target: StatsClassInterface): ReadonlyMap<string, DataInterface> {
+  const stats = target.getStats();
   let projected = stats;
 
   for (const mapping of CADENCE_TO_STROKE_RATE_STATS) {

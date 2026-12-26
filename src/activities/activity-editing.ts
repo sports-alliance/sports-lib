@@ -69,6 +69,7 @@ import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidence
 import { activityTimeGrid } from './activity-time-grid';
 import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, appliedRecordingWindow, readAppliedTimerSupport, inheritedTimerStops, retainedTimerEndpoints, changedRecordingSupport, changedTimerEndpoints } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
+import { adjustedSpeedFromGrade } from '../events/utilities/distance-intervals';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
@@ -2471,19 +2472,30 @@ function historicalAltitudeSummarySource(activity: ActivityInterface, json: Acti
   return counter && json.counterMovement?.kind === 'counter' ? 'counter' : undefined;
 }
 
-/** Older complete recordings identify an independent adjustment grade before
- * selection can hide it. An already detached or edited document cannot infer
- * which terrain layer supplied a historical adjustment. */
-function historicalSuppliedAdjustment(activity: ActivityInterface, json: ActivityCalculationStateJSON,
-  streams?: readonly StreamJSONInterface[]): 'supplied' | undefined {
-  if (json.stale || !streams || !json.generatedStreams.includes(DataGradeAdjustedSpeed.type) ||
-    json.generatedStreams.includes(DataGradeSmooth.type)) return undefined;
+/** Older complete recordings identify their adjustment grade before selection
+ * can hide it. A generated legacy intermediate must also reproduce the saved
+ * adjustment before establishing its role. */
+function historicalGradeAdjustmentSource(activity: ActivityInterface, json: ActivityCalculationStateJSON,
+  streams?: readonly StreamJSONInterface[]): ActivityState['gradeAdjustmentSource'] {
+  if (json.stale || !streams || !json.generatedStreams.includes(DataGradeAdjustedSpeed.type)) return undefined;
   const required = [DataSpeed.type, DataGradeSmooth.type, DataGradeAdjustedSpeed.type];
   const scope = activity.parseOptions.streams.includeTypes;
 
   if (scope?.length && required.some(type => !scope.includes(type))) return undefined;
 
-  return required.every(type => streams.some(stream => stream.role === undefined && stream.type === type)) ? 'supplied' : undefined;
+  const source = (type: string) => streams.find(stream => stream.role === undefined && stream.type === type);
+  const speed = source(DataSpeed.type), smooth = source(DataGradeSmooth.type), adjusted = source(DataGradeAdjustedSpeed.type);
+
+  if (!speed || !smooth || !adjusted) return undefined;
+
+  if (!json.generatedStreams.includes(DataGradeSmooth.type)) return 'supplied';
+
+  if (smooth.recording?.kind !== 'grid' || adjusted.recording?.kind !== 'grid') return undefined;
+  const originals = activity.getAllStreams();
+  const recording = (wire: StreamJSONInterface) => originals.find(stream => stream.type === wire.type) ?? Stream.fromNativeJSON(wire);
+  const replay = adjustedSpeedFromGrade(recording(speed), recording(smooth));
+
+  return sameGrid(recording(adjusted).getData(), replay.getData()) ? 'terrain' : undefined;
 }
 
 export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): PowerIntervals | undefined {
@@ -2560,7 +2572,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   if (json.gradeAdjustmentSource !== undefined) {
     if (!json.generatedStreams.some(isGradeAdjustedOutput) && !hasRecordingDerivedAdjustment(activity, owner)) throw new RangeError('Invalid native grade adjustment source');
     owner.gradeAdjustmentSource = json.gradeAdjustmentSource;
-  } else owner.gradeAdjustmentSource = historicalSuppliedAdjustment(activity, json, streams);
+  } else owner.gradeAdjustmentSource = historicalGradeAdjustmentSource(activity, json, streams);
 
   const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams ?? [], json.counterMovement, new Set(json.generatedStreams), streams === undefined);
 

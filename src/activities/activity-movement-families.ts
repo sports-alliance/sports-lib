@@ -94,7 +94,7 @@ export function hydrateMovementSummaryUnits(target: StatsClassInterface, request
   for (const type of requested ?? generatedStatOwnership(target)?.keys() ?? []) {
     const rule = movementSummaryConversion(type);
 
-    if (!rule || movementSummaryFamily.get(type) !== DataSpeed.type) continue;
+    if (!rule || !requested && movementSummaryFamily.get(type) !== DataSpeed.type) continue;
     const current = target.getStat(type);
 
     if (current ? !isGeneratedStat(target, type) : !requested) continue;

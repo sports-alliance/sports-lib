@@ -143,6 +143,73 @@ it.each([1, 4, 100])('keeps 420 m of movement at %s Hz, with native steps and re
   }
 });
 
+it('requalifies legacy generated movement from complete native positions in one explicit refresh', () => {
+  const types = [DataDistance.type, DataGNSSDistance.type, DataSpeed.type];
+  const points = Array.from({ length: 17 }, (_, index) => ({ time: index * 250, value: longitudeForMeters(index * .75 + (index % 4 === 1 ? .35 : 0)) }));
+
+  const create = (legacy: boolean) => {
+    const result = activity(4000);
+    coordinates(result, points.map(point => ({ ...point, value: 0 })), points);
+    result.addStream(new Stream('Temperature', Array(5).fill(20)));
+    result.addLap(new Lap(new Date(500), new Date(3500), 1, LapTypes.Manual));
+
+    if (legacy) result.addStreams([new Stream(DataDistance.type, [0, 3, 6, 9, 12]),
+      new Stream(DataGNSSDistance.type, [0, 3, 6, 9, 12]), new Stream(DataSpeed.type, [3, 3, 3, 3, null])]);
+    result.recalculate();
+
+    return result;
+  };
+
+  const fresh = create(false), earlier = create(true), wire = earlier.toJSON();
+  const calculation = wire.recording!.calculationState!;
+  calculation.generatedStreams.push(...types);
+  delete calculation.movementSources;
+  const original = EventImporterJSON.getActivityFromJSON(wire);
+  const partial = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: types } }));
+
+  if (!(original instanceof Activity) || !(partial instanceof Activity)) throw new Error('Expected native activities');
+  const saved = types.map(type => partial.getStream(type).getData().slice());
+  const originals = [DataLatitudeDegrees.type, DataLongitudeDegrees.type].map(type => samples(original, type));
+
+  original.editAndRecalculate(() => original.replaceStreamData('Temperature', Array(5).fill(21)));
+  expect(types.map(type => original.getStream(type).getData())).toEqual(saved);
+  partial.recalculate();
+  expect(types.map(type => partial.getStream(type).getData())).toEqual(saved);
+  original.recalculate();
+  expect(types.map(type => samples(original, type))).toEqual(types.map(type => samples(fresh, type)));
+  expect([DataLatitudeDegrees.type, DataLongitudeDegrees.type].map(type => samples(original, type))).toEqual(originals);
+  expect(original.getStat(DataDistance.type)?.getValue()).toBe(fresh.getStat(DataDistance.type)?.getValue());
+  expect(original.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(fresh.getLaps()[0].getStat(DataDistance.type)?.getValue());
+  const settled = original.toJSON();
+  original.recalculate();
+  expect(original.toJSON()).toEqual(settled);
+});
+
+it('requalifies earlier generated cumulative distance totals from complete independent counter support', () => {
+  const source = activity(4000);
+  source.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 17 }, (_, index) => ({ time: index * 250, value: index * .25 }))));
+  source.addLap(new Lap(new Date(1000), new Date(3000), 1, LapTypes.Manual));
+  source.recalculate();
+  const prior = source.toJSON();
+  prior.stats[DataDistance.type] = 3.75;
+  prior.laps![0].stats[DataDistance.type] = 1.75;
+  const result = EventImporterJSON.getActivityFromJSON(prior);
+
+  if (!(result instanceof Activity)) throw new Error('Expected native activity');
+  expect(result.getStat(DataDistance.type)?.getValue()).toBe(3.75);
+  result.recalculate();
+  expect(result.getStat(DataDistance.type)?.getValue()).toBe(4);
+  expect(result.getLaps()[0].getStat(DataDistance.type)?.getValue()).toBe(2);
+  expect(samples(result, DataDistance.type)).toEqual(samples(source, DataDistance.type));
+
+  const supplied = EventImporterJSON.getActivityFromJSON(prior);
+
+  if (!(supplied instanceof Activity)) throw new Error('Expected native activity');
+  supplied.addStat(new DataDistance(3.75));
+  supplied.recalculate();
+  expect(supplied.getStat(DataDistance.type)?.getValue()).toBe(3.75);
+});
+
 it('derives ending speed from precise independent distance endpoints without GPS or a grid clock', () => {
   const a = activity(5000);
 

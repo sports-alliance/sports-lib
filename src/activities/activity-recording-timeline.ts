@@ -81,7 +81,11 @@ function matchesRecordingDate(originFractionMs: number, elapsed: number, expecte
 
 /** Inclusive historical one-second compatibility grid length. */
 export function compatibilityGridLength(startDate: Date, endDate: Date): number {
-  return Math.ceil((+endDate - +startDate) / 1000) + 1;
+  return compatibilityGridLengthForDuration(+endDate - +startDate);
+}
+
+export function compatibilityGridLengthForDuration(durationMs: number): number {
+  return Math.ceil(durationMs / 1000) + 1;
 }
 
 function validateTimeline(activity: DateBounds, clock: ActivityRecordingTimeline): void {

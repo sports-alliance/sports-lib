@@ -1,5 +1,5 @@
 import { shiftRecordingTime } from '../../streams/recording-clock';
-import { compatibilityGridLength, recordingTimeline, type AppliedRecordingWindow, type RecordingDateAssociation } from '../../activities/activity-recording-timeline';
+import { compatibilityGridLengthForDuration, recordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
 import type { RecordingTransform } from '../../streams/recording-transform';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
@@ -14,8 +14,7 @@ import { copyGrid, sameGrid } from '../../streams/stream-internal';
 type RecordingWitness = { revision: number } | { data: readonly (number | null)[] };
 
 interface FillBasis {
-  start: number;
-  end: number;
+  durationMs: number;
   activityType: ActivityInterface['type'];
   poolLengths: number;
   count: number;
@@ -31,8 +30,6 @@ interface ImportedFillEvidence {
   independentHeartRateIndices?: Uint32Array | Float64Array;
 }
 
-type FillDates = Pick<RecordingDateAssociation, 'dateStart' | 'dateEnd'>;
-
 // Original record timestamps inform the legacy display fill, independently of
 // the current prepared display. They never supply native or power observations.
 // Both public module formats must share the same weak activity association so
@@ -47,7 +44,17 @@ function sensorStreams(activity: ActivityInterface): StreamInterface[] {
   return activity.getAllStreams().filter(stream => stream.type !== DataTime.type && stream.type !== DataIBI.type);
 }
 
-function fillBasis(activity: ActivityInterface, dates?: FillDates): FillBasis {
+function displayDuration(activity: ActivityInterface): number {
+  return +activity.endDate - +activity.startDate;
+}
+
+function appliedDisplayDuration(prior?: AppliedRecordingWindow): number | undefined {
+  const association = prior?.dateAssociation;
+
+  return association && association.dateEnd - association.dateStart;
+}
+
+function fillBasis(activity: ActivityInterface, durationMs = displayDuration(activity)): FillBasis {
   const streams = sensorStreams(activity);
   const witnesses = new WeakMap<StreamInterface, RecordingWitness>();
 
@@ -58,8 +65,7 @@ function fillBasis(activity: ActivityInterface, dates?: FillDates): FillBasis {
   }
 
   return {
-    start: dates?.dateStart ?? +activity.startDate,
-    end: dates?.dateEnd ?? +activity.endDate,
+    durationMs,
     activityType: activity.type,
     poolLengths: activity.getSwimLengths().length,
     count: streams.length,
@@ -68,19 +74,15 @@ function fillBasis(activity: ActivityInterface, dates?: FillDates): FillBasis {
   };
 }
 
-function basisDates(basis: FillBasis): FillDates {
-  return { dateStart: basis.start, dateEnd: basis.end };
-}
-
 function basisGridLength(basis: FillBasis): number {
-  return compatibilityGridLength(new Date(basis.start), new Date(basis.end));
+  return compatibilityGridLengthForDuration(basis.durationMs);
 }
 
-function unchangedRecording(activity: ActivityInterface, basis: FillBasis, excludeHeartRate = false, dates?: FillDates): boolean {
+function unchangedRecording(activity: ActivityInterface, basis: FillBasis, excludeHeartRate = false, durationMs = displayDuration(activity)): boolean {
   const streams = sensorStreams(activity).filter(stream => !excludeHeartRate || stream.type !== DataHeartRate.type);
   const count = basis.count - Number(excludeHeartRate && basis.heartRatePresent);
 
-  if (basis.start !== (dates?.dateStart ?? +activity.startDate) || basis.end !== (dates?.dateEnd ?? +activity.endDate) || basis.activityType !== activity.type ||
+  if (basis.durationMs !== durationMs || basis.activityType !== activity.type ||
     basis.poolLengths !== activity.getSwimLengths().length || count !== streams.length) return false;
 
   return streams.every(stream => {
@@ -153,9 +155,9 @@ function withSensorFillTimes<Result>(activity: ActivityInterface, generate: () =
   const evidence = importedSensorFillTimes.get(activity);
 
   if (!evidence) return generate();
-  const dates = restoring ? basisDates(evidence.basis) : undefined;
+  const durationMs = restoring ? evidence.basis.durationMs : undefined;
 
-  if (evidence.depth === 0 && !unchangedRecording(activity, evidence.basis, false, dates)) {
+  if (evidence.depth === 0 && !unchangedRecording(activity, evidence.basis, false, durationMs)) {
     importedSensorFillTimes.delete(activity);
 
     return generate();
@@ -166,7 +168,7 @@ function withSensorFillTimes<Result>(activity: ActivityInterface, generate: () =
   try {
     const result = generate();
 
-    if (evidence.depth === 1) evidence.basis = fillBasis(activity, dates);
+    if (evidence.depth === 1) evidence.basis = fillBasis(activity, durationMs);
 
     return result;
   } catch (error) {
@@ -193,7 +195,7 @@ export function importedSensorFillClock(activity: ActivityInterface) {
   const evidence = importedSensorFillTimes.get(activity);
 
   return evidence && (evidence.depth > 0 || unchangedRecording(activity, evidence.basis)) ? { indices: evidence.indices.values(), exclusive: evidence.exclusive,
-    length: basisGridLength(evidence.basis), durationMs: evidence.basis.end - evidence.basis.start } : undefined;
+    length: basisGridLength(evidence.basis), durationMs: evidence.basis.durationMs } : undefined;
 }
 
 /** @internal Restore imported occupancy and its revision witness on failed edits. */
@@ -207,15 +209,15 @@ export function snapshotImportedSensorFillTimes(activity: ActivityInterface): vo
 /** Reuse the original display clock, independent of selected stream membership. */
 export function prepareImportedFillTimes(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface, clone: boolean) => void {
   const evidence = importedSensorFillTimes.get(source);
-  const dates = !transform && evidence ? basisDates(evidence.basis) : undefined;
-  const usable = evidence && unchangedRecording(source, evidence.basis, false, dates);
-  const currentDates = dates?.dateStart === +source.startDate && dates.dateEnd === +source.endDate;
+  const durationMs = !transform ? evidence?.basis.durationMs : undefined;
+  const usable = evidence && unchangedRecording(source, evidence.basis, false, durationMs);
+  const currentDuration = durationMs === displayDuration(source);
 
   if (!transform) return (target, clone) => {
     journalWeakMap(importedSensorFillTimes, target);
 
-    if (!evidence || !usable || !clone && !currentDates) importedSensorFillTimes.delete(target);
-    else importedSensorFillTimes.set(target, { ...evidence, indices: evidence.indices.slice(), basis: fillBasis(target, clone ? dates : undefined), depth: 0,
+    if (!evidence || !usable || !clone && !currentDuration) importedSensorFillTimes.delete(target);
+    else importedSensorFillTimes.set(target, { ...evidence, indices: evidence.indices.slice(), basis: fillBasis(target, clone ? durationMs : undefined), depth: 0,
       independentHeartRateIndices: evidence.independentHeartRateIndices?.slice() });
   };
 
@@ -253,27 +255,27 @@ export function hasImportedFillTimes(activity: ActivityInterface): boolean {
 /** A pending clock may still carry prepared display positions from its applied
  * recording. Stable recordings remain bounded by their public Date grid. */
 export function importedFillClockLength(activity: ActivityInterface, prior?: AppliedRecordingWindow): number {
-  const length = Math.max(0, compatibilityGridLength(activity.startDate, activity.endDate));
+  const length = Math.max(0, compatibilityGridLengthForDuration(displayDuration(activity)));
 
   if (!prior) return length;
-  const association = prior.dateAssociation;
+  const durationMs = appliedDisplayDuration(prior);
 
-  if (association) return Math.max(length, Math.ceil((association.dateEnd - association.dateStart) / 1000) + 1);
+  if (durationMs !== undefined) return Math.max(length, compatibilityGridLengthForDuration(durationMs));
   const current = recordingTimeline(activity);
 
   if (prior.start === current.start && prior.end === current.end) return length;
 
-  return Math.max(length, Math.ceil(prior.end / 1000) + 1);
+  return Math.max(length, compatibilityGridLengthForDuration(prior.end));
 }
 
 export function importedFillTimesToJSON(activity: ActivityInterface, length: number, prior?: AppliedRecordingWindow): ImportedFillTimesJSON | undefined {
   const evidence = importedSensorFillTimes.get(activity);
 
   if (!evidence) return undefined;
-  const association = prior?.dateAssociation;
-  const dates = association?.dateStart === evidence.basis.start && association.dateEnd === evidence.basis.end ? association : undefined;
+  const priorDuration = appliedDisplayDuration(prior);
+  const durationMs = priorDuration === evidence.basis.durationMs ? priorDuration : undefined;
 
-  if (!unchangedRecording(activity, evidence.basis, false, dates)) return undefined;
+  if (!unchangedRecording(activity, evidence.basis, false, durationMs)) return undefined;
   const result: ImportedFillTimesJSON = { indices: Array.from(evidence.indices).filter(index => index < length), exclusive: evidence.exclusive };
 
   if (evidence.independentHeartRateIndices) result.independentHeartRateIndices = Array.from(evidence.independentHeartRateIndices).filter(index => index < length);
@@ -297,6 +299,6 @@ export function restoreImportedFillTimes(activity: ActivityInterface, json: Impo
     return length <= 0xffffffff ? Uint32Array.from(values) : Float64Array.from(values);
   };
 
-  importedSensorFillTimes.set(activity, { indices: indices(json.indices), basis: fillBasis(activity, prior?.dateAssociation), depth: 0, exclusive: json.exclusive,
+  importedSensorFillTimes.set(activity, { indices: indices(json.indices), basis: fillBasis(activity, appliedDisplayDuration(prior)), depth: 0, exclusive: json.exclusive,
     independentHeartRateIndices: json.independentHeartRateIndices === undefined ? undefined : indices(json.independentHeartRateIndices) });
 }

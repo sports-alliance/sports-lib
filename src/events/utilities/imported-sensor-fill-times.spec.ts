@@ -126,6 +126,37 @@ describe.each([['TCX', tcxActivity], ['GPX', gpxActivity], ['FIT', fitActivity]]
       expect(+opened.startDate).toBe(+target.startDate);
     }
   });
+
+  it.each([false, true])('preserves imported slot occupancy when both Dates shift (held=%s)', async held => {
+    const source = await read(true);
+    const expected = source.getStreamData(DataHeartRate.type).slice(), original = recordedGrid(source.getStream(DataHeartRate.type));
+    const time = source.generateTimeStream().getData();
+    const start = +source.startDate + 2000, end = +source.endDate + 2000;
+
+    if (held) {
+      source.startDate.setTime(start);
+      source.endDate.setTime(end);
+    } else {
+      source.endDate = new Date(end);
+      source.startDate = new Date(start);
+    }
+
+    for (const donor of [source, source.clone?.(), EventImporterJSON.getActivityFromJSON(source.toJSON())]) {
+      if (!donor) throw new Error('Expected library activity');
+      const target = new Activity(new Date(start + 3000), new Date(end + 3000), source.type, new Creator('Synthetic'));
+      target.transferStreamsFrom(donor, { alignment: 'relative' });
+      target.recalculate();
+
+      for (const candidate of [target, EventImporterJSON.getActivityFromJSON(target.toJSON())]) {
+        expect(candidate.getStreamData(DataHeartRate.type)).toEqual(expected);
+        expect(recordedGrid(candidate.getStream(DataHeartRate.type))).toEqual(original);
+        expect(candidate.generateTimeStream().getData()).toEqual(time);
+      }
+    }
+
+    source.recalculate?.();
+    expect(source.getStreamData(DataHeartRate.type)).toEqual(expected);
+  });
 });
 
 it('keeps source timestamps for other sensor filling without storing clock metadata or padding watts', () => {

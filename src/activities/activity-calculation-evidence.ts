@@ -612,12 +612,20 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
     }) : ranges;
 
     const evidence = !transform && +target.startDate === +source.startDate ? sourceEvidence : undefined;
+    let aggregations = evidence?.aggregations, witness = evidence?.powerCapacityWitness;
+
+    // A transfer copies the recordings, not the donor's generated rate stats.
+    // The receiver may normalize a retained cadence recording as stroke rate.
+    const calculatedRate = (item: NativeAggregationEvidence) => item.provenance === 'calculated' && (item.family === DataCadenceAvg.type || item.family === DataStrokeRateAvg.type);
+
+    if (!clone && source !== target && aggregations?.some(calculatedRate))
+      aggregations = Object.freeze(aggregations.filter(item => !calculatedRate(item)));
+
+    if (!clone && (retainedWitness || witness?.exactSupport)) witness = retainedWitness;
     let retained = evidence;
 
-    if (!clone && (retainedWitness || evidence?.powerCapacityWitness?.exactSupport)) {
-      const aggregations = evidence?.aggregations;
-
-      retained = retainedWitness || aggregations?.length ? Object.freeze({ aggregations, powerCapacityWitness: retainedWitness }) : undefined;
+    if (aggregations !== evidence?.aggregations || witness !== evidence?.powerCapacityWitness) {
+      retained = aggregations?.length || witness ? Object.freeze({ aggregations, powerCapacityWitness: witness }) : undefined;
     }
 
     const exclusions = transform ? copyRanges(shifted, targetClock) : ranges;

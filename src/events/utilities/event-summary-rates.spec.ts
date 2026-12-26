@@ -517,3 +517,60 @@ it('retains the established competing pair when both native rates are replaced b
   reopened.editAndRecalculate!(() => reopened.replaceStreamData('Stroke Rate', Array(10).fill(0)));
   expect(reopened.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(40);
 });
+
+it('rebinds a transferred cadence recording to the receiving stroke rate without copying the donor mean proof', () => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1500.25);
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 0, value: 0, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const donor = EventImporterJSON.getActivityFromJSON(child.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Cadence'] } }));
+  const before = donor.toJSON();
+  const receiver = new Activity(new Date(0), new Date(10000), ActivityTypes.Rowing, new Creator('Synthetic'));
+
+  receiver.transferStreamsFrom(donor, { alignment: 'relative' });
+  const reopened = EventImporterJSON.getActivityFromJSON(receiver.toJSON());
+
+  expect(reopened.hasStreamData('Cadence')).toBe(false);
+  expect(reopened.getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataStrokeRateAvg.type)).toMatchObject({ denominator: 1500.25, recordings: [{ type: 'Stroke Rate' }] });
+  const stroke = reopened.getStream('Stroke Rate');
+
+  if (!isNativeStream(stroke)) throw new Error('Expected native stroke recording');
+  reopened.editAndRecalculate!(() => stroke.updateSample!(stroke.getSamples()[0].id, 0));
+  expect(reopened.getStat(DataStrokeRateAvg.type)).toBeUndefined();
+  expect(reopened.getStat(DataStrokeRateMax.type)?.getValue()).toBe(0);
+  expect(donor.toJSON()).toEqual(before);
+  receiver.addStat(new DataStrokeRateAvg(17));
+  receiver.transferStreamsFrom(donor, { alignment: 'relative' });
+  expect(receiver.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(17);
+  expect(isGeneratedStat(receiver, DataStrokeRateAvg.type)).toBe(false);
+  expect(receiver.getCalculationEvidence()?.aggregations?.some(item => item.family === DataStrokeRateAvg.type)).not.toBe(true);
+});
+
+it('replaces a receiver’s omitted-rate association with the actual recordings transferred', () => {
+  const original = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1500);
+  original.addStream(Stream.fromSamples('Stroke Rate', [{ time: 0, value: 80, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  original.recalculate();
+  original.type = ActivityTypes.Rowing;
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Stroke Rate'] } });
+  const selectedReceiver = EventImporterJSON.getActivityFromJSON(original.toJSON(), options);
+  const donor = leg(0, ActivityTypes.Rowing, 'Stroke Rate', 60, 2000);
+
+  selectedReceiver.transferStreamsFrom!(donor, { alignment: 'relative' });
+  expect(selectedReceiver.toJSON().recording?.calculationState?.strokeRateOmittedInputs).toBeUndefined();
+  expect(selectedReceiver.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(60);
+  const stroke = selectedReceiver.getStream('Stroke Rate');
+
+  if (!isNativeStream(stroke)) throw new Error('Expected native stroke recording');
+  selectedReceiver.editAndRecalculate!(() => stroke.updateSample!(stroke.getSamples()[0].id, 0));
+  expect(selectedReceiver.getStat(DataStrokeRateAvg.type)).toBeUndefined();
+  const pair = EventImporterJSON.getActivityFromJSON(original.toJSON());
+
+  pair.editAndRecalculate!(() => {
+    pair.replaceStreamData('Cadence', Array(10).fill(40));
+    pair.replaceStreamData('Stroke Rate', Array(10).fill(80));
+  });
+  selectedReceiver.transferStreamsFrom!(pair, { alignment: 'relative' });
+  expect(selectedReceiver.getStream('Cadence').getData()).toEqual(Array(10).fill(40));
+  expect(selectedReceiver.getStream('Stroke Rate').getData()).toEqual(Array(10).fill(80));
+  expect(selectedReceiver.toJSON().recording?.calculationState?.strokeRateOmittedInputs).toEqual([]);
+});

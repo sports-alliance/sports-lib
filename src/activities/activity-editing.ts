@@ -1428,6 +1428,11 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     retireBalanceSelection(target);
     const owner = state(target);
 
+    if (owner.strokeRateOmittedInputs !== undefined) {
+      for (const type of owner.strokeRateOmittedInputs) currentEdit()?.changes.add(type);
+      rememberStrokeRateOmissions(owner, undefined);
+    }
+
     if (!refreshFamilies.size) return;
     const decisions = movementSourceDecisions(target, owner).families;
     const refresh = new Set(refreshFamilies);
@@ -1480,6 +1485,9 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
         } else if (clipped) owner[rollingTailFields[metric]] = undefined;
       }
     }
+
+    if (!clone && source !== target && rateOmissions !== undefined && competingStrokeRateInputs.every(type => streams.some(stream => stream.type === type)))
+      rememberStrokeRateOmissions(owner, []);
 
     if (!clone && balanceOmission && balanceSource && !hasIndependentPowerBalanceSummary(target) && streams.some(stream => stream.type === balanceSource)) {
       if ((source === target ? clipped : receivingSupportChanged || incomingSupportChanged) || balanceOmission.type === powerBalanceSummaryTypes[1])

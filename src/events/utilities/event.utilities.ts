@@ -78,7 +78,7 @@ export class EventUtilities {
    *
    * Distance behavior:
    * - Generated event distance requires a complete finite nonnegative total from the activities.
-   * - Activity distance is recomputed only when missing or equal to zero (in activity generation path).
+   * - Missing activity distance requires a distance-producing recording. Reported zeroes retain their authority.
    */
   public static reGenerateStatsForEvent(event: EventInterface) {
     return trackEventGeneration(event, () => this.regenerateEventStats(event));

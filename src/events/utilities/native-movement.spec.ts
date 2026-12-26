@@ -3464,7 +3464,7 @@ it.each([1, 4])('uses destination active support for transferred geographic dist
       }
 
       generate(target);
-      expect(target.getStat(DataDistance.type)?.getValue()).toBe(0);
+      expect(target.getStat(DataDistance.type)?.getValue()).toBe(supplied ? 0 : undefined);
       target.transferStreamsFrom(selected, { alignment: { offsetMs: 2000 } });
       const expected = supplied ? 0 : paused ? 6 : 12;
 

@@ -1185,7 +1185,7 @@ import { DOMParser } from '@xmldom/xmldom';
 const event = await SportsLib.importFromGPX(gpxText, DOMParser);
 const activity = event.getFirstActivity();
 
-const distanceMetres = activity.getDistance().getValue();
+const distanceMetres = activity.getDistance()?.getValue(); // undefined when distance evidence is unavailable
 const heartRate = activity.getStreamData('Heart Rate');
 ```
 

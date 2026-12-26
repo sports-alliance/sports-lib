@@ -1,5 +1,6 @@
 import { Activity } from '../../activities/activity';
 import { ActivityTypes } from '../../activities/activity.types';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { Creator } from '../../creators/creator';
 import { DataDistance } from '../../data/data.distance';
 import { DataDuration } from '../../data/data.duration';
@@ -89,6 +90,36 @@ describe('complete event distance summaries', () => {
     EventUtilities.reGenerateStatsForEvent(event);
     expect(event.getDistance()?.getValue()).toBe(3);
     expect(isGeneratedStat(event, DataDistance.type)).toBe(true);
+  });
+
+  it.each([undefined, 0, 100])('requires distance evidence from every leg on full regeneration (supplied event=%p)', authority => {
+    const event = workout();
+    const first = event.getFirstActivity(), last = event.getLastActivity();
+    first.setDistance(new DataDistance(120));
+    last.removeStat(DataDistance.type);
+    last.addStream(new Stream('Heart Rate', [120, 130, 140]));
+    event.getActivities()[1].removeStat(DataDistance.type);
+    event.getActivities()[1].addStream(Stream.fromSamples(DataDistance.type, [{ time: 0, value: 100 }, { time: 1000, value: 100 }]));
+
+    if (authority !== undefined) event.setDistance(new DataDistance(authority));
+    EventUtilities.generateStatsForAll(event);
+    const options = new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } });
+
+    for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()), EventImporterJSON.getEventFromJSON(event.toJSON(), options)]) {
+      EventUtilities.generateStatsForAll(candidate);
+      expect(candidate.getDistance()?.getValue()).toBe(authority);
+      expect(candidate.getLastActivity().getDistance()).toBeUndefined();
+      expect(candidate.getActivities()[1].getDistance()?.getValue()).toBe(0);
+      expect(isGeneratedStat(candidate.getActivities()[1], DataDistance.type)).toBe(true);
+      expect(isGeneratedStat(candidate, DataDistance.type)).toBe(false);
+      candidate.removeStat(DataDistance.type);
+      EventUtilities.generateStatsForAll(candidate);
+      expect(candidate.getDistance()).toBeUndefined();
+      candidate.getLastActivity().setDistance(new DataDistance(0));
+      EventUtilities.generateStatsForAll(candidate);
+      expect(candidate.getDistance()?.getValue()).toBe(120);
+      expect(isGeneratedStat(candidate, DataDistance.type)).toBe(true);
+    }
   });
 
   it('withholds an overflowing distance total', () => {

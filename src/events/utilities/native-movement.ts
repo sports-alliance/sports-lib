@@ -325,7 +325,8 @@ export function nativeDistanceRecording(activity: ActivityInterface, active: rea
   if (retainedDistance === 'gnss' && gnss) {
     const { steps } = cumulativeSteps(gnss, active);
 
-    return steps.length ? { steps, bounds, geographic: true } : null;
+    // A known geographic recording can be entirely outside current active support.
+    return { steps, bounds, geographic: true };
   }
 
   if (retainedDistance === 'fallback-speed') {

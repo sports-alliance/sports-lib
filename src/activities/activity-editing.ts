@@ -12,7 +12,7 @@ import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-cur
 import { DataPower } from '../data/data.power';
 import { DataPowerNormalized } from '../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
-import { powerIntervals } from '../events/utilities/power-intervals';
+import { powerIntervals, type PowerIntervals } from '../events/utilities/power-intervals';
 import { rollingTailsWithinMeasurementSupport, rollingTailStopsChanged, rollingTailWindows, rollingTimerStopsChanged, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { excludeRunningPaceSupport, hasUnresolvedPaceInputs, prepareRunningPaceSupport, runningPaceSupport, runningPaceInputTypes, validPaceRollingTails, type RunningPaceSupport } from '../events/utilities/native-running-pace';
 import { awaitsUnitConversion, replayUnitFromParent, unitConversionParent } from '../events/utilities/activity-unit-streams';
@@ -2308,7 +2308,7 @@ type AppliedRollingSupport = ReturnType<typeof readAppliedTimerSupport> & { boun
 /** Restore sparse rolling evidence. Full recordings normally need no empty
  * marker, while a genuine selection can derive it from its available input. */
 function restorePowerRollingTails(activity: ActivityInterface, json: ActivityCalculationStateJSON, streams: readonly StreamJSONInterface[] | undefined,
-  hasPower: boolean, summaryOnly: boolean, applied?: AppliedRollingSupport): void {
+  hasPower: boolean, summaryOnly: boolean, applied?: AppliedRollingSupport): PowerIntervals | undefined {
   const generated = isGeneratedStat(activity, DataPowerNormalized.type), declared = json.powerRollingTails;
 
   if (declared && !generated) throw new RangeError('Native rolling power evidence requires generated normalized power');
@@ -2316,10 +2316,10 @@ function restorePowerRollingTails(activity: ActivityInterface, json: ActivityCal
   if (!generated) return;
 
   const omitted = !hasPower ? streams?.find(stream => stream.type === DataPower.type && stream.role === undefined) : undefined;
-  let actual: RollingTailWindow[] | undefined;
+  let actual: RollingTailWindow[] | undefined, power: PowerIntervals | undefined;
 
   if (omitted || hasPower && (summaryOnly || declared !== undefined)) {
-    const power = powerIntervals(activity, omitted ? Stream.fromNativeJSON(omitted) : undefined, applied);
+    power = powerIntervals(activity, omitted ? Stream.fromNativeJSON(omitted) : undefined, applied);
     const inherited = inheritedTimerStops(power.timing.sourceTiming, power.bounds).sort((a, b) => a - b);
     actual = rollingTailWindows(power.timing.intervals, inherited);
 
@@ -2329,6 +2329,8 @@ function restorePowerRollingTails(activity: ActivityInterface, json: ActivityCal
   const tails = declared ?? actual;
 
   if (tails) recordRollingTails(activity, 'power', tails);
+
+  return power;
 }
 
 /** Selection can omit any of the pace inputs. Validate a known full original
@@ -2403,7 +2405,7 @@ function historicalAltitudeSummarySource(activity: ActivityInterface, json: Acti
   return counter && json.counterMovement?.kind === 'counter' ? 'counter' : undefined;
 }
 
-export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): void {
+export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): PowerIntervals | undefined {
   const fieldSources = new Set<string>();
 
   for (const target of [activity, ...activity.getLaps()]) {
@@ -2471,7 +2473,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   const available = restoreGeneratedActivityStreamOwnership(activity, json.generatedStreams, summaryOnly);
   const rolling = applied && json.pendingTimerSupport !== undefined ? { ...readAppliedTimerSupport(json.pendingTimerSupport), bounds: applied } : undefined;
 
-  restorePowerRollingTails(activity, json, streams, available.has(DataPower.type), summaryOnly, rolling);
+  const power = restorePowerRollingTails(activity, json, streams, available.has(DataPower.type), summaryOnly, rolling);
   restorePaceRollingTails(activity, json, streams, summaryOnly, rolling);
 
   if (json.gradeAdjustmentSource !== undefined) {
@@ -2543,6 +2545,8 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   owner.movement = reconcileMovementOwnership({ ...owner.movement, sources, counter: counter && { kind: counter.kind === 'geographic' ? 'geographic' : 'counter', retained: counter.retained } }, { families, independent, actualInputs, summaryOnlySpeed: json.summaryOnlySpeed });
   owner.summaryOnlySpeed = json.summaryOnlySpeed;
   recordRetainedEvidenceSupport(activity);
+
+  return power;
 }
 
 export function restoreEventStaleState(event: EventInterface, stale: boolean): void {

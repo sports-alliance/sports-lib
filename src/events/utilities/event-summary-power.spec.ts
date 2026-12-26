@@ -175,6 +175,13 @@ it('retains existing independent evidence and the native family admission limit'
   const restored = EventImporterJSON.getActivityFromJSON(activity.toJSON());
 
   expect(restored.getCalculationEvidence?.()?.aggregations).toEqual(aggregations);
+  const wire = activity.toJSON();
+  const retained = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: ['Power'] } }));
+
+  expect(retained.getCalculationEvidence?.()?.aggregations).toEqual(aggregations);
+  expect(() => EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } })))
+    .toThrow('Native aggregation evidence limit prevents preserving selected measurement support');
+  expect(activity.toJSON()).toEqual(wire);
 });
 
 it('rejects native aggregation counts that cannot fit their recorded support', () => {
@@ -398,7 +405,7 @@ it('validates a blocked rolling tail on the original fractional run clock', () =
   }
 });
 
-it('reconstructs current historical native evidence only while the original power survives', () => {
+it('admits historical native power evidence before narrowing while the original survives', () => {
   const first = nativeLeg(0, 120000, 30000, 100, 50), second = nativeLeg(120000, 60000, 60000, 200, 100);
   first.setCalculationEvidence();
   second.setCalculationEvidence();
@@ -411,8 +418,19 @@ it('reconstructs current historical native evidence only while the original powe
   expect(aggregateEventPower(restored.getActivities()).mean).toBeCloseTo(500 / 3, 10);
   expect(aggregateEventPower(restored.getActivities()).normalized?.method).toBe('native');
   expect(restored.toJSON()).toEqual(before);
-  expect(aggregateEventPower(selected.getActivities()).mean).toBeCloseTo(400 / 3, 10);
-  expect(aggregateEventPower(selected.getActivities()).normalized?.method).toBe('reported-only');
+
+  for (const candidate of [selected, EventImporterJSON.getEventFromJSON(selected.toJSON())]) {
+    expect(aggregateEventPower(candidate.getActivities()).mean).toBeCloseTo(500 / 3, 10);
+    expect(aggregateEventPower(candidate.getActivities()).normalized?.method).toBe('native');
+  }
+
+  // An older document already missing its original recording cannot recover
+  // measured support or rolling-window counts from the saved summary alone.
+  selected.getActivities().forEach(activity => activity.setCalculationEvidence?.());
+  const detached = EventImporterJSON.getEventFromJSON(selected.toJSON());
+
+  expect(aggregateEventPower(detached.getActivities()).mean).toBeCloseTo(400 / 3, 10);
+  expect(aggregateEventPower(detached.getActivities()).normalized?.method).toBe('reported-only');
 });
 
 it('retains the applied native proof during a pending timer edit without using it prematurely', () => {
@@ -580,4 +598,36 @@ describe('multisport power summaries', () => {
     unavailable.addStat(new DataTimerTime(0));
     expect(summary([known, unavailable])[DataPowerWattsPerKg.type]).toBe(4);
   });
+});
+
+it.each([false, true])('admits earlier generated rolling power and its actual fractional terminal support (stopped=%s)', stopped => {
+  const child = new Activity(new Date(0), new Date(30999), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+  child.addStream(Stream.fromSamples('Power', Array.from({ length: 31 }, (_, index) => ({ time: index * 1000, value: 100 }))));
+  child.addStat(new DataTimerTime(30.999));
+  child.addStat(new DataDuration(30.999));
+
+  if (stopped) child.setAllEvents([new DataStopEvent(30.999)]);
+  child.recalculate();
+  const expected = child.getCalculationEvidence()?.aggregations?.find(item => item.family === DataPowerNormalized.type);
+  const wire = child.toJSON();
+
+  if (!Array.isArray(wire.streams) || !wire.recording?.calculationState) throw new Error('Expected native recordings');
+  const context = wire.streams.find(stream => stream.role === 'source-context')?.sourceContext;
+
+  if (!context?.calculationEvidence) throw new Error('Expected rolling evidence');
+  delete context.calculationEvidence;
+  delete wire.recording.calculationState.powerRollingTails;
+  delete wire.recording.powerCapacityCurve;
+  wire.streams = wire.streams.filter(stream => stream.role !== 'source-context' || Object.values(stream.sourceContext ?? {}).some(Boolean));
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+  const complete = EventImporterJSON.getActivityFromJSON(wire), partial = EventImporterJSON.getActivityFromJSON(wire, selection);
+
+  expect(complete.getCalculationEvidence?.()?.aggregations).toBeUndefined();
+  expect(partial.getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataPowerNormalized.type)).toEqual(expected);
+  expect(partial.toJSON().recording?.calculationState?.powerRollingTails).toHaveLength(1);
+  const reopened = EventImporterJSON.getActivityFromJSON(partial.toJSON());
+
+  expect(reopened.getCalculationEvidence?.()?.aggregations).toEqual(partial.getCalculationEvidence?.()?.aggregations);
+  expect(reopened.getStat(DataPowerNormalized.type)?.getValue()).toBe(100);
 });

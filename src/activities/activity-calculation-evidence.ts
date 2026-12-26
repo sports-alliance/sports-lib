@@ -145,7 +145,7 @@ export function restoreConfirmedPaceExclusions(activity: ActivityInterface, rang
   replace(activity, { ...instructions.get(activity), confirmedPaceExclusions: copy, confirmedPaceExclusionWindow: copy.length ? copyAppliedDateWindow(window) : undefined });
 }
 
-function nativeAggregationSource(family: string): string | undefined {
+export function nativeAggregationSource(family: string): string | undefined {
   if (family === DataPowerAvg.type || family === DataPowerNormalized.type) return DataPower.type;
 
   if (family === DataHeartRateAvg.type) return DataHeartRate.type;
@@ -159,6 +159,17 @@ function validCalculatedAggregation(item: NativeAggregationEvidence): boolean {
 
 function generatedNativeAggregation(item: NativeAggregationEvidence): boolean {
   return validCalculatedAggregation(item) && nativeAggregationSource(item.family) !== undefined;
+}
+
+/** Unavailable calculated measurements retain their source association for
+ * semantic normalization, without claiming a positive weighting. */
+function ownedNativeAggregation(item: NativeAggregationEvidence): boolean {
+  const source = nativeAggregationSource(item.family);
+
+  const unavailable = item.validity === 'unavailable' && item.numerator === null && item.denominator === null && item.support === undefined && item.exact === undefined;
+
+  return !!source && item.provenance === 'calculated' && (item.validity === 'valid' || unavailable) && item.recordings.length === 1 &&
+    (item.recordings[0].type === source || item.family === DataStrokeRateAvg.type && item.recordings[0].type === DataCadence.type);
 }
 
 function generatedPowerAggregation(item: NativeAggregationEvidence): boolean {
@@ -185,7 +196,7 @@ function generatedHeartRateAggregation(item: NativeAggregationEvidence): boolean
 export function strokeMeanRecording(activity: ActivityInterface): string | undefined {
   if (!isGeneratedStat(activity, DataStrokeRateAvg.type)) return;
 
-  return generatedStrokeRateSource(activity, DataStrokeRateAvg.type) ?? instructions.get(activity)?.calculationEvidence?.aggregations?.find(item => generatedNativeAggregation(item) &&
+  return generatedStrokeRateSource(activity, DataStrokeRateAvg.type) ?? instructions.get(activity)?.calculationEvidence?.aggregations?.find(item => ownedNativeAggregation(item) &&
     item.family === DataStrokeRateAvg.type)?.recordings[0]?.type;
 }
 
@@ -196,7 +207,7 @@ export function normalizeStrokeRateSummaries(activity: ActivityInterface, rename
   const evidence = instructions.get(activity)?.calculationEvidence, items = evidence?.aggregations;
   const projected = activitySummaryStats(activity, activity.type).get(DataStrokeRateAvg.type);
   const cadenceWins = projected && activitySummaryStatSource(activity, DataStrokeRateAvg.type, projected) === DataCadenceAvg.type;
-  const proof = isGeneratedStat(activity, DataCadenceAvg.type) ? items?.find(item => item.family === DataCadenceAvg.type && generatedNativeAggregation(item)) : undefined;
+  const proof = isGeneratedStat(activity, DataCadenceAvg.type) ? items?.find(item => item.family === DataCadenceAvg.type && ownedNativeAggregation(item)) : undefined;
 
   normalizeStrokeRateStats(activity, { retainCadenceRecording: !renameCadence, competingNativeRates });
 
@@ -537,19 +548,21 @@ export function retireCalculatedEvidence(activity: ActivityInterface, families: 
 }
 
 /** Publish one generated family without rebuilding other immutable calculation evidence. */
-export function storeGeneratedAggregation(activity: ActivityInterface, family: string, value?: NativeAggregationEvidence): void {
+export function storeGeneratedAggregation(activity: ActivityInterface, family: string, value?: NativeAggregationEvidence, bounds?: RecordingWindow): boolean {
   const prior = instructions.get(activity), evidence = prior?.calculationEvidence;
   const previous = evidence?.aggregations ?? [];
   const existing = previous.find(item => item.family === family);
 
   // External device and historical evidence remains independent; a full
   // admitted family set must remain within the same native envelope limit.
-  if (existing && existing.provenance !== 'calculated' || !existing && (!value || previous.length >= 1024)) return;
+  if (existing && existing.provenance !== 'calculated' || !existing && (!value || previous.length >= 1024)) return false;
   const aggregations = previous.filter(item => item !== existing);
 
-  if (value) aggregations.push(copyAggregation(activity, value));
+  if (value) aggregations.push(copyAggregation(activity, value, bounds));
 
   installAdmittedEvidence(activity, aggregations, evidence?.powerCapacityWitness);
+
+  return true;
 }
 
 /** The native curve just calculated this immutable proof from its current

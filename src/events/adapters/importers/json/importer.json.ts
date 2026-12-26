@@ -5,7 +5,7 @@ import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-dura
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeOmittedStrokeRateFields, nativeOmittedStrokeRateSupport, nativeStrokeRateSources, restoreNativeStrokeRateSources } from '../../../../stats/native-stat-metadata';
-import { generatedAggregationRecordings, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
+import { generatedAggregationRecordings, nativeAggregationSource, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
@@ -74,8 +74,13 @@ import { DataActivityTypes } from '../../../../data/data.activity-types';
 import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import { hydrateMissingSpeedDerivedStats } from '../../../../stats/speed-derived-stats';
+import { retainHistoricalMeanEvidence } from '../../../utilities/measurement-aggregation';
+import { retainHistoricalPowerEvidence } from '../../../utilities/power-aggregation';
+import type { PowerIntervals } from '../../../utilities/power-intervals';
+import { DataCadence } from '../../../../data/data.cadence';
+import { DataStrokeRateAvg } from '../../../../data/data.stroke-rate-avg';
 
-interface NativeStreamHydration { revisions: Map<string, number>; context?: StreamJSONInterface['sourceContext'] }
+interface NativeStreamHydration { revisions: Map<string, number>; context?: StreamJSONInterface['sourceContext']; historicalSelection?: true }
 
 export class EventImporterJSON {
   /**
@@ -439,12 +444,16 @@ export class EventImporterJSON {
     let nativeMembers: string[] = [];
     let revisions = new Map<string, number>();
     let sourceContext: StreamJSONInterface['sourceContext'];
+    let historicalSelection = false;
+    let restoredPower: PowerIntervals | undefined;
+
     withCalculationPreparation(activity, () => {
       if (native) {
         const restored = this.restoreNativeActivityStreams(activity, json.streams, selection, recording, rateProofSources);
         nativeMembers = Array.from(restored.revisions.keys());
         revisions = restored.revisions;
         sourceContext = restored.context;
+        historicalSelection = restored.historicalSelection === true;
       }
       else this.getCanonicalStreamsFromJSON(json.streams).forEach(streamJson => {
         activity.addStream(EventImporterJSON.getStreamFromJSON(streamJson));
@@ -525,7 +534,7 @@ export class EventImporterJSON {
       const calculation = settleRebuiltUnitChanges(recording.calculationState, recording.rebuildStreams);
 
       if (recording.unitConversionParents?.length) restoreUnitConversionParents(activity, recording.unitConversionParents, original ?? [], calculation);
-      restoreActivityCalculationState(activity, calculation, original, !!selection || !activity.getAllStreams().length);
+      restoredPower = restoreActivityCalculationState(activity, calculation, original, !!selection || !activity.getAllStreams().length);
 
       if (calculation && !calculation.pendingTimerSupport &&
         !calculation.changed.some(type => powerBalanceSummaryTypes.includes(type))) {
@@ -556,7 +565,14 @@ export class EventImporterJSON {
     }
 
     if (options) {
-      if (recording) withRestoredSensorFillTimes(activity, () => pruneActivityStreamsBySelection(activity, selection, Array.isArray(json.streams) ? json.streams : undefined, selectionRateTimings));
+      if (recording) withRestoredSensorFillTimes(activity, () => {
+        if (selection && historicalSelection) {
+          retainHistoricalMeanEvidence(activity, selection.outputAllowSet);
+          retainHistoricalPowerEvidence(activity, selection.outputAllowSet, restoredPower);
+        }
+
+        pruneActivityStreamsBySelection(activity, selection, Array.isArray(json.streams) ? json.streams : undefined, selectionRateTimings);
+      });
       else pruneActivityStreamsBySelection(activity, selection);
 
       if (recording && options.streams.includeTypes) activity.parseOptions.streams.includeTypes = options.streams.includeTypes.slice();
@@ -608,9 +624,28 @@ export class EventImporterJSON {
     const selectedHR = context?.suuntoHeartRate?.selected && (!selection || selection.outputAllowSet.has(DataHeartRate.type));
     const witness = context?.calculationEvidence?.powerCapacityWitness;
     const proofSources = new Set([...generatedAggregationRecordings(context?.calculationEvidence), ...rateProofSources]);
+    const historicalSources = new Set<string>();
+    const aggregations = context?.calculationEvidence?.aggregations;
+
+    if (selection && recording?.generatedStatTypes?.length) {
+      const existing = new Set(Array.isArray(aggregations) ? aggregations.map(item => item?.family) : []);
+
+      for (const family of recording.generatedStatTypes) {
+        if (existing.has(family)) continue;
+        const source = nativeAggregationSource(family);
+
+        if (source && !selection.outputAllowSet.has(source)) historicalSources.add(source);
+
+        if (family === DataStrokeRateAvg.type && !selection.outputAllowSet.has(DataCadence.type)) historicalSources.add(DataCadence.type);
+      }
+    }
+
+    let historicalSelection = false;
 
     for (const stream of primary) {
-      if (selection && !selection.importAllowSet.has(stream.type) && !proofSources.has(stream.type) && !((witness || recording?.powerCapacityCurve) && stream.type === DataPower.type)) {
+      const history = historicalSources.has(stream.type) && stream.recording?.kind === 'observations';
+
+      if (selection && !selection.importAllowSet.has(stream.type) && !proofSources.has(stream.type) && !history && !((witness || recording?.powerCapacityCurve) && stream.type === DataPower.type)) {
         if (selectedHR && stream.type === DataIBI.type && stream.recording?.kind === 'raw-ibi') {
           const beats = this.getStreamFromJSON(stream);
 
@@ -621,6 +656,8 @@ export class EventImporterJSON {
       }
 
       activity.addStream(this.getNativeRecording(stream));
+
+      if (history) historicalSelection = true;
     }
 
     const calculation = recording?.calculationState;
@@ -638,6 +675,6 @@ export class EventImporterJSON {
       registerSuuntoHeartRateRefresh(activity, selectedHR === true, copySerializableMetadata(context.suuntoHeartRate.boundary));
     }
 
-    return { revisions: new Map(primary.map(stream => [stream.type, stream.recording!.revision])), context };
+    return { revisions: new Map(primary.map(stream => [stream.type, stream.recording!.revision])), context, ...(historicalSelection && { historicalSelection: true }) };
   }
 }

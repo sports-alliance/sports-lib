@@ -56,7 +56,9 @@ Valid FIT session/lap balance summaries retain their hundredths precision, while
 independent. Invalid FIT record balance percentages become missing on both sides, preserving recorded total power
 and valid 0–100% observations. Compatible non-overlapping native legs combine power and W/kg using actual
 measurement integrals and durations. Native normalized power combines fourth-power sums and valid window counts;
-reported summaries use documented estimates. Measured and supplied zeroes retain their authority. See
+reported summaries use documented estimates. Selective native reopening retains verified historical measurement
+support when the original recording is available. If the stored generated value cannot be verified against that
+recording, the retained unavailable evidence preserves the same event calculation. Measured and supplied zeroes retain their authority. See
 [balance and multisport power](guides/metrics-and-calculations.md#fit-balance-summaries-and-multisport-power).
 
 Browser charts and workers can use the public `@sports-alliance/sports-lib/metrics` entry to keep file importers and

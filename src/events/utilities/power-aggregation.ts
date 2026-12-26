@@ -1,7 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityTypes } from '../../activities/activity.types';
 import { calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
-import { pendingAggregationSupport } from '../../activities/activity-editing';
+import { pendingAggregationSupport, pendingRecordingChanges } from '../../activities/activity-editing';
 import { DataPower } from '../../data/data.power';
 import { DataPowerAvg } from '../../data/data.power-avg';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
@@ -14,6 +14,7 @@ import { normalizeIntervals, type RollingNormalization } from './normalized-inte
 import { powerIntervals, type PowerIntervals } from './power-intervals';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { compatibleActivityMeasurementGroup } from '../../activities/activity.metric-semantics';
+import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
 import { eventAggregationDuration } from './tss/scoring-duration';
 
 function nonnegativeStat(activity: ActivityInterface, type: string): number | undefined {
@@ -56,6 +57,39 @@ export function recordNormalizedPowerEvidence(activity: ActivityInterface, power
     { numerator: normalization.fourthSum, denominator: normalization.windowCount }, normalization.representedSupport, power);
 
   storeGeneratedAggregation(activity, family, evidence);
+}
+
+/** Capture a complete earlier native power recording before narrowing it.
+ * Mean and rolling evidence share one interval preparation. */
+export function retainHistoricalPowerEvidence(activity: ActivityInterface, retained: ReadonlySet<string>, prepared?: PowerIntervals): void {
+  if (retained.has(DataPower.type)) return;
+  const existing = calculationEvidence(activity)?.aggregations;
+  const families = [DataPowerAvg.type, DataPowerNormalized.type].filter(type => isGeneratedStat(activity, type) && !existing?.some(item => item.family === type));
+
+  if (!families.length) return;
+  const stream = activity.getAllStreams().find(item => item.type === DataPower.type && hasNativeRecording(item));
+
+  if (!stream) return;
+  const pending = pendingAggregationSupport(activity), changed = pendingRecordingChanges(activity);
+  const prior = pending.priorTimer !== undefined && pending.priorBounds ? { ...readAppliedTimerSupport(pending.priorTimer), bounds: pending.priorBounds } : undefined;
+  const power = prepared ?? powerIntervals(activity, stream, prior);
+
+  if (power.recordingRevision === undefined) return;
+
+  for (const family of families) {
+    const normalized = family === DataPowerNormalized.type, weighting = normalized ? 'rolling-window-fourth-power' : 'measurement-integral';
+    const rolling = normalized && !changed.has(DataPower.type) ? normalizeIntervals(power.timing.intervals, power.timerStops) : undefined;
+    const value = nonnegativeStat(activity, family);
+    const actual = normalized ? rolling?.value : power.coverage.observedAveragePowerWatts;
+
+    const evidence = value !== undefined && value === actual && !changed.has(DataPower.type) ? nativeEvidence(family, weighting,
+      { numerator: rolling?.fourthSum ?? power.integral, denominator: rolling?.windowCount ?? power.coveredDurationMs }, rolling?.representedSupport ?? power.support, power) : undefined;
+
+    const stored = storeGeneratedAggregation(activity, family, evidence ?? { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
+      weighting, numerator: null, denominator: null, recordings: [{ type: DataPower.type, revision: power.recordingRevision }] }, prior?.bounds);
+
+    if (!stored) throw new RangeError('Native aggregation evidence limit prevents preserving selected measurement support');
+  }
 }
 
 /** Only an independently current generated summary can use calculated evidence. */

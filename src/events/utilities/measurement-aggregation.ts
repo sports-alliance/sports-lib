@@ -3,16 +3,18 @@ import { movementSummaryConversion } from '../../activities/activity-movement-fa
 import { DataSpeed } from '../../data/data.speed';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
 import { DynamicDataLoader } from '../../data/data.store';
-import { nativeSpeedRecording, nativeSpeedSummary } from './native-speed';
 import type { DataInterface } from '../../data/data.interface';
 import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
 import { activitySummaryStatSource, compatibleActivityMeasurementGroup } from '../../activities/activity.metric-semantics';
 import { DataCadenceAvg } from '../../data/data.cadence-avg';
 import { DataCadence } from '../../data/data.cadence';
+import { DataStrokeRate } from '../../data/data.stroke-rate';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, strokeMeanRecording, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
-import { pendingAggregationSupport } from '../../activities/activity-editing';
+import { calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
+import { pendingAggregationSupport, pendingRecordingChanges } from '../../activities/activity-editing';
+import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
+import type { RecordingWindow } from '../../streams/recording-transform';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
 import { DataHeartRateMin } from '../../data/data.heart-rate-min';
@@ -26,6 +28,12 @@ import { isNativeStream, hasNativeRecording } from '../../streams/stream-views';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming } from './native-measurement-timing';
 import { ENVIRONMENTAL_SUMMARY_POLICIES, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, streamSummaryTargets } from './stream-summary-policies';
 
+interface MeanRecordingClock {
+  active: readonly RecordingWindow[];
+  bounds: RecordingWindow;
+  endpoints: ReadonlySet<number>;
+}
+
 interface MeasurementFamily {
   mean: string;
   minimum: string;
@@ -37,22 +45,20 @@ interface MeasurementFamily {
   acceptRoundedZero?: boolean;
   pendingSupport: 'heartRate' | 'observations' | 'mean';
   group?: (activity: ActivityInterface) => string | undefined;
-  read: (activity: ActivityInterface, sourceFamily: string) => NativeMeanIntegral | null | undefined;
+  read: (activity: ActivityInterface, sourceFamily: string, clock?: MeanRecordingClock) => NativeMeanIntegral | null | undefined;
 }
 
 /** Own the same unrounded terms that generated the activity's mean. */
-function recordMeanEvidence(activity: ActivityInterface, family: string, source: string, revision: number | undefined, aggregation?: NativeMeanIntegral): void {
+function recordMeanEvidence(activity: ActivityInterface, family: string, source: string, revision: number | undefined, aggregation?: NativeMeanIntegral, bounds?: RecordingWindow): boolean {
   if (!isGeneratedStat(activity, family)) {
-    storeGeneratedAggregation(activity, family);
-
-    return;
+    return storeGeneratedAggregation(activity, family);
   }
 
-  if (!aggregation || revision === undefined) return;
+  if (!aggregation || revision === undefined) return false;
   const { integral, weighting } = aggregation;
 
-  storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'valid',
-    weighting, ...integral, recordings: [{ type: source, revision }] });
+  return storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'valid',
+    weighting, ...integral, recordings: [{ type: source, revision }] }, bounds);
 }
 
 export function recordHeartRateMeanEvidence(activity: ActivityInterface, recording: HeartRateRecording | null, aggregation?: NativeMeanIntegral): void {
@@ -255,30 +261,34 @@ function materializeMeasurementStats(policy: SummaryPolicy, summary: Measurement
   return stats;
 }
 
-export function aggregateEventHeartRate(activities: readonly ActivityInterface[]) {
-  return aggregateEventMeasurement(activities, {
+function heartRateFamily(): MeasurementFamily {
+  return {
     mean: DataHeartRateAvg.type, minimum: DataHeartRateMin.type, maximum: DataHeartRateMax.type, rounded: true, acceptRoundedZero: true, pendingSupport: 'heartRate',
     meanEligible: value => value > 0, minimumEligible: value => value > 0, maximumEligible: value => value > 0,
-    read: activity => {
+    read: (activity, _source, clock) => {
       if (!nativeHeartRateStream(activity)) return;
-      const recording = heartRateRecording(activity);
+      const recording = heartRateRecording(activity, true, clock?.active, clock?.endpoints, clock?.bounds);
 
       return recording && heartRateSummary(recording, recording.bounds, true, true).aggregation || null;
     }
-  });
+  };
+}
+
+export function aggregateEventHeartRate(activities: readonly ActivityInterface[]) {
+  return aggregateEventMeasurement(activities, heartRateFamily());
 }
 
 function environmentalFamily(policy: (typeof ENVIRONMENTAL_SUMMARY_POLICIES)[number]): MeasurementFamily {
   const source = policy.sourceTypes[0];
 
   return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type, rounded: false, pendingSupport: 'observations',
-    read: activity => {
+    read: (activity, _source, clock) => {
       const stream = measurementStream(activity, source);
 
       if (!stream) return;
-      const bounds = recordingTimeline(activity);
+      const bounds = clock?.bounds ?? recordingTimeline(activity);
 
-      return nativeEnvironmentalSummary(nativeMeasurementTiming(activity, stream, undefined, undefined, 'midpoint'), bounds, bounds).aggregation ?? null;
+      return nativeEnvironmentalSummary(nativeMeasurementTiming(activity, stream, clock?.active, undefined, 'midpoint', false, clock?.endpoints, bounds), bounds, bounds).aggregation ?? null;
     } };
 }
 
@@ -314,15 +324,16 @@ function rateFamily(policy: (typeof RATE_SUMMARY_POLICIES)[number]): Measurement
   return { mean, minimum: policy.min!.target.type, maximum: policy.max!.target.type, rounded: policy.avg?.transform === Math.round,
     meanEligible: policy.avg?.isValueValid, minimumEligible: policy.min?.isValueValid, maximumEligible: policy.max?.isValueValid,
     acceptRoundedZero: true, pendingSupport: 'mean', group,
-    read: (activity, sourceFamily) => {
-      const actual = RATE_SUMMARY_POLICIES.find(candidate => candidate.avg?.target.type === sourceFamily);
+    read: (activity, sourceFamily, clock) => {
+      const family = sourceFamily === DataStrokeRateAvg.type && strokeMeanRecording(activity) === DataCadence.type ? DataCadenceAvg.type : sourceFamily;
+      const actual = RATE_SUMMARY_POLICIES.find(candidate => candidate.avg?.target.type === family);
 
       if (!actual) return;
       const stream = measurementStream(activity, actual.sourceTypes[0]);
 
       if (!stream) return;
-      const bounds = recordingTimeline(activity), rounded = actual.avg?.transform === Math.round;
-      const timing = nativeMeasurementTiming(activity, stream);
+      const bounds = clock?.bounds ?? recordingTimeline(activity), rounded = actual.avg?.transform === Math.round;
+      const timing = nativeMeasurementTiming(activity, stream, clock?.active, undefined, 'forward', false, clock?.endpoints, bounds);
       const summary = nativeIntervalSummary(timing.intervals, bounds, actual.avg?.isValueValid, rounded, true);
 
       return nativeForwardAggregation(summary, rounded) ?? null;
@@ -346,22 +357,49 @@ function speedFamily(policy: SummaryPolicy): MeasurementFamily {
 
   return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type, rounded: false, pendingSupport: 'mean',
     meanEligible: validHorizontalSpeed, minimumEligible: validHorizontalSpeed, maximumEligible: validHorizontalSpeed,
-    read: activity => {
+    read: (activity, _source, clock) => {
       const stream = measurementStream(activity, source);
 
       if (!stream) return;
-      const bounds = recordingTimeline(activity);
-
-      if (source === DataSpeed.type) {
-        const recording = nativeSpeedRecording(activity);
-
-        return recording && nativeSpeedSummary(recording, bounds, true).aggregation || null;
-      }
-
-      const timing = nativeMeasurementTiming(activity, stream, undefined, validHorizontalSpeed);
+      const bounds = clock?.bounds ?? recordingTimeline(activity);
+      const timing = nativeMeasurementTiming(activity, stream, clock?.active, validHorizontalSpeed, 'forward', false, clock?.endpoints, bounds);
 
       return nativeForwardAggregation(nativeIntervalSummary(timing.intervals, bounds, validHorizontalSpeed, false, true), false) ?? null;
     } };
+}
+
+/** Admit a historical generated mean only while its actual source and applied
+ * clock are available. An unresolved comparison is itself retained evidence,
+ * so selection cannot change a previously unprovable mean into an estimate. */
+export function retainHistoricalMeanEvidence(activity: ActivityInterface, retained: ReadonlySet<string>): void {
+  const existing = calculationEvidence(activity)?.aggregations;
+  const pending = pendingAggregationSupport(activity), changed = pendingRecordingChanges(activity);
+  const prior = pending.priorTimer !== undefined && pending.priorBounds ? readAppliedTimerSupport(pending.priorTimer) : undefined;
+  const clock = prior && pending.priorBounds ? { active: prior.active, endpoints: new Set(prior.endpoints), bounds: pending.priorBounds } : undefined;
+
+  const families = [heartRateFamily(), ...NATIVE_MEAN_SUMMARY_POLICIES.map(policy => ENVIRONMENTAL_SUMMARY_POLICIES.includes(policy) ? environmentalFamily(policy) :
+    SPEED_SUMMARY_POLICIES.includes(policy) ? speedFamily(policy) : rateFamily(policy))];
+
+  for (const policy of families) {
+    const family = policy.mean;
+
+    if (!isGeneratedStat(activity, family) || generatedStatOwnership(activity)?.get(family)?.method || existing?.some(item => item.family === family)) continue;
+    const source = family === DataStrokeRateAvg.type ? strokeMeanRecording(activity) ?? DataStrokeRate.type : nativeAggregationSource(family);
+
+    if (!source || retained.has(source)) continue;
+    const stream = measurementStream(activity, source);
+    const value = activity.getStat<number>(family)?.getValue();
+
+    if (!stream || value === undefined || !Number.isFinite(value)) continue;
+    const revision = stream.getRecordingRevision();
+    const integral = changed.has(source) ? null : policy.read(activity, family, clock);
+
+    const stored = integral && matchesMean(integral.integral, value, policy.rounded) ? recordMeanEvidence(activity, family, source, revision, integral, clock?.bounds) :
+      storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
+        weighting: integral?.weighting ?? 'measurement-integral', numerator: null, denominator: null, recordings: [{ type: source, revision }] }, clock?.bounds);
+
+    if (!stored) throw new RangeError('Native aggregation evidence limit prevents preserving selected measurement support');
+  }
 }
 
 /** Resolve eligible single-leg pace and units from current parents while

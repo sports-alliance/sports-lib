@@ -165,3 +165,50 @@ it.each(fields)('withholds pending environmental contributions and preserves ind
   EventUtilities.reGenerateStatsForEvent(event);
   expect(event.getStat(Stat.type)?.getValue()).toBeCloseTo(base + 95 / 3, 10);
 });
+
+it.each([true, false])('retains the evidence verdict before selecting away earlier generated environmental means (matching=%s)', matching => {
+  const first = leg(0, [
+    { time: 0.125, value: 950, evidence: { interval: { direction: 'starting', durationMs: 1000.25 } } },
+    { time: 1000.375, value: 990, evidence: { interval: { direction: 'starting', durationMs: 3000.75 } } }
+  ], 'Absolute Pressure');
+
+  const second = leg(10000, [{ time: 0.125, value: 990, evidence: { interval: { direction: 'starting', durationMs: 6001.5 } } }], 'Absolute Pressure');
+  const wire = eventFor([first, second]).toJSON();
+  const family = DataAbsolutePressureAvg.type;
+
+  for (const activity of wire.activities) {
+    if (!Array.isArray(activity.streams)) throw new Error('Expected native recordings');
+    const context = activity.streams.find(stream => stream.role === 'source-context')?.sourceContext;
+
+    if (!context?.calculationEvidence) throw new Error('Expected current measurement evidence');
+    delete context.calculationEvidence;
+    activity.streams = activity.streams.filter(stream => stream.role !== 'source-context' || Object.values(stream.sourceContext ?? {}).some(Boolean));
+  }
+
+  expect(wire.activities[0].stats[family]).toBe(980);
+
+  if (!matching) wire.activities[0].stats[family] = 970;
+  const original = JSON.stringify(wire);
+  const complete = EventImporterJSON.getEventFromJSON(wire), partial = EventImporterJSON.getEventFromJSON(wire, selected);
+
+  expect(complete.getFirstActivity().getCalculationEvidence?.()?.aggregations?.find(item => item.family === family)).toBeUndefined();
+  EventUtilities.reGenerateStatsForEvent(complete);
+  expect(complete.getStat(family)?.getValue()).toBe(matching ? 986 : undefined);
+  const proof = partial.getFirstActivity().getCalculationEvidence?.()?.aggregations?.find(item => item.family === family);
+
+  expect(proof).toMatchObject({ provenance: 'calculated', validity: matching ? 'valid' : 'unavailable',
+    numerator: matching ? 980 * 4001 : null, denominator: matching ? 4001 : null, recordings: [{ type: 'Absolute Pressure', revision: 0 }] });
+
+  for (const candidate of [partial, EventImporterJSON.getEventFromJSON(partial.toJSON(), selected)]) {
+    const firstLeg = candidate.getFirstActivity();
+    const before = firstLeg.toJSON();
+
+    expect(firstLeg.getStat(family)?.getValue()).toBe(matching ? 980 : 970);
+    expect(isGeneratedStat(firstLeg, family)).toBe(true);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(family)?.getValue()).toBe(matching ? 986 : undefined);
+    expect(firstLeg.toJSON()).toEqual(before);
+  }
+
+  expect(JSON.stringify(wire)).toBe(original);
+});

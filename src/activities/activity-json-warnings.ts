@@ -33,7 +33,7 @@ export function reportLegacyActivityLosses(activity: ActivityInterface, warn: (w
       previous = time;
     });
 
-    if (precise || timing?.acquisitionClock || timing?.recordingSegments?.length || timing?.discontinuities?.length || timing?.timestampPrecisionMs !== undefined)
+    if (precise || timing?.acquisitionClock || timing?.recordingSegments?.length || timing?.discontinuities?.length || timing?.inheritedTimerStopsMs?.length || timing?.timestampPrecisionMs !== undefined)
       warn({ loss: 'timing', streamType: type });
 
     if (native) warn({ loss: 'sample-identity', streamType: type });

@@ -35,7 +35,7 @@ import type { ActivityInterface } from '../../../../activities/activity.interfac
 
 const child = () => new Activity(new Date(0), new Date(5000), ActivityTypes.Cycling, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
 
-const event = (activity: Activity) => {
+const event = (activity: ActivityInterface) => {
   const result = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
   result.addActivity(activity);
 
@@ -165,6 +165,46 @@ it('keeps the explicit legacy payload and reports applicable losses without expo
   expect(EventImporterJSON.getEventFromJSON(serialized).getFirstActivity().getAllStreams()).toEqual([]);
 });
 
+
+it.each([false, true])('reports inherited timer-stop loss once on aligned power recordings (cropped=%s)', cropped => {
+  const length = 30999;
+  const legacy: unknown[] = [];
+
+  for (const stopped of [false, true]) {
+    const source = new Activity(new Date(0), new Date(length), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+    source.addStream(Stream.fromSamples('Power', Array.from({ length: 31 }, (_, index) => ({ time: index * 1000, value: index ? 100 : 800 }))));
+
+    if (stopped) source.addEvent(new DataStopEvent(length / 1000));
+
+    source.recalculate();
+    const receiver = new Activity(new Date(0), new Date(33000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+    receiver.transferStreamsFrom(source, { alignment: 'relative' });
+
+    if (cropped) receiver.cropPrecise({ start: 0, end: length });
+
+    expect(source.getAllEvents()).toHaveLength(stopped ? 1 : 0);
+
+    for (const activity of [receiver, EventImporterJSON.getActivityFromJSON(receiver.toJSON())]) {
+      const input = event(activity), before = input.toJSON(), warnings: LegacyJSONWarning[] = [];
+      const output = input.toJSON({ format: 'legacy', onWarning: warning => warnings.push(warning) });
+      const timing = native(activity, 'Power').getNativeTimingEvidence();
+      const powerWarnings = warnings.filter(warning => warning.loss === 'timing' && warning.streamType === 'Power');
+
+      expect(timing?.inheritedTimerStopsMs).toEqual(stopped ? [length] : undefined);
+      expect(activity.getCalculationEvidence?.()?.aggregations?.find(item => item.family === 'Power Normalized')?.denominator).toBe(stopped ? 1 : 2);
+      expect(powerWarnings).toHaveLength(stopped || !cropped ? 1 : 0);
+      expect(activity.getAllEvents()).toHaveLength(0);
+      expect(input.toJSON()).toEqual(before);
+      legacy.push(output.activities[0].streams);
+    }
+  }
+
+  expect(legacy[0]).toEqual(legacy[1]);
+  expect(legacy[2]).toEqual(legacy[3]);
+  expect(legacy[0]).toEqual(legacy[2]);
+});
 
 it('reconstructs exact owned unit conversions in their original positions and preserves selected or manually edited generated data', () => {
   const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));

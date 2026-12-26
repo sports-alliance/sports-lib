@@ -17,7 +17,7 @@ import { acquisitionPoint, mayInferPointSupport, pointIntervalBounds, pointRunSu
 import { multiplyExact, WeightedMean, type VisitExactWeights } from './compensated-sum';
 import { captureWeightedIntegral, roundedIntegralMean, type NativeMeanIntegral } from './aggregation-integrals';
 import { environmentalPairWeight } from './native-continuity';
-import { nextOmittedRow, omittedRowSupportBounds, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
+import { nextOmittedRow, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
 
 export interface NativeMeasurementInterval extends RecordingWindow {
   /** Original observation identity and provenance, even for recovered delivery. */
@@ -477,8 +477,6 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
 
   if (!points.length) return;
   const breaks = [...source?.discontinuities ?? []];
-  const step = points.length > 1 ? shiftRecordingTime(points[1].time, -points[0].time) : undefined;
-  const boundedSteps = legacyClock || source?.acquisitionClock?.verified || points.every((point, index) => !index || shiftRecordingTime(point.time, -points[index - 1].time) === step);
 
   for (let index = 0; index < points.length; index++) {
     const point = points[index], id = point.sample.evidence?.segmentId;
@@ -489,44 +487,62 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
 
   const sections = recordingSupportSegments([bounds], mergeRecordingWindows(breaks), source?.activityBounds);
 
-  const extents = sections.map(section => {
-    const first = firstObservationAtOrAfter(points, section.start), after = firstObservationAtOrAfter(points, section.end);
-    const last = after - 1, closing = points[after];
-    let anchors = 0;
-
-    for (let index = first; index < after; index++) if (usable(points[index])) anchors++;
-
-    if (closing?.time === section.end && usable(closing) && !closing.sample.evidence?.discontinuityBefore) anchors++;
-
-    if (!mayInferPointSupport(anchors, source, legacyClock)) return undefined;
-
-    return { start: points[first]?.time ?? section.end, end: closing?.time === section.end ? section.end :
-      last >= first ? terminalPointSupportEnd(points[last].time, Infinity, section.end) : section.start };
-  });
-
-  const rowClocks = timing.sourceRows;
   let latestExtentEnd = -Infinity;
 
   for (const extent of timing.sourceExtents.values()) latestExtentEnd = Math.max(latestExtentEnd, extent.end);
 
-  for (let index = 0; index < points.length; index++) {
-    const point = points[index];
-    const section = firstOverlappingSegment(sections, point.time), span = sections[section], extent = extents[section];
+  // A timer change can subdivide or join active sections, but cannot join
+  // physical runs separated by invalid measurements or known omitted rows.
+  for (const span of sections) {
+    const after = firstObservationAtOrAfter(points, span.end);
+    let index = firstObservationAtOrAfter(points, span.start);
 
-    if (!usable(point) || !span || !extent || point.time < span.start) continue;
-    const next = points[index + 1];
-    const id = point.sample.evidence?.segmentId, declared = id === undefined ? undefined : timing.sourceExtents.get(id);
-    const rows = rowClocks?.get(id), omitted = rows && omittedRowSupportBounds(rows, point.time);
-    let start = boundedSteps ? point.time : extent.start;
+    while (index < after) {
+      const first = index, anchor = points[index++];
 
-    // Irregular deliveries may redistribute duration within a run. A known
-    // omission ends the earlier run, and the next actual point starts the new one.
-    if (omitted && omitted.start > start) start = points[firstObservationAtOrAfter(points, omitted.start)].time;
+      if (!usable(anchor)) continue;
+      const id = anchor.sample.evidence?.segmentId;
+      const extent = id === undefined ? undefined : timing.sourceExtents.get(id);
+      const omission = nextOmittedRow(timing.sourceRows?.get(id), anchor.time) ?? Infinity;
+      const sameSource = (point: TimingPoint) => point.sample.evidence?.segmentId === id && !point.sample.evidence?.discontinuityBefore;
+      let step: number | undefined, regular = true;
 
-    const reach = boundedSteps && next && next.time <= span.end ? next.time : extent.end;
-    const end = Math.min(reach, verifiedPointSupportLimit(point, source), declared && declared.end < latestExtentEnd ? declared.end : Infinity, omitted?.end ?? Infinity);
+      while (index < after && points[index].time < omission && usable(points[index]) && sameSource(points[index]) && points[index].time > points[index - 1].time) {
+        const elapsed = shiftRecordingTime(points[index].time, -points[index - 1].time);
 
-    if (end > start) visit(start, end, point.sample);
+        step ??= elapsed;
+        regular &&= step === elapsed;
+        index++;
+      }
+
+      const last = points[index - 1], next = points[index];
+      const nextInSection = !!next && next.time <= span.end && sameSource(next);
+      const closing = nextInSection && next.time === span.end && next.time < omission && usable(next);
+      const count = index - first + (closing ? 1 : 0);
+
+      if (!mayInferPointSupport(count, source, legacyClock)) continue;
+
+      if (closing && step !== undefined) regular &&= shiftRecordingTime(next.time, -last.time) === step;
+
+      const bounded = legacyClock || source?.acquisitionClock?.verified || count >= 3 && regular;
+      const limit = Math.min(span.end, omission, index < after ? next.time : Infinity, extent && extent.end < latestExtentEnd ? extent.end : Infinity);
+
+      // Later observations in the same physical section can corroborate an
+      // earlier terminal period ending exactly at a known omitted row.
+      const endsAtOmission = limit === omission && omission < span.end && nextInSection && next.time >= omission &&
+        (usable(next) || !!next.sample.evidence?.interval && validValue(next.sample, () => true));
+
+      const runEnd = closing ? limit : terminalPointSupportEnd(last.time, Infinity, limit, endsAtOmission);
+
+      for (let member = first; member < index; member++) {
+        const point = points[member];
+        const start = bounded ? point.time : anchor.time;
+        const reach = bounded && member + 1 < index ? points[member + 1].time : runEnd;
+        const end = Math.min(reach, verifiedPointSupportLimit(point, source), limit);
+
+        if (end > start) visit(start, end, point.sample);
+      }
+    }
   }
 }
 

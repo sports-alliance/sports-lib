@@ -64,15 +64,6 @@ export function nextOmittedRow(clock: SourceRowClock | undefined, time: number):
   return clock?.missing[rowIndex(clock.missing, time)];
 }
 
-/** The next and preceding omitted rows delimit any recoverable measurement
- * support. Actual observations at a declared omission have already won in
- * sourceRowClocks, just as they do for the ordinary interval walk. */
-export function omittedRowSupportBounds(clock: SourceRowClock, time: number): RecordingWindow {
-  const index = rowIndex(clock.missing, time);
-
-  return { start: clock.missing[index - 1] ?? -Infinity, end: clock.missing[index] ?? Infinity };
-}
-
 /** Bound the evidence by the uninterrupted recording clock and source extent. */
 export function sourceRowBounds(segments: readonly RecordingWindow[], time: number, extent?: RecordingWindow): RecordingWindow | undefined {
   const segment = segments[firstOverlappingSegment(segments, time)];

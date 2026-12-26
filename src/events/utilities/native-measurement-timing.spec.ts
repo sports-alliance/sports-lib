@@ -10,7 +10,7 @@ import type { NativeSampleInput, NativeTimingEvidence } from '../../streams/nati
 import { Stream } from '../../streams/stream';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { retainImportedNativeSamples } from './imported-source-evidence';
-import { nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
+import { nativeMeasurementTiming, visitPotentialForwardPointSupport, type NativeMeasurementTiming } from './native-measurement-timing';
 import * as continuity from './native-continuity';
 
 const sequence = (count: number, period: number, start = 0) => Array.from({ length: count }, (_, index) => start + index * period);
@@ -512,4 +512,19 @@ it('separates an earlier faster clock from two later losses with sparse acquisit
   expect(timing.issues.filter(issue => issue.kind === 'missing').map(issue => issue.missingCount)).toEqual([1, 1]);
   expect(timing.intervals.find(interval => interval.sample.time === 49750)?.end).toBe(50000);
   expect(timing.intervals.find(interval => interval.sample.time === 60000)?.end).toBe(60250);
+});
+
+it('retains a longer inferred period ending at an omitted row before an explicit interval', () => {
+  const { leg, stream } = activity(12000, [
+    ...points([0, 2000, 4000]),
+    { time: 8000, value: 250, evidence: { interval: { direction: 'starting', durationMs: 2000 } } },
+    ...points([10000])
+  ], { omittedMeasurements: [{ times: [6000] }] });
+
+  const timing = calculate(leg, stream);
+  const reach = new Map<number, number>();
+
+  visitPotentialForwardPointSupport(timing, { start: 0, end: 12000 }, false, (_start, end, sample) => reach.set(sample.time, end));
+  expect(timing.intervals.find(interval => interval.sample.time === 4000)?.end).toBe(6000);
+  expect(reach.get(4000)).toBe(6000);
 });

@@ -528,3 +528,22 @@ it('retains a longer inferred period ending at an omitted row before an explicit
   expect(timing.intervals.find(interval => interval.sample.time === 4000)?.end).toBe(6000);
   expect(reach.get(4000)).toBe(6000);
 });
+
+it.each([16, 17, 18])('requires an entire recovery block between settled clock contexts (%s observations)', count => {
+  const times = sequence(count, 1000);
+  times[8] = 8990;
+  const { leg, stream } = activity(count * 1000, points(times));
+  const timing = calculate(leg, stream);
+  const reach = new Map<number, { start: number; end: number }>();
+  visitPotentialForwardPointSupport(timing, { start: 0, end: count * 1000 }, false, (start, end, sample) => reach.set(sample.time, { start, end }));
+
+  expect(timing.issues.some(issue => issue.kind === 'recovered-delivery')).toBe(count === 18);
+
+  if (count < 18) {
+    expect(reach.get(7000)).toEqual({ start: 7000, end: 8990 });
+    expect(reach.get(8990)).toEqual({ start: 8990, end: 9000 });
+  } else {
+    expect(timing.intervals.find(interval => interval.sample.time === 8990)).toMatchObject({ start: 8000, end: 9000 });
+    expect(reach.get(8990)).toEqual({ start: 7000, end: 10000 });
+  }
+});

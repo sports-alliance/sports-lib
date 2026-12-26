@@ -16,7 +16,7 @@ import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, fi
 import { acquisitionPoint, mayInferPointSupport, pointIntervalBounds, pointRunSupport, terminalPointSupportEnd, verifiedPointSupportLimit, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
 import { multiplyExact, WeightedMean, type VisitExactWeights } from './compensated-sum';
 import { captureWeightedIntegral, roundedIntegralMean, type NativeMeanIntegral } from './aggregation-integrals';
-import { CLOCK_CONTEXT, environmentalPairWeight } from './native-continuity';
+import { CLOCK_CONTEXT, environmentalPairWeight, hasDeliveryRecoverySpan } from './native-continuity';
 import { nextOmittedRow, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
 
 export interface NativeMeasurementInterval extends RecordingWindow {
@@ -528,7 +528,7 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
       // irregular step. Only the interior of a physical run can redistribute
       // support, and short or regular runs have no eligible recovery span.
       const recoveryStart = first + CLOCK_CONTEXT, recoveryEnd = first + count - 1 - CLOCK_CONTEXT;
-      const recoverable = !legacyClock && !source?.acquisitionClock?.verified && !regular && recoveryStart < recoveryEnd;
+      const recoverable = !legacyClock && !source?.acquisitionClock?.verified && !regular && hasDeliveryRecoverySpan(recoveryStart, recoveryEnd);
       const limit = Math.min(span.end, omission, index < after ? next.time : Infinity, extent && extent.end < latestExtentEnd ? extent.end : Infinity);
 
       // Later observations in the same physical section can corroborate an

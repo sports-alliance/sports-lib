@@ -159,6 +159,12 @@ function clockDisplacement(times: readonly number[], left: number, right: number
   return periodCount(median(after) - median(before), period);
 }
 
+/** A delayed observation must be followed by a catch-up observation and a
+ * distinct settled endpoint within the recovered block. */
+export function hasDeliveryRecoverySpan(start: number, end: number): boolean {
+  return end - start >= 3;
+}
+
 /** Resolve neighbouring irregular intervals together. Recovery requires the
  * catch-up endpoint and its following observation to return to the original
  * clock, independently confirmed on both sides. Long bursts increase the
@@ -242,7 +248,7 @@ export function deliveryBlock(times: readonly number[], start: number, period: n
       const e = index + 1 - context, q = e - 1;
       const right = e + context;
 
-      if (q > start + 1 && periodCount(shiftRecordingTime(times[q], -times[start]), period) === q - start &&
+      if (hasDeliveryRecoverySpan(start, e) && periodCount(shiftRecordingTime(times[q], -times[start]), period) === q - start &&
         periodCount(shiftRecordingTime(times[e], -times[start]), period) === e - start &&
         periodCount(shiftRecordingTime(times[right], -times[e]), period) === context) {
         if (!representativeSettled) {

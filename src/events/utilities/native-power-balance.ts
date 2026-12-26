@@ -50,6 +50,17 @@ export function powerBalanceAverage(activity: ActivityInterface, stream: StreamI
   return count && Number.isFinite(sum) ? sum / count : undefined;
 }
 
+/** Balance families use the first eligible recording in left-to-right order. */
+export function firstBalanceReading(types: readonly string[], readAverage: (type: string) => number | undefined) {
+  for (const type of types) {
+    const average = readAverage(type);
+
+    if (average !== undefined) return { type, average };
+  }
+
+  return undefined;
+}
+
 /** Exact coincident measured points can retain a compatibility value even
  * when there is no paired duration, including genuine closing observations. */
 function pairedDisplayPoints(power: NativeMeasurementTiming, balance: NativeMeasurementTiming, bounds: RecordingWindow,

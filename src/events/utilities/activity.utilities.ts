@@ -333,7 +333,7 @@ import { createActivityUnitStreams } from './activity-unit-streams';
 import { nativeRunningPaceCandidate, nativeRunningPaceThreshold } from './native-running-pace-score';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
 import { nativeAdjustedSpeedFromGrade } from './native-terrain-overlap';
-import { generatedPowerBalanceSummaryTypes, powerBalanceAverage, powerBalanceTiming, powerSideStream } from './native-power-balance';
+import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage, powerBalanceTiming, powerSideStream } from './native-power-balance';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
@@ -612,31 +612,16 @@ export class ActivityUtilities {
       return;
     }
 
-    if (activity.hasStreamData(LeftDataClass.type)) {
-      const average = readAverage(LeftDataClass.type);
+    const reading = firstBalanceReading([LeftDataClass.type, RightDataClass.type], type =>
+      activity.hasStreamData(type) ? readAverage(type) : undefined);
 
-      if (average !== undefined) {
-        const avgLeftBalance = this.round(average, 2);
-        activity.addStat(new LeftDataClass(avgLeftBalance));
-        activity.addStat(new RightDataClass(this.round(100 - avgLeftBalance, 2)));
+    if (!reading) return undefined;
+    const [Primary, Complement] = reading.type === LeftDataClass.type ? [LeftDataClass, RightDataClass] : [RightDataClass, LeftDataClass];
+    const average = this.round(reading.average, 2);
+    activity.addStat(new Primary(average));
+    activity.addStat(new Complement(this.round(100 - average, 2)));
 
-        return LeftDataClass.type;
-      }
-    }
-
-    if (activity.hasStreamData(RightDataClass.type)) {
-      const average = readAverage(RightDataClass.type);
-
-      if (average !== undefined) {
-        const avgRightBalance = this.round(average, 2);
-        activity.addStat(new RightDataClass(avgRightBalance));
-        activity.addStat(new LeftDataClass(this.round(100 - avgRightBalance, 2)));
-
-        return RightDataClass.type;
-      }
-    }
-
-    return undefined;
+    return reading.type;
   }
 
   public static getAverage(data: number[]): number {

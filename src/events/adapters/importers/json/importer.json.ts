@@ -1,12 +1,12 @@
 import { verifyOriginalCounterAssessment } from '../../../utilities/native-movement';
 import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-duration';
-import { powerBalanceAverage } from '../../../utilities/native-power-balance';
+import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries } from '../../../../stats/native-stat-metadata';
 import { storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
-import { registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
+import { recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
 import { setRecordingTimeline, restoreRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { restoreGeneratedStatTypes } from '../../../../stats/generated-stat-ownership';
@@ -476,16 +476,29 @@ export class EventImporterJSON {
       if (recording.unitConversionParents?.length) restoreUnitConversionParents(activity, recording.unitConversionParents, original ?? [], calculation);
       restoreActivityCalculationState(activity, calculation, original, !!selection || !activity.getAllStreams().length);
 
-      // A declared right source cannot have won over an eligible left input.
-      // Only this uncommon competing-source case needs to examine a source
-      // explicitly omitted during native selection.
-      if (calculation?.powerBalanceSource === powerBalanceSummaryTypes[1] && !calculation.pendingTimerSupport &&
+      if (calculation && !calculation.pendingTimerSupport &&
         !calculation.changed.some(type => powerBalanceSummaryTypes.includes(type))) {
-        const preferred = powerBalanceSummaryTypes[0];
-        const wire = original?.find(stream => stream.type === preferred && stream.role === undefined);
-        const left = activity.getAllStreams().find(stream => stream.type === preferred) ?? (wire && this.getStreamFromJSON(wire));
+        const source = calculation.powerBalanceSource;
 
-        if (left && powerBalanceAverage(activity, left) !== undefined) throw new RangeError('Invalid native power balance source');
+        const complete = !source && generatedPowerBalanceSummaryTypes(activity).length > 0 &&
+          powerBalanceSummaryTypes.every(type => original?.some(stream => stream.type === type && stream.role === undefined));
+
+        // The older complete recordings establish precedence before selection.
+        // Already detached or pending inputs cannot establish historical ownership.
+        if (complete || source === powerBalanceSummaryTypes[1]) {
+          const candidates = complete ? powerBalanceSummaryTypes : powerBalanceSummaryTypes.slice(0, 1);
+
+          const reading = firstBalanceReading(candidates, type => {
+            const wire = original?.find(stream => stream.type === type && stream.role === undefined);
+            const stream = activity.getAllStreams().find(item => item.type === type) ?? (wire && this.getStreamFromJSON(wire));
+
+            return stream && powerBalanceAverage(activity, stream);
+          });
+
+          if (source && reading) throw new RangeError('Invalid native power balance source');
+
+          if (complete && reading) recordPowerBalanceSource(activity, reading.type);
+        }
       }
 
       verifyOriginalCounterAssessment(activity, recording.calculationState?.counterMovement);

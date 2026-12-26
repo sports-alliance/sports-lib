@@ -302,7 +302,7 @@ it('admits only structurally valid owner associations and preserves older unmark
   delete calculation.powerBalanceSource;
   const historical = EventImporterJSON.getActivityFromJSON(wire);
   expect(historical.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
-  expect(historical.toJSON().recording?.calculationState?.powerBalanceSource).toBeUndefined();
+  expect(historical.toJSON().recording?.calculationState?.powerBalanceSource).toBe(DataPowerBalanceLeft.type);
   a.addStat(new DataPowerBalanceLeft(0));
   a.recalculate();
   const supplied = a.toJSON();
@@ -310,6 +310,66 @@ it('admits only structurally valid owner associations and preserves older unmark
   if (!supplied.recording?.calculationState) throw new Error('Expected calculation state');
   supplied.recording.calculationState.powerBalanceSource = DataPowerBalanceLeft.type;
   expect(() => EventImporterJSON.getActivityFromJSON(supplied)).toThrow('Invalid native power balance source');
+});
+
+it('recovers the original balance precedence from complete historical inputs before selection', () => {
+  const a = competingBalanceActivity(), wire = a.toJSON();
+  const options = new ActivityParsingOptions({ streams: { includeTypes: [DataPowerBalanceRight.type, 'Cadence'] } });
+
+  if (!wire.recording?.calculationState) throw new Error('Expected calculation state');
+  delete wire.recording.calculationState.powerBalanceSource;
+  const selected = EventImporterJSON.getActivityFromJSON(wire, options);
+
+  expect(wire.recording.calculationState.powerBalanceSource).toBeUndefined();
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const restored = reopen(selected.clone());
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  expect(restored.toJSON().recording?.calculationState?.powerBalanceSource).toBe(DataPowerBalanceLeft.type);
+  const right = restored.getStream(DataPowerBalanceRight.type);
+
+  if (!isNativeStream(right)) throw new Error('Expected native balance recording');
+  restored.editAndRecalculate(() => right.updateSample?.(1, 65));
+  expect(restored.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
+  expect(restored.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(40);
+  const before = restored.toJSON();
+  expect(() => restored.editAndRecalculate(() => restored.setAllEvents([new DataStopEvent(1.75), new DataStartEvent(2.5)]))).toThrow('original power balance recording');
+  expect(restored.toJSON()).toEqual(before);
+
+  if (!before.recording?.calculationState) throw new Error('Expected calculation state');
+  delete before.recording.calculationState.powerBalanceSource;
+  const ambiguous = EventImporterJSON.getActivityFromJSON(before);
+  expect(ambiguous.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
+  expect(ambiguous.toJSON().recording?.calculationState?.powerBalanceSource).toBeUndefined();
+});
+
+it.each([false, true])('recovers an eligible historical fallback only without independent summary authority (supplied=%s)', supplied => {
+  const a = nativeActivity(5000);
+  a.addStream(Stream.fromSamples(DataPowerBalanceLeft.type, [null, null, null].map((value, i) => ({ time: i * 1000, value }))));
+  a.addStream(Stream.fromSamples(DataPowerBalanceRight.type, [40, 35, 45].map((value, i) => ({ time: i * 1000, value }))));
+
+  if (supplied) a.addStat(new DataPowerBalanceLeft(0));
+  a.recalculate();
+  const wire = a.toJSON();
+
+  if (!wire.recording?.calculationState) throw new Error('Expected calculation state');
+  delete wire.recording.calculationState.powerBalanceSource;
+  const selected = EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: [DataPowerBalanceRight.type] } }));
+  expect(selected.toJSON().recording?.calculationState?.powerBalanceSource).toBe(supplied ? undefined : DataPowerBalanceRight.type);
+  expect(selected.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(supplied ? 0 : 60);
+});
+
+it('does not infer an earlier balance source from pending historical inputs', () => {
+  const a = competingBalanceActivity(), left = a.getStream(DataPowerBalanceLeft.type);
+
+  if (!isNativeStream(left)) throw new Error('Expected native balance recording');
+  left.updateSample?.(1, 100);
+  const wire = a.toJSON();
+
+  if (!wire.recording?.calculationState) throw new Error('Expected calculation state');
+  delete wire.recording.calculationState.powerBalanceSource;
+  expect(EventImporterJSON.getActivityFromJSON(wire).toJSON().recording?.calculationState?.powerBalanceSource).toBeUndefined();
 });
 
 it.each([false, true])('retires the generated complement when an independent zero balance is withdrawn (recorded=%s)', recorded => {

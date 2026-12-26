@@ -515,7 +515,12 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
     const next = points[index + 1];
     const id = point.sample.evidence?.segmentId, declared = id === undefined ? undefined : timing.sourceExtents.get(id);
     const rows = rowClocks?.get(id), omitted = rows && omittedRowSupportBounds(rows, point.time);
-    const start = Math.max(boundedSteps ? point.time : extent.start, omitted?.start ?? -Infinity);
+    let start = boundedSteps ? point.time : extent.start;
+
+    // Irregular deliveries may redistribute duration within a run. A known
+    // omission ends the earlier run, and the next actual point starts the new one.
+    if (omitted && omitted.start > start) start = points[firstObservationAtOrAfter(points, omitted.start)].time;
+
     const reach = boundedSteps && next && next.time <= span.end ? next.time : extent.end;
     const end = Math.min(reach, verifiedPointSupportLimit(point, source), declared && declared.end < latestExtentEnd ? declared.end : Infinity, omitted?.end ?? Infinity);
 

@@ -131,7 +131,7 @@ import type { LapInterface } from '../../laps/lap.interface';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { activeRecordingSegments, appliedRecordingWindow, readAppliedTimerSupport, retainedTimerEndpoints, recordingSupportKey, continuousCoverage } from '../../activities/active-recording-timeline';
-import { recordingRowBounds, recordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
+import { appliedRowRecordingBounds, recordingRowBounds, recordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
 import type { RecordingWindow, RecordingTransform } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import { hasNativeRecording } from '../../streams/stream-views';
@@ -342,7 +342,8 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
 
 /** Horizontal and grade-adjusted speed already have specialized movement preparation and edit ownership. */
 export const SPEED_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.sourceTypes.includes(DataSpeed.type) || policy.sourceTypes.includes(DataGradeAdjustedSpeed.type));
-const nativeSummaryFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting && !SPEED_SUMMARY_POLICIES.includes(policy));
+const summaryFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => !SPEED_SUMMARY_POLICIES.includes(policy));
+const nativeSummaryFamilies = summaryFamilies.filter(policy => policy.nativeWeighting);
 
 export const NATIVE_MEAN_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting === 'midpoint' || policy.nativeWeighting === 'forward');
 export const ENVIRONMENTAL_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'midpoint');
@@ -416,11 +417,13 @@ function addSummaryDependencies(dependencies: NativeSummaryDependencies, target:
 /** Resolve retained sensor-derived summaries with omitted sources. Independent
  * and cycle/lap-derived estimates have their own authority. */
 export function detachedNativeSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource, balanceSource?: string,
-  strokeMeanSource?: string) {
-  const targets = [activity, ...activity.getLaps()];
+  strokeMeanSource?: string, rows?: readonly LapInterface[]) {
+  const targets = rows ?? [activity, ...activity.getLaps()];
   const retained: NativeSummaryDependencies = new Map();
 
-  for (const policy of nativeSummaryFamilies) {
+  // A changed row needs its original measurement even for families whose
+  // activity-level timer invalidation is handled by specialized calculations.
+  for (const policy of rows ? summaryFamilies : nativeSummaryFamilies) {
     const sources = policy.sourceTypes.includes(DataStrokeRate.type) && ActivityTypesHelper.usesStrokeRate(activity.type) ?
       [...policy.sourceTypes, DataCadence.type] : policy.sourceTypes;
 
@@ -435,7 +438,7 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
 
   const balanceInputs = balanceSource ? [balanceSource] : powerBalanceSummaryTypes;
 
-  if (!balanceInputs.some(type => attached.has(type)))
+  if (!rows && !balanceInputs.some(type => attached.has(type)))
     addSummaryDependencies(retained, activity, observedBalanceSummaries(activity, changed, balanceSource), balanceInputs[0]);
 
   const rateEdited = changed.has(DataCadence.type) || changed.has(DataStrokeRate.type);
@@ -443,7 +446,7 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
   const retainRateSource = (source: string) => !changed.has(source) &&
     (!attached.has(source) || rateEdited && !changed.has(DataTimerTime.type));
 
-  if (strokeMeanSource && retainRateSource(strokeMeanSource)) addSummaryDependencies(retained, activity, [DataStrokeRateAvg.type], strokeMeanSource);
+  if (!rows && strokeMeanSource && retainRateSource(strokeMeanSource)) addSummaryDependencies(retained, activity, [DataStrokeRateAvg.type], strokeMeanSource);
 
   for (const target of targets) for (const field of strokeRateFields) {
     const source = generatedStrokeRateSource(target, field);
@@ -485,8 +488,8 @@ export function hasUnresolvedStrokeRateSummary(activity: ActivityInterface, unre
 
 /** Exact row scope for rate eligibility. Reusing the scope after an undo
  * restores the same decision without retaining the omitted observations. */
-function strokeRateScope(target: ActivityInterface | LapInterface, activity: ActivityInterface, clock: ReturnType<typeof recordingTimeline>, active: readonly RecordingWindow[], endpoints: ReadonlySet<number>) {
-  const row = target === activity ? clock : recordingRowBounds(activity, target, clock);
+function strokeRateScope(target: ActivityInterface | LapInterface, activity: ActivityInterface, clock: ReturnType<typeof recordingTimeline>, active: readonly RecordingWindow[], endpoints: ReadonlySet<number>, applied = false) {
+  const row = target === activity ? clock : applied ? appliedRowRecordingBounds(activity, target, clock) : recordingRowBounds(activity, target, clock);
   const start = Math.max(clock.start, row.start), end = Math.max(start, Math.min(clock.end, row.end));
   const range = { start, end };
   const points = [...endpoints].filter(point => point >= start && point <= end).sort((a, b) => a - b);
@@ -595,7 +598,7 @@ export function recordSelectedStrokeRateFields(activity: ActivityInterface, reco
   };
 
   for (const target of targets) {
-    const scope = strokeRateScope(target, activity, clock, active, endpoints);
+    const scope = strokeRateScope(target, activity, clock, active, endpoints, !timingChanged);
     const proofs = [...omittedStrokeRateSupport(target) ?? []].filter(item => !omitted.includes(item.source));
 
     for (const source of ['Stroke Rate', 'Cadence'] as const) {
@@ -691,7 +694,7 @@ export function hasExposedOmittedStrokeRateFields(activity: ActivityInterface, o
   const clock = recordingTimeline(activity), active = activeRecordingSegments(activity), endpoints = retainedTimerEndpoints(activity);
 
   return [activity, ...activity.getLaps()].some(target => exposedOmittedStrokeRateFields(activity, target, omitted, changed, strokeMeanSource,
-    strokeRateScope(target, activity, clock, active, endpoints)).length > 0);
+    strokeRateScope(target, activity, clock, active, endpoints, true)).length > 0);
 }
 
 /** A covered field stays independent. An exposed field needs its actual
@@ -960,7 +963,7 @@ export function validateStrokeRateSources(activity: ActivityInterface, priorTime
       const fields = strokeRateFields.filter(field => generatedStrokeRateSource(target, field) === source);
 
       if (!fields.length) continue;
-      const row = target === activity ? bounds : recordingRowBounds(activity, target, { ...bounds, originFractionMs: dates?.originFractionMs ?? current.originFractionMs }, dates);
+      const row = target === activity ? bounds : appliedRowRecordingBounds(activity, target, { ...bounds, originFractionMs: dates?.originFractionMs ?? current.originFractionMs }, dates);
       const range = { start: row.start, end: Math.min(row.end, bounds.end) };
 
       for (const { field, value } of rateFieldValues(policy, timing, bounds, range, fields, true)) {

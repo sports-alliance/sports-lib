@@ -1,6 +1,7 @@
 import { shiftRecordingTime } from '../streams/recording-clock';
-import { MAX_JSON_STREAM_VALUES } from '../streams/recording-json';
+import { MAX_JSON_STREAM_VALUES, requireJSONRecord } from '../streams/recording-json';
 import type { ActivityInterface } from './activity.interface';
+import type { LapJSONInterface } from '../laps/lap.json.interface';
 import type { RecordingWindow } from '../streams/recording-transform';
 import { journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
 
@@ -43,6 +44,24 @@ interface RowTimelineEntry {
 }
 
 const rowTimelines = sharedWeakMap<DateBounds, RowTimelineEntry>('activity-row-timeline');
+
+/** A pending calculated row keeps its actual source-relative window and Dates. */
+type PendingRowRecordingBounds = NonNullable<LapJSONInterface['pendingRecordingBounds']>;
+
+const appliedRowTimelines = sharedWeakMap<DateBounds, RowTimelineEntry>('applied-row-calculation-timeline');
+
+function rowDatesMatch(entry: RowTimelineEntry | undefined, row: DateBounds): entry is RowTimelineEntry {
+  return entry?.startDate === +row.startDate && entry.endDate === +row.endDate;
+}
+
+function rowTimelineEntry(base: number, originFractionMs: number, startDate: number, endDate: number, bounds: RecordingWindow): RowTimelineEntry {
+  if (!bounds || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.end < bounds.start) throw new RangeError('Invalid native row recording bounds');
+
+  return { startDate, endDate, startOffsetMs: shiftRecordingTime(shiftRecordingTime(bounds.start, originFractionMs), -(startDate - base)),
+    endOffsetMs: shiftRecordingTime(shiftRecordingTime(bounds.end, originFractionMs), -(endDate - base)),
+    recording: { base, originFractionMs, bounds: Object.freeze({ ...bounds }) } };
+}
+
 
 /** Built-in accessor: it must not recurse through the public structural capability. */
 export function localRecordingTimeline(activity: ActivityInterface): ActivityRecordingTimeline {
@@ -216,8 +235,8 @@ export function restoreAppliedDateWindow(activity: ActivityInterface, bounds: Ap
  * exact boundary unless an independently supplied row clock exists. */
 export function recordingRowBounds(activity: ActivityInterface, row: DateBounds, clock = recordingTimeline(activity), dates?: RecordingDateAssociation): RecordingWindow {
   const base = dates?.dateStart ?? +activity.startDate;
-  const known = rowTimelines.get(row);
-  const exact = known?.startDate === +row.startDate && known.endDate === +row.endDate ? known : undefined;
+  const known = rowTimelines.get(row), applied = appliedRowTimelines.get(row);
+  const exact = rowDatesMatch(known, row) ? known : rowDatesMatch(applied, row) ? applied : undefined;
   const origin = clock.originFractionMs;
   const recording = exact?.recording;
 
@@ -228,6 +247,96 @@ export function recordingRowBounds(activity: ActivityInterface, row: DateBounds,
   const end = exact ? +row.endDate - base - origin + exact.endOffsetMs : +row.endDate === (dates?.dateEnd ?? +activity.endDate) ? clock.end : +row.endDate - base - origin;
 
   return { start, end };
+}
+
+/** Capture the bounds that own the generated row results. A missing marker
+ * in an earlier native document denotes the row's currently saved window. */
+export function recordAppliedRowBounds(activity: ActivityInterface, row: DateBounds, applied?: AppliedRecordingWindow): void {
+  const current = recordingTimeline(activity), dates = applied?.dateAssociation;
+  const clock = applied ? { ...applied, originFractionMs: dates?.originFractionMs ?? current.originFractionMs } : current;
+  const base = dates?.dateStart ?? +activity.startDate, bounds = recordingRowBounds(activity, row, clock, dates);
+
+  const matches = (entry?: RowTimelineEntry): entry is RowTimelineEntry => rowDatesMatch(entry, row) && entry.recording?.base === base &&
+    entry.recording.originFractionMs === clock.originFractionMs && entry.recording.bounds.start === bounds.start && entry.recording.bounds.end === bounds.end;
+
+  if (matches(appliedRowTimelines.get(row))) return;
+  const precise = rowTimelines.get(row);
+  const entry = matches(precise) ? precise : rowTimelineEntry(base, clock.originFractionMs, +row.startDate, +row.endDate, bounds);
+
+  journalWeakMap(appliedRowTimelines, row);
+  appliedRowTimelines.set(row, Object.freeze(entry));
+}
+
+/** A change to the activity clock alone is handled by its existing timer
+ * invalidation. Only a changed row Date or precise row offset owns this edit. */
+export function pendingRowRecordingBounds(activity: ActivityInterface, row: DateBounds): PendingRowRecordingBounds | undefined {
+  const prior = appliedRowTimelines.get(row), recording = prior?.recording;
+
+  if (!prior || !recording) return;
+  const precise = rowTimelines.get(row);
+
+  const dateEdit = !rowDatesMatch(prior, row) || rowDatesMatch(precise, row) &&
+    (precise.startOffsetMs !== prior.startOffsetMs || precise.endOffsetMs !== prior.endOffsetMs);
+
+  if (!dateEdit) return;
+  const current = recordingRowBounds(activity, row);
+
+  if (current.start === recording.bounds.start && current.end === recording.bounds.end) return;
+
+  return { ...recording.bounds, dateStart: prior.startDate, dateEnd: prior.endDate, activityDateStart: recording.base, originFractionMs: recording.originFractionMs };
+}
+
+/** Validate pending generated row fields on the same applied recording clock
+ * that originally owned them, even though the public Dates have since moved. */
+export function appliedRowRecordingBounds(activity: ActivityInterface, row: DateBounds, clock = recordingTimeline(activity), dates?: RecordingDateAssociation): RecordingWindow {
+  const prior = pendingRowRecordingBounds(activity, row);
+
+  if (!prior) return recordingRowBounds(activity, row, clock, dates);
+
+  return { start: prior.start, end: prior.end };
+}
+
+/** Native selection must not manufacture a previous range from current Dates. */
+export function restorePendingRowRecordingBounds(activity: ActivityInterface, row: DateBounds, input: PendingRowRecordingBounds, applied?: AppliedRecordingWindow): void {
+  requireJSONRecord(input);
+  const { start, end, dateStart, dateEnd, activityDateStart, originFractionMs } = input;
+  const dates = applied?.dateAssociation ?? appliedDateWindow(activity).dateAssociation!;
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start || !Number.isFinite(dateStart) || !Number.isFinite(dateEnd) || +new Date(dateStart) !== dateStart || +new Date(dateEnd) !== dateEnd || dateStart > dateEnd ||
+    activityDateStart !== dates.dateStart || originFractionMs !== dates.originFractionMs || !matchesRecordingDate(originFractionMs, start, dateStart - activityDateStart) ||
+    !matchesRecordingDate(originFractionMs, end, dateEnd - activityDateStart)) throw new RangeError('Invalid native applied row recording bounds');
+  const currentBounds = recordingRowBounds(activity, row), current = recordingTimeline(activity);
+  const base = +activity.startDate;
+
+  if (!matchesRecordingDate(current.originFractionMs, currentBounds.start, +row.startDate - base) ||
+    !matchesRecordingDate(current.originFractionMs, currentBounds.end, +row.endDate - base)) throw new RangeError('Invalid native pending row recording bounds');
+  const entry = rowTimelineEntry(activityDateStart, originFractionMs, dateStart, dateEnd, { start, end });
+
+  journalWeakMap(appliedRowTimelines, row);
+  appliedRowTimelines.set(row, Object.freeze(entry));
+
+  if (!pendingRowRecordingBounds(activity, row)) throw new RangeError('Invalid native applied row recording bounds');
+}
+
+export function forgetAppliedRowBounds(row: DateBounds): void {
+  if (!appliedRowTimelines.has(row)) return;
+
+  journalWeakMap(appliedRowTimelines, row);
+  appliedRowTimelines.delete(row);
+}
+
+/** Clone a pending row without losing its actual pre-edit Date association. */
+export function copyAppliedRowBounds(source: DateBounds, target: DateBounds, rebase?: { base: number; originFractionMs: number; shift: number }): void {
+  const entry = appliedRowTimelines.get(source);
+
+  if (!entry) return;
+  const bounds = entry.recording?.bounds;
+
+  const next = rebase && bounds ? rowTimelineEntry(rebase.base, rebase.originFractionMs, entry.startDate, entry.endDate,
+    { start: shiftRecordingTime(bounds.start, rebase.shift), end: shiftRecordingTime(bounds.end, rebase.shift) }) : entry;
+
+  journalWeakMap(appliedRowTimelines, target);
+  appliedRowTimelines.set(target, Object.freeze(next));
 }
 
 /** Date queries share the same projection of each known boundary regardless
@@ -256,7 +365,8 @@ export function restoreRowRecordingBounds(activity: ActivityInterface, row: Date
 
 /** Retain exact relative row bounds and the independent Date-offset fallback. */
 export function setRowBoundsOnClock(base: number, clock: ActivityRecordingTimeline, row: DateBounds, bounds: RecordingWindow): void {
-  if (!bounds || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.end < bounds.start) throw new RangeError('Invalid native row recording bounds');
-  setRowRecordingBounds(row, shiftRecordingTime(shiftRecordingTime(bounds.start, clock.originFractionMs), -(+row.startDate - base)),
-    shiftRecordingTime(shiftRecordingTime(bounds.end, clock.originFractionMs), -(+row.endDate - base)), { base, originFractionMs: clock.originFractionMs, bounds: Object.freeze({ ...bounds }) });
+  const entry = rowTimelineEntry(base, clock.originFractionMs, +row.startDate, +row.endDate, bounds);
+
+  journalWeakMap(rowTimelines, row);
+  rowTimelines.set(row, entry);
 }

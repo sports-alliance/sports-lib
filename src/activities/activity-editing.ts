@@ -1,4 +1,5 @@
-import { appliedDateWindow, copyAppliedDateWindow, recordingRowBounds, recordingTimeline, restoreAppliedDateWindow, type AppliedRecordingWindow } from './activity-recording-timeline';
+import { appliedDateWindow, copyAppliedDateWindow, forgetAppliedRowBounds, pendingRowRecordingBounds, recordAppliedRowBounds, recordingRowBounds, recordingTimeline, restoreAppliedDateWindow, type AppliedRecordingWindow } from './activity-recording-timeline';
+import type { LapInterface } from '../laps/lap.interface';
 import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation, type CounterMovementSource } from '../events/utilities/native-counter-association';
 import { shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
@@ -449,10 +450,26 @@ export function pendingAggregationSupport(activity: ActivityInterface) {
     priorTimer: change ? prior?.key : undefined, priorBounds: change ? prior?.bounds : undefined };
 }
 
+/** Only generated row-dependent fields make a previous row window necessary. */
+export function hasGeneratedLapSupport(lap: StatsClassInterface): boolean {
+  for (const type of generatedStatOwnership(lap)?.keys() ?? []) {
+    if (isGeneratedStat(lap, type) && !independentMovementConversion(lap, type)) return true;
+  }
+
+  return false;
+}
+
+export function pendingLapRecordingBounds(activity: ActivityInterface, lap: LapInterface) {
+  const pending = pendingRowRecordingBounds(activity, lap);
+
+  return pending && hasGeneratedLapSupport(lap) ? pending : undefined;
+}
+
 export function hasStaleCalculations(activity: ActivityInterface): boolean {
   const owner = states.get(activity);
 
-  return staleCalculationState(activity, owner) || pendingTimerSupport(activity, owner) !== undefined;
+  return staleCalculationState(activity, owner) || pendingTimerSupport(activity, owner) !== undefined ||
+    activity.getLaps().some(lap => pendingLapRecordingBounds(activity, lap) !== undefined);
 }
 
 export function hasStaleEventCalculations(event: EventInterface): boolean {
@@ -1978,6 +1995,38 @@ export function isEditingRecalculation(activity: ActivityInterface): boolean {
   return journal?.activity === activity && journal.recalculating || !!states.get(activity)?.changed.size;
 }
 
+/** A Date edit moves only this summary row. Use the same dependencies as
+ * timer invalidation, without invalidating the activity's actual streams. */
+function prepareChangedLapSummaries(activity: ActivityInterface, owner: ActivityState): void {
+  const changedRows = activity.getLaps().filter(lap => pendingLapRecordingBounds(activity, lap) !== undefined);
+
+  if (!changedRows.length) return;
+  const changes = new Set([DataTimerTime.type]), affected = affectedStreamAndStatTypes(changes);
+  const attached = new Set(activity.getAllStreams().map(stream => stream.type));
+  const detached = detachedNativeSummaries(activity, attached, changes, owner.altitudeSummarySource, owner.powerBalanceSource, strokeMeanRecording(activity), changedRows);
+  const movement = movementSourceDecisions(activity, owner, { attached }).families;
+
+  const invalidateRows = () => {
+    for (const lap of changedRows) {
+      for (const source of detached.get(lap)?.values() ?? []) throw new RangeError(`Changing native summary support requires the original ${nativeSummarySourceName(source)} recording`);
+
+      for (const decision of movement) {
+        if (!decision.retain || attached.has(decision.family)) continue;
+
+        const needsSource = movementSummaryFields(decision.family).some(type => isGeneratedStat(lap, type) && !independentMovementConversion(lap, type) &&
+          !(isGradeAdjustedOutput(type) && attached.has(DataGradeAdjustedSpeed.type)));
+
+        if (needsSource) throw new RangeError(decision.missing);
+      }
+
+      removeGeneratedStats(lap, affected, { retain: type => independentMovementConversion(lap, type) });
+    }
+  };
+
+  if (currentEdit()) invalidateRows();
+  else atomicActivityEdit(activity, invalidateRows, undefined, false);
+}
+
 /** Detect out-of-band timer edits before any calculation can advance its
  * effective support association. Normal generation reuses this single key. */
 export function prepareTimerCalculation(activity: ActivityInterface): string {
@@ -2017,6 +2066,8 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
       requireCompetingStrokeRateSource(activity, omittedRates, rateChanges, detached, unresolvedRate && rateChanges.has(DataTimerTime.type) ? () => true : undefined, preparedTiming);
     }
   }
+
+  prepareChangedLapSummaries(activity, owner);
 
   if (pendingPacePolicy(activity, owner)) {
     if (ownsPacePolicyScore(activity)) invalidateRollingResults(activity, { power: false, pace: true });
@@ -2074,6 +2125,12 @@ export function finishActivityCalculation(activity: ActivityInterface, support?:
 
   for (const metric of ['power', 'pace'] as const) if (owner[rollingTailFields[metric]] && !currentRollingEvidence(activity, metric, owner))
     owner[rollingTailFields[metric]] = undefined;
+
+  for (const lap of activity.getLaps()) {
+    if (hasGeneratedLapSupport(lap)) recordAppliedRowBounds(activity, lap);
+    else forgetAppliedRowBounds(lap);
+  }
+
   recordTimerCalculation(activity, support ?? activityTimerSupportKey(activity));
 }
 

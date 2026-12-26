@@ -1,0 +1,177 @@
+import { Activity } from '../../activities/activity';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import { ActivityTypes } from '../../activities/activity.types';
+import { recordingTimeline, setRowBoundsOnClock } from '../../activities/activity-recording-timeline';
+import { Creator } from '../../creators/creator';
+import { DataMovingTime } from '../../data/data.moving-time';
+import { DataSpeedAvg } from '../../data/data.speed-avg';
+import { DataSpeedMin } from '../../data/data.speed-min';
+import { DataSpeedMax } from '../../data/data.speed-max';
+import { DataTemperatureAvg } from '../../data/data.temperature-avg';
+import { DataTemperatureMax } from '../../data/data.temperature-max';
+import { DataTemperatureMin } from '../../data/data.temperature-min';
+import { DataTimerTime } from '../../data/data.timer-time';
+import { Lap } from '../../laps/lap';
+import { LapTypes } from '../../laps/lap.types';
+import { isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { Stream } from '../../streams/stream';
+import { isNativeStream } from '../../streams/stream-views';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+
+const selected = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+const early = { start: 250.125, end: 250.375 }, late = { start: 250.375, end: 250.75 };
+
+function fixture() {
+  const activity = new Activity(new Date(0), new Date(1000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+  activity.addStat(new DataTimerTime(1));
+  activity.addStream(Stream.fromSamples('Temperature', [early, late].map((bounds, index) => ({
+    time: bounds.start, value: index ? 150 : 50, evidence: { interval: { direction: 'starting', durationMs: bounds.end - bounds.start } }
+  }))));
+
+  for (const [id, bounds] of [early, late].entries()) {
+    const lap = new Lap(new Date(250), new Date(250), id, LapTypes.Manual);
+
+    setRowBoundsOnClock(0, recordingTimeline(activity), lap, bounds);
+    activity.addLap(lap);
+  }
+
+  activity.recalculate();
+
+  return activity;
+}
+
+it('retains the previous fractional row while a generated lap summary awaits recalculation', () => {
+  const activity = fixture(), lap = activity.getLaps()[0];
+  const stream = activity.getStream('Temperature');
+
+  if (!isNativeStream(stream)) throw new Error('Expected native measurement recording');
+  const source = stream.getSamples();
+  const unchanged = activity.getLaps()[1].getStat(DataTemperatureAvg.type);
+
+  expect(lap.getStat(DataTemperatureAvg.type)?.getValue()).toBe(50);
+  setRowBoundsOnClock(0, recordingTimeline(activity), lap, late);
+  expect(activity.hasStaleCalculations()).toBe(true);
+  const wire = activity.toJSON();
+
+  expect(wire.laps[0].pendingRecordingBounds).toMatchObject({ ...early, dateStart: 250, dateEnd: 250 });
+  expect(wire.laps[1].pendingRecordingBounds).toBeUndefined();
+
+  for (const reopened of [activity.clone(), EventImporterJSON.getActivityFromJSON(wire)]) {
+    const row = reopened.getLaps()[0];
+
+    expect(reopened.hasStaleCalculations?.()).toBe(true);
+    expect(row.getStat(DataTemperatureAvg.type)?.getValue()).toBe(50);
+    reopened.recalculate?.();
+    expect(row.getStat(DataTemperatureAvg.type)?.getValue()).toBe(150);
+    expect(reopened.hasStaleCalculations?.()).toBe(false);
+    expect(reopened.toJSON().laps[0].pendingRecordingBounds).toBeUndefined();
+  }
+
+  const undone = EventImporterJSON.getActivityFromJSON(wire);
+
+  setRowBoundsOnClock(0, recordingTimeline(undone), undone.getLaps()[0], early);
+  expect(undone.hasStaleCalculations?.()).toBe(false);
+  expect(undone.getLaps()[0].getStat(DataTemperatureAvg.type)?.getValue()).toBe(50);
+  activity.recalculate();
+  expect(lap.getStat(DataTemperatureAvg.type)?.getValue()).toBe(150);
+  expect(activity.getLaps()[1].getStat(DataTemperatureAvg.type)).toBe(unchanged);
+  expect(activity.getStream('Temperature')).toBe(stream);
+  expect(stream.getSamples()).toEqual(source);
+});
+
+it('refuses a changed detached generated row atomically and preserves supplied fields', () => {
+  const activity = EventImporterJSON.getActivityFromJSON(fixture().toJSON(), selected);
+  const lap = activity.getLaps()[0], previous = activity.toJSON();
+  const move = () => setRowBoundsOnClock(0, recordingTimeline(activity), lap, late);
+
+  expect(() => activity.editAndRecalculate!(move)).toThrow('original Temperature recording');
+  expect(activity.toJSON()).toEqual(previous);
+  expect(activity.getLaps()[0]).toBe(lap);
+  lap.addStat(new DataTemperatureAvg(50));
+  lap.addStat(new DataTemperatureMin(50));
+  lap.addStat(new DataTemperatureMax(50));
+  activity.editAndRecalculate!(move);
+  expect(lap.getStat(DataTemperatureAvg.type)?.getValue()).toBe(50);
+  expect(isGeneratedStat(lap, DataTemperatureAvg.type)).toBe(false);
+  expect(activity.hasStaleCalculations?.()).toBe(false);
+});
+
+it('recalculates a pending complete lap on a cropped recording clock', () => {
+  const activity = fixture();
+
+  setRowBoundsOnClock(0, recordingTimeline(activity), activity.getLaps()[0], late);
+  activity.cropPrecise({ start: 200, end: 800 });
+  expect(activity.hasStaleCalculations()).toBe(false);
+  expect(activity.getLaps()[0].getStat(DataTemperatureAvg.type)?.getValue()).toBe(150);
+  expect(activity.toJSON().laps[0].pendingRecordingBounds).toBeUndefined();
+  expect(EventImporterJSON.getActivityFromJSON(activity.toJSON()).getLaps()[0].getStat(DataTemperatureAvg.type)?.getValue()).toBe(150);
+});
+
+it('rejects a pending row declaration that cannot identify the actual preceding Dates and clock', () => {
+  const activity = fixture();
+
+  setRowBoundsOnClock(0, recordingTimeline(activity), activity.getLaps()[0], late);
+  const wire = activity.toJSON();
+  const prior = wire.laps[0].pendingRecordingBounds!;
+
+  for (const pending of [{ ...prior, dateStart: 251 }, { ...prior, activityDateStart: 1 }, { ...prior, start: 251 },
+    { ...prior, end: 200 }, { ...prior, ...late }]) {
+    const invalid = { ...wire, laps: wire.laps.map((row, index) => index ? row : { ...row, pendingRecordingBounds: pending }) };
+
+    expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow(/row recording bounds/);
+    expect(() => EventImporterJSON.getActivityFromJSON(invalid, selected)).toThrow(/row recording bounds/);
+  }
+});
+
+function regularFixture(type: string) {
+  const activity = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  const lap = new Lap(new Date(5100), new Date(9100), 1, LapTypes.Manual);
+
+  activity.addStat(new DataTimerTime(10));
+  activity.addStream(Stream.fromSamples(type, Array.from({ length: 10 }, (_, index) => ({
+    time: index * 1000, value: index < 5 ? 2 : 4, evidence: type === 'Heart Rate' ? undefined : { interval: { direction: 'starting' as const, durationMs: 1000 } }
+  }))));
+  activity.addLap(lap);
+  activity.recalculate();
+
+  return activity;
+}
+
+it.each(['Power', 'Heart Rate'])('requires the detached %s recording for a changed generated lap', type => {
+  const activity = EventImporterJSON.getActivityFromJSON(regularFixture(type).toJSON(), selected);
+  const lap = activity.getLaps()[0], before = activity.toJSON();
+
+  expect(() => activity.editAndRecalculate!(() => {
+    lap.startDate.setTime(100);
+    lap.endDate.setTime(4100);
+  })).toThrow(`original ${type} recording`);
+  expect(activity.toJSON()).toEqual(before);
+});
+
+it.each([true, false])('keeps the original source requirement for generated moving time (%s)', generated => {
+  const source = regularFixture('Speed'), row = source.getLaps()[0];
+
+  row.addStat(new DataSpeedAvg(4));
+  row.addStat(new DataSpeedMin(4));
+  row.addStat(new DataSpeedMax(4));
+
+  if (!generated) row.addStat(new DataMovingTime(0));
+  const activity = EventImporterJSON.getActivityFromJSON(source.toJSON(), selected);
+  const lap = activity.getLaps()[0], before = activity.toJSON();
+
+  const move = () => activity.editAndRecalculate!(() => {
+    lap.startDate.setTime(100);
+    lap.endDate.setTime(2100);
+  });
+
+  if (generated) {
+    expect(move).toThrow('original native speed');
+    expect(activity.toJSON()).toEqual(before);
+  } else {
+    move();
+    expect(lap.getStat(DataMovingTime.type)?.getValue()).toBe(0);
+    expect(lap.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+    expect(activity.hasStaleCalculations?.()).toBe(false);
+  }
+});

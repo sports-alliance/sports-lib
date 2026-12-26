@@ -8,8 +8,8 @@ import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeOmittedS
 import { aggregationEvidenceEntries, generatedAggregationRecordings, nativeAggregationSource, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
-import { recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
-import { setRecordingTimeline, restoreRowRecordingBounds, restoreAppliedDateWindow } from '../../../../activities/activity-recording-timeline';
+import { hasGeneratedLapSupport, recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
+import { setRecordingTimeline, restoreRowRecordingBounds, recordAppliedRowBounds, restorePendingRowRecordingBounds, restoreAppliedDateWindow } from '../../../../activities/activity-recording-timeline';
 import { appliedRecordingWindow } from '../../../../activities/active-recording-timeline';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { restoreGeneratedStatTypes, withGeneratedStats } from '../../../../stats/generated-stat-ownership';
@@ -368,6 +368,8 @@ export class EventImporterJSON {
     if (recording) restoreNativeNonFiniteStats(activity, recording);
     this.restoreCurve(activity, json.powerCurve, native, recording?.powerCurveShared);
     const rateProofSources = new Set(recording && nativeStrokeRateSources(recording).map(role => role.source));
+    const pendingTimer = recording?.calculationState?.pendingTimerSupport;
+    const priorRowClock = recording && pendingTimer !== undefined ? appliedRecordingWindow(pendingTimer, recording.timeline, recording.calculationState?.pendingRecordingBounds) : undefined;
     let selectionRateTimings: ReadonlyMap<string, NativeMeasurementTiming> | undefined;
     const reservedLapIds = new Set((json.laps ?? []).map(lap => lap.lapId).filter(id => this.isValidLapId(id)));
     let nextFallbackLapId = 1;
@@ -394,6 +396,11 @@ export class EventImporterJSON {
         }
 
         for (const { source } of restoreNativeStrokeRateSources(lap, lapJSON)) rateProofSources.add(source);
+
+        if (lapJSON.pendingRecordingBounds !== undefined) {
+          if (!hasGeneratedLapSupport(lap)) throw new RangeError('Native pending row has no generated summary');
+          restorePendingRowRecordingBounds(activity, lap, lapJSON.pendingRecordingBounds, priorRowClock);
+        } else if (hasGeneratedLapSupport(lap)) recordAppliedRowBounds(activity, lap, priorRowClock);
 
         if (lapJSON.sourceLap) {
           if (lapJSON.sourceLap.sourceLap) throw new RangeError('Nested native source lap');

@@ -5,8 +5,8 @@ import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import type { DataInterface } from '../data/data.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, recordTransferredMovementSupport, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput, pendingUnitConversions } from './activity-editing';
-import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, retainedPreciseDateWindow, restoreAppliedDateWindow, type ActivityRecordingTimeline } from './activity-recording-timeline';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, recordTransferredMovementSupport, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput, pendingUnitConversions, pendingLapRecordingBounds } from './activity-editing';
+import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, copyAppliedRowBounds, recordingDateOffset, retainedPreciseDateWindow, restoreAppliedDateWindow, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
@@ -323,6 +323,7 @@ export function cloneActivity(source: ActivityInterface): Activity {
   for (const lap of source.getLaps()) {
     const clone = cloneLap(lap);
     setRowBoundsOnClock(+source.startDate, clock, clone, recordingRowBounds(source, lap, clock));
+    copyAppliedRowBounds(lap, clone);
     target.addLap(clone);
   }
 
@@ -495,10 +496,12 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   }) : undefined;
 
   const laps = retainedLaps?.map(({ row, bounds, retained }) => {
-    const clone = cloneLap(row, retained.start === bounds.start ? +row.startDate : dateOnClock(base, clock, retained.start), retained.end === bounds.end ? +row.endDate : dateOnClock(base, clock, retained.end),
-      retained.start !== bounds.start || retained.end !== bounds.end);
+    const partial = retained.start !== bounds.start || retained.end !== bounds.end;
+    const clone = cloneLap(row, retained.start === bounds.start ? +row.startDate : dateOnClock(base, clock, retained.start), retained.end === bounds.end ? +row.endDate : dateOnClock(base, clock, retained.end), partial);
 
     setRowBoundsOnClock(+startDate, retainedClock, clone, { start: shiftRecordingTime(retained.start, -start), end: shiftRecordingTime(retained.end, -start) });
+
+    if (!partial && pendingLapRecordingBounds(activity, row)) copyAppliedRowBounds(row, clone, { base: +startDate, originFractionMs: retainedClock.originFractionMs, shift: -start });
 
     if (clone.sourceLap && !row.sourceLap) {
       const offsets = originalRowDateOffsets(activity, row, clock, bounds);

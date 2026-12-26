@@ -525,8 +525,10 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
       if (closing && step !== undefined) regular &&= shiftRecordingTime(next.time, -last.time) === step;
 
       // Recovered delivery requires a settled clock on both sides of the
-      // irregular step. Short or regular runs cannot redistribute support.
-      const bounded = legacyClock || source?.acquisitionClock?.verified || regular || count <= 2 * CLOCK_CONTEXT + 1;
+      // irregular step. Only the interior of a physical run can redistribute
+      // support, and short or regular runs have no eligible recovery span.
+      const recoveryStart = first + CLOCK_CONTEXT, recoveryEnd = first + count - 1 - CLOCK_CONTEXT;
+      const recoverable = !legacyClock && !source?.acquisitionClock?.verified && !regular && recoveryStart < recoveryEnd;
       const limit = Math.min(span.end, omission, index < after ? next.time : Infinity, extent && extent.end < latestExtentEnd ? extent.end : Infinity);
 
       // Later observations in the same physical section can corroborate an
@@ -538,8 +540,10 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
 
       for (let member = first; member < index; member++) {
         const point = points[member];
-        const start = bounded ? point.time : anchor.time;
-        const reach = bounded && member + 1 < index ? points[member + 1].time : runEnd;
+        const redistributed = recoverable && member >= recoveryStart && member < recoveryEnd;
+        const start = redistributed ? points[recoveryStart].time : point.time;
+        const nextTime = member + 1 < index ? points[member + 1].time : runEnd;
+        const reach = redistributed ? points[recoveryEnd].time : nextTime;
         const end = Math.min(reach, verifiedPointSupportLimit(point, source), limit);
 
         if (end > start) visit(start, end, point.sample);

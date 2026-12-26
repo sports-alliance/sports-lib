@@ -127,14 +127,16 @@ it.each([
   { boundaryValue: null, following: [9000, 10000, 11000] },
   { boundaryValue: 0, following: [9000, 10000, 11000] },
   { boundaryValue: 0, following: [9000] },
-  { boundaryValue: 0, following: [9000, 10000, 11000.25] }
+  { boundaryValue: 0, following: [9000, 10000, 11000.25] },
+  { boundaryValue: 0, following: Array.from({ length: 20 }, (_, index) => 9000 + index * 1000 + (index === 15 ? 0.25 : 0)) }
 ])('keeps possible omitted-rate support within its actual run ($boundaryValue, $following)', ({ boundaryValue, following }) => {
-  const child = new Activity(new Date(0), new Date(12000), ActivityTypes.Rowing, new Creator('Synthetic'));
+  const end = Math.max(12000, following[following.length - 1] + 1000);
+  const child = new Activity(new Date(0), new Date(end), ActivityTypes.Rowing, new Creator('Synthetic'));
   const row = new Lap(new Date(8420), new Date(8910), 1, LapTypes.Manual);
   const fields = [DataStrokeRateAvg, DataStrokeRateMin, DataStrokeRateMax];
   const times = [0, 1000, 2000, 3000, 8000, ...following];
 
-  child.addStat(new DataTimerTime(12));
+  child.addStat(new DataTimerTime(end / 1000));
   setRowBoundsOnClock(0, recordingTimeline(child), row, { start: 8420.25, end: 8910.625 });
   child.addLap(row);
   child.addStream(Stream.fromSamples('Stroke Rate', times.map(time => ({ time, value: time === 8000 ? boundaryValue : 80 })), { omittedMeasurements: [{ times: [4000, 5000, 6000, 7000] }] }));

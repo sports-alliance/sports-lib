@@ -191,9 +191,11 @@ FIT session/lap balance corrections require an original-file reparse: older nati
 summaries. Invalid FIT record balance also requires source reparsing to replace impossible percentages and derived
 side watts with missing observations while retaining total recorded power. Valid 0–100% balances are preserved. These
 corrections do not add serialized fields or alter metric keys or units. Stored balance statistics remain readable and
-are not overwritten during JSON restoration. To correct a multisport event's average/maximum power and W/kg, call
+are not overwritten during JSON restoration. To correct a multisport event's generated average/maximum power and W/kg, call
 `EventUtilities.reGenerateStatsForEvent(event)` with its existing leg
-statistics, then persist the refreshed event summary. This does not need an original-file reparse or change leg data.
+statistics, then persist the refreshed event summary. Independent event summaries retain their authority. To replace a
+previously stored unmarked aggregate with a newly generated field, explicitly remove that event statistic first. This
+does not need an original-file reparse or change leg data.
 Saved power curves and FTP summaries are not replaced by JSON hydration. To apply the timer-boundary correction,
 refresh affected calculated snapshots from original files or retained power streams and timer events; keep supplied
 summaries authoritative. There are no new metric names, units, serialized fields or MCP schemas.

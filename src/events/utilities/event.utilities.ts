@@ -7,6 +7,8 @@ import { DataActivityTypes } from '../../data/data.activity-types';
 import { DataDeviceNames } from '../../data/data.device-names';
 import { Privacy } from '../../privacy/privacy.class.interface';
 import { DataDescription } from '../../data/data.description';
+import type { DataInterface } from '../../data/data.interface';
+import { generatedStatTypes, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { ActivityUtilities } from './activity.utilities';
 import { DataPowerCurve, DataPowerCurvePoint } from '../../data/data.power-curve';
 import { DataDuration } from '../../data/data.duration';
@@ -51,7 +53,8 @@ export class EventUtilities {
    * Regenerates event-level stats from the current in-memory event state.
    *
    * Important behavior:
-   * - Clears ONLY event stats (`event.clearStats()`).
+   * - Refreshes generated event stats and fills missing fields while preserving independently supplied event stats.
+   * - Removes generated fields that no longer have an eligible summary.
    * - Does NOT clear activity stats.
    * - Does NOT read the original imported file (FIT/TCX/GPX/etc.); raw source payload is not retained.
    *
@@ -72,7 +75,7 @@ export class EventUtilities {
    *   from streams (for example, Average Speed from speed stream mean, Ascent from altitude gain).
    *
    * Distance behavior:
-   * - Event distance is rebuilt from activities during event summarization.
+   * - Generated event distance is rebuilt from activities during event summarization.
    * - Activity distance is recomputed only when missing or equal to zero (in activity generation path).
    */
   public static reGenerateStatsForEvent(event: EventInterface) {
@@ -80,62 +83,58 @@ export class EventUtilities {
   }
 
   private static regenerateEventStats(event: EventInterface) {
-    event.clearStats();
-    event.startDate = event.getFirstActivity().startDate;
-    event.endDate = event.isMerge ? new Date(Math.max(...event.getActivities().map(activity => +activity.endDate))) : event.getLastActivity().endDate;
     const activities = event.getActivities();
     const activityTypes = activities.map(activity => activity.type);
+    normalizeActivityMetricSemanticsForStats(event, activityTypes);
+    event.startDate = event.getFirstActivity().startDate;
+    event.endDate = event.isMerge ? new Date(Math.max(...activities.map(activity => +activity.endDate))) : event.getLastActivity().endDate;
 
-    event.addStat(new DataActivityTypes(activityTypes));
-    event.addStat(new DataDeviceNames(activities.map(activity => activity.creator.name)));
+    const refreshed = new Set<string>();
 
-    // If only one
+    const addSummary = (stat: DataInterface<unknown>) => {
+      const type = stat.getType(), current = event.getStat<unknown>(type);
+      refreshed.add(type);
+
+      if (!current || isGeneratedStat(event, type) && !Object.is(current.getValue(), stat.getValue())) event.addStat(stat);
+    };
+
+    const curveStat = event.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
+    const refreshCurve = !event.powerCurve || event.powerCurve === curveStat && isGeneratedStat(event, DataPowerCurve.type);
+
+    addSummary(new DataActivityTypes(activityTypes));
+    addSummary(new DataDeviceNames(activities.map(activity => activity.creator.name)));
+    ActivityUtilities.getSummaryStatsForActivities(activities).forEach(addSummary);
+
     if (activities.length === 1) {
-      const firstActivity = activities[0];
-      ActivityUtilities.getSummaryStatsForActivities([firstActivity]).forEach(stat => {
-        event.addStat(stat);
-      });
+      const description = event.getStat<string>(DataDescription.type);
 
-      if (firstActivity.powerCurve) {
-        event.powerCurve = firstActivity.powerCurve;
-      }
-
-      // Add the description
-      const description = event.getStat(DataDescription.type);
-      if (description && description.getValue()) {
-        event.description = <string>description.getValue();
-      }
+      if (description && description.getValue()) event.description = description.getValue();
     } else {
-      // Standard stat summarization
-      ActivityUtilities.getSummaryStatsForActivities(activities).forEach(stat => event.addStat(stat));
+      // Only the chronologically final leg establishes recovery at the event boundary.
+      const recoveryTime = Number(event.getLastActivity().getStat(DataRecoveryTime.type)?.getValue());
 
-      // Recovery Time describes the state after an activity, so only the final child's source observation is valid
-      // for the event boundary. It must not be summed, averaged, maximized, or inferred from an earlier child.
-      this.addFinalActivityRecoveryTime(event);
+      if (Number.isFinite(recoveryTime) && recoveryTime > 0) addSummary(new DataRecoveryTime(recoveryTime));
+      const curve = this.aggregatePowerCurves(activities);
 
-      // Special handling for Power Curve Aggregation
-      this.aggregatePowerCurves(event);
+      if (curve) addSummary(curve);
+    }
+
+    for (const type of generatedStatTypes(event)) {
+      if (!refreshed.has(type)) removeGeneratedStat(event, type);
+    }
+
+    if (refreshCurve) {
+      const current = event.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
+
+      if (!current || isGeneratedStat(event, DataPowerCurve.type)) {
+        event.powerCurve = activities.length === 1 ? activities[0].powerCurve : current instanceof DataPowerCurve ? current : undefined;
+      }
     }
 
     normalizeActivityMetricSemanticsForStats(event, activityTypes);
   }
 
-  private static addFinalActivityRecoveryTime(event: EventInterface): void {
-    const recoveryTime = event.getLastActivity().getStat(DataRecoveryTime.type);
-    if (!recoveryTime) {
-      return;
-    }
-
-    const value = Number(recoveryTime.getValue());
-    if (Number.isFinite(value) && value > 0) {
-      event.addStat(new DataRecoveryTime(value));
-    }
-  }
-
-  private static aggregatePowerCurves(event: EventInterface): void {
-    const activities = event.getActivities();
-    if (activities.length <= 1) return; // Already handled by single activity logic or no need to merge
-
+  private static aggregatePowerCurves(activities: ActivityInterface[]): DataPowerCurve | undefined {
     // Map duration (seconds) -> { maxPower: number, maxWKg: number }
     const mergedCurve = new Map<number, { maxPower: number; maxWKg: number }>();
 
@@ -182,9 +181,7 @@ export class EventUtilities {
         curvePoints.push(point);
       }
 
-      const powerCurve = new DataPowerCurve(curvePoints);
-      event.addStat(<any>powerCurve);
-      event.powerCurve = powerCurve;
+      return new DataPowerCurve(curvePoints);
     }
   }
 }

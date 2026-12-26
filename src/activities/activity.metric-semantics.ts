@@ -17,6 +17,7 @@ import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
 import { StatsClassInterface } from '../stats/stats.class.interface';
+import { forgetGeneratedStat, isGeneratedStat, markGeneratedStat } from '../stats/generated-stat-ownership';
 import { ActivityTypes, ActivityTypesHelper } from './activity.types';
 
 type NumericDataConstructor = {
@@ -78,7 +79,12 @@ function normalizeStrokeRateStats(target: StatsClassInterface): void {
     }
 
     if (!target.getStat(mapping.target.type)) {
-      target.addStat(new mapping.target(sourceStat.getValue()));
+      const generated = isGeneratedStat(target, mapping.source.type);
+      const replacement = new mapping.target(sourceStat.getValue());
+      target.addStat(replacement);
+
+      if (generated) markGeneratedStat(target, mapping.target.type, replacement);
+      else forgetGeneratedStat(target, mapping.target.type);
     }
     target.removeStat(mapping.source.type);
   });

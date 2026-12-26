@@ -431,14 +431,6 @@ export class SuuntoJSONReader {
       }
     });
 
-    for (const Constructor of [DataElapsedTime, DataTimerTime]) {
-      const values = activities.map(activity => activity.getStat<number>(Constructor.type)?.getValue());
-
-      if (values.every((value): value is number => value !== undefined && Number.isFinite(value) && value >= 0)) {
-        event.addStat(new Constructor(values.reduce((sum, value) => sum + value, 0)));
-      }
-    }
-
     // Header summaries must obey the same diving exclusions as generated and restored summaries.
     removeExcludedTerrainSummaryMetricsForStats(
       event,

@@ -104,6 +104,8 @@ export class EventImporterJSON {
     });
     const activities = event.getActivities();
     const activityTypes = activities.map(activity => activity.type);
+
+    if (native && json.generatedStatTypes) restoreGeneratedStatTypes(event, json.generatedStatTypes.filter(type => !!event.getStat(type)));
     normalizeActivityMetricSemanticsForStats(event, activityTypes);
     if (activityTypes.length === 0) {
       const summaryActivityTypes = event.getStat<unknown>(DataActivityTypes.type)?.getValue();
@@ -118,7 +120,6 @@ export class EventImporterJSON {
         event.setID(json.id);
       }
 
-      if (json.generatedStatTypes) restoreGeneratedStatTypes(event, json.generatedStatTypes.filter(type => !!event.getStat(type)));
       restoreEventStaleState(event, json.staleCalculations === true);
     }
 

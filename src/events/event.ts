@@ -15,6 +15,7 @@ import { DataDeviceNames } from '../data/data.device-names';
 import { ActivityJSONInterface } from '../activities/activity.json.interface';
 import { FileType } from './adapters/file-type.enum';
 import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-curve';
+import type { DataInterface } from '../data/data.interface';
 import { setEventMembership, hasStaleEventCalculations, isActivityEditPending } from '../activities/activity-editing';
 import { membershipSnapshot, EditJournal } from '../streams/recording-edits';
 
@@ -72,6 +73,24 @@ export class Event extends DurationClassAbstract implements EventInterface {
 
       return false;
     });
+  }
+
+  override addStat(stat: DataInterface<unknown>): void {
+    if (stat instanceof DataPowerCurve && this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) {
+      this.powerCurve = stat;
+    }
+
+    super.addStat(stat);
+  }
+
+  override removeStat(type: string): void {
+    if (type === DataPowerCurve.type && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(type)) this.powerCurve = undefined;
+    super.removeStat(type);
+  }
+
+  override clearStats(): void {
+    this.removeStat(DataPowerCurve.type);
+    super.clearStats();
   }
 
   /** Whether a child activity edit invalidated the generated aggregate. */

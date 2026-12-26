@@ -68,8 +68,12 @@ describe('multisport power summaries', () => {
 
   it('refreshes a saved event summary without reparsing or changing its legs', () => {
     let event = new Event('Synthetic', new Date(0), new Date(100000), FileType.FIT);
-    event.addActivities([leg(100), leg(200), leg(300)]);
-    event.addStat(new DataPowerAvg(225));
+    const first = leg(175);
+    event.addActivities([first, leg(200), leg(300)]);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataPowerAvg.type)?.getValue()).toBe(225);
+    first.addStat(new DataPowerAvg(100));
+    first.addStat(new DataPowerMax(100));
     const legs = JSON.stringify(event.getActivities().map(a => a.toJSON()));
     for (let pass = 0; pass < 3; pass++) {
       event = EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event.toJSON()))) as Event;

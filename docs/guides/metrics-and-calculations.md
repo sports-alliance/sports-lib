@@ -240,11 +240,15 @@ review Help and the safe numeric projection. No package publication, production 
 ## Regenerated multisport timing
 
 `EventUtilities.reGenerateStatsForEvent` independently sums `Timer time` and `Elapsed time` when every leg supplies a
-finite nonnegative value for that clock. Zero is valid. A missing or invalid child value leaves that parent clock
-unavailable; wall-clock dates and other clocks are not substitutes. Child timing and rests are unchanged. Regenerating
-an existing event with complete child timing restores these totals without an original-file reparse. Generic event
-regeneration still rebuilds summaries from children; source-only parent observations must be retained separately by
-an original-file import workflow, never distributed among legs or treated as current values after edits or merges.
+finite nonnegative value for that clock. Zero is valid. A missing or invalid child value leaves a generated parent clock
+unavailable; wall-clock dates and other clocks are not substitutes. Child timing and rests are unchanged.
+
+Event regeneration refreshes library-generated summaries and fills missing eligible siblings independently. Independently
+supplied event summaries, including zero and same-valued caller replacements, retain their authority. The same rule applies
+to `generateStatsForAll` and recalculation after an activity edit. Native JSON preserves generated ownership, including on
+selective reopening. Older summaries without ownership evidence remain independently supplied. Removing an event statistic
+allows the next regeneration to derive it from eligible children. Existing sport canonicalization and crop invalidation
+continue to apply. Regeneration uses retained child summaries without an original-file reparse. Metric keys and units are unchanged.
 
 ## Endurance estimates
 

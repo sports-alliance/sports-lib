@@ -536,5 +536,6 @@ unit is metres, as confirmed by the maintainer in [#158](https://github.com/spor
 [metric semantics and historical reparse](guides/metrics-and-calculations.md#endurance-estimates).
 
 Native JSON preserves valid source lap identifiers (including zero), and event regeneration restores complete
-multisport timer/elapsed totals without substituting other clocks. See [JSON compatibility](guides/exporting.md#native-json-round-trips)
+multisport timer/elapsed totals without substituting other clocks. Independently supplied event statistics, including zero,
+retain their authority during regeneration and activity edits. See [JSON compatibility](guides/exporting.md#native-json-round-trips)
 and [regenerated multisport timing](guides/metrics-and-calculations.md#regenerated-multisport-timing).

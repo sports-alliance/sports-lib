@@ -755,7 +755,8 @@ export type {
   ThreeDimensionalPerformanceObservation
 } from '../src/events/utilities/three-dimensional-impulse-response-calibration';
 /**
- * Event aggregation and regeneration. Generated homogeneous Diving-group event summaries omit
+ * Event aggregation and regeneration. Independently supplied event summaries retain their authority;
+ * generated fields refresh and missing eligible siblings are filled independently. Generated homogeneous Diving-group event summaries omit
  * terrain ascent/descent, altitude min/max/avg, and grade min/max/avg; mixed event summaries
  * aggregate those metrics only from their non-diving activities. Timer/elapsed/moving totals each require complete,
  * finite nonnegative child values; missing clocks remain unavailable.

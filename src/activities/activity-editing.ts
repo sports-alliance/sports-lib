@@ -1791,20 +1791,7 @@ export function invalidateTransferredParentTiming(activity: ActivityInterface): 
 export function refreshParentEvents(activity: ActivityInterface, generate: (event: EventInterface) => void): void {
   for (const event of parents(activity)) {
     if (event.getActivities().some(hasStaleCalculations)) continue;
-    const retained = new Map(event.getStats());
-    const previousOwnership = new Map(generatedStatOwnership(event));
-    const curve = event.powerCurve;
     generate(event);
-
-    for (const [type, stat] of retained) {
-      event.addStat(stat);
-      const witness = previousOwnership.get(type);
-
-      if (witness?.stat === stat && Object.is(witness.value, stat.getValue())) markGeneratedStat(event, type, stat, witness.method);
-    }
-
-    if (curve) event.powerCurve = curve;
-    eventStale.set(event, false);
   }
 }
 

@@ -1,4 +1,4 @@
-import { appliedDateWindow, copyAppliedDateWindow, forgetAppliedRowBounds, pendingRowRecordingBounds, recordAppliedRowBounds, recordingRowBounds, recordingTimeline, restoreAppliedDateWindow, type AppliedRecordingWindow } from './activity-recording-timeline';
+import { appliedDateWindow, copyAppliedDateWindow, forgetAppliedRowBounds, pendingRowRecordingBounds, recordAppliedRowBounds, recordingRowBounds, recordingTimeline, restoreAppliedDateWindow, settleRowDateBounds, type AppliedRecordingWindow } from './activity-recording-timeline';
 import type { LapInterface } from '../laps/lap.interface';
 import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation, type CounterMovementSource } from '../events/utilities/native-counter-association';
 import { shiftRecordingTime } from '../streams/recording-clock';
@@ -2127,6 +2127,8 @@ export function finishActivityCalculation(activity: ActivityInterface, support?:
     owner[rollingTailFields[metric]] = undefined;
 
   for (const lap of activity.getLaps()) {
+    settleRowDateBounds(activity, lap);
+
     if (hasGeneratedLapSupport(lap)) recordAppliedRowBounds(activity, lap);
     else forgetAppliedRowBounds(lap);
   }

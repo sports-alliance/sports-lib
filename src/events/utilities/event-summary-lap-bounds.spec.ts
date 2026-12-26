@@ -246,3 +246,44 @@ it.each(['start', 'end'] as const)('preserves the untouched precise lap endpoint
   expect(recordingRowBounds(undo, undo.getLaps()[0])).toEqual(early);
   expect(undo.hasStaleCalculations?.()).toBe(false);
 });
+
+it.each(['start', 'end'] as const)('does not revive a replaced precise %s after the Date edit settles', edge => {
+  const activity = regularFixture('Temperature'), row = activity.getLaps()[0];
+  const original = { start: 3100.125, end: 5100.75 };
+
+  row.startDate.setTime(3100);
+  row.endDate.setTime(5100);
+  setRowBoundsOnClock(0, recordingTimeline(activity), row, original);
+  activity.recalculate();
+
+  const date = row[`${edge}Date`];
+  const moved = edge === 'start' ? 2100 : 4100;
+  const restored = Math.floor(original[edge]);
+
+  date.setTime(moved);
+  date.setTime(restored);
+  expect(recordingRowBounds(activity, row)).toEqual(original);
+
+  expect(() => activity.editAndRecalculate(() => {
+    date.setTime(moved);
+    throw new Error('Cancel');
+  })).toThrow('Cancel');
+  expect(recordingRowBounds(activity, row)).toEqual(original);
+
+  activity.editAndRecalculate(() => date.setTime(moved));
+  const settled = { ...original, [edge]: moved };
+
+  expect(recordingRowBounds(activity, row)).toEqual(settled);
+  const reopened = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+  const expected = { ...original, [edge]: restored };
+
+  for (const target of [activity, activity.clone(), reopened]) {
+    const lap = target.getLaps()[0];
+
+    lap[`${edge}Date`].setTime(restored);
+    expect(recordingRowBounds(target, lap)).toEqual(expected);
+    target.recalculate?.();
+    expect(recordingRowBounds(target, lap)).toEqual(expected);
+    expect(EventImporterJSON.getActivityFromJSON(target.toJSON()).toJSON().laps[0].recordingBounds).toEqual(expected);
+  }
+});

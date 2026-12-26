@@ -275,6 +275,17 @@ export function recordAppliedRowBounds(activity: ActivityInterface, row: DateBou
   appliedRowTimelines.set(row, Object.freeze(entry));
 }
 
+/** A completed calculation commits edited Date endpoints. Preserve the
+ * untouched precise offset, but retire coordinates of Dates that were replaced. */
+export function settleRowDateBounds(activity: ActivityInterface, row: DateBounds): void {
+  const prior = rowTimelines.get(row) ?? appliedRowTimelines.get(row);
+
+  if (!prior || prior.startDate === +row.startDate && prior.endDate === +row.endDate) return;
+  const clock = recordingTimeline(activity);
+
+  setRowBoundsOnClock(+activity.startDate, clock, row, recordingRowBounds(activity, row, clock));
+}
+
 /** Compare the effective relative row, including a change to the activity's
  * Date origin while the row's own Dates stay fixed. */
 export function pendingRowRecordingBounds(activity: ActivityInterface, row: DateBounds): PendingRowRecordingBounds | undefined {

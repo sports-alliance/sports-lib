@@ -4,6 +4,9 @@ import { ActivityTypes } from '../../activities/activity.types';
 import { recordingTimeline, setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
 import { DataStopEvent } from '../../data/data.stop-event';
+import { DataStartEvent } from '../../data/data.start-event';
+import { DataDuration } from '../../data/data.duration';
+import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPowerAvg } from '../../data/data.power-avg';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { Stream } from '../../streams/stream';
@@ -288,6 +291,31 @@ it.each(['power', 'pace'] as const)('checks retained %s rolling tails against th
     const invalid = { ...wire, recording: { ...wire.recording!, calculationState: { ...state, [tailField]: [] } } };
 
     expect(() => EventImporterJSON.getActivityFromJSON(invalid, options)).toThrow(/rolling.*evidence|rolling.*support/);
+  }
+});
+
+it.each(['pause', 'exclusion', 'shifted exclusion'])('rejects a detached calculated pace tail crossing a known %s', blocker => {
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: 1 } } });
+  const activity = new Activity(new Date(0), new Date(61999), ActivityTypes.Running, new Creator('Synthetic'), options);
+  activity.addStream(Stream.fromSamples('Speed', Array.from({ length: 62 }, (_, index) => ({ time: index * 1000, value: index === 61 ? 4 : 1 }))));
+
+  if (blocker === 'pause') {
+    activity.setAllEvents([new DataStopEvent(1), new DataStartEvent(31)]);
+    activity.addStat(new DataDuration(61.999));
+    activity.addStat(new DataTimerTime(31.999));
+  } else activity.setConfirmedPaceExclusions([blocker === 'exclusion' ? { start: 0, end: 1000 } : { start: 30999.5, end: 31000.5 }]);
+  activity.recalculate();
+  const detached = EventImporterJSON.getActivityFromJSON(activity.toJSON(), selection);
+
+  expect(detached.getStat('Training Stress Score')?.getValue()).toBeDefined();
+
+  for (const end of [61999, 65000]) {
+    detached.endDate.setTime(end);
+    const wire = detached.toJSON(), state = wire.recording!.calculationState!;
+
+    expect(() => EventImporterJSON.getActivityFromJSON(wire, selection)).not.toThrow();
+    state.paceRollingTails = [{ start: 0, end: 30999, scheduledEnd: 31000 }];
+    expect(() => EventImporterJSON.getActivityFromJSON(wire, selection)).toThrow('Invalid native rolling pace evidence');
   }
 });
 

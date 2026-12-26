@@ -26,6 +26,7 @@ import { DataHeartRateAvg } from '../data/data.heart-rate-avg';
 import { isGeneratedStat } from '../stats/generated-stat-ownership';
 import type { DataPowerCurvePoint } from '../data/data.power-curve';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
+import { rangesWithinRecordingSupport } from '../events/utilities/native-measurement-support';
 import { NATIVE_MEAN_SUMMARY_POLICIES } from '../events/utilities/stream-summary-policies';
 import type { ExactShortPowerAnchors } from '../events/utilities/power-capacity-proof';
 import { validRange, requireRecordingRevision } from './activity-evidence-validation';
@@ -217,18 +218,6 @@ export function currentGeneratedAggregation(activity: ActivityInterface, family:
   }
 }
 
-/** Each ordered retained range must fit wholly inside one containing range. */
-function rangesWithin(ranges: readonly RecordingWindow[], support: readonly RecordingWindow[]): boolean {
-  let index = 0;
-
-  return ranges.every(range => {
-    while (support[index] && support[index].end <= range.start) index++;
-    const containing = support[index];
-
-    return !!containing && containing.start <= range.start && containing.end >= range.end;
-  });
-}
-
 interface NativeAggregationVerification {
   priorTimer?: string;
   priorBounds?: RecordingWindow;
@@ -244,15 +233,15 @@ function validatePowerAggregations(activity: ActivityInterface, items: readonly 
   const mean = items.find(item => item.family === DataPowerAvg.type), rolling = items.find(item => item.family === DataPowerNormalized.type);
   const measured = mean && continuousCoverage(mean.support!);
 
-  if (mean && !rangesWithin(mean.support!, continuousCoverage(timer.active))) throw new RangeError('Invalid native power aggregation timer support');
+  if (mean && !rangesWithinRecordingSupport(mean.support!, continuousCoverage(timer.active))) throw new RangeError('Invalid native power aggregation timer support');
 
-  if (powerRollingTails && (!rangesWithin(powerRollingTails, timer.active) || measured && !rangesWithin(powerRollingTails, measured)))
+  if (powerRollingTails && (!rangesWithinRecordingSupport(powerRollingTails, timer.active) || measured && !rangesWithinRecordingSupport(powerRollingTails, measured)))
     throw new RangeError('Invalid native rolling power evidence: inconsistent measurement terminal support');
 
   if (rolling) {
     const support = rolling.support!;
 
-    if (!rangesWithin(support, timer.active)) throw new RangeError('Invalid native power aggregation rolling support');
+    if (!rangesWithinRecordingSupport(support, timer.active)) throw new RangeError('Invalid native power aggregation rolling support');
 
     if (representedRollingWindowCount(support, timer.stops, powerRollingTails) !== rolling.denominator) {
       if (powerRollingTails !== undefined && representedRollingWindowCount(support, timer.stops) === rolling.denominator)
@@ -262,7 +251,7 @@ function validatePowerAggregations(activity: ActivityInterface, items: readonly 
     }
   }
 
-  if (mean && rolling && (mean.recordings[0].revision !== rolling.recordings[0].revision || !rangesWithin(rolling.support!, measured!)))
+  if (mean && rolling && (mean.recordings[0].revision !== rolling.recordings[0].revision || !rangesWithinRecordingSupport(rolling.support!, measured!)))
     throw new RangeError('Inconsistent native power aggregation recording support');
   const stream = activity.getAllStreams().find(item => item.type === DataPower.type);
 

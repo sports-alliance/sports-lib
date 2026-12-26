@@ -37,6 +37,18 @@ export function firstOverlappingSegment(segments: readonly RecordingWindow[], ti
   return left;
 }
 
+/** Each ordered retained range must fit wholly inside one containing range. */
+export function rangesWithinRecordingSupport(ranges: readonly RecordingWindow[], support: readonly RecordingWindow[]): boolean {
+  let index = 0;
+
+  return ranges.every(range => {
+    while (support[index] && support[index].end <= range.start) index++;
+    const containing = support[index];
+
+    return !!containing && containing.start <= range.start && containing.end >= range.end;
+  });
+}
+
 /** Union positive gaps on a sorted clock. Touching gaps may share a duration
  * boundary, but neither proves that a point on that boundary lies inside it. */
 function positiveGapUnion(sorted: readonly RecordingWindow[], joinTouching: boolean): RecordingWindow[] {

@@ -10,7 +10,8 @@ import { DataSpeed } from '../../data/data.speed';
 import { DataVerticalSpeed } from '../../data/data.vertical-speed';
 import { visitMeasurementOverlap, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
 import { streamMeasurementTiming } from './native-terrain-overlap';
-import { clipMeasurementWindow, mergeRecordingWindows } from './native-measurement-support';
+import { clipMeasurementWindow, mergeRecordingWindows, rangesWithinRecordingSupport } from './native-measurement-support';
+import { unblockedRollingTails, type RollingTailWindow } from './normalized-intervals';
 
 const terrainTypes = [DataGradeSmooth.type, DataGrade.type, DataVerticalSpeed.type];
 export const runningPaceInputTypes = [DataSpeed.type, ...terrainTypes];
@@ -47,6 +48,25 @@ function includedWindows(bounds: RecordingWindow, exclusions: readonly Recording
   if (bounds.end > start) included.push({ start, end: bounds.end });
 
   return included;
+}
+
+/** Use only the admitted portion of confirmed instructions on the selected clock. */
+function paceExclusionsWithin(activity: ActivityInterface, bounds: RecordingWindow): RecordingWindow[] {
+  return confirmedPaceExclusions(activity).flatMap(range => clipMeasurementWindow(range, [bounds]));
+}
+
+/** Even a detached rolling-tail witness cannot cross known inactive time or
+ * a confirmed exclusion, including an exclusion that blocks its shifted end. */
+export function validPaceRollingTails(activity: ActivityInterface, tails: readonly RollingTailWindow[],
+  applied?: { active: readonly RecordingWindow[]; bounds: RecordingWindow }): boolean {
+  const active = applied?.active ?? activeRecordingSegments(activity);
+
+  if (!rangesWithinRecordingSupport(tails, active)) return false;
+  const bounds = applied?.bounds ?? recordingTimeline(activity);
+  const exclusions = paceExclusionsWithin(activity, bounds);
+
+  return !exclusions.length || rangesWithinRecordingSupport(tails, includedWindows(bounds, exclusions)) &&
+    unblockedRollingTails(tails, exclusions.map(range => range.start)).length === tails.length;
 }
 
 /** Resolve actual grade support on the horizontal-speed clock. A subdivision
@@ -99,7 +119,7 @@ export function prepareRunningPaceSupport(activity: ActivityInterface, speedTimi
   const inputs = [DataSpeed.type, ...terrainTypes.filter((_, layer) => usedLayers.has(layer))];
 
   return { timing, intervals, inputs, eligible: intervals.length > 0, unpairedPositiveSpeed, inheritedStops: [...inherited].sort((a, b) => a - b),
-    bounds, confirmed: confirmedPaceExclusions(activity).flatMap(range => clipMeasurementWindow(range, [bounds])) };
+    bounds, confirmed: paceExclusionsWithin(activity, bounds) };
 }
 
 /** An omitted terrain layer can still contribute wherever positive speed is

@@ -14,7 +14,7 @@ import { DataPowerNormalized } from '../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { powerIntervals } from '../events/utilities/power-intervals';
 import { rollingTailStopsChanged, rollingTailWindows, rollingTimerStopsChanged, type RollingTailWindow } from '../events/utilities/normalized-intervals';
-import { excludeRunningPaceSupport, hasUnresolvedPaceInputs, prepareRunningPaceSupport, runningPaceSupport, runningPaceInputTypes, type RunningPaceSupport } from '../events/utilities/native-running-pace';
+import { excludeRunningPaceSupport, hasUnresolvedPaceInputs, prepareRunningPaceSupport, runningPaceSupport, runningPaceInputTypes, validPaceRollingTails, type RunningPaceSupport } from '../events/utilities/native-running-pace';
 import { awaitsUnitConversion, replayUnitFromParent, unitConversionParent } from '../events/utilities/activity-unit-streams';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
@@ -2184,6 +2184,8 @@ function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalc
   if (omitted?.length) rememberPaceOmissions(state(activity), omitted);
 
   if (!generated) return;
+
+  if (declared?.length && !validPaceRollingTails(activity, declared, appliedTimer)) throw new RangeError('Invalid native rolling pace evidence');
 
   // Old partial payloads cannot establish which otherwise eligible inputs
   // were omitted. Keep their unresolved input scope conservative.

@@ -1,5 +1,6 @@
 import { Activity } from '../../activities/activity';
 import { ActivityTypes } from '../../activities/activity.types';
+import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
 import { DataPower } from '../../data/data.power';
 import { DataHeartRate } from '../../data/data.heart-rate';
@@ -443,6 +444,24 @@ it.each(['Heart Rate', 'Cadence', 'Stroke Rate'])('retains the applied fill cloc
     fillClock(wire).indices.push(11);
     expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native JSON index');
   }
+});
+
+it.each([[0.25, 10000.375, 10000], [0.75, 10000.5, 10001]])('validates a pending fractional fill clock against its original Date projection', (originFractionMs, end, duration) => {
+  const activity = new Activity(new Date(0), new Date(duration), ActivityTypes.Cycling, new Creator('Synthetic'));
+  setRecordingTimeline(activity, { originFractionMs, start: 0, end });
+  activity.addStream(Stream.fromSamples(DataHeartRate.type, [{ time: 0, value: 100 }, { time: 9000, value: 110 }]));
+  activity.recalculate();
+  activity.endDate.setTime(6000);
+  const wire = activity.toJSON();
+
+  if (!Array.isArray(wire.streams)) throw new Error('Expected native streams');
+  const fill = wire.streams.find(stream => stream.role === 'source-context')?.sourceContext?.fillTimes;
+
+  if (!fill) throw new Error('Expected retained clock');
+  fill.indices.push(11);
+
+  if (duration === 10000) expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native JSON index');
+  else expect(EventImporterJSON.getActivityFromJSON(wire).hasStaleCalculations?.()).toBe(true);
 });
 
 it('preserves ordinary structural native occupancy with a later invalid duplicate alongside a calculated cell', () => {

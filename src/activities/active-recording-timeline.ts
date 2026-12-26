@@ -1,5 +1,5 @@
 import type { ActivityInterface } from './activity.interface';
-import { recordingTimeline } from './activity-recording-timeline';
+import { recordingTimeline, type AppliedRecordingWindow } from './activity-recording-timeline';
 import { addExact, exactDecimal, type ExactDecimal } from '../streams/recording-clock';
 import type { DataEvent } from '../data/data.event';
 import { DataStartEvent } from '../data/data.start-event';
@@ -240,8 +240,15 @@ export function readAppliedTimerSupport(key: string) {
 
 /** Prior windows are sparse on the wire. Earlier keys still establish the
  * minimal inclusive envelope needed to read their retained support. */
-export function appliedRecordingWindow(key: string, current: RecordingWindow, declared?: RecordingWindow): RecordingWindow {
-  if (declared) return { start: declared.start, end: declared.end };
+export function appliedRecordingWindow(key: string, current: RecordingWindow, declared?: AppliedRecordingWindow): AppliedRecordingWindow {
+  if (declared) {
+    const association = declared.dateAssociation;
+
+    return { start: declared.start, end: declared.end, ...(association && { dateAssociation: {
+      dateStart: association.dateStart, dateEnd: association.dateEnd, originFractionMs: association.originFractionMs
+    } }) };
+  }
+
   const { active, endpoints, stops } = readAppliedTimerSupport(key);
   const start = Math.min(current.start, active[0]?.start ?? Infinity, endpoints[0] ?? Infinity, stops[0] ?? Infinity);
   const last = active[active.length - 1]?.end ?? 0;

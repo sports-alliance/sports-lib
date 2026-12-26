@@ -1,4 +1,4 @@
-import { recordingRowBounds, recordingTimeline } from './activity-recording-timeline';
+import { appliedDateWindow, recordingRowBounds, recordingTimeline, restoreAppliedDateWindow, type AppliedRecordingWindow } from './activity-recording-timeline';
 import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation, type CounterMovementSource } from '../events/utilities/native-counter-association';
 import { shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
@@ -79,16 +79,20 @@ type OmittedBalanceInput = Readonly<RecordingWindow & { type: string }>;
 
 interface AppliedTimerClock {
   key: string;
-  bounds: RecordingWindow;
+  bounds: AppliedRecordingWindow;
   knownBounds: boolean;
 }
 
-function appliedTimerClock(activity: ActivityInterface, key = activityTimerSupportKey(activity), bounds: RecordingWindow = recordingTimeline(activity), knownBounds = true): AppliedTimerClock {
-  return { key, bounds: { start: bounds.start, end: bounds.end }, knownBounds };
+function appliedTimerClock(activity: ActivityInterface, key = activityTimerSupportKey(activity), bounds: AppliedRecordingWindow = appliedDateWindow(activity), knownBounds = true): AppliedTimerClock {
+  return { key, bounds, knownBounds };
 }
 
 function sameRecordingWindow(left: RecordingWindow, right: RecordingWindow): boolean {
   return left.start === right.start && left.end === right.end;
+}
+
+function sameAppliedWindow(left: AppliedRecordingWindow, right: AppliedRecordingWindow): boolean {
+  return sameRecordingWindow(left, right) && (left.dateAssociation?.originFractionMs ?? 0) === (right.dateAssociation?.originFractionMs ?? 0);
 }
 
 interface ActivityState {
@@ -295,7 +299,7 @@ function timerSupportChange(activity: ActivityInterface, previous: AppliedTimerC
   if (previous === undefined || current === undefined) return undefined;
   let clock: RecordingClockChange | undefined;
 
-  if (!sameRecordingWindow(previous.bounds, current.bounds)) {
+  if (!sameAppliedWindow(previous.bounds, current.bounds)) {
     const before = readAppliedTimerSupport(previous.key).active, after = readAppliedTimerSupport(current.key).active;
 
     const points = [...new Set([previous.bounds.start, previous.bounds.end, current.bounds.start, current.bounds.end])].filter(time =>
@@ -1441,6 +1445,8 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
     if (clone) {
       owner.lastTimerSupport = prior?.lastTimerSupport;
+
+      if (owner.lastTimerSupport) restoreAppliedDateWindow(target, owner.lastTimerSupport.bounds);
       owner.initialized = initialized;
       owner.stale = stale;
       owner.changed = new Set(changed);
@@ -1909,14 +1915,14 @@ export function recordTimerEvaluationSupport(activity: ActivityInterface): void 
 }
 
 /** Standalone evaluation can persist generated NP/IF and score evidence. */
-export function recordTimerCalculation(activity: ActivityInterface, support: string, bounds?: RecordingWindow, knownBounds = true): void {
+export function recordTimerCalculation(activity: ActivityInterface, support: string, bounds?: AppliedRecordingWindow, knownBounds = true): void {
   retireEditedTimerMetadata(activity.getAllEvents());
   state(activity).lastTimerSupport = appliedTimerClock(activity, support, bounds, knownBounds);
 }
 
 /** The recorded results retain their actual elapsed window until an edit settles. */
-export function appliedAggregationBounds(activity: ActivityInterface): RecordingWindow {
-  return states.get(activity)?.lastTimerSupport?.bounds ?? recordingTimeline(activity);
+export function appliedAggregationBounds(activity: ActivityInterface): AppliedRecordingWindow {
+  return states.get(activity)?.lastTimerSupport?.bounds ?? appliedDateWindow(activity);
 }
 
 export function finishActivityCalculation(activity: ActivityInterface, support?: string): void {
@@ -1969,7 +1975,7 @@ export interface ActivityCalculationStateJSON {
   pendingTimerSupport?: string;
   /** Former elapsed window, only when a pending Date edit changes its bounds.
    * Independent invalidation remains stale even if the Date edit is undone. */
-  pendingRecordingBounds?: RecordingWindow & { independentlyStale?: true };
+  pendingRecordingBounds?: AppliedRecordingWindow & { independentlyStale?: true };
   /** Only otherwise eligible shifted windows of a generated normalized power. */
   powerRollingTails?: (RecordingWindow & { scheduledEnd: number })[];
   /** Eligible shifted windows of a generated running-pace score, including known empty support. */
@@ -2050,8 +2056,8 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   if (pending !== undefined) {
     json.pendingTimerSupport = pending.key;
 
-    if (pending.knownBounds && !sameRecordingWindow(pending.bounds, recordingTimeline(activity))) {
-      json.pendingRecordingBounds = { ...pending.bounds };
+    if (pending.knownBounds && !sameAppliedWindow(pending.bounds, appliedDateWindow(activity))) {
+      json.pendingRecordingBounds = { ...pending.bounds, ...(pending.bounds.dateAssociation && { dateAssociation: { ...pending.bounds.dateAssociation } }) };
       const journal = currentEdit();
 
       if (owner.stale || journal?.activity === activity && journal.changes.size > 0) json.pendingRecordingBounds.independentlyStale = true;
@@ -2253,9 +2259,11 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   }
 
   const clock = recordingTimeline(activity);
-  const applied = json.pendingTimerSupport === undefined ? clock : appliedRecordingWindow(json.pendingTimerSupport, clock, json.pendingRecordingBounds);
+  const applied = json.pendingTimerSupport === undefined ? undefined : appliedRecordingWindow(json.pendingTimerSupport, clock, json.pendingRecordingBounds);
 
   recordTimerCalculation(activity, json.pendingTimerSupport ?? activityTimerSupportKey(activity), applied, json.pendingTimerSupport === undefined || json.pendingRecordingBounds !== undefined);
+
+  if (applied) restoreAppliedDateWindow(activity, applied);
   const available = restoreGeneratedActivityStreamOwnership(activity, json.generatedStreams, summaryOnly);
 
   restorePowerRollingTails(activity, json, streams, available.has(DataPower.type), summaryOnly);

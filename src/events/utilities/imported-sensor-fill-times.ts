@@ -1,6 +1,6 @@
 import { shiftRecordingTime } from '../../streams/recording-clock';
-import { compatibilityGridLength, recordingTimeline } from '../../activities/activity-recording-timeline';
-import type { RecordingTransform, RecordingWindow } from '../../streams/recording-transform';
+import { compatibilityGridLength, recordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
+import type { RecordingTransform } from '../../streams/recording-transform';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { DataIBI } from '../../data/data.ibi';
@@ -222,10 +222,13 @@ export function hasImportedFillTimes(activity: ActivityInterface): boolean {
 
 /** A pending clock may still carry prepared display positions from its applied
  * recording. Stable recordings remain bounded by their public Date grid. */
-export function importedFillClockLength(activity: ActivityInterface, prior?: RecordingWindow): number {
+export function importedFillClockLength(activity: ActivityInterface, prior?: AppliedRecordingWindow): number {
   const length = Math.max(0, compatibilityGridLength(activity.startDate, activity.endDate));
 
   if (!prior) return length;
+  const association = prior.dateAssociation;
+
+  if (association) return Math.max(length, Math.ceil((association.dateEnd - association.dateStart) / 1000) + 1);
   const current = recordingTimeline(activity);
 
   if (prior.start === current.start && prior.end === current.end) return length;
@@ -244,7 +247,7 @@ export function importedFillTimesToJSON(activity: ActivityInterface, length: num
   return result;
 }
 
-export function restoreImportedFillTimes(activity: ActivityInterface, json: ImportedFillTimesJSON, prior?: RecordingWindow): void {
+export function restoreImportedFillTimes(activity: ActivityInterface, json: ImportedFillTimesJSON, prior?: AppliedRecordingWindow): void {
   requireJSONRecord(json);
   const length = importedFillClockLength(activity, prior);
 

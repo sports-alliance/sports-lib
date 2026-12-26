@@ -1,6 +1,6 @@
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { GEOGRAPHIC_OUTPUT_TYPES, validGeographicSmoothing } from '../../../../activities/geographic-policy';
-import { isSourceDateOffset } from '../../../../activities/activity-recording-timeline';
+import { isSourceDateOffset, validateAppliedDateWindow } from '../../../../activities/activity-recording-timeline';
 import { appliedRecordingWindow, validateAppliedRecordingWindow, validateTimerSupportKey } from '../../../../activities/active-recording-timeline';
 import type { ActivityJSONInterface, ActivityRecordingJSON } from '../../../../activities/activity.json.interface';
 import type { EventJSONInterface } from '../../../event.json.interface';
@@ -192,6 +192,12 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
       if (pendingTimerSupport === undefined || pendingBounds.independentlyStale !== undefined && pendingBounds.independentlyStale !== true) throw new RangeError('Invalid native applied recording window');
       validateAppliedRecordingWindow(pendingTimerSupport, pendingBounds);
+
+      if (pendingBounds.dateAssociation !== undefined) {
+        requireJSONRecord(pendingBounds.dateAssociation);
+
+        validateAppliedDateWindow(pendingBounds);
+      }
     }
 
     validateNativeTypeList(changed);

@@ -17,6 +17,19 @@ interface TimelineEntry {
   dateStart: number;
   dateEnd: number;
   clock: ActivityRecordingTimeline;
+  prior?: TimelineEntry;
+}
+
+/** Original absolute Date endpoints and fractional origin of an applied clock. */
+export interface RecordingDateAssociation {
+  readonly dateStart: number;
+  readonly dateEnd: number;
+  readonly originFractionMs: number;
+}
+
+/** Retained elapsed support and, when needed, its precise Date association. */
+export interface AppliedRecordingWindow extends RecordingWindow {
+  readonly dateAssociation?: RecordingDateAssociation;
 }
 
 const timelines = sharedWeakMap<ActivityInterface, TimelineEntry>('activity-recording-timeline');
@@ -33,11 +46,13 @@ const rowTimelines = sharedWeakMap<DateBounds, RowTimelineEntry>('activity-row-t
 
 /** Built-in accessor: it must not recurse through the public structural capability. */
 export function localRecordingTimeline(activity: ActivityInterface): ActivityRecordingTimeline {
-  const entry = timelines.get(activity);
+  const entry = timelines.get(activity), start = +activity.startDate, end = +activity.endDate;
 
-  if (entry?.dateStart === +activity.startDate && entry.dateEnd === +activity.endDate) return entry.clock;
+  if (entry?.dateStart === start && entry.dateEnd === end) return entry.clock;
 
-  return { originFractionMs: 0, start: 0, end: +activity.endDate - +activity.startDate };
+  if (entry?.prior?.dateStart === start && entry.prior.dateEnd === end) return entry.prior.clock;
+
+  return { originFractionMs: 0, start: 0, end: end - start };
 }
 
 /** The compatibility Date truncates the precise elapsed clock; native times remain independent. */
@@ -90,6 +105,38 @@ export function setRecordingTimeline(activity: ActivityInterface, clock: Activit
   validateTimeline(activity, clock);
   journalWeakMap(timelines, activity);
   timelines.set(activity, { dateStart: +activity.startDate, dateEnd: +activity.endDate, clock: Object.freeze({ ...clock }) });
+}
+
+/** Ordinary Date-based clocks need no separate origin or absolute date witness. */
+export function appliedDateWindow(activity: ActivityInterface): AppliedRecordingWindow {
+  const { start, end, originFractionMs } = recordingTimeline(activity);
+  const dateStart = +activity.startDate, dateEnd = +activity.endDate;
+
+  return originFractionMs === 0 && start === 0 && end === dateEnd - dateStart ? { start, end } :
+    { start, end, dateAssociation: { dateStart, dateEnd, originFractionMs } };
+}
+
+/** The retained precise clock must project to its own original public Dates. */
+export function validateAppliedDateWindow(bounds: AppliedRecordingWindow): void {
+  const association = bounds.dateAssociation;
+
+  if (!association) return;
+  const { dateStart, dateEnd, originFractionMs } = association;
+
+  if (!Number.isSafeInteger(dateStart) || !Number.isSafeInteger(dateEnd)) throw new RangeError('Invalid native applied recording date association');
+  validateTimeline({ startDate: new Date(dateStart), endDate: new Date(dateEnd) }, { start: bounds.start, end: bounds.end, originFractionMs });
+}
+
+/** Restore the former precise clock without applying it to the edited Dates. */
+export function restoreAppliedDateWindow(activity: ActivityInterface, bounds: AppliedRecordingWindow): void {
+  const association = bounds.dateAssociation;
+
+  if (!association || association.dateStart === +activity.startDate && association.dateEnd === +activity.endDate) return;
+  const current = recordingTimeline(activity);
+
+  journalWeakMap(timelines, activity);
+  timelines.set(activity, { dateStart: +activity.startDate, dateEnd: +activity.endDate, clock: current,
+    prior: { dateStart: association.dateStart, dateEnd: association.dateEnd, clock: Object.freeze({ start: bounds.start, end: bounds.end, originFractionMs: association.originFractionMs }) } });
 }
 
 /** Recover exact row endpoints on the activity's native clock. Interior legacy

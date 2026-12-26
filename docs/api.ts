@@ -180,7 +180,7 @@ export type {
 export type { ActivityInterface } from '../src/activities/activity.interface';
 
 /** @category Activities and events */
-export type { ActivityRecordingTimeline } from '../src/activities/activity-recording-timeline';
+export type { ActivityRecordingTimeline, AppliedRecordingWindow, RecordingDateAssociation } from '../src/activities/activity-recording-timeline';
 
 export type { ActivityCalculationStateJSON, SuuntoHeartRateSelectionJSON, ImportedHeartRateBoundary } from '../src/activities/activity-editing';
 

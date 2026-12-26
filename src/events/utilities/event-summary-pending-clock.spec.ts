@@ -1,6 +1,7 @@
 import { Activity } from '../../activities/activity';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
+import { recordingTimeline, setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataPowerAvg } from '../../data/data.power-avg';
@@ -105,6 +106,45 @@ it('rejects a prior window inconsistent with the retained timer support', () => 
   const noTimer = { ...wire, recording: { ...wire.recording!, calculationState: { ...state, pendingTimerSupport: undefined } } };
 
   expect(() => EventImporterJSON.getActivityFromJSON(noTimer)).toThrow('Invalid native applied recording window');
+});
+
+it.each([
+  { originFractionMs: 0.125, start: 0, end: 10000 },
+  { originFractionMs: 0.25, start: 0.125, end: 10000.375 },
+  { originFractionMs: 0.75, start: 0, end: 10000.5 }
+])('restores a precise Date-associated clock when a pending edit is undone: %j', clock => {
+  const duration = Math.floor(clock.originFractionMs + clock.end);
+  const source = new Activity(new Date(20000), new Date(20000 + duration), ActivityTypes.Cycling, new Creator('Synthetic'));
+  setRecordingTimeline(source, clock);
+  source.addStream(Stream.fromSamples('Temperature', [{ time: clock.start, value: 10, evidence: { interval: { direction: 'starting', durationMs: clock.end - clock.start } } }]));
+  source.recalculate();
+  const proof = source.getCalculationEvidence();
+
+  for (const boundary of ['startDate', 'endDate'] as const) {
+    const original = +source[boundary];
+    source[boundary].setTime(original + (boundary === 'startDate' ? 4000 : -4000));
+    expect(source.hasStaleCalculations()).toBe(true);
+    const wire = source.toJSON(), prior = wire.recording!.calculationState!.pendingRecordingBounds!;
+
+    expect(prior.dateAssociation).toEqual({ dateStart: 20000, dateEnd: 20000 + duration, originFractionMs: clock.originFractionMs });
+
+    const full = EventImporterJSON.getActivityFromJSON(wire), selected = EventImporterJSON.getActivityFromJSON(wire, selection);
+
+    for (const activity of [source.clone(), full, selected, EventImporterJSON.getActivityFromJSON(selected.toJSON(), selection)]) {
+      expect(recordingTimeline(activity).originFractionMs).toBe(0);
+      activity[boundary].setTime(original);
+      expect(recordingTimeline(activity)).toEqual(clock);
+      expect(activity.hasStaleCalculations?.()).toBe(false);
+      expect(activity.getCalculationEvidence?.()).toEqual(proof);
+    }
+
+    const invalid = { ...wire, recording: { ...wire.recording!, calculationState: { ...wire.recording!.calculationState!, pendingRecordingBounds: {
+      ...prior, dateAssociation: { ...prior.dateAssociation!, dateEnd: prior.dateAssociation!.dateEnd + 2000 }
+    } } } };
+
+    expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Invalid recording timeline');
+    source[boundary].setTime(original);
+  }
 });
 
 it('restores the original power integral and rolling proof after undoing a selectively reopened Date edit', () => {

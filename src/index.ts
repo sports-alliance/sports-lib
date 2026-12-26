@@ -8,7 +8,7 @@ export type { PreciseCropOptions, StreamTransferOptions } from './activities/act
 
 export type { RebuildableStreamJSON } from './activities/activity-json-derived';
 
-export type { ActivityRecordingTimeline } from './activities/activity-recording-timeline';
+export type { ActivityRecordingTimeline, AppliedRecordingWindow, RecordingDateAssociation } from './activities/activity-recording-timeline';
 
 export type { ActivityCalculationStateJSON, SuuntoHeartRateSelectionJSON, ImportedHeartRateBoundary } from './activities/activity-editing';
 

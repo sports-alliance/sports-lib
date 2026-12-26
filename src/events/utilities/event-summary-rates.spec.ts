@@ -123,11 +123,16 @@ it.each([[6000, false], [6000, true], [8000, false], [8000, true]] as const)('bo
   }
 });
 
-it.each([null, 0])('keeps possible omitted-rate support within its actual run (%s at the boundary)', boundaryValue => {
+it.each([
+  { boundaryValue: null, following: [9000, 10000, 11000] },
+  { boundaryValue: 0, following: [9000, 10000, 11000] },
+  { boundaryValue: 0, following: [9000] },
+  { boundaryValue: 0, following: [9000, 10000, 11000.25] }
+])('keeps possible omitted-rate support within its actual run ($boundaryValue, $following)', ({ boundaryValue, following }) => {
   const child = new Activity(new Date(0), new Date(12000), ActivityTypes.Rowing, new Creator('Synthetic'));
   const row = new Lap(new Date(8420), new Date(8910), 1, LapTypes.Manual);
   const fields = [DataStrokeRateAvg, DataStrokeRateMin, DataStrokeRateMax];
-  const times = [0, 1000, 2000, 3000, 8000, 9000, 10000, 11000];
+  const times = [0, 1000, 2000, 3000, 8000, ...following];
 
   child.addStat(new DataTimerTime(12));
   setRowBoundsOnClock(0, recordingTimeline(child), row, { start: 8420.25, end: 8910.625 });

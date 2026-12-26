@@ -16,7 +16,7 @@ import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, fi
 import { acquisitionPoint, mayInferPointSupport, pointIntervalBounds, pointRunSupport, terminalPointSupportEnd, verifiedPointSupportLimit, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
 import { multiplyExact, WeightedMean, type VisitExactWeights } from './compensated-sum';
 import { captureWeightedIntegral, roundedIntegralMean, type NativeMeanIntegral } from './aggregation-integrals';
-import { environmentalPairWeight } from './native-continuity';
+import { CLOCK_CONTEXT, environmentalPairWeight } from './native-continuity';
 import { nextOmittedRow, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
 
 export interface NativeMeasurementInterval extends RecordingWindow {
@@ -524,7 +524,9 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
 
       if (closing && step !== undefined) regular &&= shiftRecordingTime(next.time, -last.time) === step;
 
-      const bounded = legacyClock || source?.acquisitionClock?.verified || count >= 3 && regular;
+      // Recovered delivery requires a settled clock on both sides of the
+      // irregular step. Short or regular runs cannot redistribute support.
+      const bounded = legacyClock || source?.acquisitionClock?.verified || regular || count <= 2 * CLOCK_CONTEXT + 1;
       const limit = Math.min(span.end, omission, index < after ? next.time : Infinity, extent && extent.end < latestExtentEnd ? extent.end : Infinity);
 
       // Later observations in the same physical section can corroborate an

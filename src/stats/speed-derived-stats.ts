@@ -126,6 +126,9 @@ export function eventPaceScopeMatches(types: readonly unknown[], scope: EventPac
 
   for (const input of types) {
     const activityType = ActivityTypesHelper.resolveActivityType(input);
+
+    // A single leg retains its ordinary pace even when its recommended display uses another unit.
+    if (types.length === 1 && scope === 'ground' && activityType !== null && activityType !== ActivityTypes.Transition) return true;
     const group = activityType === null ? undefined : eventPaceGroup(activityType, scope);
 
     if (group === undefined) return false;
@@ -135,59 +138,63 @@ export function eventPaceScopeMatches(types: readonly unknown[], scope: EventPac
   return groups.size === 1;
 }
 
-export function eligibleEventPaceDerivation(types: readonly unknown[], type: string): boolean {
-  const scope = eventPaceScope(type);
-
-  return scope !== undefined && eventPaceScopeMatches(types, scope);
-}
-
-/** Convert each aggregated speed field with the same unit and extremum
- * direction registered for its corresponding pace. */
-export function eventPacesFromSpeed(scope: EventPaceScope, speedValue: (source: string) => number | null): DataInterface<number>[] {
+/** Materialize each registered pace with its canonical unit and corresponding speed direction. */
+export function eventPaceStats(scope: EventPaceScope, valueFor: (rule: SpeedDerivedStatRule) => number | null): DataInterface<number>[] {
   const stats: DataInterface<number>[] = [];
 
   for (const rule of SPEED_DERIVED_STAT_RULES) {
     if (rule.eventScope !== scope) continue;
-    const speed = speedValue(rule.sourceType);
+    const value = valueFor(rule);
 
-    if (speed !== null && Number.isFinite(speed) && speed >= 0) stats.push(new rule.target(rule.convert(speed)));
+    if (value !== null) stats.push(new rule.target(value));
   }
 
   return stats;
 }
 
-/** An independent event speed can supply a corresponding missing event pace
- * only when every leg uses that same scope. The event uses the actual speed
- * field; activity-level grade adjustment continues to use its existing rule. */
+/** An independently supplied event speed contributes only within its matching scope.
+ * Single-leg grade pace keeps the activity formula; multi-leg pace uses the
+ * corresponding aggregate speed. */
 export function independentEventSpeedPaces(target: StatsClassInterface, types: readonly unknown[]): DataInterface<number>[] {
   const stats: DataInterface<number>[] = [];
 
   for (const rule of SPEED_DERIVED_STAT_RULES) {
-    if (!eventPaceScopeMatches(types, rule.eventScope) || isGeneratedStat(target, rule.sourceType)) continue;
-    const speed = StatsUtilities.getFiniteStatValue(target, rule.sourceType);
+    const independentRelated = types.length === 1 && rule.relatedSourceType && target.getStat(rule.relatedSourceType) && !isGeneratedStat(target, rule.relatedSourceType);
 
-    if (speed !== null && speed >= 0) stats.push(new rule.target(rule.convert(speed)));
+    if (isGeneratedStat(target, rule.sourceType) && !independentRelated) continue;
+    const value = eventSpeedDerivedValue(target, rule, types);
+
+    if (value !== undefined) stats.push(new rule.target(value));
   }
 
   return stats;
 }
 
-/** Creates one missing derived summary using the same rules as eager JSON hydration. */
-export function createSpeedDerivedStat(
+/** Creates one missing event summary using the same rules as eager JSON hydration. */
+export function createEventSpeedDerivedStat(
   target: Pick<StatsClassInterface, 'getStat'>,
-  dataType: string
+  dataType: string,
+  types: readonly unknown[]
 ): DataInterface<number> | undefined {
   const rule = speedDerivedRulesByType.get(dataType);
   if (!rule) return undefined;
-  const value = speedDerivedValue(target, rule);
+  const value = eventSpeedDerivedValue(target, rule, types);
 
   return value === undefined ? undefined : new rule.target(value);
 }
 
-function speedDerivedValue(target: Pick<StatsClassInterface, 'getStat'>, rule: SpeedDerivedStatRule): number | undefined {
+function eventSpeedDerivedValue(target: Pick<StatsClassInterface, 'getStat'>, rule: SpeedDerivedStatRule, types: readonly unknown[]): number | undefined {
+  if (!eventPaceScopeMatches(types, rule.eventScope)) return;
+
+  return speedDerivedValue(target, rule, { combineRelated: types.length <= 1, nonnegative: true });
+}
+
+function speedDerivedValue(target: Pick<StatsClassInterface, 'getStat'>, rule: SpeedDerivedStatRule, { combineRelated = true, nonnegative = false } = {}): number | undefined {
   const sourceValue = StatsUtilities.getFiniteStatValue(target, rule.sourceType);
-  if (sourceValue === null) return undefined;
-  const relatedValue = rule.relatedSourceType
+
+  if (sourceValue === null || nonnegative && sourceValue < 0) return undefined;
+
+  const relatedValue = combineRelated && rule.relatedSourceType
     ? StatsUtilities.getFiniteStatValue(target, rule.relatedSourceType)
     : null;
   const valueToConvert =
@@ -230,13 +237,12 @@ export function retireSpeedDerivedStats(target: StatsClassInterface, sourceType:
  * This is intentionally package-internal. Importers and model hydration paths use it to keep
  * activities, events, and laps consistent without exposing another public calculation API.
  */
-export function hydrateMissingSpeedDerivedStats(target: StatsClassInterface, refreshGenerated = false, eligible?: (type: string) => boolean): void {
+export function hydrateMissingSpeedDerivedStats(target: StatsClassInterface, refreshGenerated = false, eventTypes?: readonly unknown[]): void {
   for (const rule of SPEED_DERIVED_STAT_RULES) {
-    if (eligible && !eligible(rule.target.type)) continue;
     const current = target.getStat(rule.target.type);
 
     if (current && (!refreshGenerated || !isGeneratedStat(target, rule.target.type))) continue;
-    const value = speedDerivedValue(target, rule);
+    const value = eventTypes === undefined ? speedDerivedValue(target, rule) : eventSpeedDerivedValue(target, rule, eventTypes);
 
     if (value !== undefined && !Object.is(current?.getValue(), value)) target.addStat(new rule.target(value));
   }

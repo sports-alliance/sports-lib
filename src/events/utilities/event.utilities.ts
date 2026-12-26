@@ -119,11 +119,13 @@ export class EventUtilities {
       if (!single || !activities[0].getStat(type) || isGeneratedStat(activities[0], type)) addSummary(stat);
     });
 
-    // Convert units from the actual authoritative or refreshed pace field.
+    // Convert units from the actual authoritative or refreshed summary field.
     for (const type of movementSummaryFields(DataSpeed.type)) {
       const rule = movementSummaryConversion(type);
 
-      if (!rule || eventPaceScope(rule.source) === undefined || single && activities[0].getStat(type) && !isGeneratedStat(activities[0], type)) continue;
+      if (!rule || single && activities[0].getStat(type) && !isGeneratedStat(activities[0], type)) continue;
+
+      if (eventPaceScope(rule.source) === undefined && (!single || !refreshed.has(type))) continue;
       const source = event.getStat<number>(rule.source);
 
       if (source && (refreshed.has(rule.source) || !isGeneratedStat(event, rule.source)))

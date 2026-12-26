@@ -73,7 +73,7 @@ import { DataPowerCurve, type DataPowerCurvePoint } from '../../../../data/data.
 import { DataActivityTypes } from '../../../../data/data.activity-types';
 import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
-import { eligibleEventPaceDerivation, hydrateMissingSpeedDerivedStats } from '../../../../stats/speed-derived-stats';
+import { hydrateMissingSpeedDerivedStats } from '../../../../stats/speed-derived-stats';
 
 interface NativeStreamHydration { revisions: Map<string, number>; context?: StreamJSONInterface['sourceContext'] }
 
@@ -115,7 +115,7 @@ export class EventImporterJSON {
       const stored = event.getStat<unknown>(DataActivityTypes.type)?.getValue();
       const types = activityTypes.length ? activityTypes : Array.isArray(stored) ? stored : [];
 
-      withGeneratedStats([event], () => hydrateMissingSpeedDerivedStats(event, false, type => eligibleEventPaceDerivation(types, type)));
+      withGeneratedStats([event], () => hydrateMissingSpeedDerivedStats(event, false, types));
     }
 
     if (native && json.generatedStatTypes) restoreGeneratedStatTypes(event, json.generatedStatTypes.filter(type => !!event.getStat(type)));

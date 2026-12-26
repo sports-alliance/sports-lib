@@ -48,7 +48,7 @@ import { activeObservation } from '../events/utilities/native-measurement-suppor
 import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile, pendingStrokeRateSelectionSources, requireCompetingStrokeRateSource } from '../events/utilities/stream-summary-policies';
 import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
-import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
+import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementConversion, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
@@ -2147,7 +2147,8 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   // A cache-only timer association need not be persisted in an activity
   // without generated results or other calculation ownership.
   const dormant = !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && !owner.paceOmittedInputs?.length && owner.strokeRateOmittedInputs === undefined &&
-    (owner.lastTimerSupport === undefined || !generatedStatOwnership(activity)?.size && !owner.movement && !owner.summaryOnlySpeed);
+    (owner.lastTimerSupport === undefined || !owner.movement && !owner.summaryOnlySpeed &&
+      [...generatedStatOwnership(activity)?.keys() ?? []].every(type => independentMovementConversion(activity, type)));
 
   if (dormant && (owner.lastTimerSupport === undefined || !calculationEvidence(activity))) return undefined;
   const pending = pendingTimerSupport(activity, owner);

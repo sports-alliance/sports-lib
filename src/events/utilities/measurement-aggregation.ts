@@ -1,4 +1,4 @@
-import { eventPaceGroup, eventPaceScope, eventPacesFromSpeed, type EventPaceScope } from '../../stats/speed-derived-stats';
+import { eventPaceGroup, eventPaceScope, eventPaceScopeMatches, eventPaceStats, type EventPaceScope } from '../../stats/speed-derived-stats';
 import { movementSummaryConversion } from '../../activities/activity-movement-families';
 import { DataSpeed } from '../../data/data.speed';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
@@ -372,18 +372,73 @@ export function eligibleSingleEventPaceStat(activity: ActivityInterface, type: s
 
   if (activity.type === ActivityTypes.Transition && SPEED_SUMMARY_POLICIES.some(policy => policy.sourceTypes.includes(DataGradeAdjustedSpeed.type) && streamSummaryTargets(policy).includes(base))) return false;
 
-  return scope === undefined || eventPaceGroup(activity.type, scope) !== undefined;
+  return scope === undefined || eventPaceScopeMatches([activity.type], scope);
 }
 
-function paceStats(policy: SummaryPolicy, scope: EventPaceScope, summary: MeasurementSummary): DataInterface[] {
-  return eventPacesFromSpeed(scope, source => {
-    if (source === policy.avg?.target.type) return summary.mean;
+function reportedPaceGroup(activity: ActivityInterface, scope: EventPaceScope): string | undefined {
+  if (activity.type === ActivityTypes.Transition) return;
+  const group = eventPaceGroup(activity.type, scope);
 
-    if (source === policy.min?.target.type) return summary.minimum;
+  if (group !== undefined) return group;
 
-    if (source === policy.max?.target.type) return summary.maximum;
+  if (scope === 'ground') return compatibleActivityMeasurementGroup(activity.type);
 
-    return null;
+  if (scope === 'swimming' && activity.type === ActivityTypes.unknown) return ActivityTypeGroups.SwimmingGroup;
+}
+
+/** A supplied pace extremum is evidence in its own unit, even without speed.
+ * Where speed is the only evidence, use its corresponding extremum. */
+function reportedPaceExtremum(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, scope: EventPaceScope,
+  paceType: string, speedType: string, convert: (speed: number) => number, minimum: boolean): number | null | undefined {
+  const reported = (activity: ActivityInterface) => {
+    const pace = measurementField(activity, paceType, summaries);
+
+    if (!pace || pace.generated || pace.value < 0) return;
+    const group = reportedPaceGroup(activity, scope);
+
+    if (group !== undefined) return { value: pace.value, group };
+  };
+
+  if (!activities.some(activity => reported(activity))) return undefined;
+  let result = minimum ? Infinity : -Infinity;
+  const groups = new Set<string>();
+
+  for (const activity of activities) {
+    const pace = reported(activity);
+    const group = pace?.group ?? eventPaceGroup(activity.type, scope);
+
+    if (group === undefined) continue;
+    let value = pace?.value;
+
+    if (value === undefined) {
+      const speed = measurementField(activity, speedType, summaries);
+
+      if (!speed || speed.value < 0) continue;
+
+      if (speed.generated && pendingAggregationSupport(activity).mean) return null;
+      value = convert(speed.value);
+    }
+
+    groups.add(group);
+    result = minimum ? Math.min(result, value) : Math.max(result, value);
+  }
+
+  return groups.size === 1 ? result : null;
+}
+
+function paceStats(policy: SummaryPolicy, scope: EventPaceScope, summary: MeasurementSummary, activities: readonly ActivityInterface[], summaries: ChildSummaryViews): DataInterface[] {
+  return eventPaceStats(scope, rule => {
+    let speed = summary.mean;
+
+    if (rule.sourceType !== policy.avg?.target.type) {
+      const minimum = rule.sourceType === policy.max?.target.type;
+      const retained = reportedPaceExtremum(activities, summaries, scope, rule.target.type, rule.sourceType, rule.convert, minimum);
+
+      if (retained !== undefined) return retained;
+      speed = minimum ? summary.maximum : summary.minimum;
+    }
+
+    return speed !== null && Number.isFinite(speed) && speed >= 0 ? rule.convert(speed) : null;
   });
 }
 
@@ -394,7 +449,7 @@ export function aggregateEventSpeed(activities: readonly ActivityInterface[], su
   const [grade] = aggregateEventMeasurements(activities, speedFamily(adjusted), [activity => eventPaceGroup(activity.type, 'grade')], summaries);
 
   return [...materializeMeasurementStats(horizontal, speed), ...materializeMeasurementStats(adjusted, grade),
-    ...paceStats(horizontal, 'ground', ground),
-    ...paceStats(horizontal, 'swimming', swimming),
-    ...paceStats(adjusted, 'grade', grade)];
+    ...paceStats(horizontal, 'ground', ground, activities, summaries),
+    ...paceStats(horizontal, 'swimming', swimming, activities, summaries),
+    ...paceStats(adjusted, 'grade', grade, activities, summaries)];
 }

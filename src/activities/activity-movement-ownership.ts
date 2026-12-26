@@ -47,7 +47,7 @@ type GeneratedOutput = DataInterface<unknown> | StreamInterface;
 
 /** Only recording-dependent results require the original measured source. A
  * value reproducible from an independent summary can be regenerated alone. */
-function independentMovementConversion(target: StatsClassInterface, type: string): boolean {
+export function independentMovementConversion(target: StatsClassInterface, type: string): boolean {
   const unit = movementSummaryConversion(type);
 
   if (!unit) return isIndependentSpeedDerivedStat(target, type);

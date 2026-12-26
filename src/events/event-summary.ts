@@ -16,7 +16,7 @@ import { DataGroundContactTime } from '../data/data.ground-contact-time';
 import { DataGroundContactTimeBalanceLeft } from '../data/data-ground-contact-time-balance-left';
 import { DataGroundContactTimeBalanceRight } from '../data/data-ground-contact-time-balance-right';
 import type { EventJSONInterface } from './event.json.interface';
-import { createSpeedDerivedStat, eligibleEventPaceDerivation, SPEED_DERIVED_STAT_TYPES } from '../stats/speed-derived-stats';
+import { createEventSpeedDerivedStat, SPEED_DERIVED_STAT_TYPES } from '../stats/speed-derived-stats';
 
 /** Native event JSON with optional child activities, suitable for separately persisted summaries. */
 export interface EventSummaryJSONInterface extends Omit<EventJSONInterface, 'activities'> {
@@ -145,7 +145,7 @@ export class EventSummary {
     let stat: DataInterface | undefined;
 
     if (this.rawStats.has(type)) stat = DynamicDataLoader.getDataInstanceFromDataType(type, copyValue(this.rawStats.get(type)!));
-    else if (eligibleEventPaceDerivation(this.semanticActivityTypes, type)) stat = createSpeedDerivedStat(this, type);
+    else stat = createEventSpeedDerivedStat(this, type, this.semanticActivityTypes);
 
     if (!stat) return undefined;
     this.stats.set(type, stat);

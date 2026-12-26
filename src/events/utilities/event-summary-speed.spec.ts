@@ -7,7 +7,10 @@ import { DataDuration } from '../../data/data.duration';
 import { DataGradeAdjustedPaceAvg, DataGradeAdjustedPaceAvgMinutesPerMile } from '../../data/data.grade-adjusted-pace-avg';
 import { DataGradeAdjustedSpeedAvg } from '../../data/data.grade-adjusted-speed-avg';
 import { DataPaceAvg, DataPaceAvgMinutesPerMile } from '../../data/data.pace-avg';
-import { DataSpeedAvg } from '../../data/data.speed-avg';
+import { DataPaceMin } from '../../data/data.pace-min';
+import { DataPaceMax } from '../../data/data.pace-max';
+import { DataSwimPaceMin } from '../../data/data.swim-pace-min';
+import { DataSpeedAvg, DataSpeedAvgKilometersPerHour } from '../../data/data.speed-avg';
 import { DataSpeedMax } from '../../data/data.speed-max';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
@@ -190,4 +193,79 @@ it('retains the fractional measurement denominator across pauses and combines it
     expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(expected, 12);
     expect(candidate.getStat(DataPaceAvg.type)?.getValue()).toBeCloseTo(1000 / expected, 10);
   }
+});
+
+
+it.each([ActivityTypes.Cycling, ActivityTypes.Swimming, ActivityTypes.Rowing, ActivityTypes.unknown])('preserves ordinary single-leg pace and updates copied units from the event authority (%s)', sport => {
+  const child = new Activity(new Date(0), new Date(60000), sport, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  child.addStream(Stream.fromSamples('Speed', [{ time: 0, value: 2, evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+  child.recalculate();
+  const event = eventFor([child]), before = child.toJSON();
+
+  expect(event.getStat(DataPaceAvg.type)?.getValue()).toBe(500);
+  expect(event.getStat(DataPaceAvgMinutesPerMile.type)?.getValue()).toBeCloseTo(500 * 1.60934);
+  expect(event.getStat(DataPaceMin.type)?.getValue()).toBe(child.getStat(DataPaceMin.type)?.getValue());
+  expect(event.getStat(DataPaceMax.type)?.getValue()).toBe(child.getStat(DataPaceMax.type)?.getValue());
+  expect(event.getStat(DataSwimPaceAvg.type)?.getValue()).toBe(sport === ActivityTypes.Swimming ? 50 : undefined);
+  expect(event.getStat(DataSpeedAvgKilometersPerHour.type)?.getValue()).toBe(7.2);
+  event.addStat(new DataSpeedAvg(5));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataPaceAvg.type)?.getValue()).toBe(200);
+  expect(event.getStat(DataSpeedAvgKilometersPerHour.type)?.getValue()).toBe(18);
+  event.addStat(new DataPaceAvg(234));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataPaceAvgMinutesPerMile.type)?.getValue()).toBeCloseTo(234 * 1.60934);
+  expect(isGeneratedStat(event, DataPaceAvg.type)).toBe(false);
+  expect(child.toJSON()).toEqual(before);
+  const reopened = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataPaceAvg.type)?.getValue()).toBe(234);
+  expect(reopened.getStat(DataSpeedAvgKilometersPerHour.type)?.getValue()).toBe(18);
+});
+
+it.each([1, 2])('uses matching grade pace semantics for legacy event reads and regeneration (%s legs)', count => {
+  const event = new Event('Synthetic', new Date(0), new Date(count * 60000), FileType.FIT);
+
+  for (let index = 0; index < count; index++) {
+    const child = new Activity(new Date(index * 60000), new Date((index + 1) * 60000), ActivityTypes.Running, new Creator('Synthetic'));
+    child.addStat(new DataSpeedAvg(4));
+    child.addStat(new DataGradeAdjustedSpeedAvg(2));
+    child.addStat(new DataTimerTime(60));
+    child.addStat(new DataDuration(60));
+    event.addActivity(child);
+  }
+
+  event.addStat(new DataSpeedAvg(4));
+  event.addStat(new DataGradeAdjustedSpeedAvg(2));
+  const legacy = event.toJSON({ format: 'legacy' }), eager = EventImporterJSON.getEventFromJSON(legacy);
+  const expected = count === 1 ? 250 : 500;
+
+  expect(EventSummary.fromJSON(legacy).getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(expected);
+  expect(eager.getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(expected);
+  EventUtilities.reGenerateStatsForEvent(eager);
+  expect(eager.getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(expected);
+  expect(isGeneratedStat(eager, DataGradeAdjustedPaceAvg.type)).toBe(true);
+});
+
+it('combines directly reported pace extrema with compatible measured speed extrema and excludes transition fields', () => {
+  const reported = new Activity(new Date(0), new Date(60000), ActivityTypes.Running, new Creator('Synthetic'));
+  reported.addStat(new DataPaceMin(190));
+  reported.addStat(new DataPaceMax(600));
+  const measured = leg(60000, ActivityTypes.Running, 4, 60000);
+  const transition = leg(120000, ActivityTypes.Transition, 20, 60000);
+  transition.addStat(new DataPaceMin(2));
+  transition.addStat(new DataPaceMax(900));
+  const event = eventFor([reported, measured, transition]);
+
+  expect(event.getStat(DataPaceMin.type)?.getValue()).toBe(190);
+  expect(event.getStat(DataPaceMax.type)?.getValue()).toBe(600);
+  expect(event.getStat(DataSwimPaceMin.type)).toBeUndefined();
+  const unrelated = leg(180000, ActivityTypes.Cycling, 5, 60000);
+  unrelated.addStat(new DataSwimPaceMin(9));
+  const unknown = new Activity(new Date(240000), new Date(300000), ActivityTypes.unknown, new Creator('Synthetic'));
+  unknown.addStat(new DataSwimPaceMin(100));
+
+  expect(eventFor([unrelated, measured]).getStat(DataSwimPaceMin.type)).toBeUndefined();
+  expect(eventFor([unknown, unrelated]).getStat(DataSwimPaceMin.type)?.getValue()).toBe(100);
 });

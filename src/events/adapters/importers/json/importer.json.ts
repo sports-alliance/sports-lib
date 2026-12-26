@@ -59,7 +59,7 @@ import { canonicalRecordingType } from '../../../../streams/activity-stream-json
 import { DataPower } from '../../../../data/data.power';
 import { validateStrokeRateSources } from '../../../utilities/stream-summary-policies';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
-import { isNativeStream, isRawIBI } from '../../../../streams/stream-views';
+import { hasNativeRecording, isNativeStream, isRawIBI } from '../../../../streams/stream-views';
 import { DataIBI } from '../../../../data/data.ibi';
 import { IBIStream } from '../../../../streams/ibi-stream';
 import { DeviceJsonInterface } from '../../../../activities/devices/device.json.interface';
@@ -80,7 +80,7 @@ import type { PowerIntervals } from '../../../utilities/power-intervals';
 import { DataCadence } from '../../../../data/data.cadence';
 import { DataStrokeRateAvg } from '../../../../data/data.stroke-rate-avg';
 
-interface NativeStreamHydration { revisions: Map<string, number>; context?: StreamJSONInterface['sourceContext']; historicalSelection?: true }
+interface NativeStreamHydration { revisions: Map<string, number>; context?: StreamJSONInterface['sourceContext'] }
 
 export class EventImporterJSON {
   /**
@@ -444,7 +444,6 @@ export class EventImporterJSON {
     let nativeMembers: string[] = [];
     let revisions = new Map<string, number>();
     let sourceContext: StreamJSONInterface['sourceContext'];
-    let historicalSelection = false;
     let restoredPower: PowerIntervals | undefined;
 
     withCalculationPreparation(activity, () => {
@@ -453,7 +452,6 @@ export class EventImporterJSON {
         nativeMembers = Array.from(restored.revisions.keys());
         revisions = restored.revisions;
         sourceContext = restored.context;
-        historicalSelection = restored.historicalSelection === true;
       }
       else this.getCanonicalStreamsFromJSON(json.streams).forEach(streamJson => {
         activity.addStream(EventImporterJSON.getStreamFromJSON(streamJson));
@@ -566,7 +564,9 @@ export class EventImporterJSON {
 
     if (options) {
       if (recording) withRestoredSensorFillTimes(activity, () => {
-        if (selection && historicalSelection) {
+        // Semantic normalization can rename an originally selected recording.
+        // Preserve the actual surviving source before final selection drops it.
+        if (selection && activity.getAllStreams().some(stream => hasNativeRecording(stream) && !selection.outputAllowSet.has(stream.type))) {
           retainHistoricalMeanEvidence(activity, selection.outputAllowSet);
           retainHistoricalPowerEvidence(activity, selection.outputAllowSet, restoredPower);
         }
@@ -640,7 +640,6 @@ export class EventImporterJSON {
       }
     }
 
-    let historicalSelection = false;
 
     for (const stream of primary) {
       const history = historicalSources.has(stream.type) && stream.recording?.kind === 'observations';
@@ -657,7 +656,6 @@ export class EventImporterJSON {
 
       activity.addStream(this.getNativeRecording(stream));
 
-      if (history) historicalSelection = true;
     }
 
     const calculation = recording?.calculationState;
@@ -675,6 +673,6 @@ export class EventImporterJSON {
       registerSuuntoHeartRateRefresh(activity, selectedHR === true, copySerializableMetadata(context.suuntoHeartRate.boundary));
     }
 
-    return { revisions: new Map(primary.map(stream => [stream.type, stream.recording!.revision])), context, ...(historicalSelection && { historicalSelection: true }) };
+    return { revisions: new Map(primary.map(stream => [stream.type, stream.recording!.revision])), context };
   }
 }

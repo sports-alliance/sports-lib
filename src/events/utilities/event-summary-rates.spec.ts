@@ -42,6 +42,39 @@ function eventFor(activities: Activity[]) {
   return event;
 }
 
+it.each(['cleared', 'external'] as const)('preserves actual generated mean evidence when native selection follows a cadence rename (%s)', kind => {
+  const first = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000), second = leg(10000, ActivityTypes.Cycling, 'Cadence', 80, 3000);
+
+  const supplied = { family: DataStrokeRateAvg.type, evidenceVersion: 1 as const, calculationVersion: 1 as const, provenance: 'device' as const,
+    validity: 'valid' as const, weighting: 'active-timer-estimate' as const, numerator: 400, denominator: 10, recordings: [] };
+
+  first.setCalculationEvidence(kind === 'external' ? { aggregations: [supplied] } : undefined);
+  second.setCalculationEvidence();
+  first.type = ActivityTypes.Rowing;
+  second.type = ActivityTypes.Rowing;
+  const wire = eventFor([first, second]).toJSON(), full = EventImporterJSON.getEventFromJSON(wire);
+
+  EventUtilities.reGenerateStatsForEvent(full);
+  expect(full.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(70);
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Cadence'] } });
+  const narrowed = EventImporterJSON.getEventFromJSON(wire, options);
+
+  for (const candidate of [narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON()), EventImporterJSON.getEventFromJSON(narrowed.toJSON(), options)]) {
+    const child = candidate.getFirstActivity(), evidence = child.getCalculationEvidence?.();
+    const proof = kind === 'external' ? evidence?.generatedAggregations : evidence?.aggregations;
+
+    expect(proof?.find(item => item.family === DataStrokeRateAvg.type)).toMatchObject({ numerator: 40000, denominator: 1000 });
+    expect(isGeneratedStat(child, DataStrokeRateAvg.type)).toBe(true);
+
+    if (kind === 'external') expect(evidence?.aggregations).toEqual([supplied]);
+    const before = child.toJSON();
+
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(70);
+    expect(child.toJSON()).toEqual(before);
+  }
+});
+
 const rateCases = [
   ['Cadence', ActivityTypes.Cycling, ActivityTypes.MountainBiking, DataCadenceAvg],
   ['Stroke Rate', ActivityTypes.Rowing, ActivityTypes.VirtualRowing, DataStrokeRateAvg]

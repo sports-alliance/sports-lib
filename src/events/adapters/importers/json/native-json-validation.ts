@@ -360,7 +360,7 @@ export function validateNativeEventJSON(json: EventJSONInterface): void {
 
   if (json.generatedStatTypes !== undefined) validateNativeTypeList(json.generatedStatTypes);
 
-  if (json.strokeRateExtremaSources !== undefined || json.strokeRateMeanSource !== undefined || json.strokeRateOmittedFields !== undefined) throw new RangeError('Invalid native event stroke-rate extremum source');
+  if (json.strokeRateExtremaSources !== undefined || json.strokeRateMeanSource !== undefined || json.strokeRateOmittedFields !== undefined || json.strokeRateOmittedSupport !== undefined) throw new RangeError('Invalid native event stroke-rate extremum source');
 
   if (json.staleCalculations !== undefined && json.staleCalculations !== true || json.powerCurveShared !== undefined && json.powerCurveShared !== true)
     throw new RangeError('Invalid native event marker');

@@ -4,7 +4,7 @@ import { restoreGeographicCounterPauses, verifyOriginalCounterAssessment } from 
 import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-duration';
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
-import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeOmittedStrokeRateFields, nativeStrokeRateSources, restoreNativeStrokeRateSources } from '../../../../stats/native-stat-metadata';
+import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeOmittedStrokeRateFields, nativeOmittedStrokeRateSupport, nativeStrokeRateSources, restoreNativeStrokeRateSources } from '../../../../stats/native-stat-metadata';
 import { generatedAggregationRecordings, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
@@ -407,6 +407,7 @@ export class EventImporterJSON {
 
           nativeStrokeRateSources(lapJSON.sourceLap);
           nativeOmittedStrokeRateFields(lapJSON.sourceLap);
+          nativeOmittedStrokeRateSupport(lapJSON.sourceLap);
 
           lap.sourceLap = Object.freeze(copySerializableMetadata(lapJSON.sourceLap));
         }

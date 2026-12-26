@@ -46,7 +46,7 @@ import { getStreamDerivationRule, powerBalanceSides, powerBalanceSummaryTypes } 
 import { generatedPowerBalanceSummaryTypes, hasIndependentPowerBalanceSummary, pairedPowerEndpointAffected, potentialBalanceBounds, powerBalanceAverage } from '../events/utilities/native-power-balance';
 import type { NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 import { activeObservation } from '../events/utilities/native-measurement-support';
-import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, hasExposedOmittedStrokeRateFields, hasUnresolvedStrokeRateSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile, recordSelectedStrokeRateFields, requireSelectedStrokeRateFields, requireCompetingStrokeRateSource } from '../events/utilities/stream-summary-policies';
+import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, hasExposedOmittedStrokeRateFields, hasUnresolvedStrokeRateSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile, recordSelectedStrokeRateFields, transformOmittedStrokeRateSupport, requireSelectedStrokeRateFields, requireCompetingStrokeRateSource } from '../events/utilities/stream-summary-policies';
 import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementConversion, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
@@ -61,7 +61,7 @@ import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/
 import { refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
-import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, storeCalculationEvidence, storeConfirmedPaceExclusions, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, storeCalculationEvidence, storeGeneratedAggregation, storeConfirmedPaceExclusions, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
@@ -71,7 +71,7 @@ import { sameGrid } from '../streams/stream-internal';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
-import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, isGeneratingStats, markGeneratedStat, removeGeneratedStat, addGeneratedStat, omittedStrokeRateFields, storeOmittedStrokeRateFields } from '../stats/generated-stat-ownership';
+import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, isGeneratingStats, markGeneratedStat, removeGeneratedStat, addGeneratedStat, omittedStrokeRateFields, storeOmittedStrokeRateFields, omittedStrokeRateSupport, storeOmittedStrokeRateSupport } from '../stats/generated-stat-ownership';
 
 export interface ImportedHeartRateBoundary {
   time?: number;
@@ -294,12 +294,19 @@ function rememberStrokeRateOmissions(activity: ActivityInterface, types: readonl
   owner.strokeRateUnresolvedInputs = pending?.length ? Object.freeze(pending) : undefined;
 
   for (const target of [activity, ...activity.getLaps()]) {
-    const fields = omittedStrokeRateFields(target);
+    const fields = omittedStrokeRateFields(target), support = omittedStrokeRateSupport(target);
 
-    if (!fields?.size) continue;
-    const retained = new Map([...fields].filter(([, field]) => types?.includes(field.source)));
+    if (fields?.size) {
+      const retained = new Map([...fields].filter(([, field]) => types?.includes(field.source)));
 
-    if (retained.size !== fields.size) storeOmittedStrokeRateFields(target, retained);
+      if (retained.size !== fields.size) storeOmittedStrokeRateFields(target, retained);
+    }
+
+    if (support?.length) {
+      const retained = support.filter(item => types?.includes(item.source));
+
+      if (retained.length !== support.length) storeOmittedStrokeRateSupport(target, retained);
+    }
   }
 }
 
@@ -1513,6 +1520,8 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     if (clone || source === target) {
       owner.summaryOnlySpeed = summaryOnlySpeed;
       rememberStrokeRateOmissions(target, rateOmissions?.filter(type => !streams.some(stream => stream.type === type)), prior?.strokeRateUnresolvedInputs);
+
+      if (!clone && transform && rateOmissions?.length) transformOmittedStrokeRateSupport(target, transform);
       owner.appliedPaceFallbacks = appliedPaceFallbacks;
       owner.powerBalanceSource = balanceSource;
       owner.powerBalanceOmittedInput = balanceOmission;
@@ -2005,6 +2014,8 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
     const latent = owner.strokeRateUnresolvedInputs, meanSource = strokeMeanRecording(activity);
     const preparedTiming = requireSelectedStrokeRateFields(activity, meanSource);
 
+    if (meanSource && !isGeneratedStat(activity, DataStrokeRateAvg.type)) storeGeneratedAggregation(activity, DataStrokeRateAvg.type);
+
     const exposed = latent && (owner.changed.has(DataTimerTime.type) || competingStrokeRateInputs.some(type => owner.changed.has(type)) ||
       hasUnresolvedStrokeRateSummary(activity, latent, meanSource));
 
@@ -2203,8 +2214,13 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   if (owner.strokeRateOmittedInputs?.length) {
     const unresolvedRateSources = new Set(owner.strokeRateUnresolvedInputs);
 
-    for (const target of [activity, ...activity.getLaps()]) for (const [type, field] of omittedStrokeRateFields(target) ?? []) {
-      if (field.pending || !isGeneratedStat(target, type)) unresolvedRateSources.add(field.source);
+    for (const target of [activity, ...activity.getLaps()]) {
+      for (const [type, field] of omittedStrokeRateFields(target) ?? []) {
+        if (field.pending || !isGeneratedStat(target, type)) unresolvedRateSources.add(field.source);
+      }
+
+      for (const proof of omittedStrokeRateSupport(target) ?? []) if (proof.fields.some(type => !proof.retained?.includes(type) || !isGeneratedStat(target, type)))
+        unresolvedRateSources.add(proof.source);
     }
 
     if (unresolvedRateSources.size) json.strokeRateUnresolvedInputs = competingStrokeRateInputs.filter(type => unresolvedRateSources.has(type));
@@ -2390,9 +2406,11 @@ function historicalAltitudeSummarySource(activity: ActivityInterface, json: Acti
 export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): void {
   const fieldSources = new Set<string>();
 
-  for (const target of [activity, ...activity.getLaps()]) for (const field of omittedStrokeRateFields(target)?.values() ?? []) {
-    if (!json?.strokeRateOmittedInputs?.includes(field.source)) throw new RangeError('Invalid native omitted stroke-rate field');
-    fieldSources.add(field.source);
+  for (const target of [activity, ...activity.getLaps()]) {
+    for (const field of [...omittedStrokeRateFields(target)?.values() ?? [], ...omittedStrokeRateSupport(target) ?? []]) {
+      if (!json?.strokeRateOmittedInputs?.includes(field.source)) throw new RangeError('Invalid native omitted stroke-rate field');
+      fieldSources.add(field.source);
+    }
   }
 
   if (!json) {

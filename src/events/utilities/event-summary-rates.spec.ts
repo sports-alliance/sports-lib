@@ -857,8 +857,8 @@ it('retains the actual omitted winner separately for masked fields in two fracti
   expect(narrowed.hasStaleCalculations?.()).toBe(false);
   const wire = narrowed.toJSON();
 
-  expect(wire.laps[0].strokeRateOmittedFields).toHaveLength(3);
-  expect(wire.laps[1].strokeRateOmittedFields).toEqual([{ type: DataStrokeRateMax.type, source: 'Stroke Rate', pending: true }]);
+  expect(wire.laps[0].strokeRateOmittedSupport?.[0].fields).toHaveLength(3);
+  expect(wire.laps[1].strokeRateOmittedSupport?.[0]).toMatchObject({ source: 'Stroke Rate', fields: [DataStrokeRateMax.type] });
   const reopened = EventImporterJSON.getActivityFromJSON(wire).clone!();
   reopened.getLaps()[1].removeStat(DataStrokeRateAvg.type);
   reopened.getLaps()[1].removeStat(DataStrokeRateMin.type);
@@ -878,4 +878,128 @@ it('retains the actual omitted winner separately for masked fields in two fracti
   const forged = narrowed.toJSON();
   forged.laps[1].strokeRateOmittedFields = [{ type: DataStrokeRateMax.type, source: 'Cadence', pending: true }];
   expect(() => EventImporterJSON.getActivityFromJSON(forged)).toThrow('Invalid native omitted stroke-rate field');
+});
+
+it('retains the omitted eligibility while supplied rate fields mask a reversible timer change', () => {
+  const child = pausedCompetingRates();
+  const pause = () => [new DataStopEvent(3.75), new DataStartEvent(6.375)];
+
+  for (const row of [child, ...child.getLaps()]) {
+    row.addStat(new DataStrokeRateAvg(42));
+    row.addStat(new DataStrokeRateMin(35));
+    row.addStat(new DataStrokeRateMax(90));
+  }
+
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Cadence'] } });
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), options);
+
+  partial.editAndRecalculate!(() => partial.setAllEvents([]));
+  expect(partial.hasStaleCalculations?.()).toBe(false);
+  const reopened = EventImporterJSON.getActivityFromJSON(partial.toJSON()).clone!();
+  reopened.getLaps()[0].removeStat(DataStrokeRateAvg.type);
+  const before = reopened.toJSON();
+
+  expect(() => reopened.recalculate?.()).toThrow('original Stroke Rate recording');
+  expect(reopened.toJSON()).toEqual(before);
+  const legacy = EventImporterJSON.getActivityFromJSON(child.toJSON(), options).toJSON();
+
+  if (legacy.recording) delete legacy.recording.strokeRateOmittedSupport;
+  legacy.laps.forEach(lap => delete lap.strokeRateOmittedSupport);
+  const earlier = EventImporterJSON.getActivityFromJSON(legacy);
+
+  earlier.editAndRecalculate!(() => earlier.setAllEvents([]));
+  earlier.getLaps()[0].removeStat(DataStrokeRateAvg.type);
+  const earlierBefore = earlier.toJSON();
+
+  expect(() => earlier.recalculate?.()).toThrow('original Stroke Rate recording');
+  expect(earlier.toJSON()).toEqual(earlierBefore);
+  const restored = EventImporterJSON.getActivityFromJSON(partial.toJSON());
+
+  restored.editAndRecalculate!(() => restored.setAllEvents(pause()));
+  restored.getLaps()[0].removeStat(DataStrokeRateAvg.type);
+  restored.recalculate?.();
+  expect(restored.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(40);
+  expect(restored.getLaps()[0].getStat(DataStrokeRateMax.type)?.getValue()).toBe(90);
+});
+
+it('requires an omitted eligible fallback on withdrawal after a masked preferred source edit', () => {
+  const child = pausedCompetingRates(40, 80, false);
+
+  for (const row of [child, ...child.getLaps()]) {
+    row.addStat(new DataStrokeRateAvg(42));
+    row.addStat(new DataStrokeRateMin(35));
+    row.addStat(new DataStrokeRateMax(90));
+  }
+
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Stroke Rate'] } }));
+  const stroke = partial.getStream('Stroke Rate');
+
+  if (!isNativeStream(stroke)) throw new Error('Expected native stroke recording');
+  partial.editAndRecalculate!(() => stroke.updateSample!(stroke.getSamples()[0].id, 0));
+  const restored = EventImporterJSON.getActivityFromJSON(partial.toJSON());
+
+  restored.getLaps()[0].removeStat(DataStrokeRateMax.type);
+  restored.recalculate?.();
+  expect(restored.getLaps()[0].getStat(DataStrokeRateMax.type)?.getValue()).toBe(0);
+  restored.getLaps()[0].removeStat(DataStrokeRateAvg.type);
+  const before = restored.toJSON();
+
+  expect(() => restored.recalculate?.()).toThrow('original Cadence recording');
+  expect(restored.toJSON()).toEqual(before);
+});
+
+it('retires the omitted cadence integral when a retained edited grid establishes stroke rate', () => {
+  const child = pausedCompetingRates(40, 0, false);
+
+  child.replaceStreamData('Stroke Rate', Array(10).fill(60));
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Stroke Rate'] } }));
+
+  partial.recalculate?.();
+  expect(partial.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(60);
+  expect(partial.getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataStrokeRateAvg.type && item.recordings[0]?.type === 'Cadence')).toBeUndefined();
+  const restored = EventImporterJSON.getActivityFromJSON(partial.toJSON());
+
+  expect(restored.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(60);
+  expect(restored.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(60);
+});
+
+it('permits a selected preferred rate to become zero when omitted fallback has no positive support', () => {
+  const child = pausedCompetingRates(0, 80, false);
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Stroke Rate'] } }));
+  const stroke = partial.getStream('Stroke Rate');
+
+  if (!isNativeStream(stroke)) throw new Error('Expected native stroke recording');
+  partial.editAndRecalculate!(() => stroke.updateSample!(stroke.getSamples()[0].id, 0));
+  const reopened = EventImporterJSON.getActivityFromJSON(partial.toJSON());
+
+  for (const row of [reopened, ...reopened.getLaps()]) {
+    expect(row.getStat(DataStrokeRateAvg.type)).toBeUndefined();
+    expect(row.getStat(DataStrokeRateMin.type)).toBeUndefined();
+    expect(row.getStat(DataStrokeRateMax.type)?.getValue()).toBe(0);
+  }
+});
+
+it('rebases only a complete retained lap eligibility scope on a precise crop', () => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000);
+
+  child.addLap(new Lap(new Date(3500), new Date(6000), 1, LapTypes.Manual));
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 4000, value: 80, evidence: { interval: { direction: 'starting', durationMs: 1500 } } }]));
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Stroke Rate'] } }));
+
+  partial.cropPrecise!({ start: 3000, end: 7000 });
+  expect(partial.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(80);
+  expect(partial.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(80);
+  const wire = partial.toJSON();
+
+  expect(wire.recording?.strokeRateOmittedSupport?.[0].scope).toBeUndefined();
+  expect(wire.laps[0].strokeRateOmittedSupport?.[0].scope).toMatchObject({ start: 500, end: 3000 });
+  expect(EventImporterJSON.getActivityFromJSON(wire).getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(80);
+  const forged = partial.toJSON();
+  const proof = forged.laps[0].strokeRateOmittedSupport?.[0];
+
+  if (!proof?.scope) throw new Error('Expected retained lap scope');
+  forged.laps[0].strokeRateOmittedSupport = [{ ...proof, scope: { ...proof.scope, support: '0,3000' } }];
+  expect(() => EventImporterJSON.getActivityFromJSON(forged)).toThrow('Invalid native omitted stroke-rate support');
 });

@@ -25,10 +25,27 @@ export interface StrokeRateFieldDependency {
   readonly pending?: true;
 }
 
+/** Eligibility of a genuinely omitted source on one exact summary window.
+ * Retained fields also had a current generated value from that source. */
+export interface StrokeRateOmissionScope {
+  readonly start: number;
+  readonly end: number;
+  readonly support: string;
+  readonly terminal?: true;
+}
+
+export interface OmittedStrokeRateSupport {
+  readonly source: StrokeRateSource;
+  readonly scope?: StrokeRateOmissionScope;
+  readonly fields: readonly string[];
+  readonly retained?: readonly string[];
+}
+
 export const strokeRateFields = [DataStrokeRateMin.type, DataStrokeRateMax.type, DataStrokeRateAvg.type];
 
 const generated = sharedWeakMap<StatsClassInterface, Map<string, GeneratedStat>>('generated-stat-ownership');
 const generating = sharedWeakMap<StatsClassInterface, number>('generated-stat-scope');
+const omittedRateSupport = sharedWeakMap<StatsClassInterface, readonly OmittedStrokeRateSupport[]>('omitted-stroke-rate-support');
 const omittedRateFields = sharedWeakMap<StatsClassInterface, ReadonlyMap<string, StrokeRateFieldDependency>>('omitted-stroke-rate-fields');
 
 export function omittedStrokeRateFields(target: StatsClassInterface): ReadonlyMap<string, StrokeRateFieldDependency> | undefined {
@@ -49,6 +66,20 @@ export function storeOmittedStrokeRateFields(target: StatsClassInterface, fields
 
   if (ordered.size) omittedRateFields.set(target, ordered);
   else omittedRateFields.delete(target);
+}
+
+export function omittedStrokeRateSupport(target: StatsClassInterface): readonly OmittedStrokeRateSupport[] | undefined {
+  return omittedRateSupport.get(target);
+}
+
+export function storeOmittedStrokeRateSupport(target: StatsClassInterface, support: readonly OmittedStrokeRateSupport[] | undefined): void {
+  if (!support?.length && !omittedRateSupport.has(target)) return;
+
+  journalWeakMap(omittedRateSupport, target);
+
+  if (support?.length) omittedRateSupport.set(target, Object.freeze(support.map(item => Object.freeze({ ...item,
+    ...(item.scope && { scope: Object.freeze({ ...item.scope }) }), fields: Object.freeze([...item.fields]), ...(item.retained && { retained: Object.freeze([...item.retained]) }) }))));
+  else omittedRateSupport.delete(target);
 }
 
 /** Existing generators identify their activity/lap/event targets once. Writes then mark their own results. */

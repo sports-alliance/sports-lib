@@ -230,7 +230,7 @@ export function terrainRegenerationPlan(activity: ActivityInterface, streams: re
   if (!terrain || !generated.length) return new Set();
   const active = receiver?.active ?? activeRecordingSegments(activity);
 
-  const distance = terrain.legacyDistance ? { steps: cumulativeSteps(terrain.legacyDistance, active).steps, bounds, geographic: false } :
+  const distance = terrain.legacyDistance ? { ...cumulativeSteps(terrain.legacyDistance, active), bounds, geographic: false } :
     nativeTerrainDistanceRecording(activity, active);
 
   let supported = false;
@@ -248,8 +248,8 @@ export function nativeGradeFromDistance(activity: ActivityInterface, altitude: T
   nativeDistance: NativeDistanceRecording | null, smoothGrade: boolean): Stream[] {
   const bounds = recordingTimeline(activity), active = activeRecordingSegments(activity);
 
-  const distance = altitude.legacyDistance ? { steps: cumulativeSteps(altitude.legacyDistance, active).steps, bounds, geographic: false } :
-    nativeDistance ?? { steps: [], bounds, geographic: false };
+  const distance = altitude.legacyDistance ? { ...cumulativeSteps(altitude.legacyDistance, active), bounds, geographic: false } :
+    nativeDistance ?? { steps: [], bounds, geographic: false, sourceInterval: false };
 
   const { raw, smooth } = terrainGrades(altitude, distance, active, smoothGrade);
   const length = compatibilityGridLength(activity.startDate, activity.endDate);

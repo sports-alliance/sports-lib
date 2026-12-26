@@ -4070,20 +4070,20 @@ export class ActivityUtilities {
     if (!activity.getStat(DataDistance.type)) {
       let distance: number | undefined;
 
-      if (distanceSupport && !distanceSupport.lengthDerived) distance = nativeDistanceWithin(distanceSupport) ?? 0;
-      else if (activity.hasStreamData(DataDistance.type)) {
-        const native = nativeCumulativeDistance(activity, DataDistance.type);
-
-        if (native !== undefined) distance = native;
+      if (distanceSupport && !distanceSupport.lengthDerived) {
+        if (distanceSupport.sourceInterval) distance = nativeDistanceWithin(distanceSupport) ?? 0;
+      } else if (activity.hasStreamData(DataDistance.type)) {
+        if (hasNativeRecording(activity.getStream(DataDistance.type))) distance = nativeCumulativeDistance(activity, DataDistance.type);
         else {
           const distanceData = measurementValues(activity, DataDistance.type);
-          distance = distanceData[distanceData.length - 1] - distanceData[0] || 0;
+
+          if (distanceData.length > 1) distance = distanceData[distanceData.length - 1] - distanceData[0] || 0;
         }
-      } else if (
-        activity.hasStreamData(DataLongitudeDegrees.type) &&
-        activity.hasStreamData(DataLatitudeDegrees.type)
-      ) {
-        distance = this.calculateTotalDistanceForActivity(activity, activity.startDate, activity.endDate);
+      } else if (activity.hasStreamData(DataLongitudeDegrees.type) && activity.hasStreamData(DataLatitudeDegrees.type) &&
+        !hasNativeRecording(activity.getStream(DataLongitudeDegrees.type)) && !hasNativeRecording(activity.getStream(DataLatitudeDegrees.type))) {
+        const positions = measurementPositions(activity, activity.startDate, activity.endDate).filter((position): position is DataPositionInterface => position !== null);
+
+        if (positions.length > 1) distance = this.geoLibAdapter.getDistance(positions);
       }
 
       if (distance !== undefined) activity.addStat(new DataDistance(distance));
@@ -4093,7 +4093,7 @@ export class ActivityUtilities {
       const native = nativeCumulativeDistance(activity, DataGNSSDistance.type);
 
       if (native !== undefined) activity.addStat(new DataGNSSDistance(native));
-      else {
+      else if (!hasNativeRecording(activity.getStream(DataGNSSDistance.type))) {
         const observations = filteredGrid(activity.getStream(DataGNSSDistance.type)).filter(
           (value): value is number => value !== null && Number.isFinite(value)
         );

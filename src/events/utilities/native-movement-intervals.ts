@@ -16,6 +16,12 @@ function continuousRecording(left: Endpoint, right: Endpoint, breaks: readonly N
   return !gap || gap.start > right.time || gap.start === right.time && (gap.end > gap.start || gap.sharedEndpoint === true);
 }
 
+/** Timer exclusions limit active displacement without erasing an original path. */
+function structuralMovementBreaks(original: readonly NativeRecordingBreak[], merged: readonly NativeRecordingBreak[]): readonly NativeRecordingBreak[] {
+  return original.some(gap => gap.inheritedTimerPause || gap.sharedEndpoint) ?
+    mergeRecordingWindows(original.filter(gap => !gap.inheritedTimerPause && !gap.sharedEndpoint)) : merged;
+}
+
 function withinActiveMovement(left: Endpoint, right: Endpoint, active: readonly RecordingWindow[]): boolean {
   const segment = active[firstOverlappingSegment(active, left.time)];
 
@@ -51,6 +57,7 @@ export interface GeographicMovement {
   samples: NativeSampleInput[];
   steps: MovementStep[];
   distance: number;
+  sourceInterval: boolean;
   sections?: GeographicSection[];
   sharedEndpoints: ReadonlySet<number>;
 }
@@ -73,7 +80,8 @@ export function geographicMovement(recording: CoordinateRecording, active: reado
   const sum = new CompensatedSum(), samples: NativeSampleInput[] = [], steps: MovementStep[] = [];
   const sections: GeographicSection[] | undefined = captureSections ? [] : undefined;
   const sharedEndpoints = sharedMovementEndpoints(active, recording.breaks);
-  let previous: Endpoint | undefined, previousConnected = false;
+  const structuralBreaks = structuralMovementBreaks([...(recording.latitudeTiming?.discontinuities ?? []), ...(recording.longitudeTiming?.discontinuities ?? [])], recording.breaks);
+  let previous: Endpoint | undefined, previousConnected = false, sourceInterval = false;
 
   visitCoordinates(recording, point => {
     if (point.time < range.start || point.time > range.end) return;
@@ -86,6 +94,7 @@ export function geographicMovement(recording: CoordinateRecording, active: reado
     }
 
     const connected = previous && continuousMovement(previous, point, active, recording.breaks);
+    sourceInterval ||= !!previous && (connected || continuousRecording(previous, point, structuralBreaks));
     const startsAtSharedEndpoint = connected && previous && sharedEndpoints.has(previous.time);
     let stationaryBefore: true | undefined;
 
@@ -116,7 +125,7 @@ export function geographicMovement(recording: CoordinateRecording, active: reado
     previousConnected = !!connected;
   });
 
-  return { samples, steps, distance: sum.value, sections, sharedEndpoints };
+  return { samples, steps, distance: sum.value, sourceInterval, sections, sharedEndpoints };
 }
 
 /** Re-evaluate displacement on fitted coordinates without modifying the source
@@ -143,12 +152,13 @@ export function selectedGeometry(raw: GeographicMovement, policy: GeographicSmoo
     }
   }
 
-  return { samples, steps, distance: sum.value, sharedEndpoints: raw.sharedEndpoints };
+  return { samples, steps, distance: sum.value, sourceInterval: raw.sourceInterval, sharedEndpoints: raw.sharedEndpoints };
 }
 
 export interface CounterSteps {
   steps: MovementStep[];
   distance: number;
+  sourceInterval: boolean;
   sharedEndpoints: ReadonlySet<number>;
   plateau?: { start: number; end: number; total: number; jumpEnd: number };
   /** Original counter interruptions independent of located timer coverage. */
@@ -157,6 +167,7 @@ export interface CounterSteps {
 
 interface CounterOptions {
   retainSteps?: boolean;
+  range?: RecordingWindow;
   captureSectionStarts?: boolean;
   /** Returning false ends the scan at the first qualifying interval. */
   visitStep?: (left: Endpoint, right: Endpoint) => void | false;
@@ -203,21 +214,20 @@ export function movementEndpoints(source: NativeMovementStream, resolved = resol
 }
 
 export function cumulativeSteps(source: NativeMovementStream, active: readonly RecordingWindow[],
-  { retainSteps = true, captureSectionStarts = false, visitStep, resolved = resolvedMovementSamples(source), lengthOnly = false }: CounterOptions = {}): CounterSteps {
+  { retainSteps = true, range, captureSectionStarts = false, visitStep, resolved = resolvedMovementSamples(source), lengthOnly = false }: CounterOptions = {}): CounterSteps {
   const timing = source.getNativeTimingEvidence(), originalBreaks = timing?.discontinuities ?? [], extents = sourceExtents(timing);
   const breaks = mergeRecordingWindows([...originalBreaks]);
 
   // The receiving altitude support already splits at retained timer gaps. A
   // counter's intrinsic section restarts only on actual recording breaks.
-  const structuralBreaks = captureSectionStarts && originalBreaks.some(gap => gap.inheritedTimerPause || gap.sharedEndpoint) ?
-    mergeRecordingWindows(originalBreaks.filter(gap => !gap.inheritedTimerPause && !gap.sharedEndpoint)) : breaks;
+  const structuralBreaks = structuralMovementBreaks(originalBreaks, breaks);
 
   const points = movementEndpoints(source, resolved, lengthOnly);
   const sharedEndpoints = sharedMovementEndpoints(active, breaks);
 
   const steps: MovementStep[] = [], sum = new CompensatedSum();
   const sectionStarts: number[] | undefined = captureSectionStarts ? [] : undefined;
-  let previous: Endpoint | undefined, first: NativeSample | undefined, positive = 0, continuousRecord = true, previousConnected = false;
+  let previous: Endpoint | undefined, first: NativeSample | undefined, positive = 0, continuousRecord = true, previousConnected = false, sourceInterval = false;
   let firstStep: MovementStep | undefined, lastEnd = 0, lastMeters = 0, stepCount = 0;
 
   for (const point of points) {
@@ -234,6 +244,8 @@ export function cumulativeSteps(source: NativeMovementStream, active: readonly R
     const nondecreasing = previous && sample.value >= previous.sample.value!;
     const sourceConnected = nondecreasing && previous && continuousRecording(previous, point, breaks);
     const connected = sourceConnected && previous && withinActiveMovement(previous, point, active);
+    sourceInterval ||= !!nondecreasing && !!previous && (!range || previous.time >= range.start && point.time <= range.end) &&
+      (sourceConnected || continuousRecording(previous, point, structuralBreaks));
 
     if (sectionStarts && first && !sourceConnected &&
       (structuralBreaks === breaks || !nondecreasing || !previous || !continuousRecording(previous, point, structuralBreaks))) sectionStarts.push(point.time);
@@ -261,7 +273,7 @@ export function cumulativeSteps(source: NativeMovementStream, active: readonly R
   const plateau = continuousRecord && positive === 1 && first?.value === 0 && !first.evidence?.sourceValue && firstStep && !firstStep.calculatedBoundary && firstStep.meters > 0 && stepCount >= 3 && lastMeters === 0 ?
     { start: firstStep.start, end: lastEnd, total: firstStep.meters, jumpEnd: firstStep.end } : undefined;
 
-  return { steps, plateau, distance: sum.value, sharedEndpoints, sectionStarts };
+  return { steps, plateau, distance: sum.value, sourceInterval, sharedEndpoints, sectionStarts };
 }
 
 /** Use the same eligibility as distance and speed without constructing a path. */
@@ -281,6 +293,8 @@ export interface NativeDistanceRecording {
   steps: readonly MovementStep[];
   bounds: RecordingWindow;
   geographic: boolean;
+  /** An eligible original interval exists even if the current timer excludes it. */
+  sourceInterval: boolean;
   /** Original path used for a captured movement profile. */
   pathSource?: 'counter' | 'coordinates';
   sectionStarts?: readonly number[];

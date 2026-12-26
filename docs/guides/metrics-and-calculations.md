@@ -590,7 +590,10 @@ Swim Pace (sec/100m) = 100 / Speed(m/s)
   Legacy one-second array inputs retain their established 0.1 metre geographic displacement calculation. The distance
   adapter's optional precise mode continues to use geolib's ellipsoidal calculation.
 - An activity without a distance summary or distance-producing recording keeps its distance unavailable. Generated
-  event distance requires a known total from every activity. Stationary recordings and reported zeroes remain valid.
+  event distance requires a known total from every activity. Native totals require an eligible original distance
+  interval. Empty, invalid and isolated observations cannot establish one. Omitted fields alone do not interrupt
+  an otherwise valid path. Equal endpoints, a known path wholly excluded by the current timer, and reported zeroes
+  remain valid zero totals.
 - Missing Distance readings remain `null` at their original elapsed timestamps. A recorded zero or repeated distance
   stays a real observation. Unit conversion preserves the same mask. Generic sensor filling does not fill Distance.
 - When recorded speed is absent, native calculated speed uses successive finite, nonnegative cumulative distance endpoints

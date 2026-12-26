@@ -43,19 +43,21 @@ export function nativePositionEndpoints(activity: ActivityInterface): { first?: 
   return { first, last };
 }
 
-export function nativeGeographicDistance(activity: ActivityInterface, range?: RecordingWindow): number | undefined {
+export function nativeGeographicDistance(activity: ActivityInterface, range?: RecordingWindow, requireSourceInterval = false): number | undefined {
   const latitude = nativeMovementStream(activity, DataLatitudeDegrees.type), longitude = nativeMovementStream(activity, DataLongitudeDegrees.type);
 
-  if (!latitude || !longitude) return latitude || longitude ? 0 : undefined;
+  if (!latitude || !longitude) return !requireSourceInterval && (latitude || longitude) ? 0 : undefined;
   const policy = selectedGeographicPolicy(activity), bounds = recordingTimeline(activity);
   const partial = !!range && (range.start > bounds.start || range.end < bounds.end);
   const raw = geographicMovement(coordinateRecording(latitude, longitude), activeRecordingSegments(activity), { range: bounds, retainSteps: partial && policy === 'raw', retainSamples: false, captureSections: policy !== 'raw' });
   const selected = selectedGeometry(raw, policy, partial);
 
+  if (requireSourceInterval && !selected.sourceInterval) return undefined;
+
   return partial ? distanceWithinSteps(selected.steps, range!) ?? 0 : selected.distance;
 }
 
-/** First and last original cumulative observations, independent of the chart. */
+/** Total over eligible cumulative intervals, independent of the chart. */
 export function nativeCumulativeDistance(activity: ActivityInterface, type: string): number | undefined {
   const source = nativeMovementStream(activity, type);
 
@@ -70,13 +72,18 @@ export function nativeCumulativeDistance(activity: ActivityInterface, type: stri
   if (type === DataDistance.type && counterMovementSource(activity) === 'geographic') {
     const recording = nativeDistanceRecording(activity);
 
-    return recording ? nativeDistanceWithin(recording) ?? 0 : 0;
+    return recording?.sourceInterval ? nativeDistanceWithin(recording) ?? 0 : undefined;
   }
 
   if (!lengthDerived) {
-    const distance = cumulativeSteps(source, activeRecordingSegments(activity), { retainSteps: false }).distance;
+    const counter = cumulativeSteps(source, activeRecordingSegments(activity), { retainSteps: false, range: recordingTimeline(activity) });
+    let distance = counter.sourceInterval ? counter.distance : undefined;
 
-    return geographic ? Math.round(distance * 100) / 100 : distance;
+    // A generated geographic counter may split every step at located pauses.
+    // The retained original coordinates can still establish a path excluded by the timer.
+    if (distance === undefined && geographic) distance = nativeGeographicDistance(activity, undefined, true);
+
+    return distance !== undefined && geographic ? Math.round(distance * 100) / 100 : distance;
   }
 
   const range = recordingTimeline(activity);
@@ -310,7 +317,7 @@ export function nativeTerrainDistanceRecording(activity: ActivityInterface, acti
   const raw = geographicMovement(coordinateRecording(latitude, longitude), active, { range: bounds, retainSamples: false, captureSections: policy !== 'raw' });
   const { steps } = selectedGeometry(raw, policy, true);
 
-  return steps.length ? { steps, bounds, geographic: true } : null;
+  return steps.length ? { steps, bounds, geographic: true, sourceInterval: true } : null;
 }
 
 /** Retain ordered credible cumulative intervals for missing activity/lap totals. */
@@ -323,10 +330,9 @@ export function nativeDistanceRecording(activity: ActivityInterface, active: rea
   const { retainedDistance } = nativeMovementSources(activity, inputs);
 
   if (retainedDistance === 'gnss' && gnss) {
-    const { steps } = cumulativeSteps(gnss, active);
+    const { steps, sourceInterval } = cumulativeSteps(gnss, active, { range: bounds });
 
-    // A known geographic recording can be entirely outside current active support.
-    return { steps, bounds, geographic: true };
+    return { steps, bounds, geographic: true, sourceInterval };
   }
 
   if (retainedDistance === 'fallback-speed') {
@@ -335,21 +341,21 @@ export function nativeDistanceRecording(activity: ActivityInterface, active: rea
     const steps = recording?.timing.intervals.map(({ start, end, sample, run }, index, intervals) => ({ start, end, id: sample.id,
       meters: sample.value! * secondsFromMilliseconds(shiftRecordingTime(end, -start)), breakBefore: index > 0 && run !== intervals[index - 1].run }));
 
-    return steps?.length ? { steps, bounds, geographic: true } : null;
+    return steps?.length ? { steps, bounds, geographic: true, sourceInterval: true } : null;
   }
 
   if (retainedDistance === 'coordinates' && latitude && longitude) {
     const policy = selectedGeographicPolicy(activity);
     const raw = geographicMovement(coordinateRecording(latitude, longitude), active, { range: bounds, retainSamples: false, captureSections: policy !== 'raw' });
-    const { steps } = selectedGeometry(raw, policy, true);
+    const { steps, sourceInterval } = selectedGeometry(raw, policy, true);
 
-    return steps.length ? { steps, bounds, geographic: true } : null;
+    return { steps, bounds, geographic: true, sourceInterval };
   }
 
   if (retainedDistance !== 'counter' || !distance) return null;
-  const { steps } = cumulativeSteps(distance, lengthDerived ? [bounds] : active, { lengthOnly: lengthDerived });
+  const { steps, sourceInterval } = cumulativeSteps(distance, lengthDerived ? [bounds] : active, { lengthOnly: lengthDerived, range: bounds });
 
-  return steps.length ? { steps, bounds, geographic: ownsGeographicOutput(activity, DataDistance.type), lengthDerived } : null;
+  return { steps, bounds, geographic: ownsGeographicOutput(activity, DataDistance.type), lengthDerived, sourceInterval };
 }
 
 /** Cheap necessary-condition check before an independent full recording
@@ -545,7 +551,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   if (assess && recordedDistance && latitude && longitude) {
     // Assess the uninterrupted original source clock independently of the
     // currently located timer. A timer edit cannot rehabilitate a bad counter.
-    if (whole && (nativeSpeed || captureDistance)) counter = cumulativeSteps(recordedDistance, active, { captureSectionStarts });
+    if (whole && (nativeSpeed || captureDistance)) counter = cumulativeSteps(recordedDistance, active, { captureSectionStarts, range });
 
     const assessment = assessCounterGeometry(recordedDistance, latitude, longitude, range, {
       counter, retainSamples: whole && (needDistance || needGnss), captureSections: whole && policy !== 'raw'
@@ -560,7 +566,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const sources = nativeMovementSources(activity, inputs);
 
   if (sources.rate === 'counter' && recordedDistance && (nativeSpeed || captureDistance && !lengthDerived))
-    counter ??= cumulativeSteps(recordedDistance, active, { captureSectionStarts });
+    counter ??= cumulativeSteps(recordedDistance, active, { captureSectionStarts, range });
 
   const useGeography = sources.rate === 'coordinates';
   const needGeographicSpeed = nativeSpeed && useGeography;
@@ -624,6 +630,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const steps = captureDistance && !lengthDerived ? useGeography ? geometry?.steps : counter?.steps : undefined;
 
   const distance: NativeDistanceRecording | null = steps ? { steps, bounds: range, geographic: useGeography || geographicDistance,
+    sourceInterval: (useGeography ? geometry?.sourceInterval : counter?.sourceInterval) === true,
     pathSource: useGeography ? 'coordinates' : 'counter', sectionStarts: useGeography ? undefined : counter?.sectionStarts } : null;
 
   return { geography: !!latitude || !!longitude, speed: retainSpeed || !!recordedDistance || nativeSpeed && !!geometry, distance, rateSupported };

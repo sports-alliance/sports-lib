@@ -58,6 +58,38 @@ function coordinates(a: Activity, latitude: readonly NativeSampleInput[], longit
   a.addStream(Stream.fromSamples(DataLongitudeDegrees.type, longitude, timing));
 }
 
+it.each(['counter', 'coordinates'])('requires an original distance interval for %s summaries', family => {
+  const cases: { points: NativeSampleInput[]; expected?: number; pause?: boolean }[] = [
+    { points: [] },
+    { points: [{ time: 0, value: null }, { time: 1000, value: null }] },
+    { points: [{ time: 0, value: 5 }] },
+    { points: [{ time: 0, value: 5 }, { time: 1000, value: null, validity: 'invalid' }, { time: 2000, value: 7 }] },
+    { points: [{ time: 0, value: 5 }, { time: 2000, value: 7, evidence: { discontinuityBefore: true } }] },
+    { points: [{ time: 0, value: 5 }, { time: 1000, value: null }, { time: 2000, value: 7 }], expected: 2 },
+    { points: [{ time: 0, value: 5 }, { time: 2000, value: 5 }], expected: 0 },
+    { points: [{ time: 0, value: 5 }, { time: 2000, value: 7 }], expected: 0, pause: true }
+  ];
+
+  for (const { points, expected, pause } of cases) {
+    const a = activity(3000);
+
+    if (family === 'coordinates') coordinates(a, points.map(point => ({ ...point, value: point.value === null ? null : 0 })),
+      points.map(point => ({ ...point, value: point.value === null ? null : longitudeForMeters(point.value) })));
+    else a.addStream(Stream.fromSamples(DataDistance.type, points));
+
+    if (pause) a.setAllEvents([new DataStopEvent(0)]);
+    generate(a);
+    const selected = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+
+    for (const candidate of [a, a.clone(), EventImporterJSON.getActivityFromJSON(a.toJSON()), EventImporterJSON.getActivityFromJSON(a.toJSON(), selected)]) {
+      generate(candidate);
+      expect(candidate.getStat(DataDistance.type)?.getValue()).toBe(expected);
+
+      if (family === 'coordinates') expect(candidate.getStat(DataGNSSDistance.type)?.getValue()).toBe(expected);
+    }
+  }
+});
+
 it.each([1, 4, 100])('keeps 420 m of movement at %s Hz, with native steps and repeated one-second fixes', hz => {
   for (const repeated of [false, true]) {
     const a = activity(120000);
@@ -1905,13 +1937,14 @@ it.each([false, true])('does not refine an unresolved acquisition after clipping
   generate(a);
   expect(a.getStat(DataDistance.type)?.getValue()).toBe(4);
   a.cropPrecise({ start: 0, end: 1200 });
-  expect(a.getStat(DataDistance.type)?.getValue()).toBe(0);
+  // The crop retains no continuous source interval and cannot support a distance total.
+  expect(a.getStat(DataDistance.type)).toBeUndefined();
   const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
 
   if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
   reopened.editAndRecalculate(() => reopened.setAllEvents([new DataStopEvent(.25), new DataStartEvent(.5)]));
   reopened.editAndRecalculate(() => reopened.setAllEvents([]));
-  expect(reopened.getStat(DataDistance.type)?.getValue()).toBe(0);
+  expect(reopened.getStat(DataDistance.type)).toBeUndefined();
 });
 
 it.each(['starting', 'ending'] as const)('uses verified acquisition bounds for explicit %s power, speed and HR intervals through crops', direction => {

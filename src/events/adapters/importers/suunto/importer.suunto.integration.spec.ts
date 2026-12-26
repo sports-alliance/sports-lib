@@ -2,6 +2,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { EventImporterSuuntoJSON } from './importer.suunto.json';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
+import { DataStartEvent } from '../../../../data/data.start-event';
+import { DataStopEvent } from '../../../../data/data.stop-event';
+import { DataStopAllEvent } from '../../../../data/data.stop-all-event';
+import { isNativeStream } from '../../../../streams/stream-views';
 import { DataDistance } from '../../../../data/data.distance';
 import { DataGroundContactTime } from '../../../../data/data.ground-contact-time';
 import { DataGroundContactTimeAvg } from '../../../../data/data.ground-contact-time-avg';
@@ -170,13 +174,59 @@ describe('EventImporterSuuntoJSON Integration', () => {
     const event = await parseSuuntoFile(filePath, new ActivityParsingOptions({ generateUnitStreams: false }));
     const activity = getPrimaryActivityForStreamRegression(event);
     const staminaValues = finiteNumbers(activity.getStreamData(DataStamina.type));
-    const avgStamina = staminaValues.reduce((sum, value) => sum + value, 0) / staminaValues.length;
+    const stream = activity.getStream(DataStamina.type), bounds = activity.getRecordingTimeline?.();
+
+    if (!isNativeStream(stream) || !bounds) throw new Error('Expected native Stamina observations and clock');
+    const timing = stream.getNativeTimingEvidence();
+    expect(timing?.acquisitionClock?.verified).not.toBe(true);
+    const terminal = Math.min(bounds.end, timing?.activityBounds?.end ?? bounds.end);
+
+    // Independently reconstruct the active windows from the located timer
+    // events. This source records timer positions in integral milliseconds.
+    const timers = activity.getAllEvents().filter(event =>
+      [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type].includes(event.getType())).map(event => ({
+      time: event.timestamp === 0 ? bounds.start : event.timestamp * 1000, starts: event.getType() === DataStartEvent.type
+    })).filter(event => event.time >= bounds.start && event.time <= bounds.end).sort((a, b) => a.time - b.time);
+
+    expect(timers.every(event => Number.isInteger(event.time))).toBe(true);
+    const active: { start: number; end: number }[] = [];
+    let start: number | undefined = bounds.start;
+
+    for (const timer of timers) {
+      if (timer.starts) start ??= timer.time;
+      else if (start !== undefined) {
+        if (timer.time > start) active.push({ start, end: timer.time });
+        start = undefined;
+      }
+    }
+
+    if (start !== undefined && bounds.end > start) active.push({ start, end: bounds.end });
+
+    const originalStamina = stream.getSamples().filter(sample => {
+      const { time, value, origin, validity, evidence } = sample;
+      const extent = timing?.recordingSegments?.find(segment => segment.id === evidence?.segmentId);
+      const activePoint = active.some(window => time >= window.start && (time < window.end || time === terminal && time === window.end));
+
+      const unavailable = timing?.discontinuities?.some(gap => {
+        if (gap.originalBounds && (time === gap.start && (gap.originalBounds.start === null || gap.originalBounds.start < time) ||
+          time === gap.end && (gap.originalBounds.end === null || gap.originalBounds.end > time))) return true;
+
+        return gap.end > gap.start && time >= gap.start && time < gap.end && (time !== terminal || time > gap.start);
+      });
+
+      return validity === 'valid' && Number.isFinite(value) && ['recorded', 'unknown', 'edited'].includes(origin) && activePoint &&
+        (!timing?.activityBounds || time >= timing.activityBounds.start && time <= timing.activityBounds.end) &&
+        (!extent || time >= extent.start && time <= extent.end) && !unavailable;
+    }).map(sample => sample.value!);
+
+    const avgStamina = originalStamina.reduce((sum, value) => sum + value, 0) / originalStamina.length;
 
     expect(staminaValues).toHaveLength(3949);
     expect(staminaValues[0]).toBe(100);
     expect(staminaValues[staminaValues.length - 1]).toBe(71);
-    expect(activity.getStat(DataStaminaMin.type)?.getValue()).toBe(Math.min(...staminaValues));
-    expect(activity.getStat(DataStaminaMax.type)?.getValue()).toBe(Math.max(...staminaValues));
+    expect(originalStamina).not.toEqual(staminaValues);
+    expect(activity.getStat(DataStaminaMin.type)?.getValue()).toBe(Math.min(...originalStamina));
+    expect(activity.getStat(DataStaminaMax.type)?.getValue()).toBe(Math.max(...originalStamina));
     expect(activity.getStat(DataStaminaAvg.type)?.getValue()).toBeCloseTo(avgStamina, 10);
     expect(activity.hasStreamData(DataPotentialStamina.type)).toBe(false);
   });

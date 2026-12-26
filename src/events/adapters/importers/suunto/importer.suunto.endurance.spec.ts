@@ -7,6 +7,7 @@ import {
   DataEstimatedSustainableDistanceMin as Minimum,
   EventUtilities
 } from '../../../../index';
+import { isNativeStream } from '../../../../streams/stream-views';
 
 const origin = Date.parse('2026-01-01T10:00:00Z');
 const time = (seconds: number) => new Date(origin + seconds * 1000).toISOString();
@@ -103,7 +104,7 @@ describe('Suunto endurance observations', () => {
     }
   });
 
-  it('derives a missing minimum from canonical one-second samples after ordinary timestamp collisions', async () => {
+  it('derives a missing minimum from original samples after ordinary timestamp collisions', async () => {
     const data = payload();
     delete data.DeviceLog.Windows[0].Window.EnduranceDistance;
     data.DeviceLog.Samples.splice(
@@ -114,7 +115,12 @@ describe('Suunto endurance observations', () => {
     );
     const activity = (await parse(data)).getFirstActivity();
     expect(activity.getStreamData(Distance.type)[1]).toBe(2820);
-    expect(activity.getStat(Minimum.type)?.getValue()).toBe(2820);
+    const stream = activity.getStream(Distance.type);
+
+    if (!isNativeStream(stream)) throw new Error('Expected native endurance observations');
+    expect(stream.getSamples().filter(sample => sample.time === 1400 || sample.time === 1490)
+      .map(sample => [sample.time, sample.value])).toEqual([[1400, 2800], [1490, 2820]]);
+    expect(activity.getStat(Minimum.type)?.getValue()).toBe(2800);
   });
 
   it('derives only a missing sampled minimum without inventing a scope-ending estimate', async () => {

@@ -1290,6 +1290,41 @@ describe('Training Stress Score integration', () => {
     expect(() => EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }))).toThrow('Invalid native rolling pace evidence');
   });
 
+  it.each(['late speed', 'invalid speed', 'late grade'] as const)('checks retained pace tails against known speed support with %s', missing => {
+    const end = 61999;
+
+    const activity = new Activity(new Date(0), new Date(end), ActivityTypes.Running, creator, new ActivityParsingOptions({
+      tss: { enableHeuristicFallbacks: false, overrides: { functionalThresholdPace: 1 } } }));
+
+    const rows = Array.from({ length: 62 }, (_, second) => ({ time: second * 1000, value: missing === 'invalid speed' && second === 2 ? null : 1 }));
+    const gradeStart = missing === 'late grade' ? 3000 : 0;
+    activity.addStream(Stream.fromSamples(DataSpeed.type, missing === 'late speed' ? rows.slice(3) : rows));
+    activity.addStream(Stream.fromSamples(DataGradeSmooth.type, [{ time: gradeStart, value: 10,
+      evidence: { interval: { direction: 'starting', durationMs: end - gradeStart } } }]));
+    activity.recalculate();
+    const score = activity.getStat(DataTrainingStressScore.type)?.getValue();
+    expect(score).toBeDefined();
+    const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type] } }));
+
+    for (const pending of [false, true]) {
+      if (pending) selected.endDate.setTime(end + 1000);
+      const wire = selected.toJSON();
+      expect(wire.recording?.calculationState).toMatchObject({ paceOmittedInputs: [DataGradeSmooth.type],
+        paceRollingTails: [{ start: 3000, end, scheduledEnd: 62000 }] });
+
+      for (const selection of [undefined, new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } })]) {
+        const reopened = EventImporterJSON.getActivityFromJSON(wire, selection);
+        expect(reopened.getStat(DataTrainingStressScore.type)?.getValue()).toBe(score);
+
+        if (missing !== 'late grade') {
+          const forged = selected.toJSON();
+          forged.recording!.calculationState!.paceRollingTails = [{ start: 1000, end: 31999, scheduledEnd: 32000 }];
+          expect(() => EventImporterJSON.getActivityFromJSON(forged, selection)).toThrow('Invalid native rolling pace evidence');
+        }
+      }
+    }
+  });
+
   it('retains the pace input scope when a selected strict recording replaces its parsing options', () => {
     const options = (enabled: boolean) => new ActivityParsingOptions({ tss: { enableHeuristicFallbacks: enabled } });
     const activity = new Activity(new Date(0), new Date(30999), ActivityTypes.Running, creator, options(false));

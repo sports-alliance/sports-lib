@@ -13,7 +13,7 @@ import { DataPower } from '../data/data.power';
 import { DataPowerNormalized } from '../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { powerIntervals } from '../events/utilities/power-intervals';
-import { rollingTailStopsChanged, rollingTailWindows, rollingTimerStopsChanged, type RollingTailWindow } from '../events/utilities/normalized-intervals';
+import { rollingTailsWithinMeasurementSupport, rollingTailStopsChanged, rollingTailWindows, rollingTimerStopsChanged, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { excludeRunningPaceSupport, hasUnresolvedPaceInputs, prepareRunningPaceSupport, runningPaceSupport, runningPaceInputTypes, validPaceRollingTails, type RunningPaceSupport } from '../events/utilities/native-running-pace';
 import { awaitsUnitConversion, replayUnitFromParent, unitConversionParent } from '../events/utilities/activity-unit-streams';
 import type { DataInterface } from '../data/data.interface';
@@ -2197,15 +2197,16 @@ function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalc
 
   if (streams && present.includes(DataSpeed.type) && (summaryOnly || declared !== undefined)) {
     const prepared = prepareRunningPaceSupport(activity, undefined, paceInputRecordings(activity, streams), applied, appliedTimer);
-    const pace = prepared && excludeRunningPaceSupport(prepared);
     const missing = inputs.filter(type => !present.includes(type));
 
-    if (pace && !hasUnresolvedPaceInputs(pace, missing)) {
+    if (prepared && !hasUnresolvedPaceInputs(prepared, missing)) {
+      const pace = excludeRunningPaceSupport(prepared);
       actual = rollingTailWindows(pace.intervals, pace.inheritedStops);
       inputs = pace.inputs;
 
       if (declared && !sameRollingTails(actual, declared)) throw new RangeError('Invalid native rolling pace evidence');
-    }
+    } else if (prepared && declared?.length && !rollingTailsWithinMeasurementSupport(declared, prepared.timing.intervals,
+      inheritedTimerStops(prepared.timing.sourceTiming, prepared.bounds).sort((a, b) => a - b))) throw new RangeError('Invalid native rolling pace evidence');
   }
 
   recordRollingTails(activity, 'pace', declared ?? actual, inputs);

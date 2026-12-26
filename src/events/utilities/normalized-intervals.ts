@@ -2,6 +2,7 @@ import { activeRecordingDurationMs } from '../../activities/active-recording-tim
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import type { NativeMeasurementInterval } from './native-measurement-timing';
+import { rangesWithinRecordingSupport } from './native-measurement-support';
 import type { SampleId } from '../../streams/native-stream';
 
 const WINDOW_MS = 30000;
@@ -128,6 +129,21 @@ function contiguousRunLimit(intervals: readonly NativeMeasurementInterval[], fir
   while (limit < intervals.length && intervals[limit].run === intervals[first].run && intervals[limit].start === intervals[limit - 1].end) limit++;
 
   return limit;
+}
+
+/** A missing input may subdivide a known measurement run, but cannot supply
+ * measurements across its gaps or unblock a permanent source stop. */
+export function rollingTailsWithinMeasurementSupport(tails: readonly RollingTailWindow[], intervals: readonly NativeMeasurementInterval[],
+  inheritedStops: readonly number[]): boolean {
+  const support: RecordingWindow[] = [];
+
+  for (let first = 0; first < intervals.length;) {
+    const limit = contiguousRunLimit(intervals, first);
+    support.push({ start: intervals[first].start, end: intervals[limit - 1].end });
+    first = limit;
+  }
+
+  return rangesWithinRecordingSupport(tails, support) && unblockedRollingTails(tails, inheritedStops).length === tails.length;
 }
 
 function nextRollingBoundary(start: number, end: number): number {

@@ -7,15 +7,15 @@ import { DataPower } from '../../data/data.power';
 import { DataPowerAvg } from '../../data/data.power-avg';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
-import { DataTimerTime } from '../../data/data.timer-time';
 import { DataWeight } from '../../data/data.weight';
-import { isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { millisecondsFromSeconds } from '../../streams/recording-clock';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { CompensatedSum } from './compensated-sum';
 import { normalizeIntervals, type RollingNormalization } from './normalized-intervals';
 import { powerIntervals, type PowerIntervals } from './power-intervals';
 import { hasNativeRecording } from '../../streams/stream-views';
+import { eventAggregationDuration } from './tss/scoring-duration';
 
 interface Integral {
   numerator: number;
@@ -87,10 +87,8 @@ function currentIntegral(activity: ActivityInterface, family: string, value: num
 }
 
 /** A reported or historical average has only an estimated active-duration denominator. */
-function durationEstimate(activity: ActivityInterface, value: number): Integral | null {
-  const seconds = (activity.getStat<number>(DataTimerTime.type) ?? activity.getDuration())?.getValue();
-
-  if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0) return null;
+function durationEstimate(value: number, seconds: number | null | undefined): Integral | null {
+  if (seconds === undefined || seconds === null) return null;
   const denominator = millisecondsFromSeconds(seconds);
 
   return { numerator: value * denominator, denominator };
@@ -116,33 +114,58 @@ function historicalIntegral(read: ReadNativePower, value: number, normalized = f
   return rolling.value === value ? { numerator: rolling.fourthSum, denominator: rolling.windowCount } : null;
 }
 
-function meanContribution(activity: ActivityInterface, pending: boolean, read: ReadNativePower, proofs: readonly NativeAggregationEvidence[] | undefined): Integral | null | undefined {
+function meanContribution(activity: ActivityInterface, duration: number | null | undefined, pending: boolean, read: ReadNativePower, proofs: readonly NativeAggregationEvidence[] | undefined): Integral | null | undefined {
   const value = nonnegativeStat(activity, DataPowerAvg.type);
 
   if (value === undefined) return;
 
-  if (pending && isGeneratedStat(activity, DataPowerAvg.type)) return null;
+  if (duration === null || pending && isGeneratedStat(activity, DataPowerAvg.type)) return null;
   let actual = currentIntegral(activity, DataPowerAvg.type, value, proofs);
 
   if (actual === undefined && isGeneratedStat(activity, DataPowerAvg.type)) actual = historicalIntegral(read, value);
 
-  return actual === undefined ? durationEstimate(activity, value) : actual;
+  return actual === undefined ? durationEstimate(value, duration) : actual;
 }
 
-function relativeContribution(activity: ActivityInterface, mean: Integral | null | undefined, pending: boolean): Integral | null | undefined {
+function bodyMass(activity: ActivityInterface): number | undefined {
+  const weight = nonnegativeStat(activity, DataWeight.type);
+
+  return weight !== undefined && weight > 0 ? weight : undefined;
+}
+
+/** Current generated ratio in the established activity-summary precision. */
+export function derivedPowerWattsPerKg(activity: ActivityInterface): number | undefined {
+  const watts = nonnegativeStat(activity, DataPowerAvg.type), weight = bodyMass(activity);
+
+  if (watts === undefined || weight === undefined) return;
+  const value = Math.round(watts / weight * 100) / 100;
+
+  return Number.isFinite(value) ? value : undefined;
+}
+
+/** A generated ratio never becomes independent merely because its parent was withdrawn. */
+export function refreshRelativePowerSummary(activity: ActivityInterface): void {
+  const existing = activity.getStat(DataPowerWattsPerKg.type);
+
+  if (existing && !isGeneratedStat(activity, DataPowerWattsPerKg.type)) return;
+  const value = derivedPowerWattsPerKg(activity);
+
+  if (value === undefined) removeGeneratedStat(activity, DataPowerWattsPerKg.type);
+  else if (existing?.getValue() !== value) activity.addStat(new DataPowerWattsPerKg(value));
+}
+
+function relativeContribution(activity: ActivityInterface, mean: Integral | null | undefined, duration: number | null | undefined, pending: boolean): Integral | null | undefined {
   const ratio = nonnegativeStat(activity, DataPowerWattsPerKg.type);
   const generated = isGeneratedStat(activity, DataPowerWattsPerKg.type);
 
-  if (ratio !== undefined && !generated) return durationEstimate(activity, ratio);
+  if (ratio !== undefined && !generated) return durationEstimate(ratio, duration);
+  const weight = bodyMass(activity);
+
+  if (weight === undefined || mean === undefined) return;
 
   if (pending && generated) return null;
-  const weight = nonnegativeStat(activity, DataWeight.type);
 
-  if (weight !== undefined && weight > 0 && mean !== undefined) {
-    return mean && { numerator: mean.numerator / weight, denominator: mean.denominator };
-  }
-
-  return ratio === undefined ? undefined : durationEstimate(activity, ratio);
+  return mean && { numerator: mean.numerator / weight, denominator: mean.denominator };
 }
 
 function normalizedContribution(activity: ActivityInterface, pending: boolean, read: ReadNativePower, proofs: readonly NativeAggregationEvidence[] | undefined): NormalizedContribution | null | undefined {
@@ -250,9 +273,10 @@ export function aggregateEventPower(activities: readonly ActivityInterface[]) {
       return history;
     };
 
-    const mean = meanContribution(activity, pending.mean, readHistorical, proofs);
+    const duration = activity.getStat(DataPowerAvg.type) || activity.getStat(DataPowerWattsPerKg.type) ? eventAggregationDuration(activity) : undefined;
+    const mean = meanContribution(activity, duration, pending.mean, readHistorical, proofs);
 
-    legs.push({ group: compatiblePowerGroup(activity), mean, relative: relativeContribution(activity, mean, pending.mean), normalized: normalizedContribution(activity, pending.normalized, readHistorical, proofs) });
+    legs.push({ group: compatiblePowerGroup(activity), mean, relative: relativeContribution(activity, mean, duration, pending.mean), normalized: normalizedContribution(activity, pending.normalized, readHistorical, proofs) });
   }
 
   return { mean: aggregateMean(compatibleContributions(legs, leg => leg.mean?.denominator === 0 ? undefined : leg.mean)),

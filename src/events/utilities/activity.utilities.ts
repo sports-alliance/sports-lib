@@ -11,7 +11,7 @@ import { activitySensorFillGrid } from '../../activities/activity-time-grid';
 import { measurementValues, measurementPositions, measurementSamplesByDuration, withOwnedBoundaryStreams } from '../../activities/activity-stream-data';
 import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
 import { powerIntervals, powerCoverageWithin, powerExtremaWithin, type PowerIntervals } from './power-intervals';
-import { aggregateEventPower, recordPowerMeanEvidence, recordNormalizedPowerEvidence } from './power-aggregation';
+import { aggregateEventPower, derivedPowerWattsPerKg, refreshRelativePowerSummary, recordPowerMeanEvidence, recordNormalizedPowerEvidence } from './power-aggregation';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import { DataEvent } from '../../data/data.event';
 import { DataStartEvent } from '../../data/data.start-event';
@@ -1321,7 +1321,7 @@ export class ActivityUtilities {
 
   /** Aggregates child summaries; distance and timer/elapsed/moving totals require finite nonnegative values on every leg.
    * Compatible non-overlapping native power and W/kg use supported measurement integrals; reported leg means
-   * use timer estimates. Native normalized power combines valid rolling-window evidence. Reported-only and mixed
+   * use valid timer estimates. Contradictory timing prevents a power mean. Native normalized power combines valid rolling-window evidence. Reported-only and mixed
    * normalized power use one value per leg. Absent watts do not contribute zeros.
    */
   public static getSummaryStatsForActivities(activities: ActivityInterface[]): DataInterface[] {
@@ -1329,8 +1329,20 @@ export class ActivityUtilities {
     const childSummaries = new Map(activities.map(activity => [activity, activitySummaryStats(activity, activity.type)]));
 
     if (activities.length === 1) {
-      return Array.from(childSummaries.get(activities[0])!.values()).filter(stat =>
+      const child = activities[0];
+
+      const single = Array.from(childSummaries.get(child)!.values()).filter(stat =>
         stat.getType() !== DataDurabilityEvidence.type && stat.getType() !== DataThreeDimensionalStrainEvidence.type);
+
+      if (isGeneratedStat(child, DataPowerWattsPerKg.type)) {
+        const index = single.findIndex(stat => stat.getType() === DataPowerWattsPerKg.type);
+        const value = derivedPowerWattsPerKg(child);
+
+        if (value === undefined) single.splice(index, 1);
+        else if (single[index].getValue() !== value) single[index] = new DataPowerWattsPerKg(value);
+      }
+
+      return single;
     }
 
     const terrainSummaryActivities = activities.filter(
@@ -2580,21 +2592,6 @@ export class ActivityUtilities {
 
   private static toPositiveFiniteNumber(value: number | null | undefined): number | null {
     return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
-  }
-
-  private static resolvePowerWattsPerKg(activity: ActivityInterface): number | null {
-    const existingPowerWattsPerKg = this.getFiniteStatValue(activity, DataPowerWattsPerKg.type);
-    if (existingPowerWattsPerKg !== null && existingPowerWattsPerKg >= 0) {
-      return existingPowerWattsPerKg;
-    }
-
-    const averagePower = this.getFiniteStatValue(activity, DataPowerAvg.type);
-    const weight = this.toPositiveFiniteNumber(this.getFiniteStatValue(activity, DataWeight.type));
-    if (averagePower === null || averagePower < 0 || weight === null) {
-      return null;
-    }
-
-    return this.round(averagePower / weight, 2);
   }
 
   private static getTssOverrideValue(
@@ -4091,12 +4088,7 @@ export class ActivityUtilities {
     recordPowerMeanEvidence(activity, power);
 
     // Power-to-Weight Ratio (W/kg) from average power and body weight
-    if (!activity.getStat(DataPowerWattsPerKg.type)) {
-      const powerWattsPerKg = this.resolvePowerWattsPerKg(activity);
-      if (powerWattsPerKg !== null) {
-        activity.addStat(new DataPowerWattsPerKg(powerWattsPerKg));
-      }
-    }
+    refreshRelativePowerSummary(activity);
 
     // A file-supplied summary wins; calculated NP uses only complete active windows.
     if (!activity.getStat(DataPowerNormalized.type)) this.resolveNormalizedPower(activity, true, power);

@@ -885,14 +885,17 @@ sum of supported measurement durations. Native calculated leg summaries retain t
 exact support in versioned `ActivityCalculationEvidence`. Selecting a subset of streams in native JSON retains this
 calculation evidence. Complete native inputs verify the retained integral and rolling evidence against their original
 power recording at admission, including before selective loading. A reported or historical summary without original measurement support uses its valid active
-`Timer time` as an estimate; legacy `Duration` is used only when no explicit timer statistic exists. Unknown or invalid
-timing on an eligible estimated leg leaves the combined average unavailable. Absent watts and zero-duration estimates
+`Timer time` as an estimate; legacy `Duration` is used only when timer information is genuinely absent. A reconstructed
+crop uses its current clock instead of preserved former-window timing summaries. Invalid or contradictory timing makes
+both measured and estimated power means unavailable; missing timing prevents a duration estimate but does not replace
+an exact native integral. The established one-second file timing rounding allowance is retained. Absent watts and zero-duration estimates
 contribute no weight; a measured zero with positive support is included. For example, 100 W over 30 supported seconds
 of a 120-second leg and 200 W over 60 supported seconds produce 166.67 W.
 
 `PowerWattsPerKg` uses each leg’s independently supplied ratio, including zero, or derives its contribution from
-its power integral and its own positive body mass. Generated event ratios use unrounded contributions. Missing ratio
-and body mass remain unavailable. Incompatible power families and transition legs do not enter these combined power averages and NP. Independent event-level values retain their authority.
+its power integral and its own positive body mass. Generated event ratios use unrounded contributions. A generated
+ratio is refreshed from its current parents and becomes unavailable when either is missing or invalid; it never becomes a
+reported ratio because a parent was removed. Missing ratio and body mass remain unavailable. Incompatible power families and transition legs do not enter these combined power averages and NP. Independent event-level values retain their authority.
 
 For native normalized power, combine the fourth-power sums and valid 30-second rolling-window counts from the
 individual legs, then take the fourth root. Windows never extend across leg boundaries. Reported-only normalized

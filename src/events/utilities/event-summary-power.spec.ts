@@ -3,6 +3,9 @@ import { ActivityTypes } from '../../activities/activity.types';
 import { Creator } from '../../creators/creator';
 import { DataDistance } from '../../data/data.distance';
 import { DataDuration } from '../../data/data.duration';
+import { DataElapsedTime } from '../../data/data.elapsed-time';
+import { fileActiveDuration } from './tss/tss-evaluation';
+import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPowerAvg } from '../../data/data.power-avg';
 import { DataPowerMax } from '../../data/data.power-max';
@@ -74,6 +77,86 @@ it('combines actual native power integrals and rolling windows across independen
     expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBe(205);
     expect(aggregateEventPower(candidate.getActivities()).normalized?.method).toBe('mixed');
     expect(child.getCalculationEvidence?.()?.aggregations?.some(item => item.family === DataPowerAvg.type)).not.toBe(true);
+  }
+});
+
+it('withholds measured and estimated power means for contradictory or rejected timer evidence', () => {
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+
+  for (const timer of [-1, NaN, Infinity, 121.125]) {
+    for (const measured of [true, false]) {
+      const first = nativeLeg(0, 120000, 30000, 100, 50), second = nativeLeg(120000, 60000, 60000, 300, 75);
+
+      if (!measured) first.addStat(new DataPowerAvg(100));
+      first.addStat(new DataTimerTime(timer));
+      first.addStat(new DataElapsedTime(120));
+
+      for (const candidate of [first, EventImporterJSON.getActivityFromJSON(first.toJSON()), EventImporterJSON.getActivityFromJSON(first.toJSON(), selection)]) {
+        expect(aggregateEventPower([candidate, second]).mean).toBeNull();
+        expect(aggregateEventPower([candidate, second]).relative).toBeNull();
+      }
+    }
+  }
+
+  const first = leg(100, 100.5), second = leg(300, 80);
+
+  first.addStat(new DataElapsedTime(100));
+  expect(aggregateEventPower([first, second]).mean).toBeCloseTo((100 * 100.5 + 300 * 80) / 180.5, 10);
+  first.removeStat(DataTimerTime.type);
+  fileActiveDuration.set(first, null);
+  expect(aggregateEventPower([first, second]).mean).toBeNull();
+  expect(aggregateEventPower([EventImporterJSON.getActivityFromJSON(first.toJSON()), second]).mean).toBeNull();
+});
+
+it('uses the reconstructed current timer instead of former-window independent timing', () => {
+  const first = leg(100, 100), second = leg(300, 60);
+
+  first.addStat(new DataElapsedTime(100));
+  first.addStat(new DataDuration(100));
+  ActivityUtilities.cropTime(first, new Date(20000), new Date(80000));
+  expect(first.getTimer()?.getValue()).toBe(100);
+  expect(aggregateEventPower([first, second]).mean).toBe(200);
+  expect(aggregateEventPower([EventImporterJSON.getActivityFromJSON(first.toJSON()), second]).mean).toBe(200);
+});
+
+it('refreshes generated relative power from current parents and preserves independently supplied ratios', () => {
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+  const first = nativeLeg(0, 120000, 60000, 100, 50), second = nativeLeg(120000, 60000, 60000, 300, 75);
+  const wire = first.toJSON();
+
+  for (const child of [first, EventImporterJSON.getActivityFromJSON(wire), EventImporterJSON.getActivityFromJSON(wire, selection)]) {
+    child.addStat(new DataWeight(100));
+    const before = child.toJSON();
+
+    expect(aggregateEventPower([child, second]).relative).toBe(2.5);
+    expect(child.toJSON()).toEqual(before);
+    expect(ActivityUtilities.getSummaryStatsForActivities([child]).find(stat => stat.getType() === DataPowerWattsPerKg.type)?.getValue()).toBe(1);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(child);
+    expect(child.getStat(DataPowerWattsPerKg.type)?.getValue()).toBe(1);
+    expect(isGeneratedStat(child, DataPowerWattsPerKg.type)).toBe(true);
+    child.removeStat(DataWeight.type);
+    expect(child.getStat(DataPowerWattsPerKg.type)).toBeUndefined();
+    expect(aggregateEventPower([child, second]).relative).toBe(4);
+    expect(aggregateEventPower([EventImporterJSON.getActivityFromJSON(child.toJSON()), second]).relative).toBe(4);
+    child.addStat(new DataWeight(50));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(child);
+    expect(child.getStat(DataPowerWattsPerKg.type)?.getValue()).toBe(2);
+    child.addStat(new DataPowerAvg(200));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(child);
+    expect(child.getStat(DataPowerWattsPerKg.type)?.getValue()).toBe(4);
+    child.removeStat(DataPowerAvg.type);
+    expect(child.getStat(DataPowerWattsPerKg.type)).toBeUndefined();
+    expect(aggregateEventPower([child, second]).relative).toBe(4);
+    child.addStat(new DataPowerAvg(200));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(child);
+    child.addStat(new DataWeight(0));
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(child);
+    expect(child.getStat(DataPowerWattsPerKg.type)).toBeUndefined();
+    child.addStat(new DataPowerWattsPerKg(0));
+    child.removeStat(DataWeight.type);
+    ActivityUtilities.generateMissingStreamsAndStatsForActivity(child);
+    expect(child.getStat(DataPowerWattsPerKg.type)?.getValue()).toBe(0);
+    expect(isGeneratedStat(child, DataPowerWattsPerKg.type)).toBe(false);
   }
 });
 

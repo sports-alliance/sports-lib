@@ -11,6 +11,9 @@ import { DataStrokeRate } from '../data/data.stroke-rate';
 import { DataCadence } from '../data/data.cadence';
 import { DataSWOLF25m } from '../data/data.swolf-25m';
 import { DataSWOLF50m } from '../data/data.swolf-50m';
+import { DataPowerAvg } from '../data/data.power-avg';
+import { DataPowerWattsPerKg } from '../data/data.power-watts-per-kg';
+import { DataWeight } from '../data/data.weight';
 import { DynamicDataLoader } from '../data/data.store';
 import { powerBalanceSummaryTypes } from '../streams/stream.derivation.registry';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
@@ -137,6 +140,8 @@ export function retireWithdrawnSummaryDependents(target: StatsClassInterface, ty
   if (!lap && !isGeneratedStat(target, type) && powerBalanceSummaryTypes.includes(type)) {
     for (const opposite of powerBalanceSummaryTypes) if (opposite !== type) removeGeneratedStat(target, opposite);
   }
+
+  if (!lap && (type === DataPowerAvg.type || type === DataWeight.type)) removeGeneratedStat(target, DataPowerWattsPerKg.type);
 
   const rateType = lap ? (target.getStat(DataStrokeRateAvg.type) ?? lapStrokeRateFallback(target))?.getType() : DataStrokeRateAvg.type;
 

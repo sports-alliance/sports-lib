@@ -2,6 +2,7 @@ import { getFitSummaryPowerBalance } from './fit-power-balance';
 import { DataPowerBalanceLeft } from '../../../../data/data.power-balance-left';
 import { DataPowerBalanceRight } from '../../../../data/data.power-balance-right';
 import { rejectedPoolTiming } from './fit-pool-timing';
+import { TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS } from '../../../../duration/timing-validity';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../../../../data/data.training-stress-score-method';
 import { ActivityTypes, ActivityTypesHelper, ActivityTypesMoving } from '../../../../activities/activity.types';
 import { DataDuration } from '../../../../data/data.duration';
@@ -114,7 +115,7 @@ import {
   DataJumpSpeedMin
 } from '../../../../data/data.jump-stats';
 
-export const TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS = 1;
+export { TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS } from '../../../../duration/timing-validity';
 
 const MIN_VALID_VO2_MAX = 10;
 const MAX_VALID_VO2_MAX = 100;

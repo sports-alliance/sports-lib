@@ -1,3 +1,6 @@
+/** One-second source-summary and recording-envelope rounding allowance. */
+export const TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS = 1;
+
 /** Source timing rejected using independent workout chronology, not a duration cap.
  * Rejected source values are retained here; they are not usable elapsed/active time.
  * Absence preserves legacy timing semantics. This is not a numeric metric.

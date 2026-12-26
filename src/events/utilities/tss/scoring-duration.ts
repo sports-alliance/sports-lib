@@ -7,6 +7,7 @@ import { DataDuration } from '../../../data/data.duration';
 import { DataMovingTime } from '../../../data/data.moving-time';
 import { DataPause } from '../../../data/data.pause';
 import { DataTimerTime } from '../../../data/data.timer-time';
+import { TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS } from '../../../duration/timing-validity';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../../activities/active-recording-timeline';
 import { recordingTimeline } from '../../../activities/activity-recording-timeline';
 import type { RecordingWindow } from '../../../streams/recording-transform';
@@ -118,9 +119,37 @@ export function setReconstructedTiming(activity: ActivityInterface, active: numb
   restoreTimingReconstruction(activity, input);
 }
 
+function currentTimingStat(activity: ActivityInterface, type: string): number | undefined {
+  if (historicalTiming(activity)?.some(item => item.type === type && isRetainedLegacyTiming(activity, item))) return;
+
+  return activity.getStat<number>(type)?.getValue();
+}
+
+/** A valid active-duration estimate, undefined for genuinely absent timing and
+ * null for unresolved or contradictory timing. Exact native integrals only
+ * require the absence of contradictory timing; they never use this estimate. */
+export function eventAggregationDuration(activity: ActivityInterface): number | null | undefined {
+  const source = currentFileActiveDuration(activity);
+
+  if (source === null) return null;
+  const reconstructed = hasResolvedTimingReconstruction(activity);
+  const timer = currentTimingStat(activity, DataTimerTime.type);
+  const duration = reconstructed && isGeneratedStat(activity, DataTimerTime.type) ? source : timer ?? source ?? currentTimingStat(activity, DataDuration.type);
+
+  if (duration === undefined) return;
+
+  if (!Number.isFinite(duration) || duration < 0 || !Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate) return null;
+  const clock = recordingTimeline(activity);
+  const span = secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start));
+  const elapsed = isGeneratedStat(activity, DataElapsedTime.type) ? undefined : currentTimingStat(activity, DataElapsedTime.type);
+  const envelope = elapsed !== undefined && Number.isFinite(elapsed) && elapsed >= 0 ? Math.min(span, elapsed) : span;
+
+  return shiftRecordingTime(duration, -envelope) <= TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS ? duration : null;
+}
+
 function finiteStat(activity: ActivityInterface, type: string): number | null {
-  if (isGeneratedStat(activity, type) || historicalTiming(activity)?.some(item => item.type === type && isRetainedLegacyTiming(activity, item))) return null;
-  const value = activity.getStat<number>(type)?.getValue();
+  if (isGeneratedStat(activity, type)) return null;
+  const value = currentTimingStat(activity, type);
 
   return value !== undefined && Number.isFinite(value) ? value : null;
 }

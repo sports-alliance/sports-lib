@@ -179,45 +179,25 @@ describe('EventImporterSuuntoJSON Integration', () => {
     if (!isNativeStream(stream) || !bounds) throw new Error('Expected native Stamina observations and clock');
     const timing = stream.getNativeTimingEvidence();
     expect(timing?.acquisitionClock?.verified).not.toBe(true);
-    const terminal = Math.min(bounds.end, timing?.activityBounds?.end ?? bounds.end);
 
-    // Independently reconstruct the active windows from the located timer
-    // events. This source records timer positions in integral milliseconds.
     const timers = activity.getAllEvents().filter(event =>
-      [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type].includes(event.getType())).map(event => ({
-      time: event.timestamp === 0 ? bounds.start : event.timestamp * 1000, starts: event.getType() === DataStartEvent.type
-    })).filter(event => event.time >= bounds.start && event.time <= bounds.end).sort((a, b) => a.time - b.time);
+      [DataStartEvent.type, DataStopEvent.type, DataStopAllEvent.type].includes(event.getType()));
 
-    expect(timers.every(event => Number.isInteger(event.time))).toBe(true);
-    const active: { start: number; end: number }[] = [];
-    let start: number | undefined = bounds.start;
+    // This fixture has a single trailing pause. All source gaps lie in that pause.
+    expect(timers.map(event => event.getType())).toEqual([DataStopEvent.type]);
+    const stop = timers[0].timestamp * 1000;
+    expect(Number.isInteger(stop)).toBe(true);
+    expect(stop).toBeGreaterThan(bounds.start);
+    expect(stop).toBeLessThan(bounds.end);
+    expect(timing?.activityBounds).toBeUndefined();
+    expect(timing?.recordingSegments?.length ?? 0).toBe(0);
+    expect(timing?.discontinuities?.every(gap => gap.start >= stop)).toBe(true);
 
-    for (const timer of timers) {
-      if (timer.starts) start ??= timer.time;
-      else if (start !== undefined) {
-        if (timer.time > start) active.push({ start, end: timer.time });
-        start = undefined;
-      }
-    }
-
-    if (start !== undefined && bounds.end > start) active.push({ start, end: bounds.end });
-
-    const originalStamina = stream.getSamples().filter(sample => {
-      const { time, value, origin, validity, evidence } = sample;
-      const extent = timing?.recordingSegments?.find(segment => segment.id === evidence?.segmentId);
-      const activePoint = active.some(window => time >= window.start && (time < window.end || time === terminal && time === window.end));
-
-      const unavailable = timing?.discontinuities?.some(gap => {
-        if (gap.originalBounds && (time === gap.start && (gap.originalBounds.start === null || gap.originalBounds.start < time) ||
-          time === gap.end && (gap.originalBounds.end === null || gap.originalBounds.end > time))) return true;
-
-        return gap.end > gap.start && time >= gap.start && time < gap.end && (time !== terminal || time > gap.start);
-      });
-
-      return validity === 'valid' && Number.isFinite(value) && ['recorded', 'unknown', 'edited'].includes(origin) && activePoint &&
-        (!timing?.activityBounds || time >= timing.activityBounds.start && time <= timing.activityBounds.end) &&
-        (!extent || time >= extent.start && time <= extent.end) && !unavailable;
-    }).map(sample => sample.value!);
+    const samples = stream.getSamples();
+    expect(samples.every(sample => sample.time >= bounds.start && sample.time <= bounds.end &&
+      sample.validity === 'valid' && Number.isFinite(sample.value) && ['recorded', 'unknown', 'edited'].includes(sample.origin) &&
+      !sample.evidence?.interval)).toBe(true);
+    const originalStamina = samples.filter(sample => sample.time < stop).map(sample => sample.value!);
 
     const avgStamina = originalStamina.reduce((sum, value) => sum + value, 0) / originalStamina.length;
 

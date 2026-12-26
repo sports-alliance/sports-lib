@@ -597,7 +597,7 @@ export class EventImporterJSON {
     const prior = recording && calculation?.pendingTimerSupport !== undefined ?
       appliedRecordingWindow(calculation.pendingTimerSupport, recording.timeline, calculation.pendingRecordingBounds) : undefined;
 
-    if (context?.confirmedPaceExclusions !== undefined) restoreConfirmedPaceExclusions(activity, context.confirmedPaceExclusions, context.confirmedPaceExclusionWindow, prior);
+    if (context?.confirmedPaceExclusions !== undefined) restoreConfirmedPaceExclusions(activity, context.confirmedPaceExclusions, context.confirmedPaceExclusionWindow, calculation?.pendingRecordingBounds);
     else if (context?.confirmedPaceExclusionWindow !== undefined) throw new RangeError('Invalid native confirmed pace exclusion window');
 
     if (context?.fillTimes !== undefined) restoreImportedFillTimes(activity, context.fillTimes, prior);

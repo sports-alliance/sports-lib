@@ -1,5 +1,5 @@
 import type { ActivityInterface } from './activity.interface';
-import { copyAppliedDateWindow, recordingTimeline, type AppliedRecordingWindow } from './activity-recording-timeline';
+import { copyAppliedDateWindow, recordingTimeline, validateElapsedRecordingWindow, type AppliedRecordingWindow } from './activity-recording-timeline';
 import { addExact, exactDecimal, type ExactDecimal } from '../streams/recording-clock';
 import type { DataEvent } from '../data/data.event';
 import { DataStartEvent } from '../data/data.start-event';
@@ -259,8 +259,9 @@ export function validateAppliedRecordingWindow(key: string, bounds: RecordingWin
   const inside = (time: number) => time >= start && time <= end;
   const stopsAt = new Set(stops);
 
-  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= 1 || end < start ||
-    active.some(section => !inside(section.start) || !inside(section.end) || section.end < end && !stopsAt.has(section.end)) ||
+  validateElapsedRecordingWindow(bounds);
+
+  if (active.some(section => !inside(section.start) || !inside(section.end) || section.end < end && !stopsAt.has(section.end)) ||
     stops.some(time => !inside(time)) || endpoints.some(time => time !== start && time !== end) ||
     end > start && (active[0]?.start ?? end) > start && !stopsAt.has(start)) throw new RangeError('Invalid native applied recording window');
 }

@@ -128,11 +128,12 @@ export function restoreConfirmedPaceExclusions(activity: ActivityInterface, rang
     return !validRange(range, current);
   });
 
-  const window = retained ?? (outside && applied?.dateAssociation ? applied : current);
+  const window = retained ?? (outside && applied ? applied : current);
 
   if (retained !== undefined) {
     requireJSONRecord(retained);
-    requireJSONRecord(retained.dateAssociation);
+
+    if (retained.dateAssociation !== undefined) requireJSONRecord(retained.dateAssociation);
     validateAppliedDateWindow(retained);
 
     if (!ranges.length) throw new RangeError('Invalid native confirmed pace exclusion window');
@@ -478,7 +479,7 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
 
   if (verify && aggregations) validateNativeAggregations(activity, aggregations, verify, bounds);
   const powerCapacityWitness = input.powerCapacityWitness === undefined ? undefined : copyWitness(activity, input.powerCapacityWitness);
-  replace(activity, { ...instructions.get(activity), calculationEvidence: Object.freeze({ aggregations, powerCapacityWitness }) });
+  installAdmittedEvidence(activity, aggregations, powerCapacityWitness);
 }
 
 /** Install only proofs already admitted or calculated by the library. */

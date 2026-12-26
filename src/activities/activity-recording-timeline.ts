@@ -154,8 +154,9 @@ export function retainedPreciseDateWindow(activity: ActivityInterface, pending?:
   }
 }
 
-/** The retained precise clock must project to its own original public Dates. */
+/** Validate elapsed bounds and any supplied original Date association. */
 export function validateAppliedDateWindow(bounds: AppliedRecordingWindow): void {
+  validateElapsedRecordingWindow(bounds);
   const association = bounds.dateAssociation;
 
   if (!association) return;
@@ -163,6 +164,14 @@ export function validateAppliedDateWindow(bounds: AppliedRecordingWindow): void 
 
   if (!Number.isSafeInteger(dateStart) || !Number.isSafeInteger(dateEnd)) throw new RangeError('Invalid native applied recording date association');
   validateTimeline({ startDate: new Date(dateStart), endDate: new Date(dateEnd) }, { start: bounds.start, end: bounds.end, originFractionMs });
+}
+
+/** An elapsed recording begins within its Date-origin millisecond. */
+export function validateElapsedRecordingWindow(bounds: RecordingWindow): void {
+  const { start, end } = bounds;
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= 1 || end < start)
+    throw new RangeError('Invalid native applied recording window');
 }
 
 /** A dormant source clock must have a different Date association and agree

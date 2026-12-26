@@ -365,10 +365,18 @@ it.each(['device', 'historical'] as const)('associates %s evidence before its fi
   expect(extended.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
   extended.setCalculationEvidence(proof);
   expect(EventImporterJSON.getActivityFromJSON(extended.toJSON()).getCalculationEvidence?.()).toEqual(proof);
-  const cleared = activity.clone();
-  cleared.setCalculationEvidence(undefined);
-  cleared.endDate.setTime(30000);
-  expect(cleared.hasStaleCalculations()).toBe(false);
+
+  for (const empty of [undefined, {}, { aggregations: [] }]) {
+    const cleared = activity.clone();
+    cleared.setCalculationEvidence(empty);
+    expect(cleared.getCalculationEvidence()).toBeUndefined();
+    cleared.endDate.setTime(65000);
+    expect(cleared.hasStaleCalculations()).toBe(false);
+    cleared.setCalculationEvidence({ aggregations: [{ ...accepted, numerator: 13000000, denominator: 65000,
+      support: [{ start: 0, end: 65000 }] }] });
+    expect(EventImporterJSON.getActivityFromJSON(cleared.toJSON()).getStat(DataPowerAvg.type)?.getValue()).toBe(200);
+  }
+
   activity.endDate.setTime(30000);
   const pending = activity.toJSON();
 
@@ -423,6 +431,23 @@ it.each(['startDate', 'endDate'] as const)('retains the original confirmed pace 
     expect(activity.hasStaleCalculations?.()).toBe(false);
     expect(activity.getStat('Training Stress Score')?.getValue()).toBe(originalScore);
   }
+
+  const historical = source.toJSON(), prior = historical.recording!.calculationState!;
+
+  if (!Array.isArray(historical.streams)) throw new Error('Expected native recordings');
+  const earlier = historical.streams.find(stream => stream.sourceContext?.confirmedPaceExclusions)?.sourceContext;
+
+  if (!earlier || !prior.pendingRecordingBounds) throw new Error('Expected retained clock');
+  delete earlier.confirmedPaceExclusionWindow;
+  prior.pendingRecordingBounds = { start: prior.pendingRecordingBounds.start, end: prior.pendingRecordingBounds.end };
+  const old = EventImporterJSON.getActivityFromJSON(historical);
+
+  expect(EventImporterJSON.getActivityFromJSON(old.toJSON()).getConfirmedPaceExclusions?.()).toEqual(ranges);
+  expect(old.toJSON().recording?.calculationState?.pendingRecordingBounds?.dateAssociation).toBeUndefined();
+  old.recalculate?.();
+  expect(EventImporterJSON.getActivityFromJSON(old.toJSON()).getConfirmedPaceExclusions?.()).toEqual(ranges);
+  delete prior.pendingRecordingBounds;
+  expect(() => EventImporterJSON.getActivityFromJSON(historical)).toThrow('Invalid native calculation interval');
 
   expect(() => source.setConfirmedPaceExclusions(ranges)).toThrow('Invalid native calculation interval');
   source.recalculate();

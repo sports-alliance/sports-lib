@@ -3,6 +3,8 @@ import { ActivityTypes } from '../../activities/activity.types';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { Creator } from '../../creators/creator';
 import { DataCadenceAvg } from '../../data/data.cadence-avg';
+import { DataActivityTypes } from '../../data/data.activity-types';
+import { DataDeviceNames } from '../../data/data.device-names';
 import { DataDistance } from '../../data/data.distance';
 import { DataDuration } from '../../data/data.duration';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
@@ -132,6 +134,45 @@ it.each([0, 38])('prefers supplied cadence %s over generated stroke rate on nati
     candidate.addStat(new DataCadenceAvg(20));
     EventUtilities.reGenerateStatsForEvent(candidate);
     expect(candidate.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(cadence);
+  }
+});
+
+it.each([DataActivityTypes.type, DataDeviceNames.type])('preserves in-place edits to generated %s arrays across serialization', type => {
+  const event = workout(2);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const array = event.getStat<string[]>(type)!.getValue();
+  const previous = array.slice();
+  const child = event.getFirstActivity();
+
+  if (!(child instanceof Activity)) throw new Error('Expected native activity');
+  const supplied = type === DataActivityTypes.type ? ActivityTypes.Walking : 'Edited device';
+
+  expect(isGeneratedStat(event, type)).toBe(true);
+  expect(() => child.editAndRecalculate(() => {
+    array[0] = supplied;
+    throw new Error('Abort');
+  })).toThrow('Abort');
+  expect(array).toEqual(previous);
+  expect(isGeneratedStat(event, type)).toBe(true);
+  array[0] = supplied;
+  array.push(supplied);
+  const edited = array.slice();
+  const options = new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } });
+
+  for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()), EventImporterJSON.getEventFromJSON(event.toJSON(), options)]) {
+    const activity = candidate.getFirstActivity();
+    activity.type = ActivityTypes.Running;
+    activity.creator.name = 'Revised device';
+    const held = candidate.getStat<string[]>(type);
+
+    EventUtilities.generateStatsForAll(candidate);
+    expect(candidate.getStat(type)).toBe(held);
+    expect(held?.getValue()).toEqual(edited);
+    expect(isGeneratedStat(candidate, type)).toBe(false);
+    candidate.removeStat(type);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat<string[]>(type)?.getValue()[0]).toBe(type === DataActivityTypes.type ? ActivityTypes.Running : 'Revised device');
+    expect(isGeneratedStat(candidate, type)).toBe(true);
   }
 });
 

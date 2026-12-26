@@ -1,3 +1,5 @@
+import { DataActivityTypes } from '../data/data.activity-types';
+import { DataDeviceNames } from '../data/data.device-names';
 import type { DataInterface } from '../data/data.interface';
 import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-curve';
 
@@ -42,10 +44,14 @@ export function matchesCurveValue(stat: DataInterface<unknown>, witness: CurveWi
 }
 
 /** Only mutable, defined structured metric shapes need more than the existing
- * stat reference and value witness. Coordinates retain their exact scalars. */
+ * stat reference and value witness. Coordinates and string arrays retain their exact values. */
 export function captureEventStatValue(stat: DataInterface<unknown>) {
   if (stat.getType() === DataPowerCurve.type) return { kind: 'curve' as const, curve: captureCurveValue(stat) };
   const value = stat.getValue();
+
+  if (Array.isArray(value) && (stat.getType() === DataActivityTypes.type || stat.getType() === DataDeviceNames.type)) {
+    return { kind: 'strings' as const, values: Array.from(value) };
+  }
 
   if (value instanceof Object && 'latitudeDegrees' in value && 'longitudeDegrees' in value) {
     return { kind: 'position' as const, latitude: value.latitudeDegrees, longitude: value.longitudeDegrees };
@@ -55,6 +61,9 @@ export function captureEventStatValue(stat: DataInterface<unknown>) {
 export function matchesEventStatValue(stat: DataInterface<unknown>, witness: NonNullable<ReturnType<typeof captureEventStatValue>>): boolean {
   if (witness.kind === 'curve') return matchesCurveValue(stat, witness.curve);
   const value = stat.getValue();
+
+  if (witness.kind === 'strings') return Array.isArray(value) && value.length === witness.values.length &&
+    witness.values.every((entry, index) => Object.is(value[index], entry));
 
   return value instanceof Object && 'latitudeDegrees' in value && 'longitudeDegrees' in value &&
     Object.is(value.latitudeDegrees, witness.latitude) && Object.is(value.longitudeDegrees, witness.longitude);

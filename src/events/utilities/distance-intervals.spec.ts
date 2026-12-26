@@ -16,6 +16,7 @@ import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { DataJumpEvent } from '../../data/data.jump-event';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
 import { DataPowerWork } from '../../data/data.power-work';
+import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DynamicDataLoader } from '../../data/data.store';
 import { isGeneratedStat } from '../../stats/generated-stat-ownership';
@@ -1940,12 +1941,15 @@ it('does not transfer a detached altitude dependency with an unrelated heart-rat
 });
 
 
-it('rejects malformed pending timer support before reopening detached native rate summaries', () => {
+it.each([false, true])('rejects malformed pending timer support before reopening detached native rate summaries (calculated HR=%s)', calculated => {
   const a = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('synthetic'));
   a.addLap(new Lap(new Date(0), new Date(3000), 1, LapTypes.Manual));
   a.setAllEvents([new DataStopEvent(3), new DataStartEvent(5)]);
   a.addStream(Stream.fromSamples('Cadence', Array.from({ length: 11 }, (_, i) => ({ time: i * 1000, value: i % 2 ? 25 : 50 }))));
   a.addStream(Stream.fromSamples('Heart Rate', Array.from({ length: 11 }, (_, i) => ({ time: i * 1000, value: 120 }))));
+
+  if (!calculated) a.addStat(new DataHeartRateAvg(120));
+
   ActivityUtilities.generateMissingStreamsAndStatsForActivity(a);
   const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } });
   const selected = EventImporterJSON.getActivityFromJSON(a.toJSON(), selection);
@@ -1955,6 +1959,7 @@ it('rejects malformed pending timer support before reopening detached native rat
   const [, ...suffix] = pending.split('|');
 
   expect(pending.startsWith('0,3000;5000,10000')).toBe(true);
+  expect(selected.getCalculationEvidence?.()?.aggregations?.some(item => item.family === DataHeartRateAvg.type) ?? false).toBe(calculated);
   expect(() => EventImporterJSON.getActivityFromJSON(wire).recalculate?.()).toThrow('original Cadence recording');
 
   for (const invalid of ['0,bad', '0,0', '3000,0', '0,3000;2000,5000', '5000,10000;0,3000', '-1,3000', '0,10001', '0,3000;', '0,3e3', '0,Infinity']) {
@@ -1971,7 +1976,9 @@ it('rejects malformed pending timer support before reopening detached native rat
 
   for (const valid of ['0,1000;5000,10000|0|0,1000', '0,1000;5000,10000|0', '0,1000|10000|1000']) {
     wire.recording!.calculationState!.pendingTimerSupport = valid;
-    expect(() => EventImporterJSON.getActivityFromJSON(wire)).not.toThrow();
+
+    if (calculated) expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native heart-rate aggregation duration');
+    else expect(() => EventImporterJSON.getActivityFromJSON(wire)).not.toThrow();
   }
 });
 

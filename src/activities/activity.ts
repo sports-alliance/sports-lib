@@ -12,7 +12,7 @@ import { canonicalRecordingType, nativeActivityStreamJSON } from '../streams/act
 import { NATIVE_JSON_VERSION } from '../streams/recording-json';
 import type { EventJSONOptions } from '../events/event-json-options';
 import { importedSourceEvidenceToJSON } from '../events/utilities/imported-source-evidence';
-import { importedFillTimesToJSON } from '../events/utilities/imported-sensor-fill-times';
+import { importedFillClockLength, importedFillTimesToJSON } from '../events/utilities/imported-sensor-fill-times';
 import { currentFileActiveDuration, timingReconstructionToJSON } from '../events/utilities/tss/scoring-duration';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
 import { ActivityInterface } from './activity.interface';
@@ -45,7 +45,7 @@ import { DataIBI } from '../data/data.ibi';
 import { retireWithdrawnSummaryDependents } from './activity-movement-families';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, pendingAggregationSupport, currentPowerRollingTails, retirePowerBalanceSource, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, pendingAggregationSupport, currentPowerRollingTails, retirePowerBalanceSource, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents, appliedAggregationBounds } from './activity-editing';
 import { currentEdit, assertActivityEditOwner, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -647,8 +647,10 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     if (!legacy) {
       streams.push(...importedSourceEvidenceToJSON(this));
 
-      const fillTimes = importedFillTimesToJSON(this) ?? (preparedDisplay ? {
-        indices: activitySensorFillGrid(this, ActivityUtilities.getDataLength(this.startDate, this.endDate), type => isGeneratedActivityStream(this, type)).filter((index): index is number => index !== null), exclusive: true
+      const fillLength = importedFillClockLength(this, appliedAggregationBounds(this));
+
+      const fillTimes = importedFillTimesToJSON(this, fillLength) ?? (preparedDisplay ? {
+        indices: activitySensorFillGrid(this, ActivityUtilities.getDataLength(this.startDate, this.endDate), type => isGeneratedActivityStream(this, type)).filter((index): index is number => index !== null && index < fillLength), exclusive: true
       } : undefined);
 
       const suuntoHeartRate = suuntoHeartRateSelectionToJSON(this);

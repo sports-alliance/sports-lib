@@ -392,6 +392,59 @@ it('keeps stale native reopening and live recalculation on the same edited sourc
   expect(reopened.getStreamData(DataHeartRate.type)).toEqual(activity.getStreamData(DataHeartRate.type));
 });
 
+it.each(['Heart Rate', 'Cadence', 'Stroke Rate'])('retains the applied fill clock for pending %s Date edits', type => {
+  const activity = new Activity(new Date(0), new Date(10000), type === 'Stroke Rate' ? ActivityTypes.Rowing : ActivityTypes.Cycling, new Creator('Synthetic'));
+  const samples = [0, 2000, 5000, 9000].map((time, index) => ({ time, value: 80 + index }));
+  activity.addStream(Stream.fromSamples(type, samples));
+  activity.recalculate();
+  const proof = activity.getCalculationEvidence();
+
+  const fillClock = (source: ReturnType<Activity['toJSON']>) => {
+    if (!Array.isArray(source.streams)) throw new Error('Expected native streams');
+    const fill = source.streams.find(stream => stream.role === 'source-context')?.sourceContext?.fillTimes;
+
+    if (!fill) throw new Error('Expected retained fill clock');
+
+    return fill;
+  };
+
+  const stable = activity.toJSON();
+  expect(fillClock(stable).indices).toEqual([0, 2, 5, 9]);
+  fillClock(stable).indices.push(11);
+  expect(() => EventImporterJSON.getActivityFromJSON(stable)).toThrow('Invalid native JSON index');
+  activity.endDate.setTime(6000);
+
+  for (const historical of [false, true]) {
+    const wire = activity.toJSON();
+
+    if (historical) delete wire.recording!.calculationState!.pendingRecordingBounds;
+    expect(fillClock(wire).indices).toEqual([0, 2, 5, 9]);
+
+    for (const selection of [undefined, new ActivityParsingOptions({ streams: { includeTypes: [type] } }), new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } })]) {
+      const read = EventImporterJSON.getActivityFromJSON(wire, selection);
+      const again = EventImporterJSON.getActivityFromJSON(read.toJSON(), selection);
+
+      expect(fillClock(read.toJSON()).indices).toEqual([0, 2, 5, 9]);
+      expect(again.getCalculationEvidence?.()).toEqual(proof);
+      expect(again.hasStaleCalculations?.()).toBe(true);
+
+      if (again.hasStreamData(type)) {
+        const stream = again.getStream(type);
+
+        if (!isInternalStream(stream) || !hasNativeRecording(stream)) throw new Error('Expected native sensor');
+        expect(stream.getSamples().map(({ time, value }) => ({ time, value }))).toEqual(samples);
+        again.recalculate?.();
+        const settled = EventImporterJSON.getActivityFromJSON(again.toJSON(), selection);
+        expect(settled.hasStaleCalculations?.()).toBe(false);
+        expect(settled.getCalculationEvidence?.()).toEqual(again.getCalculationEvidence?.());
+      }
+    }
+
+    fillClock(wire).indices.push(11);
+    expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native JSON index');
+  }
+});
+
 it('preserves ordinary structural native occupancy with a later invalid duplicate alongside a calculated cell', () => {
   const native = Stream.fromSamples('Temperature', [{ time: 1000, value: 15 }, { time: 1050, value: null, validity: 'invalid' },
     { time: 3000, value: 19, origin: 'calculated' }]);

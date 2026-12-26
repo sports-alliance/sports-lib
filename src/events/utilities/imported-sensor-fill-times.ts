@@ -1,6 +1,6 @@
 import { shiftRecordingTime } from '../../streams/recording-clock';
-import { compatibilityGridLength } from '../../activities/activity-recording-timeline';
-import type { RecordingTransform } from '../../streams/recording-transform';
+import { compatibilityGridLength, recordingTimeline } from '../../activities/activity-recording-timeline';
+import type { RecordingTransform, RecordingWindow } from '../../streams/recording-transform';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { DataIBI } from '../../data/data.ibi';
@@ -220,20 +220,33 @@ export function hasImportedFillTimes(activity: ActivityInterface): boolean {
   return !!evidence && unchangedRecording(activity, evidence.basis);
 }
 
-export function importedFillTimesToJSON(activity: ActivityInterface): ImportedFillTimesJSON | undefined {
+/** A pending clock may still carry prepared display positions from its applied
+ * recording. Stable recordings remain bounded by their public Date grid. */
+export function importedFillClockLength(activity: ActivityInterface, prior?: RecordingWindow): number {
+  const length = Math.max(0, compatibilityGridLength(activity.startDate, activity.endDate));
+
+  if (!prior) return length;
+  const current = recordingTimeline(activity);
+
+  if (prior.start === current.start && prior.end === current.end) return length;
+
+  return Math.max(length, Math.ceil(prior.end / 1000) + 1);
+}
+
+export function importedFillTimesToJSON(activity: ActivityInterface, length: number): ImportedFillTimesJSON | undefined {
   const evidence = importedSensorFillTimes.get(activity);
 
   if (!evidence || !unchangedRecording(activity, evidence.basis)) return undefined;
-  const result: ImportedFillTimesJSON = { indices: Array.from(evidence.indices), exclusive: evidence.exclusive };
+  const result: ImportedFillTimesJSON = { indices: Array.from(evidence.indices).filter(index => index < length), exclusive: evidence.exclusive };
 
-  if (evidence.independentHeartRateIndices) result.independentHeartRateIndices = Array.from(evidence.independentHeartRateIndices);
+  if (evidence.independentHeartRateIndices) result.independentHeartRateIndices = Array.from(evidence.independentHeartRateIndices).filter(index => index < length);
 
   return result;
 }
 
-export function restoreImportedFillTimes(activity: ActivityInterface, json: ImportedFillTimesJSON): void {
+export function restoreImportedFillTimes(activity: ActivityInterface, json: ImportedFillTimesJSON, prior?: RecordingWindow): void {
   requireJSONRecord(json);
-  const length = Math.max(0, compatibilityGridLength(activity.startDate, activity.endDate));
+  const length = importedFillClockLength(activity, prior);
 
   if (json.exclusive !== true && json.exclusive !== false) throw new RangeError('Invalid native fill clock policy');
 

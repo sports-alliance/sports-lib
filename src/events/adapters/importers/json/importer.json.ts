@@ -8,6 +8,7 @@ import { restorePowerCapacityCurve } from '../../../../activities/activity-power
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
 import { setRecordingTimeline, restoreRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
+import { appliedRecordingWindow } from '../../../../activities/active-recording-timeline';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { restoreGeneratedStatTypes } from '../../../../stats/generated-stat-ownership';
 import { restoreImportedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
@@ -420,7 +421,7 @@ export class EventImporterJSON {
     let sourceContext: StreamJSONInterface['sourceContext'];
     withCalculationPreparation(activity, () => {
       if (native) {
-        const restored = this.restoreNativeActivityStreams(activity, json.streams, selection, !!recording?.powerCapacityCurve);
+        const restored = this.restoreNativeActivityStreams(activity, json.streams, selection, recording);
         nativeMembers = Array.from(restored.revisions.keys());
         revisions = restored.revisions;
         sourceContext = restored.context;
@@ -531,7 +532,7 @@ export class EventImporterJSON {
     return activity;
   }
 
-  private static restoreNativeActivityStreams(activity: ActivityInterface, input: ActivityJSONInterface['streams'], selection: StreamSelection | null, capacityCurve: boolean): NativeStreamHydration {
+  private static restoreNativeActivityStreams(activity: ActivityInterface, input: ActivityJSONInterface['streams'], selection: StreamSelection | null, recording: ActivityJSONInterface['recording']): NativeStreamHydration {
     if (input === undefined) return { revisions: new Map() };
 
     if (!Array.isArray(input)) throw new TypeError('Native activity streams must be an array');
@@ -575,7 +576,7 @@ export class EventImporterJSON {
     const proofSources = generatedAggregationRecordings(context?.calculationEvidence);
 
     for (const stream of primary) {
-      if (selection && !selection.importAllowSet.has(stream.type) && !proofSources.has(stream.type) && !((witness || capacityCurve) && stream.type === DataPower.type)) {
+      if (selection && !selection.importAllowSet.has(stream.type) && !proofSources.has(stream.type) && !((witness || recording?.powerCapacityCurve) && stream.type === DataPower.type)) {
         if (selectedHR && stream.type === DataIBI.type && stream.recording?.kind === 'raw-ibi') {
           const beats = this.getStreamFromJSON(stream);
 
@@ -590,7 +591,14 @@ export class EventImporterJSON {
 
     if (context?.confirmedPaceExclusions !== undefined) storeConfirmedPaceExclusions(activity, context.confirmedPaceExclusions);
 
-    if (context?.fillTimes !== undefined) restoreImportedFillTimes(activity, context.fillTimes);
+    if (context?.fillTimes !== undefined) {
+      const calculation = recording?.calculationState;
+
+      const prior = recording && calculation?.pendingTimerSupport !== undefined ?
+        appliedRecordingWindow(calculation.pendingTimerSupport, recording.timeline, calculation.pendingRecordingBounds) : undefined;
+
+      restoreImportedFillTimes(activity, context.fillTimes, prior);
+    }
 
     if (context?.suuntoHeartRate !== undefined) {
       validateNativeHeartRateSelection(context.suuntoHeartRate, Math.max(0, Math.ceil((+activity.endDate - +activity.startDate) / 1000) + 1));

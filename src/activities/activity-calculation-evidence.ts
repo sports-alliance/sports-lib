@@ -14,12 +14,18 @@ import { journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
 import { DataPower } from '../data/data.power';
 import { DataPowerAvg } from '../data/data.power-avg';
 import { DataPowerNormalized } from '../data/data.power-normalized';
+import { DataCadence } from '../data/data.cadence';
+import { DataCadenceAvg } from '../data/data.cadence-avg';
+import { DataStrokeRate } from '../data/data.stroke-rate';
+import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
+import { ActivityTypesHelper } from './activity.types';
+import { activitySummaryStats, activitySummaryStatSource } from './activity.metric-semantics';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataHeartRateAvg } from '../data/data.heart-rate-avg';
 import { isGeneratedStat } from '../stats/generated-stat-ownership';
 import type { DataPowerCurvePoint } from '../data/data.power-curve';
-import { nativeEnvironmentalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
-import { ENVIRONMENTAL_SUMMARY_POLICIES } from '../events/utilities/stream-summary-policies';
+import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
+import { NATIVE_MEAN_SUMMARY_POLICIES } from '../events/utilities/stream-summary-policies';
 import type { ExactShortPowerAnchors } from '../events/utilities/power-capacity-proof';
 import { validRange, requireRecordingRevision } from './activity-evidence-validation';
 import { calculatePowerCapacityWitness, copyWitness, nativePowerCapacityCurve, replaceCapacityCurve, validateWitnessAssociation, type NativePowerCapacityWitness } from './activity-power-capacity-evidence';
@@ -102,7 +108,7 @@ function nativeAggregationSource(family: string): string | undefined {
 
   if (family === DataHeartRateAvg.type) return DataHeartRate.type;
 
-  return ENVIRONMENTAL_SUMMARY_POLICIES.find(policy => policy.avg?.target.type === family)?.sourceTypes[0];
+  return NATIVE_MEAN_SUMMARY_POLICIES.find(policy => policy.avg?.target.type === family)?.sourceTypes[0];
 }
 
 function validCalculatedAggregation(item: NativeAggregationEvidence): boolean {
@@ -117,12 +123,30 @@ function generatedPowerAggregation(item: NativeAggregationEvidence): boolean {
   return validCalculatedAggregation(item) && (item.family === DataPowerAvg.type || item.family === DataPowerNormalized.type);
 }
 
-function generatedEnvironmentalAggregation(item: NativeAggregationEvidence): boolean {
-  return validCalculatedAggregation(item) && ENVIRONMENTAL_SUMMARY_POLICIES.some(policy => policy.avg?.target.type === item.family);
+function generatedMeanPolicy(item: NativeAggregationEvidence) {
+  return validCalculatedAggregation(item) ? NATIVE_MEAN_SUMMARY_POLICIES.find(policy => policy.avg?.target.type === item.family) : undefined;
 }
 
 function generatedHeartRateAggregation(item: NativeAggregationEvidence): boolean {
   return validCalculatedAggregation(item) && item.family === DataHeartRateAvg.type;
+}
+
+/** When the canonical stroke recording really replaces its cadence-shaped
+ * source, carry the generated mean's original proof through that same rename. */
+export function normalizedRateAggregationEvidence(activity: ActivityInterface, input?: ActivityCalculationEvidence, competingStroke = false): ActivityCalculationEvidence | undefined {
+  if (!ActivityTypesHelper.usesStrokeRate(activity.type) || !Array.isArray(input?.aggregations) || competingStroke || activity.getAllStreams().some(stream => stream.type === DataStrokeRate.type)) return input;
+  const items = input.aggregations, cadence = items.filter(item => item?.family === DataCadenceAvg.type);
+
+  if (cadence.length !== 1 || items.some(item => item?.family === DataStrokeRateAvg.type)) return input;
+  const proof = cadence[0];
+
+  if (!validCalculatedAggregation(proof) || !Array.isArray(proof.recordings) || proof.recordings.length !== 1 || proof.recordings[0]?.type !== DataCadence.type || !isGeneratedStat(activity, DataCadenceAvg.type)) return input;
+  const projected = activitySummaryStats(activity, activity.type).get(DataStrokeRateAvg.type);
+
+  if (!projected || activitySummaryStatSource(activity, DataStrokeRateAvg.type, projected) !== DataCadenceAvg.type) return input;
+
+  return { ...input, aggregations: items.map(item => item === proof ? { ...proof, family: DataStrokeRateAvg.type,
+    recordings: [{ ...proof.recordings[0], type: DataStrokeRate.type }] } : item) };
 }
 
 /** Complete original sources needed to admit generated measurement evidence. */
@@ -220,26 +244,45 @@ function validatePowerAggregations(activity: ActivityInterface, items: readonly 
 
 function validateNativeAggregations(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[], { priorTimer, powerRollingTails }: NativeAggregationVerification): void {
   const power = aggregations.filter(generatedPowerAggregation), heart = aggregations.find(generatedHeartRateAggregation);
-  const environmental = aggregations.filter(generatedEnvironmentalAggregation);
 
-  if (!power.length && !heart && !environmental.length) return;
+  const measured = aggregations.flatMap(item => {
+    const policy = generatedMeanPolicy(item);
+
+    return policy ? [{ item, policy }] : [];
+  });
+
+  if (!power.length && !heart && !measured.length) return;
   const timer = priorTimer === undefined ? { active: activeRecordingSegments(activity), stops: locatedTimerStops(activity), endpoints: [...retainedTimerEndpoints(activity)] } : readAppliedTimerSupport(priorTimer);
 
   validatePowerAggregations(activity, power, timer, powerRollingTails);
 
-  for (const item of environmental) {
-    if (item.weighting === 'measurement-integral' && item.denominator! > activeRecordingDurationMs(timer.active))
-      throw new RangeError('Invalid native environmental aggregation duration');
+  for (const { item, policy } of measured) {
+    const environmental = policy.nativeWeighting === 'midpoint', rounded = policy.avg?.transform === Math.round;
+    const label = environmental ? 'environmental' : 'rate';
+    const integral = { numerator: item.numerator!, denominator: item.denominator!, exact: item.exact };
 
-    const source = nativeAggregationSource(item.family);
-    const stream = activity.getAllStreams().find(stream => stream.type === source);
+    if (item.weighting === 'measurement-integral') {
+      const excessive = rounded ? compareExactDecimals(exactTerms(integral).denominator, activeRecordingDurationMs(timer.active, true)) > 0 :
+        integral.denominator > activeRecordingDurationMs(timer.active);
+
+      if (excessive) throw new RangeError(`Invalid native ${label} aggregation duration`);
+    }
+
+    const stream = activity.getAllStreams().find(stream => stream.type === policy.sourceTypes[0]);
 
     if (!stream) continue;
     const bounds = recordingTimeline(activity);
-    const summary = isNativeStream(stream) && hasNativeRecording(stream) ? nativeEnvironmentalSummary(nativeMeasurementTiming(activity, stream, timer.active, undefined, 'midpoint', false, new Set(timer.endpoints)), bounds, bounds).aggregation : undefined;
+    let summary;
 
-    if (!summary || summary.weighting !== item.weighting || !sameIntegral(summary.integral, { numerator: item.numerator!, denominator: item.denominator! }))
-      throw new RangeError('Native environmental aggregation does not match the original recording support');
+    if (isNativeStream(stream) && hasNativeRecording(stream)) {
+      const timing = nativeMeasurementTiming(activity, stream, timer.active, undefined, policy.nativeWeighting, false, new Set(timer.endpoints));
+
+      summary = environmental ? nativeEnvironmentalSummary(timing, bounds, bounds).aggregation :
+        nativeForwardAggregation(nativeIntervalSummary(timing.intervals, bounds, policy.avg?.isValueValid, rounded, true), rounded);
+    }
+
+    if (!summary || summary.weighting !== item.weighting || !sameIntegral(summary.integral, integral))
+      throw new RangeError(`Native ${label} aggregation does not match the original recording support`);
   }
 
   if (!heart) return;
@@ -288,7 +331,9 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
 
   const support = item.support === undefined ? undefined : copyRanges(item.support, recordingTimeline(activity));
 
-  if (item.exact !== undefined && !generatedHeartRateAggregation(item)) throw new RangeError('Invalid exact native aggregation family');
+  const meanPolicy = generatedMeanPolicy(item);
+
+  if (item.exact !== undefined && !generatedHeartRateAggregation(item) && meanPolicy?.avg?.transform !== Math.round) throw new RangeError('Invalid exact native aggregation family');
   const exact = item.exact === undefined ? undefined : copyExactIntegral(item.exact, numerator, denominator);
 
   if (generatedHeartRateAggregation(item)) {
@@ -302,9 +347,15 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
       throw new RangeError('Invalid native heart-rate aggregation count');
   }
 
-  if (generatedEnvironmentalAggregation(item) && (!['measurement-integral', 'sample-count'].includes(weighting) ||
-    weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES || recordings.length !== 1 ||
-    recordings[0].type !== nativeAggregationSource(family) || support !== undefined)) throw new RangeError('Invalid native environmental aggregation support');
+  if (meanPolicy) {
+    const environmental = meanPolicy.nativeWeighting === 'midpoint';
+    const weights = environmental ? ['measurement-integral', 'sample-count'] : ['measurement-integral'];
+    const positive = exact ? BigInt(exact.numerator) > BigInt(0) : numerator !== null && numerator > 0;
+
+    if (!weights.includes(weighting) || meanPolicy.avg?.isValueValid && !positive || weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES ||
+      recordings.length !== 1 || recordings[0].type !== meanPolicy.sourceTypes[0] || support !== undefined)
+      throw new RangeError(`Invalid native ${environmental ? 'environmental' : 'rate'} aggregation support`);
+  }
 
   if (generatedPowerAggregation(item)) {
     const normalized = family === DataPowerNormalized.type;

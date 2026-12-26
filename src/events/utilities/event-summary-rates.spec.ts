@@ -1,0 +1,205 @@
+import { Activity } from '../../activities/activity';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import { ActivityTypes } from '../../activities/activity.types';
+import { Creator } from '../../creators/creator';
+import { DataCadenceAvg } from '../../data/data.cadence-avg';
+import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
+import { DataVerticalSpeedAvg } from '../../data/data.vertical-speed-avg';
+import { DataStopEvent } from '../../data/data.stop-event';
+import { DataTimerTime } from '../../data/data.timer-time';
+import { Stream } from '../../streams/stream';
+import { isNativeStream } from '../../streams/stream-views';
+import { isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { FileType } from '../adapters/file-type.enum';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { Event } from '../event';
+import { EventUtilities } from './event.utilities';
+
+const selected = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+
+function leg(offset: number, sport: ActivityTypes, field: string, value: number, duration: number) {
+  const activity = new Activity(new Date(offset), new Date(offset + 10000), sport, new Creator('Synthetic'));
+
+  activity.addStat(new DataTimerTime(10));
+  activity.addStream(Stream.fromSamples(field, [{ time: 0, value, evidence: { interval: { direction: 'starting', durationMs: duration } } }]));
+  activity.recalculate();
+
+  return activity;
+}
+
+function eventFor(activities: Activity[]) {
+  const event = new Event('Synthetic', new Date(0), new Date(30000), FileType.FIT);
+
+  event.addActivities(activities);
+  EventUtilities.reGenerateStatsForEvent(event);
+
+  return event;
+}
+
+const rateCases = [
+  ['Cadence', ActivityTypes.Cycling, ActivityTypes.MountainBiking, DataCadenceAvg],
+  ['Stroke Rate', ActivityTypes.Rowing, ActivityTypes.VirtualRowing, DataStrokeRateAvg]
+] as const;
+
+it.each(rateCases)('combines compatible native rate support and excludes transitions (%s)', (field, sport, compatible, Stat) => {
+  const first = leg(0, sport, field, 80, 1000), second = leg(10000, compatible, field, 100, 3000);
+  const transition = leg(20000, ActivityTypes.Transition, field, 222, 7000);
+  const event = eventFor([transition, second, first]);
+
+  for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()), EventImporterJSON.getEventFromJSON(event.toJSON(), selected)]) {
+    const child = candidate.getActivities().find(activity => +activity.startDate === 0)!;
+    const before = child.toJSON();
+
+    expect(child.getCalculationEvidence?.()?.aggregations?.find(item => item.family === Stat.type)).toMatchObject({ numerator: 80000, denominator: 1000 });
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(Stat.type)?.getValue()).toBe(95);
+    expect(candidate.getStat(`Minimum ${field}`)?.getValue()).toBe(80);
+    expect(candidate.getStat(`Maximum ${field}`)?.getValue()).toBe(100);
+    expect(child.toJSON()).toEqual(before);
+    child.addStat(new Stat(80));
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(Stat.type)?.getValue()).toBe(85);
+    expect(child.getCalculationEvidence?.()?.aggregations?.some(item => item.family === Stat.type)).not.toBe(true);
+    candidate.addStat(new Stat(0));
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(Stat.type)?.getValue()).toBe(0);
+    expect(isGeneratedStat(candidate, Stat.type)).toBe(false);
+  }
+
+  expect(eventFor([transition]).getStat(Stat.type)).toBeUndefined();
+  const zero = eventFor([leg(0, sport, field, 0, 1000), leg(10000, compatible, field, 0, 3000)]);
+
+  expect(zero.getStat(Stat.type)).toBeUndefined();
+  expect(zero.getStat(`Minimum ${field}`)).toBeUndefined();
+  expect(zero.getStat(`Maximum ${field}`)?.getValue()).toBe(0);
+});
+
+it('separates incompatible cadence and stroke meanings while retaining eligible sibling fields', () => {
+  const cycle = leg(0, ActivityTypes.Cycling, 'Cadence', 80, 1000);
+  const run = leg(10000, ActivityTypes.Running, 'Cadence', 160, 3000);
+  const running = eventFor([cycle, run]);
+
+  expect(running.getStat(DataCadenceAvg.type)).toBeUndefined();
+  expect(running.getStat('Minimum Cadence')).toBeUndefined();
+  expect(running.getStat('Maximum Cadence')).toBeUndefined();
+  expect(running.getActivities()).toHaveLength(2);
+  running.addStat(new DataCadenceAvg(75));
+  run.removeStat('Maximum Cadence');
+  EventUtilities.reGenerateStatsForEvent(running);
+  expect(running.getStat(DataCadenceAvg.type)?.getValue()).toBe(75);
+  expect(running.getStat('Maximum Cadence')?.getValue()).toBe(80);
+  const trail = leg(20000, ActivityTypes.TrailRunning, 'Cadence', 180, 1000);
+
+  expect(eventFor([run, trail]).getStat(DataCadenceAvg.type)?.getValue()).toBe(165);
+  const swim = leg(0, ActivityTypes.Swimming, 'Stroke Rate', 30, 1000);
+  const row = leg(10000, ActivityTypes.Rowing, 'Stroke Rate', 40, 1000);
+  const paddle = leg(20000, ActivityTypes.Kayaking, 'Stroke Rate', 60, 1000);
+
+  expect(eventFor([swim, row, paddle]).getStat(DataStrokeRateAvg.type)).toBeUndefined();
+  expect(eventFor([cycle, swim]).getStat(DataCadenceAvg.type)?.getValue()).toBe(80);
+  expect(eventFor([cycle, swim]).getStat(DataStrokeRateAvg.type)?.getValue()).toBe(30);
+});
+
+it.each([false, true])('preserves actual cadence proof through the stroke semantic rename (detached=%s)', detached => {
+  const cycle = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000);
+  const stream = cycle.getStream('Cadence');
+
+  if (!isNativeStream(stream) || !stream.updateSample) throw new Error('Expected native cadence');
+
+  if (!detached) cycle.editAndRecalculate(() => stream.updateSample!(stream.getSamples()[0].id, 42));
+
+  const revision = stream.getRecordingRevision(), expected = detached ? 70 : 71;
+  const child = detached ? EventImporterJSON.getActivityFromJSON(cycle.toJSON(), selected) : cycle;
+
+  child.type = ActivityTypes.IndoorRowing;
+  const other = leg(10000, ActivityTypes.Rowing, 'Stroke Rate', 80, 3000);
+  const event = new Event('Synthetic', new Date(0), new Date(20000), FileType.FIT);
+
+  event.addActivities([child, other]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(expected);
+  const full = EventImporterJSON.getEventFromJSON(event.toJSON());
+  const narrow = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+  const again = EventImporterJSON.getEventFromJSON(narrow.toJSON(), selected);
+
+  for (const candidate of [full, narrow, again]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(expected);
+    expect(candidate.getStat(DataCadenceAvg.type)).toBeUndefined();
+    expect(candidate.getFirstActivity().getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataStrokeRateAvg.type)).toMatchObject({ denominator: 1000, recordings: [{ type: 'Stroke Rate', revision }] });
+  }
+
+  child.recalculate?.();
+  expect(child.getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataStrokeRateAvg.type)?.denominator).toBe(1000);
+});
+
+it('keeps signed vertical speed across sports and native selective reopening', () => {
+  const first = leg(0, ActivityTypes.Running, 'Vertical Speed', -3, 1000);
+  const second = leg(10000, ActivityTypes.Cycling, 'Vertical Speed', 1, 3000);
+  const event = eventFor([first, second]);
+
+  for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON(), selected)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataVerticalSpeedAvg.type)?.getValue()).toBe(0);
+    expect(candidate.getStat('Minimum Vertical Speed')?.getValue()).toBe(-3);
+    expect(candidate.getStat('Maximum Vertical Speed')?.getValue()).toBe(1);
+  }
+});
+
+it.each(rateCases)('retains the original proof until an applicable rate edit or rollback (%s)', (field, sport, compatible, Stat) => {
+  const first = leg(0, sport, field, 80, 2000), second = leg(10000, compatible, field, 100, 2000);
+  const event = eventFor([first, second]);
+  const before = first.toJSON(), stream = first.getStream(field);
+
+  if (!isNativeStream(stream) || !stream.updateSample) throw new Error('Expected native rates');
+
+  expect(() => first.editAndRecalculate(() => {
+    stream.updateSample!(stream.getSamples()[0].id, 60);
+    throw new Error('Abort');
+  })).toThrow('Abort');
+  expect(first.toJSON()).toEqual(before);
+  first.getAllEvents().push(new DataStopEvent(1));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(Stat.type)).toBeUndefined();
+  first.getAllEvents().pop();
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(Stat.type)?.getValue()).toBe(90);
+  first.editAndRecalculate(() => stream.updateSample!(stream.getSamples()[0].id, 60));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(Stat.type)?.getValue()).toBe(80);
+  const narrow = EventImporterJSON.getActivityFromJSON(first.toJSON(), selected), retained = narrow.toJSON();
+
+  expect(() => narrow.editAndRecalculate!(() => narrow.setAllEvents([new DataStopEvent(1)]))).toThrow(/original/);
+  expect(narrow.toJSON()).toEqual(retained);
+});
+
+
+it.each(rateCases)('rounds combined rate evidence once on adjacent representable durations (%s)', (field, sport, compatible, Stat) => {
+  for (const [duration, expected] of [[900.0999999999999, 60], [900.1, 61], [900.1000000000001, 61]]) {
+    const first = leg(0, sport, field, 60, 900.1), second = leg(10000, compatible, field, 61, duration);
+    const event = eventFor([second, first]);
+
+    expect(event.getStat(Stat.type)?.getValue()).toBe(expected);
+    const narrow = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+    EventUtilities.reGenerateStatsForEvent(narrow);
+    expect(narrow.getStat(Stat.type)?.getValue()).toBe(expected);
+  }
+});
+
+
+it('keeps independently recorded canonical stroke support when a cadence recording also exists', () => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000);
+
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 0, value: 80, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const other = leg(10000, ActivityTypes.Rowing, 'Stroke Rate', 100, 2000), event = eventFor([child, other]);
+
+  expect(event.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(90);
+  const narrow = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+  EventUtilities.reGenerateStatsForEvent(narrow);
+  expect(narrow.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(90);
+  expect(narrow.getFirstActivity().getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataStrokeRateAvg.type)?.denominator).toBe(2000);
+});

@@ -768,6 +768,8 @@ export type {
  * General event heart rate combines the original guarded pair weights and valid reported-duration estimates,
  * rounds once, and uses eligible observation counts only when no timed contributions exist. Temperature and absolute
  * pressure similarly use their actual midpoint or explicit-interval weights and retain signed or zero measurements.
+ * Cadence and stroke rate use positive supported durations within compatible sport groups, excluding transitions.
+ * Signed vertical speed combines supported intervals across eligible legs.
  *
  * @category Activities and events
  */

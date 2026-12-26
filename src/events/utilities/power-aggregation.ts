@@ -1,5 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
+import { ActivityTypes } from '../../activities/activity.types';
 import { calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
 import { pendingAggregationSupport } from '../../activities/activity-editing';
 import { DataPower } from '../../data/data.power';
@@ -13,6 +13,7 @@ import { combineIntegrals, durationEstimate, type Integral } from './aggregation
 import { normalizeIntervals, type RollingNormalization } from './normalized-intervals';
 import { powerIntervals, type PowerIntervals } from './power-intervals';
 import { hasNativeRecording } from '../../streams/stream-views';
+import { compatibleActivityMeasurementGroup } from '../../activities/activity.metric-semantics';
 import { eventAggregationDuration } from './tss/scoring-duration';
 
 function nonnegativeStat(activity: ActivityInterface, type: string): number | undefined {
@@ -156,16 +157,6 @@ function normalizedContribution(activity: ActivityInterface, pending: boolean, r
   return windows === null ? null : { value, windows };
 }
 
-function compatiblePowerGroup(activity: ActivityInterface): string {
-  const group = ActivityTypesHelper.getActivityGroupForActivityType(activity.type);
-
-  if (group === ActivityTypeGroups.TrailRunningGroup) return ActivityTypeGroups.RunningGroup;
-
-  if (group === ActivityTypeGroups.MountainBikingGroup) return ActivityTypeGroups.CyclingGroup;
-
-  return group;
-}
-
 interface LegPower {
   group: string;
   mean?: Integral | null;
@@ -238,7 +229,7 @@ export function aggregateEventPower(activities: readonly ActivityInterface[]) {
     const duration = activity.getStat(DataPowerAvg.type) || activity.getStat(DataPowerWattsPerKg.type) ? eventAggregationDuration(activity) : undefined;
     const mean = meanContribution(activity, duration, pending.mean, readHistorical, proofs);
 
-    legs.push({ group: compatiblePowerGroup(activity), mean, relative: relativeContribution(activity, mean, duration), normalized: normalizedContribution(activity, pending.normalized, readHistorical, proofs) });
+    legs.push({ group: compatibleActivityMeasurementGroup(activity.type), mean, relative: relativeContribution(activity, mean, duration), normalized: normalizedContribution(activity, pending.normalized, readHistorical, proofs) });
   }
 
   return { mean: aggregateMean(compatibleContributions(legs, leg => leg.mean?.denominator === 0 ? undefined : leg.mean)),

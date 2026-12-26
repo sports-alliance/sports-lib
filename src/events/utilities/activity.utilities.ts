@@ -22,7 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { aggregateEventEnvironment, aggregateEventHeartRate, recordEnvironmentalMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
+import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventRates, eligibleEventRateStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
@@ -69,12 +69,7 @@ import { DataAltitudeAvg } from '../../data/data.altitude-avg';
 import { DataHeartRateMax } from '../../data/data.heart-rate-max';
 import { DataHeartRateMin } from '../../data/data.heart-rate-min';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
-import { DataCadenceMax } from '../../data/data.cadence-max';
-import { DataCadenceMin } from '../../data/data.cadence-min';
-import { DataCadenceAvg } from '../../data/data.cadence-avg';
 import { DataStrokeRate } from '../../data/data.stroke-rate';
-import { DataStrokeRateMax } from '../../data/data.stroke-rate-max';
-import { DataStrokeRateMin } from '../../data/data.stroke-rate-min';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import {
   DataSpeedMax,
@@ -1088,7 +1083,8 @@ export class ActivityUtilities {
     const adjustedWithoutRate = generatedMovement.rateSupported === false && isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
     const timings = nativeSummaryTimings(activity, { active: power?.active ?? heart?.active, adjustedActive: adjustedWithoutRate ? [] : undefined });
     const altitude = needAltitude ? nativeAltitudeProfile(activity, generatedSmoothAltitude, generatedMovement.distance, power?.active ?? heart?.active) : undefined;
-    const activityNative = nativeSummaries(timings, clock, activity);
+    const nativeMeanSources = new Set(activity.getAllStreams().filter(hasNativeRecording).map(stream => stream.type));
+    const activityNative = nativeSummaries(timings, clock, activity, clock, nativeMeanSources);
 
     if (altitude) {
       recordAltitudeSummarySource(activity, altitude.summarySource);
@@ -1327,7 +1323,7 @@ export class ActivityUtilities {
       const child = activities[0];
 
       const single = Array.from(childSummaries.get(child)!.values()).filter(stat =>
-        stat.getType() !== DataDurabilityEvidence.type && stat.getType() !== DataThreeDimensionalStrainEvidence.type);
+        stat.getType() !== DataDurabilityEvidence.type && stat.getType() !== DataThreeDimensionalStrainEvidence.type && eligibleEventRateStat(child, stat.getType()));
 
       if (isGeneratedStat(child, DataPowerWattsPerKg.type)) {
         const index = single.findIndex(stat => stat.getType() === DataPowerWattsPerKg.type);
@@ -1349,8 +1345,6 @@ export class ActivityUtilities {
     let descent = 0;
     let energy = 0;
     let pauseTime = 0;
-    let averageCadence = 0;
-    let averageStrokeRate = 0;
     let averageSpeed = 0;
     let averageGradeAdjustedSpeed = 0;
     let averagePace = 0;
@@ -1368,7 +1362,6 @@ export class ActivityUtilities {
     let averageGrade = 0;
     let hasAverageGrade = false;
     let averageAirPower = 0;
-    let averageVerticalSpeed = 0;
     let averageAltitude = 0;
     let averageLegStiffness = 0;
     let hasAverageLegStiffness = false;
@@ -1448,35 +1441,7 @@ export class ActivityUtilities {
 
     if (power.normalized) stats.push(new DataPowerNormalized(power.normalized.value));
 
-    // Avg Avg Cadence
-    activities.forEach(activity => {
-      const activityAvgCadence = childSummaries.get(activity)!.get(DataCadenceAvg.type);
-
-      if (activityAvgCadence) {
-        // The below will fallback for 0
-        averageCadence = averageCadence
-          ? (averageCadence + <number>activityAvgCadence.getValue()) / 2
-          : <number>activityAvgCadence.getValue();
-      }
-    });
-    if (averageCadence) {
-      stats.push(new DataCadenceAvg(averageCadence));
-    }
-
-    // Avg Avg Stroke Rate
-    activities.forEach(activity => {
-      const activityAvgStrokeRate = childSummaries.get(activity)!.get(DataStrokeRateAvg.type);
-
-      if (activityAvgStrokeRate) {
-        // Preserve the existing event-summary averaging behavior used by cadence.
-        averageStrokeRate = averageStrokeRate
-          ? (averageStrokeRate + <number>activityAvgStrokeRate.getValue()) / 2
-          : <number>activityAvgStrokeRate.getValue();
-      }
-    });
-    if (averageStrokeRate) {
-      stats.push(new DataStrokeRateAvg(averageStrokeRate));
-    }
+    stats.push(...aggregateEventRates(activities, childSummaries));
 
     // Avg Avg Speed
     activities.forEach(activity => {
@@ -1647,18 +1612,6 @@ export class ActivityUtilities {
       stats.push(new DataAirPowerAvg(averageAirPower));
     }
 
-    // Avg Avg Vertical Speed
-    activities.forEach(activity => {
-      const activityAvgVerticalSpeed = activity.getStat(DataVerticalSpeedAvg.type);
-      if (activityAvgVerticalSpeed) {
-        averageVerticalSpeed = averageVerticalSpeed
-          ? (averageVerticalSpeed + <number>activityAvgVerticalSpeed.getValue()) / 2
-          : <number>activityAvgVerticalSpeed.getValue();
-      }
-    });
-    if (averageVerticalSpeed) {
-      stats.push(new DataVerticalSpeedAvg(averageVerticalSpeed));
-    }
 
     // Avg Avg Altitude
     terrainSummaryActivities.forEach(activity => {
@@ -1840,60 +1793,6 @@ export class ActivityUtilities {
       stats.push(new DataSpeedMin(minSpeed));
     }
 
-    // Max Cadence
-    let maxCadence = 0;
-    activities.forEach(activity => {
-      const activityMaxCadence = childSummaries.get(activity)!.get(DataCadenceMax.type);
-
-      if (activityMaxCadence) {
-        maxCadence = Math.max(maxCadence, <number>activityMaxCadence.getValue());
-      }
-    });
-    if (maxCadence) {
-      stats.push(new DataCadenceMax(maxCadence));
-    }
-
-    // Min Cadence
-    let minCadence: number | null = null;
-    activities.forEach(activity => {
-      const activityMinCadence = childSummaries.get(activity)!.get(DataCadenceMin.type);
-
-      if (activityMinCadence) {
-        const val = <number>activityMinCadence.getValue();
-        minCadence = minCadence === null ? val : Math.min(minCadence, val);
-      }
-    });
-    if (minCadence !== null) {
-      stats.push(new DataCadenceMin(minCadence));
-    }
-
-    // Max Stroke Rate
-    let maxStrokeRate = 0;
-    activities.forEach(activity => {
-      const activityMaxStrokeRate = childSummaries.get(activity)!.get(DataStrokeRateMax.type);
-
-      if (activityMaxStrokeRate) {
-        maxStrokeRate = Math.max(maxStrokeRate, <number>activityMaxStrokeRate.getValue());
-      }
-    });
-    if (maxStrokeRate) {
-      stats.push(new DataStrokeRateMax(maxStrokeRate));
-    }
-
-    // Min Stroke Rate
-    let minStrokeRate: number | null = null;
-    activities.forEach(activity => {
-      const activityMinStrokeRate = childSummaries.get(activity)!.get(DataStrokeRateMin.type);
-
-      if (activityMinStrokeRate) {
-        const val = <number>activityMinStrokeRate.getValue();
-        minStrokeRate = minStrokeRate === null ? val : Math.min(minStrokeRate, val);
-      }
-    });
-    if (minStrokeRate !== null) {
-      stats.push(new DataStrokeRateMin(minStrokeRate));
-    }
-
     // Max Altitude
     let maxAltitude = -Infinity;
     terrainSummaryActivities.forEach(activity => {
@@ -1942,29 +1841,6 @@ export class ActivityUtilities {
       stats.push(new DataAirPowerMin(minAirPower));
     }
 
-    // Max Vertical Speed
-    let maxVerticalSpeed = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxVerticalSpeed = activity.getStat(DataVerticalSpeedMax.type);
-      if (activityMaxVerticalSpeed) {
-        maxVerticalSpeed = Math.max(maxVerticalSpeed, <number>activityMaxVerticalSpeed.getValue());
-      }
-    });
-    if (maxVerticalSpeed !== -Infinity) {
-      stats.push(new DataVerticalSpeedMax(maxVerticalSpeed));
-    }
-
-    // Min Vertical Speed
-    let minVerticalSpeed = Infinity;
-    activities.forEach(activity => {
-      const activityMinVerticalSpeed = activity.getStat(DataVerticalSpeedMin.type);
-      if (activityMinVerticalSpeed) {
-        minVerticalSpeed = Math.min(minVerticalSpeed, <number>activityMinVerticalSpeed.getValue());
-      }
-    });
-    if (minVerticalSpeed !== Infinity) {
-      stats.push(new DataVerticalSpeedMin(minVerticalSpeed));
-    }
 
     // Max Ground Contact Time
     let maxGroundContactTime = -Infinity;
@@ -3909,7 +3785,7 @@ export class ActivityUtilities {
     });
 
     recordHeartRateMeanEvidence(activity, heart, hrSummary?.aggregation);
-    recordEnvironmentalMeanEvidence(activity, native);
+    recordNativeMeanEvidence(activity, native);
 
     // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.
     if (!activity.getStat(DataDistance.type)) {

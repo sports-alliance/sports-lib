@@ -18,7 +18,7 @@ import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
 import { StatsClassInterface } from '../stats/stats.class.interface';
 import { forgetGeneratedStat, isGeneratedStat, markGeneratedStat } from '../stats/generated-stat-ownership';
-import { ActivityTypes, ActivityTypesHelper } from './activity.types';
+import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from './activity.types';
 
 type NumericDataConstructor = {
   new (value: number): DataInterface<number>;
@@ -101,6 +101,24 @@ export function activitySummaryStats(target: StatsClassInterface, activityType: 
   }
 
   return projected;
+}
+
+/** Canonical running and cycling subgroups share the same measurement meaning. */
+export function compatibleActivityMeasurementGroup(type: ActivityTypes): string {
+  const group = ActivityTypesHelper.getActivityGroupForActivityType(type);
+
+  if (group === ActivityTypeGroups.TrailRunningGroup) return ActivityTypeGroups.RunningGroup;
+
+  if (group === ActivityTypeGroups.MountainBikingGroup) return ActivityTypeGroups.CyclingGroup;
+
+  return group;
+}
+
+/** Resolve ownership of a projected semantic field from its actual child stat. */
+export function activitySummaryStatSource(target: StatsClassInterface, type: string, stat: DataInterface): string {
+  if (stat === target.getStat(type)) return type;
+
+  return CADENCE_TO_STROKE_RATE_STATS.find(mapping => mapping.target.type === type)?.source.type ?? type;
 }
 
 /**

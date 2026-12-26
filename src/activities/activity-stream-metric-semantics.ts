@@ -1,5 +1,6 @@
 import type { ActivityInterface } from './activity.interface';
 import { ActivityTypesHelper } from './activity.types';
+import { calculationEvidence, normalizedRateAggregationEvidence, storeCalculationEvidence } from './activity-calculation-evidence';
 import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { replaceStreamAttachment } from '../streams/recording-edits';
@@ -30,6 +31,7 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
     return;
   }
 
+  const evidence = calculationEvidence(activity), normalizedEvidence = normalizedRateAggregationEvidence(activity, evidence);
   const cadenceStream = activity.getAllStreams().find(stream => stream.type === DataCadence.type);
   const strokeRateStream = activity.getAllStreams().find(stream => stream.type === DataStrokeRate.type);
 
@@ -52,4 +54,6 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
     .getLaps()
     .filter(lap => +lap.startDate >= +activity.startDate)
     .forEach(lap => normalizeActivityMetricSemanticsForStats(lap, [activity.type]));
+
+  if (normalizedEvidence !== evidence) storeCalculationEvidence(activity, normalizedEvidence);
 }

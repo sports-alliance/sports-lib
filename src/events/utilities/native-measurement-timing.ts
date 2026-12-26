@@ -555,6 +555,19 @@ export function nativeIntervalSummary(intervals: readonly NativeMeasurementInter
   return { extrema: weighted.extrema, average: weighted.value, roundedAverage, integral };
 }
 
+/** Keep the supported interval denominator and original unrounded mean. Exact
+ * decimal terms are retained for families whose final rounding needs them. */
+export function nativeForwardAggregation(summary: ReturnType<typeof nativeIntervalSummary>, rounded: boolean): NativeMeanIntegral | undefined {
+  const { integral, average } = summary;
+
+  if (!integral || average === null) return;
+
+  if (rounded) return { integral, weighting: 'measurement-integral' };
+  const { numerator, denominator } = integral;
+
+  return { integral: { numerator: numerator / denominator === average ? numerator : average * denominator, denominator }, weighting: 'measurement-integral' };
+}
+
 function supportedObservation(timing: NativeMeasurementTiming, point: TimingPoint, bounds: RecordingWindow): boolean {
   return timing.pointAvailable?.(point) ?? activeObservation(point.time, timing.supportSegments, bounds.end);
 }

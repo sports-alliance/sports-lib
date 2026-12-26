@@ -133,7 +133,7 @@ import { measurementSource, nativeTerrainTimings, streamMeasurementTiming } from
 import { activeObservation, firstObservationAtOrAfter } from './native-measurement-support';
 import { missingAltitudeSummarySource, type AltitudeSummarySource } from './native-altitude';
 import type { NativeMeanIntegral } from './aggregation-integrals';
-import { eligibleSummaryObservation, nativeEnvironmentalSummary, nativeExtremaWithin, nativeIntervalSummary, retainedObservationDependency, type NativeMeasurementTiming } from './native-measurement-timing';
+import { eligibleSummaryObservation, nativeEnvironmentalSummary, nativeExtremaWithin, nativeForwardAggregation, nativeIntervalSummary, retainedObservationDependency, type NativeMeasurementTiming } from './native-measurement-timing';
 
 type NumericDataConstructor = { type: string; new (value: number): DataInterface };
 
@@ -334,7 +334,9 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
 const nativeSummaryFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting);
 
 /** The measurement families using the established symmetric environmental clock. */
-export const ENVIRONMENTAL_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'midpoint');
+export const NATIVE_MEAN_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'midpoint' || policy.nativeWeighting === 'forward');
+export const ENVIRONMENTAL_SUMMARY_POLICIES = NATIVE_MEAN_SUMMARY_POLICIES.filter(policy => policy.nativeWeighting === 'midpoint');
+export const RATE_SUMMARY_POLICIES = NATIVE_MEAN_SUMMARY_POLICIES.filter(policy => policy.nativeWeighting === 'forward');
 
 export function streamSummaryTargets(policy: StreamSummaryFamilyPolicy, includeActivity = true): string[] {
   return [...[policy.min, policy.max, policy.avg].flatMap(field => field ? [field.target.type] : []),
@@ -536,15 +538,17 @@ interface NativeStreamSummary {
   aggregation?: NativeMeanIntegral;
 }
 
-export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTiming>, bounds: RecordingWindow, target: StatsClassInterface, range = bounds) {
+export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTiming>, bounds: RecordingWindow, target: StatsClassInterface, range = bounds, nativeMeanSources?: ReadonlySet<string>) {
   return new Map<string, NativeStreamSummary>([...timings].map(([type, timing]) => {
     const policy = STREAM_SUMMARY_FAMILY_POLICIES.find(family => family.sourceTypes.includes(type));
 
     if (policy?.nativeWeighting === 'observations') return [type, nativeObservationSummary(policy, timing, bounds, range)];
 
     if (policy?.nativeWeighting === 'midpoint') return [type, nativeEnvironmentalSummary(timing, bounds, range)];
-    const roundAverage = policy?.avg?.transform === Math.round && !target.getStat(policy.avg.target.type);
-    const mean = nativeIntervalSummary(timing.intervals, range, policy?.avg?.isValueValid, roundAverage);
+    const rounded = policy?.avg?.transform === Math.round;
+    const roundAverage = rounded && !target.getStat(policy.avg!.target.type);
+    const retainIntegral = !!nativeMeanSources?.has(type) && policy?.nativeWeighting === 'forward';
+    const mean = nativeIntervalSummary(timing.intervals, range, policy?.avg?.isValueValid, roundAverage, retainIntegral);
     let extrema = timing.lengthDerived ? nativeIntervalSummary(timing.intervals, range).extrema : nativeExtremaWithin(timing, bounds, range);
     const minimumFilter = policy?.min?.isValueValid;
 
@@ -555,7 +559,7 @@ export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTi
       extrema = [...positive.slice(0, 1), extrema[extrema.length - 1]];
     }
 
-    return [type, { average: mean.average, roundedAverage: mean.roundedAverage, extrema }];
+    return [type, { average: mean.average, roundedAverage: mean.roundedAverage, extrema, aggregation: retainIntegral ? nativeForwardAggregation(mean, rounded) : undefined }];
   }));
 }
 

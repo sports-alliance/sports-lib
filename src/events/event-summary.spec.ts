@@ -6,10 +6,12 @@ import { ActivityTypes } from '../activities/activity.types';
 import { normalizeActivityMetricSemanticsForStats } from '../activities/activity.metric-semantics';
 import { DataDistance } from '../data/data.distance';
 import { DataSpeedAvg } from '../data/data.speed-avg';
-import { DataPaceAvg } from '../data/data.pace-avg';
-import { DataSwimPaceAvg } from '../data/data.swim-pace-avg';
+import { DataSpeedMax } from '../data/data.speed-max';
+import { DataPaceAvg, DataPaceAvgMinutesPerMile } from '../data/data.pace-avg';
+import { DataSwimPaceAvg, DataSwimPaceAvgMinutesPer100Yard } from '../data/data.swim-pace-avg';
 import { DataGradeAdjustedSpeedAvg } from '../data/data.grade-adjusted-speed-avg';
-import { DataGradeAdjustedPaceAvg } from '../data/data.grade-adjusted-pace-avg';
+import { DataGradeAdjustedPaceAvg, DataGradeAdjustedPaceAvgMinutesPerMile } from '../data/data.grade-adjusted-pace-avg';
+import { DataEffortPaceMax, DataEffortPaceMaxMinutesPerMile } from '../data/data.effort-pace-max';
 import { DataActivityTypes } from '../data/data.activity-types';
 import { DataCadenceAvg } from '../data/data.cadence-avg';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
@@ -122,6 +124,60 @@ describe('EventSummary', () => {
     expect(summary.getStat('not present')).toBeUndefined();
     expect(() => summary.getDistance()).toThrow('Value is not boolean or number or string or Date or position');
     expect(() => summary.getStat('FutureMetric')).toThrow("Class type of 'FutureMetric' is not in the store");
+  });
+
+  it('lazily restores explicit native positive-infinite paces and their units', () => {
+    const fields = [DataPaceAvg, DataPaceAvgMinutesPerMile, DataSwimPaceAvg, DataSwimPaceAvgMinutesPer100Yard,
+      DataGradeAdjustedPaceAvg, DataGradeAdjustedPaceAvgMinutesPerMile, DataEffortPaceMax, DataEffortPaceMaxMinutesPerMile];
+
+    const json: EventSummaryJSONInterface = {
+      ...fixture({ [DataSpeedAvg.type]: 4, [DataGradeAdjustedSpeedAvg.type]: 3 }),
+      schemaVersion: 1,
+      nonFiniteStats: [...fields.map(field => ({ type: field.type, value: 'Infinity' as const })), { type: DataSpeedMax.type, value: 'Infinity' }]
+    };
+
+    const full = EventImporterJSON.getEventFromJSON({ ...json, activities: [] });
+    const construct = jest.spyOn(DynamicDataLoader, 'getDataInstanceFromDataType');
+    const summary = EventSummary.fromJSON(json);
+
+    expect(construct).not.toHaveBeenCalled();
+    expect(summary.getStat('Effort Pace Max')?.getValue()).toBe(Infinity);
+    expect(construct).toHaveBeenCalledTimes(1);
+    json.nonFiniteStats!.length = 0;
+    const all = summary.getStats();
+
+    for (const field of fields) {
+      expect(full.getStat(field.type)?.getValue()).toBe(Infinity);
+      expect(summary.getStat(field.type)?.getValue()).toBe(Infinity);
+      expect(all.get(field.type)).toBe(summary.getStat(field.type));
+      expect(summary.getRawStats()[field.type]).toBeUndefined();
+    }
+
+    expect(summary.getStat(DataSpeedMax.type)).toBeUndefined();
+    expect(summary.getRawStats()[DataSpeedMax.type]).toBeUndefined();
+    expect(summary.getStat(DataEffortPaceMax.type)?.getValue()).toBe(Infinity);
+    summary.getStat<number>(DataEffortPaceMax.type)!.setValue(100);
+    expect(summary.getStat('Effort Pace Max')?.getValue()).toBe(100);
+    expect(summary.getRawStats()[DataPaceAvg.type]).toBeUndefined();
+  });
+
+  it('rejects contradictions for native tagged pace but keeps the existing unrelated nonfinite projection', () => {
+    const json: EventSummaryJSONInterface = { ...fixture({ 'Effort Pace Max': 321 }), schemaVersion: 1,
+      nonFiniteStats: [{ type: DataEffortPaceMax.type, value: 'Infinity' }] };
+
+    expect(() => EventSummary.fromJSON(json)).toThrow('Invalid native nonfinite summary evidence');
+    expect(() => EventSummary.fromJSON({ ...fixture(), schemaVersion: 1, nonFiniteStats: [{ type: 'Effort Pace Max', value: 'Infinity' }] }))
+      .toThrow('Invalid native nonfinite summary evidence');
+
+    const absent = EventSummary.fromJSON({ ...fixture({ [DataSpeedAvg.type]: 4 }), schemaVersion: 1,
+      nonFiniteStats: [{ type: DataPaceAvg.type, value: '-Infinity' }, { type: DataDistance.type, value: 'NaN' }] });
+
+    expect(absent.getStat(DataPaceAvg.type)?.getValue()).toBe(250);
+    expect(absent.getDistance()).toBeUndefined();
+    const legacy = EventSummary.fromJSON({ ...fixture({ [DataSpeedAvg.type]: 4 }), nonFiniteStats: json.nonFiniteStats });
+
+    expect(legacy.getStat(DataPaceAvg.type)?.getValue()).toBe(250);
+    expect(legacy.getStat(DataEffortPaceMax.type)).toBeUndefined();
   });
 
   it('derives only requested pace metrics and preserves explicit pace and grade-adjusted semantics', () => {

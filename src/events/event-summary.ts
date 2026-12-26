@@ -8,6 +8,8 @@ import { DataDuration } from '../data/data.duration';
 import type { DataInterface, DefaultDataValue } from '../data/data.interface';
 import type { DataJSONInterface, DataJSONValue } from '../data/data.json.interface';
 import { DataPowerCurve } from '../data/data.power-curve';
+import { DataPace } from '../data/data.pace';
+import { nativeNonFiniteStatEntries } from '../stats/native-stat-metadata';
 import { DynamicDataLoader } from '../data/data.store';
 import { DataStanceTime } from '../data/data.stance-time';
 import { DataStanceTimeBalanceLeft } from '../data/data-stance-time-balance-left';
@@ -57,8 +59,9 @@ function copyValue(value: DataJSONValue): DataJSONValue {
  * EventInterface and deliberately has no persistence/export API.
  *
  * Summary sport semantics use embedded activity types when present, otherwise the persisted
- * Activity Types stat. Aliases, finite-scalar filtering and explicit canonical precedence match
- * native JSON hydration. Invalid metric values and unknown types throw only when requested.
+ * Activity Types stat. Finite canonical summaries and explicitly tagged native positive-infinite
+ * paces take precedence over derived paces. Other nonfinite scalar values are omitted from this
+ * projection. Raw stats remain finite-only; metric constructor errors are deferred until requested.
  * @category Activities and events
  */
 export class EventSummary {
@@ -72,6 +75,7 @@ export class EventSummary {
   private readonly id: string | null;
   private readonly rawStats = new Map<string, DataJSONValue>();
   private readonly stats = new Map<string, DataInterface<unknown>>();
+  private readonly infinitePaces?: ReadonlySet<string>;
   private readonly activityTypes: string[];
   private readonly semanticActivityTypes: string[];
 
@@ -97,6 +101,29 @@ export class EventSummary {
     canonicalStats.forEach(({ value }, type) => {
       this.rawStats.set(LEGACY_INSTANCE_TYPES.get(type) || type, copyValue(value));
     });
+
+    if (json.schemaVersion === 1 && json.nonFiniteStats !== undefined) {
+      let infinitePaces: Set<string> | undefined;
+
+      for (const { type, value } of nativeNonFiniteStatEntries(json)) {
+        if (value !== 'Infinity') continue;
+        let metric: ReturnType<typeof DynamicDataLoader.getDataClassFromDataType>;
+
+        try {
+          metric = DynamicDataLoader.getDataClassFromDataType(type);
+        } catch {
+          continue;
+        }
+
+        if (metric !== DataPace && !(metric.prototype instanceof DataPace)) continue;
+
+        if (metric.type !== type || this.rawStats.has(type)) throw new RangeError('Invalid native nonfinite summary evidence');
+        (infinitePaces ??= new Set()).add(type);
+      }
+
+      this.infinitePaces = infinitePaces;
+    }
+
     if (json.powerCurve && json.powerCurve[DataPowerCurve.type] !== undefined) {
       this.rawStats.set(DataPowerCurve.type, copyValue(json.powerCurve[DataPowerCurve.type]));
     }
@@ -134,8 +161,9 @@ export class EventSummary {
 
   /**
    * Returns one canonical metric, constructing it once on first access. Missing metrics return
-   * undefined; invalid stored metrics retain the loader's constructor error when requested.
-   * Returned metric objects are cached; changing one does not alter the raw-stat snapshot.
+   * undefined unless an eligible pace can be derived. Explicit native positive-infinite
+   * pace tags retain their recorded values. Returned metric objects are cached; changing one
+   * does not alter the raw-stat snapshot.
    */
   getStat<TValue = DefaultDataValue>(type: string): DataInterface<TValue> | undefined {
     type = canonicalType(type);
@@ -145,6 +173,7 @@ export class EventSummary {
     let stat: DataInterface | undefined;
 
     if (this.rawStats.has(type)) stat = DynamicDataLoader.getDataInstanceFromDataType(type, copyValue(this.rawStats.get(type)!));
+    else if (this.infinitePaces?.has(type)) stat = DynamicDataLoader.getDataInstanceFromDataType(type, Infinity);
     else stat = createEventSpeedDerivedStat(this, type, this.semanticActivityTypes);
 
     if (!stat) return undefined;
@@ -163,12 +192,13 @@ export class EventSummary {
   }
 
   /**
-   * Materializes stats in canonical raw-snapshot order, followed by missing speed-derived stats.
+   * Materializes stats in canonical raw-snapshot order, followed by saved positive-infinite
+   * pace metrics and missing speed-derived stats.
    * The returned map is a copy; enumeration order does not depend on earlier lazy reads.
    */
   getStats<TValue = DefaultDataValue>(): Map<string, DataInterface<TValue>> {
     const stats = new Map<string, DataInterface<TValue>>();
-    [...this.rawStats.keys(), ...SPEED_DERIVED_STAT_TYPES].forEach(type => {
+    [...this.rawStats.keys(), ...(this.infinitePaces ?? []), ...SPEED_DERIVED_STAT_TYPES].forEach(type => {
       const stat = this.getStat<TValue>(type);
       if (stat) stats.set(stat.getType(), stat);
     });
@@ -180,7 +210,7 @@ export class EventSummary {
     return Array.from(this.getStats<TValue>().values());
   }
 
-  /** Copies canonical raw stats, after sport semantics and before lazy pace derivation. Not an event export. */
+  /** Copies the finite-only canonical raw stats, after sport semantics and before lazy pace derivation. */
   getRawStats(): DataJSONInterface {
     return Object.fromEntries(Array.from(this.rawStats, ([type, value]) => [type, copyValue(value)]));
   }

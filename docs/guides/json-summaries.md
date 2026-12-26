@@ -32,10 +32,11 @@ Creating a summary copies raw JSON values and canonicalizes their keys without c
 The first `getStat` constructs and caches that metric; aliases return the same cached instance. Missing speed-derived
 pace, swim-pace and grade-adjusted-pace metrics use the legacy hydration rules, with only the requested metric
 and its source dependencies constructed. Native restoration preserves saved summary presence and tagged nonfinite
-values. Missing native pace stays absent until regeneration, while this finite-only summary projection may derive
-a display pace from remaining eligible speed. Consumers needing authoritative recorded summaries can use full
-native restoration. Explicit finite canonical values take precedence over aliases. Null, undefined and non-finite
-scalar summaries are omitted from this raw projection; valid zero values and null gaps inside arrays survive.
+values. The summary reader also honors explicit native positive-infinite pace tags, including mile and yard
+units. Missing native pace stays absent until regeneration, while the summary reader may derive a display pace
+from remaining eligible speed. Explicit finite canonical values take precedence over aliases. Other nonfinite
+scalar values, null and undefined are omitted. Valid zero values and null gaps inside arrays survive. Consumers
+needing authoritative recorded values for every field can use full native restoration.
 
 Sport-specific cadence/stroke-rate and Diving terrain exclusions use embedded activity types when supplied,
 otherwise the persisted `Activity Types` summary stat. This matches applications that normalize separately stored
@@ -47,9 +48,9 @@ affected metric is requested, including during full enumeration. Unrelated metad
 The summary reader does not replace a payload sanitizer for applications that need to report or remove unknown fields.
 
 `getStats` and `getStatsAsArray` explicitly materialize all available metrics in canonical raw-stat order, followed
-by missing speed-derived metrics in rule order. Earlier lazy reads do not change that order. Their containers are
+by saved positive-infinite pace metrics and missing speed-derived metrics in rule order. Earlier lazy reads do not change that order. Their containers are
 copies; metric instances remain cached and mutable like other Sports Lib data instances. `getRawStats` returns a deep copy of the
-canonical raw snapshot, after sport semantics and before additive pace derivation. It is not a native event export.
+finite-only canonical raw snapshot, after sport semantics and before additive pace derivation. It is not a native event export.
 Metric mutations do not change that raw snapshot. Apply user-unit preferences through `DynamicDataLoader` before
 reading display values and units, as with the full event model.
 

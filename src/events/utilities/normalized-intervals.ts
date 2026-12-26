@@ -2,7 +2,7 @@ import { activeRecordingDurationMs } from '../../activities/active-recording-tim
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import type { NativeMeasurementInterval } from './native-measurement-timing';
-import { rangesWithinRecordingSupport } from './native-measurement-support';
+import { firstOverlappingSegment } from './native-measurement-support';
 import type { SampleId } from '../../streams/native-stream';
 
 const WINDOW_MS = 30000;
@@ -94,8 +94,8 @@ function timerBlocksAdjustment(stops: readonly number[], end: number, scheduled:
 /** O1: a small endpoint discrepancy alone is insufficient. Require one
  * independent original observation per credible local period and a consistent
  * rate across the run. Editable timer stops are evaluated separately. */
-function mayShiftFinalWindow(intervals: readonly NativeMeasurementInterval[], first: number, limit: number, scheduled: number): boolean {
-  const end = intervals[limit - 1].end, start = intervals[first].start;
+function mayShiftFinalWindow(intervals: readonly NativeMeasurementInterval[], first: number, limit: number, scheduled: number,
+  start = intervals[first].start, end = intervals[limit - 1].end): boolean {
   const period = intervals[limit - 1].periodMs;
   const shortfall = shiftRecordingTime(scheduled, -end);
 
@@ -123,27 +123,26 @@ function mayShiftFinalWindow(intervals: readonly NativeMeasurementInterval[], fi
   return ids.size === Math.round(shiftRecordingTime(scheduled, -start) / period);
 }
 
-function contiguousRunLimit(intervals: readonly NativeMeasurementInterval[], first: number): number {
+function contiguousRunLimit(intervals: readonly NativeMeasurementInterval[], first: number, requiredEnd = Infinity): number {
   let limit = first + 1;
 
-  while (limit < intervals.length && intervals[limit].run === intervals[first].run && intervals[limit].start === intervals[limit - 1].end) limit++;
+  while (limit < intervals.length && intervals[limit - 1].end < requiredEnd && intervals[limit].run === intervals[first].run && intervals[limit].start === intervals[limit - 1].end) limit++;
 
   return limit;
 }
 
-/** A missing input may subdivide a known measurement run, but cannot supply
- * measurements across its gaps or unblock a permanent source stop. */
+/** A missing input may subdivide a known measurement run; its declared
+ * subrange must still satisfy the original observations' final-window rule. */
 export function rollingTailsWithinMeasurementSupport(tails: readonly RollingTailWindow[], intervals: readonly NativeMeasurementInterval[],
   inheritedStops: readonly number[]): boolean {
-  const support: RecordingWindow[] = [];
+  return tails.every(({ start, end, scheduledEnd }) => {
+    const first = firstOverlappingSegment(intervals, start);
 
-  for (let first = 0; first < intervals.length;) {
-    const limit = contiguousRunLimit(intervals, first);
-    support.push({ start: intervals[first].start, end: intervals[limit - 1].end });
-    first = limit;
-  }
+    if (first === intervals.length || intervals[first].start > start || timerBlocksAdjustment(inheritedStops, end, scheduledEnd)) return false;
+    const limit = contiguousRunLimit(intervals, first, end);
 
-  return rangesWithinRecordingSupport(tails, support) && unblockedRollingTails(tails, inheritedStops).length === tails.length;
+    return intervals[limit - 1].end >= end && mayShiftFinalWindow(intervals, first, limit, scheduledEnd, start, end);
+  });
 }
 
 function nextRollingBoundary(start: number, end: number): number {

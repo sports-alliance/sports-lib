@@ -1325,6 +1325,33 @@ describe('Training Stress Score integration', () => {
     }
   });
 
+  it.each([false, true])('validates original observation counts for a partially selected pace tail (mixed=%s)', mixed => {
+    const end = 61999;
+
+    const activity = new Activity(new Date(0), new Date(end), ActivityTypes.Running, creator, new ActivityParsingOptions({
+      tss: { enableHeuristicFallbacks: false, overrides: { functionalThresholdPace: 1 } } }));
+
+    const speed = Array.from({ length: 62 }, (_, second) => ({ time: second * 1000, value: second < 32 ? 1 : 4 }));
+    activity.addStream(Stream.fromSamples(DataSpeed.type, mixed ? [speed[0], { ...speed[1], evidence: { interval: { direction: 'starting', durationMs: 2000 } } }, ...speed.slice(3)] : speed));
+    activity.addStream(Stream.fromSamples(DataGradeSmooth.type, [{ time: 3000, value: 10, evidence: { interval: { direction: 'starting', durationMs: end - 3000 } } }]));
+    activity.setConfirmedPaceExclusions([{ start: 0, end: 500.125 }]);
+    activity.recalculate();
+    const partial = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataSpeed.type] } }));
+    const wire = partial.toJSON();
+    expect(wire.recording?.calculationState?.paceRollingTails).toEqual([{ start: 3000, end, scheduledEnd: 62000 }]);
+
+    for (const selection of [undefined, new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } })]) {
+      expect(EventImporterJSON.getActivityFromJSON(wire, selection).getStat(DataTrainingStressScore.type)?.getValue()).toBe(activity.getStat(DataTrainingStressScore.type)?.getValue());
+      wire.recording!.calculationState!.paceRollingTails = [{ start: 1000, end: 31999, scheduledEnd: 32000 }];
+
+      if (mixed) expect(() => EventImporterJSON.getActivityFromJSON(wire, selection)).toThrow('Invalid native rolling pace evidence');
+      else expect(EventImporterJSON.getActivityFromJSON(wire, selection).getStat(DataTrainingStressScore.type)?.getValue()).toBeDefined();
+      wire.recording!.calculationState!.paceRollingTails = [{ start: 1500, end: 32499, scheduledEnd: 32500 }];
+      expect(() => EventImporterJSON.getActivityFromJSON(wire, selection)).toThrow('Invalid native rolling pace evidence');
+      wire.recording!.calculationState!.paceRollingTails = [{ start: 3000, end, scheduledEnd: 62000 }];
+    }
+  });
+
   it('retains the pace input scope when a selected strict recording replaces its parsing options', () => {
     const options = (enabled: boolean) => new ActivityParsingOptions({ tss: { enableHeuristicFallbacks: enabled } });
     const activity = new Activity(new Date(0), new Date(30999), ActivityTypes.Running, creator, options(false));

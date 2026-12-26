@@ -283,14 +283,20 @@ export function scaledExactDecimal(decimal: ExactDecimal, scale: number): bigint
   return decimal.coefficient * BigInt(`1${'0'.repeat(scale - decimal.scale)}`);
 }
 
+/** Compare exact decimal quantities without projecting either operand. */
+export function compareExactDecimals(left: ExactDecimal, right: ExactDecimal): number {
+  const scale = Math.max(left.scale, right.scale);
+  const x = scaledExactDecimal(left, scale), y = scaledExactDecimal(right, scale);
+
+  return x < y ? -1 : x > y ? 1 : 0;
+}
+
 /** Compare decimal quantities in a common unit without rounding the products. */
 export function compareProducts(left: number, leftFactor: number, right: number, rightFactor: number): number {
   const a = exactDecimal(left), b = exactDecimal(right);
   const c = exactDecimal(leftFactor), d = exactDecimal(rightFactor);
   const leftProduct = { coefficient: a.coefficient * c.coefficient, scale: a.scale + c.scale };
   const rightProduct = { coefficient: b.coefficient * d.coefficient, scale: b.scale + d.scale };
-  const scale = Math.max(leftProduct.scale, rightProduct.scale);
-  const x = scaledExactDecimal(leftProduct, scale), y = scaledExactDecimal(rightProduct, scale);
 
-  return x < y ? -1 : x > y ? 1 : 0;
+  return compareExactDecimals(leftProduct, rightProduct);
 }

@@ -170,3 +170,53 @@ it('admits the actual represented compressed heart-rate clock after fractional p
     expect(reopened.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
   }
 });
+
+it.each([false, true])('rejects a detached exact denominator outside its measurement contract (count=%s)', count => {
+  const source = new Activity(new Date(0), new Date(1000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  const rows = count ? [{ time: 0, value: 120 }] : [{ time: 0, value: 120 }, { time: 1000, value: 120 }];
+
+  source.addStream(Stream.fromSamples(DataHeartRate.type, rows));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(source);
+  const detached = EventImporterJSON.getActivityFromJSON(source.toJSON(), selected);
+  const evidence = detached.getCalculationEvidence!()!, proof = evidence.aggregations!.find(item => item.family === DataHeartRateAvg.type)!;
+  const scale = 21, unit = BigInt(`1${'0'.repeat(scale)}`);
+  const denominator = BigInt(proof.denominator!) * unit, numerator = BigInt(proof.numerator!) * unit;
+  const before = detached.toJSON();
+
+  for (const change of count ? [BigInt(-1), BigInt(1)] : [BigInt(1)]) {
+    const exact = { numerator: String(numerator), denominator: String(denominator + change), scale };
+    const modified = { ...evidence, aggregations: evidence.aggregations!.map(item => item === proof ? { ...item, exact } : item) };
+
+    expect(Number(`${exact.denominator}e-${scale}`)).toBe(proof.denominator);
+    expect(() => detached.setCalculationEvidence!(modified)).toThrow(/heart-rate aggregation/);
+    expect(detached.toJSON()).toEqual(before);
+
+    if (!Array.isArray(before.streams)) throw new Error('Expected native recordings');
+
+    const malformed = { ...before, streams: before.streams.map(stream => stream.sourceContext?.calculationEvidence ?
+      { ...stream, sourceContext: { ...stream.sourceContext, calculationEvidence: modified } } : stream) };
+
+    expect(() => EventImporterJSON.getActivityFromJSON(malformed)).toThrow(/heart-rate aggregation/);
+    expect(() => EventImporterJSON.getActivityFromJSON(malformed, selected)).toThrow(/heart-rate aggregation/);
+  }
+
+  detached.setCalculationEvidence!(evidence);
+  expect(EventImporterJSON.getActivityFromJSON(detached.toJSON(), selected).getCalculationEvidence?.()).toEqual(evidence);
+});
+
+
+it.each([0.1, Number.MIN_VALUE])('preserves a positive native heart-rate integral rounding to zero (%s)', value => {
+  const source = leg(0, [{ time: 0, value }, { time: 0.1, value }]);
+  const detached = EventImporterJSON.getActivityFromJSON(source.toJSON(), selected);
+  const evidence = detached.getCalculationEvidence!()!, proof = evidence.aggregations!.find(item => item.family === DataHeartRateAvg.type)!;
+  const before = detached.toJSON();
+  const zero = { ...evidence, aggregations: evidence.aggregations!.map(item => item === proof ? { ...item, numerator: 0, exact: undefined } : item) };
+
+  expect(proof.numerator === 0 ? BigInt(proof.exact!.numerator) > BigInt(0) : proof.numerator! > 0).toBe(true);
+  expect(detached.getStat(DataHeartRateAvg.type)?.getValue()).toBe(0);
+  expect(() => detached.setCalculationEvidence!(zero)).toThrow(/heart-rate aggregation/);
+  expect(detached.toJSON()).toEqual(before);
+  detached.setCalculationEvidence!(evidence);
+  expect(EventImporterJSON.getActivityFromJSON(detached.toJSON(), selected).getStat(DataHeartRateAvg.type)?.getValue()).toBe(0);
+  expect(aggregateEventHeartRate([detached]).mean).toBe(0);
+});

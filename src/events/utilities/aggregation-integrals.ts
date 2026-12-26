@@ -1,5 +1,5 @@
 import type { NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
-import { addExact, exactDecimal, millisecondsFromSeconds, scaledExactDecimal, type ExactDecimal } from '../../streams/recording-clock';
+import { addExact, compareExactDecimals, exactDecimal, millisecondsFromSeconds, scaledExactDecimal, type ExactDecimal } from '../../streams/recording-clock';
 import { requireJSONRecord } from '../../streams/recording-json';
 import { CompensatedSum, exactWeightedTerms, multiplyExact, roundedExactRatio, type VisitExactWeights, type WeightedMean } from './compensated-sum';
 
@@ -12,9 +12,7 @@ export interface Integral {
 }
 
 function sameDecimal(left: ExactDecimal, right: ExactDecimal): boolean {
-  const scale = Math.max(left.scale, right.scale);
-
-  return scaledExactDecimal(left, scale) === scaledExactDecimal(right, scale);
+  return compareExactDecimals(left, right) === 0;
 }
 
 function decimalNumber(value: ExactDecimal): number {
@@ -67,7 +65,7 @@ export function copyExactIntegral(exact: ExactIntegral, numerator: number | null
   return Object.freeze({ numerator: n, denominator: d, scale });
 }
 
-function exactTerms(integral: Integral): { numerator: ExactDecimal; denominator: ExactDecimal } {
+export function exactTerms(integral: Integral): { numerator: ExactDecimal; denominator: ExactDecimal } {
   const exact = integral.exact;
 
   return exact ? { numerator: { coefficient: BigInt(exact.numerator), scale: exact.scale }, denominator: { coefficient: BigInt(exact.denominator), scale: exact.scale } } :

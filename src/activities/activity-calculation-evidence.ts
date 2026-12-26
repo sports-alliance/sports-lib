@@ -1,4 +1,4 @@
-import { MAX_JSON_STREAM_VALUES, shiftRecordingTime } from '../streams/recording-clock';
+import { compareExactDecimals, exactDecimal, MAX_JSON_STREAM_VALUES, shiftRecordingTime } from '../streams/recording-clock';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
 import { recordingTimeline } from './activity-recording-timeline';
@@ -6,7 +6,7 @@ import { activeRecordingDurationMs, activeRecordingSegments, continuousCoverage,
 import { normalizeIntervals, representedRollingWindowCount, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { powerIntervals } from '../events/utilities/power-intervals';
 import { heartRateActivePrefix, heartRateRecording, heartRateSummary } from '../events/utilities/native-heart-rate';
-import { copyExactIntegral, sameIntegral } from '../events/utilities/aggregation-integrals';
+import { copyExactIntegral, exactTerms, sameIntegral } from '../events/utilities/aggregation-integrals';
 import { hasNativeRecording } from '../streams/stream-views';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
 import { requireJSONArray, requireJSONRecord } from '../streams/recording-json';
@@ -220,9 +220,10 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
   if (heart.weighting === 'measurement-integral') {
     const prefix = heartRateActivePrefix(timer.active);
     // Pool intervals use the direct active clock; ordinary pairs use its represented compressed prefix.
-    const maximum = Math.max(activeRecordingDurationMs(timer.active), prefix[prefix.length - 1]);
+    const { denominator } = exactTerms({ numerator: heart.numerator!, denominator: heart.denominator!, exact: heart.exact });
+    const direct = activeRecordingDurationMs(timer.active, true), compressed = exactDecimal(prefix[prefix.length - 1]);
 
-    if (heart.denominator! > maximum) throw new RangeError('Invalid native heart-rate aggregation duration');
+    if (compareExactDecimals(denominator, direct) > 0 && compareExactDecimals(denominator, compressed) > 0) throw new RangeError('Invalid native heart-rate aggregation duration');
   }
 
   if (!activity.getAllStreams().some(stream => stream.type === DataHeartRate.type)) return;
@@ -263,9 +264,16 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
   if (item.exact !== undefined && !generatedHeartRateAggregation(item)) throw new RangeError('Invalid exact native aggregation family');
   const exact = item.exact === undefined ? undefined : copyExactIntegral(item.exact, numerator, denominator);
 
-  if (generatedHeartRateAggregation(item) && (!['measurement-integral', 'sample-count'].includes(weighting) || numerator === null || numerator < 0 ||
-    weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES || exact && BigInt(exact.numerator) <= BigInt(0) ||
-    recordings.length !== 1 || recordings[0].type !== DataHeartRate.type || support !== undefined)) throw new RangeError('Invalid native heart-rate aggregation support');
+  if (generatedHeartRateAggregation(item)) {
+    const positive = exact ? BigInt(exact.numerator) > BigInt(0) : numerator !== null && numerator > 0;
+
+    if (!['measurement-integral', 'sample-count'].includes(weighting) || !positive || weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES ||
+      recordings.length !== 1 || recordings[0].type !== DataHeartRate.type || support !== undefined) throw new RangeError('Invalid native heart-rate aggregation support');
+
+    if (weighting === 'sample-count' && exact &&
+      compareExactDecimals(exactTerms({ numerator: numerator!, denominator: denominator!, exact }).denominator, exactDecimal(denominator!)) !== 0)
+      throw new RangeError('Invalid native heart-rate aggregation count');
+  }
 
   if (generatedPowerAggregation(item)) {
     const normalized = family === DataPowerNormalized.type;

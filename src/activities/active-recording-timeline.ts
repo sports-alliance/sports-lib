@@ -125,7 +125,9 @@ function timerSegments(events: readonly DataEvent[], bounds: RecordingWindow, co
 
 
 /** Sum located active duration using the original decimal recording clock. */
-export function activeRecordingDurationMs(segments: readonly RecordingWindow[]): number {
+export function activeRecordingDurationMs(segments: readonly RecordingWindow[], retainExact?: false): number;
+export function activeRecordingDurationMs(segments: readonly RecordingWindow[], retainExact: true): ExactDecimal;
+export function activeRecordingDurationMs(segments: readonly RecordingWindow[], retainExact = false): number | ExactDecimal {
   let milliseconds = 0, exact: ExactDecimal | undefined;
 
   for (const { start, end } of segments) {
@@ -138,6 +140,8 @@ export function activeRecordingDurationMs(segments: readonly RecordingWindow[]):
       exact = addExact(exact ?? exactDecimal(milliseconds), addExact(right, { coefficient: -left.coefficient, scale: left.scale }));
     }
   }
+
+  if (retainExact) return exact ?? exactDecimal(milliseconds);
 
   return exact ? Number(`${exact.coefficient}e${-exact.scale}`) : milliseconds;
 }

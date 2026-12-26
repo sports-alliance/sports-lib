@@ -123,7 +123,7 @@ import { DataVerticalSpeed } from '../../data/data.vertical-speed';
 import { DataVerticalSpeedAvg } from '../../data/data.vertical-speed-avg';
 import { DataVerticalSpeedMax } from '../../data/data.vertical-speed-max';
 import { DataVerticalSpeedMin } from '../../data/data.vertical-speed-min';
-import { generatedStatOwnership, isGeneratedStat, generatedStrokeRateSource, markGeneratedStrokeRateSource, removeGeneratedStat, strokeRateFields, omittedStrokeRateFields, storeOmittedStrokeRateFields, omittedStrokeRateSupport, storeOmittedStrokeRateSupport, type StrokeRateOmissionScope, type OmittedStrokeRateSupport, type StrokeRateFieldDependency } from '../../stats/generated-stat-ownership';
+import { generatedStatOwnership, isGeneratedStat, generatedStrokeRateSource, markGeneratedStrokeRateSource, removeGeneratedStat, strokeRateFields, omittedStrokeRateSupport, storeOmittedStrokeRateSupport, type StrokeRateOmissionScope, type OmittedStrokeRateSupport } from '../../stats/generated-stat-ownership';
 import { validHorizontalSpeed } from '../../stats/speed-derived-stats';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
 
@@ -134,11 +134,13 @@ import { activeRecordingSegments, appliedRecordingWindow, readAppliedTimerSuppor
 import { recordingRowBounds, recordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
 import type { RecordingWindow, RecordingTransform } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
+import { hasNativeRecording } from '../../streams/stream-views';
+import { mayInferPointSupport } from './native-point-timing';
 import { measurementSource, nativeTerrainTimings, streamMeasurementTiming } from './native-terrain-overlap';
 import { activeObservation, firstObservationAtOrAfter, clipMeasurementWindow } from './native-measurement-support';
 import { missingAltitudeSummarySource, type AltitudeSummarySource } from './native-altitude';
 import type { NativeMeanIntegral } from './aggregation-integrals';
-import { eligibleSummaryObservation, nativeEnvironmentalSummary, nativeExtremaWithin, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, retainedObservationDependency, type NativeMeasurementTiming } from './native-measurement-timing';
+import { eligibleOriginalValue, eligibleSummaryObservation, nativeEnvironmentalSummary, nativeExtremaWithin, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, retainedObservationDependency, type NativeMeasurementTiming } from './native-measurement-timing';
 
 type NumericDataConstructor = { type: string; new (value: number): DataInterface };
 
@@ -490,16 +492,45 @@ function strokeRateScope(target: ActivityInterface | LapInterface, activity: Act
   const range = { start, end };
   const points = [...endpoints].filter(point => point >= start && point <= end).sort((a, b) => a - b);
   const sections = recordingSupportKey(continuousCoverage(clipMeasurementWindow(range, active)));
+  const surrounding = active.filter(section => section.end > start && section.start < end);
 
-  return { ...range, support: points.length ? `${sections}|${points.join(',')}` : sections, ...(end === clock.end && { terminal: true as const }) };
+  return { ...range, support: points.length ? `${sections}|${points.join(',')}` : sections, sectionSupport: recordingSupportKey(surrounding), ...(end === clock.end && { terminal: true as const }) };
 }
 
 function sameStrokeRateScope(left: StrokeRateOmissionScope, right: StrokeRateOmissionScope): boolean {
   return left.start === right.start && left.end === right.end && left.support === right.support && left.terminal === right.terminal;
 }
 
+function sameStrokeRateFieldScope(left: StrokeRateOmissionScope, right: StrokeRateOmissionScope, field: string): boolean {
+  return sameStrokeRateScope(left, right) && (left.sectionFields === undefined ? field !== DataStrokeRateAvg.type :
+    !left.sectionFields.includes(field) || left.sectionSupport === right.sectionSupport);
+}
+
 function omittedRateCouldContribute(proof: OmittedStrokeRateSupport | undefined, scope: StrokeRateOmissionScope | undefined, field: string): boolean {
-  return !proof?.scope || !scope || !sameStrokeRateScope(proof.scope, scope) || proof.fields.includes(field);
+  return !proof?.scope || !scope || !sameStrokeRateFieldScope(proof.scope, scope, field) || proof.fields.includes(field);
+}
+
+/** A forward-inferred interval depends on its surrounding active section.
+ * Extrema also depend on such intervals when an eligible anchor can precede
+ * the row; otherwise original point membership suffices. */
+function sectionSensitiveRateFields(scope: StrokeRateOmissionScope, coverage: readonly RecordingWindow[], points: readonly { time: number }[], positive: readonly { time: number }[]): string[] {
+  const sections = coverage.filter(section => section.end > scope.start && section.start < scope.end);
+
+  const anyBefore = (observations: readonly { time: number }[], end: number) => sections.some(section => {
+    const point = observations[firstObservationAtOrAfter(observations, section.start)];
+
+    return point !== undefined && point.time < Math.min(end, section.end);
+  });
+
+  const fields: string[] = [];
+
+  if (anyBefore(positive, scope.end)) fields.push(DataStrokeRateAvg.type);
+
+  if (anyBefore(positive, scope.start)) fields.push(DataStrokeRateMin.type);
+
+  if (anyBefore(points, scope.start)) fields.push(DataStrokeRateMax.type);
+
+  return fields;
 }
 
 /** A clipped source can retain an eligibility decision only for a complete
@@ -516,15 +547,20 @@ export function transformOmittedStrokeRateSupport(activity: ActivityInterface, t
     const current = strokeRateScope(target, activity, clock, active, endpoints);
 
     storeOmittedStrokeRateSupport(target, proofs.map(proof => {
+      if (proof.legacy) return proof;
       const scope = proof.scope, window = transform.window;
 
       if (scope && (!window || scope.start >= window.start && scope.end <= window.end)) {
         const prior = readAppliedTimerSupport(scope.support);
         const sections = recordingSupportKey(prior.active.map(section => ({ start: shift(section.start), end: shift(section.end) })));
         const support = prior.endpoints.length ? `${sections}|${prior.endpoints.map(shift).join(',')}` : sections;
-        const projected = { ...scope, start: shift(scope.start), end: shift(scope.end), support };
+        const exact = scope.sectionSupport === undefined ? undefined : readAppliedTimerSupport(scope.sectionSupport).active;
+        const sectionSupport = exact && recordingSupportKey(exact.map(section => ({ start: shift(section.start), end: shift(section.end) })));
+        const projected = { ...scope, start: shift(scope.start), end: shift(scope.end), support, ...(sectionSupport !== undefined && { sectionSupport }) };
 
-        if (sameStrokeRateScope(projected, current)) return { ...proof, scope: current };
+        if (sameStrokeRateScope(projected, current) && (!scope.sectionFields?.length || projected.sectionSupport === current.sectionSupport))
+          return { ...proof, scope: { start: current.start, end: current.end, support: current.support, ...(current.terminal && { terminal: true }),
+            ...(scope.sectionFields && { sectionFields: scope.sectionFields }), ...(sectionSupport !== undefined && { sectionSupport }) } };
       }
 
       return { source: proof.source, fields: [] };
@@ -539,7 +575,9 @@ export function recordSelectedStrokeRateFields(activity: ActivityInterface, reco
   const clock = recordingTimeline(activity), active = activeRecordingSegments(activity), endpoints = retainedTimerEndpoints(activity);
   const policy = RATE_SUMMARY_POLICIES.find(item => item.sourceTypes.includes(DataStrokeRate.type))!;
   const targets = [activity, ...activity.getLaps()];
+  const coverage = continuousCoverage(active);
   const timings = new Map(prepared);
+  const inferred = new Map<string, { points: readonly { time: number }[]; positive: readonly { time: number }[] }>();
   const timingChanged = changed.has(DataTimerTime.type);
 
   const timingFor = (stream: StreamInterface) => {
@@ -575,22 +613,35 @@ export function recordSelectedStrokeRateFields(activity: ActivityInterface, reco
         retained = stable.filter(field => !primary.some(item => item.field === field && item.value !== undefined));
       }
 
-      proofs.push({ scope, source, fields, ...(retained.length && { retained }) });
+      let observations = inferred.get(source);
+
+      if (!observations) {
+        const timing = timingFor(recording);
+        const anchors = timing.observations.filter(point => !point.sample.evidence?.interval);
+        const points = mayInferPointSupport(anchors.length, timing.sourceTiming, !hasNativeRecording(recording)) ? anchors.filter(point => eligibleOriginalValue(point.sample)) : [];
+
+        observations = { points, positive: points.filter(point => eligibleOriginalValue(point.sample, policy.avg?.isValueValid)) };
+        inferred.set(source, observations);
+      }
+
+      const sectionFields = sectionSensitiveRateFields(scope, coverage, observations.points, observations.positive);
+      const { sectionSupport, ...pointScope } = scope;
+
+      proofs.push({ scope: { ...pointScope, sectionFields, ...(sectionFields.length && { sectionSupport }) }, source, fields, ...(retained.length && { retained }) });
     }
 
     storeOmittedStrokeRateSupport(target, proofs);
-    const previous = omittedStrokeRateFields(target);
-
-    if (previous?.size) storeOmittedStrokeRateFields(target, new Map([...previous].filter(([, field]) => !proofs.some(proof => proof.source === field.source))));
   }
 }
 
-function exposedOmittedStrokeRateFields(activity: ActivityInterface, target: StatsClassInterface, strokeMeanSource?: string, scope?: ReturnType<typeof strokeRateScope>): readonly (StrokeRateFieldDependency & { field: string; actualField: string })[] {
-  const dependencies = omittedStrokeRateFields(target), proofs = omittedStrokeRateSupport(target);
+interface StrokeRateExposure { field: string; actualField: string; source: 'Stroke Rate' | 'Cadence' }
 
-  if (!dependencies?.size && !proofs?.length) return [];
+function exposedOmittedStrokeRateFields(activity: ActivityInterface, target: StatsClassInterface, omitted: readonly string[], changed: ReadonlySet<string>,
+  strokeMeanSource: string | undefined, scope: StrokeRateOmissionScope, refreshRows = false): readonly StrokeRateExposure[] {
+  const proofs = omittedStrokeRateSupport(target);
   const projected = strokeRateSummaryStats(target);
-  const exposed: (StrokeRateFieldDependency & { field: string; actualField: string })[] = [];
+  const exposed: StrokeRateExposure[] = [];
+  const dirty = changed.has(DataTimerTime.type) || changed.has(DataStrokeRate.type) || changed.has(DataCadence.type);
 
   for (const field of strokeRateFields) {
     const stat = projected.get(field), actualField = stat ? activitySummaryStatSource(target, field, stat) : field;
@@ -599,42 +650,56 @@ function exposedOmittedStrokeRateFields(activity: ActivityInterface, target: Sta
     const retained = stat && actualField !== field ? DataCadence.type : retainedStrokeRateSource(activity, target, field, strokeMeanSource);
 
     for (const source of ['Stroke Rate', 'Cadence'] as const) {
+      if (!omitted.includes(source)) continue;
       const proof = proofs?.find(item => item.source === source);
-      const legacy = dependencies?.get(field);
-      const sameScope = proof?.scope && scope !== undefined && sameStrokeRateScope(proof.scope, scope);
-      const required = proof ? omittedRateCouldContribute(proof, scope, field) : legacy?.source === source;
+      const sameScope = proof?.scope && sameStrokeRateFieldScope(proof.scope, scope, field);
+      const required = proof?.legacy ? proof.fields.includes(field) : omittedRateCouldContribute(proof, scope, field);
 
-      if (!required || source === 'Cadence' && retained === DataStrokeRate.type) continue;
-      const current = proof ? sameScope && proof.retained?.includes(field) : !legacy?.pending;
+      if (!required) continue;
+
+      if (source === 'Cadence' && retained === DataStrokeRate.type) {
+        const rowChanged = proof?.scope && (proof.scope.start !== scope.start || proof.scope.end !== scope.end);
+
+        if (!refreshRows || target === activity || !rowChanged) continue;
+      }
+
+      const current = (proof?.legacy || sameScope) && proof?.retained?.includes(field);
 
       if (current && retained === source && stat) continue;
-      exposed.push({ field, actualField, source, pending: true });
+
+      // Earlier incomplete witnesses cannot establish a changed or missing
+      // field, but an existing untouched generated result retains its ownership.
+      if (stat && retained === source && !dirty && !proof) continue;
+
+      if (stat && retained && !dirty && proof?.scope && proof.scope.sectionFields === undefined && sameStrokeRateScope(proof.scope, scope) &&
+        (!proof.fields.includes(field) || retained === source && proof.retained?.includes(field))) continue;
+      exposed.push({ field, actualField, source });
     }
   }
 
   return exposed;
 }
 
-export function hasExposedOmittedStrokeRateFields(activity: ActivityInterface, strokeMeanSource?: string): boolean {
+export function hasExposedOmittedStrokeRateFields(activity: ActivityInterface, omitted: readonly string[], changed: ReadonlySet<string>, strokeMeanSource?: string): boolean {
   if (!ActivityTypesHelper.usesStrokeRate(activity.type)) return false;
   const clock = recordingTimeline(activity), active = activeRecordingSegments(activity), endpoints = retainedTimerEndpoints(activity);
 
-  return [activity, ...activity.getLaps()].some(target => exposedOmittedStrokeRateFields(activity, target, strokeMeanSource,
-    omittedStrokeRateSupport(target)?.length ? strokeRateScope(target, activity, clock, active, endpoints) : undefined).length > 0);
+  return [activity, ...activity.getLaps()].some(target => exposedOmittedStrokeRateFields(activity, target, omitted, changed, strokeMeanSource,
+    strokeRateScope(target, activity, clock, active, endpoints)).length > 0);
 }
 
 /** A covered field stays independent. An exposed field needs its actual
  * omitted original unless the surviving preferred recording can replace a
  * cadence fallback. Prepare that recording only once. */
-export function requireSelectedStrokeRateFields(activity: ActivityInterface, strokeMeanSource?: string): NativeMeasurementTiming | undefined {
+export function requireSelectedStrokeRateFields(activity: ActivityInterface, omitted: readonly string[], changed: ReadonlySet<string>, strokeMeanSource?: string): NativeMeasurementTiming | undefined {
   if (!ActivityTypesHelper.usesStrokeRate(activity.type)) return;
   const clock = recordingTimeline(activity), policy = RATE_SUMMARY_POLICIES.find(item => item.sourceTypes.includes(DataStrokeRate.type))!;
   const active = activeRecordingSegments(activity), endpoints = retainedTimerEndpoints(activity);
   let timing: NativeMeasurementTiming | undefined;
 
   for (const target of [activity, ...activity.getLaps()]) {
-    const scope = omittedStrokeRateSupport(target)?.length ? strokeRateScope(target, activity, clock, active, endpoints) : undefined;
-    const exposed = exposedOmittedStrokeRateFields(activity, target, strokeMeanSource, scope);
+    const scope = strokeRateScope(target, activity, clock, active, endpoints);
+    const exposed = exposedOmittedStrokeRateFields(activity, target, omitted, changed, strokeMeanSource, scope, true);
 
     if (!exposed.length) continue;
 
@@ -643,9 +708,7 @@ export function requireSelectedStrokeRateFields(activity: ActivityInterface, str
 
     if (!stream) throw new RangeError('Changing stroke-rate support requires the original Cadence recording');
     timing ??= streamMeasurementTiming(activity, stream, active);
-    const row = target === activity ? clock : recordingRowBounds(activity, target, clock);
-    const range = { start: row.start, end: Math.min(row.end, clock.end) };
-    const available = rateFieldValues(policy, timing, clock, range, exposed.map(field => field.field), false);
+    const available = rateFieldValues(policy, timing, clock, scope, exposed.map(field => field.field), false);
 
     if (available.some(item => item.value === undefined)) throw new RangeError('Changing stroke-rate support requires the original Cadence recording');
 
@@ -679,14 +742,23 @@ export function requireCompetingStrokeRateSource(activity: ActivityInterface, om
     // is restored; a new scoped witness already makes this decision on read.
     const proofs = omittedStrokeRateSupport(target);
 
-    const uncertain = preferredOmitted && changedTiming && !proofs?.some(item => item.source === DataStrokeRate.type) ? 'Stroke Rate' :
-      fallbackOmitted && (strokeEdited || fallbackEdited || changedTiming) && !proofs?.some(item => item.source === DataCadence.type) ? 'Cadence' : undefined;
+    const uncertain = preferredOmitted && changedTiming && !proofs?.some(item => item.source === DataStrokeRate.type && !item.legacy) ? 'Stroke Rate' :
+      fallbackOmitted && (strokeEdited || fallbackEdited || changedTiming) && !proofs?.some(item => item.source === DataCadence.type && !item.legacy) ? 'Cadence' : undefined;
 
     if (uncertain) {
-      const dependencies = new Map(omittedStrokeRateFields(target));
+      const hidden = strokeRateFields.filter(field => !strokeSport || !fields.includes(field));
 
-      for (const field of strokeRateFields) if (!strokeSport || !fields.includes(field)) dependencies.set(field, { source: uncertain, pending: true });
-      storeOmittedStrokeRateFields(target, dependencies);
+      if (hidden.length) {
+        const existing = proofs?.find(item => item.source === uncertain && item.legacy);
+
+        const others = (proofs ?? []).filter(item => item !== existing).map(item => item.legacy ? { ...item,
+          fields: item.fields.filter(field => !hidden.includes(field)), retained: item.retained?.filter(field => !hidden.includes(field)) } : item).filter(item => !item.legacy || item.fields.length);
+
+        const requiredFields = strokeRateFields.filter(field => hidden.includes(field) || existing?.fields.includes(field));
+        const retainedFields = existing?.retained?.filter(field => !hidden.includes(field));
+
+        storeOmittedStrokeRateSupport(target, [...others, { source: uncertain, legacy: true, fields: requiredFields, ...(retainedFields?.length && { retained: retainedFields }) }]);
+      }
     }
 
     if (!strokeSport || !fields.length) continue;

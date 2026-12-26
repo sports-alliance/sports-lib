@@ -3,7 +3,7 @@ import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
 import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import type { DataJSONInterface } from '../data/data.json.interface';
-import { generatedStatOwnership, generatedStatTypes, generatedStrokeRateSource, markGeneratedStrokeRateSource, isGeneratedStat, omittedStrokeRateFields, storeOmittedStrokeRateFields, omittedStrokeRateSupport, storeOmittedStrokeRateSupport, type OmittedStrokeRateSupport, strokeRateFields, type StrokeRateFieldDependency, type StrokeRateSource } from './generated-stat-ownership';
+import { generatedStatOwnership, generatedStatTypes, generatedStrokeRateSource, markGeneratedStrokeRateSource, isGeneratedStat, omittedStrokeRateSupport, storeOmittedStrokeRateSupport, type OmittedStrokeRateSupport, strokeRateFields, type StrokeRateSource } from './generated-stat-ownership';
 import { DynamicDataLoader } from '../data/data.store';
 import { requireJSONArray, requireJSONRecord } from '../streams/recording-json';
 import { readAppliedTimerSupport, recordingSupportKey, continuousCoverage } from '../activities/active-recording-timeline';
@@ -22,7 +22,7 @@ export interface NativeStatMetadata {
   /** Actual omitted input eligibility at the selected row support. */
   strokeRateOmittedSupport?: readonly {
     source: StrokeRateSource;
-    scope?: { start: number; end: number; support: string; terminal?: true };
+    scope?: { start: number; end: number; support: string; sectionSupport?: string; sectionFields?: readonly string[]; terminal?: true };
     fields: readonly string[];
     retained?: readonly string[];
   }[];
@@ -58,13 +58,15 @@ export function nativeStatMetadata(target: StatsClassInterface, serialized: Data
 
   if (mean) metadata.strokeRateMeanSource = mean;
 
-  const omittedFields = omittedStrokeRateFields(target);
-
-  if (omittedFields?.size) metadata.strokeRateOmittedFields = [...omittedFields].map(([type, field]) => ({ type, ...field }));
-
   const omittedSupport = omittedStrokeRateSupport(target);
+  const legacy = omittedSupport?.filter(item => item.legacy), scoped = omittedSupport?.filter(item => !item.legacy);
 
-  if (omittedSupport?.length) metadata.strokeRateOmittedSupport = omittedSupport.map(item => ({ ...item, ...(item.scope && { scope: { ...item.scope } }), fields: [...item.fields], ...(item.retained && { retained: [...item.retained] }) }));
+  if (legacy?.length) metadata.strokeRateOmittedFields = strokeRateFields.flatMap(type => legacy.filter(item => item.fields.includes(type)).map(item => ({
+    type, source: item.source, ...(!item.retained?.includes(type) && { pending: true as const })
+  })));
+
+  if (scoped?.length) metadata.strokeRateOmittedSupport = scoped.map(item => ({ ...item, ...(item.scope && { scope: { ...item.scope,
+    ...(item.scope.sectionFields && { sectionFields: [...item.scope.sectionFields] }) } }), fields: [...item.fields], ...(item.retained && { retained: [...item.retained] }) }));
 
   if (nonFinite.length) metadata.nonFiniteStats = nonFinite;
 
@@ -101,25 +103,32 @@ export function nativeStrokeRateSources(metadata: NativeStatMetadata): readonly 
   return roles;
 }
 
-export function nativeOmittedStrokeRateFields(metadata: NativeStatMetadata): ReadonlyMap<string, StrokeRateFieldDependency> | undefined {
+export function nativeOmittedStrokeRateFields(metadata: NativeStatMetadata): readonly OmittedStrokeRateSupport[] | undefined {
   const entries = metadata.strokeRateOmittedFields;
 
   if (entries === undefined) return;
   requireJSONArray(entries, strokeRateFields.length);
-  const fields = new Map<string, StrokeRateFieldDependency>();
+  const seen = new Set<string>();
+  const fields = new Map<StrokeRateSource, { fields: string[]; retained: string[] }>();
 
   for (const entry of entries) {
     requireJSONRecord(entry);
     const { type, source, pending } = entry;
 
-    if (!strokeRateFields.includes(type) || fields.has(type) || source !== 'Cadence' && source !== 'Stroke Rate' || pending !== undefined && pending !== true)
+    if (!strokeRateFields.includes(type) || seen.has(type) || source !== 'Cadence' && source !== 'Stroke Rate' || pending !== undefined && pending !== true)
       throw new RangeError('Invalid native omitted stroke-rate field');
-    fields.set(type, { source, ...(pending && { pending }) });
+    const group = fields.get(source) ?? { fields: [], retained: [] };
+
+    group.fields.push(type);
+
+    if (!pending) group.retained.push(type);
+    seen.add(type);
+    fields.set(source, group);
   }
 
   if (!fields.size) throw new RangeError('Invalid native omitted stroke-rate field');
 
-  return fields;
+  return [...fields].map(([source, { fields, retained }]) => ({ source, legacy: true, fields, ...(retained.length && { retained }) }));
 }
 
 export function nativeOmittedStrokeRateSupport(metadata: NativeStatMetadata): readonly OmittedStrokeRateSupport[] | undefined {
@@ -140,7 +149,7 @@ export function nativeOmittedStrokeRateSupport(metadata: NativeStatMetadata): re
       if (fields.length || retained !== undefined) throw new RangeError('Invalid native omitted stroke-rate support');
     } else {
       requireJSONRecord(scope);
-      const { start, end, support, terminal } = scope;
+      const { start, end, support, terminal, sectionSupport, sectionFields } = scope;
 
       if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || String(support) !== support ||
         support.split('|').length > 2 || terminal !== undefined && terminal !== true) throw new RangeError('Invalid native omitted stroke-rate support');
@@ -150,6 +159,21 @@ export function nativeOmittedStrokeRateSupport(metadata: NativeStatMetadata): re
       if (support !== (endpoints.length ? `${sections}|${endpoints.join(',')}` : sections) ||
         active.some(section => section.start < start || section.end > end) || endpoints.some(point => point < start || point > end))
         throw new RangeError('Invalid native omitted stroke-rate support');
+
+      if (sectionFields !== undefined) {
+        requireJSONArray(sectionFields, strokeRateFields.length);
+
+        if (new Set(sectionFields).size !== sectionFields.length || sectionFields.some(type => !strokeRateFields.includes(type))) throw new RangeError('Invalid native omitted stroke-rate section support');
+      }
+
+      if (sectionSupport !== undefined) {
+        if (String(sectionSupport) !== sectionSupport || !sectionFields?.length || sectionSupport.includes('|')) throw new RangeError('Invalid native omitted stroke-rate section support');
+        const exact = readAppliedTimerSupport(sectionSupport).active;
+
+        if (exact.some(section => section.start >= end || section.end <= start) || recordingSupportKey(exact) !== sectionSupport ||
+          recordingSupportKey(continuousCoverage(exact).map(section => ({ start: Math.max(section.start, start), end: Math.min(section.end, end) }))) !== sections)
+          throw new RangeError('Invalid native omitted stroke-rate section support');
+      } else if (sectionFields?.length) throw new RangeError('Invalid native omitted stroke-rate section support');
     }
 
     if (new Set(fields).size !== fields.length || fields.some(type => !strokeRateFields.includes(type))) throw new RangeError('Invalid native omitted stroke-rate support');
@@ -165,7 +189,10 @@ export function nativeOmittedStrokeRateSupport(metadata: NativeStatMetadata): re
 
   if (!entries.length) throw new RangeError('Invalid native omitted stroke-rate support');
 
-  return entries;
+  return entries.map(({ source, scope, fields, retained }) => ({ source, fields: [...fields], ...(retained && { retained: [...retained] }), ...(scope && { scope: {
+    start: scope.start, end: scope.end, support: scope.support, ...(scope.terminal && { terminal: true }),
+    ...(scope.sectionFields && { sectionFields: [...scope.sectionFields] }), ...(scope.sectionSupport !== undefined && { sectionSupport: scope.sectionSupport })
+  } }) }));
 }
 
 export function restoreNativeStrokeRateSources(target: StatsClassInterface, metadata: NativeStatMetadata) {
@@ -176,8 +203,10 @@ export function restoreNativeStrokeRateSources(target: StatsClassInterface, meta
     markGeneratedStrokeRateSource(target, field, source);
   }
 
-  storeOmittedStrokeRateFields(target, nativeOmittedStrokeRateFields(metadata));
-  storeOmittedStrokeRateSupport(target, nativeOmittedStrokeRateSupport(metadata));
+  const legacy = nativeOmittedStrokeRateFields(metadata), support = nativeOmittedStrokeRateSupport(metadata);
+
+  if (legacy && support?.some(item => legacy.some(field => field.source === item.source))) throw new RangeError('Conflicting native omitted stroke-rate support');
+  storeOmittedStrokeRateSupport(target, [...legacy ?? [], ...support ?? []]);
 
   return roles;
 }

@@ -387,7 +387,9 @@ summaries separately from activities can explicitly canonicalize those projectio
 cadence and stroke rate retain their source identity when one recording is replaced with an editable one-second grid.
 The generated stroke fields and native reopening use the same recorded inputs, including the edited grid support.
 Selecting one of two competing recordings retains the omitted input's eligibility for each activity or lap rate field
-on its exact support. Supplied stroke-rate fields can temporarily cover an omitted recording while remaining current.
+on its exact support. Inferred forward measurements can also depend on the surrounding active timer section.
+A new or changed lap requires its actual competing input when no retained source can establish the affected field.
+Supplied stroke-rate fields can temporarily cover an omitted recording while remaining current.
 A subsequent timing change or loss of the preferred measurement can expose that recording again. Returning to the
 original support restores the recorded eligibility decision. A future sport change or withdrawal requires the original
 only when the surviving inputs and retained evidence cannot establish the affected field.

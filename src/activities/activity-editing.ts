@@ -71,7 +71,7 @@ import { sameGrid } from '../streams/stream-internal';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
-import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, isGeneratingStats, markGeneratedStat, removeGeneratedStat, addGeneratedStat, omittedStrokeRateFields, storeOmittedStrokeRateFields, omittedStrokeRateSupport, storeOmittedStrokeRateSupport } from '../stats/generated-stat-ownership';
+import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, isGeneratingStats, markGeneratedStat, removeGeneratedStat, addGeneratedStat, omittedStrokeRateSupport, storeOmittedStrokeRateSupport } from '../stats/generated-stat-ownership';
 
 export interface ImportedHeartRateBoundary {
   time?: number;
@@ -160,7 +160,7 @@ export function setEventMembership(activity: ActivityInterface, event: EventInte
 function staleCalculationState(activity: ActivityInterface, owner?: ActivityState): boolean {
   const journal = currentEdit(), requested = activity.parseOptions?.streams?.smooth?.geographicSmoothing;
 
-  return !!owner?.stale || !!owner?.strokeRateOmittedInputs?.length && hasExposedOmittedStrokeRateFields(activity, strokeMeanRecording(activity)) ||
+  return !!owner?.stale || !!owner?.strokeRateOmittedInputs?.length && hasExposedOmittedStrokeRateFields(activity, owner.strokeRateOmittedInputs, owner.changed, strokeMeanRecording(activity)) ||
     !!owner?.strokeRateUnresolvedInputs?.length && hasUnresolvedStrokeRateSummary(activity, owner.strokeRateUnresolvedInputs, strokeMeanRecording(activity)) || journal?.activity === activity && journal.changes.size > 0 ||
     pendingPacePolicy(activity, owner) && ownsPacePolicyScore(activity) ||
     !!owner?.movement?.policy && geographicFamilies(owner.movement).length > 0 && requested !== undefined && requested !== owner.movement.policy;
@@ -294,13 +294,7 @@ function rememberStrokeRateOmissions(activity: ActivityInterface, types: readonl
   owner.strokeRateUnresolvedInputs = pending?.length ? Object.freeze(pending) : undefined;
 
   for (const target of [activity, ...activity.getLaps()]) {
-    const fields = omittedStrokeRateFields(target), support = omittedStrokeRateSupport(target);
-
-    if (fields?.size) {
-      const retained = new Map([...fields].filter(([, field]) => types?.includes(field.source)));
-
-      if (retained.size !== fields.size) storeOmittedStrokeRateFields(target, retained);
-    }
+    const support = omittedStrokeRateSupport(target);
 
     if (support?.length) {
       const retained = support.filter(item => types?.includes(item.source));
@@ -2012,7 +2006,7 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
 
   if (ActivityTypesHelper.usesStrokeRate(activity.type) && omittedRates.length) {
     const latent = owner.strokeRateUnresolvedInputs, meanSource = strokeMeanRecording(activity);
-    const preparedTiming = requireSelectedStrokeRateFields(activity, meanSource);
+    const preparedTiming = requireSelectedStrokeRateFields(activity, omittedRates, owner.changed, meanSource);
 
     if (meanSource && !isGeneratedStat(activity, DataStrokeRateAvg.type)) storeGeneratedAggregation(activity, DataStrokeRateAvg.type);
 
@@ -2214,13 +2208,8 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   if (owner.strokeRateOmittedInputs?.length) {
     const unresolvedRateSources = new Set(owner.strokeRateUnresolvedInputs);
 
-    for (const target of [activity, ...activity.getLaps()]) {
-      for (const [type, field] of omittedStrokeRateFields(target) ?? []) {
-        if (field.pending || !isGeneratedStat(target, type)) unresolvedRateSources.add(field.source);
-      }
-
-      for (const proof of omittedStrokeRateSupport(target) ?? []) if (proof.fields.some(type => !proof.retained?.includes(type) || !isGeneratedStat(target, type)))
-        unresolvedRateSources.add(proof.source);
+    for (const target of [activity, ...activity.getLaps()]) for (const proof of omittedStrokeRateSupport(target) ?? []) {
+      if (proof.fields.some(type => !proof.retained?.includes(type) || !isGeneratedStat(target, type))) unresolvedRateSources.add(proof.source);
     }
 
     if (unresolvedRateSources.size) json.strokeRateUnresolvedInputs = competingStrokeRateInputs.filter(type => unresolvedRateSources.has(type));
@@ -2409,7 +2398,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   const fieldSources = new Set<string>();
 
   for (const target of [activity, ...activity.getLaps()]) {
-    for (const field of [...omittedStrokeRateFields(target)?.values() ?? [], ...omittedStrokeRateSupport(target) ?? []]) {
+    for (const field of omittedStrokeRateSupport(target) ?? []) {
       if (!json?.strokeRateOmittedInputs?.includes(field.source)) throw new RangeError('Invalid native omitted stroke-rate field');
       fieldSources.add(field.source);
     }

@@ -18,25 +18,22 @@ export type StrokeRateSource = 'Cadence' | 'Stroke Rate';
 
 export type StrokeExtremumSource = StrokeRateSource;
 
-/** An actual omitted winner for one summary field. Pending means its saved
- * generated value, if any, did not establish the selected current support. */
-export interface StrokeRateFieldDependency {
-  readonly source: StrokeRateSource;
-  readonly pending?: true;
-}
-
 /** Eligibility of a genuinely omitted source on one exact summary window.
  * Retained fields also had a current generated value from that source. */
 export interface StrokeRateOmissionScope {
   readonly start: number;
   readonly end: number;
   readonly support: string;
+  readonly sectionSupport?: string;
+  readonly sectionFields?: readonly string[];
   readonly terminal?: true;
 }
 
 export interface OmittedStrokeRateSupport {
   readonly source: StrokeRateSource;
   readonly scope?: StrokeRateOmissionScope;
+  /** Earlier field-only evidence could establish a dependency without a row scope. */
+  readonly legacy?: true;
   readonly fields: readonly string[];
   readonly retained?: readonly string[];
 }
@@ -46,27 +43,6 @@ export const strokeRateFields = [DataStrokeRateMin.type, DataStrokeRateMax.type,
 const generated = sharedWeakMap<StatsClassInterface, Map<string, GeneratedStat>>('generated-stat-ownership');
 const generating = sharedWeakMap<StatsClassInterface, number>('generated-stat-scope');
 const omittedRateSupport = sharedWeakMap<StatsClassInterface, readonly OmittedStrokeRateSupport[]>('omitted-stroke-rate-support');
-const omittedRateFields = sharedWeakMap<StatsClassInterface, ReadonlyMap<string, StrokeRateFieldDependency>>('omitted-stroke-rate-fields');
-
-export function omittedStrokeRateFields(target: StatsClassInterface): ReadonlyMap<string, StrokeRateFieldDependency> | undefined {
-  return omittedRateFields.get(target);
-}
-
-export function storeOmittedStrokeRateFields(target: StatsClassInterface, fields: ReadonlyMap<string, StrokeRateFieldDependency> | undefined): void {
-  if (!fields?.size && !omittedRateFields.has(target)) return;
-  const ordered = new Map<string, StrokeRateFieldDependency>();
-
-  for (const type of strokeRateFields) {
-    const field = fields?.get(type);
-
-    if (field) ordered.set(type, Object.freeze({ ...field }));
-  }
-
-  journalWeakMap(omittedRateFields, target);
-
-  if (ordered.size) omittedRateFields.set(target, ordered);
-  else omittedRateFields.delete(target);
-}
 
 export function omittedStrokeRateSupport(target: StatsClassInterface): readonly OmittedStrokeRateSupport[] | undefined {
   return omittedRateSupport.get(target);
@@ -77,8 +53,8 @@ export function storeOmittedStrokeRateSupport(target: StatsClassInterface, suppo
 
   journalWeakMap(omittedRateSupport, target);
 
-  if (support?.length) omittedRateSupport.set(target, Object.freeze(support.map(item => Object.freeze({ ...item,
-    ...(item.scope && { scope: Object.freeze({ ...item.scope }) }), fields: Object.freeze([...item.fields]), ...(item.retained && { retained: Object.freeze([...item.retained]) }) }))));
+  if (support?.length) omittedRateSupport.set(target, Object.freeze(support.map(item => Object.freeze({ source: item.source, ...(item.legacy && { legacy: true as const }),
+    ...(item.scope && { scope: Object.freeze({ ...item.scope, ...(item.scope.sectionFields && { sectionFields: Object.freeze([...item.scope.sectionFields]) }) }) }), fields: Object.freeze([...item.fields]), ...(item.retained && { retained: Object.freeze([...item.retained]) }) }))));
   else omittedRateSupport.delete(target);
 }
 

@@ -1002,4 +1002,119 @@ it('rebases only a complete retained lap eligibility scope on a precise crop', (
   if (!proof?.scope) throw new Error('Expected retained lap scope');
   forged.laps[0].strokeRateOmittedSupport = [{ ...proof, scope: { ...proof.scope, support: '0,3000' } }];
   expect(() => EventImporterJSON.getActivityFromJSON(forged)).toThrow('Invalid native omitted stroke-rate support');
+  const contradictory = partial.toJSON();
+
+  contradictory.laps[0].strokeRateOmittedFields = [{ type: DataStrokeRateMax.type, source: 'Cadence', pending: true }];
+  expect(() => EventImporterJSON.getActivityFromJSON(contradictory)).toThrow('Conflicting native omitted stroke-rate support');
+  const extended = partial.toJSON();
+  const originalProof = extended.laps[0].strokeRateOmittedSupport?.[0];
+
+  if (!originalProof?.scope) throw new Error('Expected retained lap scope');
+  const additional = { ...originalProof, future: 'ignored', scope: { ...originalProof.scope, future: 'ignored' } };
+
+  extended.laps[0].strokeRateOmittedSupport = [additional];
+  expect(EventImporterJSON.getActivityFromJSON(extended).toJSON().laps[0].strokeRateOmittedSupport).toEqual([originalProof]);
+});
+
+it.each(['Cadence', 'Stroke Rate'])('resolves an added fractional lap against actual surviving or omitted rate support (%s)', kept => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000);
+
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 0, value: 80, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const selected = EventImporterJSON.getActivityFromJSON(child.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [kept] } }));
+  const lap = new Lap(new Date(125), new Date(1875), 1, LapTypes.Manual);
+
+  setRowBoundsOnClock(0, recordingTimeline(selected), lap, { start: 125.125, end: 1875.25 });
+  selected.addLap(lap);
+  lap.addStat(new DataStrokeRateAvg(42));
+  const restored = EventImporterJSON.getActivityFromJSON(selected.toJSON());
+
+  if (kept === 'Cadence') {
+    const before = restored.toJSON();
+
+    expect(() => restored.recalculate?.()).toThrow('original Stroke Rate recording');
+    expect(restored.toJSON()).toEqual(before);
+    restored.addStream(Stream.fromSamples('Stroke Rate', [{ time: 0, value: 80, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  }
+
+  restored.recalculate?.();
+  expect(restored.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(42);
+  expect(restored.getLaps()[0].getStat(DataStrokeRateMin.type)?.getValue()).toBe(80);
+  expect(restored.getLaps()[0].getStat(DataStrokeRateMax.type)?.getValue()).toBe(80);
+  expect(restored.hasStaleCalculations?.()).toBe(false);
+});
+
+it('retains the surrounding timing section for an inferred mean even when the changed boundary lies outside a lap', () => {
+  const child = new Activity(new Date(0), new Date(6000), ActivityTypes.Rowing, new Creator('Synthetic'));
+  const split = () => [new DataStopEvent(1), new DataStartEvent(1)];
+
+  child.addStream(Stream.fromSamples('Cadence', [{ time: 100, value: 33, evidence: { interval: { direction: 'starting', durationMs: 800 } } }]));
+  child.addStream(Stream.fromSamples('Stroke Rate', [80, 0, 0, 0].map((value, index) => ({ time: index * 1000, value }))));
+  const lap = new Lap(new Date(0), new Date(875), 1, LapTypes.Manual);
+
+  setRowBoundsOnClock(0, recordingTimeline(child), lap, { start: 0, end: 875.625 });
+  child.addLap(lap);
+  child.setAllEvents(split());
+  child.recalculate();
+  expect(lap.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(33);
+
+  for (const row of [child, lap]) {
+    row.addStat(new DataStrokeRateAvg(42));
+    row.addStat(new DataStrokeRateMin(35));
+    row.addStat(new DataStrokeRateMax(90));
+  }
+
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Cadence'] } });
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), options);
+  const complete = EventImporterJSON.getActivityFromJSON(child.toJSON());
+
+  for (const candidate of [partial, complete]) candidate.editAndRecalculate!(() => candidate.setAllEvents([]));
+  complete.getLaps()[0].removeStat(DataStrokeRateAvg.type);
+  complete.recalculate?.();
+  expect(complete.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(80);
+  const narrowed = EventImporterJSON.getActivityFromJSON(partial.toJSON()).clone!();
+
+  narrowed.getLaps()[0].removeStat(DataStrokeRateAvg.type);
+  const before = narrowed.toJSON();
+
+  expect(() => narrowed.recalculate?.()).toThrow('original Stroke Rate recording');
+  expect(narrowed.toJSON()).toEqual(before);
+  const restored = EventImporterJSON.getActivityFromJSON(partial.toJSON());
+
+  restored.editAndRecalculate!(() => restored.setAllEvents(split()));
+  restored.getLaps()[0].removeStat(DataStrokeRateAvg.type);
+  restored.recalculate?.();
+  expect(restored.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(33);
+});
+
+it.each(['Cadence', 'Stroke Rate'])('checks the actual original when a previously selected lap changes bounds (%s)', kept => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 10000);
+
+  child.addStream(Stream.fromSamples('Stroke Rate', [
+    { time: 0, value: 72, evidence: { interval: { direction: 'starting', durationMs: 4500 } } },
+    { time: 4500, value: 88, evidence: { interval: { direction: 'starting', durationMs: 5500 } } }
+  ]));
+  child.addLap(new Lap(new Date(0), new Date(2000), 1, LapTypes.Manual));
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [kept] } }));
+  const lap = partial.getLaps()[0];
+
+  lap.startDate = new Date(5000);
+  lap.endDate = new Date(8000);
+  setRowBoundsOnClock(0, recordingTimeline(partial), lap, { start: 5000.125, end: 8000.25 });
+
+  if (kept === 'Cadence') {
+    const before = partial.toJSON();
+
+    expect(() => partial.recalculate?.()).toThrow('original Stroke Rate recording');
+    expect(partial.toJSON()).toEqual(before);
+  } else {
+    partial.recalculate?.();
+    expect(lap.getStat(DataStrokeRateAvg.type)?.getValue()).toBe(88);
+    expect(lap.getStat(DataStrokeRateMin.type)?.getValue()).toBe(88);
+    expect(lap.getStat(DataStrokeRateMax.type)?.getValue()).toBe(88);
+    expect(EventImporterJSON.getActivityFromJSON(partial.toJSON()).getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(88);
+  }
 });

@@ -68,6 +68,13 @@ function nominalPeriod(timing?: NativeTimingEvidence): number | undefined {
   return period !== undefined && Number.isFinite(period) && period > 0 ? period : undefined;
 }
 
+/** A timer change cannot create inferred duration from fewer than two
+ * adjacent steps unless the recording already has another clock source.
+ * This is a conservative eligibility gate, not a period estimate. */
+export function mayInferPointSupport(pointCount: number, timing: NativeTimingEvidence | undefined, legacyClock: boolean): boolean {
+  return legacyClock || nominalPeriod(timing) !== undefined || !!timing?.omittedMeasurements?.length || pointCount >= 3;
+}
+
 function verifiedSupport(points: readonly TimingPoint[], boundary: number, clock: AcquisitionClock, issues: NativeTimingIssue[], visit: PointSupportVisitor): void {
   const period = acquisitionPeriod(clock);
 

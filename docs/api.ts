@@ -893,3 +893,5 @@ export type { GoogleHealthAPIEventMetaDataInterface, GoogleHealthAPIEventMetaDat
 export type { ActivityCalculationEvidence, NativeAggregationEvidence, NativePowerCapacityWitness, NativePowerCapacityCurveAssociation, PowerWitnessContribution, ConfirmedPaceExclusion, EvidenceRecordingRevision } from '../src/activities/activity-calculation-evidence';
 
 export type { NativeStatMetadata } from '../src/stats/native-stat-metadata';
+
+export type { StrokeExtremumSource } from '../src/stats/generated-stat-ownership';

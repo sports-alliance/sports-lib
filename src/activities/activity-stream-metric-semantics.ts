@@ -5,7 +5,8 @@ import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { replaceStreamAttachment } from '../streams/recording-edits';
 import { cloneRecording, hasNativeRecording } from '../streams/stream-views';
-import { normalizeActivityMetricSemanticsForStats, removeExcludedTerrainSummaryMetricsForStats } from './activity.metric-semantics';
+import { generatedStrokeExtremumSource, strokeExtremumFields } from '../stats/generated-stat-ownership';
+import { normalizeStrokeRateStats, removeExcludedTerrainSummaryMetricsForStats } from './activity.metric-semantics';
 
 /**
  * Applies activity-aware stream and summary semantics to an activity and its laps. Source
@@ -34,9 +35,12 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
   const cadenceStream = activity.getAllStreams().find(stream => stream.type === DataCadence.type);
   const strokeRateStream = activity.getAllStreams().find(stream => stream.type === DataStrokeRate.type);
   const selectedCadence = cadenceStream && hasNativeRecording(cadenceStream) && activity.parseOptions.streams.includeTypes?.includes(DataCadence.type);
-  const preserve = competingNativeRates || selectedCadence || !!(cadenceStream && strokeRateStream && hasNativeRecording(cadenceStream)) || strokeMeanRecording(activity) !== undefined;
+  const competition = competingNativeRates || !!(cadenceStream && strokeRateStream && hasNativeRecording(cadenceStream));
 
-  normalizeStrokeRateSummaries(activity, !preserve && !strokeRateStream);
+  const preserve = competition || selectedCadence || strokeMeanRecording(activity) !== undefined || !!cadenceStream &&
+    [activity, ...activity.getLaps()].some(target => strokeExtremumFields.some(field => generatedStrokeExtremumSource(target, field) !== undefined));
+
+  normalizeStrokeRateSummaries(activity, !preserve && !strokeRateStream, competition);
 
   if (cadenceStream && !preserve) {
     if (strokeRateStream) activity.removeStream(cadenceStream);
@@ -55,6 +59,6 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
   activity
     .getLaps()
     .filter(lap => +lap.startDate >= +activity.startDate)
-    .forEach(lap => normalizeActivityMetricSemanticsForStats(lap, [activity.type]));
+    .forEach(lap => normalizeStrokeRateStats(lap, !!preserve, competition));
 
 }

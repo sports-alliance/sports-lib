@@ -1,4 +1,6 @@
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
+import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
+import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import type { DataInterface } from '../data/data.interface';
 import type { StatsClassInterface } from './stats.class.interface';
 import { currentEdit, journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
@@ -9,7 +11,12 @@ interface GeneratedStat {
   value: unknown;
   method?: 'cycles' | 'laps' | 'attached-laps';
   structured?: ReturnType<typeof captureEventStatValue>;
+  strokeExtremumSource?: StrokeExtremumSource;
 }
+
+export type StrokeExtremumSource = 'Cadence' | 'Stroke Rate';
+
+export const strokeExtremumFields = [DataStrokeRateMin.type, DataStrokeRateMax.type];
 
 const generated = sharedWeakMap<StatsClassInterface, Map<string, GeneratedStat>>('generated-stat-ownership');
 const generating = sharedWeakMap<StatsClassInterface, number>('generated-stat-scope');
@@ -40,7 +47,7 @@ export function generatedStatOwnership(target: StatsClassInterface): ReadonlyMap
   return generated.get(target);
 }
 
-export function markGeneratedStat(target: StatsClassInterface, type: string, stat: DataInterface<unknown>, method?: GeneratedStat['method']): void {
+export function markGeneratedStat(target: StatsClassInterface, type: string, stat: DataInterface<unknown>, method?: GeneratedStat['method'], strokeExtremumSource?: StrokeExtremumSource): void {
   let ownership = generated.get(target);
 
   if (!ownership) {
@@ -51,7 +58,19 @@ export function markGeneratedStat(target: StatsClassInterface, type: string, sta
   currentEdit()?.capture(ownership);
   const value = stat.getValue();
   const structured = 'getActivities' in target && value instanceof Object ? captureEventStatValue(stat) : undefined;
-  ownership.set(type, { stat, value, method, structured });
+  ownership.set(type, { stat, value, method, structured, ...(strokeExtremumSource && { strokeExtremumSource }) });
+}
+
+export function generatedStrokeExtremumSource(target: StatsClassInterface, type: string): StrokeExtremumSource | undefined {
+  return isGeneratedStat(target, type) ? generated.get(target)?.get(type)?.strokeExtremumSource : undefined;
+}
+
+export function markGeneratedStrokeExtremumSource(target: StatsClassInterface, type: string, source: StrokeExtremumSource): void {
+  const ownership = generated.get(target), witness = ownership?.get(type);
+
+  if (!ownership || !witness || !isGeneratedStat(target, type) || witness.strokeExtremumSource === source) return;
+  currentEdit()?.capture(ownership);
+  ownership.set(type, { ...witness, strokeExtremumSource: source });
 }
 
 export function forgetGeneratedStat(target: StatsClassInterface, type?: string): void {

@@ -72,7 +72,10 @@ function copyStats(source: StatsClassInterface, target: StatsClassInterface, par
     const copy = DynamicDataLoader.getDataInstanceFromDataType(type, copySerializableMetadata(stat.toJSON()[type]));
     target.addStat(copy);
 
-    if (generated) markGeneratedStat(target, type, copy, generatedStatOwnership(source)?.get(type)?.method);
+    if (generated) {
+      const witness = generatedStatOwnership(source)?.get(type);
+      markGeneratedStat(target, type, copy, witness?.method, witness?.strokeExtremumSource);
+    }
   }
 }
 

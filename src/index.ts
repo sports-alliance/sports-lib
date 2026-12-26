@@ -138,3 +138,5 @@ export type { PowerCoverage } from './activities/power-coverage';
 export type { ActivityCalculationEvidence, NativeAggregationEvidence, NativePowerCapacityWitness, NativePowerCapacityCurveAssociation, PowerWitnessContribution, ConfirmedPaceExclusion, EvidenceRecordingRevision } from './activities/activity-calculation-evidence';
 
 export type { NativeStatMetadata } from './stats/native-stat-metadata';
+
+export type { StrokeExtremumSource } from './stats/generated-stat-ownership';

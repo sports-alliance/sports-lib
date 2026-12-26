@@ -4,6 +4,8 @@ import { ActivityTypes } from '../../activities/activity.types';
 import { Creator } from '../../creators/creator';
 import { DataCadenceAvg } from '../../data/data.cadence-avg';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
+import { DataStrokeRateMin } from '../../data/data.stroke-rate-min';
+import { DataStrokeRateMax } from '../../data/data.stroke-rate-max';
 import { DataVerticalSpeedAvg } from '../../data/data.vertical-speed-avg';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataTimerTime } from '../../data/data.timer-time';
@@ -14,6 +16,8 @@ import { FileType } from '../adapters/file-type.enum';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { Event } from '../event';
 import { EventUtilities } from './event.utilities';
+import { Lap } from '../../laps/lap';
+import { LapTypes } from '../../laps/lap.types';
 
 const selected = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
 
@@ -260,4 +264,65 @@ it.each([0, 80])('retains the actual competing native rate source when stroke is
 
   for (const parsing of [undefined, options, selected])
     expect(() => EventImporterJSON.getActivityFromJSON(forged, parsing)).toThrow('does not match the original recording support');
+});
+
+it.each([0, 40, 80])('retains the actual extrema across competing rate selection and edits (stroke=%s)', stroke => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000);
+  child.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 0, value: stroke, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const full = EventImporterJSON.getActivityFromJSON(child.toJSON());
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Cadence'] } });
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), options);
+  const expectedRoles = { minimum: stroke === 0 ? 'Cadence' : 'Stroke Rate', maximum: 'Stroke Rate' };
+
+  expect(full.toJSON().recording?.strokeRateExtremaSources).toEqual(expectedRoles);
+  expect(partial.toJSON().laps[0].strokeRateExtremaSources).toEqual(expectedRoles);
+
+  for (const candidate of [full, partial, partial.clone?.(), EventImporterJSON.getActivityFromJSON(partial.toJSON(), options)]) {
+    if (!candidate) throw new Error('Expected activity');
+    const stream = candidate.getStream('Cadence');
+
+    if (!isNativeStream(stream) || !stream.updateSample) throw new Error('Expected cadence recording');
+    stream.updateSample(stream.getSamples()[0].id, 90);
+    const pending = EventImporterJSON.getActivityFromJSON(candidate.toJSON());
+
+    for (const reopened of [candidate, pending]) {
+      reopened.recalculate?.();
+
+      for (const target of [reopened, reopened.getLaps()[0]]) {
+        expect(target.getStat(DataStrokeRateMin.type)?.getValue()).toBe(stroke === 0 ? 90 : stroke);
+        expect(target.getStat(DataStrokeRateMax.type)?.getValue()).toBe(stroke);
+        target.addStat(new DataStrokeRateMax(stroke));
+        expect(isGeneratedStat(target, DataStrokeRateMax.type)).toBe(false);
+      }
+
+      expect(reopened.toJSON().recording?.strokeRateExtremaSources?.maximum).toBeUndefined();
+      expect(reopened.toJSON().laps[0].strokeRateExtremaSources?.maximum).toBeUndefined();
+    }
+  }
+
+  const disposed = EventImporterJSON.getActivityFromJSON(child.toJSON());
+  disposed.editAndRecalculate!(() => disposed.removeStream('Stroke Rate'));
+  expect(disposed.getStat(DataStrokeRateMin.type)?.getValue()).toBe(40);
+  expect(disposed.getStat(DataStrokeRateMax.type)?.getValue()).toBe(40);
+});
+
+it('validates original generated extremum attribution before selection, including distinct withdrawn fields', () => {
+  const child = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000);
+  child.addStream(Stream.fromSamples('Stroke Rate', [{ time: 0, value: 80, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+  child.recalculate();
+  child.removeStat(DataStrokeRateMax.type);
+  child.type = ActivityTypes.Rowing;
+  const canonical = EventImporterJSON.getActivityFromJSON(child.toJSON());
+  const wire = canonical.toJSON();
+  expect(wire.recording?.strokeRateExtremaSources).toEqual({ minimum: 'Stroke Rate', maximum: 'Cadence' });
+  expect(EventImporterJSON.getActivityFromJSON(wire, selected).getStat(DataStrokeRateMax.type)?.getValue()).toBe(40);
+
+  wire.recording!.strokeRateExtremaSources!.maximum = 'Stroke Rate';
+  expect(() => EventImporterJSON.getActivityFromJSON(wire, selected)).toThrow('does not match the original recording support');
+  const invalid = canonical.toJSON();
+  invalid.recording!.generatedStatTypes = invalid.recording!.generatedStatTypes!.filter(type => type !== DataStrokeRateMax.type);
+  expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Invalid native stroke-rate extremum source');
 });

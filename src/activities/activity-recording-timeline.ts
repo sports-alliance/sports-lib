@@ -214,8 +214,8 @@ export function restoreAppliedDateWindow(activity: ActivityInterface, bounds: Ap
 /** Recover exact row endpoints on the activity's native clock. Interior legacy
  * rows retain their Date bounds; rows at known activity boundaries inherit the
  * exact boundary unless an independently supplied row clock exists. */
-export function recordingRowBounds(activity: ActivityInterface, row: DateBounds, clock = recordingTimeline(activity)): RecordingWindow {
-  const base = +activity.startDate;
+export function recordingRowBounds(activity: ActivityInterface, row: DateBounds, clock = recordingTimeline(activity), dates?: RecordingDateAssociation): RecordingWindow {
+  const base = dates?.dateStart ?? +activity.startDate;
   const known = rowTimelines.get(row);
   const exact = known?.startDate === +row.startDate && known.endDate === +row.endDate ? known : undefined;
   const origin = clock.originFractionMs;
@@ -225,7 +225,7 @@ export function recordingRowBounds(activity: ActivityInterface, row: DateBounds,
   // through fractional Date offsets again can move a shared terminal endpoint.
   if (recording?.base === base && recording.originFractionMs === origin) return { ...recording.bounds };
   const start = exact ? +row.startDate - base - origin + exact.startOffsetMs : +row.startDate === base ? clock.start : +row.startDate - base - origin;
-  const end = exact ? +row.endDate - base - origin + exact.endOffsetMs : +row.endDate === +activity.endDate ? clock.end : +row.endDate - base - origin;
+  const end = exact ? +row.endDate - base - origin + exact.endOffsetMs : +row.endDate === (dates?.dateEnd ?? +activity.endDate) ? clock.end : +row.endDate - base - origin;
 
   return { start, end };
 }

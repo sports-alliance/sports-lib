@@ -20,7 +20,7 @@ import { DataCadenceAvg } from '../data/data.cadence-avg';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { ActivityTypesHelper } from './activity.types';
-import { activitySummaryStats, activitySummaryStatSource, normalizeActivityMetricSemanticsForStats } from './activity.metric-semantics';
+import { activitySummaryStats, activitySummaryStatSource, normalizeStrokeRateStats } from './activity.metric-semantics';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataHeartRateAvg } from '../data/data.heart-rate-avg';
 import { isGeneratedStat } from '../stats/generated-stat-ownership';
@@ -182,14 +182,14 @@ export function strokeMeanRecording(activity: ActivityInterface): string | undef
 
 /** Normalize the stats and their admitted proofs using the same actual winner.
  * Rename a recording association only when that recording itself is renamed. */
-export function normalizeStrokeRateSummaries(activity: ActivityInterface, renameCadence = false): void {
+export function normalizeStrokeRateSummaries(activity: ActivityInterface, renameCadence = false, competingNativeRates = false): void {
   if (!ActivityTypesHelper.usesStrokeRate(activity.type)) return;
   const evidence = instructions.get(activity)?.calculationEvidence, items = evidence?.aggregations;
   const projected = activitySummaryStats(activity, activity.type).get(DataStrokeRateAvg.type);
   const cadenceWins = projected && activitySummaryStatSource(activity, DataStrokeRateAvg.type, projected) === DataCadenceAvg.type;
   const proof = isGeneratedStat(activity, DataCadenceAvg.type) ? items?.find(item => item.family === DataCadenceAvg.type && generatedNativeAggregation(item)) : undefined;
 
-  normalizeActivityMetricSemanticsForStats(activity, [activity.type]);
+  normalizeStrokeRateStats(activity, !renameCadence, competingNativeRates);
 
   if (!items) return;
 

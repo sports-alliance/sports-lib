@@ -17,7 +17,7 @@ import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
 import { StatsClassInterface } from '../stats/stats.class.interface';
-import { forgetGeneratedStat, isGeneratedStat, markGeneratedStat } from '../stats/generated-stat-ownership';
+import { forgetGeneratedStat, isGeneratedStat, markGeneratedStat, generatedStrokeExtremumSource, markGeneratedStrokeExtremumSource } from '../stats/generated-stat-ownership';
 import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from './activity.types';
 
 type NumericDataConstructor = {
@@ -125,7 +125,7 @@ export function activitySummaryStatSource(target: StatsClassInterface, type: str
  * Re-labels cadence-shaped stats as stroke rate while preferring an explicitly supplied
  * stroke-rate value when both semantic families are present.
  */
-function normalizeStrokeRateStats(target: StatsClassInterface): void {
+export function normalizeStrokeRateStats(target: StatsClassInterface, retainCadenceRecording = false, competingNativeRates = false): void {
   CADENCE_TO_STROKE_RATE_STATS.forEach(mapping => {
     const sourceStat = target.getStat<number>(mapping.source.type);
     if (!sourceStat) {
@@ -134,13 +134,15 @@ function normalizeStrokeRateStats(target: StatsClassInterface): void {
 
     const generated = isGeneratedStat(target, mapping.source.type);
     const replacement = cadenceRateReplacement(target, mapping, sourceStat);
+    const extremum = mapping.target.type === DataStrokeRateMin.type || mapping.target.type === DataStrokeRateMax.type;
 
     if (replacement) {
       target.addStat(replacement);
 
-      if (generated) markGeneratedStat(target, mapping.target.type, replacement);
+      if (generated) markGeneratedStat(target, mapping.target.type, replacement, undefined, extremum && retainCadenceRecording ? 'Cadence' : undefined);
       else forgetGeneratedStat(target, mapping.target.type);
-    }
+    } else if (extremum && competingNativeRates && !generatedStrokeExtremumSource(target, mapping.target.type))
+      markGeneratedStrokeExtremumSource(target, mapping.target.type, 'Stroke Rate');
     target.removeStat(mapping.source.type);
   });
 }

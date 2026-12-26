@@ -22,6 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
+import { aggregateEventHeartRate, recordHeartRateMeanEvidence } from './heart-rate-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
@@ -1354,7 +1355,6 @@ export class ActivityUtilities {
     let descent = 0;
     let energy = 0;
     let pauseTime = 0;
-    let averageHeartRate = 0;
     let averageCadence = 0;
     let averageStrokeRate = 0;
     let averageSpeed = 0;
@@ -1444,33 +1444,9 @@ export class ActivityUtilities {
     });
     stats.push(new DataEnergy(energy));
 
-    // Avg Avg HR
-    activities.forEach(activity => {
-      const activityAvgHeartRate = activity.getStat(DataHeartRateAvg.type);
-      if (activityAvgHeartRate) {
-        // The below will fallback for 0
-        averageHeartRate = averageHeartRate
-          ? (averageHeartRate + <number>activityAvgHeartRate.getValue()) / 2
-          : <number>activityAvgHeartRate.getValue();
-      }
-    });
-    if (averageHeartRate) {
-      stats.push(new DataHeartRateAvg(averageHeartRate));
-    }
+    const heartRate = aggregateEventHeartRate(activities);
 
-    // Avg Avg HR
-    activities.forEach(activity => {
-      const activityAvgHeartRate = activity.getStat(DataHeartRateAvg.type);
-      if (activityAvgHeartRate) {
-        // The below will fallback for 0
-        averageHeartRate = averageHeartRate
-          ? (averageHeartRate + <number>activityAvgHeartRate.getValue()) / 2
-          : <number>activityAvgHeartRate.getValue();
-      }
-    });
-    if (averageHeartRate) {
-      stats.push(new DataHeartRateAvg(averageHeartRate));
-    }
+    if (heartRate.mean !== null) stats.push(new DataHeartRateAvg(heartRate.mean));
 
     const power = aggregateEventPower(activities);
 
@@ -1843,30 +1819,9 @@ export class ActivityUtilities {
 
     this.getSummaryJumpStatsForActivities(activities).forEach(stat => stats.push(stat));
 
-    // Max Heart Rate
-    let maxHeartRate = 0;
-    activities.forEach(activity => {
-      const activityMaxHeartRate = activity.getStat(DataHeartRateMax.type);
-      if (activityMaxHeartRate) {
-        maxHeartRate = Math.max(maxHeartRate, <number>activityMaxHeartRate.getValue());
-      }
-    });
-    if (maxHeartRate) {
-      stats.push(new DataHeartRateMax(maxHeartRate));
-    }
+    if (heartRate.maximum !== null) stats.push(new DataHeartRateMax(heartRate.maximum));
 
-    // Min Heart Rate
-    let minHeartRate: number | null = null;
-    activities.forEach(activity => {
-      const activityMinHeartRate = activity.getStat(DataHeartRateMin.type);
-      if (activityMinHeartRate) {
-        const val = <number>activityMinHeartRate.getValue();
-        minHeartRate = minHeartRate === null ? val : Math.min(minHeartRate, val);
-      }
-    });
-    if (minHeartRate !== null) {
-      stats.push(new DataHeartRateMin(minHeartRate));
-    }
+    if (heartRate.minimum !== null) stats.push(new DataHeartRateMin(heartRate.minimum));
 
     // Max Power, including a measured zero.
     let maxPower: number | null = null;
@@ -4002,7 +3957,8 @@ export class ActivityUtilities {
     }
     addMissingRRStats(activity);
     hydrateSummaryOnlySpeed(activity);
-    const hrSummary = heart ? heartRateSummary(heart, heart.bounds, !activity.getStat(DataHeartRateAvg.type)) : null;
+    const needHeartRate = !activity.getStat(DataHeartRateAvg.type);
+    const hrSummary = heart ? heartRateSummary(heart, heart.bounds, needHeartRate, needHeartRate && heart.native) : null;
     const speedSummary = speed ? nativeSpeedSummary(speed) : null;
 
     addMissingStreamSummaryStats({
@@ -4032,6 +3988,8 @@ export class ActivityUtilities {
         return stream ? { average: intervalAverage(stream) } : undefined;
       }
     });
+
+    recordHeartRateMeanEvidence(activity, heart, hrSummary?.aggregation);
 
     // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.
     if (!activity.getStat(DataDistance.type)) {

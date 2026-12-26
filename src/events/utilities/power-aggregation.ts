@@ -1,26 +1,19 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
-import { calculationEvidence, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
-import { requireRecordingRevision } from '../../activities/activity-evidence-validation';
-import { pendingPowerAggregationSupport } from '../../activities/activity-editing';
+import { calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
+import { pendingAggregationSupport } from '../../activities/activity-editing';
 import { DataPower } from '../../data/data.power';
 import { DataPowerAvg } from '../../data/data.power-avg';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
 import { DataWeight } from '../../data/data.weight';
 import { isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
-import { millisecondsFromSeconds } from '../../streams/recording-clock';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { CompensatedSum } from './compensated-sum';
+import { combineIntegrals, durationEstimate, type Integral } from './aggregation-integrals';
 import { normalizeIntervals, type RollingNormalization } from './normalized-intervals';
 import { powerIntervals, type PowerIntervals } from './power-intervals';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { eventAggregationDuration } from './tss/scoring-duration';
-
-interface Integral {
-  numerator: number;
-  denominator: number;
-}
 
 function nonnegativeStat(activity: ActivityInterface, type: string): number | undefined {
   const value = activity.getStat<number>(type)?.getValue();
@@ -66,32 +59,16 @@ export function recordNormalizedPowerEvidence(activity: ActivityInterface, power
 
 /** Only an independently current generated summary can use calculated evidence. */
 function currentIntegral(activity: ActivityInterface, family: string, value: number, proofs: readonly NativeAggregationEvidence[] | undefined): Integral | null | undefined {
-  if (!isGeneratedStat(activity, family)) return;
-  const evidence = proofs?.find(item => item.family === family && item.provenance === 'calculated');
+  const evidence = currentGeneratedAggregation(activity, family, proofs);
 
-  if (!evidence) return;
+  if (!evidence) return evidence;
   const normalized = family === DataPowerNormalized.type;
-  const { numerator, denominator, recordings } = evidence;
+  const { numerator, denominator } = evidence;
 
-  if (evidence.validity !== 'valid' || evidence.weighting !== (normalized ? 'rolling-window-fourth-power' : 'measurement-integral') ||
-    numerator === null || denominator === null ||
+  if (evidence.weighting !== (normalized ? 'rolling-window-fourth-power' : 'measurement-integral') || numerator === null || denominator === null ||
     (normalized ? Math.pow(numerator / denominator, 0.25) : numerator / denominator) !== value) return null;
 
-  try {
-    requireRecordingRevision(activity, recordings[0]);
-
-    return { numerator, denominator };
-  } catch (_error) {
-    return null;
-  }
-}
-
-/** A reported or historical average has only an estimated active-duration denominator. */
-function durationEstimate(value: number, seconds: number | null | undefined): Integral | null {
-  if (seconds === undefined || seconds === null) return null;
-  const denominator = millisecondsFromSeconds(seconds);
-
-  return { numerator: value * denominator, denominator };
+  return { numerator, denominator };
 }
 
 interface NormalizedContribution {
@@ -213,19 +190,6 @@ function compatibleContributions<T>(legs: readonly LegPower[], read: (leg: LegPo
   return groups.size > 1 ? null : contributions;
 }
 
-/** A deterministic compensated combination shared by actual and estimated weights. */
-function combineIntegrals(contributions: Integral[]): Integral | null {
-  const numerator = new CompensatedSum(), denominator = new CompensatedSum();
-
-  for (const item of contributions.sort((a, b) => a.numerator - b.numerator || a.denominator - b.denominator)) {
-    numerator.add(item.numerator);
-    denominator.add(item.denominator);
-  }
-
-  return denominator.value > 0 && Number.isFinite(numerator.value) && Number.isFinite(denominator.value) ?
-    { numerator: numerator.value, denominator: denominator.value } : null;
-}
-
 function aggregateMean(contributions: Integral[] | null): number | null {
   const combined = contributions && combineIntegrals(contributions);
 
@@ -257,7 +221,7 @@ export function aggregateEventPower(activities: readonly ActivityInterface[]) {
   for (const activity of activities) {
     if (activity.type === ActivityTypes.Transition) continue;
     const generated = isGeneratedStat(activity, DataPowerAvg.type) || isGeneratedStat(activity, DataPowerNormalized.type) || isGeneratedStat(activity, DataPowerWattsPerKg.type);
-    const pending = generated ? pendingPowerAggregationSupport(activity) : { mean: false, normalized: false };
+    const pending = generated ? pendingAggregationSupport(activity) : { mean: false, normalized: false };
     const proofs = generated ? calculationEvidence(activity)?.aggregations : undefined;
 
     let history: PowerIntervals | null | undefined;

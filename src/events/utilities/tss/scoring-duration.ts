@@ -125,16 +125,22 @@ function currentTimingStat(activity: ActivityInterface, type: string): number | 
   return activity.getStat<number>(type)?.getValue();
 }
 
+interface EventAggregationEstimate {
+  seconds: number;
+  weighting: 'active-timer-estimate' | 'elapsed-duration-estimate';
+}
+
 /** A valid active-duration estimate, undefined for genuinely absent timing and
  * null for unresolved or contradictory timing. Exact native integrals only
  * require the absence of contradictory timing; they never use this estimate. */
-export function eventAggregationDuration(activity: ActivityInterface): number | null | undefined {
+export function eventAggregationEstimate(activity: ActivityInterface): EventAggregationEstimate | null | undefined {
   const source = currentFileActiveDuration(activity);
 
   if (source === null) return null;
   const reconstructed = hasResolvedTimingReconstruction(activity);
   const timer = currentTimingStat(activity, DataTimerTime.type);
-  const duration = reconstructed && isGeneratedStat(activity, DataTimerTime.type) ? source : timer ?? source ?? currentTimingStat(activity, DataDuration.type);
+  const active = reconstructed && isGeneratedStat(activity, DataTimerTime.type) ? source : timer ?? source;
+  const duration = active ?? currentTimingStat(activity, DataDuration.type);
 
   if (duration === undefined) return;
 
@@ -144,7 +150,14 @@ export function eventAggregationDuration(activity: ActivityInterface): number | 
   const elapsed = isGeneratedStat(activity, DataElapsedTime.type) ? undefined : currentTimingStat(activity, DataElapsedTime.type);
   const envelope = elapsed !== undefined && Number.isFinite(elapsed) && elapsed >= 0 ? Math.min(span, elapsed) : span;
 
-  return shiftRecordingTime(duration, -envelope) <= TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS ? duration : null;
+  return shiftRecordingTime(duration, -envelope) <= TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS ?
+    { seconds: duration, weighting: active === undefined ? 'elapsed-duration-estimate' : 'active-timer-estimate' } : null;
+}
+
+export function eventAggregationDuration(activity: ActivityInterface): number | null | undefined {
+  const estimate = eventAggregationEstimate(activity);
+
+  return estimate === null ? null : estimate?.seconds;
 }
 
 function finiteStat(activity: ActivityInterface, type: string): number | null {

@@ -332,12 +332,12 @@ export function hasPendingTimerSupport(activity: ActivityInterface): boolean {
   return pendingTimerSupport(activity, states.get(activity)) !== undefined;
 }
 
-/** A held timer edit can change power measurement support or only rolling-window eligibility. */
-export function pendingPowerAggregationSupport(activity: ActivityInterface) {
+/** A held timer edit can change measured duration, rolling windows or retained HR endpoints. */
+export function pendingAggregationSupport(activity: ActivityInterface) {
   const prior = states.get(activity)?.lastTimerSupport;
   const change = prior === undefined ? undefined : timerSupportChange(activity, prior, activityTimerSupportKey(activity));
 
-  return { mean: !!change?.duration, normalized: !!(change?.duration || change?.power), priorTimer: change ? prior : undefined };
+  return { mean: !!change?.duration, normalized: !!(change?.duration || change?.power), heartRate: !!(change?.duration || change?.endpoints?.length), priorTimer: change ? prior : undefined };
 }
 
 export function hasStaleCalculations(activity: ActivityInterface): boolean {

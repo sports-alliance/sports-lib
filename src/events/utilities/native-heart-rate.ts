@@ -14,7 +14,8 @@ import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindo
 import { atLeastGuardedGap, guardedPeriod, PERIOD_CONTEXT } from './native-continuity';
 import { acquisitionPoint } from './native-point-timing';
 import { nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval } from './native-measurement-timing';
-import { multiplyExact, WeightedMean, type AddExactWeight } from './compensated-sum';
+import { multiplyExact, WeightedMean, type AddExactWeight, type VisitExactWeights } from './compensated-sum';
+import { captureWeightedIntegral, roundedIntegralMean } from './aggregation-integrals';
 
 interface HeartRatePoint {
   time: number;
@@ -33,6 +34,7 @@ interface HeartRatePoint {
 
 export interface HeartRateRecording {
   native: boolean;
+  recordingRevision?: number;
   points: readonly HeartRatePoint[];
   active: readonly RecordingWindow[];
   prefix: readonly number[];
@@ -128,32 +130,38 @@ function lengthHeartRateRecording(activity: ActivityInterface, stream: NativeStr
   prefix: readonly number[], bounds: RecordingWindow): HeartRateRecording {
   const lengthIntervals = nativeMeasurementTiming(activity, stream, active, value => value > 0).intervals;
 
-  return { native: true, points: [], active, prefix, bounds, omissions: new Map(), lengthIntervals };
+  return { native: true, recordingRevision: stream.getRecordingRevision(), points: [], active, prefix, bounds, omissions: new Map(), lengthIntervals };
+}
+
+/** Preserve the represented compressed clock used for guarded HR pairs. */
+export function heartRateActivePrefix(active: readonly RecordingWindow[]): number[] {
+  const prefix = [0];
+
+  for (const segment of active) prefix.push(shiftRecordingTime(prefix[prefix.length - 1], shiftRecordingTime(segment.end, -segment.start)));
+
+  return prefix;
 }
 
 /** Resolve original HR duplicates on their exact acquisition clock. Missing
  * fields do not erase an observation. Any explicit invalid tied reading
  * interrupts scoring, while other eligible tied values remain extrema. */
-export function heartRateRecording(activity: ActivityInterface, summaryWeights = true, timerSegments?: readonly RecordingWindow[]): HeartRateRecording | null {
+export function heartRateRecording(activity: ActivityInterface, summaryWeights = true, timerSegments?: readonly RecordingWindow[], appliedEndpoints?: ReadonlySet<number>): HeartRateRecording | null {
   const native = nativeHeartRateStream(activity);
   const source = native ?? activity.getAllStreams().find(item => item.type === DataHeartRate.type);
 
   if (!source || !native && (hasNativeRecording(source) || !!legacyIntervalSupport(source))) return null;
   const stream = native ?? new Stream(DataHeartRate.type, recordedGrid(source));
   const timing = stream.getNativeTimingEvidence(), bounds = recordingTimeline(activity);
-  const active = timerSegments ?? activeRecordingSegments(activity), prefix = [0], clockRuns: number[] = [];
+  const active = timerSegments ?? activeRecordingSegments(activity), prefix = heartRateActivePrefix(active), clockRuns: number[] = [];
   let clockRun = 0;
 
   for (let index = 0; index < active.length; index++) {
-    const segment = active[index];
-
-    if (index && active[index - 1].end < segment.start) clockRun++;
+    if (index && active[index - 1].end < active[index].start) clockRun++;
     clockRuns.push(clockRun);
-    prefix.push(shiftRecordingTime(prefix[index], shiftRecordingTime(segment.end, -segment.start)));
   }
 
   const breaks = structuralBreaks(active, timing?.discontinuities ?? []);
-  const interiors = recordingGapInteriors(timing?.discontinuities ?? []), timerEndpoints = retainedTimerEndpoints(activity, bounds);
+  const interiors = recordingGapInteriors(timing?.discontinuities ?? []), timerEndpoints = appliedEndpoints ?? retainedTimerEndpoints(activity, bounds);
   const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
   const pool = recordedPoolHeartRate.has(activity);
   const omissions = new Map(pool ? undefined : timing?.omittedMeasurements?.map(group => [group.segmentId, group.times]));
@@ -235,7 +243,7 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
 
   const closingValue = native ? undefined : legacyClosingValue(activity, stream, bounds, active, value => value > 0);
 
-  return { native: !!native, points, active, prefix, bounds, omissions, closingValue };
+  return { native: !!native, recordingRevision: native?.getRecordingRevision(), points, active, prefix, bounds, omissions, closingValue };
 }
 
 /** Replay a pair from its original readings and clock boundaries. Full
@@ -253,15 +261,20 @@ function addExactPairWeight(add: AddExactWeight, point: HeartRatePoint, previous
 
 /** Lap summaries clip the established symmetric pair weights on the active
  * clock and retain half-open original extrema, including the terminal point. */
-export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds, roundAverage = false) {
-  if (heart.lengthIntervals) return nativeIntervalSummary(heart.lengthIntervals, range, undefined, roundAverage);
-  let minimum = Infinity, maximum = -Infinity;
+export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds, roundAverage = false, retainIntegral = false) {
+  if (heart.lengthIntervals) {
+    const summary = nativeIntervalSummary(heart.lengthIntervals, range, undefined, roundAverage, retainIntegral);
+
+    return { ...summary, aggregation: summary.integral ? { integral: summary.integral, weighting: 'measurement-integral' as const } : undefined };
+  }
+
+  let minimum = Infinity, maximum = -Infinity, originalIntegers = true, observedIntegers = true;
   const observed = new WeightedMean(), weighted = new WeightedMean();
   const { points, active, prefix } = heart;
   const start = activePosition(active, prefix, range.start, true)!, end = activePosition(active, prefix, range.end, true)!;
   const terminal = range.end === heart.bounds.end;
 
-  if (range.end <= range.start) return { extrema: [], average: null, roundedAverage: null };
+  if (range.end <= range.start) return { extrema: [], average: null, roundedAverage: null, aggregation: undefined };
 
   const visit = (observation: (point: HeartRatePoint) => void,
     pair: (point: HeartRatePoint, previous: HeartRatePoint, left: number, right: number) => void) => {
@@ -284,9 +297,16 @@ export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds
     minimum = Math.min(minimum, point.minimum);
     maximum = Math.max(maximum, point.maximum);
     observed.add(point.value!, 1);
-  }, (point, _previous, left, right) => {
+
+    if (retainIntegral) observedIntegers &&= Number.isSafeInteger(point.value);
+  }, (point, previous, left, right) => {
     const overlap = shiftRecordingTime(right, -left), elapsed = shiftRecordingTime(point.activeTime, -point.pairStart!);
-    weighted.add(point.pairMean!, point.pairWeight === elapsed ? overlap : point.pairWeight! * (overlap / elapsed));
+    const weight = point.pairWeight === elapsed ? overlap : point.pairWeight! * (overlap / elapsed);
+
+    weighted.add(point.pairMean!, weight);
+
+    if (retainIntegral) originalIntegers &&= Number.isSafeInteger(previous.value) && Number.isSafeInteger(point.value) && Number.isSafeInteger(left) && Number.isSafeInteger(right) &&
+      Number.isSafeInteger(weight) && (point.pairWeight === elapsed || left === point.pairStart && right === point.activeTime);
   });
 
   if (terminal && heart.closingValue !== undefined) {
@@ -294,16 +314,22 @@ export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds
     maximum = Math.max(maximum, heart.closingValue);
   }
 
-  const average = weighted.value;
+  const average = weighted.value, fallback = average === null;
+  const replayObserved: VisitExactWeights = add => visit(point => add(exactDecimal(point.value!), exactDecimal(1)), () => undefined);
+  const replayPairs: VisitExactWeights = add => visit(() => undefined, (point, previous, left, right) => addExactPairWeight(add, point, previous, left, right));
+  let integral: ReturnType<typeof captureWeightedIntegral> | undefined;
+
+  if (retainIntegral) integral = fallback ? captureWeightedIntegral(observed, replayObserved, observedIntegers) : captureWeightedIntegral(weighted, replayPairs, originalIntegers);
 
   let roundedAverage: number | null | undefined;
 
   if (roundAverage) {
-    roundedAverage = average === null ? observed.rounded(add => visit(point => add(point.value!, 1), () => undefined)) :
-      weighted.roundedExact(add => visit(() => undefined, (point, previous, left, right) => addExactPairWeight(add, point, previous, left, right)), false, prefix[prefix.length - 1]);
+    roundedAverage = integral ? roundedIntegralMean([integral]) : fallback ? observed.roundedExact(replayObserved, true) :
+      weighted.roundedExact(replayPairs, false, prefix[prefix.length - 1]);
   }
 
-  return { extrema: minimum <= maximum ? [minimum, maximum] : [], average: average ?? observed.value, roundedAverage };
+  return { extrema: minimum <= maximum ? [minimum, maximum] : [], average: average ?? observed.value, roundedAverage,
+    aggregation: integral ? { integral, weighting: fallback ? 'sample-count' as const : 'measurement-integral' as const } : undefined };
 }
 
 /** Preserve previous-value interior fill only at actual omitted source rows.

@@ -20,15 +20,14 @@ type VisitWeights = (add: (value: number, weight: number) => void) => void;
 
 export type AddExactWeight = (value: ExactDecimal, weight: ExactDecimal, divisor?: ExactDecimal) => void;
 
-type VisitExactWeights = (add: AddExactWeight) => void;
+export type VisitExactWeights = (add: AddExactWeight) => void;
 
 export function multiplyExact(left: ExactDecimal, right: ExactDecimal): ExactDecimal {
   return { coefficient: left.coefficient * right.coefficient, scale: left.scale + right.scale };
 }
 
-/** Resolve an uncertain integer rounding boundary using the represented
- * decimal values and durations. Round only the final rational quotient. */
-function exactRoundedMean(visit: VisitExactWeights): number {
+/** Accumulate exact weighted terms, with a common divisor only for proportionally clipped weights. */
+export function exactWeightedTerms(visit: VisitExactWeights) {
   let weight: ExactDecimal = { coefficient: BigInt(0), scale: 0 }, total = weight;
 
   // Only clipped guarded pairs require a fractional weight. Keep a common
@@ -46,6 +45,14 @@ function exactRoundedMean(visit: VisitExactWeights): number {
     weight = addExact(weight, scaled);
     total = addExact(total, multiplyExact(value, scaled));
   });
+
+  return { total, weight, common };
+}
+
+/** Resolve an uncertain integer rounding boundary using the represented
+ * decimal values and durations. Round only the final rational quotient. */
+function exactRoundedMean(visit: VisitExactWeights): number {
+  const { total, weight } = exactWeightedTerms(visit);
 
   return roundedExactRatio(total, weight);
 }
@@ -95,6 +102,13 @@ export class WeightedMean {
     if (this.reference === undefined || !(weight > 0)) return null;
 
     return this.minimum === this.maximum && this.reference !== this.minimum ? this.minimum : this.reference + this.deviations.value / weight;
+  }
+
+  /** Retain the unrounded centered numerator and its actual accumulated weight. */
+  get integral(): { numerator: number; denominator: number } | null {
+    const denominator = this.weights.value;
+
+    return this.reference !== undefined && denominator > 0 ? { numerator: this.reference * denominator + this.deviations.value, denominator } : null;
   }
 
   /** The error bound only selects a calculation path. It covers the ordinary

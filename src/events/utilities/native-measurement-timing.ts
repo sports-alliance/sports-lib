@@ -14,7 +14,8 @@ import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
 import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, inRecordingGapInterior, mergeRecordingWindows, ordinaryDurationOwners, recordingGapInteriors } from './native-measurement-support';
 import { acquisitionPoint, pointIntervalBounds, pointRunSupport, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
-import { WeightedMean } from './compensated-sum';
+import { WeightedMean, type VisitExactWeights } from './compensated-sum';
+import { captureWeightedIntegral, roundedIntegralMean } from './aggregation-integrals';
 import { environmentalPairWeight } from './native-continuity';
 import { nextOmittedRow, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
 
@@ -526,8 +527,9 @@ export function nativeClosingObservation(timing: NativeMeasurementTiming, interv
 
 /** Summarize actual supported intervals, clipping their duration to a native
  * activity or lap window. Values already passed the family's eligibility rule. */
-export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow, eligible?: (value: number) => boolean, roundAverage = false) {
+export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow, eligible?: (value: number) => boolean, roundAverage = false, retainIntegral = false) {
   const weighted = new WeightedMean();
+  let originalIntegers = true;
 
   const visit = (add: (value: number, start: number, end: number) => void) => {
     for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
@@ -538,12 +540,19 @@ export function nativeIntervalSummary(intervals: readonly NativeMeasurementInter
     }
   };
 
-  visit((value, start, end) => weighted.add(value, shiftRecordingTime(end, -start)));
+  visit((value, start, end) => {
+    weighted.add(value, shiftRecordingTime(end, -start));
 
-  const roundedAverage = roundAverage ? weighted.roundedExact(add => visit((value, start, end) => add(exactDecimal(value),
-    addExact(exactDecimal(end), exactDecimal(-start)))), true, Math.max(Math.abs(range.start), Math.abs(range.end))) : undefined;
+    if (retainIntegral) originalIntegers &&= Number.isSafeInteger(value) && Number.isSafeInteger(start) && Number.isSafeInteger(end);
+  });
 
-  return { extrema: weighted.extrema, average: weighted.value, roundedAverage };
+  const replay: VisitExactWeights = add => visit((value, start, end) => add(exactDecimal(value), addExact(exactDecimal(end), exactDecimal(-start))));
+  const integral = retainIntegral ? captureWeightedIntegral(weighted, replay, originalIntegers) : undefined;
+  let roundedAverage: number | null | undefined;
+
+  if (roundAverage) roundedAverage = integral ? roundedIntegralMean([integral]) : weighted.roundedExact(replay, true, Math.max(Math.abs(range.start), Math.abs(range.end)));
+
+  return { extrema: weighted.extrema, average: weighted.value, roundedAverage, integral };
 }
 
 function supportedObservation(timing: NativeMeasurementTiming, point: TimingPoint, bounds: RecordingWindow): boolean {

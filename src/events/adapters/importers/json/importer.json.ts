@@ -3,7 +3,7 @@ import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-dura
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries } from '../../../../stats/native-stat-metadata';
-import { hasGeneratedPowerAggregations, storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
+import { generatedAggregationRecordings, storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
@@ -570,10 +570,10 @@ export class EventImporterJSON {
 
     const selectedHR = context?.suuntoHeartRate?.selected && (!selection || selection.outputAllowSet.has(DataHeartRate.type));
     const witness = context?.calculationEvidence?.powerCapacityWitness;
-    const powerProof = hasGeneratedPowerAggregations(context?.calculationEvidence);
+    const proofSources = generatedAggregationRecordings(context?.calculationEvidence);
 
     for (const stream of primary) {
-      if (selection && !selection.importAllowSet.has(stream.type) && !((witness || capacityCurve || powerProof) && stream.type === DataPower.type)) {
+      if (selection && !selection.importAllowSet.has(stream.type) && !proofSources.has(stream.type) && !((witness || capacityCurve) && stream.type === DataPower.type)) {
         if (selectedHR && stream.type === DataIBI.type && stream.recording?.kind === 'raw-ibi') {
           const beats = this.getStreamFromJSON(stream);
 

@@ -765,6 +765,8 @@ export type {
  * finite nonnegative child values; missing generated totals remain unavailable. Compatible non-overlapping native power means use
  * unrounded measurement integrals and durations. Normalized power combines native fourth-power sums and counts
  * or uses the reported-only or mixed arithmetic estimate without creating windows across activities.
+ * General event heart rate combines the original guarded pair weights and valid reported-duration estimates,
+ * rounds once, and uses eligible observation counts only when no timed contributions exist.
  *
  * @category Activities and events
  */

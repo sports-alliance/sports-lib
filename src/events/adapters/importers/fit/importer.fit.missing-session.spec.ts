@@ -100,7 +100,7 @@ describe('FIT final Unknown Sport recovery', () => {
             expect(tail.getStat(DataClass.type)).toBeUndefined();
           }
           expect(event.getStat(DataRecoveryTime.type)).toBeUndefined();
-          expect(tail.getDistance().getValue()).toBe(40);
+          expect(tail.getDistance()?.getValue()).toBe(40);
           EventUtilities.generateStatsForAll(event);
         }
       }

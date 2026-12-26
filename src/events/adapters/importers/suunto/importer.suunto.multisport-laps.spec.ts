@@ -103,7 +103,7 @@ describe('Suunto multisport lap source matching', () => {
       ]
     ]);
     expect(laps(EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event.toJSON()))))).toEqual(laps(event));
-    expect(event.getDistance().getValue()).toBe(3511);
+    expect(event.getDistance()?.getValue()).toBe(3511);
   });
 
   it('uses source timestamp ownership even when window records are reordered', async () => {
@@ -295,7 +295,7 @@ describe('Suunto multisport lap source matching', () => {
         expect(+terminal[0].startDate).toBe(origin + 600000);
         expect(terminal[0].getDuration()?.getValue()).toBe(150);
         expect(terminal[0].getPause()?.getValue()).toBe(50);
-        expect(terminal[0].getDistance().getValue()).toBe(1000);
+        expect(terminal[0].getDistance()?.getValue()).toBe(1000);
         ActivityUtilities.generateMissingStreamsAndStatsForActivity(leg);
       }
     }
@@ -332,7 +332,7 @@ describe('Suunto multisport lap source matching', () => {
         ];
       }
       const event = await parse(data);
-      expect(event.getDistance().getValue()).toBe(3511);
+      expect(event.getDistance()?.getValue()).toBe(3511);
       expect(event.getDuration()?.getValue()).toBe(800);
       for (const candidate of [event, EventImporterJSON.getEventFromJSON(JSON.parse(JSON.stringify(event.toJSON())))]) {
         const leg = candidate.getActivities()[3];
@@ -341,7 +341,7 @@ describe('Suunto multisport lap source matching', () => {
           expect(terminal.map(l => [l.type, (+l.startDate - origin) / 1000, l.getDuration()?.getValue()])).toEqual([
             ['Manual', 600, 200]
           ]);
-          expect(terminal[0].getDistance().getValue()).toBe(800);
+          expect(terminal[0].getDistance()?.getValue()).toBe(800);
           ActivityUtilities.generateMissingStreamsAndStatsForActivity(leg);
         }
       }
@@ -357,8 +357,8 @@ describe('Suunto multisport lap source matching', () => {
     const recorded = leg.getLaps().find(l => +l.endDate === origin + 250000)!;
     expect(recorded.type).toBe('Distance');
     expect(recorded.getDuration()?.getValue()).toBe(150);
-    expect(recorded.getDistance().getValue()).toBe(1000);
-    expect(event.getDistance().getValue()).toBe(3511);
+    expect(recorded.getDistance()?.getValue()).toBe(1000);
+    expect(event.getDistance()?.getValue()).toBe(3511);
     expect(event.getDuration()?.getValue()).toBe(800);
   });
 

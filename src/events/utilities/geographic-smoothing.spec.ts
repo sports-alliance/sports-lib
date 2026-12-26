@@ -29,6 +29,14 @@ import { geographicStreamPolicy } from '../../activities/geographic-policy';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { NativeSampleInput } from '../../streams/native-stream';
 
+function requiredDistance(activity: ActivityInterface): number {
+  const distance = activity.getDistance();
+
+  if (!distance) throw new Error('Expected a distance summary');
+
+  return distance.getValue();
+}
+
 const degrees = (meters: number) => meters * 180 / (6378137 * Math.PI);
 const generate = ActivityUtilities.generateMissingStreamsAndStatsForActivity.bind(ActivityUtilities);
 
@@ -103,7 +111,7 @@ it('preserves selected results across cloning, native selective restoration and 
   const source = noisy(0.5, 0.05);
 
   generate(source);
-  const fitted = source.getDistance().getValue();
+  const fitted = requiredDistance(source);
   const cloned = source.clone();
   expect(cloned.getStat(DataDistance.type)?.getValue()).toBe(fitted);
   const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(source.toJSON())));
@@ -216,7 +224,7 @@ it('refreshes generated parent summaries for a changed path and rolls back a fai
 
   event.addActivity(a);
   EventUtilities.generateStatsForAll(event);
-  const raw = a.getDistance().getValue();
+  const raw = requiredDistance(a);
   const activityBefore = a.toJSON(), eventBefore = event.toJSON();
   const original = EventUtilities.reGenerateStatsForEvent;
 
@@ -235,8 +243,8 @@ it('refreshes generated parent summaries for a changed path and rolls back a fai
   expect(a.hasStaleCalculations()).toBe(true);
   expect(event.hasStaleCalculations()).toBe(true);
   a.recalculate();
-  expect(a.getDistance().getValue()).toBeLessThan(raw);
-  expect(event.getStat(DataDistance.type)?.getValue()).toBe(a.getDistance().getValue());
+  expect(requiredDistance(a)).toBeLessThan(raw);
+  expect(event.getStat(DataDistance.type)?.getValue()).toBe(requiredDistance(a));
   expect(a.hasStaleCalculations()).toBe(false);
   expect(event.hasStaleCalculations()).toBe(false);
 });
@@ -290,14 +298,14 @@ it.each([0.05, 0.1] as const)('regenerates fitted distance and speed on both tim
   const a = noisy(0.5, policy), fresh = noisy(0.5, policy);
 
   generate(a);
-  const original = a.getDistance().getValue();
+  const original = requiredDistance(a);
   fresh.setAllEvents([new DataStopEvent(3.125), new DataStartEvent(7.375)]);
   generate(fresh);
   a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(3.125), new DataStartEvent(7.375)]));
-  expect(a.getDistance().getValue()).toBe(fresh.getDistance().getValue());
+  expect(requiredDistance(a)).toBe(requiredDistance(fresh));
   expect(native(a, DataSpeed.type).getSamples()).toEqual(native(fresh, DataSpeed.type).getSamples());
   a.editAndRecalculate(() => a.setAllEvents([]));
-  expect(a.getDistance().getValue()).toBe(original);
+  expect(requiredDistance(a)).toBe(original);
 });
 
 it.each(['raw', 0.05, 0.1] as const)('rejects effective timer changes atomically when %s movement was selectively retained', policy => {
@@ -398,9 +406,9 @@ it.each([0.05, 0.1] as const)('protects an equivalent date-line hold during opt-
   expect(native(a, DataSpeed.type).getSamples().find(sample => sample.time === 1100)?.value).toBe(0);
   expect(nativeGeographicDistance(a, { start: 1000, end: 1100 })).toBe(0);
   expect(native(a, DataLongitudeDegrees.type).getSamples().map(sample => sample.value)).toEqual(longitude.map(sample => sample.value));
-  const fitted = a.getDistance().getValue();
+  const fitted = requiredDistance(a);
   a.editAndRecalculate(() => a.parseOptions = options('raw'));
-  expect(a.getDistance().getValue()).toBeGreaterThan(fitted);
+  expect(requiredDistance(a)).toBeGreaterThan(fitted);
   expect(native(a, DataSpeed.type).getSamples().find(sample => sample.time === 1100)?.value).toBe(0);
 });
 
@@ -477,12 +485,12 @@ it('regenerates the selected geographic distance summary while preserving its re
   a.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
   a.addLap(new Lap(new Date(5000), new Date(10000), 2, LapTypes.Manual));
   generate(a);
-  const before = a.getDistance().getValue();
+  const before = requiredDistance(a);
   const original = native(a, DataDistance.type).getSamples();
 
   a.editAndRecalculate(() => a.parseOptions = options(.05));
-  expect(a.getDistance().getValue()).toBeLessThan(before);
-  expect(a.getDistance().getValue()).toBeCloseTo(nativeGeographicDistance(a)!, 2);
+  expect(requiredDistance(a)).toBeLessThan(before);
+  expect(requiredDistance(a)).toBeCloseTo(nativeGeographicDistance(a)!, 2);
   expect(a.getLaps().every(lap => lap.getStat(DataDistance.type)?.getValue() !== undefined)).toBe(true);
   expect(native(a, DataDistance.type).getSamples()).toEqual(original);
   expect(a.getStream(DataSpeed.type)).toBe(speed);
@@ -502,19 +510,19 @@ it('retains the path policy for a generated geo distance summary with no generat
   a.addLap(new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual));
   a.addLap(new Lap(new Date(5000), new Date(10000), 2, LapTypes.Manual));
   generate(a);
-  const raw = a.getDistance().getValue();
+  const raw = requiredDistance(a);
   const rawLaps = a.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue());
   const reopenedRaw = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(a.toJSON())));
 
   if (!(reopenedRaw instanceof Activity)) throw new Error('Expected native activity');
   a.editAndRecalculate(() => a.parseOptions = options(.05));
-  const fitted = a.getDistance().getValue(), fittedLaps = a.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue());
+  const fitted = requiredDistance(a), fittedLaps = a.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue());
 
   expect(fitted).toBeLessThan(raw);
   reopenedRaw.parseOptions = options(.05);
   expect(reopenedRaw.hasStaleCalculations()).toBe(true);
   reopenedRaw.recalculate();
-  expect(reopenedRaw.getDistance().getValue()).toBe(fitted);
+  expect(requiredDistance(reopenedRaw)).toBe(fitted);
   expect(reopenedRaw.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue())).toEqual(fittedLaps);
   const reopened = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(reopenedRaw.toJSON())));
 
@@ -522,7 +530,7 @@ it('retains the path policy for a generated geo distance summary with no generat
   reopened.parseOptions = options('raw');
   expect(reopened.hasStaleCalculations()).toBe(true);
   reopened.recalculate();
-  expect(reopened.getDistance().getValue()).toBe(raw);
+  expect(requiredDistance(reopened)).toBe(raw);
   expect(reopened.getLaps().map(lap => lap.getStat(DataDistance.type)?.getValue())).toEqual(rawLaps);
   expect(reopened.getStat(DataGNSSDistance.type)?.getValue()).toBe(40);
   expect(reopened.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);

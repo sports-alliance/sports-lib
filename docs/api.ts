@@ -412,6 +412,7 @@ export type {
   StreamSamplingOptions
 } from '../src/streams/native-stream';
 
+/** Summary access includes `getDistance(): DataDistance | undefined`; check availability without discarding a valid zero. */
 export type { StatsClassInterface } from '../src/stats/stats.class.interface';
 /** Shared summary serialization omits non-finite scalar numbers while preserving finite zero and structured stats. */
 export { StatsUtilities } from '../src/stats/stats.utilities';

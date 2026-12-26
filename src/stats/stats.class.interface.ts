@@ -5,7 +5,8 @@ import { DataInterface, DefaultDataValue } from '../data/data.interface';
  * Contract implemented by models that expose typed summary metrics keyed by canonical data type.
  */
 export interface StatsClassInterface {
-  getDistance(): DataDistance;
+  /** The retained distance summary, or undefined when no eligible total is available. Zero is a valid total. */
+  getDistance(): DataDistance | undefined;
 
   getStat<TValue = DefaultDataValue>(statType: string): DataInterface<TValue> | void;
 

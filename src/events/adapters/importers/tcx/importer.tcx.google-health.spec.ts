@@ -49,7 +49,8 @@ describe.each([
       expect(ride.getLaps()).toHaveLength(1);
       expect(ride.startDate).toEqual(new Date('2025-09-08T08:44:43+01:00'));
       expect(ride.getDuration()?.getValue()).toBe(1178);
-      expect(ride.getDistance().getValue()).toBe(3147.752);
+      expect(ride.getDistance()?.getValue()).toBe(3147.752);
+
       for (const type of ['Latitude', 'Longitude', 'Heart Rate']) {
         expect(ride.hasStreamData(type)).toBe(withTrack);
       }
@@ -78,7 +79,7 @@ describe.each([
   it('keeps the workout guide totals with only one GPS point', async () => {
     for (const run of await importAndRestore(fixture('workoutGuide'))) {
       expect(run.getDuration()?.getValue()).toBe(1800);
-      expect(run.getDistance().getValue()).toBe(5000);
+      expect(run.getDistance()?.getValue()).toBe(5000);
       expect(run.getStreamData('Latitude').filter(Number.isFinite)).toEqual([37.7749]);
       expect(run.getStreamData('Longitude').filter(Number.isFinite)).toEqual([-122.4194]);
     }

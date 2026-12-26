@@ -142,7 +142,7 @@ describe('FIT corroborated pool chronology and source completeness', () => {
     expect(one.getSwimLengths()[0].timingValidity?.timerTime).toBe(4000000);
     expect(two.getSwimLengths()[0].timingValidity).toBeUndefined();
     expect(two.getSwimLengths()).toHaveLength(4);
-    expect(two.getDistance().getValue()).toBe(100);
+    expect(two.getDistance()?.getValue()).toBe(100);
   });
   it.each([30, 4000000])('withholds impossible timer with elapsed %s through JSON and regeneration', async elapsed => {
     const fixture = {
@@ -201,7 +201,7 @@ describe('FIT corroborated pool chronology and source completeness', () => {
         if (typeof value === 'number' && Number.isFinite(value))
           expect(candidate.getStreamData(DataHeartRate.type)[index]).toBe(value);
       });
-      expect(candidate.getDistance().getValue()).toBe(100);
+      expect(candidate.getDistance()?.getValue()).toBe(100);
       expect(EventImporterJSON.getActivityFromJSON(candidate.toJSON()).getLaps()[0].getStat(DataMovingTime.type)).toBeUndefined();
     }
   });

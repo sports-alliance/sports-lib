@@ -83,7 +83,7 @@ describe('FIT numeric base types without endian flags', () => {
       expect(activity.type).toBe(ActivityTypes.Walking);
       expect([activity.startDate, activity.endDate]).toEqual([startDate, new Date(+startDate + 60000)]);
       expect(activity.getDuration()!.getValue()).toBe(60);
-      expect(activity.getDistance().getValue()).toBe(1000);
+      expect(activity.getDistance()?.getValue()).toBe(1000);
       expect(activity.getStat(DataEnergy.type)?.getValue()).toBe(7);
       for (const type of [DataHeartRate.type, DataPower.type]) {
         expect(activity.getStreamData(type)).toEqual(expected.getStreamData(type));
@@ -99,7 +99,7 @@ describe('FIT numeric base types without endian flags', () => {
       });
       const restored = EventImporterJSON.getEventFromJSON(event.toJSON()).getFirstActivity();
       expect([restored.startDate, restored.endDate]).toEqual([activity.startDate, activity.endDate]);
-      expect(restored.getDistance().getValue()).toBe(1000);
+      expect(restored.getDistance()?.getValue()).toBe(1000);
     }
   );
 });

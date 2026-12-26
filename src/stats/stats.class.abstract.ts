@@ -7,8 +7,10 @@ import { forgetGeneratedStat, recordStatWrite } from './generated-stat-ownership
 export abstract class StatsClassAbstract extends IDClass implements StatsClassInterface {
   public stats = new Map<string, DataInterface>(); // this could just be an array
 
-  getDistance(): DataDistance {
-    return <DataDistance>this.stats.get(DataDistance.type);
+  /** The retained distance summary, including zero, when available. */
+  getDistance(): DataDistance | undefined {
+    // SAFETY: Distance is the canonical key shared by the registered distance metric and its display variants.
+    return this.stats.get(DataDistance.type) as DataDistance | undefined;
   }
 
   getStat<TValue = DefaultDataValue>(statType: string): DataInterface<TValue> | void {

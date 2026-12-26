@@ -161,7 +161,7 @@ describe('FIT corroborated session ending repairs', () => {
       expect(activity.getTimer()!.getValue()).toBe(2000.2);
       expect(activity.getPause()!.getValue()).toBe(7999.8);
       expect(activity.getStream(DataHeartRate.type).getData(true, true)).toEqual(Array(7).fill(165));
-      expect(activity.getDistance().getValue()).toBe(2000);
+      expect(activity.getDistance()?.getValue()).toBe(2000);
       expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toEqual(
         ActivityUtilities.getTrainingStressScoreEvaluations(control)
       );

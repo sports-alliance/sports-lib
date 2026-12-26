@@ -211,7 +211,7 @@ describe('TCX trackpoint cadence', () => {
     expect(leg.getLaps()[0].getStat('Average Cadence')?.getValue()).toBe(74);
     expect(leg.getStat('Average Cadence')?.getValue()).toBe(74);
     expect(leg.getDuration()?.getValue()).toBe(2);
-    expect(leg.getDistance().getValue()).toBe(8);
+    expect(leg.getDistance()?.getValue()).toBe(8);
   });
 
   it.each([

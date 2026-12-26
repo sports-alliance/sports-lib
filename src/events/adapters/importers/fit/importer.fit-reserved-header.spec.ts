@@ -66,7 +66,7 @@ describe('FIT reserved-header compatibility through the activity importer', () =
     ).getActivities()[0];
     expect(activity.type).toBe(expected.type);
     expect(activity.getDuration()!.getValue()).toBe(60);
-    expect(activity.getDistance().getValue()).toBe(1000);
+    expect(activity.getDistance()?.getValue()).toBe(1000);
     expect(activity.getStreamData(DataHeartRate.type)).toEqual(expected.getStreamData(DataHeartRate.type));
     const evaluations = ActivityUtilities.getTrainingStressScoreEvaluations(activity);
     expect(evaluations).toEqual(ActivityUtilities.getTrainingStressScoreEvaluations(expected));

@@ -20,7 +20,7 @@ describe('TCX lap duration aggregation', () => {
     source.setDistance(new DataDistance(25));
     EventImporterTCX['extractAndAssignActivityStatsFromLaps']([source], target);
     expect(target.getLaps()).toEqual([source]);
-    expect(target.getDistance().getValue()).toBe(25);
+    expect(target.getDistance()?.getValue()).toBe(25);
     expect(target.getDuration()).toBeUndefined();
     expect(target.getTimer()).toBeUndefined();
     expect(target.getMovingTime()).toBeUndefined();

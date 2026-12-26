@@ -38,7 +38,7 @@ describe('SwimLength', () => {
       0
     );
     expect(lap.getDuration()).toBeUndefined();
-    expect(lap.getDistance().getValue()).toBe(25);
+    expect(lap.getDistance()?.getValue()).toBe(25);
     expect(EventImporterJSON.getLapFromJSON(lap.toJSON(), 0).toJSON()).toEqual(lap.toJSON());
   });
   it('keeps legacy missing and zero timing and ignores unsupported validity metadata', () => {

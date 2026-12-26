@@ -51,8 +51,12 @@ import { DOMParser } from '@xmldom/xmldom';
 
 const event = await SportsLib.importFromGPX(gpxText, DOMParser);
 const activity = event.getFirstActivity();
-const distanceMetres = activity.getDistance().getValue();
+const distanceMetres = activity.getDistance()?.getValue();
 ```
+
+Distance may be unavailable when the activity lacks eligible distance evidence. With strict TypeScript null checking,
+`getDistance()` returns `DataDistance | undefined`, so use optional chaining or check the result before reading its value.
+A known stationary or reported zero distance remains `0`.
 
 See [Import activities](https://sports-alliance.github.io/sports-lib/documents/Import_activities.html) for the other supported formats and parsing options.
 

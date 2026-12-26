@@ -44,7 +44,10 @@ function workout(legs: number, sport = ActivityTypes.Cycling) {
 it.each([1, 2])('regenerates only generated fields across both entry points and native selection (legs=%s)', legs => {
   const event = workout(legs);
   EventUtilities.reGenerateStatsForEvent(event);
-  const distance = new DataDistance(event.getDistance().getValue()), heart = new DataHeartRateMax(0);
+  const originalDistance = event.getDistance();
+
+  if (!originalDistance) throw new Error('Expected an event distance summary');
+  const distance = new DataDistance(originalDistance.getValue()), heart = new DataHeartRateMax(0);
   event.setDistance(distance);
   event.addStat(heart);
   const score = new DataTrainingStressScore(0);
@@ -77,7 +80,7 @@ it.each([1, 2])('regenerates only generated fields across both entry points and 
     candidate.removeStat(DataDistance.type);
     candidate.removeStat(DataHeartRateMax.type);
     EventUtilities.reGenerateStatsForEvent(candidate);
-    expect(candidate.getDistance().getValue()).toBe(legs === 1 ? 250 : 350);
+    expect(candidate.getDistance()?.getValue()).toBe(legs === 1 ? 250 : 350);
     expect(candidate.getStat(DataHeartRateMax.type)?.getValue()).toBe(190);
     expect(isGeneratedStat(candidate, DataDistance.type)).toBe(true);
     expect(isGeneratedStat(candidate, DataHeartRateMax.type)).toBe(true);
@@ -241,11 +244,11 @@ it('preserves historical event fields whose generated provenance was not stored'
   const historical = EventImporterJSON.getEventFromJSON(wire);
   historical.getLastActivity().setDistance(new DataDistance(250));
   EventUtilities.reGenerateStatsForEvent(historical);
-  expect(historical.getDistance().getValue()).toBe(200);
+  expect(historical.getDistance()?.getValue()).toBe(200);
   expect(isGeneratedStat(historical, DataDistance.type)).toBe(false);
   historical.removeStat(DataDistance.type);
   EventUtilities.reGenerateStatsForEvent(historical);
-  expect(historical.getDistance().getValue()).toBe(350);
+  expect(historical.getDistance()?.getValue()).toBe(350);
   expect(isGeneratedStat(historical, DataDistance.type)).toBe(true);
 });
 

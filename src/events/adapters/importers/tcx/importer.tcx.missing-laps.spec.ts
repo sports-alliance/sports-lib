@@ -114,7 +114,7 @@ describe.each([
         expect(target.getDuration()?.getValue()).toBe(60);
         expect(target.getTimer()?.getValue()).toBe(60);
         expect(target.getStat(DataElapsedTime.type)?.getValue()).toBe(60);
-        expect(target.getDistance().getValue()).toBe(distance);
+        expect(target.getDistance()?.getValue()).toBe(distance);
       }
       expect(leg.getAllStreams()).toHaveLength(0);
     }
@@ -125,7 +125,7 @@ describe.each([
     const laps = event.getFirstActivity().getLaps();
     expect(laps).toHaveLength(1);
     expect(laps[0].getDuration()?.getValue()).toBe(60);
-    expect(laps[0].getDistance().getValue()).toBe(125);
+    expect(laps[0].getDistance()?.getValue()).toBe(125);
   });
 
   it.each(['before', 'after', 'inside'] as const)('excludes vendor lap fields %s a valid summary', async position => {
@@ -164,7 +164,7 @@ describe.each([
       expect(result.startDate).toEqual(new Date(start));
       expect(result.endDate).toEqual(new Date('2026-01-01T10:01:30Z'));
       const legs = result.getActivities();
-      expect(legs.map(leg => leg.getDistance().getValue())).toEqual([125, 75]);
+      expect(legs.map(leg => leg.getDistance()?.getValue())).toEqual([125, 75]);
       expect(legs.map(leg => leg.getLaps().length)).toEqual([1, 1]);
       expect(legs[0].hasStreamData('Heart Rate')).toBe(false);
       expect(legs[1].getStreamData('Heart Rate').filter(Number.isFinite)).toEqual([120]);

@@ -1189,6 +1189,9 @@ const distanceMetres = activity.getDistance()?.getValue(); // undefined when dis
 const heartRate = activity.getStreamData('Heart Rate');
 ```
 
+The distance getter is optional in strict TypeScript. Guard the returned `DataDistance` or use optional chaining.
+A known zero distance remains a valid numeric summary.
+
 ## TCX and FIT
 
 ```ts

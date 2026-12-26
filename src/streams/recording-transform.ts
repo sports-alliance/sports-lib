@@ -312,7 +312,7 @@ export function transformRecording(stream: StreamInterface, transform: Recording
     }
   }
 
-  const result = factory.createLifecycleRecording(samples, timing, length, projection, legacyProjection ? support : projectIntervalSupport(samples, length, projectionEnd), projectionEnd, legacyProjection);
+  const result = factory.createLifecycleRecording(samples, timing, length, projection, support ?? projectIntervalSupport(samples, length, projectionEnd), projectionEnd, legacyProjection);
 
   if (!legacy) result.reprojectHeartRateZero();
   const closingPoints = factory.getClosingDisplayPoints();

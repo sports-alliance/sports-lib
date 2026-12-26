@@ -147,6 +147,26 @@ it('keeps the legacy grid convention and native identities without persisting di
   expect(source.getStream('Heart Rate').getData()).toEqual([120, 130]);
 });
 
+it.each(['starting', 'ending'] as const)('retains explicit native %s interval weights through a legacy grid crop and reopening', direction => {
+  const source = activity();
+  source.addStreams(['Speed', 'Power', 'Heart Rate'].map(type => Stream.fromSamples(type,
+    Array.from({ length: 5 }, (_, id) => ({ id, time: (id + Number(direction === 'ending')) * 1000,
+      value: type === 'Speed' ? 3 : 150, evidence: { interval: { direction, durationMs: 1000 } } })))));
+  ActivityUtilities.cropTime(source, new Date(1000), new Date(4000));
+  const reopened = EventImporterJSON.getActivityFromJSON(source.toJSON());
+
+  for (const type of ['Speed', 'Power', 'Heart Rate']) {
+    const stream = native(source, type), restored = native(reopened, type);
+    expect(stream.getSamples().map(({ id, time }) => [id, time])).toEqual(
+      direction === 'starting' ? [[1, 0], [2, 1000], [3, 2000], [4, 3000]] : [[0, 0], [1, 1000], [2, 2000], [3, 3000]]);
+    expect(stream.getIntervalSupport?.()).toEqual({ direction,
+      durations: direction === 'starting' ? [1, 1, 1, null] : [null, 1, 1, 1] });
+    expect(restored.getIntervalSupport?.()).toEqual(stream.getIntervalSupport?.());
+    expect(restored.getSamples()).toEqual(stream.getSamples());
+    expect(restored.getData()).toEqual(stream.getData());
+  }
+});
+
 it('owns independently cloned summaries, raw beats, interval evidence, filters and event membership', () => {
   const source = activity();
   source.setID('source');

@@ -131,7 +131,9 @@ export * from './users/user';
 export * from './users/user.export-to-csv.settings.interface';
 export * from './users/user.service.meta.interface';
 
-export * from './duration/timing-validity';
+export { normalizeTimingValidity, resolveSwimTimingSeconds } from './duration/timing-validity';
+
+export type { TimingValidity } from './duration/timing-validity';
 
 export type { PowerCoverage } from './activities/power-coverage';
 

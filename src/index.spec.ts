@@ -1,4 +1,6 @@
-import { normalizeActivityMetricSemanticsForStats, SportsLib } from './index';
+import * as facade from './index';
+import { normalizeActivityMetricSemanticsForStats, SportsLib, type TimingValidity } from './index';
+import { normalizeTimingValidity, resolveSwimTimingSeconds, TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS } from './duration/timing-validity';
 import { ActivityTypes } from './activities/activity.types';
 import { DataActivityTypes } from './data/data.activity-types';
 import { DataDistance } from './data/data.distance';
@@ -16,6 +18,16 @@ import { DataStrokeRateAvg } from './data/data.stroke-rate-avg';
 import { LapTypes } from './laps/lap.types';
 
 describe('SportsLib', () => {
+  it('exports the timing validity API without exposing its internal clock tolerance', () => {
+    const timing: TimingValidity = { version: 1, reason: 'exceeds-workout-envelope', timerTime: 15 };
+
+    expect(facade.normalizeTimingValidity).toBe(normalizeTimingValidity);
+    expect(facade.resolveSwimTimingSeconds).toBe(resolveSwimTimingSeconds);
+    expect(facade.normalizeTimingValidity(timing)).toEqual(timing);
+    expect(facade).not.toHaveProperty('TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS');
+    expect(TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS).toBe(1);
+  });
+
   it('exports opt-in metric normalization for summary-only consumer projections', () => {
     const event = SportsLib.importFromJSON({
       name: 'summary-only-open-water-swim',

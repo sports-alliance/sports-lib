@@ -7,7 +7,7 @@ import { StreamJSONInterface } from '../streams/stream';
 import { ActivityTypes } from './activity.types';
 import { SwimLengthJSONInterface } from '../swim-lengths/swim-length.json.interface';
 import type { DiveSourceRecordsJSONInterface } from './dive-source-records';
-import type { ActivityRecordingTimeline } from './activity-recording-timeline';
+import type { ActivityRecordingTimeline, AppliedRecordingWindow } from './activity-recording-timeline';
 import type { RebuildableStreamJSON } from './activity-json-derived';
 import type { NativePowerCapacityCurveAssociation } from './activity-calculation-evidence';
 import type { ActivityCalculationStateJSON } from './activity-editing';
@@ -18,6 +18,8 @@ export type { TimingReconstructionJSON, LegacyTimingValue } from '../events/util
 
 export interface ActivityRecordingJSON extends NativeStatMetadata {
   timeline: ActivityRecordingTimeline;
+  /** Original precise recording clock temporarily inactive after a Date edit. */
+  retainedTimeline?: AppliedRecordingWindow;
   /** Calculation options without parser-only physiological calibration. */
   options: Pick<ActivityParsingOptionsInput, 'streams' | 'generateUnitStreams' | 'maxActivityDurationDays' | 'deviceInfoMode'> & { tss?: Pick<ActivityParsingTssOptions, 'enableHeuristicFallbacks'> };
   calculationVersion: 1;

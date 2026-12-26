@@ -6,7 +6,7 @@ import type { ActivityInterface } from './activity.interface';
 import type { DataInterface } from '../data/data.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
 import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, recordTransferredMovementSupport, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput, pendingUnitConversions } from './activity-editing';
-import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
+import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, retainedPreciseDateWindow, restoreAppliedDateWindow, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid, rangeActivityGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
@@ -328,6 +328,9 @@ export function cloneActivity(source: ActivityInterface): Activity {
     return clone;
   }));
   setRecordingTimeline(target, clock);
+  const retainedTimeline = retainedPreciseDateWindow(source);
+
+  if (retainedTimeline) restoreAppliedDateWindow(target, retainedTimeline);
   withCalculationPreparation(target, () => target.setAllEvents(source.getAllEvents().map(event => isTimerEventType(event.getType()) ? event : copyEvent(event))));
   target.setDiveSourceRecords(source.getDiveSourceRecords());
   withCalculationPreparation(target, () => target.addStreams(streams));

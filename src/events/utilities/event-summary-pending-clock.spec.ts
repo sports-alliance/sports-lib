@@ -181,6 +181,59 @@ it.each([0, 0.125])('recovers the applied clock and freshness across a timer-fir
   }
 });
 
+it.each(['startDate', 'endDate'] as const)('retains the original precise recording after an applied %s edit', boundary => {
+  const source = new Activity(new Date(0), new Date(7000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  source.addStream(Stream.fromSamples('Heart Rate', [{ time: 100.125, value: 100 }, { time: 3000, value: 100 }, { time: 5900.2, value: 180 }]));
+  source.recalculate();
+  source.cropPrecise({ start: 100.125, end: 5900.25 });
+  const originalClock = recordingTimeline(source), originalDate = +source[boundary];
+
+  for (const editSensor of [false, true]) {
+    const activity = source.clone();
+    activity[boundary].setTime(originalDate + (boundary === 'startDate' ? 2000 : -2000));
+
+    if (editSensor) {
+      const stream = activity.getStream('Heart Rate');
+
+      if (!isInternalStream(stream)) throw new Error('Expected native measurement');
+      stream.updateSample(stream.getSamples()[0].id, 105);
+    }
+
+    activity.recalculate();
+    const settled = activity.toJSON();
+
+    expect(settled.recording?.calculationState?.pendingRecordingBounds).toBeUndefined();
+    expect(settled.recording?.retainedTimeline?.end).toBe(originalClock.end);
+    const cropped = activity.clone();
+    cropped.cropPrecise({ start: 125.125, end: 3000.125 });
+    expect(cropped.toJSON().recording?.retainedTimeline).toBeUndefined();
+    const control = activity.clone();
+    activity[boundary].setTime(originalDate);
+    activity.recalculate();
+
+    for (const candidate of [control, EventImporterJSON.getActivityFromJSON(settled), EventImporterJSON.getActivityFromJSON(settled, new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }))]) {
+      candidate[boundary].setTime(originalDate);
+      expect(recordingTimeline(candidate)).toEqual(originalClock);
+      candidate.recalculate?.();
+      expect(candidate.getStat('Average Heart Rate')?.getValue()).toBe(activity.getStat('Average Heart Rate')?.getValue());
+      expect(candidate.getStat('Maximum Heart Rate')?.getValue()).toBe(180);
+      expect(candidate.toJSON().recording?.retainedTimeline).toBeUndefined();
+      const again = EventImporterJSON.getActivityFromJSON(candidate.toJSON());
+
+      again[boundary].setTime(originalDate + (boundary === 'startDate' ? 1000 : -1000));
+      again.recalculate?.();
+      const savedAgain = EventImporterJSON.getActivityFromJSON(again.toJSON());
+
+      savedAgain[boundary].setTime(originalDate);
+      expect(recordingTimeline(savedAgain)).toEqual(originalClock);
+    }
+
+    const invalid = { ...settled, recording: { ...settled.recording!, retainedTimeline: { ...settled.recording!.retainedTimeline!, end: originalClock.end + 1000 } } };
+
+    expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Invalid recording timeline');
+  }
+});
+
 it('restores the original power integral and rolling proof after undoing a selectively reopened Date edit', () => {
   const first = new Activity(new Date(0), new Date(120000), ActivityTypes.Cycling, new Creator('Synthetic'));
   const second = new Activity(new Date(120000), new Date(180000), ActivityTypes.Cycling, new Creator('Synthetic'));

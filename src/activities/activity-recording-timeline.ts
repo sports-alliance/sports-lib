@@ -124,6 +124,36 @@ export function copyAppliedDateWindow(bounds: AppliedRecordingWindow): AppliedRe
   } }) };
 }
 
+function preciseDateWindow(bounds: AppliedRecordingWindow): boolean {
+  const dates = bounds.dateAssociation;
+
+  return !!dates && (dates.originFractionMs !== 0 || bounds.start !== 0 || bounds.end !== dates.dateEnd - dates.dateStart);
+}
+
+function sameDateWindow(left: AppliedRecordingWindow, right?: AppliedRecordingWindow): boolean {
+  if (!right) return false;
+  const a = left.dateAssociation, b = right.dateAssociation;
+
+  return !!a && !!b && left.start === right.start && left.end === right.end &&
+    a.dateStart === b.dateStart && a.dateEnd === b.dateEnd && a.originFractionMs === b.originFractionMs;
+}
+
+/** A Date edit can temporarily deactivate the original precise recording clock
+ * without discarding it. Retain it independently of later calculated results. */
+export function retainedPreciseDateWindow(activity: ActivityInterface, pending?: AppliedRecordingWindow): AppliedRecordingWindow | undefined {
+  const stored = timelines.get(activity);
+
+  if (!stored) return undefined;
+
+  for (const entry of [stored, stored.prior]) {
+    if (!entry || entry.dateStart === +activity.startDate && entry.dateEnd === +activity.endDate) continue;
+    const { start, end, originFractionMs } = entry.clock;
+    const bounds = { start, end, dateAssociation: { dateStart: entry.dateStart, dateEnd: entry.dateEnd, originFractionMs } };
+
+    if (preciseDateWindow(bounds) && !sameDateWindow(bounds, pending)) return bounds;
+  }
+}
+
 /** The retained precise clock must project to its own original public Dates. */
 export function validateAppliedDateWindow(bounds: AppliedRecordingWindow): void {
   const association = bounds.dateAssociation;
@@ -135,11 +165,22 @@ export function validateAppliedDateWindow(bounds: AppliedRecordingWindow): void 
   validateTimeline({ startDate: new Date(dateStart), endDate: new Date(dateEnd) }, { start: bounds.start, end: bounds.end, originFractionMs });
 }
 
+/** A dormant source clock must have a different Date association and agree
+ * with any precise prior calculation clock for the same recording. */
+export function validateRetainedPreciseDateWindow(bounds: AppliedRecordingWindow, dateStart: number, dateEnd: number, pending?: AppliedRecordingWindow): void {
+  validateAppliedDateWindow(bounds);
+  const dates = bounds.dateAssociation, prior = pending?.dateAssociation;
+
+  if (!dates || !preciseDateWindow(bounds) || dates.dateStart === dateStart && dates.dateEnd === dateEnd ||
+    pending && prior && preciseDateWindow(pending) && (prior.dateStart !== dateStart || prior.dateEnd !== dateEnd) && !sameDateWindow(bounds, pending))
+    throw new RangeError('Invalid native retained recording timeline');
+}
+
 /** Restore the former precise clock without applying it to the edited Dates. */
 export function restoreAppliedDateWindow(activity: ActivityInterface, bounds: AppliedRecordingWindow): void {
   const association = bounds.dateAssociation;
 
-  if (!association || association.dateStart === +activity.startDate && association.dateEnd === +activity.endDate) return;
+  if (!association || !preciseDateWindow(bounds) || association.dateStart === +activity.startDate && association.dateEnd === +activity.endDate) return;
   const current = recordingTimeline(activity);
 
   journalWeakMap(timelines, activity);

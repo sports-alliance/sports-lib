@@ -5,7 +5,7 @@ import { calculationEvidence, confirmedPaceExclusions, retainedPaceExclusionWind
 import { nativePowerCapacityCurve } from './activity-power-capacity-evidence';
 import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, copyEvent, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
-import { localRecordingTimeline, recordingRowBounds, type ActivityRecordingTimeline } from './activity-recording-timeline';
+import { localRecordingTimeline, recordingRowBounds, retainedPreciseDateWindow, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { StatsUtilities } from '../stats/stats.utilities';
 import { nativeStatMetadata } from '../stats/native-stat-metadata';
 import { canonicalRecordingType, nativeActivityStreamJSON } from '../streams/activity-stream-json';
@@ -733,6 +733,10 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         activityJSON.recording.calculationState.generatedStreams = Array.from(new Set(activityJSON.recording.calculationState.generatedStreams.map(type => wireNames.get(type) ?? canonicalRecordingType(type))));
         activityJSON.recording.calculationState.changed = Array.from(new Set(activityJSON.recording.calculationState.changed.map(type => wireNames.get(type) ?? canonicalRecordingType(type))));
       }
+
+      const retainedTimeline = retainedPreciseDateWindow(this, activityJSON.recording.calculationState?.pendingRecordingBounds);
+
+      if (retainedTimeline) activityJSON.recording.retainedTimeline = retainedTimeline;
 
       if (rebuild.length) activityJSON.recording.rebuildStreams = rebuild.map(entry => ({ ...entry, type: wireNames.get(entry.type) ?? canonicalRecordingType(entry.type) }));
 

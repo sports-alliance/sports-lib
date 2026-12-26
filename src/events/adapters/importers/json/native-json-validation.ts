@@ -1,6 +1,6 @@
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { GEOGRAPHIC_OUTPUT_TYPES, validGeographicSmoothing } from '../../../../activities/geographic-policy';
-import { isSourceDateOffset, validateAppliedDateWindow } from '../../../../activities/activity-recording-timeline';
+import { isSourceDateOffset, validateAppliedDateWindow, validateRetainedPreciseDateWindow } from '../../../../activities/activity-recording-timeline';
 import { appliedRecordingWindow, validateAppliedRecordingWindow, validateTimerSupportKey } from '../../../../activities/active-recording-timeline';
 import type { ActivityJSONInterface, ActivityRecordingJSON } from '../../../../activities/activity.json.interface';
 import type { EventJSONInterface } from '../../../event.json.interface';
@@ -260,6 +260,12 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
       if (!validGeographicSmoothing(geographic.policy) || !geographic.outputs.length || geographic.outputs.some(type => !GEOGRAPHIC_OUTPUT_TYPES.includes(type)))
         throw new RangeError('Invalid native geographic calculation association');
     }
+  }
+
+  if (recording.retainedTimeline !== undefined) {
+    requireJSONRecord(recording.retainedTimeline);
+    requireJSONRecord(recording.retainedTimeline.dateAssociation);
+    validateRetainedPreciseDateWindow(recording.retainedTimeline, json.startDate, json.endDate, recording.calculationState?.pendingRecordingBounds);
   }
 
   if (recording.unitConversionParents !== undefined) {

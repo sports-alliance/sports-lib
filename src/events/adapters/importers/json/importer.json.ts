@@ -7,7 +7,7 @@ import { generatedAggregationRecordings, normalizedRateAggregationEvidence, stor
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
-import { setRecordingTimeline, restoreRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
+import { setRecordingTimeline, restoreRowRecordingBounds, restoreAppliedDateWindow } from '../../../../activities/activity-recording-timeline';
 import { appliedRecordingWindow } from '../../../../activities/active-recording-timeline';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { restoreGeneratedStatTypes } from '../../../../stats/generated-stat-ownership';
@@ -335,6 +335,8 @@ export class EventImporterJSON {
 
     if (recording) {
       setRecordingTimeline(activity, recording.timeline);
+
+      if (recording.retainedTimeline) restoreAppliedDateWindow(activity, recording.retainedTimeline);
 
       if (json.id !== undefined) {
         if (String(json.id) !== json.id) throw new RangeError('Invalid native activity identity');

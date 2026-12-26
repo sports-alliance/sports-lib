@@ -184,6 +184,11 @@ function currentRollingTails(activity: ActivityInterface, metric: RollingMetric,
   return currentRollingEvidence(activity, metric, owner)?.windows;
 }
 
+/** Known terminal-window evidence for the current generated normalized power. */
+export function currentPowerRollingTails(activity: ActivityInterface): readonly RollingTailWindow[] | undefined {
+  return currentRollingTails(activity, 'power');
+}
+
 /** A computed rolling result owns its actual eligible terminal windows and
  * the pace inputs supporting them. Independent replacements retire the evidence. */
 export function recordRollingTails(activity: ActivityInterface, metric: RollingMetric, windows?: readonly RollingTailWindow[], inputs?: readonly string[]): void {

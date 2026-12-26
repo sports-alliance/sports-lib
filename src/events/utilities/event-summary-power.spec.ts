@@ -269,6 +269,90 @@ it('requires rolling proof to respect timer splits, shifted tails and the prior 
   expect(pending.getCalculationEvidence!()).toEqual(stoppedEvidence);
 });
 
+it('requires known terminal-window evidence to agree with selected rolling support', () => {
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+
+  for (const dense of [false, true]) for (const stopped of [false, true]) {
+    const source = new Activity(new Date(0), new Date(30999), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+    const samples = dense ? Array.from({ length: 31 }, (_, index) => ({ time: index * 1000, value: 100 })) : [
+      { time: 0, value: 100, evidence: { interval: { direction: 'starting' as const, durationMs: 30000 } } },
+      { time: 30000, value: 100, evidence: { interval: { direction: 'starting' as const, durationMs: 999 } } }
+    ];
+
+    source.addStream(Stream.fromSamples('Power', samples));
+    source.addStat(new DataTimerTime(30.999));
+    source.addStat(new DataDuration(30.999));
+
+    if (stopped) source.setAllEvents([new DataStopEvent(30.999)]);
+    source.recalculate();
+    const detached = EventImporterJSON.getActivityFromJSON(source.toJSON(), selection);
+    const wire = detached.toJSON(), evidence = detached.getCalculationEvidence!()!;
+    const known = wire.recording!.calculationState!.powerRollingTails;
+    const expected = dense && !stopped ? 2 : 1;
+
+    expect(known).toHaveLength(dense ? 1 : 0);
+    expect(evidence.aggregations!.find(item => item.family === DataPowerNormalized.type)?.denominator).toBe(expected);
+    detached.setCalculationEvidence!(evidence);
+    expect(EventImporterJSON.getActivityFromJSON(detached.toJSON()).getCalculationEvidence!()).toEqual(evidence);
+    const count = 3 - expected;
+
+    const aggregations = evidence.aggregations!.map(item => item.family === DataPowerNormalized.type ?
+      { ...item, numerator: count * 100 ** 4, denominator: count, support: [{ start: 0, end: count === 2 ? 30999 : 30000 }] } : item);
+
+    const contradicted = { ...evidence, aggregations };
+
+    expect(() => detached.setCalculationEvidence!(contradicted)).toThrow(/rolling support/i);
+    expect(detached.toJSON()).toEqual(wire);
+
+    if (!Array.isArray(wire.streams)) throw new Error('Expected native recordings');
+
+    const malformed = { ...wire, streams: wire.streams.map(stream => stream.sourceContext?.calculationEvidence ?
+      { ...stream, sourceContext: { ...stream.sourceContext, calculationEvidence: contradicted } } : stream) };
+
+    expect(() => EventImporterJSON.getActivityFromJSON(malformed)).toThrow(/rolling support/i);
+    expect(() => EventImporterJSON.getActivityFromJSON(malformed, selection)).toThrow(/rolling support/i);
+
+    if (!stopped) {
+      const historical = { ...malformed, recording: { ...wire.recording!, calculationState: {
+        ...wire.recording!.calculationState!, powerRollingTails: undefined
+      } } };
+
+      const reopened = EventImporterJSON.getActivityFromJSON(historical);
+
+      expect(reopened.getCalculationEvidence!()).toEqual(contradicted);
+      reopened.setCalculationEvidence!(contradicted);
+    }
+
+    if (dense && stopped) {
+      const truncated = { ...evidence, aggregations: evidence.aggregations!.map(item => item.family === DataPowerAvg.type ?
+        { ...item, numerator: 3000000, denominator: 30000, support: [{ start: 0, end: 30000 }] } : item) };
+
+      const altered = { ...wire, streams: wire.streams.map(stream => stream.sourceContext?.calculationEvidence ?
+        { ...stream, sourceContext: { ...stream.sourceContext, calculationEvidence: truncated } } : stream) };
+
+      expect(() => detached.setCalculationEvidence!(truncated)).toThrow(/terminal support/i);
+      expect(detached.toJSON()).toEqual(wire);
+      expect(() => EventImporterJSON.getActivityFromJSON(altered, selection)).toThrow(/terminal support/i);
+      detached.getAllEvents().pop();
+      const pending = EventImporterJSON.getActivityFromJSON(detached.toJSON(), selection);
+
+      expect(pending.getCalculationEvidence!()).toEqual(evidence);
+      expect(() => pending.setCalculationEvidence!(truncated)).toThrow(/terminal support/i);
+    }
+
+    if (dense && !stopped) {
+      detached.getAllEvents().push(new DataStopEvent(30.999));
+      const pending = EventImporterJSON.getActivityFromJSON(detached.toJSON(), selection);
+
+      expect(pending.getCalculationEvidence!()).toEqual(evidence);
+      pending.setCalculationEvidence!(evidence);
+      pending.getAllEvents().pop();
+      expect(pending.getCalculationEvidence!()).toEqual(evidence);
+    }
+  }
+});
+
 it('reconstructs current historical native evidence only while the original power survives', () => {
   const first = nativeLeg(0, 120000, 30000, 100, 50), second = nativeLeg(120000, 60000, 60000, 200, 100);
   first.setCalculationEvidence();

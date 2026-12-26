@@ -21,9 +21,11 @@ export interface RollingTailWindow extends RecordingWindow {
   scheduledEnd: number;
 }
 
-/** Each represented run owns its own 30-second start and one-second window cadence. */
-export function representedRollingWindowCount(support: readonly RecordingWindow[], timerStops: readonly number[] = []): number | null {
-  let count = 0;
+/** Each represented run owns its own 30-second start and one-second window cadence.
+ * Known eligible terminal windows must agree with the represented support, including blocked shifts. */
+export function representedRollingWindowCount(support: readonly RecordingWindow[], timerStops: readonly number[] = [],
+  knownTails?: readonly RollingTailWindow[]): number | null {
+  let count = 0, tailIndex = 0;
 
   for (const { start, end } of support) {
     const duration = shiftRecordingTime(end, -start);
@@ -34,10 +36,22 @@ export function representedRollingWindowCount(support: readonly RecordingWindow[
     const shortfall = shiftRecordingTime(scheduledEnd, -end);
 
     if (shortfall < 0 || shortfall > 5 || shortfall > 0 && (!additional || timerBlocksAdjustment(timerStops, end, scheduledEnd))) return null;
+
+    if (knownTails !== undefined) {
+      const tail = knownTails[tailIndex];
+
+      if (tail?.start === start) {
+        const expectedEnd = timerBlocksAdjustment(timerStops, tail.end, tail.scheduledEnd) ? shiftRecordingTime(tail.scheduledEnd, -CADENCE_MS) : tail.end;
+
+        if (end !== expectedEnd) return null;
+        tailIndex++;
+      } else if (shortfall > 0) return null;
+    }
+
     count += additional + 1;
   }
 
-  return Number.isSafeInteger(count) ? count : null;
+  return Number.isSafeInteger(count) && (knownTails === undefined || tailIndex === knownTails.length) ? count : null;
 }
 
 interface Cursor {

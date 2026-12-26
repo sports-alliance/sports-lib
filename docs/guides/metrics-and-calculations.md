@@ -885,7 +885,8 @@ sum of supported measurement durations. Native calculated leg summaries retain t
 exact support in versioned `ActivityCalculationEvidence`. Selecting a subset of streams in native JSON retains this
 calculation evidence. Complete native inputs verify the retained integral and rolling evidence against their original
 power recording at admission, including before selective loading. Detached rolling evidence must fit the applied timer
-and any retained measurement-integral support from the same recording revision. A reported or historical summary without original measurement support uses its valid active
+and any retained measurement-integral support from the same recording revision. Known eligible shifted terminal
+windows must agree with represented rolling support and the applied timer stops. A reported or historical summary without original measurement support uses its valid active
 `Timer time` as an estimate; legacy `Duration` is used only when timer information is genuinely absent. A reconstructed
 crop uses its current clock instead of preserved former-window timing summaries. Invalid or contradictory timing makes
 both measured and estimated power means unavailable; missing timing prevents a duration estimate but does not replace

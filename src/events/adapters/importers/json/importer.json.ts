@@ -479,7 +479,8 @@ export class EventImporterJSON {
       if (recording?.timingReconstruction !== undefined) restoreTimingReconstruction(activity, recording.timingReconstruction, true);
 
       if (sourceContext?.calculationEvidence !== undefined) {
-        storeCalculationEvidence(activity, sourceContext.calculationEvidence, { priorTimer: recording?.calculationState?.pendingTimerSupport });
+        storeCalculationEvidence(activity, sourceContext.calculationEvidence, { priorTimer: recording?.calculationState?.pendingTimerSupport,
+          powerRollingTails: recording?.calculationState?.powerRollingTails });
         validateDeclaredEvidenceRevisions(sourceContext.calculationEvidence, revisions);
       }
     });

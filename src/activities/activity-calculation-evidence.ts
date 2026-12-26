@@ -3,7 +3,7 @@ import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
 import { recordingTimeline } from './activity-recording-timeline';
 import { activeRecordingDurationMs, activeRecordingSegments, continuousCoverage, locatedTimerStops, readAppliedTimerSupport } from './active-recording-timeline';
-import { normalizeIntervals, representedRollingWindowCount } from '../events/utilities/normalized-intervals';
+import { normalizeIntervals, representedRollingWindowCount, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { powerIntervals } from '../events/utilities/power-intervals';
 import { hasNativeRecording } from '../streams/stream-views';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
@@ -110,22 +110,41 @@ function rangesWithin(ranges: readonly RecordingWindow[], support: readonly Reco
   });
 }
 
+interface PowerAggregationVerification {
+  priorTimer?: string;
+  powerRollingTails?: readonly RollingTailWindow[];
+}
+
 /** Complete recordings verify numerical proof at admission. Detached recordings
  * can still establish compatible revisions, measurement and rolling support,
  * and the applied timer without inventing independent observations. */
-function validatePowerAggregations(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[], priorTimer?: string): void {
+function validatePowerAggregations(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[], { priorTimer, powerRollingTails }: PowerAggregationVerification): void {
   const items = aggregations.filter(generatedPowerAggregation);
 
   if (!items.length) return;
   const timer = priorTimer === undefined ? { active: activeRecordingSegments(activity), stops: locatedTimerStops(activity) } : readAppliedTimerSupport(priorTimer);
   const mean = items.find(item => item.family === DataPowerAvg.type), rolling = items.find(item => item.family === DataPowerNormalized.type);
+  const measured = mean && continuousCoverage(mean.support!);
 
   if (mean && !rangesWithin(mean.support!, continuousCoverage(timer.active))) throw new RangeError('Invalid native power aggregation timer support');
 
-  if (rolling && (!rangesWithin(rolling.support!, timer.active) || representedRollingWindowCount(rolling.support!, timer.stops) !== rolling.denominator))
-    throw new RangeError('Invalid native power aggregation rolling support');
+  if (powerRollingTails && (!rangesWithin(powerRollingTails, timer.active) || measured && !rangesWithin(powerRollingTails, measured)))
+    throw new RangeError('Invalid native rolling power evidence: inconsistent measurement terminal support');
 
-  if (mean && rolling && (mean.recordings[0].revision !== rolling.recordings[0].revision || !rangesWithin(rolling.support!, continuousCoverage(mean.support!))))
+  if (rolling) {
+    const support = rolling.support!;
+
+    if (!rangesWithin(support, timer.active)) throw new RangeError('Invalid native power aggregation rolling support');
+
+    if (representedRollingWindowCount(support, timer.stops, powerRollingTails) !== rolling.denominator) {
+      if (powerRollingTails !== undefined && representedRollingWindowCount(support, timer.stops) === rolling.denominator)
+        throw new RangeError('Invalid native rolling power evidence: inconsistent represented rolling support');
+
+      throw new RangeError('Invalid native power aggregation rolling support');
+    }
+  }
+
+  if (mean && rolling && (mean.recordings[0].revision !== rolling.recordings[0].revision || !rangesWithin(rolling.support!, measured!)))
     throw new RangeError('Inconsistent native power aggregation recording support');
   const stream = activity.getAllStreams().find(item => item.type === DataPower.type);
 
@@ -238,7 +257,7 @@ export function revalidateCalculationEvidence(activity: ActivityInterface): void
   if (prior?.calculationEvidence !== value) replace(activity, { ...prior, calculationEvidence: value });
 }
 
-export function storeCalculationEvidence(activity: ActivityInterface, input?: ActivityCalculationEvidence, verify?: { priorTimer?: string }): void {
+export function storeCalculationEvidence(activity: ActivityInterface, input?: ActivityCalculationEvidence, verify?: PowerAggregationVerification): void {
   if (input === undefined) {
     replace(activity, { ...instructions.get(activity), calculationEvidence: undefined });
 
@@ -259,7 +278,7 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
     return copy;
   }));
 
-  if (verify && aggregations) validatePowerAggregations(activity, aggregations, verify.priorTimer);
+  if (verify && aggregations) validatePowerAggregations(activity, aggregations, verify);
   const powerCapacityWitness = input.powerCapacityWitness === undefined ? undefined : copyWitness(activity, input.powerCapacityWitness);
   replace(activity, { ...instructions.get(activity), calculationEvidence: Object.freeze({ aggregations, powerCapacityWitness }) });
 }

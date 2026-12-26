@@ -1,7 +1,7 @@
 import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, retainedTimerBoundary } from './timer-event-clock';
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
 import { activityUnitReconstruction } from './activity-json-derived';
-import { calculationEvidence, confirmedPaceExclusions, retainedPaceExclusionWindow, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { aggregationEvidenceEntries, calculationEvidence, confirmedPaceExclusions, retainedPaceExclusionWindow, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { nativePowerCapacityCurve } from './activity-power-capacity-evidence';
 import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, copyEvent, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
@@ -747,7 +747,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         parent: wireNames.get(parent) ?? canonicalRecordingType(parent) }));
       const statMetadata = nativeStatMetadata(this, stats);
 
-      if (statMetadata.strokeRateMeanSource && evidence?.aggregations?.some(item => item.family === DataStrokeRateAvg.type && item.provenance === 'calculated' &&
+      if (statMetadata.strokeRateMeanSource && aggregationEvidenceEntries(evidence)?.some(item => item.family === DataStrokeRateAvg.type && item.provenance === 'calculated' &&
         item.validity === 'valid' && item.recordings[0]?.type === statMetadata.strokeRateMeanSource))
         delete statMetadata.strokeRateMeanSource;
       Object.assign(activityJSON.recording, statMetadata);

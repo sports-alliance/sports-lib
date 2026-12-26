@@ -101,7 +101,7 @@ function nativeStreamValueCount(stream: StreamJSONInterface): number {
     stream.recording?.timing?.counterObservations, stream.recording?.timing?.fractionalCadence, stream.recording?.timing?.compressedPowerCounters,
     stream.recording?.timing?.coordinateAccuracy, stream.recording?.timing?.recordingSegments, stream.recording?.timing?.discontinuities, stream.recording?.timing?.inheritedTimerStopsMs,
     stream.sourceContext?.fillTimes?.indices, stream.sourceContext?.fillTimes?.independentHeartRateIndices, stream.sourceContext?.confirmedPaceExclusions,
-    stream.sourceContext?.calculationEvidence?.aggregations, stream.sourceContext?.calculationEvidence?.powerCapacityWitness?.contributions,
+    stream.sourceContext?.calculationEvidence?.aggregations, stream.sourceContext?.calculationEvidence?.generatedAggregations, stream.sourceContext?.calculationEvidence?.powerCapacityWitness?.contributions,
     stream.sourceContext?.calculationEvidence?.powerCapacityWitness?.exactSupport?.boundaries]) {
     if (array === undefined) continue;
     requireJSONArray(array);
@@ -137,7 +137,12 @@ function nativeStreamValueCount(stream: StreamJSONInterface): number {
     count += projection.closingPoints.length;
   }
 
-  for (const aggregation of stream.sourceContext?.calculationEvidence?.aggregations ?? []) {
+  const evidence = stream.sourceContext?.calculationEvidence;
+  const aggregations = evidence?.aggregations ?? [], companions = evidence?.generatedAggregations ?? [];
+
+  if (aggregations.length + companions.length > 1024) throw new RangeError('Native aggregation evidence limit');
+
+  for (const entries of [aggregations, companions]) for (const aggregation of entries) {
     requireJSONRecord(aggregation);
     requireJSONArray(aggregation.recordings, 1024);
     count += aggregation.recordings.length;

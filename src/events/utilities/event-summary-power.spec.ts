@@ -184,6 +184,116 @@ it('retains existing independent evidence and the native family admission limit'
   expect(activity.toJSON()).toEqual(wire);
 });
 
+it.each(['device', 'historical'] as const)('retains independently admitted %s evidence alongside generated power support', provenance => {
+  const first = nativeLeg(0, 120000, 30000, 100, 50), second = nativeLeg(120000, 60000, 60000, 200, 100);
+
+  const external: NativeAggregationEvidence[] = [DataPowerAvg.type, DataPowerNormalized.type].map(family => ({
+    family, provenance, evidenceVersion: 1, calculationVersion: 1, validity: 'valid', weighting: 'active-timer-estimate',
+    numerator: 12000, denominator: 120, recordings: []
+  }));
+
+  first.setCalculationEvidence({ aggregations: external });
+  const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+  event.addActivities([first, second]);
+  const wire = event.toJSON(), selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+  const selected = EventImporterJSON.getEventFromJSON(wire, selection);
+  const normalized = Math.pow((100 ** 4 + 31 * 200 ** 4) / 32, 0.25);
+
+  expect(first.getCalculationEvidence()?.generatedAggregations).toBeUndefined();
+  expect(EventImporterJSON.getEventFromJSON(wire).getFirstActivity().getCalculationEvidence?.()?.generatedAggregations).toBeUndefined();
+
+  for (const candidate of [selected, EventImporterJSON.getEventFromJSON(selected.toJSON()), EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    const child = candidate.getFirstActivity(), evidence = child.getCalculationEvidence!()!;
+
+    expect(evidence.aggregations).toEqual(external);
+    expect(evidence.generatedAggregations?.find(item => item.family === DataPowerAvg.type)).toMatchObject({ numerator: 3000000, denominator: 30000 });
+    expect(evidence.generatedAggregations?.find(item => item.family === DataPowerNormalized.type)).toMatchObject({ numerator: 100 ** 4, denominator: 1 });
+    expect(aggregateEventPower(candidate.getActivities()).mean).toBeCloseTo(500 / 3, 10);
+    expect(aggregateEventPower(candidate.getActivities()).normalized?.value).toBeCloseTo(normalized, 10);
+    expect(child.clone!().getCalculationEvidence?.()).toEqual(evidence);
+    child.addStat(new DataPowerAvg(100));
+    expect(child.getCalculationEvidence?.()?.aggregations).toEqual(external);
+    expect(child.getCalculationEvidence?.()?.generatedAggregations?.map(item => item.family)).toEqual([DataPowerNormalized.type]);
+  }
+
+  expect(event.toJSON()).toEqual(wire);
+});
+
+it('validates generated companions through the same proof admission and combined envelope limit', () => {
+  const activity = nativeLeg(0, 60000, 60000, 100, 50);
+  const original = activity.getCalculationEvidence()!.aggregations!.find(item => item.family === DataPowerAvg.type)!;
+
+  const supplied: NativeAggregationEvidence = { evidenceVersion: 1, calculationVersion: 1, family: DataPowerAvg.type,
+    provenance: 'device', validity: 'valid', weighting: 'active-timer-estimate', numerator: 6000, denominator: 60, recordings: [] };
+
+  const external = [supplied, ...Array.from({ length: 1022 }, (_, index) => ({ ...supplied, family: `External ${index}` }))];
+  const proof = { aggregations: external, generatedAggregations: [original] };
+  activity.setCalculationEvidence(proof);
+  const wire = activity.toJSON();
+
+  expect(EventImporterJSON.getActivityFromJSON(wire).getCalculationEvidence?.()).toEqual(proof);
+
+  if (!Array.isArray(wire.streams)) throw new Error('Expected native recordings');
+
+  const malformed = [
+    { aggregations: [supplied, supplied], generatedAggregations: [original] },
+    { aggregations: [original], generatedAggregations: [original] },
+    { aggregations: [], generatedAggregations: [original] },
+    { aggregations: [supplied], generatedAggregations: [original, original] },
+    { aggregations: [supplied], generatedAggregations: [{ ...original, provenance: 'historical' as const }] },
+    { aggregations: [supplied], generatedAggregations: [{ ...original, numerator: original.numerator! * 2 }] },
+    { aggregations: [supplied], generatedAggregations: [{ ...original, numerator: 3000000, denominator: 30000, support: [{ start: 0, end: 30000 }] }] },
+    { aggregations: [...external, { ...supplied, family: 'Extra' }], generatedAggregations: [original] }
+  ];
+
+  for (const candidate of malformed) {
+    expect(() => activity.setCalculationEvidence(candidate)).toThrow();
+    expect(activity.toJSON()).toEqual(wire);
+
+    const invalidWire = { ...wire, streams: wire.streams.map(stream => stream.sourceContext?.calculationEvidence ?
+      { ...stream, sourceContext: { ...stream.sourceContext, calculationEvidence: candidate } } : stream) };
+
+    expect(() => EventImporterJSON.getActivityFromJSON(invalidWire)).toThrow();
+    expect(() => EventImporterJSON.getActivityFromJSON(invalidWire, new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }))).toThrow();
+  }
+
+  const unavailable = { ...original, validity: 'unavailable' as const, numerator: null, denominator: null, support: undefined };
+
+  activity.setCalculationEvidence({ aggregations: [supplied], generatedAggregations: [unavailable] });
+  const detached = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } }));
+
+  expect(detached.getCalculationEvidence?.()?.generatedAggregations).toEqual([unavailable]);
+  expect(() => detached.setCalculationEvidence!({ aggregations: [supplied], generatedAggregations: [{ ...unavailable, weighting: 'active-timer-estimate' }] })).toThrow();
+  expect(detached.getCalculationEvidence?.()?.generatedAggregations).toEqual([unavailable]);
+
+  activity.setCalculationEvidence({ aggregations: [original] });
+  expect(activity.getCalculationEvidence()?.generatedAggregations).toBeUndefined();
+  expect(activity.getCalculationEvidence()?.aggregations).toEqual([original]);
+  activity.setCalculationEvidence();
+  expect(activity.getCalculationEvidence()).toBeUndefined();
+});
+
+it('promotes surviving calculated support when an external association is removed', () => {
+  const activity = nativeLeg(0, 60000, 30000, 100, 50);
+  const temperature = Stream.fromSamples('Temperature', [{ time: 0, value: 20 }]);
+
+  activity.addStream(temperature);
+  activity.recalculate();
+  const original = activity.getCalculationEvidence()!.aggregations!.find(item => item.family === DataPowerAvg.type)!;
+
+  const supplied: NativeAggregationEvidence = { evidenceVersion: 1, calculationVersion: 1, family: DataPowerAvg.type,
+    provenance: 'historical', validity: 'valid', weighting: 'active-timer-estimate', numerator: 6000, denominator: 60,
+    recordings: [{ type: temperature.type, revision: temperature.getRecordingRevision() }] };
+
+  activity.setCalculationEvidence({ aggregations: [supplied], generatedAggregations: [original] });
+  activity.removeStream(temperature);
+  const retained = activity.getCalculationEvidence();
+
+  expect(retained?.aggregations?.find(item => item.family === DataPowerAvg.type)).toEqual(original);
+  expect(retained?.generatedAggregations).toBeUndefined();
+  expect(EventImporterJSON.getActivityFromJSON(activity.toJSON()).getCalculationEvidence?.()).toEqual(retained);
+});
+
 it('rejects native aggregation counts that cannot fit their recorded support', () => {
   const activity = nativeLeg(0, 120000, 60000, 100, 50);
   const evidence = activity.getCalculationEvidence()!;

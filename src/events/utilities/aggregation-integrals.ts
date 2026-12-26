@@ -126,3 +126,9 @@ export function roundedIntegralMean(contributions: readonly Integral[]): number 
 
   return denominator.coefficient > BigInt(0) ? roundedExactRatio(numerator, denominator) : null;
 }
+
+/** Compare a saved mean with the actual represented integral. */
+export function matchesIntegralMean(integral: Integral, value: number, rounded: boolean): boolean {
+  return rounded ? roundedIntegralMean([integral]) === value :
+    integral.numerator / integral.denominator === value || integral.numerator === value * integral.denominator;
+}

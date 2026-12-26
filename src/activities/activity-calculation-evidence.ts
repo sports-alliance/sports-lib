@@ -7,7 +7,7 @@ import { activeRecordingDurationMs, activeRecordingSegments, appliedRecordingWin
 import { normalizeIntervals, representedRollingWindowCount, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { powerIntervals } from '../events/utilities/power-intervals';
 import { heartRateActivePrefix, heartRateRecording, heartRateSummary } from '../events/utilities/native-heart-rate';
-import { copyExactIntegral, exactTerms, sameIntegral } from '../events/utilities/aggregation-integrals';
+import { copyExactIntegral, exactTerms, matchesIntegralMean, sameIntegral } from '../events/utilities/aggregation-integrals';
 import { hasNativeRecording, isNativeStream } from '../streams/stream-views';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
 import { requireJSONArray, requireJSONRecord } from '../streams/recording-json';
@@ -60,7 +60,17 @@ export interface NativeAggregationEvidence {
 /** Persisted calculation inputs. O11 witnesses retain the original contributors and exact calculation support. */
 export interface ActivityCalculationEvidence {
   readonly aggregations?: readonly NativeAggregationEvidence[];
+  /** Calculated support for a generated statistic whose family also has external evidence. */
+  readonly generatedAggregations?: readonly NativeAggregationEvidence[];
   readonly powerCapacityWitness?: NativePowerCapacityWitness;
+}
+
+/** Both roles share the same admission and lifecycle path. The companion list
+ * is needed only when an independently supplied proof occupies the family. */
+export function aggregationEvidenceEntries(evidence?: ActivityCalculationEvidence): readonly NativeAggregationEvidence[] | undefined {
+  if (!evidence?.generatedAggregations?.length) return evidence?.aggregations;
+
+  return [...evidence.aggregations ?? [], ...evidence.generatedAggregations];
 }
 
 interface ActivityInstructions {
@@ -176,8 +186,12 @@ function generatedPowerAggregation(item: NativeAggregationEvidence): boolean {
   return validCalculatedAggregation(item) && (item.family === DataPowerAvg.type || item.family === DataPowerNormalized.type);
 }
 
+function nativeMeanPolicy(family: string) {
+  return NATIVE_MEAN_SUMMARY_POLICIES.find(policy => policy.avg?.target.type === family);
+}
+
 function generatedMeanPolicy(item: NativeAggregationEvidence) {
-  return validCalculatedAggregation(item) ? NATIVE_MEAN_SUMMARY_POLICIES.find(policy => policy.avg?.target.type === item.family) : undefined;
+  return validCalculatedAggregation(item) ? nativeMeanPolicy(item.family) : undefined;
 }
 
 function nativeMeanLabel(policy: NonNullable<ReturnType<typeof generatedMeanPolicy>>): string {
@@ -196,7 +210,7 @@ function generatedHeartRateAggregation(item: NativeAggregationEvidence): boolean
 export function strokeMeanRecording(activity: ActivityInterface): string | undefined {
   if (!isGeneratedStat(activity, DataStrokeRateAvg.type)) return;
 
-  return generatedStrokeRateSource(activity, DataStrokeRateAvg.type) ?? instructions.get(activity)?.calculationEvidence?.aggregations?.find(item => ownedNativeAggregation(item) &&
+  return generatedStrokeRateSource(activity, DataStrokeRateAvg.type) ?? aggregationEvidenceEntries(instructions.get(activity)?.calculationEvidence)?.find(item => ownedNativeAggregation(item) &&
     item.family === DataStrokeRateAvg.type)?.recordings[0]?.type;
 }
 
@@ -204,7 +218,7 @@ export function strokeMeanRecording(activity: ActivityInterface): string | undef
  * Rename a recording association only when that recording itself is renamed. */
 export function normalizeStrokeRateSummaries(activity: ActivityInterface, renameCadence = false, competingNativeRates = false): void {
   if (!ActivityTypesHelper.usesStrokeRate(activity.type)) return;
-  const evidence = instructions.get(activity)?.calculationEvidence, items = evidence?.aggregations;
+  const evidence = instructions.get(activity)?.calculationEvidence, items = aggregationEvidenceEntries(evidence);
   const projected = activitySummaryStats(activity, activity.type).get(DataStrokeRateAvg.type);
   const cadenceWins = projected && activitySummaryStatSource(activity, DataStrokeRateAvg.type, projected) === DataCadenceAvg.type;
   const proof = isGeneratedStat(activity, DataCadenceAvg.type) ? items?.find(item => item.family === DataCadenceAvg.type && ownedNativeAggregation(item)) : undefined;
@@ -216,7 +230,7 @@ export function normalizeStrokeRateSummaries(activity: ActivityInterface, rename
   const retained = items.filter(item => item.provenance !== 'calculated' ||
     item.family !== DataCadenceAvg.type && (!cadenceWins || item.family !== DataStrokeRateAvg.type));
 
-  if (cadenceWins && proof && !retained.some(item => item.family === DataStrokeRateAvg.type)) {
+  if (cadenceWins && proof && !retained.some(item => item.family === DataStrokeRateAvg.type && item.provenance === 'calculated')) {
     const recordings = renameCadence ? Object.freeze([Object.freeze({ ...proof.recordings[0], type: DataStrokeRate.type })]) : proof.recordings;
     retained.push(Object.freeze({ ...proof, family: DataStrokeRateAvg.type, recordings }));
   }
@@ -229,7 +243,7 @@ export function normalizeStrokeRateSummaries(activity: ActivityInterface, rename
 export function generatedAggregationRecordings(evidence?: ActivityCalculationEvidence): ReadonlySet<string> {
   const sources = new Set<string>();
 
-  if (Array.isArray(evidence?.aggregations)) for (const item of evidence.aggregations) {
+  for (const item of aggregationEvidenceEntries(evidence) ?? []) {
     if (generatedNativeAggregation(item)) {
       const source = item.family === DataStrokeRateAvg.type && Array.isArray(item.recordings) && item.recordings[0]?.type === DataCadence.type ?
         DataCadence.type : nativeAggregationSource(item.family)!;
@@ -461,7 +475,8 @@ export function calculationEvidence(activity: ActivityInterface): ActivityCalcul
     nativeAggregationSource(item.family) !== undefined &&
     (!isGeneratedStat(activity, item.family) || item.support?.some(range => !validRange(range, clock ??= appliedAggregationBounds(activity))));
 
-  const aggregations = evidence.aggregations?.some(obsolete) ? Object.freeze(evidence.aggregations.filter(item => !obsolete(item))) : evidence.aggregations;
+  const previous = aggregationEvidenceEntries(evidence);
+  const aggregations = previous?.some(obsolete) ? previous.filter(item => !obsolete(item)) : previous;
   let witness = evidence.powerCapacityWitness;
 
   if (witness) {
@@ -476,9 +491,9 @@ export function calculationEvidence(activity: ActivityInterface): ActivityCalcul
     }
   }
 
-  if (aggregations === evidence.aggregations && witness === evidence.powerCapacityWitness) return evidence;
+  if (aggregations === previous && witness === evidence.powerCapacityWitness) return evidence;
 
-  return aggregations?.length || witness ? Object.freeze({ aggregations, powerCapacityWitness: witness }) : undefined;
+  return admittedEvidence(aggregations, witness);
 }
 
 /** Validate associations against declared recordings even when selective reopening omits their storage. */
@@ -489,7 +504,7 @@ export function validateDeclaredEvidenceRevisions(evidence: ActivityCalculationE
     if (revisions.has(canonical) && revisions.get(canonical) !== revision) throw new RangeError('Stale calculation recording association');
   };
 
-  for (const item of evidence.aggregations ?? []) {
+  for (const item of aggregationEvidenceEntries(evidence) ?? []) {
     for (const source of item.recordings) check(source.type, source.revision);
   }
 
@@ -504,6 +519,29 @@ export function revalidateCalculationEvidence(activity: ActivityInterface): void
   if (prior?.calculationEvidence !== value) replace(activity, { ...prior, calculationEvidence: value });
 }
 
+/** The alternate proof is scoped to the real generated field. In the
+ * unavailable case it establishes only source identity and weighting kind. */
+function matchesGeneratedField(activity: ActivityInterface, item: NativeAggregationEvidence): boolean {
+  if (!isGeneratedStat(activity, item.family)) return false;
+  const value = activity.getStat<number>(item.family)?.getValue();
+  const policy = nativeMeanPolicy(item.family);
+  const heart = item.family === DataHeartRateAvg.type;
+  const normalized = item.family === DataPowerNormalized.type;
+
+  if (value === undefined || !Number.isFinite(value)) return false;
+
+  if (item.validity === 'unavailable') return normalized ? item.weighting === 'rolling-window-fourth-power' :
+    item.weighting === 'measurement-integral' || item.weighting === 'sample-count' && (heart || policy?.nativeWeighting === 'midpoint');
+
+  const integral = { numerator: item.numerator!, denominator: item.denominator!, exact: item.exact };
+
+  if (normalized) return Math.pow(integral.numerator / integral.denominator, 0.25) === value;
+
+  if (item.family === DataPowerAvg.type) return integral.numerator / integral.denominator === value;
+
+  return matchesIntegralMean(integral, value, heart || policy?.avg?.transform === Math.round);
+}
+
 export function storeCalculationEvidence(activity: ActivityInterface, input?: ActivityCalculationEvidence, verify?: NativeAggregationVerification): void {
   if (input === undefined) {
     replace(activity, { ...instructions.get(activity), calculationEvidence: undefined });
@@ -512,53 +550,91 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
   }
 
   requireJSONRecord(input);
-  const families = new Set<string>(), current = recordingTimeline(activity);
+  const families = new Map<string, NativeAggregationEvidence['provenance']>(), current = recordingTimeline(activity);
   const bounds = verify?.priorTimer === undefined ? current : appliedRecordingWindow(verify.priorTimer, current, verify.priorBounds);
 
   if (input.aggregations !== undefined) requireJSONArray(input.aggregations, 1024);
 
-  const aggregations = input.aggregations === undefined ? undefined : Object.freeze(Array.from(input.aggregations, item => {
+  if (input.generatedAggregations !== undefined) requireJSONArray(input.generatedAggregations, 1024 - (input.aggregations?.length ?? 0));
+
+  const aggregations = input.aggregations === undefined ? undefined : Array.from(input.aggregations, item => {
     const copy = copyAggregation(activity, item, bounds);
 
     if (families.has(copy.family)) throw new RangeError('Duplicate native aggregation family');
-    families.add(copy.family);
+    families.set(copy.family, copy.provenance);
 
     return copy;
-  }));
+  });
 
-  if (verify && aggregations) validateNativeAggregations(activity, aggregations, verify, bounds);
+  const generated = new Set<string>();
+
+  const companions = input.generatedAggregations?.map(item => {
+    const copy = copyAggregation(activity, item, bounds);
+    const owner = families.get(copy.family);
+
+    if (!owner || owner === 'calculated' || generated.has(copy.family) || !ownedNativeAggregation(copy) || !matchesGeneratedField(activity, copy))
+      throw new RangeError('Invalid native generated aggregation companion');
+    generated.add(copy.family);
+
+    return copy;
+  });
+
+  const entries = companions?.length ? [...aggregations!, ...companions] : aggregations;
+
+  if (verify && entries) validateNativeAggregations(activity, entries, verify, bounds);
   const powerCapacityWitness = input.powerCapacityWitness === undefined ? undefined : copyWitness(activity, input.powerCapacityWitness);
-  installAdmittedEvidence(activity, aggregations, powerCapacityWitness);
+  installAdmittedEvidence(activity, entries, powerCapacityWitness);
+}
+
+/** Keep one primary entry per family. Split only collisions with an external
+ * owner, promoting any unpaired calculated entry to the primary list. */
+function admittedEvidence(entries: readonly NativeAggregationEvidence[] | undefined, witness?: NativePowerCapacityWitness): ActivityCalculationEvidence | undefined {
+  if (!entries?.length && !witness) return;
+  const external = new Set<string>();
+
+  for (const item of entries ?? []) if (item.provenance !== 'calculated') external.add(item.family);
+  const companions = external.size ? entries?.filter(item => item.provenance === 'calculated' && external.has(item.family)) : undefined;
+  const aggregations = companions?.length ? entries!.filter(item => item.provenance !== 'calculated' || !external.has(item.family)) : entries;
+
+  return Object.freeze({ aggregations: aggregations && Object.freeze(aggregations),
+    ...(companions?.length && { generatedAggregations: Object.freeze(companions) }), powerCapacityWitness: witness });
 }
 
 /** Install only proofs already admitted or calculated by the library. */
 function installAdmittedEvidence(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[] | undefined, witness?: NativePowerCapacityWitness): void {
-  replace(activity, { ...instructions.get(activity), calculationEvidence: aggregations?.length || witness ?
-    Object.freeze({ aggregations: aggregations && Object.freeze(aggregations), powerCapacityWitness: witness }) : undefined });
+  replace(activity, { ...instructions.get(activity), calculationEvidence: admittedEvidence(aggregations, witness) });
+}
+
+/** Retire affected, previously admitted proof without revalidating its applied clock. */
+export function retireCalculationAggregations(activity: ActivityInterface, obsolete: (item: NativeAggregationEvidence) => boolean): void {
+  const prior = instructions.get(activity)?.calculationEvidence;
+  const evidence = calculationEvidence(activity);
+  const entries = aggregationEvidenceEntries(evidence);
+  const retained = entries?.some(obsolete) ? entries.filter(item => !obsolete(item)) : entries;
+
+  if (evidence !== prior || retained !== entries) installAdmittedEvidence(activity, retained, evidence?.powerCapacityWitness);
 }
 
 /** Retire only affected calculated families, retaining previously admitted proof. */
 export function retireCalculatedEvidence(activity: ActivityInterface, families: ReadonlySet<string>): void {
-  const evidence = calculationEvidence(activity);
-
-  if (!evidence) return;
-  const aggregations = evidence.aggregations?.filter(item => item.provenance !== 'calculated' || !families.has(item.family.toLowerCase()));
-
-  installAdmittedEvidence(activity, aggregations, evidence.powerCapacityWitness);
+  retireCalculationAggregations(activity, item => item.provenance === 'calculated' && families.has(item.family.toLowerCase()));
 }
 
 /** Publish one generated family without rebuilding other immutable calculation evidence. */
 export function storeGeneratedAggregation(activity: ActivityInterface, family: string, value?: NativeAggregationEvidence, bounds?: RecordingWindow): boolean {
   const prior = instructions.get(activity), evidence = prior?.calculationEvidence;
-  const previous = evidence?.aggregations ?? [];
-  const existing = previous.find(item => item.family === family);
+  const previous = aggregationEvidenceEntries(evidence) ?? [];
+  const existing = previous.find(item => item.family === family && item.provenance === 'calculated');
 
-  // External device and historical evidence remains independent; a full
-  // admitted family set must remain within the same native envelope limit.
-  if (existing && existing.provenance !== 'calculated' || !existing && (!value || previous.length >= 1024)) return false;
+  if (!existing && (!value || previous.length >= 1024)) return false;
   const aggregations = previous.filter(item => item !== existing);
 
-  if (value) aggregations.push(copyAggregation(activity, value, bounds));
+  if (value) {
+    const copy = copyAggregation(activity, value, bounds);
+
+    if (previous.some(item => item.family === family && item.provenance !== 'calculated') && (!ownedNativeAggregation(copy) || !matchesGeneratedField(activity, copy))) return false;
+    aggregations.push(copy);
+  }
 
   installAdmittedEvidence(activity, aggregations, evidence?.powerCapacityWitness);
 
@@ -572,7 +648,7 @@ export function storeGeneratedPowerCapacity(activity: ActivityInterface, timing:
   const prior = instructions.get(activity);
 
   if (witness || prior?.calculationEvidence?.powerCapacityWitness) {
-    const aggregations = prior?.calculationEvidence?.aggregations;
+    const aggregations = aggregationEvidenceEntries(prior?.calculationEvidence);
 
     installAdmittedEvidence(activity, aggregations, witness);
   }
@@ -586,7 +662,7 @@ export function invalidateCalculationEvidence(activity: ActivityInterface, affec
 
   if (!evidence) return;
 
-  const aggregations = evidence.aggregations?.filter(item => {
+  const aggregations = aggregationEvidenceEntries(evidence)?.filter(item => {
     if (item.provenance === 'calculated' && item.family === DataStrokeRateAvg.type) {
       if (retainedStrokeMean && !timingChanged) return true;
 
@@ -634,7 +710,8 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
     }) : ranges;
 
     const evidence = !transform && +target.startDate === +source.startDate ? sourceEvidence : undefined;
-    let aggregations = evidence?.aggregations, witness = evidence?.powerCapacityWitness;
+    const entries = aggregationEvidenceEntries(evidence);
+    let aggregations = entries, witness = evidence?.powerCapacityWitness;
 
     // A transfer copies recordings without the donor's generated speed or rate stats.
     // The receiver may normalize a retained cadence recording as stroke rate.
@@ -647,8 +724,8 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
     if (!clone && (retainedWitness || witness?.exactSupport)) witness = retainedWitness;
     let retained = evidence;
 
-    if (aggregations !== evidence?.aggregations || witness !== evidence?.powerCapacityWitness) {
-      retained = aggregations?.length || witness ? Object.freeze({ aggregations, powerCapacityWitness: witness }) : undefined;
+    if (aggregations !== entries || witness !== evidence?.powerCapacityWitness) {
+      retained = admittedEvidence(aggregations, witness);
     }
 
     const exclusions = transform ? copyRanges(shifted, targetClock) : ranges;

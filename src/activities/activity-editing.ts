@@ -61,7 +61,7 @@ import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/
 import { refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
-import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, storeCalculationEvidence, storeGeneratedAggregation, storeConfirmedPaceExclusions, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, retireCalculationAggregations, storeGeneratedAggregation, storeConfirmedPaceExclusions, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
@@ -1310,16 +1310,10 @@ function invalidateRollingResults(activity: ActivityInterface, change: Pick<Time
     }
   }
 
-  const evidence = calculationEvidence(activity);
+  const sources = new Set([...(change.power ? [DataPower.type] : []), ...(change.pace ? [DataSpeed.type] : [])]);
 
-  if (evidence?.aggregations?.some(item => item.weighting === 'rolling-window-fourth-power')) {
-    const sources = new Set([...(change.power ? [DataPower.type] : []), ...(change.pace ? [DataSpeed.type] : [])]);
-
-    const aggregations = evidence.aggregations.filter(item => item.weighting !== 'rolling-window-fourth-power' ||
-      !item.recordings.some(recording => sources.has(canonicalRecordingType(recording.type))));
-
-    storeCalculationEvidence(activity, { ...evidence, aggregations });
-  }
+  retireCalculationAggregations(activity, item => item.weighting === 'rolling-window-fourth-power' &&
+    item.recordings.some(recording => sources.has(canonicalRecordingType(recording.type))));
 
   if (trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
   owner.stale = true;

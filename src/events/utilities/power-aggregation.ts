@@ -1,6 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityTypes } from '../../activities/activity.types';
-import { calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
+import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
 import { pendingAggregationSupport, pendingRecordingChanges } from '../../activities/activity-editing';
 import { DataPower } from '../../data/data.power';
 import { DataPowerAvg } from '../../data/data.power-avg';
@@ -63,8 +63,8 @@ export function recordNormalizedPowerEvidence(activity: ActivityInterface, power
  * Mean and rolling evidence share one interval preparation. */
 export function retainHistoricalPowerEvidence(activity: ActivityInterface, retained: ReadonlySet<string>, prepared?: PowerIntervals): void {
   if (retained.has(DataPower.type)) return;
-  const existing = calculationEvidence(activity)?.aggregations;
-  const families = [DataPowerAvg.type, DataPowerNormalized.type].filter(type => isGeneratedStat(activity, type) && !existing?.some(item => item.family === type));
+  const existing = aggregationEvidenceEntries(calculationEvidence(activity));
+  const families = [DataPowerAvg.type, DataPowerNormalized.type].filter(type => isGeneratedStat(activity, type) && !existing?.some(item => item.family === type && item.provenance === 'calculated'));
 
   if (!families.length) return;
   const stream = activity.getAllStreams().find(item => item.type === DataPower.type && hasNativeRecording(item));
@@ -247,7 +247,7 @@ export function aggregateEventPower(activities: readonly ActivityInterface[]) {
     if (activity.type === ActivityTypes.Transition) continue;
     const generated = isGeneratedStat(activity, DataPowerAvg.type) || isGeneratedStat(activity, DataPowerNormalized.type) || isGeneratedStat(activity, DataPowerWattsPerKg.type);
     const pending = generated ? pendingAggregationSupport(activity) : { mean: false, normalized: false };
-    const proofs = generated ? calculationEvidence(activity)?.aggregations : undefined;
+    const proofs = generated ? aggregationEvidenceEntries(calculationEvidence(activity)) : undefined;
 
     let history: PowerIntervals | null | undefined;
 

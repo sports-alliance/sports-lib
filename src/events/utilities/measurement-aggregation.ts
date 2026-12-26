@@ -11,7 +11,7 @@ import { DataCadence } from '../../data/data.cadence';
 import { DataStrokeRate } from '../../data/data.stroke-rate';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
+import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
 import { pendingAggregationSupport, pendingRecordingChanges } from '../../activities/activity-editing';
 import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
@@ -20,7 +20,7 @@ import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
 import { DataHeartRateMin } from '../../data/data.heart-rate-min';
 import { DataHeartRateMax } from '../../data/data.heart-rate-max';
 import { generatedStatOwnership, isGeneratedStat } from '../../stats/generated-stat-ownership';
-import { combineIntegrals, durationEstimate, roundedIntegralMean, type Integral, type NativeMeanIntegral } from './aggregation-integrals';
+import { combineIntegrals, durationEstimate, matchesIntegralMean, roundedIntegralMean, type Integral, type NativeMeanIntegral } from './aggregation-integrals';
 import { heartRateRecording, heartRateSummary, nativeHeartRateStream, type HeartRateRecording } from './native-heart-rate';
 import { eventAggregationEstimate } from './tss/scoring-duration';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
@@ -90,16 +90,11 @@ export function recordNativeMeanEvidence(activity: ActivityInterface, summaries:
       continue;
     }
 
-    if (!aggregation || value === undefined || !matchesMean(aggregation.integral, value, policy.avg?.transform === Math.round)) continue;
+    if (!aggregation || value === undefined || !matchesIntegralMean(aggregation.integral, value, policy.avg?.transform === Math.round)) continue;
     const stream = measurementStream(activity, source);
 
     recordMeanEvidence(activity, stat, source, stream?.getRecordingRevision(), aggregation);
   }
-}
-
-function matchesMean(integral: Integral, value: number, rounded: boolean): boolean {
-  return rounded ? roundedIntegralMean([integral]) === value :
-    integral.numerator / integral.denominator === value || integral.numerator === value * integral.denominator;
 }
 
 interface MeasurementField {
@@ -141,19 +136,19 @@ function contribution(activity: ActivityInterface, policy: MeasurementFamily, fi
   if (estimate === null || pending && generated) return null;
 
   if (generated && !generatedStatOwnership(activity)?.get(family)?.method) {
-    const proof = currentGeneratedAggregation(activity, family, calculationEvidence(activity)?.aggregations);
+    const proof = currentGeneratedAggregation(activity, family, aggregationEvidenceEntries(calculationEvidence(activity)));
 
     if (proof === null) return null;
 
     if (proof) {
       const integral = { numerator: proof.numerator!, denominator: proof.denominator!, exact: proof.exact };
 
-      return matchesMean(integral, value, policy.rounded) ? { integral, weighting: proof.weighting } : null;
+      return matchesIntegralMean(integral, value, policy.rounded) ? { integral, weighting: proof.weighting } : null;
     }
 
     const historical = policy.read(activity, family);
 
-    if (historical !== undefined) return historical && matchesMean(historical.integral, value, policy.rounded) ? historical : null;
+    if (historical !== undefined) return historical && matchesIntegralMean(historical.integral, value, policy.rounded) ? historical : null;
   }
 
   if (!eligible) return;
@@ -372,7 +367,7 @@ function speedFamily(policy: SummaryPolicy): MeasurementFamily {
  * clock are available. An unresolved comparison is itself retained evidence,
  * so selection cannot change a previously unprovable mean into an estimate. */
 export function retainHistoricalMeanEvidence(activity: ActivityInterface, retained: ReadonlySet<string>): void {
-  const existing = calculationEvidence(activity)?.aggregations;
+  const existing = aggregationEvidenceEntries(calculationEvidence(activity));
   const pending = pendingAggregationSupport(activity), changed = pendingRecordingChanges(activity);
   const prior = pending.priorTimer !== undefined && pending.priorBounds ? readAppliedTimerSupport(pending.priorTimer) : undefined;
   const clock = prior && pending.priorBounds ? { active: prior.active, endpoints: new Set(prior.endpoints), bounds: pending.priorBounds } : undefined;
@@ -383,7 +378,7 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
   for (const policy of families) {
     const family = policy.mean;
 
-    if (!isGeneratedStat(activity, family) || generatedStatOwnership(activity)?.get(family)?.method || existing?.some(item => item.family === family)) continue;
+    if (!isGeneratedStat(activity, family) || generatedStatOwnership(activity)?.get(family)?.method || existing?.some(item => item.family === family && item.provenance === 'calculated')) continue;
     const source = family === DataStrokeRateAvg.type ? strokeMeanRecording(activity) ?? DataStrokeRate.type : nativeAggregationSource(family);
 
     if (!source || retained.has(source)) continue;
@@ -394,7 +389,7 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
     const revision = stream.getRecordingRevision();
     const integral = changed.has(source) ? null : policy.read(activity, family, clock);
 
-    const stored = integral && matchesMean(integral.integral, value, policy.rounded) ? recordMeanEvidence(activity, family, source, revision, integral, clock?.bounds) :
+    const stored = integral && matchesIntegralMean(integral.integral, value, policy.rounded) ? recordMeanEvidence(activity, family, source, revision, integral, clock?.bounds) :
       storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
         weighting: integral?.weighting ?? 'measurement-integral', numerator: null, denominator: null, recordings: [{ type: source, revision }] }, clock?.bounds);
 

@@ -12,6 +12,7 @@ import { DataCadence } from '../data/data.cadence';
 import { DataSWOLF25m } from '../data/data.swolf-25m';
 import { DataSWOLF50m } from '../data/data.swolf-50m';
 import { DynamicDataLoader } from '../data/data.store';
+import { powerBalanceSummaryTypes } from '../streams/stream.derivation.registry';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
 import { retireSpeedDerivedStats } from '../stats/speed-derived-stats';
 import { generatedStatOwnership, isGeneratedStat, isGeneratingStats, removeGeneratedStat } from '../stats/generated-stat-ownership';
@@ -132,6 +133,11 @@ export function retireGeneratedSummaryDependents(target: StatsClassInterface, so
  * such evidence. */
 export function retireWithdrawnSummaryDependents(target: StatsClassInterface, type: string, lap = false): void {
   if (!target.getStat(type) || isGeneratedStat(target, type) && isGeneratingStats(target)) return;
+
+  if (!lap && !isGeneratedStat(target, type) && powerBalanceSummaryTypes.includes(type)) {
+    for (const opposite of powerBalanceSummaryTypes) if (opposite !== type) removeGeneratedStat(target, opposite);
+  }
+
   const rateType = lap ? (target.getStat(DataStrokeRateAvg.type) ?? lapStrokeRateFallback(target))?.getType() : DataStrokeRateAvg.type;
 
   retireGeneratedSummaryDependents(target, type, rateType);

@@ -1,6 +1,7 @@
 import { ActivityTypes, ActivityTypesHelper } from '../../activities/activity.types';
 import { DynamicDataLoader } from '../../data/data.store';
-import { powerBalanceSides } from '../../streams/stream.derivation.registry';
+import { powerBalanceSummaryTypes } from '../../streams/stream.derivation.registry';
+import { generatedPowerBalanceSummaryTypes } from './native-power-balance';
 import {
   DataEstimatedSustainableDistance,
   DataEstimatedSustainableDistanceMin
@@ -341,12 +342,12 @@ const altitudePolicy = STREAM_SUMMARY_FAMILY_POLICIES.find(policy => policy.sour
 /** Altitude profile results depend on the actual section boundaries when the library filters the heights. */
 export const altitudeSummaryTargets = streamSummaryTargets(altitudePolicy);
 const lapAltitudeSummaryTargets = streamSummaryTargets(altitudePolicy, false);
-const balanceSummaryTypes = powerBalanceSides.map(side => side.balanceType);
+
 
 /** Ordinary point summaries depend on observation membership, without the
  * neighboring measurements needed by filtered or duration-weighted families. */
 export function isOrdinaryObservationSummarySource(type: string): boolean {
-  return balanceSummaryTypes.includes(type) || nativeSummaryFamilies.some(policy => policy !== altitudePolicy && policy.nativeWeighting === 'observations' && policy.sourceTypes.includes(type));
+  return powerBalanceSummaryTypes.includes(type) || nativeSummaryFamilies.some(policy => policy !== altitudePolicy && policy.nativeWeighting === 'observations' && policy.sourceTypes.includes(type));
 }
 
 export function hasGeneratedAltitudeSummary(activity: ActivityInterface): boolean {
@@ -372,14 +373,14 @@ export function needsAltitudeProfile(activity: ActivityInterface): boolean {
 type NativeSummaryDependencies = Map<ActivityInterface | LapInterface, Map<string, string>>;
 
 export function nativeSummarySourceName(type: string): string {
-  return balanceSummaryTypes.includes(type) ? 'power balance' : type;
+  return powerBalanceSummaryTypes.includes(type) ? 'power balance' : type;
 }
 
 /** A supplied percentage is the sole authority for its generated complement. */
-function observedBalanceSummaries(activity: ActivityInterface, changed: ReadonlySet<string>): string[] {
-  if (balanceSummaryTypes.some(type => changed.has(type) || activity.getStat(type) && !isGeneratedStat(activity, type))) return [];
+function observedBalanceSummaries(activity: ActivityInterface, changed: ReadonlySet<string>, source?: string): string[] {
+  if (source ? changed.has(source) : powerBalanceSummaryTypes.some(type => changed.has(type))) return [];
 
-  return balanceSummaryTypes.filter(type => isGeneratedStat(activity, type));
+  return generatedPowerBalanceSummaryTypes(activity);
 }
 
 function addSummaryDependencies(dependencies: NativeSummaryDependencies, target: ActivityInterface | LapInterface, fields: readonly string[], sourceType: string): void {
@@ -398,7 +399,7 @@ function addSummaryDependencies(dependencies: NativeSummaryDependencies, target:
 
 /** Resolve retained sensor-derived summaries with omitted sources. Independent
  * and cycle/lap-derived estimates have their own authority. */
-export function detachedNativeSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource) {
+export function detachedNativeSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource, balanceSource?: string) {
   const targets = [activity, ...activity.getLaps()];
   const retained: NativeSummaryDependencies = new Map();
 
@@ -415,15 +416,17 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
     for (const target of targets) addSummaryDependencies(retained, target, streamSummaryTargets(policy, target === activity), sourceType);
   }
 
-  if (!balanceSummaryTypes.some(type => attached.has(type)))
-    addSummaryDependencies(retained, activity, observedBalanceSummaries(activity, changed), balanceSummaryTypes[0]);
+  const balanceInputs = balanceSource ? [balanceSource] : powerBalanceSummaryTypes;
+
+  if (!balanceInputs.some(type => attached.has(type)))
+    addSummaryDependencies(retained, activity, observedBalanceSummaries(activity, changed, balanceSource), balanceInputs[0]);
 
   return retained;
 }
 
 /** Select only summaries whose original point eligibility can change. Omitted
  * inputs cannot prove that a changed endpoint was absent from their recording. */
-export function nativePointSummaryDependencies(activity: ActivityInterface, points: readonly number[], changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource, generatedSmooth = false): NativeSummaryDependencies {
+export function nativePointSummaryDependencies(activity: ActivityInterface, points: readonly number[], changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource, generatedSmooth = false, balanceSource?: string): NativeSummaryDependencies {
   const dependencies: NativeSummaryDependencies = new Map();
   const clock = recordingTimeline(activity), active = activeRecordingSegments(activity);
   // Retained points only confer additional eligibility at a source terminal.
@@ -462,14 +465,15 @@ export function nativePointSummaryDependencies(activity: ActivityInterface, poin
     }
   }
 
-  const balanceFields = observedBalanceSummaries(activity, changed);
+  const balanceFields = observedBalanceSummaries(activity, changed, balanceSource);
 
   if (balanceFields.length) {
-    const available = balanceSummaryTypes.flatMap(type => streams.get(type) ?? []);
+    const inputs = balanceSource ? [balanceSource] : powerBalanceSummaryTypes;
+    const available = inputs.flatMap(type => streams.get(type) ?? []);
     const affectedSource = available.find(stream => retainedObservationDependency(measurementSource(stream), active, clock, affectedPoints, true) !== undefined);
 
     if (affectedSource || !available.length)
-      addSummaryDependencies(dependencies, activity, balanceFields, affectedSource?.type ?? balanceSummaryTypes[0]);
+      addSummaryDependencies(dependencies, activity, balanceFields, affectedSource?.type ?? inputs[0]);
   }
 
   return dependencies;

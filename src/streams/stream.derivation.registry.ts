@@ -34,6 +34,8 @@ export const powerBalanceSides = [
   { powerType: DataPowerRight.type, balanceType: DataPowerBalanceRight.type }
 ];
 
+export const powerBalanceSummaryTypes = powerBalanceSides.map(side => side.balanceType);
+
 const STREAM_DERIVATION_RULES: StreamDerivationRule[] = [
   {
     // Source protocols commonly name this field cadence; activity semantics perform the relabel.

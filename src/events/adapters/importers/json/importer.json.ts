@@ -1,5 +1,7 @@
 import { verifyOriginalCounterAssessment } from '../../../utilities/native-movement';
 import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-duration';
+import { powerBalanceAverage } from '../../../utilities/native-power-balance';
+import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries } from '../../../../stats/native-stat-metadata';
 import { storeCalculationEvidence, storeConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
@@ -473,6 +475,19 @@ export class EventImporterJSON {
 
       if (recording.unitConversionParents?.length) restoreUnitConversionParents(activity, recording.unitConversionParents, original ?? [], calculation);
       restoreActivityCalculationState(activity, calculation, original, !!selection || !activity.getAllStreams().length);
+
+      // A declared right source cannot have won over an eligible left input.
+      // Only this uncommon competing-source case needs to examine a source
+      // explicitly omitted during native selection.
+      if (calculation?.powerBalanceSource === powerBalanceSummaryTypes[1] && !calculation.pendingTimerSupport &&
+        !calculation.changed.some(type => powerBalanceSummaryTypes.includes(type))) {
+        const preferred = powerBalanceSummaryTypes[0];
+        const wire = original?.find(stream => stream.type === preferred && stream.role === undefined);
+        const left = activity.getAllStreams().find(stream => stream.type === preferred) ?? (wire && this.getStreamFromJSON(wire));
+
+        if (left && powerBalanceAverage(activity, left) !== undefined) throw new RangeError('Invalid native power balance source');
+      }
+
       verifyOriginalCounterAssessment(activity, recording.calculationState?.counterMovement);
     }
 

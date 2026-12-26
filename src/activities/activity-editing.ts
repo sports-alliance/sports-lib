@@ -38,8 +38,8 @@ import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
-import { getStreamDerivationRule, powerBalanceSides } from '../streams/stream.derivation.registry';
-import { pairedPowerEndpointAffected } from '../events/utilities/native-power-balance';
+import { getStreamDerivationRule, powerBalanceSides, powerBalanceSummaryTypes } from '../streams/stream.derivation.registry';
+import { generatedPowerBalanceSummaryTypes, hasIndependentPowerBalanceSummary, pairedPowerEndpointAffected, powerBalanceAverage } from '../events/utilities/native-power-balance';
 import { activeObservation } from '../events/utilities/native-measurement-support';
 import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile } from '../events/utilities/stream-summary-policies';
 import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
@@ -66,7 +66,7 @@ import { sameGrid } from '../streams/stream-internal';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
-import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, markGeneratedStat, removeGeneratedStat, addGeneratedStat } from '../stats/generated-stat-ownership';
+import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, isGeneratingStats, markGeneratedStat, removeGeneratedStat, addGeneratedStat } from '../stats/generated-stat-ownership';
 
 export interface ImportedHeartRateBoundary {
   time?: number;
@@ -89,6 +89,7 @@ interface ActivityState {
   summaryOnlySpeed?: true;
   gradeAdjustmentSource?: 'terrain' | 'supplied';
   altitudeSummarySource?: AltitudeSummarySource;
+  powerBalanceSource?: string;
   powerRollingTails?: RollingTailEvidence;
   paceRollingTails?: RollingTailEvidence;
   paceOmittedInputs?: readonly string[];
@@ -331,6 +332,45 @@ export function hasStaleCalculations(activity: ActivityInterface): boolean {
 
 export function hasStaleEventCalculations(event: EventInterface): boolean {
   return !!eventStale.get(event) || event.getActivities().some(hasStaleCalculations);
+}
+
+/** Keep the actual source of a generated complementary percentage pair. */
+export function currentPowerBalanceSource(activity: ActivityInterface): string | undefined {
+  const owner = states.get(activity);
+
+  if (!owner?.powerBalanceSource || hasIndependentPowerBalanceSummary(activity)) return undefined;
+
+  return generatedPowerBalanceSummaryTypes(activity).length || owner.stale && powerBalanceSummaryTypes.some(type => owner.changed.has(type)) ?
+    owner.powerBalanceSource : undefined;
+}
+
+export function recordPowerBalanceSource(activity: ActivityInterface, source?: string): void {
+  state(activity).powerBalanceSource = source;
+}
+
+/** Explicit withdrawal of the last owned percentage discards its recording
+ * association. Internal invalidation keeps it until the pending generation. */
+export function retirePowerBalanceSource(activity: ActivityInterface, type?: string): void {
+  const owner = states.get(activity);
+
+  if (!owner?.powerBalanceSource || isGeneratingStats(activity)) return;
+
+  if (type === undefined || powerBalanceSummaryTypes.includes(type) && !generatedPowerBalanceSummaryTypes(activity).length)
+    owner.powerBalanceSource = undefined;
+}
+
+/** An actual higher priority left input can establish a new balance source.
+ * Editing a competing right input cannot change an existing left association. */
+function powerBalanceRecordingEdit(activity: ActivityInterface, changed: ReadonlySet<string>, timingChanged: boolean) {
+  const source = currentPowerBalanceSource(activity), preferred = powerBalanceSummaryTypes[0];
+
+  const replace = source && source !== preferred && (timingChanged || changed.has(preferred)) && activity.hasStreamData(preferred) &&
+    powerBalanceAverage(activity, activity.getStream(preferred)) !== undefined;
+
+  const edited = source ? changed.has(source) : powerBalanceSummaryTypes.some(type => changed.has(type));
+  const retain = !timingChanged && !edited && !replace && generatedPowerBalanceSummaryTypes(activity).length > 0;
+
+  return { source: replace ? preferred : source, retain };
 }
 
 /** Reproducing an altitude profile requires its retained summary source. */
@@ -818,9 +858,11 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
   if (timingChanged && movement.missing) throw new RangeError(movement.missing);
 
-  if (timingChanged) for (const { powerType } of powerBalanceSides) {
+  for (const { powerType } of powerBalanceSides) {
     if (!attached.has(powerType) || !owner.generatedStreams.has(powerType) || sourceChanges.has(powerType)) continue;
     const sources = getStreamDerivationRule(powerType)?.requiresAll ?? [];
+
+    if (!timingChanged && !sources.some(type => sourceChanges.has(type))) continue;
     const missing = sources.find(type => !attached.has(type));
 
     if (missing && !sources.some(type => !attached.has(type) && sourceChanges.has(type)))
@@ -832,7 +874,14 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]), supportsRunningPaceTrainingStressScore(activity.type));
 
   const altitudeInputEdited = updateAltitudeSummaryDependencies(activity, owner, attached, sourceChanges, affected.types, timingChanged);
-  const detachedSummaries = detachedNativeSummaries(activity, attached, sourceChanges, owner.altitudeSummarySource);
+  const support = timingChanged && durationKeys ? changedRecordingSupport(...durationKeys) : undefined;
+  const clock = timingChanged ? recordingTimeline(activity) : undefined;
+  const previousBalance = currentPowerBalanceSource(activity);
+  const balance = powerBalanceRecordingEdit(activity, sourceChanges, !!clock && (!support || support.observationsChanged(clock, true)));
+  const detachedSummaries = detachedNativeSummaries(activity, attached, sourceChanges, owner.altitudeSummarySource, balance.source);
+
+  if (previousBalance && sourceChanges.has(previousBalance) && !attached.has(previousBalance)) owner.powerBalanceSource = undefined;
+  else owner.powerBalanceSource = balance.source;
 
   const inputChanges = timingChanged ? new Set([...sourceChanges].filter(type => type !== DataTimerTime.type)) : sourceChanges;
   let inputAffected: ReadonlySet<string> = affected.types;
@@ -864,10 +913,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     if ((!hasAltitude || !hasDistance) && !disposingInput) throw new RangeError('Changing terrain support requires the original altitude and distance recording');
   }
 
-  if (timingChanged && detachedSummaries.size) {
-    const support = durationKeys && changedRecordingSupport(...durationKeys);
-    const clock = recordingTimeline(activity);
-
+  if (clock && detachedSummaries.size) {
     for (const [target, fields] of detachedSummaries) {
       const bounds = target === activity ? clock : recordingRowBounds(activity, target, clock);
 
@@ -942,7 +988,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     if (calibratedFtp && calibratedFtp.getValue() === fileFunctionalThresholdPower.get(activity)) forgetGeneratedStat(activity, DataFTP.type);
     // Detached summaries in unaffected sections retain the same proven support.
     removeGeneratedStats(activity, affected, { removed: owner.changed, retain: type => detachedSummaries.get(activity)?.has(type) ||
-      type === DataMovingTime.type && retainLapMoving || retainSummary(type, !!separateMovingTime) });
+      balance.retain && powerBalanceSummaryTypes.includes(type) || type === DataMovingTime.type && retainLapMoving || retainSummary(type, !!separateMovingTime) });
 
     if (affected.types.has(DataThreeDimensionalStrainEvidence.type)) activity.removeStat(DataThreeDimensionalStrainEvidence.type);
 
@@ -969,7 +1015,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
  * source guard even when the effective active duration has not changed. */
 function invalidateObservedSummaryEndpoints(activity: ActivityInterface, points: readonly number[], changed: ReadonlySet<string>): void {
   const prior = states.get(activity);
-  const dependencies = nativePointSummaryDependencies(activity, points, changed, prior?.altitudeSummarySource, prior?.generatedStreams.has(DataAltitudeSmooth.type));
+  const balance = powerBalanceRecordingEdit(activity, changed, true);
+  const dependencies = nativePointSummaryDependencies(activity, points, changed, prior?.altitudeSummarySource, prior?.generatedStreams.has(DataAltitudeSmooth.type), balance.source);
   const available = new Set(activity.getAllStreams().map(stream => stream.type));
 
   for (const fields of dependencies.values()) for (const source of fields.values()) {
@@ -979,6 +1026,8 @@ function invalidateObservedSummaryEndpoints(activity: ActivityInterface, points:
   if (!dependencies.size) return;
 
   const owner = state(activity), events = parents(activity);
+
+  if (balance.source && powerBalanceSummaryTypes.some(type => dependencies.get(activity)?.has(type))) owner.powerBalanceSource = balance.source;
 
   for (const [target, fields] of dependencies) for (const type of fields.keys()) {
     if (removeGeneratedStat(target, type) && target === activity) {
@@ -1156,10 +1205,14 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const boundary = prior?.heartRateBoundary;
   const powerEvidence = currentRollingEvidence(source, 'power', prior), paceEvidence = currentRollingEvidence(source, 'pace', prior);
   const adjustmentSource = currentGradeAdjustmentSource(source), altitudeSummarySource = prior?.altitudeSummarySource;
+  const balanceSource = currentPowerBalanceSource(source);
   const altitudeMissing = unavailableAltitudeSummarySource(source);
   const requiresAltitude = altitudeMissing && (source.hasStreamData(DataAltitude.type) || source.hasStreamData(DataAltitudeSmooth.type));
   const sourceClock = recordingTimeline(source);
   const clipped = !!transform?.targetBounds || !!transform?.window && (transform.window.start !== sourceClock.start || transform.window.end !== sourceClock.end);
+  const balanceMissing = !!balanceSource && !source.hasStreamData(balanceSource);
+  const requiresBalance = balanceMissing && clipped;
+  const pendingBalance = balanceMissing && !generatedPowerBalanceSummaryTypes(source).length;
   const movement = prior?.movement && { ...prior.movement, counter: prior.movement.counter && { ...prior.movement.counter, retained: clipped ? true as const : prior.movement.counter.retained } };
   const summaryOnlySpeed = prior?.summaryOnlySpeed;
   const unavailable = prior && unavailableMovementSource(source, prior);
@@ -1193,6 +1246,8 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     if (!clone && pending) throw new RangeError(pending);
 
     if (!clone && requiresAltitude && needsAltitudeProfile(target)) throw new RangeError(`Changing altitude support requires the original ${altitudeMissing} recording`);
+
+    if (!clone && (pendingBalance || source === target && requiresBalance)) throw new RangeError(`Changing balance support requires the original ${balanceSource} recording`);
     const owner = state(target);
     retainInstructions(target, clone);
     rememberPaceOmissions(owner, missingPaceInputs(target, paceOmissions));
@@ -1213,6 +1268,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     if (clone || source === target) {
       owner.summaryOnlySpeed = summaryOnlySpeed;
       owner.appliedPaceFallbacks = appliedPaceFallbacks;
+      owner.powerBalanceSource = balanceSource;
 
       for (const [metric, evidence] of [['power', powerEvidence], ['pace', paceEvidence]] as const) {
         if (evidence && !clipped) {
@@ -1776,6 +1832,8 @@ export interface ActivityCalculationStateJSON {
   gradeAdjustmentSource?: 'terrain' | 'supplied';
   /** Independent smooth heights or original path used for generated altitude summaries. */
   altitudeSummarySource?: 'counter' | 'coordinates' | 'supplied-smooth';
+  /** Original percentage recording used for the retained generated balance summaries. */
+  powerBalanceSource?: string;
   /** Original file had independent lap speed summaries and no movement stream. */
   summaryOnlySpeed?: true;
   /** Independent recording sources of current generated movement results. */
@@ -1817,6 +1875,10 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
 
   if (owner.altitudeSummarySource && (owner.stale || owner.generatedStreams.has(DataAltitudeSmooth.type) || hasGeneratedAltitudeSummary(activity)))
     json.altitudeSummarySource = owner.altitudeSummarySource;
+
+  const balanceSource = currentPowerBalanceSource(activity);
+
+  if (balanceSource) json.powerBalanceSource = balanceSource;
 
   if (owner.summaryOnlySpeed) json.summaryOnlySpeed = true;
   const independent = declaredIndependentInputs(ownership);
@@ -2003,6 +2065,14 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
     throw new RangeError('Invalid native altitude summary source');
 
   owner.altitudeSummarySource = json.altitudeSummarySource ?? historicalAltitudeSummarySource(activity, json, streams);
+
+  if (json.powerBalanceSource !== undefined) {
+    if (!powerBalanceSummaryTypes.includes(json.powerBalanceSource) || hasIndependentPowerBalanceSummary(activity) ||
+      !generatedPowerBalanceSummaryTypes(activity).length && (!json.stale || !powerBalanceSummaryTypes.some(type => json.changed.includes(type))))
+      throw new RangeError('Invalid native power balance source');
+    owner.powerBalanceSource = json.powerBalanceSource;
+  }
+
   recordTimerCalculation(activity, json.pendingTimerSupport ?? activityTimerSupportKey(activity));
   const available = restoreGeneratedActivityStreamOwnership(activity, json.generatedStreams, summaryOnly);
 

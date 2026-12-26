@@ -45,7 +45,7 @@ import { DataIBI } from '../data/data.ibi';
 import { retireWithdrawnSummaryDependents } from './activity-movement-families';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, retirePowerBalanceSource, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents } from './activity-editing';
 import { currentEdit, assertActivityEditOwner, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -308,6 +308,12 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   override removeStat(type: string): void {
     retireWithdrawnSummaryDependents(this, type);
     super.removeStat(type);
+    retirePowerBalanceSource(this, type);
+  }
+
+  override clearStats(): void {
+    super.clearStats();
+    retirePowerBalanceSource(this);
   }
 
   /** Whether a consumer edit invalidated generated results. */

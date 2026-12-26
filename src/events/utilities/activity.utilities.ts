@@ -323,7 +323,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile } from './stream-summary-policies';
 import { altitudeSummaryWithin, nativeAltitudeProfile, type NativeAltitudeProfile } from './native-altitude';
@@ -333,7 +333,7 @@ import { createActivityUnitStreams } from './activity-unit-streams';
 import { nativeRunningPaceCandidate, nativeRunningPaceThreshold } from './native-running-pace-score';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
 import { nativeAdjustedSpeedFromGrade } from './native-terrain-overlap';
-import { powerBalanceAverage, powerBalanceTiming, powerSideStream } from './native-power-balance';
+import { generatedPowerBalanceSummaryTypes, powerBalanceAverage, powerBalanceTiming, powerSideStream } from './native-power-balance';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
@@ -583,7 +583,7 @@ export class ActivityUtilities {
     RightDataClass: { type: string; new (value: number): DataInterface },
     readAverage: (streamType: string) => number | undefined = streamType => this.getDataTypeAvg(activity, streamType),
     refreshComplement = false
-  ): void {
+  ): string | undefined {
     const leftStat = activity.getStat<number>(LeftDataClass.type);
     const rightStat = activity.getStat<number>(RightDataClass.type);
     const leftStatValue = leftStat?.getValue();
@@ -620,7 +620,7 @@ export class ActivityUtilities {
         activity.addStat(new LeftDataClass(avgLeftBalance));
         activity.addStat(new RightDataClass(this.round(100 - avgLeftBalance, 2)));
 
-        return;
+        return LeftDataClass.type;
       }
     }
 
@@ -631,8 +631,12 @@ export class ActivityUtilities {
         const avgRightBalance = this.round(average, 2);
         activity.addStat(new RightDataClass(avgRightBalance));
         activity.addStat(new LeftDataClass(this.round(100 - avgRightBalance, 2)));
+
+        return RightDataClass.type;
       }
     }
+
+    return undefined;
   }
 
   public static getAverage(data: number[]): number {
@@ -4200,9 +4204,16 @@ export class ActivityUtilities {
       }
     }
 
-    this.addLeftRightBalanceStatsFromStreams(activity, DataPowerBalanceLeft, DataPowerBalanceRight, streamType =>
+    const retainedBalance = currentPowerBalanceSource(activity);
+
+    if (retainedBalance && !generatedPowerBalanceSummaryTypes(activity).length && !activity.hasStreamData(retainedBalance))
+      throw new RangeError(`Recalculating balance requires the original ${retainedBalance} recording`);
+
+    const balanceSource = this.addLeftRightBalanceStatsFromStreams(activity, DataPowerBalanceLeft, DataPowerBalanceRight, streamType =>
       powerBalanceAverage(activity, activity.getStream(streamType)), true
     );
+
+    recordPowerBalanceSource(activity, generatedPowerBalanceSummaryTypes(activity).length ? balanceSource ?? retainedBalance : undefined);
 
     this.addLeftRightBalanceStatsFromStreams(
       activity,

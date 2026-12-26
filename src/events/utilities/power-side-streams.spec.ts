@@ -232,3 +232,117 @@ it('refreshes the available right balance when the left recording has no valid v
   expect(a.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(55);
   expect(a.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(45);
 });
+
+function competingBalanceActivity() {
+  const a = nativeActivity(5000);
+  a.addStream(Stream.fromSamples(DataPowerBalanceLeft.type, [50, 55, 70, 65, 60].map((value, i) => ({ time: i * 1000, value }))));
+  a.addStream(Stream.fromSamples(DataPowerBalanceRight.type, [null, 45, null, 35, 40].map((value, i) => ({ time: i * 1000, value }))));
+  a.addStream(new Stream('Cadence', [80, 80, 80, 80, 80]));
+  a.recalculate();
+
+  return a;
+}
+
+it('keeps the original source through coincident balance averages and selective edits', () => {
+  const a = competingBalanceActivity();
+  const selected = reopen(a, new ActivityParsingOptions({ streams: { includeTypes: [DataPowerBalanceRight.type, 'Cadence'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  expect(selected.toJSON().recording?.calculationState?.powerBalanceSource).toBe(DataPowerBalanceLeft.type);
+  const right = selected.getStream(DataPowerBalanceRight.type);
+
+  if (!isNativeStream(right)) throw new Error('Expected native balance recording');
+  selected.editAndRecalculate(() => right.updateSample?.(1, 65));
+  selected.editAndRecalculate(() => selected.setAllEvents([new DataStopEvent(1.75), new DataStartEvent(1.75)]));
+  expect(selected.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
+  expect(selected.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(40);
+  const before = selected.toJSON();
+  expect(() => selected.editAndRecalculate(() => selected.setAllEvents([new DataStopEvent(1.75), new DataStartEvent(2.5)]))).toThrow('original power balance recording');
+  expect(selected.toJSON()).toEqual(before);
+  const restored = reopen(selected.clone());
+  expect(restored.toJSON().recording?.calculationState?.powerBalanceSource).toBe(DataPowerBalanceLeft.type);
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(1.75), new DataStartEvent(2.5)]));
+  expect(a.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(57.5);
+  expect(a.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(42.5);
+});
+
+it('records the actual pending balance source and does not substitute a competing input on selective reopening', () => {
+  const a = competingBalanceActivity(), left = a.getStream(DataPowerBalanceLeft.type);
+
+  if (!isNativeStream(left)) throw new Error('Expected native balance recording');
+  left.updateSample?.(1, 100);
+  const pending = a.toJSON();
+  expect(pending.recording?.calculationState?.powerBalanceSource).toBe(DataPowerBalanceLeft.type);
+  const selected = EventImporterJSON.getActivityFromJSON(pending, new ActivityParsingOptions({ streams: { includeTypes: [DataPowerBalanceRight.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const saved = selected.toJSON();
+  expect(() => selected.recalculate()).toThrow('original Power Balance Left recording');
+  expect(selected.toJSON()).toEqual(saved);
+  const complete = EventImporterJSON.getActivityFromJSON(pending);
+
+  if (!(complete instanceof Activity)) throw new Error('Expected native activity');
+  complete.recalculate();
+  expect(complete.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(69);
+  selected.clearStats();
+  selected.recalculate();
+  expect(selected.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
+  expect(selected.toJSON().recording?.calculationState?.powerBalanceSource).toBe(DataPowerBalanceRight.type);
+});
+
+it('admits only structurally valid owner associations and preserves older unmarked snapshots', () => {
+  const a = competingBalanceActivity(), wire = a.toJSON();
+  const calculation = wire.recording?.calculationState;
+
+  if (!calculation) throw new Error('Expected calculation state');
+  calculation.powerBalanceSource = 'invalid';
+  expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Invalid native power balance source');
+  calculation.powerBalanceSource = DataPowerBalanceRight.type;
+  expect(() => EventImporterJSON.getActivityFromJSON(wire, new ActivityParsingOptions({ streams: { includeTypes: [DataPowerBalanceRight.type] } }))).toThrow('Invalid native power balance source');
+  delete calculation.powerBalanceSource;
+  const historical = EventImporterJSON.getActivityFromJSON(wire);
+  expect(historical.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
+  expect(historical.toJSON().recording?.calculationState?.powerBalanceSource).toBeUndefined();
+  a.addStat(new DataPowerBalanceLeft(0));
+  a.recalculate();
+  const supplied = a.toJSON();
+
+  if (!supplied.recording?.calculationState) throw new Error('Expected calculation state');
+  supplied.recording.calculationState.powerBalanceSource = DataPowerBalanceLeft.type;
+  expect(() => EventImporterJSON.getActivityFromJSON(supplied)).toThrow('Invalid native power balance source');
+});
+
+it.each([false, true])('retires the generated complement when an independent zero balance is withdrawn (recorded=%s)', recorded => {
+  const a = nativeActivity();
+
+  if (recorded) a.addStream(new Stream(DataPowerBalanceLeft.type, [50, 70]));
+  a.addStat(new DataPowerBalanceLeft(0));
+  a.recalculate();
+  expect(a.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(100);
+  a.removeStat(DataPowerBalanceLeft.type);
+  expect(a.getStat(DataPowerBalanceRight.type)).toBeUndefined();
+  const restored = reopen(a);
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  restored.recalculate();
+  expect(restored.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(recorded ? 60 : undefined);
+  expect(restored.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(recorded ? 40 : undefined);
+});
+
+it('rejects a paired power input edit if its other source was selected out, but permits explicit disposal', () => {
+  const a = nativeActivity();
+  a.addStream(new Stream(DataPower.type, [100, 200, 300, 400]));
+  a.addStream(new Stream(DataPowerBalanceLeft.type, [50, 60, 70, 50]));
+  a.recalculate();
+  const selected = reopen(a, new ActivityParsingOptions({ streams: { includeTypes: [DataPowerBalanceLeft.type, DataPowerLeft.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const before = selected.toJSON(), side = selected.getStream(DataPowerLeft.type), balance = selected.getStream(DataPowerBalanceLeft.type);
+
+  if (!isNativeStream(balance)) throw new Error('Expected native balance recording');
+  expect(() => selected.editAndRecalculate(() => balance.updateSample?.(1, 65))).toThrow('original Power recording');
+  expect(selected.toJSON()).toEqual(before);
+  expect(selected.getStream(DataPowerLeft.type)).toBe(side);
+  selected.editAndRecalculate(() => selected.removeStream(DataPowerBalanceLeft.type));
+  expect(selected.hasStreamData(DataPowerLeft.type)).toBe(false);
+});

@@ -1,4 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
+import { powerBalanceSummaryTypes } from '../../streams/stream.derivation.registry';
+import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { compatibilityGridLength, recordingTimeline } from '../../activities/activity-recording-timeline';
 import type { NativeRecordingBreak, NativeSample } from '../../streams/native-stream';
@@ -13,6 +15,16 @@ import { measurementSource } from './native-terrain-overlap';
 
 const eligiblePower = (value: number) => value >= 0;
 const sideWatts = (power: number, balance: number) => power * (balance / 100);
+
+/** With a supplied percentage, its generated complement depends on that
+ * independent summary rather than on either original recording. */
+export function hasIndependentPowerBalanceSummary(activity: ActivityInterface): boolean {
+  return powerBalanceSummaryTypes.some(type => !!activity.getStat(type) && !isGeneratedStat(activity, type));
+}
+
+export function generatedPowerBalanceSummaryTypes(activity: ActivityInterface): string[] {
+  return hasIndependentPowerBalanceSummary(activity) ? [] : powerBalanceSummaryTypes.filter(type => isGeneratedStat(activity, type));
+}
 
 export function powerBalanceTiming(activity: ActivityInterface, stream: StreamInterface, active: readonly RecordingWindow[], power = false) {
   return nativeMeasurementTiming(activity, measurementSource(stream), active, power ? eligiblePower : undefined, 'forward', true);

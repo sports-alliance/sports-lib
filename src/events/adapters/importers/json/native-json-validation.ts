@@ -1,3 +1,4 @@
+import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { GEOGRAPHIC_OUTPUT_TYPES, validGeographicSmoothing } from '../../../../activities/geographic-policy';
 import { isSourceDateOffset } from '../../../../activities/activity-recording-timeline';
 import { validateTimerSupportKey } from '../../../../activities/active-recording-timeline';
@@ -178,7 +179,7 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
   if (recording.calculationState !== undefined) {
     requireJSONRecord(recording.calculationState);
-    const { initialized, stale, changed, generatedStreams, geographic, counterMovement, pendingTimerSupport, summaryOnlySpeed, gradeAdjustmentSource, altitudeSummarySource, appliedPaceFallbacks } = recording.calculationState;
+    const { initialized, stale, changed, generatedStreams, geographic, counterMovement, pendingTimerSupport, summaryOnlySpeed, gradeAdjustmentSource, altitudeSummarySource, powerBalanceSource, appliedPaceFallbacks } = recording.calculationState;
 
     if (initialized !== true && initialized !== false || stale !== true && stale !== false || summaryOnlySpeed !== undefined && summaryOnlySpeed !== true ||
       pendingTimerSupport !== undefined && (String(pendingTimerSupport) !== pendingTimerSupport || !stale)) throw new RangeError('Invalid native calculation state');
@@ -190,6 +191,8 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
     if (gradeAdjustmentSource !== undefined && gradeAdjustmentSource !== 'terrain' && gradeAdjustmentSource !== 'supplied') throw new RangeError('Invalid native grade adjustment source');
 
     if (altitudeSummarySource !== undefined && altitudeSummarySource !== 'counter' && altitudeSummarySource !== 'coordinates' && altitudeSummarySource !== 'supplied-smooth') throw new RangeError('Invalid native altitude summary source');
+
+    if (powerBalanceSource !== undefined && !powerBalanceSummaryTypes.includes(powerBalanceSource)) throw new RangeError('Invalid native power balance source');
 
     if (appliedPaceFallbacks !== undefined && appliedPaceFallbacks !== true && appliedPaceFallbacks !== false) throw new RangeError('Invalid native applied pace fallback policy');
 

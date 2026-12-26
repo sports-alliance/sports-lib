@@ -454,6 +454,12 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
   replace(activity, { ...instructions.get(activity), calculationEvidence: Object.freeze({ aggregations, powerCapacityWitness }) });
 }
 
+/** Install only proofs already admitted or calculated by the library. */
+function installAdmittedEvidence(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[] | undefined, witness?: NativePowerCapacityWitness): void {
+  replace(activity, { ...instructions.get(activity), calculationEvidence: aggregations?.length || witness ?
+    Object.freeze({ aggregations: aggregations && Object.freeze(aggregations), powerCapacityWitness: witness }) : undefined });
+}
+
 /** Publish one generated family without rebuilding other immutable calculation evidence. */
 export function storeGeneratedAggregation(activity: ActivityInterface, family: string, value?: NativeAggregationEvidence): void {
   const prior = instructions.get(activity), evidence = prior?.calculationEvidence;
@@ -466,9 +472,8 @@ export function storeGeneratedAggregation(activity: ActivityInterface, family: s
   const aggregations = previous.filter(item => item !== existing);
 
   if (value) aggregations.push(copyAggregation(activity, value));
-  const witness = evidence?.powerCapacityWitness;
 
-  replace(activity, { ...prior, calculationEvidence: aggregations.length || witness ? Object.freeze({ aggregations: Object.freeze(aggregations), powerCapacityWitness: witness }) : undefined });
+  installAdmittedEvidence(activity, aggregations, evidence?.powerCapacityWitness);
 }
 
 /** The native curve just calculated this immutable proof from its current
@@ -480,7 +485,7 @@ export function storeGeneratedPowerCapacity(activity: ActivityInterface, timing:
   if (witness || prior?.calculationEvidence?.powerCapacityWitness) {
     const aggregations = prior?.calculationEvidence?.aggregations;
 
-    replace(activity, { ...prior, calculationEvidence: witness || aggregations?.length ? Object.freeze({ aggregations, powerCapacityWitness: witness }) : undefined });
+    installAdmittedEvidence(activity, aggregations, witness);
   }
 }
 
@@ -496,7 +501,10 @@ export function invalidateCalculationEvidence(activity: ActivityInterface, affec
     !item.recordings.some(source => affectedTypes.has(source.type)) && (!timingChanged || item.provenance !== 'calculated' && !item.support?.length && item.weighting !== 'active-timer-estimate'));
 
   const witness = timingChanged || affectedTypes.has(DataPower.type) ? undefined : calculationEvidence(activity)?.powerCapacityWitness;
-  storeCalculationEvidence(activity, aggregations?.length || witness ? { aggregations, powerCapacityWitness: witness } : undefined);
+
+  // Surviving immutable proofs still describe their applied clock, which can
+  // differ from the pending public Dates. They have already passed admission.
+  installAdmittedEvidence(activity, aggregations, witness);
 }
 
 /** Capture the immutable inputs before replacing a target recording. Crops and shifts require new calculation evidence. */

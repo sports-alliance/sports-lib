@@ -7,6 +7,7 @@ import { DataStopEvent } from '../../data/data.stop-event';
 import { DataPowerAvg } from '../../data/data.power-avg';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { Stream } from '../../streams/stream';
+import { isInternalStream } from '../../streams/stream-views';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { Event } from '../event';
 import { FileType } from '../adapters/file-type.enum';
@@ -201,6 +202,32 @@ it.each(['power', 'pace'] as const)('checks retained %s rolling tails against th
     const invalid = { ...wire, recording: { ...wire.recording!, calculationState: { ...state, [tailField]: [] } } };
 
     expect(() => EventImporterJSON.getActivityFromJSON(invalid, options)).toThrow(/rolling.*evidence|rolling.*support/);
+  }
+});
+
+it.each(['Temperature', 'Absolute Pressure', 'Cadence'])('reconciles an independent %s edit and a pending power clock', type => {
+  const source = new Activity(new Date(0), new Date(60000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  source.addStream(Stream.fromSamples('Power', [{ time: 0, value: 200, evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+  source.addStream(Stream.fromSamples(type, [{ time: 0, value: 30, evidence: { interval: { direction: 'starting', durationMs: 5000 } } }]));
+  source.recalculate();
+  const original = source.getCalculationEvidence()?.aggregations?.find(item => item.family === DataPowerAvg.type);
+
+  expect(original?.denominator).toBe(60000);
+  source.endDate.setTime(30000);
+
+  for (const activity of [source, source.clone(), EventImporterJSON.getActivityFromJSON(source.toJSON())]) {
+    const stream = activity.getStream(type);
+
+    if (!isInternalStream(stream)) throw new Error('Expected native measurement');
+    stream.updateSample(stream.getSamples()[0].id, 27);
+    expect(activity.getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataPowerAvg.type)).toBeUndefined();
+    expect(activity.hasStaleCalculations?.()).toBe(true);
+    const reopened = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+
+    reopened.recalculate?.();
+    expect(reopened.getStat(`Average ${type}`)?.getValue()).toBe(27);
+    expect(reopened.getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataPowerAvg.type)?.denominator).toBe(30000);
+    expect(reopened.hasStaleCalculations?.()).toBe(false);
   }
 });
 

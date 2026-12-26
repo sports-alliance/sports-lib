@@ -295,10 +295,31 @@ it('retains the applied native proof during a pending timer edit without using i
 
   for (const candidate of [first, EventImporterJSON.getActivityFromJSON(first.toJSON()), EventImporterJSON.getActivityFromJSON(first.toJSON(), selection)]) {
     expect(aggregateEventPower([candidate, second]).mean).toBeNull();
+    expect(aggregateEventPower([candidate, second]).relative).toBeNull();
     expect(aggregateEventPower([candidate, second]).normalized).toBeNull();
     candidate.getAllEvents()[0].setValue(60);
     expect(aggregateEventPower([candidate, second]).mean).toBe(200);
     expect(aggregateEventPower([candidate, second]).normalized?.value).toBeCloseTo(Math.pow((100 ** 4 + 300 ** 4) / 2, 0.25), 10);
+  }
+});
+
+it('keeps independently supplied watts and timer eligible for relative power during a pending timer edit', () => {
+  const first = nativeLeg(0, 120000, 60000, 100, 50), second = nativeLeg(120000, 60000, 60000, 300, 75);
+
+  first.addStat(new DataPowerAvg(100));
+  first.recalculate();
+  expect(isGeneratedStat(first, DataPowerWattsPerKg.type)).toBe(true);
+  first.getAllEvents().push(new DataStopEvent(30));
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+
+  for (const candidate of [first, EventImporterJSON.getActivityFromJSON(first.toJSON()), EventImporterJSON.getActivityFromJSON(first.toJSON(), selection)]) {
+    const before = candidate.toJSON();
+
+    expect(aggregateEventPower([candidate, second]).mean).toBeCloseTo(500 / 3, 10);
+    expect(aggregateEventPower([candidate, second]).relative).toBeCloseTo(8 / 3, 10);
+    expect(candidate.toJSON()).toEqual(before);
+    candidate.getAllEvents().pop();
+    expect(aggregateEventPower([candidate, second]).relative).toBeCloseTo(8 / 3, 10);
   }
 });
 

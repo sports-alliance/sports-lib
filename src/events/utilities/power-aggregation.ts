@@ -154,7 +154,7 @@ export function refreshRelativePowerSummary(activity: ActivityInterface): void {
   else if (existing?.getValue() !== value) activity.addStat(new DataPowerWattsPerKg(value));
 }
 
-function relativeContribution(activity: ActivityInterface, mean: Integral | null | undefined, duration: number | null | undefined, pending: boolean): Integral | null | undefined {
+function relativeContribution(activity: ActivityInterface, mean: Integral | null | undefined, duration: number | null | undefined): Integral | null | undefined {
   const ratio = nonnegativeStat(activity, DataPowerWattsPerKg.type);
   const generated = isGeneratedStat(activity, DataPowerWattsPerKg.type);
 
@@ -162,8 +162,6 @@ function relativeContribution(activity: ActivityInterface, mean: Integral | null
   const weight = bodyMass(activity);
 
   if (weight === undefined || mean === undefined) return;
-
-  if (pending && generated) return null;
 
   return mean && { numerator: mean.numerator / weight, denominator: mean.denominator };
 }
@@ -276,7 +274,7 @@ export function aggregateEventPower(activities: readonly ActivityInterface[]) {
     const duration = activity.getStat(DataPowerAvg.type) || activity.getStat(DataPowerWattsPerKg.type) ? eventAggregationDuration(activity) : undefined;
     const mean = meanContribution(activity, duration, pending.mean, readHistorical, proofs);
 
-    legs.push({ group: compatiblePowerGroup(activity), mean, relative: relativeContribution(activity, mean, duration, pending.mean), normalized: normalizedContribution(activity, pending.normalized, readHistorical, proofs) });
+    legs.push({ group: compatiblePowerGroup(activity), mean, relative: relativeContribution(activity, mean, duration), normalized: normalizedContribution(activity, pending.normalized, readHistorical, proofs) });
   }
 
   return { mean: aggregateMean(compatibleContributions(legs, leg => leg.mean?.denominator === 0 ? undefined : leg.mean)),

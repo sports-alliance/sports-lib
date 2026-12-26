@@ -13,7 +13,7 @@ import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
 import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, inRecordingGapInterior, mergeRecordingWindows, ordinaryDurationOwners, recordingGapInteriors } from './native-measurement-support';
-import { acquisitionPoint, pointIntervalBounds, pointRunSupport, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
+import { acquisitionPoint, mayInferPointSupport, pointIntervalBounds, pointRunSupport, terminalPointSupportEnd, verifiedPointSupportLimit, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
 import { multiplyExact, WeightedMean, type VisitExactWeights } from './compensated-sum';
 import { captureWeightedIntegral, roundedIntegralMean, type NativeMeanIntegral } from './aggregation-integrals';
 import { environmentalPairWeight } from './native-continuity';
@@ -461,6 +461,68 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   return { observations: resolved, supportSegments: observationSegments, closingDisplayTimes: closingTimes, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing, lengthDerived, ...(pointAvailable && { pointAvailable }) };
 }
 
+
+/** Bound a possible timer-dependent forward contribution without rebuilding
+ * intervals. A regular clock cannot carry one point beyond the next original
+ * observation. Irregular delivery may redistribute support within a physical
+ * recording section, but can never reach beyond its last point and terminal
+ * allowance. Keep that conservative bound when the original is being omitted. */
+export function visitPotentialForwardPointSupport(timing: NativeMeasurementTiming, bounds: RecordingWindow, legacyClock: boolean,
+  visit: (start: number, end: number, sample: NativeSample) => void): void {
+  const source = timing.sourceTiming;
+  const points = ordinaryDurationOwners(timing.observations, point => point.sample.validity);
+  const usable = ({ sample }: TimingPoint) => !sample.evidence?.interval && eligiblePoint(sample) && validValue(sample, () => true);
+
+  if (!points.length) return;
+  const breaks = [...source?.discontinuities ?? []];
+  const step = points.length > 1 ? shiftRecordingTime(points[1].time, -points[0].time) : undefined;
+  const boundedSteps = legacyClock || source?.acquisitionClock?.verified || points.every((point, index) => !index || shiftRecordingTime(point.time, -points[index - 1].time) === step);
+  let previousSource: string | number | undefined;
+
+  for (const point of points) {
+    const id = point.sample.evidence?.segmentId;
+
+    if (!usable(point) || point.sample.evidence?.discontinuityBefore || previousSource !== undefined && id !== undefined && id !== previousSource)
+      breaks.push({ start: point.time, end: point.time });
+
+    if (id !== undefined) previousSource = id;
+  }
+
+  const sections = recordingSupportSegments([bounds], mergeRecordingWindows(breaks), source?.activityBounds);
+
+  const extents = sections.map(section => {
+    const first = firstObservationAtOrAfter(points, section.start), after = firstObservationAtOrAfter(points, section.end);
+    const last = after - 1, closing = points[after];
+    let anchors = 0;
+
+    for (let index = first; index < after; index++) if (usable(points[index])) anchors++;
+
+    if (closing?.time === section.end && usable(closing) && !closing.sample.evidence?.discontinuityBefore) anchors++;
+
+    if (!mayInferPointSupport(anchors, source, legacyClock)) return undefined;
+
+    return { start: points[first]?.time ?? section.end, end: closing?.time === section.end ? section.end :
+      last >= first ? terminalPointSupportEnd(points[last].time, Infinity, section.end) : section.start };
+  });
+
+  let latestExtentEnd = -Infinity;
+
+  for (const extent of timing.sourceExtents.values()) latestExtentEnd = Math.max(latestExtentEnd, extent.end);
+
+  for (let index = 0; index < points.length; index++) {
+    const point = points[index];
+    const section = firstOverlappingSegment(sections, point.time), span = sections[section], extent = extents[section];
+
+    if (!usable(point) || !span || !extent || point.time < span.start) continue;
+    const next = points[index + 1];
+    const id = point.sample.evidence?.segmentId, declared = id === undefined ? undefined : timing.sourceExtents.get(id);
+    const start = boundedSteps ? point.time : extent.start;
+    const reach = boundedSteps && next && next.time <= span.end ? next.time : extent.end;
+    const end = Math.min(reach, verifiedPointSupportLimit(point, source), declared && declared.end < latestExtentEnd ? declared.end : Infinity);
+
+    if (end > start) visit(start, end, point.sample);
+  }
+}
 
 /** Sweep one measurement against ordered supporting sources. Higher priority
  * layers own only their actual overlap; gaps make the next layer eligible.

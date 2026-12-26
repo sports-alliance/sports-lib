@@ -135,12 +135,11 @@ import { recordingRowBounds, recordingTimeline, type AppliedRecordingWindow } fr
 import type { RecordingWindow, RecordingTransform } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import { hasNativeRecording } from '../../streams/stream-views';
-import { mayInferPointSupport } from './native-point-timing';
 import { measurementSource, nativeTerrainTimings, streamMeasurementTiming } from './native-terrain-overlap';
 import { activeObservation, firstObservationAtOrAfter, clipMeasurementWindow } from './native-measurement-support';
 import { missingAltitudeSummarySource, type AltitudeSummarySource } from './native-altitude';
 import type { NativeMeanIntegral } from './aggregation-integrals';
-import { eligibleOriginalValue, eligibleSummaryObservation, nativeEnvironmentalSummary, nativeExtremaWithin, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, retainedObservationDependency, type NativeMeasurementTiming } from './native-measurement-timing';
+import { eligibleOriginalValue, eligibleSummaryObservation, nativeEnvironmentalSummary, nativeExtremaWithin, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, visitPotentialForwardPointSupport, retainedObservationDependency, type NativeMeasurementTiming } from './native-measurement-timing';
 
 type NumericDataConstructor = { type: string; new (value: number): DataInterface };
 
@@ -510,25 +509,30 @@ function omittedRateCouldContribute(proof: OmittedStrokeRateSupport | undefined,
   return !proof?.scope || !scope || !sameStrokeRateFieldScope(proof.scope, scope, field) || proof.fields.includes(field);
 }
 
-/** A forward-inferred interval depends on its surrounding active section.
- * Extrema also depend on such intervals when an eligible anchor can precede
- * the row; otherwise original point membership suffices. */
-function sectionSensitiveRateFields(scope: StrokeRateOmissionScope, coverage: readonly RecordingWindow[], points: readonly { time: number }[], positive: readonly { time: number }[]): string[] {
-  const sections = coverage.filter(section => section.end > scope.start && section.start < scope.end);
+interface RateSupportReach { time: number; end: number }
 
-  const anyBefore = (observations: readonly { time: number }[], end: number) => sections.some(section => {
-    const point = observations[firstObservationAtOrAfter(observations, section.start)];
+/** Retain only the largest possible end before each anchor, so a row can
+ * check the omitted source once without rescanning its original points. */
+function appendRateSupportReach(windows: RateSupportReach[], time: number, end: number): void {
+  if (end > (windows[windows.length - 1]?.end ?? -Infinity)) windows.push({ time, end });
+}
 
-    return point !== undefined && point.time < Math.min(end, section.end);
-  });
+function sectionSensitiveRateFields(scope: StrokeRateOmissionScope, points: readonly RateSupportReach[], positive: readonly RateSupportReach[]): string[] {
+  if (scope.start >= scope.end) return [];
+
+  const reaches = (observations: readonly RateSupportReach[], before: number) => {
+    const point = observations[firstObservationAtOrAfter(observations, before) - 1];
+
+    return point !== undefined && point.end > scope.start;
+  };
 
   const fields: string[] = [];
 
-  if (anyBefore(positive, scope.end)) fields.push(DataStrokeRateAvg.type);
+  if (reaches(positive, scope.end)) fields.push(DataStrokeRateAvg.type);
 
-  if (anyBefore(positive, scope.start)) fields.push(DataStrokeRateMin.type);
+  if (reaches(positive, scope.start)) fields.push(DataStrokeRateMin.type);
 
-  if (anyBefore(points, scope.start)) fields.push(DataStrokeRateMax.type);
+  if (reaches(points, scope.start)) fields.push(DataStrokeRateMax.type);
 
   return fields;
 }
@@ -575,9 +579,8 @@ export function recordSelectedStrokeRateFields(activity: ActivityInterface, reco
   const clock = recordingTimeline(activity), active = activeRecordingSegments(activity), endpoints = retainedTimerEndpoints(activity);
   const policy = RATE_SUMMARY_POLICIES.find(item => item.sourceTypes.includes(DataStrokeRate.type))!;
   const targets = [activity, ...activity.getLaps()];
-  const coverage = continuousCoverage(active);
   const timings = new Map(prepared);
-  const inferred = new Map<string, { points: readonly { time: number }[]; positive: readonly { time: number }[] }>();
+  const inferred = new Map<string, { points: readonly RateSupportReach[]; positive: readonly RateSupportReach[] }>();
   const timingChanged = changed.has(DataTimerTime.type);
 
   const timingFor = (stream: StreamInterface) => {
@@ -616,15 +619,18 @@ export function recordSelectedStrokeRateFields(activity: ActivityInterface, reco
       let observations = inferred.get(source);
 
       if (!observations) {
-        const timing = timingFor(recording);
-        const anchors = timing.observations.filter(point => !point.sample.evidence?.interval);
-        const points = mayInferPointSupport(anchors.length, timing.sourceTiming, !hasNativeRecording(recording)) ? anchors.filter(point => eligibleOriginalValue(point.sample)) : [];
+        const points: RateSupportReach[] = [], positive: RateSupportReach[] = [];
 
-        observations = { points, positive: points.filter(point => eligibleOriginalValue(point.sample, policy.avg?.isValueValid)) };
+        visitPotentialForwardPointSupport(timingFor(recording), clock, !hasNativeRecording(recording), (start, end, sample) => {
+          appendRateSupportReach(points, start, end);
+
+          if (eligibleOriginalValue(sample, policy.avg?.isValueValid)) appendRateSupportReach(positive, start, end);
+        });
+        observations = { points, positive };
         inferred.set(source, observations);
       }
 
-      const sectionFields = sectionSensitiveRateFields(scope, coverage, observations.points, observations.positive);
+      const sectionFields = sectionSensitiveRateFields(scope, observations.points, observations.positive);
       const { sectionSupport, ...pointScope } = scope;
 
       proofs.push({ scope: { ...pointScope, sectionFields, ...(sectionFields.length && { sectionSupport }) }, source, fields, ...(retained.length && { retained }) });

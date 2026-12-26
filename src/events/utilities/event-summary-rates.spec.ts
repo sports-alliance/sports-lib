@@ -42,6 +42,51 @@ function eventFor(activities: Activity[]) {
   return event;
 }
 
+it.each([true, false])('uses bounded omitted forward support when earlier timer sections change (leading %s)', leading => {
+  const child = new Activity(new Date(0), new Date(10000), ActivityTypes.Rowing, new Creator('Synthetic'));
+  const start = leading ? 1420.25 : 6420.25, end = start + 490.375;
+  const lap = new Lap(new Date(start), new Date(end), 1, LapTypes.Manual);
+
+  setRowBoundsOnClock(0, recordingTimeline(child), lap, { start, end });
+  child.addLap(lap);
+  child.addStat(new DataTimerTime(10));
+  child.addStream(Stream.fromSamples('Stroke Rate', [0, 80, 0, 0].map((value, index) => ({ time: index * 1000, value }))));
+  child.addStream(Stream.fromSamples('Cadence', [{ time: start, value: 33, evidence: { interval: { direction: 'starting', durationMs: end - start } } }]));
+  child.setAllEvents(leading ? [new DataStopEvent(0.75), new DataStartEvent(1.25)] : [new DataStopEvent(8), new DataStartEvent(8.5)]);
+  child.recalculate();
+  const fields = [DataStrokeRateAvg, DataStrokeRateMin, DataStrokeRateMax];
+
+  for (const Stat of fields) {
+    child.addStat(new Stat(42));
+    lap.addStat(new Stat(42));
+  }
+
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Cadence'] } });
+  const partial = EventImporterJSON.getActivityFromJSON(child.toJSON(), options);
+  const complete = EventImporterJSON.getActivityFromJSON(child.toJSON());
+
+  for (const Stat of fields) {
+    const omitted = partial.clone!(), original = complete.clone!();
+
+    for (const candidate of [omitted, original]) candidate.editAndRecalculate!(() => candidate.setAllEvents([]));
+    omitted.getLaps()[0].removeStat(Stat.type);
+    original.getLaps()[0].removeStat(Stat.type);
+    original.recalculate?.();
+    const restored = EventImporterJSON.getActivityFromJSON(omitted.toJSON());
+    const before = restored.toJSON();
+
+    if (leading) {
+      expect(() => restored.recalculate?.()).toThrow('original Stroke Rate recording');
+      expect(restored.toJSON()).toEqual(before);
+      expect(original.getLaps()[0].getStat(Stat.type)?.getValue()).toBe(80);
+    } else {
+      restored.recalculate?.();
+      expect(restored.getLaps()[0].getStat(Stat.type)?.getValue()).toBe(33);
+      expect(restored.getLaps()[0].getStat(Stat.type)?.getValue()).toBe(original.getLaps()[0].getStat(Stat.type)?.getValue());
+    }
+  }
+});
+
 it.each(['cleared', 'external'] as const)('preserves actual generated mean evidence when native selection follows a cadence rename (%s)', kind => {
   const first = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000), second = leg(10000, ActivityTypes.Cycling, 'Cadence', 80, 3000);
 

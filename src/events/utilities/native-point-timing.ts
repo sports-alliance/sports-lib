@@ -75,6 +75,26 @@ export function mayInferPointSupport(pointCount: number, timing: NativeTimingEvi
   return legacyClock || nominalPeriod(timing) !== undefined || !!timing?.omittedMeasurements?.length || pointCount >= 3;
 }
 
+/** Forward duration at a terminal observation is bounded to one recorded
+ * second unless a subsequent omitted-row boundary supplies the clock. */
+export function terminalPointSupportEnd(time: number, period: number, boundary: number, endsAtOmission = false): number {
+  return Math.min(boundary, shiftRecordingTime(time, Math.min(period, endsAtOmission ? Infinity : 1000)));
+}
+
+function verifiedPointEnd(point: TimingPoint, clock: AcquisitionClock, located: boolean): number {
+  return located ? acquisitionTimeAt(clock, point.position! + 1) : shiftRecordingTime(point.time, acquisitionPeriod(clock));
+}
+
+/** An editable timer can change whether a verified anchor closes a run. Both
+ * possible clock projections bound its original forward contribution. */
+export function verifiedPointSupportLimit(point: TimingPoint, timing?: NativeTimingEvidence): number {
+  const clock = timing?.acquisitionClock;
+
+  if (!clock?.verified || !Number.isFinite(acquisitionPeriod(clock)) || acquisitionPeriod(clock) <= 0) return Infinity;
+
+  return Math.max(verifiedPointEnd(point, clock, point.position !== undefined), verifiedPointEnd(point, clock, false));
+}
+
 function verifiedSupport(points: readonly TimingPoint[], boundary: number, clock: AcquisitionClock, issues: NativeTimingIssue[], visit: PointSupportVisitor): void {
   const period = acquisitionPeriod(clock);
 
@@ -84,8 +104,8 @@ function verifiedSupport(points: readonly TimingPoint[], boundary: number, clock
     const located = position !== undefined && (next?.position === undefined || next.position > position);
 
     if (!located && position !== undefined) issues.push({ kind: 'source-conflict', start: point.time, end: next.time, periodMs: period });
-    const end = located ? acquisitionTimeAt(clock, position + 1) : shiftRecordingTime(point.time, period);
-    const limit = next ? Math.min(next.time, boundary) : Math.min(boundary, shiftRecordingTime(point.time, 1000));
+    const end = verifiedPointEnd(point, clock, located);
+    const limit = next ? Math.min(next.time, boundary) : terminalPointSupportEnd(point.time, Infinity, boundary);
 
     if (located || next) pushSupport(visit, point, point.time, Math.min(end, limit), period);
     else if (limit > point.time) issues.push({ kind: 'insufficient-context', start: point.time, end: limit });
@@ -332,7 +352,7 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
 
   if (terminalEstimate !== undefined) {
     const terminalPeriod = Math.min(terminalEstimate, declared ?? Infinity);
-    const end = Math.min(boundary, shiftRecordingTime(terminal.time, Math.min(terminalPeriod, rowContext?.endsAtOmission ? Infinity : 1000)));
+    const end = terminalPointSupportEnd(terminal.time, terminalPeriod, boundary, rowContext?.endsAtOmission);
     pushSupport(visit, terminal, terminal.time, end, terminalPeriod);
   } else if (boundary > terminal.time) issues.push({ kind: 'insufficient-context', start: terminal.time, end: boundary });
 

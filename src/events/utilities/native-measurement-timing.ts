@@ -17,7 +17,7 @@ import { acquisitionPoint, mayInferPointSupport, pointIntervalBounds, pointRunSu
 import { multiplyExact, WeightedMean, type VisitExactWeights } from './compensated-sum';
 import { captureWeightedIntegral, roundedIntegralMean, type NativeMeanIntegral } from './aggregation-integrals';
 import { environmentalPairWeight } from './native-continuity';
-import { nextOmittedRow, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
+import { nextOmittedRow, omittedRowSupportBounds, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
 
 export interface NativeMeasurementInterval extends RecordingWindow {
   /** Original observation identity and provenance, even for recovered delivery. */
@@ -477,15 +477,12 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
   const breaks = [...source?.discontinuities ?? []];
   const step = points.length > 1 ? shiftRecordingTime(points[1].time, -points[0].time) : undefined;
   const boundedSteps = legacyClock || source?.acquisitionClock?.verified || points.every((point, index) => !index || shiftRecordingTime(point.time, -points[index - 1].time) === step);
-  let previousSource: string | number | undefined;
 
-  for (const point of points) {
-    const id = point.sample.evidence?.segmentId;
+  for (let index = 0; index < points.length; index++) {
+    const point = points[index], id = point.sample.evidence?.segmentId;
 
-    if (!usable(point) || point.sample.evidence?.discontinuityBefore || previousSource !== undefined && id !== undefined && id !== previousSource)
+    if (!usable(point) || point.sample.evidence?.discontinuityBefore || index > 0 && id !== points[index - 1].sample.evidence?.segmentId)
       breaks.push({ start: point.time, end: point.time });
-
-    if (id !== undefined) previousSource = id;
   }
 
   const sections = recordingSupportSegments([bounds], mergeRecordingWindows(breaks), source?.activityBounds);
@@ -505,6 +502,7 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
       last >= first ? terminalPointSupportEnd(points[last].time, Infinity, section.end) : section.start };
   });
 
+  const rowClocks = sourceRowClocks(timing.observations, source);
   let latestExtentEnd = -Infinity;
 
   for (const extent of timing.sourceExtents.values()) latestExtentEnd = Math.max(latestExtentEnd, extent.end);
@@ -516,9 +514,10 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
     if (!usable(point) || !span || !extent || point.time < span.start) continue;
     const next = points[index + 1];
     const id = point.sample.evidence?.segmentId, declared = id === undefined ? undefined : timing.sourceExtents.get(id);
-    const start = boundedSteps ? point.time : extent.start;
+    const rows = rowClocks?.get(id), omitted = rows && omittedRowSupportBounds(rows, point.time);
+    const start = Math.max(boundedSteps ? point.time : extent.start, omitted?.start ?? -Infinity);
     const reach = boundedSteps && next && next.time <= span.end ? next.time : extent.end;
-    const end = Math.min(reach, verifiedPointSupportLimit(point, source), declared && declared.end < latestExtentEnd ? declared.end : Infinity);
+    const end = Math.min(reach, verifiedPointSupportLimit(point, source), declared && declared.end < latestExtentEnd ? declared.end : Infinity, omitted?.end ?? Infinity);
 
     if (end > start) visit(start, end, point.sample);
   }

@@ -87,6 +87,42 @@ it.each([true, false])('uses bounded omitted forward support when earlier timer 
   }
 });
 
+it.each([false, true])('bounds the omitted rate dependency by actual missing rows (measurement %s)', measured => {
+  const child = new Activity(new Date(0), new Date(12000), ActivityTypes.Rowing, new Creator('Synthetic'));
+  const row = new Lap(new Date(6420), new Date(6910), 1, LapTypes.Manual);
+  const times = [0, 1000, 2000, 3000, ...(measured ? [6000] : []), 9000, 10000, 11000];
+
+  child.addStat(new DataTimerTime(12));
+  setRowBoundsOnClock(0, recordingTimeline(child), row, { start: 6420.25, end: 6910.625 });
+  child.addLap(row);
+  child.addStream(Stream.fromSamples('Stroke Rate', times.map(time => ({ time, value: 80 })), { omittedMeasurements: [{ times: [4000, 5000, 6000, 7000, 8000] }] }));
+  child.addStream(Stream.fromSamples('Cadence', [{ time: 6420.25, value: 33, evidence: { interval: { direction: 'starting', durationMs: 490.375 } } }]));
+  child.setAllEvents([new DataStopEvent(8.25), new DataStartEvent(8.75)]);
+  child.recalculate();
+
+  for (const Stat of [DataStrokeRateAvg, DataStrokeRateMin, DataStrokeRateMax]) {
+    child.addStat(new Stat(42));
+    row.addStat(new Stat(42));
+  }
+
+  const selected = EventImporterJSON.getActivityFromJSON(child.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Cadence'] } }));
+
+  selected.editAndRecalculate!(() => selected.setAllEvents([]));
+  const reopened = EventImporterJSON.getActivityFromJSON(selected.toJSON());
+
+  reopened.getLaps()[0].removeStat(DataStrokeRateAvg.type);
+  const before = reopened.toJSON();
+
+  if (measured) {
+    expect(() => reopened.recalculate?.()).toThrow('original Stroke Rate recording');
+    expect(reopened.toJSON()).toEqual(before);
+  } else {
+    reopened.recalculate?.();
+    expect(reopened.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(33);
+    expect(reopened.hasStaleCalculations?.()).toBe(false);
+  }
+});
+
 it.each(['cleared', 'external'] as const)('preserves actual generated mean evidence when native selection follows a cadence rename (%s)', kind => {
   const first = leg(0, ActivityTypes.Cycling, 'Cadence', 40, 1000), second = leg(10000, ActivityTypes.Cycling, 'Cadence', 80, 3000);
 

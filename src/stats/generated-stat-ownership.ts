@@ -2,11 +2,13 @@ import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import type { DataInterface } from '../data/data.interface';
 import type { StatsClassInterface } from './stats.class.interface';
 import { currentEdit, journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
+import { captureEventStatValue, matchesEventStatValue } from './stat-value';
 
 interface GeneratedStat {
   stat: DataInterface<unknown>;
   value: unknown;
   method?: 'cycles' | 'laps' | 'attached-laps';
+  structured?: ReturnType<typeof captureEventStatValue>;
 }
 
 const generated = sharedWeakMap<StatsClassInterface, Map<string, GeneratedStat>>('generated-stat-ownership');
@@ -47,7 +49,9 @@ export function markGeneratedStat(target: StatsClassInterface, type: string, sta
   }
 
   currentEdit()?.capture(ownership);
-  ownership.set(type, { stat, value: stat.getValue(), method });
+  const value = stat.getValue();
+  const structured = 'getActivities' in target && value instanceof Object ? captureEventStatValue(stat) : undefined;
+  ownership.set(type, { stat, value, method, structured });
 }
 
 export function forgetGeneratedStat(target: StatsClassInterface, type?: string): void {
@@ -71,7 +75,8 @@ export function recordStatWrite(target: StatsClassInterface, type: string, stat:
 export function isGeneratedStat(target: StatsClassInterface, type: string): boolean {
   const witness = generated.get(target)?.get(type);
 
-  return !!witness && target.getStat(type) === witness.stat && Object.is(witness.stat.getValue(), witness.value);
+  return !!witness && target.getStat(type) === witness.stat && Object.is(witness.stat.getValue(), witness.value) &&
+    (!witness.structured || matchesEventStatValue(witness.stat, witness.structured));
 }
 
 export function removeGeneratedStat(target: StatsClassInterface, type: string): boolean {

@@ -117,7 +117,7 @@ compatibility chart representation.
 
 Built-in activities expose `hasStaleCalculations()`, `recalculate()` and `editAndRecalculate(callback)`. An edit through an attached
 built-in stream invalidates generated dependent streams, compatibility fills and applicable activity, lap and event summaries.
-Device-owned and independently supplied statistics retain their authority. The corresponding event reports stale calculations
+Device-owned and independently supplied statistics retain their authority. Single-activity event generation owns copies of child statistics, preserving their metric types, units and nested values. Separate generated event power-curve properties use the optional native `powerCurveGenerated` marker; a shared generated curve property retains its association with the event’s own statistic. Older independent properties and replacements remain authoritative. The corresponding event reports stale calculations
 while any of its activities awaits recalculation. For example:
 
 ```typescript

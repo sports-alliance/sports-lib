@@ -26,6 +26,7 @@ import { DataMovingTime } from '../../../../data/data.moving-time';
 import { DataPause } from '../../../../data/data.pause';
 import { normalizeTimingValidity } from '../../../../duration/timing-validity';
 import { Event } from '../../../event';
+import { setGeneratedEventPowerCurve } from '../../../event-power-curve';
 import { Activity } from '../../../../activities/activity';
 import { Lap } from '../../../../laps/lap';
 import { EventInterface } from '../../../event.interface';
@@ -118,6 +119,11 @@ export class EventImporterJSON {
       if (json.id !== undefined) {
         if (String(json.id) !== json.id) throw new RangeError('Invalid native event identity');
         event.setID(json.id);
+      }
+
+      if (json.powerCurveGenerated) {
+        if (!event.powerCurve || json.powerCurveShared) throw new RangeError('Invalid native generated event curve');
+        setGeneratedEventPowerCurve(event, event.powerCurve);
       }
 
       restoreEventStaleState(event, json.staleCalculations === true);

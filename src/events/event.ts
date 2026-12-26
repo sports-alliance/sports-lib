@@ -4,6 +4,7 @@ import { generatedStatTypes } from '../stats/generated-stat-ownership';
 import { NATIVE_JSON_VERSION } from '../streams/recording-json';
 import type { EventJSONOptions } from './event-json-options';
 import { StatsUtilities } from '../stats/stats.utilities';
+import { isGeneratedEventPowerCurve, isPowerCurveStat } from './event-power-curve';
 import { EventInterface } from './event.interface';
 import { ActivityInterface } from '../activities/activity.interface';
 import { DurationClassAbstract } from '../duration/duration.class.abstract';
@@ -76,7 +77,7 @@ export class Event extends DurationClassAbstract implements EventInterface {
   }
 
   override addStat(stat: DataInterface<unknown>): void {
-    if (stat instanceof DataPowerCurve && this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) {
+    if (isPowerCurveStat(stat) && this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) {
       this.powerCurve = stat;
     }
 
@@ -211,7 +212,7 @@ export class Event extends DurationClassAbstract implements EventInterface {
       }, [])
     };
 
-    if (options?.format === 'legacy' && options.onWarning && (generatedStatTypes(this).length || this.hasStaleCalculations())) options.onWarning({ loss: 'calculation-evidence' });
+    if (options?.format === 'legacy' && options.onWarning && (generatedStatTypes(this).length || isGeneratedEventPowerCurve(this) || this.hasStaleCalculations())) options.onWarning({ loss: 'calculation-evidence' });
 
     if (options?.format !== 'legacy') {
       json.schemaVersion = NATIVE_JSON_VERSION;
@@ -220,6 +221,7 @@ export class Event extends DurationClassAbstract implements EventInterface {
       if (this.hasStaleCalculations()) json.staleCalculations = true;
 
       if (this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) json.powerCurveShared = true;
+      else if (isGeneratedEventPowerCurve(this)) json.powerCurveGenerated = true;
       const id = this.getID();
 
       if (id !== null) json.id = id;

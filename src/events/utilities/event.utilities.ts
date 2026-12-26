@@ -9,6 +9,8 @@ import { Privacy } from '../../privacy/privacy.class.interface';
 import { DataDescription } from '../../data/data.description';
 import type { DataInterface } from '../../data/data.interface';
 import { generatedStatTypes, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
+import { copyStat } from '../../stats/stat-copy';
+import { isGeneratedEventPowerCurve, isPowerCurveStat, setGeneratedEventPowerCurve } from '../event-power-curve';
 import { ActivityUtilities } from './activity.utilities';
 import { DataPowerCurve, DataPowerCurvePoint } from '../../data/data.power-curve';
 import { DataDuration } from '../../data/data.duration';
@@ -59,7 +61,7 @@ export class EventUtilities {
    * - Does NOT read the original imported file (FIT/TCX/GPX/etc.); raw source payload is not retained.
    *
    * Regeneration model:
-   * - Single-activity event: copies current summary-eligible activity stats into the event.
+   * - Single-activity event: owns independent copies of current summary-eligible activity stats.
    * - Multi-activity event: recomputes event summary stats from activity stats, copies a positive recovery estimate
    *   from the chronologically final activity, and aggregates power curves. Timer/elapsed totals are independently
    *   available only when every activity supplies a finite nonnegative value for that clock.
@@ -84,6 +86,7 @@ export class EventUtilities {
 
   private static regenerateEventStats(event: EventInterface) {
     const activities = event.getActivities();
+    const single = activities.length === 1;
     const activityTypes = activities.map(activity => activity.type);
     normalizeActivityMetricSemanticsForStats(event, activityTypes);
     event.startDate = event.getFirstActivity().startDate;
@@ -91,21 +94,24 @@ export class EventUtilities {
 
     const refreshed = new Set<string>();
 
-    const addSummary = (stat: DataInterface<unknown>) => {
+    const addSummary = (stat: DataInterface<unknown>, copy = false) => {
       const type = stat.getType(), current = event.getStat<unknown>(type);
       refreshed.add(type);
 
-      if (!current || isGeneratedStat(event, type) && !Object.is(current.getValue(), stat.getValue())) event.addStat(stat);
+      if (!current || isGeneratedStat(event, type) && !Object.is(current.getValue(), stat.getValue())) {
+        event.addStat(copy ? copyStat(stat) : stat);
+      }
     };
 
-    const curveStat = event.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
-    const refreshCurve = !event.powerCurve || event.powerCurve === curveStat && isGeneratedStat(event, DataPowerCurve.type);
+    const refreshCurve = !event.powerCurve || isGeneratedEventPowerCurve(event);
+    let candidateCurve: DataPowerCurve | undefined;
 
     addSummary(new DataActivityTypes(activityTypes));
     addSummary(new DataDeviceNames(activities.map(activity => activity.creator.name)));
-    ActivityUtilities.getSummaryStatsForActivities(activities).forEach(addSummary);
+    ActivityUtilities.getSummaryStatsForActivities(activities).forEach(stat => addSummary(stat, single));
 
-    if (activities.length === 1) {
+    if (single) {
+      candidateCurve = activities[0].powerCurve;
       const description = event.getStat<string>(DataDescription.type);
 
       if (description && description.getValue()) event.description = description.getValue();
@@ -114,9 +120,9 @@ export class EventUtilities {
       const recoveryTime = Number(event.getLastActivity().getStat(DataRecoveryTime.type)?.getValue());
 
       if (Number.isFinite(recoveryTime) && recoveryTime > 0) addSummary(new DataRecoveryTime(recoveryTime));
-      const curve = this.aggregatePowerCurves(activities);
+      candidateCurve = this.aggregatePowerCurves(activities);
 
-      if (curve) addSummary(curve);
+      if (candidateCurve) addSummary(candidateCurve);
     }
 
     for (const type of generatedStatTypes(event)) {
@@ -125,10 +131,12 @@ export class EventUtilities {
 
     if (refreshCurve) {
       const current = event.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
+      const shared = !single || candidateCurve === activities[0].getStat<DataPowerCurvePoint[]>(DataPowerCurve.type);
+      let curve = candidateCurve;
 
-      if (!current || isGeneratedStat(event, DataPowerCurve.type)) {
-        event.powerCurve = activities.length === 1 ? activities[0].powerCurve : current instanceof DataPowerCurve ? current : undefined;
-      }
+      if (candidateCurve && shared && isPowerCurveStat(current) && isGeneratedStat(event, DataPowerCurve.type)) curve = current;
+      else if (candidateCurve && single) curve = copyStat(candidateCurve);
+      setGeneratedEventPowerCurve(event, curve);
     }
 
     normalizeActivityMetricSemanticsForStats(event, activityTypes);

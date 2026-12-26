@@ -74,7 +74,8 @@ it('invalidates generated power and lap/event summaries and refreshes the 200→
     expect(lap.getStat(DataPowerAvg.type)?.getValue()).toBe(300);
     expect(event.getStat(DataPowerAvg.type)?.getValue()).toBe(300);
     expect(activity.powerCurve).toBe(activity.getStat(DataPowerCurve.type));
-    expect(event.powerCurve).toBe(activity.powerCurve);
+    expect(event.powerCurve?.toJSON()).toEqual(activity.powerCurve?.toJSON());
+    expect(event.powerCurve).not.toBe(activity.powerCurve);
     expect(activity.getStat(DataHeartRateAvg.type)).toBe(heart);
     expect(activity.getStat(DataDuration.type)).toBe(timer);
     expect(event.getStat(DataHeartRateAvg.type)).toBe(eventHeart);
@@ -519,7 +520,8 @@ it('invalidates and regenerates the power curve, work, extrema and qualifying wi
   expect(reopened.powerCurve?.getValue()[0].power.getValue()).toBe(212.5);
   activity.recalculate();
   expect(activity.powerCurve?.getValue()[0].power.getValue()).toBe(212.5);
-  expect(event.powerCurve).toBe(activity.powerCurve);
+  expect(event.powerCurve?.toJSON()).toEqual(activity.powerCurve?.toJSON());
+  expect(event.powerCurve).not.toBe(activity.powerCurve);
   expect(ActivityUtilities.getPowerCoverage(activity).observedWorkKilojoules).toBe(0.4125);
   expect(activity.getStat(DataPowerWork.type)).toBeUndefined();
   expect(lap.getStat(DataPowerMax.type)?.getValue()).toBe(850);
@@ -626,7 +628,8 @@ it('detects an in-place timer edit from the independent pre-edit timeline', () =
     activity.setAllEvents(activity.getAllEvents());
   });
   expect(activity.powerCurve?.getValue()[0].power.getValue()).toBe(200);
-  expect(event.powerCurve).toBe(activity.powerCurve);
+  expect(event.powerCurve?.toJSON()).toEqual(activity.powerCurve?.toJSON());
+  expect(event.powerCurve).not.toBe(activity.powerCurve);
   const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(activity.toJSON())));
 
   expect(restored.powerCurve?.getValue()[0].power.getValue()).toBe(200);
@@ -702,7 +705,8 @@ it('detaches incoming timer arrays and objects and refreshes an out-of-band edit
   a.getStartEvents()[0].setValue(60);
   a.recalculate();
   expect(a.powerCurve?.getValue()[0].power.getValue()).toBe(200);
-  expect(first.event.powerCurve).toBe(a.powerCurve);
+  expect(first.event.powerCurve?.toJSON()).toEqual(a.powerCurve?.toJSON());
+  expect(first.event.powerCurve).not.toBe(a.powerCurve);
   expect(b.powerCurve?.getValue()[0].power.getValue()).toBe(450);
   expect(timerEventTime(b.getStopEvents()[0], 0)).toBe(precise);
   expect(second.event.hasStaleCalculations()).toBe(false);
@@ -764,7 +768,8 @@ it('detects an out-of-band timer change before intermediate activity and event g
   EventUtilities.generateStatsForAll(event);
   expect(activity.powerCurve?.getValue()[0].power.getValue()).toBe(200);
   expect(activity.getStat(DataPowerWork.type)).toBeUndefined();
-  expect(event.powerCurve).toBe(activity.powerCurve);
+  expect(event.powerCurve?.toJSON()).toEqual(activity.powerCurve?.toJSON());
+  expect(event.powerCurve).not.toBe(activity.powerCurve);
   activity.recalculate();
   expect(activity.powerCurve?.getValue()[0].power.getValue()).toBe(200);
   expect(ActivityUtilities.getPowerCoverage(activity).observedWorkKilojoules).toBe(12);

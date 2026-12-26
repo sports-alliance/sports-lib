@@ -10,7 +10,14 @@ import { DataHeartRateMax } from '../../data/data.heart-rate-max';
 import { DataRecoveryTime } from '../../data/data.recovery-time';
 import { DataPower } from '../../data/data.power';
 import { DataPowerCurve } from '../../data/data.power-curve';
+import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
+import { DataTemperatureAvg } from '../../data/data.temperature-avg';
+import { DataNumber } from '../../data/data.number';
+import { DataWeight } from '../../data/data.weight';
+import { WeightUnits } from '../../users/settings/user.unit.settings.interface';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
+import { DataStartPosition } from '../../data/data.start-position';
+import type { DataPositionInterface } from '../../data/data.position.interface';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
 import { isGeneratedStat } from '../../stats/generated-stat-ownership';
@@ -142,4 +149,143 @@ it('preserves historical event fields whose generated provenance was not stored'
   EventUtilities.reGenerateStatsForEvent(historical);
   expect(historical.getDistance().getValue()).toBe(350);
   expect(isGeneratedStat(historical, DataDistance.type)).toBe(true);
+});
+
+it('isolates held event and child scalar statistics, including represented units and nonfinite values', () => {
+  const event = workout(1), child = event.getFirstActivity();
+  const heart = new DataHeartRateAvg(130), weight = new DataWeight(69.99123456789, WeightUnits.Pounds);
+  child.addStat(heart);
+  child.addStat(weight);
+  child.addStat(new DataTemperatureAvg(-0));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataHeartRateAvg.type)).not.toBe(heart);
+  expect(event.getStat(DataWeight.type)?.getDisplayUnit()).toBe(WeightUnits.Pounds);
+  expect(event.getStat(DataWeight.type)?.getValue()).toBe(weight.getValue());
+  expect(Object.is(event.getStat(DataTemperatureAvg.type)?.getValue(), -0)).toBe(true);
+  heart.setValue(145);
+  expect(event.getStat(DataHeartRateAvg.type)?.getValue()).toBe(130);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataHeartRateAvg.type)?.getValue()).toBe(145);
+  expect(isGeneratedStat(event, DataHeartRateAvg.type)).toBe(true);
+  event.getStat<number>(DataHeartRateAvg.type)!.setValue(0);
+  expect(heart.getValue()).toBe(145);
+  child.addStat(new DataTemperatureAvg(NaN));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(Number.isNaN(event.getStat(DataTemperatureAvg.type)?.getValue())).toBe(true);
+  expect(event.getStat(DataHeartRateAvg.type)?.getValue()).toBe(0);
+  expect(isGeneratedStat(event, DataHeartRateAvg.type)).toBe(false);
+  const restored = EventImporterJSON.getEventFromJSON(event.toJSON());
+  EventUtilities.reGenerateStatsForEvent(restored);
+  expect(Number.isNaN(restored.getStat(DataTemperatureAvg.type)?.getValue())).toBe(true);
+  expect(restored.getStat(DataHeartRateAvg.type)?.getValue()).toBe(0);
+});
+
+it('copies an unregistered caller metric without changing its concrete type or display configuration', () => {
+  class CustomMetric extends DataNumber {
+    static type = 'Synthetic custom metric';
+    constructor(value: number, readonly label: string) { super(value); }
+    getDisplayUnit() { return this.label; }
+  }
+
+  const event = workout(1), child = event.getFirstActivity();
+  const custom = new CustomMetric(1.234567890123, 'custom unit');
+  child.addStat(custom);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const copied = event.getStat<number>(CustomMetric.type);
+  expect(copied).toBeInstanceOf(CustomMetric);
+  expect(copied).not.toBe(custom);
+  expect(copied?.getDisplayUnit()).toBe('custom unit');
+  expect(copied?.getValue()).toBe(custom.getValue());
+
+  if (!copied) throw new Error('Expected copied custom metric');
+  copied.setValue(0);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(CustomMetric.type)).toBe(copied);
+  expect(custom.getValue()).toBe(1.234567890123);
+});
+
+const curveAt = (watts: number) => new DataPowerCurve([{ duration: new DataDuration(10), power: new DataPower(watts), wattsPerKg: new DataPowerWattsPerKg(0) }]);
+
+it('owns shared curve points independently and detects a nested caller replacement of equal value', () => {
+  const event = workout(1), child = event.getFirstActivity();
+  child.powerCurve = curveAt(300);
+  child.addStat(child.powerCurve);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.powerCurve).toBe(event.getStat(DataPowerCurve.type));
+  expect(event.powerCurve).not.toBe(child.powerCurve);
+  expect(event.powerCurve?.getValue()[0].power).not.toBe(child.powerCurve.getValue()[0].power);
+  child.powerCurve.getValue()[0].power.setValue(350);
+  expect(event.powerCurve?.getValue()[0].power.getValue()).toBe(300);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.powerCurve?.getValue()[0].power.getValue()).toBe(350);
+  expect(event.powerCurve?.getValue()[0].wattsPerKg?.getValue()).toBe(0);
+
+  if (!event.powerCurve) throw new Error('Expected owned event curve');
+  event.powerCurve.getValue()[0].power = new DataPower(350);
+  child.powerCurve.getValue()[0].power.setValue(400);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.powerCurve.getValue()[0].power.getValue()).toBe(350);
+  expect(isGeneratedStat(event, DataPowerCurve.type)).toBe(false);
+  expect(event.toJSON().powerCurveShared).toBe(true);
+});
+
+it.each([false, true])('restores a separate generated curve property without sharing or comparing independent sources (separate stat=%s)', separate => {
+  const event = workout(1), child = event.getFirstActivity();
+  child.powerCurve = curveAt(300);
+
+  if (separate) child.addStat(curveAt(300));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.powerCurve).not.toBe(child.powerCurve);
+  expect(event.powerCurve).not.toBe(event.getStat(DataPowerCurve.type));
+  expect(event.toJSON().powerCurveGenerated).toBe(true);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: [DataDistance.type] } }));
+  selected.getFirstActivity().powerCurve = curveAt(350);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.powerCurve?.getValue()[0].power.getValue()).toBe(350);
+  expect(selected.toJSON().powerCurveGenerated).toBe(true);
+  const restored = EventImporterJSON.getEventFromJSON(selected.toJSON());
+  restored.powerCurve = curveAt(350);
+  restored.getFirstActivity().powerCurve = curveAt(400);
+  EventUtilities.reGenerateStatsForEvent(restored);
+  expect(restored.powerCurve.getValue()[0].power.getValue()).toBe(350);
+  expect(restored.toJSON().powerCurveGenerated).toBeUndefined();
+
+  const wire = selected.toJSON();
+  wire.powerCurve = null;
+  expect(() => EventImporterJSON.getEventFromJSON(wire)).toThrow('Invalid native generated event curve');
+});
+
+it('restores an owned generated curve mirror after a failed coordinated activity edit', () => {
+  const event = workout(1), child = event.getFirstActivity();
+  child.powerCurve = curveAt(300);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const before = event.toJSON(), held = event.powerCurve;
+
+  if (!(child instanceof Activity) || !held) throw new Error('Expected editable activity and event curve');
+  expect(() => child.editAndRecalculate(() => {
+    held.getValue()[0].power.setValue(400);
+    throw new Error('abort');
+  })).toThrow('abort');
+  expect(event.powerCurve).toBe(held);
+  expect(event.toJSON()).toEqual(before);
+  expect(event.toJSON().powerCurveGenerated).toBe(true);
+});
+
+it('owns plain position coordinates separately and protects a nested event edit after reopening', () => {
+  const event = workout(1), child = event.getFirstActivity();
+  const position = new DataStartPosition({ latitudeDegrees: 1.123456789, longitudeDegrees: 0 });
+  child.addStat(position);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const copy = event.getStat<DataPositionInterface>(DataStartPosition.type);
+
+  if (!copy) throw new Error('Expected copied position');
+  expect(copy.getValue()).not.toBe(position.getValue());
+  copy.getValue().longitudeDegrees = 2;
+  expect(position.getValue().longitudeDegrees).toBe(0);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(isGeneratedStat(event, DataStartPosition.type)).toBe(false);
+  const restored = EventImporterJSON.getEventFromJSON(event.toJSON());
+  restored.getFirstActivity().addStat(new DataStartPosition({ latitudeDegrees: 3, longitudeDegrees: 4 }));
+  EventUtilities.reGenerateStatsForEvent(restored);
+  expect(restored.getStat(DataStartPosition.type)?.getValue()).toEqual({ latitudeDegrees: 1.123456789, longitudeDegrees: 2 });
 });

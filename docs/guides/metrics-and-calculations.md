@@ -248,7 +248,7 @@ timing and rests are unchanged.
 Event regeneration refreshes library-generated summaries and fills missing eligible siblings independently. Independently
 supplied event summaries, including zero and same-valued caller replacements, retain their authority. The same rule applies
 to `generateStatsForAll` and recalculation after an activity edit. Native JSON preserves generated ownership, including on
-selective reopening. Older summaries without ownership evidence remain independently supplied. Removing an event statistic
+selective reopening. A single-activity event owns its copied summaries, including nested curve measurements, independently of the child activity. A separate generated power-curve property retains its own association through native JSON. Older summaries without ownership evidence remain independently supplied. Removing an event statistic
 allows the next regeneration to derive it from eligible children. Existing sport canonicalization and crop invalidation
 continue to apply. Regeneration uses retained child summaries without an original-file reparse. Metric keys and units are unchanged.
 
@@ -1583,7 +1583,7 @@ SWOLF uses `Average Stroke Rate`; the naming change does not alter the calculati
 
 8) Event-level aggregation behavior
 
-- Single-activity event: copies activity stats directly to event stats.
+- Single-activity event: owns independent copies of activity statistics. Editing a held event statistic does not modify the activity, and editing a held activity statistic does not change event ownership.
 - Multi-activity event:
   - Sums duration, pause, distance, ascent, descent, energy; generated distance requires complete nonnegative leg totals.
   - Aggregates zone durations by summation.

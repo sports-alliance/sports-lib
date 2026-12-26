@@ -314,6 +314,9 @@ export function validateNativeEventJSON(json: EventJSONInterface): void {
 
   if (json.staleCalculations !== undefined && json.staleCalculations !== true || json.powerCurveShared !== undefined && json.powerCurveShared !== true)
     throw new RangeError('Invalid native event marker');
+
+  if (json.powerCurveGenerated !== undefined && (json.powerCurveGenerated !== true || json.powerCurveShared || !json.powerCurve))
+    throw new RangeError('Invalid native generated event curve');
   let count = 0;
 
   for (const activity of activities) {

@@ -8,6 +8,8 @@ export interface EventJSONInterface extends NativeStatMetadata {
   schemaVersion?: 1;
   staleCalculations?: true;
   powerCurveShared?: true;
+  /** Separate property mirrored from the contributing activity curve. */
+  powerCurveGenerated?: true;
   id?: string;
   name: string;
   srcFileType: FileType;

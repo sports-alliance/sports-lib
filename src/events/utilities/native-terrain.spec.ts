@@ -9,6 +9,9 @@ import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataGradeAdjustedPaceMin } from '../../data/data.grade-adjusted-pace-min';
 import { DataGradeAdjustedSpeedMax } from '../../data/data.grade-adjusted-speed-max';
+import { DataTrainingStressScore } from '../../data/data.training-stress-score';
+import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../../data/data.training-stress-score-method';
+import { IntensityZones } from '../../intensity-zones/intensity-zones';
 import type { NativeSample } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import { isInternalStream, isNativeStream } from '../../streams/stream-internal';
@@ -46,6 +49,103 @@ const reopen = (activity: Activity, includeTypes?: string[]): Activity => {
 
 const counter = (seconds: number) => Array.from({ length: seconds + 1 }, (_, index) => ({ time: index * 1000, value: 100 + 3 * index }));
 const heights = (seconds: number) => counter(seconds).map(({ time }, index) => ({ time, value: 130 + Math.sin(index / 2) * 7 }));
+
+it('requalifies a complete earlier generated terrain profile and its dependent results in one explicit calculation', () => {
+  const profiles = ['Grade', 'Grade Smooth', 'Grade Adjusted Speed'];
+  const inputs = ['Distance', 'Altitude', 'Speed'];
+  const fields = ['Average Grade', 'Minimum Grade', 'Maximum Grade', 'Average Grade Adjusted Speed', 'Minimum Grade Adjusted Speed', 'Maximum Grade Adjusted Speed', 'Maximum Grade Adjusted Pace'];
+
+  const create = (legacy: boolean, suppliedSmooth = false) => {
+    const activity = make(60, true);
+    const rows = Array.from({ length: 241 }, (_, index) => ({ time: index * 250, value: index * .75 }));
+    const zones = new IntensityZones('Speed');
+    zones.zone5LowerLimit = 3;
+    zones.zone1Duration = zones.zone2Duration = zones.zone3Duration = zones.zone4Duration = zones.zone5Duration = 0;
+    activity.intensityZones.push(zones);
+    activity.addLap(new Lap(new Date(3000), new Date(53000), 1, LapTypes.Manual));
+    activity.addStreams([
+      Stream.fromSamples('Distance', rows), Stream.fromSamples('Altitude', rows.map(row => ({ time: row.time, value: 120 + 4 * Math.sin(row.time / 4500) }))),
+      Stream.fromSamples('Speed', rows.map(row => ({ time: row.time, value: 3 + .25 * Math.cos(row.time / 7000) }))), new Stream('Heart Rate', Array(61).fill(100))
+    ]);
+
+    if (legacy) activity.addStreams(profiles.map((type, index) => new Stream(type, Array(61).fill(index === 2 ? 6 : 12))));
+    else if (suppliedSmooth) activity.addStream(new Stream('Grade Smooth', Array(61).fill(12)));
+
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const earlier = create(true), fresh = create(false), wire = earlier.toJSON();
+  wire.recording!.calculationState!.generatedStreams.push(...profiles);
+
+  const reopenEarlier = (includeTypes?: string[]) => {
+    const restored = EventImporterJSON.getActivityFromJSON(JSON.parse(JSON.stringify(wire)), includeTypes ? new ActivityParsingOptions({ streams: { includeTypes } }) : undefined);
+
+    if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+
+    return restored;
+  };
+
+  const restored = reopenEarlier();
+  const selected = reopenEarlier([...profiles, 'Distance', 'Speed']);
+  const unrelated = reopenEarlier();
+  const independent = reopenEarlier();
+  const originals = inputs.map(type => samples(restored, type));
+  const earlierProfiles = profiles.map(type => grade(restored, type));
+  const suppliedProfiles = profiles.map(type => grade(earlier, type));
+
+  restored.recalculate();
+  expect(profiles.map(type => grade(restored, type))).toEqual(profiles.map(type => grade(fresh, type)));
+  expect(inputs.map(type => samples(restored, type))).toEqual(originals);
+
+  for (const [result, expected] of [[restored, fresh], [restored.getLaps()[0], fresh.getLaps()[0]]]) {
+    expect(fields.map(type => result.getStat(type)?.getValue())).toEqual(fields.map(type => expected.getStat(type)?.getValue()));
+  }
+
+  expect(restored.getStat(DataTrainingStressScore.type)?.getValue()).toBe(fresh.getStat(DataTrainingStressScore.type)?.getValue());
+  expect(restored.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(TrainingStressScoreMethod.PACE);
+  const settled = restored.toJSON();
+  restored.recalculate();
+  expect(restored.toJSON()).toEqual(settled);
+  expect(reopen(restored).toJSON()).toEqual(settled);
+
+  selected.recalculate();
+  unrelated.editAndRecalculate(() => unrelated.replaceStreamData('Heart Rate', Array(61).fill(110)));
+  earlier.recalculate();
+  expect(profiles.map(type => grade(selected, type))).toEqual(earlierProfiles);
+  expect(profiles.map(type => grade(unrelated, type))).toEqual(earlierProfiles);
+  expect(profiles.map(type => grade(earlier, type))).toEqual(suppliedProfiles);
+
+  independent.addStat(new DataGradeAdjustedSpeedMax(42));
+  independent.addStat(new DataTrainingStressScore(12));
+  independent.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.IMPORTED));
+  independent.recalculate();
+  expect(independent.getStat(DataGradeAdjustedSpeedMax.type)?.getValue()).toBe(42);
+  expect(independent.getStat(DataTrainingStressScore.type)?.getValue()).toBe(12);
+  expect(independent.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(TrainingStressScoreMethod.IMPORTED);
+
+  const supplied = JSON.parse(JSON.stringify(wire));
+  supplied.recording.calculationState.generatedStreams = supplied.recording.calculationState.generatedStreams.filter((type: string) => type !== 'Grade Smooth');
+  const suppliedRestored = EventImporterJSON.getActivityFromJSON(supplied);
+
+  if (!(suppliedRestored instanceof Activity)) throw new Error('Expected native activity');
+
+  const suppliedOriginal = grade(suppliedRestored, 'Grade Smooth');
+  suppliedRestored.recalculate();
+  const freshSupplied = create(false, true);
+
+  expect(grade(suppliedRestored, 'Grade Smooth')).toEqual(suppliedOriginal);
+  expect(grade(suppliedRestored, 'Grade Adjusted Speed')).toEqual(grade(freshSupplied, 'Grade Adjusted Speed'));
+
+  const suppliedSelected = EventImporterJSON.getActivityFromJSON(supplied, new ActivityParsingOptions({ streams: { includeTypes: [...inputs, ...profiles] } }));
+
+  if (!(suppliedSelected instanceof Activity)) throw new Error('Expected native activity');
+
+  suppliedSelected.recalculate();
+  expect(grade(suppliedSelected, 'Grade Smooth')).toEqual(suppliedOriginal);
+  expect(grade(suppliedSelected, 'Grade Adjusted Speed')).toEqual(grade(freshSupplied, 'Grade Adjusted Speed'));
+});
 
 it.each([
   { values: [], expected: [] },

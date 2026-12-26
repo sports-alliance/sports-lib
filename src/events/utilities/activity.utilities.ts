@@ -396,6 +396,10 @@ interface TssCandidate {
   paceEvidence?: { windows: readonly RollingTailWindow[]; inputs: readonly string[] };
 }
 
+interface ActivityStreamGeneration extends NativeMovementGeneration {
+  requalifiedTerrainTypes?: readonly string[];
+}
+
 export class ActivityUtilities {
   /** Original import evidence for a metric without an independent usable stream, or for a suppressed alias. */
   public static getImportedSourceEvidence(activity: ActivityInterface, type: string): Readonly<{ samples: readonly NativeSample[]; timing: NativeTimingEvidence | undefined }> | undefined {
@@ -1069,6 +1073,8 @@ export class ActivityUtilities {
     const refreshGeneratedSources = refreshesGeneratedSummaries(activity) ? new Set(activity.getAllStreams()
       .filter(stream => !isGeneratedActivityStream(activity, stream.type) && !terrainProfiles.includes(stream.type)).map(stream => stream.type)) : undefined;
 
+    for (const type of generatedMovement.requalifiedTerrainTypes ?? []) refreshGeneratedSources?.add(type);
+
     const refreshHeartRate = refreshGeneratedSources?.has(DataHeartRate.type);
 
     const needsHeartRateMean = (target: StatsClassInterface) => !target.getStat(DataHeartRateAvg.type) || refreshHeartRate && isGeneratedStat(target, DataHeartRateAvg.type);
@@ -1294,7 +1300,7 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false, geographicPolicy = prepareGeographicCalculation(activity),
-    captureAltitudeSections = false): NativeMovementGeneration {
+    captureAltitudeSections = false): ActivityStreamGeneration {
     const pendingUnits = pendingUnitConversions(activity);
     // Compute missing streams and share the selected displacement calculation.
     const movement = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy, captureAltitudeSections);
@@ -3033,24 +3039,43 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false, geographicPolicy: GeographicSmoothing = prepareGeographicCalculation(activity),
-    captureAltitudeSections = false): NativeMovementGeneration {
+    captureAltitudeSections = false): ActivityStreamGeneration {
     const gradeEnabled = terrainGradeEnabled(activity), hasGrade = activity.hasStreamData(DataGrade.type);
     const suppliedGrade = hasGrade && !isGeneratedActivityStream(activity, DataGrade.type);
     const generatedSmoothGrade = isGeneratedActivityStream(activity, DataGradeSmooth.type);
+    const existing = activity.getAllStreams();
+    const timerChanged = movementSupportChanged(activity), explicitRefresh = refreshesGeneratedSummaries(activity);
 
-    const refreshTerrain = gradeEnabled && !suppliedGrade && movementSupportChanged(activity) &&
-      activity.getAllStreams().some(stream => (stream.type === DataGrade.type || stream.type === DataGradeSmooth.type) &&
-        isGeneratedActivityStream(activity, stream.type) && hasNativeRecording(stream));
+    const generatedGrades = gradeEnabled && !suppliedGrade && (timerChanged || explicitRefresh) ? existing.filter(stream =>
+      (stream.type === DataGrade.type || stream.type === DataGradeSmooth.type) && isGeneratedActivityStream(activity, stream.type)) : [];
 
     const generatedAltitudeSmooth = isGeneratedActivityStream(activity, DataAltitudeSmooth.type);
-    const terrain = gradeEnabled && (!hasGrade || refreshTerrain) ? nativeTerrainInputs(activity, generatedAltitudeSmooth) : undefined;
-    const gradeRequested = gradeEnabled && (!hasGrade || refreshTerrain && !!terrain);
     const hasAdjusted = activity.hasStreamData(DataGradeAdjustedSpeed.type);
     const suppliedAdjustment = hasAdjusted && !isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
     const adjustmentSource = suppliedAdjustment ? undefined : currentGradeAdjustmentSource(activity);
     const retainedAdjustment = !suppliedAdjustment && (adjustmentSource !== undefined || hasGeneratedGradeAdjustedOutput(activity));
-    const priorInputs = retainedAdjustment ? activity.getAllStreams().filter(stream => stream.type === DataSpeed.type || stream.type === DataGradeSmooth.type) : undefined;
+    const priorInputs = retainedAdjustment ? existing.filter(stream => stream.type === DataSpeed.type || stream.type === DataGradeSmooth.type) : undefined;
     const priorGrade = priorInputs?.find(stream => stream.type === DataGradeSmooth.type);
+
+    // Supplied smooth grade stays authoritative. A retained terrain adjustment
+    // needs its actual speed before a replacement of the earlier terrain grid.
+    const terrainAdjustment = adjustmentSource === 'terrain' || adjustmentSource === undefined && !!priorGrade && generatedSmoothGrade;
+    const suppliedGradeInput = !!priorGrade && !generatedSmoothGrade;
+    const attachedTerrainAdjustment = terrainAdjustment && !!priorInputs?.some(stream => stream.type === DataSpeed.type);
+    const attachedAdjustmentInputs = !retainedAdjustment || suppliedGradeInput || attachedTerrainAdjustment;
+
+    const timerTerrain = timerChanged && generatedGrades.some(hasNativeRecording);
+    const historicalTerrain = explicitRefresh && attachedAdjustmentInputs && generatedGrades.some(stream => !hasNativeRecording(stream));
+    const candidateTerrain = gradeEnabled && (!hasGrade || timerTerrain || historicalTerrain) ? nativeTerrainInputs(activity, generatedAltitudeSmooth) : undefined;
+
+    // A generated smoothing grid without its raw measurements cannot recover
+    // the original altitude; a native smoothing clone still contains them.
+    const requalifiedTerrain = historicalTerrain && !!candidateTerrain &&
+      (!generatedAltitudeSmooth || existing.some(stream => stream.type === DataAltitude.type) || hasNativeRecording(candidateTerrain.source));
+
+    const refreshTerrain = timerTerrain || requalifiedTerrain;
+    const terrain = !hasGrade || refreshTerrain ? candidateTerrain : undefined;
+    const gradeRequested = gradeEnabled && (!hasGrade || refreshTerrain && !!terrain);
 
     // Legacy terrain must use the original height view before global display
     // smoothing. A supplied smooth stream already owns its height values.
@@ -3114,6 +3139,7 @@ export class ActivityUtilities {
     // Reassess attached generated grade on the actual movement path. An
     // empty result is conclusive when those original terrain inputs survived.
     let reassessedGrade = false, producedSmoothGrade = false;
+    let requalifiedTerrainTypes: string[] | undefined;
 
     if (gradeRequested && this.canGenerateDerivedStream(activity, DataGrade.type)) {
       const smoothGrade = !!activity.parseOptions?.streams?.smooth?.gradeSmooth && (!activity.hasStreamData(DataGradeSmooth.type) || refreshTerrain && generatedSmoothGrade);
@@ -3126,6 +3152,8 @@ export class ActivityUtilities {
         if (refreshTerrain) for (const grade of grades) if (isGeneratedActivityStream(activity, grade.type)) activity.removeStream(grade.type);
         activity.addStreams(grades);
         reassessedGrade = smoothGrade;
+
+        if (requalifiedTerrain) requalifiedTerrainTypes = grades.map(grade => grade.type);
       } else {
         activity.addStreams(gradeFromDistance(activity, filteredGrid(distanceStream), gradeAltitude, smoothGrade, { smoothAltitude: smoothGradeAltitude }));
       }
@@ -3136,7 +3164,7 @@ export class ActivityUtilities {
     // A present counter or geographic source can disprove a historical
     // adjustment by establishing that no complete displacement survives.
     const gradeReassessed = !!priorGrade && !generatedSmoothGrade && adjustmentSource !== 'terrain' ||
-      adjustmentSource === 'terrain' && reassessedGrade;
+      (adjustmentSource === 'terrain' || requalifiedTerrain && terrainAdjustment) && reassessedGrade;
 
     if (movement.rateSupported === false && retainedAdjustment && gradeReassessed) retireGeneratedMovementOutputs(activity, DataGradeAdjustedSpeed.type);
 
@@ -3144,8 +3172,19 @@ export class ActivityUtilities {
     if (gradeAdjustedSpeedEligible(activity) && !suppliedAdjustment &&
       this.canGenerateDerivedStream(activity, DataGradeAdjustedSpeed.type)) {
       const speed = activity.getStream(DataSpeed.type), grade = activity.getStream(DataGradeSmooth.type);
+      const previousAdjustment = explicitRefresh && retainedAdjustment && suppliedGradeInput ? existing.find(stream => stream.type === DataGradeAdjustedSpeed.type) : undefined;
 
-      const refresh = retainedAdjustment && (!hasAdjusted || movementSupportChanged(activity) ||
+      // Earlier adjusted grids can also be requalified directly from an
+      // authoritative supplied grade without replacing that grade recording.
+      const sourceScope = activity.parseOptions?.streams?.includeTypes;
+
+      const originalSuppliedGrade = adjustmentSource === 'supplied' || adjustmentSource === undefined &&
+        (!sourceScope?.length || [DataSpeed.type, DataGradeSmooth.type].every(type => sourceScope.includes(type)));
+
+      const requalifiedSuppliedAdjustment = !!previousAdjustment && !hasNativeRecording(previousAdjustment) &&
+        originalSuppliedGrade && (hasNativeRecording(speed) || hasNativeRecording(grade));
+
+      const refresh = retainedAdjustment && (!hasAdjusted || movementSupportChanged(activity) || requalifiedSuppliedAdjustment ||
         !priorInputs?.includes(speed) || !priorInputs?.includes(grade));
 
       if (!retainedAdjustment || refresh) {
@@ -3158,6 +3197,9 @@ export class ActivityUtilities {
           if (retainedAdjustment) retireGeneratedMovementOutputs(activity, DataGradeAdjustedSpeed.type);
           activity.addStream(adjusted);
           recordGradeAdjustmentSource(activity, generatedSmoothGrade || producedSmoothGrade ? 'terrain' : 'supplied');
+
+          if (requalifiedSuppliedAdjustment) requalifiedTerrainTypes ??= [];
+          requalifiedTerrainTypes?.push(DataGradeAdjustedSpeed.type);
         }
       }
     }
@@ -3205,7 +3247,7 @@ export class ActivityUtilities {
       activity.addStream(rightStanceBalanceTimeStream);
     }
 
-    return movement;
+    return requalifiedTerrainTypes ? { ...movement, requalifiedTerrainTypes } : movement;
   }
 
   /**

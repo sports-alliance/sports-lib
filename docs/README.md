@@ -516,7 +516,7 @@ handles this in its swim calculations; applications doing their own timing calcu
 `resolveSwimTimingSeconds` for lengths and preserve the marker in custom serializers. See the
 [plain-language example and integration guidance](guides/importing-activities.md#contradicted-pool-timing).
 
-Duration, timer, moving-time and pause getters now correctly declare `Data… | undefined`. Guard missing statistics
+Distance, duration, timer, moving-time and pause getters now correctly declare `Data… | undefined`. Guard missing statistics
 before reading them and retain valid zero. This typing correction changes no stored JSON and needs no reparse by itself;
 see [optional duration statistics](guides/importing-activities.md#optional-duration-statistics).
 Versioned native JSON retains explicit non-finite summary values in tagged metadata, while legacy JSON omits them and restores

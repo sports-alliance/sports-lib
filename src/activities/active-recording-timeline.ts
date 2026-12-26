@@ -5,7 +5,7 @@ import type { DataEvent } from '../data/data.event';
 import { DataStartEvent } from '../data/data.start-event';
 import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
 import type { RecordingWindow } from '../streams/recording-transform';
-import type { NativeTimingEvidence } from '../streams/native-stream';
+import type { NativeRecordingBreak, NativeTimingEvidence } from '../streams/native-stream';
 import { activeObservation, clipMeasurementWindow } from '../events/utilities/native-measurement-support';
 
 /** Active recording intervals on the native millisecond clock. Only located,
@@ -43,7 +43,7 @@ export function inheritedTimerStops(timing: NativeTimingEvidence | undefined, bo
 
 /** Crop-retained real stops at the initial boundary and real resumes at
  * the terminal boundary can remain HR observations with zero duration. */
-export function retainedTimerEndpoints(activity: ActivityInterface, bounds = recordingTimeline(activity)): Set<number> {
+export function retainedTimerEndpoints(activity: ActivityInterface, bounds: RecordingWindow = recordingTimeline(activity)): Set<number> {
   const endpoints = new Set<number>();
 
   for (const event of activity.getAllEvents()) {
@@ -54,6 +54,27 @@ export function retainedTimerEndpoints(activity: ActivityInterface, bounds = rec
   }
 
   return endpoints;
+}
+
+/** Located timer exclusions carried with a derived or transferred recording. */
+export function explicitSourcePauses(source: ActivityInterface, from: RecordingWindow, segments = activeRecordingSegments(source)): NativeRecordingBreak[] | undefined {
+  if (!source.getAllEvents().some(event => isTimerEventType(event.getType()))) return undefined;
+  const endpoints = retainedTimerEndpoints(source, from);
+  const pauses: NativeRecordingBreak[] = [];
+  let cursor = from.start;
+
+  for (const [index, segment] of segments.entries()) {
+    // Equal adjacent active endpoints still describe a stop/restart boundary.
+    if (segment.start > cursor || index > 0) pauses.push({ start: cursor, end: segment.start,
+      sharedEndpoint: segment.start === cursor ? true : undefined,
+      inheritedTimerPause: segment.start > cursor ? true : undefined,
+      originalBounds: index === 0 && !endpoints.has(cursor) ? { start: null, end: segment.start } : undefined });
+    cursor = segment.end;
+  }
+
+  if (cursor < from.end) pauses.push({ start: cursor, end: from.end, inheritedTimerPause: true, originalBounds: { start: segments.length || endpoints.has(cursor) ? cursor : null, end: endpoints.has(from.end) ? from.end : null } });
+
+  return pauses;
 }
 
 /** Existing grid calculations retain their seconds clock and out-of-bounds timer clamping during migration. */

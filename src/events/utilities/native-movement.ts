@@ -1,7 +1,7 @@
 import type { CounterMovementAssociation } from './native-counter-association';
 import { nativeSpeedRecording, type NativeSpeedRecording } from './native-speed';
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { activeRecordingSegments, explicitSourcePauses } from '../../activities/active-recording-timeline';
 import { compatibilityGridLength, recordingTimeline } from '../../activities/activity-recording-timeline';
 import { DataDistance } from '../../data/data.distance';
 import { DataGNSSDistance } from '../../data/data.gnss-distance';
@@ -587,7 +587,8 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   if (refreshGnss) retireGeneratedMovementOutputs(activity, DataGNSSDistance.type);
 
   if (geometry?.samples.length && coordinateSupport && (needDistance || needGnss)) {
-    const discontinuities = [...geometry.sharedEndpoints].map(time => ({ start: time, end: time, sharedEndpoint: true as const }));
+    const discontinuities = [...(explicitSourcePauses(activity, range, active) ?? []),
+      ...[...geometry.sharedEndpoints].map(time => ({ start: time, end: time, sharedEndpoint: true as const }))];
 
     const timing = derivedMovementTiming(coordinateSupport, geographicStreamSource(GEOGRAPHIC_DISTANCE_SOURCE, policy), discontinuities);
 

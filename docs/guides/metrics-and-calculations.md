@@ -593,7 +593,8 @@ Swim Pace (sec/100m) = 100 / Speed(m/s)
   event distance requires a known total from every activity. Native totals require an eligible original distance
   interval. Empty, invalid and isolated observations cannot establish one. Omitted fields alone do not interrupt
   an otherwise valid path. Equal endpoints, a known path wholly excluded by the current timer, and reported zeroes
-  remain valid zero totals.
+  remain valid zero totals. Generated geographic counters retain the timer exclusions that bounded their source
+  path, so a paused path remains distinguishable from a structural interruption after selective transfer.
 - Missing Distance readings remain `null` at their original elapsed timestamps. A recorded zero or repeated distance
   stays a real observation. Unit conversion preserves the same mask. Generic sensor filling does not fill Distance.
 - When recorded speed is absent, native calculated speed uses successive finite, nonnegative cumulative distance endpoints

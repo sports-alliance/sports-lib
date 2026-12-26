@@ -90,6 +90,29 @@ it.each(['counter', 'coordinates'])('requires an original distance interval for 
   }
 });
 
+it.each([false, true])('retains the original path eligibility of a paused geographic counter (structural=%s)', broken => {
+  const a = activity(3000);
+  const points = [0, 1000, 2000].map((time, index) => ({ time, value: longitudeForMeters(index * 4), evidence: broken && index ? { discontinuityBefore: true } : undefined }));
+  coordinates(a, points.map(point => ({ ...point, value: 0 })), points);
+  a.setAllEvents([new DataStopEvent(0), new DataStartEvent(3)]);
+  generate(a);
+  const expected = broken ? undefined : 0;
+
+  expect(a.getDistance()?.getValue()).toBe(expected);
+  expect(a.getStat(DataGNSSDistance.type)?.getValue()).toBe(expected);
+  expect(samples(a, DataDistance.type).slice(1).map(point => point.evidence?.discontinuityBefore)).toEqual([broken ? true : undefined, broken ? true : undefined]);
+
+  for (const includeTypes of [[DataDistance.type], [DataGNSSDistance.type], [DataDistance.type, DataGNSSDistance.type]]) {
+    const receiver = EventImporterJSON.getActivityFromJSON(a.toJSON(), new ActivityParsingOptions({ streams: { includeTypes } }));
+
+    if (!(receiver instanceof Activity)) throw new Error('Expected native activity');
+    receiver.transferStreamsFrom(receiver.clone());
+    expect(receiver.getDistance()?.getValue()).toBe(expected);
+    expect(receiver.getStat(DataGNSSDistance.type)?.getValue()).toBe(expected);
+    expect(nativeSpeedRecording(receiver)).toBeNull();
+  }
+});
+
 it.each([1, 4, 100])('keeps 420 m of movement at %s Hz, with native steps and repeated one-second fixes', hz => {
   for (const repeated of [false, true]) {
     const a = activity(120000);

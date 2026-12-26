@@ -4,7 +4,6 @@ import { revalidateCalculationEvidence } from './activity-calculation-evidence';
 import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import type { DataInterface } from '../data/data.interface';
-import type { NativeRecordingBreak } from '../streams/native-stream';
 import { ActivityParsingOptions } from './activity-parsing-options';
 import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, recordTransferredMovementSupport, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput, pendingUnitConversions } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, recordingDateOffset, type ActivityRecordingTimeline } from './activity-recording-timeline';
@@ -14,7 +13,7 @@ import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fi
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
 import { currentFileActiveDuration, independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
-import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoints, locatedTimerStops, recordingSupportKey } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, explicitSourcePauses, locatedTimerStops, recordingSupportKey } from './active-recording-timeline';
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
 import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
@@ -623,26 +622,6 @@ function alignedShift(source: ActivityInterface, target: ActivityInterface, from
   if (!Number.isFinite(shift) || shiftRecordingTime(from.start, shift) < to.start || shiftRecordingTime(from.end, shift) > to.end) throw new RangeError('Invalid recording alignment');
 
   return shift;
-}
-
-function explicitSourcePauses(source: ActivityInterface, from: ActivityRecordingTimeline): NativeRecordingBreak[] | undefined {
-  if (!source.getAllEvents().some(event => isTimerEventType(event.getType()))) return undefined;
-  const segments = activeRecordingSegments(source), endpoints = retainedTimerEndpoints(source, from);
-  const pauses: NativeRecordingBreak[] = [];
-  let cursor = from.start;
-
-  for (const [index, segment] of segments.entries()) {
-    // Equal adjacent active endpoints still describe a stop/restart boundary.
-    if (segment.start > cursor || index > 0) pauses.push({ start: cursor, end: segment.start,
-      sharedEndpoint: segment.start === cursor ? true : undefined,
-      inheritedTimerPause: segment.start > cursor ? true : undefined,
-      originalBounds: index === 0 && !endpoints.has(cursor) ? { start: null, end: segment.start } : undefined });
-    cursor = segment.end;
-  }
-
-  if (cursor < from.end) pauses.push({ start: cursor, end: from.end, inheritedTimerPause: true, originalBounds: { start: segments.length || endpoints.has(cursor) ? cursor : null, end: endpoints.has(from.end) ? from.end : null } });
-
-  return pauses;
 }
 
 /** Validate every independent replacement before clearing the destination recording. */

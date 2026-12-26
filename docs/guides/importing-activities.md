@@ -1462,7 +1462,8 @@ alone cannot supply the omitted evidence. Recorded pace, SWOLF and TSS inputs, p
 ### Optional duration statistics
 
 On events, activities and laps, `getDuration()`, `getTimer()`, `getMovingTime()` and `getPause()` return their
-corresponding `Data` object **or `undefined`**. The TypeScript declarations now match this existing runtime behavior.
+corresponding `Data` object **or `undefined`**. `getDistance()` likewise returns `DataDistance | undefined`.
+The TypeScript declarations now match this existing runtime behavior.
 A missing statistic does not make parsing fail. Guard the getter before reading or formatting its value:
 
 ```typescript

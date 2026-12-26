@@ -94,7 +94,8 @@ export function geographicMovement(recording: CoordinateRecording, active: reado
     }
 
     const connected = previous && continuousMovement(previous, point, active, recording.breaks);
-    sourceInterval ||= !!previous && (connected || continuousRecording(previous, point, structuralBreaks));
+    const sourceConnected = !!previous && (connected || continuousRecording(previous, point, structuralBreaks));
+    sourceInterval ||= sourceConnected;
     const startsAtSharedEndpoint = connected && previous && sharedEndpoints.has(previous.time);
     let stationaryBefore: true | undefined;
 
@@ -109,7 +110,7 @@ export function geographicMovement(recording: CoordinateRecording, active: reado
     }
 
     if (retainSamples || captureSections) samples.push({ id: point.sample.id, time: point.time, value: sum.value, origin: 'calculated',
-      evidence: samples.length && !connected ? { discontinuityBefore: true } : undefined });
+      evidence: samples.length && !sourceConnected ? { discontinuityBefore: true } : undefined });
 
     if (sections) {
       if (!connected) sections.push({ points: [] });

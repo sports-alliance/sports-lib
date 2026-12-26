@@ -22,7 +22,7 @@ export interface RollingTailWindow extends RecordingWindow {
 }
 
 /** Each represented run owns its own 30-second start and one-second window cadence. */
-export function representedRollingWindowCount(support: readonly RecordingWindow[]): number | null {
+export function representedRollingWindowCount(support: readonly RecordingWindow[], timerStops: readonly number[] = []): number | null {
   let count = 0;
 
   for (const { start, end } of support) {
@@ -33,7 +33,7 @@ export function representedRollingWindowCount(support: readonly RecordingWindow[
     const scheduledEnd = shiftRecordingTime(start, WINDOW_MS + additional * CADENCE_MS);
     const shortfall = shiftRecordingTime(scheduledEnd, -end);
 
-    if (shortfall < 0 || shortfall > 5 || !additional && shortfall > 0) return null;
+    if (shortfall < 0 || shortfall > 5 || shortfall > 0 && (!additional || timerBlocksAdjustment(timerStops, end, scheduledEnd))) return null;
     count += additional + 1;
   }
 

@@ -231,7 +231,7 @@ export function readAppliedTimerSupport(key: string) {
 
 /** The union of active windows determines original point membership. Adjacent
  * stop/restart sections remain distinct for duration-dependent calculations. */
-function continuousCoverage(sections: Iterable<RecordingWindow>): RecordingWindow[] {
+export function continuousCoverage(sections: Iterable<RecordingWindow>): RecordingWindow[] {
   const coverage: RecordingWindow[] = [];
 
   for (const section of sections) {

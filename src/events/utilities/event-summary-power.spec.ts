@@ -12,6 +12,7 @@ import { DataPowerMax } from '../../data/data.power-max';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataStopEvent } from '../../data/data.stop-event';
+import { DataStartEvent } from '../../data/data.start-event';
 import { Stream } from '../../streams/stream';
 import { isNativeStream } from '../../streams/stream-views';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
@@ -198,6 +199,74 @@ it('rejects native aggregation counts that cannot fit their recorded support', (
     expect(() => EventImporterJSON.getActivityFromJSON(malformed)).toThrow(/native power aggregation/i);
     expect(() => EventImporterJSON.getActivityFromJSON(malformed, selection)).toThrow(/native power aggregation/i);
   }
+});
+
+it('rejects contradictory mean and rolling evidence even after the original Power stream was omitted', () => {
+  const first = nativeLeg(0, 120000, 60000, 100, 50);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+  const detached = EventImporterJSON.getActivityFromJSON(first.toJSON(), selection);
+  const evidence = detached.getCalculationEvidence!()!;
+  const original = evidence.aggregations!;
+  const wire = detached.toJSON();
+
+  if (!Array.isArray(wire.streams)) throw new Error('Expected native recordings');
+
+  const changes = [
+    [DataPowerNormalized.type, { numerator: 61 * 100 ** 4, denominator: 61, support: [{ start: 0, end: 90000 }] }],
+    [DataPowerNormalized.type, { support: [{ start: 1000, end: 61000 }] }],
+    [DataPowerAvg.type, { numerator: 4500000, denominator: 45000, support: [{ start: 0, end: 45000 }] }],
+    [DataPowerAvg.type, { support: [{ start: 0, end: 30000 }, { start: 30001, end: 60001 }] }],
+    [DataPowerNormalized.type, { recordings: [{ type: 'Power', revision: original.find(item => item.family === DataPowerNormalized.type)!.recordings[0].revision + 1 }] }]
+  ] as const;
+
+  for (const [family, changed] of changes) {
+    const modified = original.map(item => item.family === family ? { ...item, ...changed } : item);
+
+    for (const aggregations of [modified, [...modified].reverse()]) {
+      expect(() => detached.setCalculationEvidence!({ ...evidence, aggregations })).toThrow(/native power aggregation/i);
+      expect(detached.toJSON()).toEqual(wire);
+
+      const malformed = { ...wire, streams: wire.streams.map(stream => stream.sourceContext?.calculationEvidence ?
+        { ...stream, sourceContext: { ...stream.sourceContext, calculationEvidence: { ...evidence, aggregations } } } : stream) };
+
+      expect(() => EventImporterJSON.getActivityFromJSON(malformed)).toThrow(/native power aggregation/i);
+      expect(() => EventImporterJSON.getActivityFromJSON(malformed, selection)).toThrow(/native power aggregation/i);
+    }
+  }
+
+  for (const family of [DataPowerAvg.type, DataPowerNormalized.type]) {
+    const aggregations = original.filter(item => item.family === family);
+
+    detached.setCalculationEvidence!({ ...evidence, aggregations });
+    expect(EventImporterJSON.getActivityFromJSON(detached.toJSON()).getCalculationEvidence?.()?.aggregations).toEqual(aggregations);
+  }
+});
+
+it('requires rolling proof to respect timer splits, shifted tails and the prior applied timer', () => {
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+  const source = nativeLeg(0, 120000, 60000, 100, 50);
+
+  source.editAndRecalculate(() => source.setAllEvents([new DataStopEvent(30), new DataStartEvent(30)]));
+  const split = EventImporterJSON.getActivityFromJSON(source.toJSON(), selection);
+  const evidence = split.getCalculationEvidence!()!;
+  const rolling = evidence.aggregations!.find(item => item.family === DataPowerNormalized.type)!;
+
+  expect(rolling.support).toEqual([{ start: 0, end: 30000 }, { start: 30000, end: 60000 }]);
+  expect(() => split.setCalculationEvidence!({ aggregations: [{ ...rolling, support: [{ start: 0, end: 60000 }], numerator: 31 * 100 ** 4, denominator: 31 }] })).toThrow(/rolling support/i);
+  source.editAndRecalculate(() => source.setAllEvents([new DataStopEvent(59.999)]));
+  const stopped = EventImporterJSON.getActivityFromJSON(source.toJSON(), selection);
+  const stoppedEvidence = stopped.getCalculationEvidence!()!;
+  const stoppedRolling = stoppedEvidence.aggregations!.find(item => item.family === DataPowerNormalized.type)!;
+  const forged = { ...stoppedRolling, support: [{ start: 0, end: 59999 }], numerator: 31 * 100 ** 4, denominator: 31 };
+
+  expect(() => stopped.setCalculationEvidence!({ aggregations: [forged] })).toThrow(/rolling support/i);
+  stopped.getAllEvents()[0].setValue(120);
+  const pending = EventImporterJSON.getActivityFromJSON(stopped.toJSON(), selection);
+
+  expect(pending.getCalculationEvidence!()).toEqual(stoppedEvidence);
+  expect(() => pending.setCalculationEvidence!({ aggregations: [forged] })).toThrow(/rolling support/i);
+  pending.getAllEvents()[0].setValue(59.999);
+  expect(pending.getCalculationEvidence!()).toEqual(stoppedEvidence);
 });
 
 it('reconstructs current historical native evidence only while the original power survives', () => {

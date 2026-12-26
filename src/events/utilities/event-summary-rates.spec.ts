@@ -1,6 +1,7 @@
 import { Activity } from '../../activities/activity';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
+import { recordingTimeline, setRowBoundsOnClock } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
 import { DataCadenceAvg } from '../../data/data.cadence-avg';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
@@ -822,4 +823,59 @@ it('keeps current omitted stroke summaries when selection follows an unrelated c
   expect(partial.getLaps()[0].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(80);
   expect(partial.getLaps()[0].getStat(DataStrokeRateMax.type)?.getValue()).toBe(90);
   expect(partial.hasStaleCalculations?.()).toBe(false);
+});
+
+it('retains the actual omitted winner separately for masked fields in two fractional laps', () => {
+  const child = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+  const makeSamples = (values: number[]) => values.map((value, index) => ({
+    time: index * 5000 + 500.125, value, evidence: { interval: { direction: 'starting' as const, durationMs: 2000.25 } }
+  }));
+
+  child.addStream(Stream.fromSamples('Cadence', makeSamples([40, 40])));
+  child.addStream(Stream.fromSamples('Stroke Rate', makeSamples([86, 0])));
+
+  for (const [index, start, end] of [[1, 125.125, 4750.375], [2, 5125.125, 9750.375]]) {
+    const lap = new Lap(new Date(start), new Date(end), index, LapTypes.Manual);
+    setRowBoundsOnClock(0, recordingTimeline(child), lap, { start, end });
+    child.addLap(lap);
+  }
+
+  child.recalculate();
+  child.type = ActivityTypes.Rowing;
+  const full = EventImporterJSON.getActivityFromJSON(child.toJSON());
+  full.recalculate?.();
+
+  for (const target of [full, ...full.getLaps()]) {
+    target.addStat(new DataStrokeRateAvg(42));
+    target.addStat(new DataStrokeRateMin(35));
+    target.addStat(new DataStrokeRateMax(90));
+  }
+
+  const narrowed = EventImporterJSON.getActivityFromJSON(full.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Cadence'] } }));
+  narrowed.recalculate?.();
+  expect(narrowed.hasStaleCalculations?.()).toBe(false);
+  const wire = narrowed.toJSON();
+
+  expect(wire.laps[0].strokeRateOmittedFields).toHaveLength(3);
+  expect(wire.laps[1].strokeRateOmittedFields).toEqual([{ type: DataStrokeRateMax.type, source: 'Stroke Rate', pending: true }]);
+  const reopened = EventImporterJSON.getActivityFromJSON(wire).clone!();
+  reopened.getLaps()[1].removeStat(DataStrokeRateAvg.type);
+  reopened.getLaps()[1].removeStat(DataStrokeRateMin.type);
+  reopened.recalculate?.();
+  expect(reopened.getLaps()[1].getStat(DataStrokeRateAvg.type)?.getValue()).toBe(40);
+  expect(reopened.getLaps()[1].getStat(DataStrokeRateMin.type)?.getValue()).toBe(40);
+  expect(reopened.getLaps()[1].getStat(DataStrokeRateMax.type)?.getValue()).toBe(90);
+  expect(reopened.hasStaleCalculations?.()).toBe(false);
+  reopened.getLaps()[1].removeStat(DataStrokeRateMax.type);
+  const before = reopened.toJSON();
+
+  expect(() => reopened.recalculate?.()).toThrow('original Stroke Rate recording');
+  expect(reopened.toJSON()).toEqual(before);
+  const other = EventImporterJSON.getActivityFromJSON(wire);
+  other.getLaps()[0].removeStat(DataStrokeRateAvg.type);
+  expect(() => other.recalculate?.()).toThrow('original Stroke Rate recording');
+  const forged = narrowed.toJSON();
+  forged.laps[1].strokeRateOmittedFields = [{ type: DataStrokeRateMax.type, source: 'Cadence', pending: true }];
+  expect(() => EventImporterJSON.getActivityFromJSON(forged)).toThrow('Invalid native omitted stroke-rate field');
 });

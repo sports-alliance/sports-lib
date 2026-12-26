@@ -54,7 +54,7 @@ import type { LapInterface } from '../laps/lap.interface';
 import { SwimLength } from '../swim-lengths/swim-length';
 import type { SwimLengthInterface } from '../swim-lengths/swim-length.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
-import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, markGeneratedStat, removeGeneratedStat } from '../stats/generated-stat-ownership';
+import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, markGeneratedStat, removeGeneratedStat, omittedStrokeRateFields, storeOmittedStrokeRateFields } from '../stats/generated-stat-ownership';
 
 /** A precise crop is relative to the exact activity start, in milliseconds. */
 export interface PreciseCropOptions { start: number; end: number }
@@ -77,6 +77,8 @@ function copyStats(source: StatsClassInterface, target: StatsClassInterface, par
       markGeneratedStat(target, type, copy, witness?.method, witness?.strokeRateSource);
     }
   }
+
+  storeOmittedStrokeRateFields(target, omittedStrokeRateFields(source));
 }
 
 function cloneLap(source: LapInterface, start = +source.startDate, end = +source.endDate, partial = start !== +source.startDate || end !== +source.endDate): Lap {

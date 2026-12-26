@@ -6,6 +6,7 @@ import { ParsingEventLibError } from '../errors/parsing-event-lib.error';
 import { getDependencyTypesForResolution } from './stream.derivation.registry';
 import { withImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import type { StreamJSONInterface } from './stream';
+import type { NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 
 export interface StreamSelection {
   importAllowSet: Set<string>;
@@ -92,7 +93,8 @@ export function isStreamTypeAllowedForImport(dataType: string, streamSelection: 
 export function pruneActivityStreamsBySelection(
   activity: ActivityInterface,
   streamSelection: StreamSelection | null,
-  original?: readonly StreamJSONInterface[]
+  original?: readonly StreamJSONInterface[],
+  preparedRateTimings?: ReadonlyMap<string, NativeMeasurementTiming>
 ): void {
   if (!streamSelection) {
     return;
@@ -105,7 +107,7 @@ export function pruneActivityStreamsBySelection(
 
     recordIndependentMovementSources(activity, omitted.map(stream => stream.type));
     recordPaceSelectionOmissions(activity, streamSelection.outputAllowSet, original);
-    recordStrokeRateSelectionOmissions(activity, streamSelection.outputAllowSet, original);
+    recordStrokeRateSelectionOmissions(activity, streamSelection.outputAllowSet, original, preparedRateTimings);
     recordPowerBalanceSelectionOmission(activity, streamSelection.outputAllowSet, original);
     omitted.forEach(stream => activity.removeStream(stream));
   }));

@@ -1,10 +1,10 @@
-import { competingRateRecordings } from '../../../../activities/activity.metric-semantics';
+import { competingRateRecordings, competingStrokeRateInputs } from '../../../../activities/activity.metric-semantics';
 import type { NativeMeasurementTiming } from '../../../utilities/native-measurement-timing';
 import { restoreGeographicCounterPauses, verifyOriginalCounterAssessment } from '../../../utilities/native-movement';
 import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-duration';
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
-import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeStrokeRateSources, restoreNativeStrokeRateSources } from '../../../../stats/native-stat-metadata';
+import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeOmittedStrokeRateFields, nativeStrokeRateSources, restoreNativeStrokeRateSources } from '../../../../stats/native-stat-metadata';
 import { generatedAggregationRecordings, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
@@ -363,6 +363,7 @@ export class EventImporterJSON {
     if (recording) restoreNativeNonFiniteStats(activity, recording);
     this.restoreCurve(activity, json.powerCurve, native, recording?.powerCurveShared);
     const rateProofSources = new Set(recording && nativeStrokeRateSources(recording).map(role => role.source));
+    let selectionRateTimings: ReadonlyMap<string, NativeMeasurementTiming> | undefined;
     const reservedLapIds = new Set((json.laps ?? []).map(lap => lap.lapId).filter(id => this.isValidLapId(id)));
     let nextFallbackLapId = 1;
     (json.laps ?? []).forEach((lapJSON: LapJSONInterface, index: number) => {
@@ -405,6 +406,7 @@ export class EventImporterJSON {
           }
 
           nativeStrokeRateSources(lapJSON.sourceLap);
+          nativeOmittedStrokeRateFields(lapJSON.sourceLap);
 
           lap.sourceLap = Object.freeze(copySerializableMetadata(lapJSON.sourceLap));
         }
@@ -497,7 +499,9 @@ export class EventImporterJSON {
 
       if (recording?.timingReconstruction !== undefined) restoreTimingReconstruction(activity, recording.timingReconstruction, true);
 
-      const preparedRateTimings = rateProofSources.size && sourceContext?.calculationEvidence ? new Map<string, NativeMeasurementTiming>() : undefined;
+      const retainedRateProof = selection && sourceContext?.calculationEvidence && [...generatedAggregationRecordings(sourceContext.calculationEvidence)].some(type => competingStrokeRateInputs.includes(type));
+      const shareRateTimings = retainedRateProof || rateProofSources.size > 0 && (selection || sourceContext?.calculationEvidence);
+      const preparedRateTimings = shareRateTimings ? new Map<string, NativeMeasurementTiming>() : undefined;
 
       if (sourceContext?.calculationEvidence !== undefined) {
         storeCalculationEvidence(activity, sourceContext.calculationEvidence, { priorTimer: recording?.calculationState?.pendingTimerSupport,
@@ -507,6 +511,7 @@ export class EventImporterJSON {
 
       if (recording && rateProofSources.size) validateStrokeRateSources(activity, recording.calculationState?.pendingTimerSupport, recording.calculationState?.pendingRecordingBounds, preparedRateTimings);
 
+      if (selection && recording?.calculationState?.pendingTimerSupport === undefined) selectionRateTimings = preparedRateTimings;
       const original = json.streams;
 
       const competingNativeRates = recording?.calculationState?.strokeRateOmittedInputs !== undefined || competingRateRecordings(activity, Array.isArray(original) ? original : undefined);
@@ -550,7 +555,7 @@ export class EventImporterJSON {
     }
 
     if (options) {
-      if (recording) withRestoredSensorFillTimes(activity, () => pruneActivityStreamsBySelection(activity, selection, Array.isArray(json.streams) ? json.streams : undefined));
+      if (recording) withRestoredSensorFillTimes(activity, () => pruneActivityStreamsBySelection(activity, selection, Array.isArray(json.streams) ? json.streams : undefined, selectionRateTimings));
       else pruneActivityStreamsBySelection(activity, selection);
 
       if (recording && options.streams.includeTypes) activity.parseOptions.streams.includeTypes = options.streams.includeTypes.slice();

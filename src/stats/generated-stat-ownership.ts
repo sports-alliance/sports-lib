@@ -18,10 +18,38 @@ export type StrokeRateSource = 'Cadence' | 'Stroke Rate';
 
 export type StrokeExtremumSource = StrokeRateSource;
 
+/** An actual omitted winner for one summary field. Pending means its saved
+ * generated value, if any, did not establish the selected current support. */
+export interface StrokeRateFieldDependency {
+  readonly source: StrokeRateSource;
+  readonly pending?: true;
+}
+
 export const strokeRateFields = [DataStrokeRateMin.type, DataStrokeRateMax.type, DataStrokeRateAvg.type];
 
 const generated = sharedWeakMap<StatsClassInterface, Map<string, GeneratedStat>>('generated-stat-ownership');
 const generating = sharedWeakMap<StatsClassInterface, number>('generated-stat-scope');
+const omittedRateFields = sharedWeakMap<StatsClassInterface, ReadonlyMap<string, StrokeRateFieldDependency>>('omitted-stroke-rate-fields');
+
+export function omittedStrokeRateFields(target: StatsClassInterface): ReadonlyMap<string, StrokeRateFieldDependency> | undefined {
+  return omittedRateFields.get(target);
+}
+
+export function storeOmittedStrokeRateFields(target: StatsClassInterface, fields: ReadonlyMap<string, StrokeRateFieldDependency> | undefined): void {
+  if (!fields?.size && !omittedRateFields.has(target)) return;
+  const ordered = new Map<string, StrokeRateFieldDependency>();
+
+  for (const type of strokeRateFields) {
+    const field = fields?.get(type);
+
+    if (field) ordered.set(type, Object.freeze({ ...field }));
+  }
+
+  journalWeakMap(omittedRateFields, target);
+
+  if (ordered.size) omittedRateFields.set(target, ordered);
+  else omittedRateFields.delete(target);
+}
 
 /** Existing generators identify their activity/lap/event targets once. Writes then mark their own results. */
 export function withGeneratedStats<T>(targets: readonly StatsClassInterface[], generate: () => T): T {

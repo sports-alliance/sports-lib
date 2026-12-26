@@ -44,8 +44,9 @@ import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, s
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { getStreamDerivationRule, powerBalanceSides, powerBalanceSummaryTypes } from '../streams/stream.derivation.registry';
 import { generatedPowerBalanceSummaryTypes, hasIndependentPowerBalanceSummary, pairedPowerEndpointAffected, potentialBalanceBounds, powerBalanceAverage } from '../events/utilities/native-power-balance';
+import type { NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 import { activeObservation } from '../events/utilities/native-measurement-support';
-import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, hasUnresolvedStrokeRateSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile, pendingStrokeRateSelectionSources, requireCompetingStrokeRateSource } from '../events/utilities/stream-summary-policies';
+import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, hasExposedOmittedStrokeRateFields, hasUnresolvedStrokeRateSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile, recordSelectedStrokeRateFields, requireSelectedStrokeRateFields, requireCompetingStrokeRateSource } from '../events/utilities/stream-summary-policies';
 import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementConversion, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
@@ -70,7 +71,7 @@ import { sameGrid } from '../streams/stream-internal';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
-import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, isGeneratingStats, markGeneratedStat, removeGeneratedStat, addGeneratedStat } from '../stats/generated-stat-ownership';
+import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, isGeneratingStats, markGeneratedStat, removeGeneratedStat, addGeneratedStat, omittedStrokeRateFields, storeOmittedStrokeRateFields } from '../stats/generated-stat-ownership';
 
 export interface ImportedHeartRateBoundary {
   time?: number;
@@ -159,7 +160,8 @@ export function setEventMembership(activity: ActivityInterface, event: EventInte
 function staleCalculationState(activity: ActivityInterface, owner?: ActivityState): boolean {
   const journal = currentEdit(), requested = activity.parseOptions?.streams?.smooth?.geographicSmoothing;
 
-  return !!owner?.stale || !!owner?.strokeRateUnresolvedInputs?.length && hasUnresolvedStrokeRateSummary(activity, owner.strokeRateUnresolvedInputs, strokeMeanRecording(activity)) || journal?.activity === activity && journal.changes.size > 0 ||
+  return !!owner?.stale || !!owner?.strokeRateOmittedInputs?.length && hasExposedOmittedStrokeRateFields(activity, strokeMeanRecording(activity)) ||
+    !!owner?.strokeRateUnresolvedInputs?.length && hasUnresolvedStrokeRateSummary(activity, owner.strokeRateUnresolvedInputs, strokeMeanRecording(activity)) || journal?.activity === activity && journal.changes.size > 0 ||
     pendingPacePolicy(activity, owner) && ownsPacePolicyScore(activity) ||
     !!owner?.movement?.policy && geographicFamilies(owner.movement).length > 0 && requested !== undefined && requested !== owner.movement.policy;
 }
@@ -284,18 +286,28 @@ export function hasCompetingStrokeRateInputs(activity: ActivityInterface): boole
   return states.get(activity)?.strokeRateOmittedInputs !== undefined;
 }
 
-function rememberStrokeRateOmissions(owner: ActivityState, types: readonly string[] | undefined, unresolved = owner.strokeRateUnresolvedInputs): void {
+function rememberStrokeRateOmissions(activity: ActivityInterface, types: readonly string[] | undefined, unresolved?: readonly string[]): void {
+  const owner = state(activity);
   owner.strokeRateOmittedInputs = types === undefined ? undefined : Object.freeze(competingStrokeRateInputs.filter(type => types.includes(type)));
-  const pending = owner.strokeRateOmittedInputs?.filter(type => unresolved?.includes(type));
+  const pending = owner.strokeRateOmittedInputs?.filter(type => (unresolved ?? owner.strokeRateUnresolvedInputs)?.includes(type));
 
   owner.strokeRateUnresolvedInputs = pending?.length ? Object.freeze(pending) : undefined;
+
+  for (const target of [activity, ...activity.getLaps()]) {
+    const fields = omittedStrokeRateFields(target);
+
+    if (!fields?.size) continue;
+    const retained = new Map([...fields].filter(([, field]) => types?.includes(field.source)));
+
+    if (retained.size !== fields.size) storeOmittedStrokeRateFields(target, retained);
+  }
 }
 
 export function recordStrokeRateCompetition(activity: ActivityInterface): void {
-  if (!hasCompetingStrokeRateInputs(activity) && competingRateRecordings(activity)) rememberStrokeRateOmissions(state(activity), []);
+  if (!hasCompetingStrokeRateInputs(activity) && competingRateRecordings(activity)) rememberStrokeRateOmissions(activity, []);
 }
 
-export function recordStrokeRateSelectionOmissions(activity: ActivityInterface, retained: ReadonlySet<string>, original?: readonly StreamJSONInterface[]): void {
+export function recordStrokeRateSelectionOmissions(activity: ActivityInterface, retained: ReadonlySet<string>, original?: readonly StreamJSONInterface[], prepared?: ReadonlyMap<string, NativeMeasurementTiming>): void {
   const previous = omittedStrokeRateInputs(activity);
 
   const present = original ? original.filter(stream => stream.role === undefined && competingStrokeRateInputs.includes(stream.type)) :
@@ -304,24 +316,23 @@ export function recordStrokeRateSelectionOmissions(activity: ActivityInterface, 
   if (!hasCompetingStrokeRateInputs(activity) && !competingRateRecordings(activity, original)) return;
 
   const owner = state(activity), removed = present.filter(stream => !retained.has(stream.type)).map(stream => stream.type);
-  const relevantChange = [DataCadence.type, DataStrokeRate.type, DataTimerTime.type].some(type => owner.changed.has(type));
 
-  if (removed.length && relevantChange) {
+  if (removed.length) {
     const recordings = activity.getAllStreams().filter(stream => competingStrokeRateInputs.includes(stream.type));
 
     for (const wire of original ?? []) if (wire.role === undefined && competingStrokeRateInputs.includes(wire.type) && !recordings.some(stream => stream.type === wire.type))
       recordings.push(Stream.fromNativeJSON(wire));
-    const required = pendingStrokeRateSelectionSources(activity, recordings, removed, owner.changed, strokeMeanRecording(activity));
+    const timing = pendingAggregationSupport(activity);
+    const changed = timing.mean || timing.observations ? new Set([...owner.changed, DataTimerTime.type]) : owner.changed;
 
-    // These are unresolved calculation inputs, not retained recordings. A
-    // known inactive or superseded omitted input needs no pending work.
-    for (const type of removed) {
-      if (required.has(type)) owner.changed.add(type);
-      else owner.changed.delete(type);
-    }
+    recordSelectedStrokeRateFields(activity, recordings, removed, changed, strokeMeanRecording(activity), timing.mean || timing.observations ? undefined : prepared);
+
+    // The affected fields now own the missing input. An omitted source no
+    // longer needs a blanket pending recording change for every summary.
+    for (const type of removed) owner.changed.delete(type);
   }
 
-  rememberStrokeRateOmissions(owner, [...previous, ...removed]);
+  rememberStrokeRateOmissions(activity, [...previous, ...removed]);
 }
 
 /** Genuine selection retains the generated result until its support changes. */
@@ -1151,7 +1162,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     rememberPaceOmissions(owner, currentEdit()?.clearedStreams ? [] : omittedPaceInputs(activity).filter(type => !sourceChanges.has(type)));
     const rateSources = competingStrokeRateInputs.every(type => attached.has(type) || omittedRates.includes(type));
 
-    rememberStrokeRateOmissions(owner, !cleared && rateSources && owner.strokeRateOmittedInputs !== undefined ? omittedRates : undefined);
+    rememberStrokeRateOmissions(activity, !cleared && rateSources && owner.strokeRateOmittedInputs !== undefined ? omittedRates : undefined);
 
     for (const type of changes) owner.changed.add(type);
 
@@ -1459,7 +1470,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
     if (owner.strokeRateOmittedInputs !== undefined) {
       for (const type of owner.strokeRateOmittedInputs) currentEdit()?.changes.add(type);
-      rememberStrokeRateOmissions(owner, undefined);
+      rememberStrokeRateOmissions(target, undefined);
     }
 
     if (!refreshFamilies.size) return;
@@ -1501,7 +1512,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
     if (clone || source === target) {
       owner.summaryOnlySpeed = summaryOnlySpeed;
-      rememberStrokeRateOmissions(owner, rateOmissions?.filter(type => !streams.some(stream => stream.type === type)), prior?.strokeRateUnresolvedInputs);
+      rememberStrokeRateOmissions(target, rateOmissions?.filter(type => !streams.some(stream => stream.type === type)), prior?.strokeRateUnresolvedInputs);
       owner.appliedPaceFallbacks = appliedPaceFallbacks;
       owner.powerBalanceSource = balanceSource;
       owner.powerBalanceOmittedInput = balanceOmission;
@@ -1516,7 +1527,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
     }
 
     if (!clone && source !== target && rateOmissions !== undefined && competingStrokeRateInputs.every(type => streams.some(stream => stream.type === type)))
-      rememberStrokeRateOmissions(owner, []);
+      rememberStrokeRateOmissions(target, []);
 
     if (!clone && balanceOmission && balanceSource && !hasIndependentPowerBalanceSummary(target) && streams.some(stream => stream.type === balanceSource)) {
       if ((source === target ? clipped : receivingSupportChanged || incomingSupportChanged) || balanceOmission.type === powerBalanceSummaryTypes[1])
@@ -1601,7 +1612,7 @@ export function membershipEdited(activity: ActivityInterface, type: string): voi
     if (owner.strokeRateOmittedInputs && competingStrokeRateInputs.includes(type)) {
       const remaining = owner.strokeRateOmittedInputs.filter(omitted => !activity.hasStreamData(omitted));
 
-      rememberStrokeRateOmissions(owner, competingStrokeRateInputs.every(input => activity.hasStreamData(input) || remaining.includes(input)) ? remaining : undefined);
+      rememberStrokeRateOmissions(activity, competingStrokeRateInputs.every(input => activity.hasStreamData(input) || remaining.includes(input)) ? remaining : undefined);
     }
   }
 }
@@ -1623,7 +1634,7 @@ export function atomicMembershipEdit<T>(
       if (edit) edit.clearedStreams = true;
       else if (owner) {
         owner.paceOmittedInputs = undefined;
-        rememberStrokeRateOmissions(owner, undefined);
+        rememberStrokeRateOmissions(activity, undefined);
       }
     }
 
@@ -1992,6 +2003,7 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
 
   if (ActivityTypesHelper.usesStrokeRate(activity.type) && omittedRates.length) {
     const latent = owner.strokeRateUnresolvedInputs, meanSource = strokeMeanRecording(activity);
+    const preparedTiming = requireSelectedStrokeRateFields(activity, meanSource);
 
     const exposed = latent && (owner.changed.has(DataTimerTime.type) || competingStrokeRateInputs.some(type => owner.changed.has(type)) ||
       hasUnresolvedStrokeRateSummary(activity, latent, meanSource));
@@ -2003,7 +2015,7 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
       const attached = new Set(activity.getAllStreams().map(stream => stream.type));
       const detached = detachedNativeSummaries(activity, attached, rateChanges, undefined, undefined, meanSource);
 
-      requireCompetingStrokeRateSource(activity, omittedRates, rateChanges, detached, unresolvedRate && rateChanges.has(DataTimerTime.type) ? () => true : undefined);
+      requireCompetingStrokeRateSource(activity, omittedRates, rateChanges, detached, unresolvedRate && rateChanges.has(DataTimerTime.type) ? () => true : undefined, preparedTiming);
     }
   }
 
@@ -2057,7 +2069,7 @@ export function finishActivityCalculation(activity: ActivityInterface, support?:
   // A calculation in another sport or with supplied rate fields can be
   // current without recovering the omitted input for a future withdrawal.
   if (owner.strokeRateOmittedInputs?.length)
-    rememberStrokeRateOmissions(owner, owner.strokeRateOmittedInputs, [...(owner.strokeRateUnresolvedInputs ?? []), ...owner.changed]);
+    rememberStrokeRateOmissions(activity, owner.strokeRateOmittedInputs, [...(owner.strokeRateUnresolvedInputs ?? []), ...owner.changed]);
 
   owner.changed.clear();
 
@@ -2188,7 +2200,15 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
 
   if (owner.strokeRateOmittedInputs !== undefined) json.strokeRateOmittedInputs = [...owner.strokeRateOmittedInputs];
 
-  if (owner.strokeRateUnresolvedInputs?.length) json.strokeRateUnresolvedInputs = [...owner.strokeRateUnresolvedInputs];
+  if (owner.strokeRateOmittedInputs?.length) {
+    const unresolvedRateSources = new Set(owner.strokeRateUnresolvedInputs);
+
+    for (const target of [activity, ...activity.getLaps()]) for (const [type, field] of omittedStrokeRateFields(target) ?? []) {
+      if (field.pending || !isGeneratedStat(target, type)) unresolvedRateSources.add(field.source);
+    }
+
+    if (unresolvedRateSources.size) json.strokeRateUnresolvedInputs = competingStrokeRateInputs.filter(type => unresolvedRateSources.has(type));
+  }
 
   const independent = declaredIndependentInputs(ownership);
 
@@ -2368,6 +2388,13 @@ function historicalAltitudeSummarySource(activity: ActivityInterface, json: Acti
 }
 
 export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): void {
+  const fieldSources = new Set<string>();
+
+  for (const target of [activity, ...activity.getLaps()]) for (const field of omittedStrokeRateFields(target)?.values() ?? []) {
+    if (!json?.strokeRateOmittedInputs?.includes(field.source)) throw new RangeError('Invalid native omitted stroke-rate field');
+    fieldSources.add(field.source);
+  }
+
   if (!json) {
     if (summaryOnly && streams) recordIndependentMovementSources(activity, streams.filter(stream => stream.role === undefined && !activity.getAllStreams().some(item => item.type === stream.type)).map(stream => stream.type));
 
@@ -2390,7 +2417,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
 
     if (json.strokeRateOmittedInputs.some(type => present.has(type)) || competingStrokeRateInputs.some(type => !present.has(type) && !json.strokeRateOmittedInputs!.includes(type)))
       throw new RangeError('Invalid native omitted stroke-rate input');
-    rememberStrokeRateOmissions(owner, json.strokeRateOmittedInputs, json.strokeRateUnresolvedInputs);
+    rememberStrokeRateOmissions(activity, json.strokeRateOmittedInputs, json.strokeRateUnresolvedInputs?.filter(type => !fieldSources.has(type)));
   }
 
 

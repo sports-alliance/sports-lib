@@ -3,7 +3,7 @@ import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
 import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import type { DataJSONInterface } from '../data/data.json.interface';
-import { generatedStatOwnership, generatedStatTypes, generatedStrokeRateSource, markGeneratedStrokeRateSource, isGeneratedStat, type StrokeRateSource } from './generated-stat-ownership';
+import { generatedStatOwnership, generatedStatTypes, generatedStrokeRateSource, markGeneratedStrokeRateSource, isGeneratedStat, omittedStrokeRateFields, storeOmittedStrokeRateFields, strokeRateFields, type StrokeRateFieldDependency, type StrokeRateSource } from './generated-stat-ownership';
 import { DynamicDataLoader } from '../data/data.store';
 import { requireJSONArray, requireJSONRecord } from '../streams/recording-json';
 
@@ -16,6 +16,8 @@ export interface NativeStatMetadata {
   strokeRateExtremaSources?: { minimum?: StrokeRateSource; maximum?: StrokeRateSource };
   /** Original recording behind an ambiguous generated stroke-rate mean. */
   strokeRateMeanSource?: StrokeRateSource;
+  /** Actual omitted recording behind each affected activity or lap rate field. */
+  strokeRateOmittedFields?: { type: string; source: StrokeRateSource; pending?: true }[];
   nonFiniteStats?: { type: string; value: 'NaN' | 'Infinity' | '-Infinity' }[];
 }
 
@@ -47,6 +49,10 @@ export function nativeStatMetadata(target: StatsClassInterface, serialized: Data
   const mean = generatedStrokeRateSource(target, DataStrokeRateAvg.type);
 
   if (mean) metadata.strokeRateMeanSource = mean;
+
+  const omittedFields = omittedStrokeRateFields(target);
+
+  if (omittedFields?.size) metadata.strokeRateOmittedFields = [...omittedFields].map(([type, field]) => ({ type, ...field }));
 
   if (nonFinite.length) metadata.nonFiniteStats = nonFinite;
 
@@ -83,6 +89,27 @@ export function nativeStrokeRateSources(metadata: NativeStatMetadata): readonly 
   return roles;
 }
 
+export function nativeOmittedStrokeRateFields(metadata: NativeStatMetadata): ReadonlyMap<string, StrokeRateFieldDependency> | undefined {
+  const entries = metadata.strokeRateOmittedFields;
+
+  if (entries === undefined) return;
+  requireJSONArray(entries, strokeRateFields.length);
+  const fields = new Map<string, StrokeRateFieldDependency>();
+
+  for (const entry of entries) {
+    requireJSONRecord(entry);
+    const { type, source, pending } = entry;
+
+    if (!strokeRateFields.includes(type) || fields.has(type) || source !== 'Cadence' && source !== 'Stroke Rate' || pending !== undefined && pending !== true)
+      throw new RangeError('Invalid native omitted stroke-rate field');
+    fields.set(type, { source, ...(pending && { pending }) });
+  }
+
+  if (!fields.size) throw new RangeError('Invalid native omitted stroke-rate field');
+
+  return fields;
+}
+
 export function restoreNativeStrokeRateSources(target: StatsClassInterface, metadata: NativeStatMetadata) {
   const roles = nativeStrokeRateSources(metadata);
 
@@ -90,6 +117,8 @@ export function restoreNativeStrokeRateSources(target: StatsClassInterface, meta
     if (!isGeneratedStat(target, field) || !Number.isFinite(target.getStat(field)?.getValue())) throw new RangeError('Invalid native stroke-rate source');
     markGeneratedStrokeRateSource(target, field, source);
   }
+
+  storeOmittedStrokeRateFields(target, nativeOmittedStrokeRateFields(metadata));
 
   return roles;
 }

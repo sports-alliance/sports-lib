@@ -168,15 +168,14 @@ export function eventPaceStats(scope: EventPaceScope, valueFor: (rule: SpeedDeri
   return stats;
 }
 
-/** An independently supplied event speed contributes only within its matching scope.
- * Single-leg grade pace keeps the activity formula; multi-leg pace uses the
- * corresponding aggregate speed. */
+/** Refresh a pace governed by an independent event speed. Generated event
+ * inputs already represent the applicable child or compatible speed scope. */
 export function independentEventSpeedPaces(target: StatsClassInterface, types: readonly unknown[], refreshed: ReadonlySet<string>): DataInterface<number>[] {
   const stats: DataInterface<number>[] = [];
   const isCurrent = (type: string) => refreshed.has(type) || !isGeneratedStat(target, type);
 
   for (const rule of SPEED_DERIVED_STAT_RULES) {
-    const independentRelated = types.length === 1 && rule.relatedSourceType && speedValue(target, rule.relatedSourceType) !== null && !isGeneratedStat(target, rule.relatedSourceType);
+    const independentRelated = types.length === 1 && rule.relatedSourceType && target.getStat(rule.relatedSourceType) && !isGeneratedStat(target, rule.relatedSourceType);
 
     if (isGeneratedStat(target, rule.sourceType) && !independentRelated) continue;
     const value = eventSpeedDerivedValue(target, rule, types, isCurrent);
@@ -185,6 +184,16 @@ export function independentEventSpeedPaces(target: StatsClassInterface, types: r
   }
 
   return stats;
+}
+
+/** Resolve an activity pace from its current canonical speed fields. */
+export function createActivitySpeedDerivedStat(target: Pick<StatsClassInterface, 'getStat'>, dataType: string): DataInterface<number> | undefined {
+  const rule = speedDerivedRulesByType.get(dataType);
+
+  if (!rule) return;
+  const value = speedDerivedValue(target, rule);
+
+  return value === undefined ? undefined : new rule.target(value);
 }
 
 /** Creates one missing event summary using the same rules as eager JSON hydration. */

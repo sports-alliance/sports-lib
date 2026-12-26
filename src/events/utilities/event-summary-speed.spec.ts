@@ -433,3 +433,37 @@ it.each(['Speed', 'Grade Adjusted Speed'])('keeps negative original %s samples b
     item.family === average ? { ...item, numerator: 6000, denominator: 3000 } : item) };
   expect(() => EventImporterJSON.getActivityFromJSON(wire, selected)).toThrow('Native speed aggregation does not match the original recording support');
 });
+
+
+it.each([0, -1, 3])('projects current single-child speed and grade pace after a held speed replacement (%s)', speed => {
+  const child = new Activity(new Date(0), new Date(60000), ActivityTypes.Running, new Creator('Synthetic'));
+  const held = new DataSpeedAvg(4);
+  child.addStat(held);
+  child.addStat(new DataGradeAdjustedSpeedAvg(2));
+  child.recalculate();
+  const event = eventFor([child]);
+
+  held.setValue(speed);
+  const before = child.toJSON();
+  const ordinary = speed < 0 ? undefined : 1000 / speed;
+  const adjusted = 1000 / Math.max(speed, 2);
+  const summary = new Map(ActivityUtilities.getSummaryStatsForActivities([child]).map(stat => [stat.getType(), stat.getValue()]));
+
+  expect(summary.get(DataPaceAvg.type)).toBe(ordinary);
+  expect(summary.get(DataGradeAdjustedPaceAvg.type)).toBe(adjusted);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataPaceAvg.type)?.getValue()).toBe(ordinary);
+  expect(event.getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(adjusted);
+  expect(event.getStat(DataGradeAdjustedPaceAvgMinutesPerMile.type)?.getValue()).toBe(adjusted * 1.60934);
+  expect(child.toJSON()).toEqual(before);
+  const reopened = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataPaceAvg.type)?.getValue()).toBe(ordinary);
+  expect(reopened.getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(adjusted);
+  child.addStat(new DataPaceAvg(321));
+  child.addStat(new DataGradeAdjustedPaceAvgMinutesPerMile(500));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataPaceAvg.type)?.getValue()).toBe(321);
+  expect(event.getStat(DataGradeAdjustedPaceAvgMinutesPerMile.type)?.getValue()).toBe(500);
+});

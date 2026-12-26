@@ -1,7 +1,8 @@
-import { eventPaceGroup, eventPaceScope, eventPaceScopeMatches, eventPaceStats, hasInvalidSpeedDerivedSource, isHorizontalSpeedSummary, validHorizontalSpeed, type EventPaceScope } from '../../stats/speed-derived-stats';
+import { createActivitySpeedDerivedStat, eventPaceGroup, eventPaceScope, eventPaceScopeMatches, eventPaceStats, hasInvalidSpeedDerivedSource, isHorizontalSpeedSummary, validHorizontalSpeed, type EventPaceScope } from '../../stats/speed-derived-stats';
 import { movementSummaryConversion } from '../../activities/activity-movement-families';
 import { DataSpeed } from '../../data/data.speed';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
+import { DynamicDataLoader } from '../../data/data.store';
 import { nativeSpeedRecording, nativeSpeedSummary } from './native-speed';
 import type { DataInterface } from '../../data/data.interface';
 import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
@@ -363,32 +364,44 @@ function speedFamily(policy: SummaryPolicy): MeasurementFamily {
     } };
 }
 
-/** Preserve independently supplied child fields on a single leg, and choose
- * generated pace fields only when the child sport supplies that meaning. */
-export function eligibleSingleEventPaceStat(activity: ActivityInterface, type: string): boolean {
-  if (isHorizontalSpeedSummary(type) && !validHorizontalSpeed(activity.getStat<number>(type)?.getValue())) return false;
+/** Resolve eligible single-leg pace and units from current parents while
+ * preserving independent and genuinely detached summaries. */
+export function singleEventSpeedStat(activity: ActivityInterface, stat: DataInterface): DataInterface | undefined {
+  const type = stat.getType();
 
-  if (!isGeneratedStat(activity, type)) return true;
-  const base = movementSummaryConversion(type)?.source ?? type;
-  const scope = eventPaceScope(base);
+  if (isHorizontalSpeedSummary(type) && !validHorizontalSpeed(activity.getStat<number>(type)?.getValue())) return;
 
-  if (isHorizontalSpeedSummary(base)) {
-    const source = activity.getStat<number>(base);
+  if (!isGeneratedStat(activity, type)) return stat;
+  const conversion = movementSummaryConversion(type), parent = conversion?.source ?? type;
+  const scope = eventPaceScope(parent), speed = isHorizontalSpeedSummary(parent);
 
-    if (!validHorizontalSpeed(activity.getStat<number>(type)?.getValue()) || source && !validHorizontalSpeed(source.getValue())) return false;
-  }
+  if (scope === undefined && !speed) return stat;
 
-  if (hasInvalidSpeedDerivedSource(activity, base)) return false;
+  if (scope !== undefined && !eventPaceScopeMatches([activity.type], scope)) return;
 
-  if (scope !== undefined) {
-    const value = activity.getStat<number>(type)?.getValue();
+  if (activity.type === ActivityTypes.Transition && SPEED_SUMMARY_POLICIES.some(policy => policy.sourceTypes.includes(DataGradeAdjustedSpeed.type) && streamSummaryTargets(policy).includes(parent))) return;
+  const generatedParent = !conversion || isGeneratedStat(activity, parent);
 
-    if (value === undefined || !(value >= 0)) return false;
-  }
+  if (scope !== undefined && generatedParent && hasInvalidSpeedDerivedSource(activity, parent)) return;
+  const pace = scope !== undefined && generatedParent ? createActivitySpeedDerivedStat(activity, parent) : undefined;
+  let value = activity.getStat<number>(type)?.getValue();
 
-  if (activity.type === ActivityTypes.Transition && SPEED_SUMMARY_POLICIES.some(policy => policy.sourceTypes.includes(DataGradeAdjustedSpeed.type) && streamSummaryTargets(policy).includes(base))) return false;
+  if (conversion) {
+    const source = pace ?? activity.getStat<number>(parent);
 
-  return scope === undefined || eventPaceScopeMatches([activity.type], scope);
+    if (source) {
+      const current = source.getValue();
+
+      if (speed ? !validHorizontalSpeed(current) : !(current >= 0)) return;
+      value = conversion.convert(current);
+    }
+  } else if (pace) value = pace.getValue();
+
+  if (value === undefined || (speed ? !validHorizontalSpeed(value) : !(value >= 0))) return;
+
+  if (Object.is(value, stat.getValue())) return stat;
+
+  return !conversion && pace ? pace : DynamicDataLoader.getDataInstanceFromDataType(type, value);
 }
 
 function reportedPaceGroup(activity: ActivityInterface, scope: EventPaceScope): string | undefined {

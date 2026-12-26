@@ -22,7 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventRates, aggregateEventSpeed, eligibleEventRateStat, eligibleSingleEventPaceStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
+import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventRates, aggregateEventSpeed, eligibleEventRateStat, singleEventSpeedStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
@@ -1327,8 +1327,16 @@ export class ActivityUtilities {
     if (activities.length === 1) {
       const child = activities[0];
 
-      const single = Array.from(childSummaries.get(child)!.values()).filter(stat =>
-        stat.getType() !== DataDurabilityEvidence.type && stat.getType() !== DataThreeDimensionalStrainEvidence.type && eligibleEventRateStat(child, stat.getType()) && eligibleSingleEventPaceStat(child, stat.getType()));
+      const single: DataInterface[] = [];
+
+      for (const stat of childSummaries.get(child)!.values()) {
+        const type = stat.getType();
+
+        if (type === DataDurabilityEvidence.type || type === DataThreeDimensionalStrainEvidence.type || !eligibleEventRateStat(child, type)) continue;
+        const projected = singleEventSpeedStat(child, stat);
+
+        if (projected) single.push(projected);
+      }
 
       if (isGeneratedStat(child, DataPowerWattsPerKg.type)) {
         const index = single.findIndex(stat => stat.getType() === DataPowerWattsPerKg.type);

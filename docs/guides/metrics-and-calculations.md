@@ -1609,7 +1609,7 @@ SWOLF uses `Average Stroke Rate`; the naming change does not alter the calculati
 8) Event-level aggregation behavior
 
 - Single-activity event: owns independent copies of activity statistics. Editing a held event statistic does not modify the activity, and editing a held activity statistic does not change event ownership. In-place edits to the event’s activity-type or device-name lists retain independent authority on later regeneration.
-  - Single-child ordinary pace and its mile units remain eligible regardless of the recommended display type. Grade-adjusted pace follows the activity conversion. Swimming pace requires swimming evidence, and generated units follow the authoritative event parent. Negative or nonfinite speed summaries remain stored when supplied, but cannot provide calculated pace or speed units. A withdrawn speed cannot participate in refreshed grade-adjusted pace.
+  - Single-child ordinary pace and its mile units remain eligible regardless of the recommended display type. Grade-adjusted pace follows the activity conversion. Swimming pace requires swimming evidence, and generated units follow the authoritative event parent. Negative or nonfinite speed summaries remain stored when supplied, but cannot provide calculated pace or speed units. A withdrawn speed cannot participate in refreshed grade-adjusted pace. Event-only regeneration projects current child speed summaries into generated pace and unit fields without changing the child, while detached summaries and independent child or event pace fields retain their authority.
 - Multi-activity event:
   - Sums duration, pause, distance, ascent, descent, energy; generated distance requires complete nonnegative leg totals.
   - Aggregates zone durations by summation.

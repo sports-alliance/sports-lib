@@ -323,7 +323,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, retainsMovementOutput, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile } from './stream-summary-policies';
 import { altitudeSummaryWithin, nativeAltitudeProfile, type NativeAltitudeProfile } from './native-altitude';
@@ -1057,6 +1057,7 @@ export class ActivityUtilities {
       return withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () =>
         trackActivityGeneration(activity, () => this.generateMissingStreamsAndStatsForActivityInternal(activity), () => {
           timerSupport = prepareTimerCalculation(activity);
+          requirePendingPowerBalanceInputs(activity);
           normalizeActivityMetricSemanticsForActivity(activity);
         })));
     });
@@ -4191,9 +4192,6 @@ export class ActivityUtilities {
     }
 
     const retainedBalance = currentPowerBalanceSource(activity);
-
-    if (retainedBalance && !generatedPowerBalanceSummaryTypes(activity).length && !activity.hasStreamData(retainedBalance))
-      throw new RangeError(`Recalculating balance requires the original ${retainedBalance} recording`);
 
     const balanceSource = this.addLeftRightBalanceStatsFromStreams(activity, DataPowerBalanceLeft, DataPowerBalanceRight, streamType =>
       powerBalanceAverage(activity, activity.getStream(streamType)), true

@@ -505,3 +505,28 @@ it('rejects a declared omitted balance input that is present in the original doc
   selected.recording.calculationState.powerBalanceOmittedInput = { ...omission, end: 6000 };
   expect(() => EventImporterJSON.getActivityFromJSON(selected)).toThrow('Invalid native omitted power balance input');
 });
+
+it.each(['pause', 'invalidate'])('checks an omitted fallback before recalculating a complete pending %s edit', edit => {
+  const a = switchingBalanceActivity();
+  const left = a.getStream(DataPowerBalanceLeft.type);
+
+  if (!isNativeStream(left)) throw new Error('Expected native balance recording');
+
+  if (edit === 'pause') a.setAllEvents([new DataStopEvent(1.5), new DataStartEvent(2.5)]);
+  else left.updateSample?.(left.getSamples()[0].id, null);
+  const selected = reopen(a, new ActivityParsingOptions({ streams: { includeTypes: [DataPowerBalanceLeft.type, 'Cadence'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const before = selected.toJSON(), retained = selected.getStream(DataPowerBalanceLeft.type);
+  expect(before.recording?.calculationState?.powerBalanceOmittedInput?.type).toBe(DataPowerBalanceRight.type);
+  expect(() => selected.recalculate()).toThrow('original Power Balance Right');
+  expect(selected.toJSON()).toEqual(before);
+  expect(selected.getStream(DataPowerBalanceLeft.type)).toBe(retained);
+  expect(() => ActivityUtilities.generateMissingStreamsAndStatsForActivity(selected)).toThrow('original Power Balance Right');
+  expect(selected.toJSON()).toEqual(before);
+  a.recalculate();
+  expect(a.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
+  selected.editAndRecalculate(() => selected.addStream(new Stream(DataPowerBalanceRight.type, [40, 40, 40, 40, 40])));
+  expect(selected.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
+  expect(selected.toJSON().recording?.calculationState?.powerBalanceOmittedInput).toBeUndefined();
+});

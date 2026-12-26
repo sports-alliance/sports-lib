@@ -429,6 +429,21 @@ function powerBalanceRecordingEdit(activity: ActivityInterface, changed: Readonl
   return { source: next, retain };
 }
 
+/** A pending percentage pair needs its actual source and any competing input
+ * that could now supply the result. Check before generating other outputs. */
+export function requirePendingPowerBalanceInputs(activity: ActivityInterface): void {
+  const source = currentPowerBalanceSource(activity);
+
+  if (!source || generatedPowerBalanceSummaryTypes(activity).length) return;
+
+  if (!activity.hasStreamData(source)) throw new RangeError(`Recalculating balance requires the original ${source} recording`);
+  const omitted = omittedPowerBalanceInput(activity);
+
+  // Effective timer changes have already reconsidered the preferred source.
+  // Selection during a pending edit can still hide a needed fallback.
+  if (omitted) reconsiderPowerBalanceSource(activity, source, omitted, false);
+}
+
 /** Reproducing an altitude profile requires its retained summary source. */
 export function unavailableAltitudeSummarySource(activity: ActivityInterface): string | undefined {
   const source = states.get(activity)?.altitudeSummarySource;

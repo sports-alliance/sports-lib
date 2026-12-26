@@ -1265,6 +1265,21 @@ it('binds ordinary distance and retained alternate movement to their encoded obs
     expect(retained.recording.calculationState.counterMovement.inputs.map((input: { type: string }) => input.type)).toContain(type);
     expect(() => EventImporterJSON.getActivityFromJSON(retained)).not.toThrow();
     retained.streams.find((stream: { type: string }) => stream.type === type).data[0] = 100;
+
+    if (type === DataSpeed.type) {
+      expect(() => EventImporterJSON.getActivityFromJSON(retained)).toThrow('Native speed aggregation does not match the original recording support');
+      const contextIndex = retained.streams.findIndex((stream: { role?: string }) => stream.role === 'source-context');
+      const context = retained.streams[contextIndex].sourceContext;
+      const evidence = context.calculationEvidence;
+      const aggregations = evidence.aggregations.filter((item: { family: string }) => item.family !== DataSpeedAvg.type);
+
+      // The counter association must reject the same tampering even without the new speed proof.
+      if (aggregations.length || evidence.powerCapacityWitness) context.calculationEvidence = { ...evidence, aggregations };
+      else delete context.calculationEvidence;
+
+      if (!Object.keys(context).length) retained.streams.splice(contextIndex, 1);
+    }
+
     expect(() => EventImporterJSON.getActivityFromJSON(retained)).toThrow('counter movement association');
   }
 });

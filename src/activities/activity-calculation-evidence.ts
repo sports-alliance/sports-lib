@@ -1,3 +1,4 @@
+import { DataSpeed } from '../data/data.speed';
 import { compareExactDecimals, exactDecimal, MAX_JSON_STREAM_VALUES, shiftRecordingTime } from '../streams/recording-clock';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
@@ -27,7 +28,7 @@ import { generatedStrokeRateSource, isGeneratedStat } from '../stats/generated-s
 import type { DataPowerCurvePoint } from '../data/data.power-curve';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 import { rangesWithinRecordingSupport } from '../events/utilities/native-measurement-support';
-import { NATIVE_MEAN_SUMMARY_POLICIES } from '../events/utilities/stream-summary-policies';
+import { NATIVE_MEAN_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES } from '../events/utilities/stream-summary-policies';
 import type { ExactShortPowerAnchors } from '../events/utilities/power-capacity-proof';
 import { validRange, requireRecordingRevision } from './activity-evidence-validation';
 import { calculatePowerCapacityWitness, copyWitness, nativePowerCapacityCurve, replaceCapacityCurve, validateWitnessAssociation, type NativePowerCapacityWitness } from './activity-power-capacity-evidence';
@@ -166,6 +167,14 @@ function generatedPowerAggregation(item: NativeAggregationEvidence): boolean {
 
 function generatedMeanPolicy(item: NativeAggregationEvidence) {
   return validCalculatedAggregation(item) ? NATIVE_MEAN_SUMMARY_POLICIES.find(policy => policy.avg?.target.type === item.family) : undefined;
+}
+
+function nativeMeanLabel(policy: NonNullable<ReturnType<typeof generatedMeanPolicy>>): string {
+  if (policy.nativeWeighting === 'midpoint') return 'environmental';
+
+  if (SPEED_SUMMARY_POLICIES.includes(policy)) return 'speed';
+
+  return 'rate';
 }
 
 function generatedHeartRateAggregation(item: NativeAggregationEvidence): boolean {
@@ -310,7 +319,7 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
 
   for (const { item, policy } of measured) {
     const environmental = policy.nativeWeighting === 'midpoint', rounded = policy.avg?.transform === Math.round;
-    const label = environmental ? 'environmental' : 'rate';
+    const label = nativeMeanLabel(policy);
     const integral = { numerator: item.numerator!, denominator: item.denominator!, exact: item.exact };
 
     if (item.weighting === 'measurement-integral') {
@@ -326,7 +335,7 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
     let summary;
 
     if (isNativeStream(stream) && hasNativeRecording(stream)) {
-      const timing = nativeMeasurementTiming(activity, stream, timer.active, undefined, policy.nativeWeighting, false, new Set(timer.endpoints), bounds);
+      const timing = nativeMeasurementTiming(activity, stream, timer.active, stream.type === DataSpeed.type ? value => value >= 0 : undefined, policy.nativeWeighting, false, new Set(timer.endpoints), bounds);
 
       if (stream.type === DataCadence.type || stream.type === DataStrokeRate.type) preparedRateTimings?.set(stream.type, timing);
 
@@ -411,9 +420,9 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
 
     if (strokeSource && strokeSource !== source) throw new RangeError('Conflicting native stroke-rate mean source');
 
-    if (!weights.includes(weighting) || meanPolicy.avg?.isValueValid && !positive || weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES ||
+    if (!weights.includes(weighting) || meanPolicy.avg?.isValueValid && !positive || SPEED_SUMMARY_POLICIES.includes(meanPolicy) && numerator! < 0 || weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES ||
       recordings.length !== 1 || source !== meanPolicy.sourceTypes[0] && !canonicalStrokeSource || support !== undefined)
-      throw new RangeError(`Invalid native ${environmental ? 'environmental' : 'rate'} aggregation support`);
+      throw new RangeError(`Invalid native ${nativeMeanLabel(meanPolicy)} aggregation support`);
   }
 
   if (generatedPowerAggregation(item)) {
@@ -614,12 +623,13 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
     const evidence = !transform && +target.startDate === +source.startDate ? sourceEvidence : undefined;
     let aggregations = evidence?.aggregations, witness = evidence?.powerCapacityWitness;
 
-    // A transfer copies the recordings, not the donor's generated rate stats.
+    // A transfer copies recordings without the donor's generated speed or rate stats.
     // The receiver may normalize a retained cadence recording as stroke rate.
-    const calculatedRate = (item: NativeAggregationEvidence) => item.provenance === 'calculated' && (item.family === DataCadenceAvg.type || item.family === DataStrokeRateAvg.type);
+    const calculatedSpeedOrRate = (item: NativeAggregationEvidence) => item.provenance === 'calculated' && (item.family === DataCadenceAvg.type || item.family === DataStrokeRateAvg.type ||
+      SPEED_SUMMARY_POLICIES.some(policy => policy.avg?.target.type === item.family));
 
-    if (!clone && source !== target && aggregations?.some(calculatedRate))
-      aggregations = Object.freeze(aggregations.filter(item => !calculatedRate(item)));
+    if (!clone && source !== target && aggregations?.some(calculatedSpeedOrRate))
+      aggregations = Object.freeze(aggregations.filter(item => !calculatedSpeedOrRate(item)));
 
     if (!clone && (retainedWitness || witness?.exactSupport)) witness = retainedWitness;
     let retained = evidence;

@@ -1,3 +1,7 @@
+import { independentEventSpeedPaces, eventPaceScope } from '../../stats/speed-derived-stats';
+import { movementSummaryConversion, movementSummaryFields } from '../../activities/activity-movement-families';
+import { DynamicDataLoader } from '../../data/data.store';
+import { DataSpeed } from '../../data/data.speed';
 import { cloneActivity } from '../../activities/activity-lifecycle';
 import { EventInterface } from '../event.interface';
 import { ActivityInterface } from '../../activities/activity.interface';
@@ -109,6 +113,22 @@ export class EventUtilities {
     addSummary(new DataActivityTypes(activityTypes));
     addSummary(new DataDeviceNames(activities.map(activity => activity.creator.name)));
     ActivityUtilities.getSummaryStatsForActivities(activities).forEach(stat => addSummary(stat, single));
+    independentEventSpeedPaces(event, activityTypes).forEach(stat => {
+      const type = stat.getType();
+
+      if (!single || !activities[0].getStat(type) || isGeneratedStat(activities[0], type)) addSummary(stat);
+    });
+
+    // Convert units from the actual authoritative or refreshed pace field.
+    for (const type of movementSummaryFields(DataSpeed.type)) {
+      const rule = movementSummaryConversion(type);
+
+      if (!rule || eventPaceScope(rule.source) === undefined || single && activities[0].getStat(type) && !isGeneratedStat(activities[0], type)) continue;
+      const source = event.getStat<number>(rule.source);
+
+      if (source && (refreshed.has(rule.source) || !isGeneratedStat(event, rule.source)))
+        addSummary(DynamicDataLoader.getDataInstanceFromDataType(type, rule.convert(source.getValue())));
+    }
 
     if (single) {
       candidateCurve = activities[0].powerCurve;

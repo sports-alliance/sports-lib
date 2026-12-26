@@ -12,7 +12,7 @@ import { recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivi
 import { setRecordingTimeline, restoreRowRecordingBounds, restoreAppliedDateWindow } from '../../../../activities/activity-recording-timeline';
 import { appliedRecordingWindow } from '../../../../activities/active-recording-timeline';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
-import { restoreGeneratedStatTypes } from '../../../../stats/generated-stat-ownership';
+import { restoreGeneratedStatTypes, withGeneratedStats } from '../../../../stats/generated-stat-ownership';
 import { restoreImportedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
 import { nativeReconstructionOrder, restoreRebuildableStreams, restoreUnitConversionParents, settleRebuiltUnitChanges } from '../../../../activities/activity-json-derived';
 import { restoreImportedFillTimes, withRestoredSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
@@ -73,7 +73,7 @@ import { DataPowerCurve, type DataPowerCurvePoint } from '../../../../data/data.
 import { DataActivityTypes } from '../../../../data/data.activity-types';
 import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
-import { hydrateMissingSpeedDerivedStats } from '../../../../stats/speed-derived-stats';
+import { eligibleEventPaceDerivation, hydrateMissingSpeedDerivedStats } from '../../../../stats/speed-derived-stats';
 
 interface NativeStreamHydration { revisions: Map<string, number>; context?: StreamJSONInterface['sourceContext'] }
 
@@ -101,7 +101,7 @@ export class EventImporterJSON {
       json.isMerge || false
     );
 
-    this.addStatsFromJSON(event, json.stats || {}, native);
+    this.addStatsFromJSON(event, json.stats || {}, native, false);
 
     if (native) restoreNativeNonFiniteStats(event, json);
     this.restoreCurve(event, json.powerCurve, native, json.powerCurveShared);
@@ -110,6 +110,13 @@ export class EventImporterJSON {
     });
     const activities = event.getActivities();
     const activityTypes = activities.map(activity => activity.type);
+
+    if (!native) {
+      const stored = event.getStat<unknown>(DataActivityTypes.type)?.getValue();
+      const types = activityTypes.length ? activityTypes : Array.isArray(stored) ? stored : [];
+
+      withGeneratedStats([event], () => hydrateMissingSpeedDerivedStats(event, false, type => eligibleEventPaceDerivation(types, type)));
+    }
 
     if (native && json.generatedStatTypes) restoreGeneratedStatTypes(event, json.generatedStatTypes.filter(type => !!event.getStat(type)));
     normalizeActivityMetricSemanticsForStats(event, activityTypes);
@@ -229,7 +236,8 @@ export class EventImporterJSON {
   private static addStatsFromJSON(
     target: StatsClassInterface,
     stats: DataJSONInterface = {},
-    native = false
+    native = false,
+    deriveSpeed = true
   ): void {
     // Older exports stringify infinite pace as null. Filter before alias canonicalization
     // so an invalid canonical entry cannot hide a valid legacy value.
@@ -242,7 +250,7 @@ export class EventImporterJSON {
       target.addStat(DynamicDataLoader.getDataInstanceFromDataType(canonicalType, entry.value));
     });
 
-    if (!native) hydrateMissingSpeedDerivedStats(target);
+    if (!native && deriveSpeed) withGeneratedStats([target], () => hydrateMissingSpeedDerivedStats(target));
   }
 
   static getStreamFromJSON(json: StreamJSONInterface): StreamInterface {

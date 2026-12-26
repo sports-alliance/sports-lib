@@ -16,7 +16,7 @@ import { DataGroundContactTime } from '../data/data.ground-contact-time';
 import { DataGroundContactTimeBalanceLeft } from '../data/data-ground-contact-time-balance-left';
 import { DataGroundContactTimeBalanceRight } from '../data/data-ground-contact-time-balance-right';
 import type { EventJSONInterface } from './event.json.interface';
-import { createSpeedDerivedStat, SPEED_DERIVED_STAT_TYPES } from '../stats/speed-derived-stats';
+import { createSpeedDerivedStat, eligibleEventPaceDerivation, SPEED_DERIVED_STAT_TYPES } from '../stats/speed-derived-stats';
 
 /** Native event JSON with optional child activities, suitable for separately persisted summaries. */
 export interface EventSummaryJSONInterface extends Omit<EventJSONInterface, 'activities'> {
@@ -73,6 +73,7 @@ export class EventSummary {
   private readonly rawStats = new Map<string, DataJSONValue>();
   private readonly stats = new Map<string, DataInterface<unknown>>();
   private readonly activityTypes: string[];
+  private readonly semanticActivityTypes: string[];
 
   private constructor(json: EventSummaryJSONInterface) {
     this.id = json.id || null;
@@ -108,9 +109,10 @@ export class EventSummary {
         ) ?? ActivityTypes.unknown
     );
     this.activityTypes = Array.isArray(storedTypes) ? (storedTypes.slice() as string[]) : embeddedTypes;
+    this.semanticActivityTypes = embeddedTypes.length ? embeddedTypes : this.activityTypes;
     normalizeActivityMetricSemanticsForJSONStats(
       this.rawStats,
-      embeddedTypes.length ? embeddedTypes : this.activityTypes,
+      this.semanticActivityTypes,
       Array.isArray(json.generatedStatTypes) ? new Set(json.generatedStatTypes) : undefined
     );
   }
@@ -140,9 +142,11 @@ export class EventSummary {
     type = LEGACY_INSTANCE_TYPES.get(type) || type;
     const cached = this.stats.get(type);
     if (cached) return cached as DataInterface<TValue>;
-    const stat = this.rawStats.has(type)
-      ? DynamicDataLoader.getDataInstanceFromDataType(type, copyValue(this.rawStats.get(type)!))
-      : createSpeedDerivedStat(this, type);
+    let stat: DataInterface | undefined;
+
+    if (this.rawStats.has(type)) stat = DynamicDataLoader.getDataInstanceFromDataType(type, copyValue(this.rawStats.get(type)!));
+    else if (eligibleEventPaceDerivation(this.semanticActivityTypes, type)) stat = createSpeedDerivedStat(this, type);
+
     if (!stat) return undefined;
     this.stats.set(type, stat);
     return stat as DataInterface<TValue>;

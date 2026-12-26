@@ -1,3 +1,5 @@
+import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from '../activities/activity.types';
+import { compatibleActivityMeasurementGroup } from '../activities/activity.metric-semantics';
 import { DataGradeAdjustedPaceAvg } from '../data/data.grade-adjusted-pace-avg';
 import { DataGradeAdjustedPaceMax } from '../data/data.grade-adjusted-pace-max';
 import { DataGradeAdjustedPaceMin } from '../data/data.grade-adjusted-pace-min';
@@ -24,7 +26,10 @@ type NumericDataConstructor = {
   new (value: number): DataInterface<number>;
 };
 
+export type EventPaceScope = 'ground' | 'swimming' | 'grade';
+
 type SpeedDerivedStatRule = {
+  readonly eventScope: EventPaceScope;
   readonly sourceType: string;
   readonly target: NumericDataConstructor;
   readonly convert: (speed: number) => number;
@@ -36,16 +41,19 @@ const SPEED_DERIVED_STAT_RULES: readonly SpeedDerivedStatRule[] = [
   {
     sourceType: DataSpeedMin.type,
     target: DataPaceMax,
+    eventScope: 'ground',
     convert: convertSpeedToPace
   },
   {
     sourceType: DataSpeedMax.type,
     target: DataPaceMin,
+    eventScope: 'ground',
     convert: convertSpeedToPace
   },
   {
     sourceType: DataSpeedAvg.type,
     target: DataPaceAvg,
+    eventScope: 'ground',
     convert: convertSpeedToPace
   },
   {
@@ -53,6 +61,7 @@ const SPEED_DERIVED_STAT_RULES: readonly SpeedDerivedStatRule[] = [
     relatedSourceType: DataSpeedMin.type,
     combineSourceValues: Math.min,
     target: DataGradeAdjustedPaceMax,
+    eventScope: 'grade',
     convert: convertSpeedToPace
   },
   {
@@ -60,6 +69,7 @@ const SPEED_DERIVED_STAT_RULES: readonly SpeedDerivedStatRule[] = [
     relatedSourceType: DataSpeedMax.type,
     combineSourceValues: Math.max,
     target: DataGradeAdjustedPaceMin,
+    eventScope: 'grade',
     convert: convertSpeedToPace
   },
   {
@@ -67,21 +77,25 @@ const SPEED_DERIVED_STAT_RULES: readonly SpeedDerivedStatRule[] = [
     relatedSourceType: DataSpeedAvg.type,
     combineSourceValues: Math.max,
     target: DataGradeAdjustedPaceAvg,
+    eventScope: 'grade',
     convert: convertSpeedToPace
   },
   {
     sourceType: DataSpeedMin.type,
     target: DataSwimPaceMax,
+    eventScope: 'swimming',
     convert: convertSpeedToSwimPace
   },
   {
     sourceType: DataSpeedMax.type,
     target: DataSwimPaceMin,
+    eventScope: 'swimming',
     convert: convertSpeedToSwimPace
   },
   {
     sourceType: DataSpeedAvg.type,
     target: DataSwimPaceAvg,
+    eventScope: 'swimming',
     convert: convertSpeedToSwimPace
   }
 ];
@@ -89,6 +103,74 @@ const SPEED_DERIVED_STAT_RULES: readonly SpeedDerivedStatRule[] = [
 /** Package-internal targets available to lazy summary hydration. */
 export const SPEED_DERIVED_STAT_TYPES: readonly string[] = SPEED_DERIVED_STAT_RULES.map(rule => rule.target.type);
 const speedDerivedRulesByType = new Map(SPEED_DERIVED_STAT_RULES.map(rule => [rule.target.type, rule]));
+
+/** Event pace uses compatible sporting evidence, excluding transitions. */
+export function eventPaceGroup(activityType: ActivityTypes, scope: EventPaceScope): string | undefined {
+  if (activityType === ActivityTypes.Transition) return;
+
+  if (scope === 'swimming') return ActivityTypesHelper.getActivityGroupForActivityType(activityType) === ActivityTypeGroups.SwimmingGroup ? ActivityTypeGroups.SwimmingGroup : undefined;
+
+  if (scope === 'ground' && !ActivityTypesHelper.averageSpeedDerivedDataTypesToUseForActivityType(activityType).includes(DataPaceAvg.type)) return;
+
+  return compatibleActivityMeasurementGroup(activityType);
+}
+
+export function eventPaceScope(type: string): EventPaceScope | undefined {
+  return speedDerivedRulesByType.get(type)?.eventScope;
+}
+
+/** A whole-event speed cannot supply a pace from only part of its sport scope. */
+export function eventPaceScopeMatches(types: readonly unknown[], scope: EventPaceScope): boolean {
+  if (!types.length) return scope !== 'swimming';
+  const groups = new Set<string>();
+
+  for (const input of types) {
+    const activityType = ActivityTypesHelper.resolveActivityType(input);
+    const group = activityType === null ? undefined : eventPaceGroup(activityType, scope);
+
+    if (group === undefined) return false;
+    groups.add(group);
+  }
+
+  return groups.size === 1;
+}
+
+export function eligibleEventPaceDerivation(types: readonly unknown[], type: string): boolean {
+  const scope = eventPaceScope(type);
+
+  return scope !== undefined && eventPaceScopeMatches(types, scope);
+}
+
+/** Convert each aggregated speed field with the same unit and extremum
+ * direction registered for its corresponding pace. */
+export function eventPacesFromSpeed(scope: EventPaceScope, speedValue: (source: string) => number | null): DataInterface<number>[] {
+  const stats: DataInterface<number>[] = [];
+
+  for (const rule of SPEED_DERIVED_STAT_RULES) {
+    if (rule.eventScope !== scope) continue;
+    const speed = speedValue(rule.sourceType);
+
+    if (speed !== null && Number.isFinite(speed) && speed >= 0) stats.push(new rule.target(rule.convert(speed)));
+  }
+
+  return stats;
+}
+
+/** An independent event speed can supply a corresponding missing event pace
+ * only when every leg uses that same scope. The event uses the actual speed
+ * field; activity-level grade adjustment continues to use its existing rule. */
+export function independentEventSpeedPaces(target: StatsClassInterface, types: readonly unknown[]): DataInterface<number>[] {
+  const stats: DataInterface<number>[] = [];
+
+  for (const rule of SPEED_DERIVED_STAT_RULES) {
+    if (!eventPaceScopeMatches(types, rule.eventScope) || isGeneratedStat(target, rule.sourceType)) continue;
+    const speed = StatsUtilities.getFiniteStatValue(target, rule.sourceType);
+
+    if (speed !== null && speed >= 0) stats.push(new rule.target(rule.convert(speed)));
+  }
+
+  return stats;
+}
 
 /** Creates one missing derived summary using the same rules as eager JSON hydration. */
 export function createSpeedDerivedStat(
@@ -148,8 +230,9 @@ export function retireSpeedDerivedStats(target: StatsClassInterface, sourceType:
  * This is intentionally package-internal. Importers and model hydration paths use it to keep
  * activities, events, and laps consistent without exposing another public calculation API.
  */
-export function hydrateMissingSpeedDerivedStats(target: StatsClassInterface, refreshGenerated = false): void {
+export function hydrateMissingSpeedDerivedStats(target: StatsClassInterface, refreshGenerated = false, eligible?: (type: string) => boolean): void {
   for (const rule of SPEED_DERIVED_STAT_RULES) {
+    if (eligible && !eligible(rule.target.type)) continue;
     const current = target.getStat(rule.target.type);
 
     if (current && (!refreshGenerated || !isGeneratedStat(target, rule.target.type))) continue;

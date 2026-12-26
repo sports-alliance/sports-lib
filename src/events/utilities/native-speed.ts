@@ -15,7 +15,7 @@ import { hasNativeRecording, isNativeStream } from '../../streams/stream-views';
 import { firstOverlappingSegment } from './native-measurement-support';
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { activeRecordingDurationMs } from '../../activities/active-recording-timeline';
-import { nativeExtremaWithin, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
+import { nativeExtremaWithin, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
 
 export interface NativeSpeedRecording {
   timing: NativeMeasurementTiming;
@@ -33,10 +33,12 @@ export function nativeSpeedRecording(activity: ActivityInterface, active?: reado
   return { timing, bounds: recordingTimeline(activity) };
 }
 
-export function nativeSpeedSummary(speed: NativeSpeedRecording, range = speed.bounds) {
-  const summary = nativeIntervalSummary(speed.timing.intervals, range);
+export function nativeSpeedSummary(speed: NativeSpeedRecording, range = speed.bounds, retainIntegral = false) {
+  const summary = nativeIntervalSummary(speed.timing.intervals, range, undefined, false, retainIntegral);
+  const aggregation = retainIntegral ? nativeForwardAggregation(summary, false) : undefined;
 
-  return { average: summary.average, extrema: speed.timing.lengthDerived ? summary.extrema : nativeExtremaWithin(speed.timing, speed.bounds, range, value => value >= 0) };
+  return { average: summary.average, extrema: speed.timing.lengthDerived ? summary.extrema : nativeExtremaWithin(speed.timing, speed.bounds, range, value => value >= 0),
+    ...(aggregation && { aggregation }) };
 }
 
 /** Supported moving time from the same native horizontal-speed intervals. */

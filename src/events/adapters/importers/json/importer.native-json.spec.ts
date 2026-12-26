@@ -356,8 +356,10 @@ it('preserves generated event pace ownership after reopening and editing a merge
   const reopened = SportsLib.importFromJSON(JSON.parse(JSON.stringify(merged)));
   merged.getFirstActivity().editAndRecalculate!(() => merged.getFirstActivity().getStream('Speed').setData([4, 4, 4, 4, 4]));
   reopened.getFirstActivity().editAndRecalculate!(() => reopened.getFirstActivity().getStream('Speed').setData([4, 4, 4, 4, 4]));
-  expect(merged.getStat('Average Pace')?.getValue()).toBe(375);
-  expect(reopened.getStat('Average Pace')?.getValue()).toBe(375);
+  expect(merged.getStat('Average Speed')?.getValue()).toBe(3);
+  expect(reopened.getStat('Average Speed')?.getValue()).toBe(3);
+  expect(merged.getStat('Average Pace')?.getValue()).toBe(1000 / 3);
+  expect(reopened.getStat('Average Pace')?.getValue()).toBe(1000 / 3);
 });
 
 it('reports rider-position loss even when no stream measurements exist', () => {

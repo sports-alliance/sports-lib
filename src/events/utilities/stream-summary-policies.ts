@@ -235,14 +235,15 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     avgTransform: Math.round,
     nativeWeighting: 'forward'
   }),
-  family('speed', [DataSpeed.type], DataSpeedMin, DataSpeedMax, DataSpeedAvg),
+  family('speed', [DataSpeed.type], DataSpeedMin, DataSpeedMax, DataSpeedAvg, { nativeWeighting: 'forward' }),
   family('effort-pace', [DataEffortPace.type], DataEffortPaceMin, DataEffortPaceMax, DataEffortPaceAvg, { nativeWeighting: 'observations' }),
   family(
     'grade-adjusted-speed',
     [DataGradeAdjustedSpeed.type],
     DataGradeAdjustedSpeedMin,
     DataGradeAdjustedSpeedMax,
-    DataGradeAdjustedSpeedAvg
+    DataGradeAdjustedSpeedAvg,
+    { nativeWeighting: 'forward' }
   ),
   family('grade', [DataGradeSmooth.type, DataGrade.type], DataGradeMin, DataGradeMax, DataGradeAvg, {
     isActivityTypeEligible: excludesTerrainSummary
@@ -335,12 +336,13 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
   )
 ];
 
-const nativeSummaryFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting);
+/** Horizontal and grade-adjusted speed already have specialized movement preparation and edit ownership. */
+export const SPEED_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.sourceTypes.includes(DataSpeed.type) || policy.sourceTypes.includes(DataGradeAdjustedSpeed.type));
+const nativeSummaryFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting && !SPEED_SUMMARY_POLICIES.includes(policy));
 
-/** The measurement families using the established symmetric environmental clock. */
-export const NATIVE_MEAN_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'midpoint' || policy.nativeWeighting === 'forward');
-export const ENVIRONMENTAL_SUMMARY_POLICIES = NATIVE_MEAN_SUMMARY_POLICIES.filter(policy => policy.nativeWeighting === 'midpoint');
-export const RATE_SUMMARY_POLICIES = NATIVE_MEAN_SUMMARY_POLICIES.filter(policy => policy.nativeWeighting === 'forward');
+export const NATIVE_MEAN_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting === 'midpoint' || policy.nativeWeighting === 'forward');
+export const ENVIRONMENTAL_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'midpoint');
+export const RATE_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'forward');
 
 export function streamSummaryTargets(policy: StreamSummaryFamilyPolicy, includeActivity = true): string[] {
   return [...[policy.min, policy.max, policy.avg].flatMap(field => field ? [field.target.type] : []),

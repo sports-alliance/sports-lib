@@ -22,7 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventRates, eligibleEventRateStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
+import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventRates, aggregateEventSpeed, eligibleEventRateStat, eligibleSingleEventPaceStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
@@ -81,7 +81,6 @@ import {
   DataSpeedMaxMilesPerHour
 } from '../../data/data.speed-max';
 import {
-  DataSpeedMin,
   DataSpeedMinFeetPerMinute,
   DataSpeedMinFeetPerSecond,
   DataSpeedMinKilometersPerHour,
@@ -137,10 +136,10 @@ import { DataPause } from '../../data/data.pause';
 import { DataAscent } from '../../data/data.ascent';
 import { DataDescent } from '../../data/data.descent';
 import { GeoLibAdapter } from '../../geodesy/adapters/geolib.adapter';
-import { DataPaceMax, DataPaceMaxMinutesPerMile } from '../../data/data.pace-max';
+import { DataPaceMaxMinutesPerMile } from '../../data/data.pace-max';
 import { DataPace } from '../../data/data.pace';
-import { DataPaceMin, DataPaceMinMinutesPerMile } from '../../data/data.pace-min';
-import { DataPaceAvg, DataPaceAvgMinutesPerMile } from '../../data/data.pace-avg';
+import { DataPaceMinMinutesPerMile } from '../../data/data.pace-min';
+import { DataPaceAvgMinutesPerMile } from '../../data/data.pace-avg';
 import { DataEffortPaceAvg, DataEffortPaceAvgMinutesPerMile } from '../../data/data.effort-pace-avg';
 import { DataEffortPaceMin, DataEffortPaceMinMinutesPerMile } from '../../data/data.effort-pace-min';
 import { DataEffortPaceMax, DataEffortPaceMaxMinutesPerMile } from '../../data/data.effort-pace-max';
@@ -172,10 +171,10 @@ import { canDeriveStreamType, getStreamDerivationRule, powerBalanceSides } from 
 import { DataEnergy } from '../../data/data.energy';
 import { DataStartAltitude } from '../../data/data.start-altitude';
 import { DataEndAltitude } from '../../data/data.end-altitude';
-import { DataSwimPaceMax, DataSwimPaceMaxMinutesPer100Yard } from '../../data/data.swim-pace-max';
+import { DataSwimPaceMaxMinutesPer100Yard } from '../../data/data.swim-pace-max';
 import { DataSwimPace } from '../../data/data.swim-pace';
-import { DataSwimPaceMin, DataSwimPaceMinMinutesPer100Yard } from '../../data/data.swim-pace-min';
-import { DataSwimPaceAvg, DataSwimPaceAvgMinutesPer100Yard } from '../../data/data.swim-pace-avg';
+import { DataSwimPaceMinMinutesPer100Yard } from '../../data/data.swim-pace-min';
+import { DataSwimPaceAvgMinutesPer100Yard } from '../../data/data.swim-pace-avg';
 import { DataFeeling } from '../../data/data.feeling';
 import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
 import { DataCriticalPower } from '../../data/data.critical-power';
@@ -249,7 +248,6 @@ import { DynamicDataLoader } from '../../data/data.store';
 import { DataStartPosition } from '../../data/data.start-position';
 import { DataEndPosition } from '../../data/data.end-position';
 import {
-  DataGradeAdjustedSpeedAvg,
   DataGradeAdjustedSpeedAvgFeetPerMinute,
   DataGradeAdjustedSpeedAvgFeetPerSecond,
   DataGradeAdjustedSpeedAvgKilometersPerHour,
@@ -258,13 +256,11 @@ import {
   DataGradeAdjustedSpeedAvgMilesPerHour
 } from '../../data/data.grade-adjusted-speed-avg';
 import {
-  DataGradeAdjustedPaceAvg,
   DataGradeAdjustedPaceAvgMinutesPerMile
 } from '../../data/data.grade-adjusted-pace-avg';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
 import { DataGradeAdjustedPace } from '../../data/data.grade-adjusted-pace';
 import {
-  DataGradeAdjustedSpeedMax,
   DataGradeAdjustedSpeedMaxFeetPerMinute,
   DataGradeAdjustedSpeedMaxFeetPerSecond,
   DataGradeAdjustedSpeedMaxKilometersPerHour,
@@ -273,7 +269,6 @@ import {
   DataGradeAdjustedSpeedMaxMilesPerHour
 } from '../../data/data.grade-adjusted-speed-max';
 import {
-  DataGradeAdjustedSpeedMin,
   DataGradeAdjustedSpeedMinFeetPerMinute,
   DataGradeAdjustedSpeedMinFeetPerSecond,
   DataGradeAdjustedSpeedMinKilometersPerHour,
@@ -282,11 +277,9 @@ import {
   DataGradeAdjustedSpeedMinMilesPerHour
 } from '../../data/data.grade-adjusted-speed-min';
 import {
-  DataGradeAdjustedPaceMax,
   DataGradeAdjustedPaceMaxMinutesPerMile
 } from '../../data/data.grade-adjusted-pace-max';
 import {
-  DataGradeAdjustedPaceMin,
   DataGradeAdjustedPaceMinMinutesPerMile
 } from '../../data/data.grade-adjusted-pace-min';
 import { DataGrade } from '../../data/data.grade';
@@ -1324,6 +1317,8 @@ export class ActivityUtilities {
    * Compatible non-overlapping native power and W/kg use supported measurement integrals; reported leg means
    * use valid timer estimates. Contradictory timing prevents a power mean. Native normalized power combines valid rolling-window evidence. Reported-only and mixed
    * normalized power use one value per leg. Absent watts do not contribute zeros.
+   * Horizontal speed uses supported measurement integrals or valid summary estimates; eligible pace fields
+   * derive from the corresponding sport-scoped speed, with stationary zero retained.
    */
   public static getSummaryStatsForActivities(activities: ActivityInterface[]): DataInterface[] {
     const stats: DataInterface[] = [];
@@ -1333,7 +1328,7 @@ export class ActivityUtilities {
       const child = activities[0];
 
       const single = Array.from(childSummaries.get(child)!.values()).filter(stat =>
-        stat.getType() !== DataDurabilityEvidence.type && stat.getType() !== DataThreeDimensionalStrainEvidence.type && eligibleEventRateStat(child, stat.getType()));
+        stat.getType() !== DataDurabilityEvidence.type && stat.getType() !== DataThreeDimensionalStrainEvidence.type && eligibleEventRateStat(child, stat.getType()) && eligibleSingleEventPaceStat(child, stat.getType()));
 
       if (isGeneratedStat(child, DataPowerWattsPerKg.type)) {
         const index = single.findIndex(stat => stat.getType() === DataPowerWattsPerKg.type);
@@ -1355,12 +1350,7 @@ export class ActivityUtilities {
     let descent = 0;
     let energy = 0;
     let pauseTime = 0;
-    let averageSpeed = 0;
-    let averageGradeAdjustedSpeed = 0;
-    let averagePace = 0;
     let averageEffortPace = 0;
-    let averageGradeAdjustedPace = 0;
-    let averageSwimPace = 0;
     let averageEVPE = 0;
     let hasAverageEVPE = false;
     let averageEHPE = 0;
@@ -1453,47 +1443,7 @@ export class ActivityUtilities {
 
     stats.push(...aggregateEventRates(activities, childSummaries));
 
-    // Avg Avg Speed
-    activities.forEach(activity => {
-      const activityAvgSpeed = activity.getStat(DataSpeedAvg.type);
-      if (activityAvgSpeed) {
-        // The below will fallback for 0
-        averageSpeed = averageSpeed
-          ? (averageSpeed + <number>activityAvgSpeed.getValue()) / 2
-          : <number>activityAvgSpeed.getValue();
-      }
-    });
-    if (averageSpeed) {
-      stats.push(new DataSpeedAvg(averageSpeed));
-    }
-
-    // Avg Avg Gap Speed
-    activities.forEach(activity => {
-      const activityAvgGradeAdjustedSpeed = activity.getStat(DataGradeAdjustedSpeedAvg.type);
-      if (activityAvgGradeAdjustedSpeed) {
-        // The below will fallback for 0
-        averageGradeAdjustedSpeed = averageGradeAdjustedSpeed
-          ? (averageGradeAdjustedSpeed + <number>activityAvgGradeAdjustedSpeed.getValue()) / 2
-          : <number>activityAvgGradeAdjustedSpeed.getValue();
-      }
-    });
-    if (averageGradeAdjustedSpeed) {
-      stats.push(new DataGradeAdjustedSpeedAvg(averageGradeAdjustedSpeed));
-    }
-
-    // Avg Avg Pace
-    activities.forEach(activity => {
-      const activityAvgPace = activity.getStat(DataPaceAvg.type);
-      if (activityAvgPace) {
-        // The below will fallback for 0
-        averagePace = averagePace
-          ? (averagePace + <number>activityAvgPace.getValue()) / 2
-          : <number>activityAvgPace.getValue();
-      }
-    });
-    if (averagePace) {
-      stats.push(new DataPaceAvg(averagePace));
-    }
+    stats.push(...aggregateEventSpeed(activities, childSummaries));
 
     // Avg Avg Effort Pace
     activities.forEach(activity => {
@@ -1507,34 +1457,6 @@ export class ActivityUtilities {
     });
     if (averageEffortPace) {
       stats.push(new DataEffortPaceAvg(averageEffortPace));
-    }
-
-    // Avg Avg GAP Pace
-    activities.forEach(activity => {
-      const activityAvgGradeAdjustedPace = activity.getStat(DataGradeAdjustedPaceAvg.type);
-      if (activityAvgGradeAdjustedPace) {
-        // The below will fallback for 0
-        averageGradeAdjustedPace = averageGradeAdjustedPace
-          ? (averageGradeAdjustedPace + <number>activityAvgGradeAdjustedPace.getValue()) / 2
-          : <number>activityAvgGradeAdjustedPace.getValue();
-      }
-    });
-    if (averageGradeAdjustedPace) {
-      stats.push(new DataGradeAdjustedPaceAvg(averageGradeAdjustedPace));
-    }
-
-    // Avg Avg SwimPace
-    activities.forEach(activity => {
-      const activityAvgSwimPace = activity.getStat(DataSwimPaceAvg.type);
-      if (activityAvgSwimPace) {
-        // The below will fallback for 0
-        averageSwimPace = averageSwimPace
-          ? (averageSwimPace + <number>activityAvgSwimPace.getValue()) / 2
-          : <number>activityAvgSwimPace.getValue();
-      }
-    });
-    if (averageSwimPace) {
-      stats.push(new DataSwimPaceAvg(averageSwimPace));
     }
 
     stats.push(...aggregateEventEnvironment(activities));
@@ -1778,31 +1700,6 @@ export class ActivityUtilities {
       stats.push(new DataPowerMin(minPower));
     }
 
-    // Max Speed
-    let maxSpeed = 0;
-    activities.forEach(activity => {
-      const activityMaxSpeed = activity.getStat(DataSpeedMax.type);
-      if (activityMaxSpeed) {
-        maxSpeed = Math.max(maxSpeed, <number>activityMaxSpeed.getValue());
-      }
-    });
-    if (maxSpeed) {
-      stats.push(new DataSpeedMax(maxSpeed));
-    }
-
-    // Min Speed
-    let minSpeed: number | null = null;
-    activities.forEach(activity => {
-      const activityMinSpeed = activity.getStat(DataSpeedMin.type);
-      if (activityMinSpeed) {
-        const val = <number>activityMinSpeed.getValue();
-        minSpeed = minSpeed === null ? val : Math.min(minSpeed, val);
-      }
-    });
-    if (minSpeed !== null) {
-      stats.push(new DataSpeedMin(minSpeed));
-    }
-
     // Max Altitude
     let maxAltitude = -Infinity;
     terrainSummaryActivities.forEach(activity => {
@@ -1948,39 +1845,13 @@ export class ActivityUtilities {
       stats.push(new DataVerticalRatioMin(minVerticalRatio));
     }
 
-    // Max Pace
-    let maxPace = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxPace = activity.getStat(DataPaceMax.type);
-      if (activityMaxPace) {
-        maxPace = Math.max(maxPace, <number>activityMaxPace.getValue());
-      }
-    });
-    if (maxPace !== -Infinity) {
-      stats.push(new DataPaceMax(maxPace));
-    }
-
-    // Min Pace
-    let minPace = Infinity;
-    activities.forEach(activity => {
-      const activityMinPace = activity.getStat(DataPaceMin.type);
-      if (activityMinPace) {
-        const value = Number(activityMinPace.getValue());
-        if (Number.isFinite(value)) {
-          minPace = Math.min(minPace, value);
-        }
-      }
-    });
-    if (minPace !== Infinity) {
-      stats.push(new DataPaceMin(minPace));
-    }
-
     // Max Effort Pace
     let maxEffortPace = -Infinity;
     activities.forEach(activity => {
-      const activityMaxEffortPace = activity.getStat(DataEffortPaceMax.type);
+      const activityMaxEffortPace = activity.getStat<number>(DataEffortPaceMax.type);
+
       if (activityMaxEffortPace) {
-        maxEffortPace = Math.max(maxEffortPace, <number>activityMaxEffortPace.getValue());
+        maxEffortPace = Math.max(maxEffortPace, activityMaxEffortPace.getValue());
       }
     });
     if (maxEffortPace !== -Infinity) {
@@ -1990,7 +1861,8 @@ export class ActivityUtilities {
     // Min Effort Pace
     let minEffortPace = Infinity;
     activities.forEach(activity => {
-      const activityMinEffortPace = activity.getStat(DataEffortPaceMin.type);
+      const activityMinEffortPace = activity.getStat<number>(DataEffortPaceMin.type);
+
       if (activityMinEffortPace) {
         const value = Number(activityMinEffortPace.getValue());
         if (Number.isFinite(value)) {
@@ -2002,92 +1874,16 @@ export class ActivityUtilities {
       stats.push(new DataEffortPaceMin(minEffortPace));
     }
 
-    // Max Grade Adjusted Pace
-    let maxGradeAdjustedPace = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxGradeAdjustedPace = activity.getStat(DataGradeAdjustedPaceMax.type);
-      if (activityMaxGradeAdjustedPace) {
-        maxGradeAdjustedPace = Math.max(maxGradeAdjustedPace, <number>activityMaxGradeAdjustedPace.getValue());
-      }
-    });
-    if (maxGradeAdjustedPace !== -Infinity) {
-      stats.push(new DataGradeAdjustedPaceMax(maxGradeAdjustedPace));
-    }
-
-    // Min Grade Adjusted Pace
-    let minGradeAdjustedPace = Infinity;
-    activities.forEach(activity => {
-      const activityMinGradeAdjustedPace = activity.getStat(DataGradeAdjustedPaceMin.type);
-      if (activityMinGradeAdjustedPace) {
-        const value = Number(activityMinGradeAdjustedPace.getValue());
-        if (Number.isFinite(value)) {
-          minGradeAdjustedPace = Math.min(minGradeAdjustedPace, value);
-        }
-      }
-    });
-    if (minGradeAdjustedPace !== Infinity) {
-      stats.push(new DataGradeAdjustedPaceMin(minGradeAdjustedPace));
-    }
-
-    // Max Swim Pace
-    let maxSwimPace = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxSwimPace = activity.getStat(DataSwimPaceMax.type);
-      if (activityMaxSwimPace) {
-        maxSwimPace = Math.max(maxSwimPace, <number>activityMaxSwimPace.getValue());
-      }
-    });
-    if (maxSwimPace !== -Infinity) {
-      stats.push(new DataSwimPaceMax(maxSwimPace));
-    }
-
-    // Min Swim Pace
-    let minSwimPace = Infinity;
-    activities.forEach(activity => {
-      const activityMinSwimPace = activity.getStat(DataSwimPaceMin.type);
-      if (activityMinSwimPace) {
-        const value = Number(activityMinSwimPace.getValue());
-        if (Number.isFinite(value)) {
-          minSwimPace = Math.min(minSwimPace, value);
-        }
-      }
-    });
-    if (minSwimPace !== Infinity) {
-      stats.push(new DataSwimPaceMin(minSwimPace));
-    }
-
-    // Max Grade Adjusted Speed
-    let maxGradeAdjustedSpeed = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxGradeAdjustedSpeed = activity.getStat(DataGradeAdjustedSpeedMax.type);
-      if (activityMaxGradeAdjustedSpeed) {
-        maxGradeAdjustedSpeed = Math.max(maxGradeAdjustedSpeed, <number>activityMaxGradeAdjustedSpeed.getValue());
-      }
-    });
-    if (maxGradeAdjustedSpeed !== -Infinity) {
-      stats.push(new DataGradeAdjustedSpeedMax(maxGradeAdjustedSpeed));
-    }
-
-    // Min Grade Adjusted Speed
-    let minGradeAdjustedSpeed = Infinity;
-    activities.forEach(activity => {
-      const activityMinGradeAdjustedSpeed = activity.getStat(DataGradeAdjustedSpeedMin.type);
-      if (activityMinGradeAdjustedSpeed) {
-        minGradeAdjustedSpeed = Math.min(minGradeAdjustedSpeed, <number>activityMinGradeAdjustedSpeed.getValue());
-      }
-    });
-    if (minGradeAdjustedSpeed !== Infinity) {
-      stats.push(new DataGradeAdjustedSpeedMin(minGradeAdjustedSpeed));
-    }
-
     // Max Grade
     let maxGrade = -Infinity;
     terrainSummaryActivities.forEach(activity => {
-      const activityMaxGrade = activity.getStat(DataGradeMax.type);
+      const activityMaxGrade = activity.getStat<number>(DataGradeMax.type);
+
       if (activityMaxGrade) {
-        maxGrade = Math.max(maxGrade, <number>activityMaxGrade.getValue());
+        maxGrade = Math.max(maxGrade, activityMaxGrade.getValue());
       }
     });
+
     if (maxGrade !== -Infinity) {
       stats.push(new DataGradeMax(maxGrade));
     }
@@ -2095,9 +1891,10 @@ export class ActivityUtilities {
     // Min Grade
     let minGrade = Infinity;
     terrainSummaryActivities.forEach(activity => {
-      const activityMinGrade = activity.getStat(DataGradeMin.type);
+      const activityMinGrade = activity.getStat<number>(DataGradeMin.type);
+
       if (activityMinGrade) {
-        minGrade = Math.min(minGrade, <number>activityMinGrade.getValue());
+        minGrade = Math.min(minGrade, activityMinGrade.getValue());
       }
     });
     if (minGrade !== Infinity) {
@@ -3766,7 +3563,7 @@ export class ActivityUtilities {
     hydrateSummaryOnlySpeed(activity);
     const needHeartRate = !activity.getStat(DataHeartRateAvg.type);
     const hrSummary = heart ? heartRateSummary(heart, heart.bounds, needHeartRate, needHeartRate && heart.native) : null;
-    const speedSummary = speed ? nativeSpeedSummary(speed) : null;
+    const speedSummary = speed ? nativeSpeedSummary(speed, speed.bounds, !activity.getStat(DataSpeedAvg.type) || isGeneratedStat(activity, DataSpeedAvg.type)) : null;
 
     if (strokeMeanRecording(activity) === DataCadence.type && rateSources.strokeRecordingEdited && native.get(DataStrokeRate.type)?.average != null) {
       removeGeneratedStat(activity, DataStrokeRateAvg.type);
@@ -3803,6 +3600,8 @@ export class ActivityUtilities {
     });
 
     recordHeartRateMeanEvidence(activity, heart, hrSummary?.aggregation);
+
+    if (speedSummary) native.set(DataSpeed.type, speedSummary);
     recordNativeMeanEvidence(activity, native);
     normalizeStrokeRateSummaries(activity);
 

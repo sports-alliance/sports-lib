@@ -1,4 +1,4 @@
-import { independentEventSpeedPaces, eventPaceScope } from '../../stats/speed-derived-stats';
+import { independentEventSpeedPaces, eventPaceScope, isHorizontalSpeedSummary, validHorizontalSpeed } from '../../stats/speed-derived-stats';
 import { movementSummaryConversion, movementSummaryFields } from '../../activities/activity-movement-families';
 import { DynamicDataLoader } from '../../data/data.store';
 import { DataSpeed } from '../../data/data.speed';
@@ -113,7 +113,7 @@ export class EventUtilities {
     addSummary(new DataActivityTypes(activityTypes));
     addSummary(new DataDeviceNames(activities.map(activity => activity.creator.name)));
     ActivityUtilities.getSummaryStatsForActivities(activities).forEach(stat => addSummary(stat, single));
-    independentEventSpeedPaces(event, activityTypes).forEach(stat => {
+    independentEventSpeedPaces(event, activityTypes, refreshed).forEach(stat => {
       const type = stat.getType();
 
       if (!single || !activities[0].getStat(type) || isGeneratedStat(activities[0], type)) addSummary(stat);
@@ -128,8 +128,11 @@ export class EventUtilities {
       if (eventPaceScope(rule.source) === undefined && (!single || !refreshed.has(type))) continue;
       const source = event.getStat<number>(rule.source);
 
-      if (source && (refreshed.has(rule.source) || !isGeneratedStat(event, rule.source)))
-        addSummary(DynamicDataLoader.getDataInstanceFromDataType(type, rule.convert(source.getValue())));
+      if (!source || !refreshed.has(rule.source) && isGeneratedStat(event, rule.source)) continue;
+      const value = source.getValue();
+
+      if (isHorizontalSpeedSummary(rule.source) && !validHorizontalSpeed(value)) refreshed.delete(type);
+      else addSummary(DynamicDataLoader.getDataInstanceFromDataType(type, rule.convert(value)));
     }
 
     if (single) {

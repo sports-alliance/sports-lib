@@ -5,6 +5,9 @@ import { Creator } from '../../creators/creator';
 import { DataActivityTypes } from '../../data/data.activity-types';
 import { DataDuration } from '../../data/data.duration';
 import { DataGradeAdjustedPaceAvg, DataGradeAdjustedPaceAvgMinutesPerMile } from '../../data/data.grade-adjusted-pace-avg';
+import { DataGradeAdjustedPaceMax } from '../../data/data.grade-adjusted-pace-max';
+import { DataGradeAdjustedSpeedMin } from '../../data/data.grade-adjusted-speed-min';
+import { DataSpeedMin } from '../../data/data.speed-min';
 import { DataGradeAdjustedSpeedAvg } from '../../data/data.grade-adjusted-speed-avg';
 import { DataPaceAvg, DataPaceAvgMinutesPerMile } from '../../data/data.pace-avg';
 import { DataPaceMin } from '../../data/data.pace-min';
@@ -268,4 +271,90 @@ it('combines directly reported pace extrema with compatible measured speed extre
 
   expect(eventFor([unrelated, measured]).getStat(DataSwimPaceMin.type)).toBeUndefined();
   expect(eventFor([unknown, unrelated]).getStat(DataSwimPaceMin.type)?.getValue()).toBe(100);
+});
+
+
+it.each([DataSpeedAvg, DataGradeAdjustedSpeedAvg])('retires a withdrawn single-child %s before deriving the current event pace', Removed => {
+  const child = new Activity(new Date(0), new Date(60000), ActivityTypes.Running, new Creator('Synthetic'));
+  const event = new Event('Synthetic', child.startDate, child.endDate, FileType.FIT);
+  const ordinaryRemoved = Removed === DataSpeedAvg;
+
+  child.addStat(new Removed(ordinaryRemoved ? 4 : 2));
+  event.addActivity(child);
+  event.addStat(ordinaryRemoved ? new DataGradeAdjustedSpeedAvg(2) : new DataSpeedAvg(4));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(250);
+  const expected = ordinaryRemoved ? 500 : undefined;
+
+  for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON(), selected)]) {
+    candidate.getFirstActivity().removeStat(Removed.type);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(Removed.type)).toBeUndefined();
+    expect(candidate.getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(expected);
+    expect(candidate.getStat(DataGradeAdjustedPaceAvgMinutesPerMile.type)?.getValue()).toBe(expected === undefined ? undefined : expected * 1.60934);
+    const first = candidate.toJSON();
+
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.toJSON()).toEqual(first);
+  }
+});
+
+it('filters negative speed inputs in both readers and event generation without replacing supplied values', () => {
+  const child = new Activity(new Date(0), new Date(60000), ActivityTypes.Running, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: true }));
+  child.addStream(Stream.fromSamples('Speed', [{ time: 0, value: 2, evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+  child.recalculate();
+  const event = eventFor([child]);
+
+  event.addStat(new DataSpeedAvg(-1));
+  event.addStat(new DataSpeedMin(-1));
+  event.addStat(new DataGradeAdjustedSpeedMin(2));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataSpeedAvg.type)?.getValue()).toBe(-1);
+  expect(event.getStat(DataSpeedAvgKilometersPerHour.type)).toBeUndefined();
+  expect(event.getStat(DataGradeAdjustedPaceMax.type)?.getValue()).toBe(500);
+  expect(isGeneratedStat(event, DataSpeedAvg.type)).toBe(false);
+  event.removeStat(DataGradeAdjustedPaceMax.type);
+  const raw = event.toJSON({ format: 'legacy' });
+
+  for (const read of [EventImporterJSON.getEventFromJSON(raw), EventSummary.fromJSON(raw)]) {
+    expect(read.getStat(DataSpeedMin.type)?.getValue()).toBe(-1);
+    expect(read.getStat(DataGradeAdjustedPaceMax.type)?.getValue()).toBe(500);
+    expect(read.getStat(DataSpeedAvgKilometersPerHour.type)).toBeUndefined();
+  }
+});
+
+it.each([-1, NaN, Infinity])('preserves invalid original horizontal speed while withholding calculated pace and units (%s)', invalid => {
+  const child = new Activity(new Date(0), new Date(60000), ActivityTypes.Running, new Creator('Synthetic'));
+  child.addStat(new DataSpeedAvg(invalid));
+  child.addStat(new DataGradeAdjustedSpeedAvg(2));
+  child.recalculate();
+  const event = eventFor([child]);
+
+  expect(child.getStat(DataSpeedAvg.type)?.getValue()).toBe(invalid);
+  expect(child.getStat(DataPaceAvg.type)).toBeUndefined();
+  expect(child.getStat(DataSpeedAvgKilometersPerHour.type)).toBeUndefined();
+  expect(child.getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(500);
+  expect(event.getStat(DataSpeedAvg.type)).toBeUndefined();
+  expect(event.getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(500);
+});
+
+
+it('does not copy stale generated pace or units after a held child speed becomes invalid', () => {
+  const child = new Activity(new Date(0), new Date(60000), ActivityTypes.Running, new Creator('Synthetic'));
+  const original = new DataSpeedAvg(2);
+  child.addStat(original);
+  child.recalculate();
+  const event = eventFor([child]);
+
+  expect(event.getStat(DataSpeedAvgKilometersPerHour.type)?.getValue()).toBe(7.2);
+  expect(event.getStat(DataPaceAvg.type)?.getValue()).toBe(500);
+  original.setValue(-1);
+  const before = child.toJSON();
+
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataSpeedAvg.type)).toBeUndefined();
+  expect(event.getStat(DataSpeedAvgKilometersPerHour.type)).toBeUndefined();
+  expect(event.getStat(DataPaceAvg.type)).toBeUndefined();
+  expect(event.getStat(DataPaceAvgMinutesPerMile.type)).toBeUndefined();
+  expect(child.toJSON()).toEqual(before);
 });

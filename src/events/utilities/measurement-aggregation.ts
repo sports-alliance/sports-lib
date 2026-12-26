@@ -1,4 +1,4 @@
-import { eventPaceGroup, eventPaceScope, eventPaceScopeMatches, eventPaceStats, type EventPaceScope } from '../../stats/speed-derived-stats';
+import { eventPaceGroup, eventPaceScope, eventPaceScopeMatches, eventPaceStats, hasInvalidSpeedDerivedSource, isHorizontalSpeedSummary, validHorizontalSpeed, type EventPaceScope } from '../../stats/speed-derived-stats';
 import { movementSummaryConversion } from '../../activities/activity-movement-families';
 import { DataSpeed } from '../../data/data.speed';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
@@ -341,10 +341,10 @@ export function aggregateEventRates(activities: readonly ActivityInterface[], su
 }
 
 function speedFamily(policy: SummaryPolicy): MeasurementFamily {
-  const source = policy.sourceTypes[0], nonnegative = (value: number) => value >= 0;
+  const source = policy.sourceTypes[0];
 
   return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type, rounded: false, pendingSupport: 'mean',
-    meanEligible: nonnegative, minimumEligible: nonnegative, maximumEligible: nonnegative,
+    meanEligible: validHorizontalSpeed, minimumEligible: validHorizontalSpeed, maximumEligible: validHorizontalSpeed,
     read: activity => {
       const stream = measurementStream(activity, source);
 
@@ -366,9 +366,25 @@ function speedFamily(policy: SummaryPolicy): MeasurementFamily {
 /** Preserve independently supplied child fields on a single leg, and choose
  * generated pace fields only when the child sport supplies that meaning. */
 export function eligibleSingleEventPaceStat(activity: ActivityInterface, type: string): boolean {
+  if (isHorizontalSpeedSummary(type) && !validHorizontalSpeed(activity.getStat<number>(type)?.getValue())) return false;
+
   if (!isGeneratedStat(activity, type)) return true;
   const base = movementSummaryConversion(type)?.source ?? type;
   const scope = eventPaceScope(base);
+
+  if (isHorizontalSpeedSummary(base)) {
+    const source = activity.getStat<number>(base);
+
+    if (!validHorizontalSpeed(activity.getStat<number>(type)?.getValue()) || source && !validHorizontalSpeed(source.getValue())) return false;
+  }
+
+  if (hasInvalidSpeedDerivedSource(activity, base)) return false;
+
+  if (scope !== undefined) {
+    const value = activity.getStat<number>(type)?.getValue();
+
+    if (value === undefined || !(value >= 0)) return false;
+  }
 
   if (activity.type === ActivityTypes.Transition && SPEED_SUMMARY_POLICIES.some(policy => policy.sourceTypes.includes(DataGradeAdjustedSpeed.type) && streamSummaryTargets(policy).includes(base))) return false;
 
@@ -438,7 +454,7 @@ function paceStats(policy: SummaryPolicy, scope: EventPaceScope, summary: Measur
       speed = minimum ? summary.maximum : summary.minimum;
     }
 
-    return speed !== null && Number.isFinite(speed) && speed >= 0 ? rule.convert(speed) : null;
+    return validHorizontalSpeed(speed) ? rule.convert(speed) : null;
   });
 }
 

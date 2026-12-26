@@ -18,7 +18,6 @@ import { DataSwimPaceMax } from '../data/data.swim-pace-max';
 import { DataSwimPaceMin } from '../data/data.swim-pace-min';
 import { convertSpeedToPace, convertSpeedToSwimPace } from '../events/utilities/helpers';
 import { StatsClassInterface } from './stats.class.interface';
-import { StatsUtilities } from './stats.utilities';
 import { isGeneratedStat, removeGeneratedStat } from './generated-stat-ownership';
 
 type NumericDataConstructor = {
@@ -103,6 +102,23 @@ const SPEED_DERIVED_STAT_RULES: readonly SpeedDerivedStatRule[] = [
 /** Package-internal targets available to lazy summary hydration. */
 export const SPEED_DERIVED_STAT_TYPES: readonly string[] = SPEED_DERIVED_STAT_RULES.map(rule => rule.target.type);
 const speedDerivedRulesByType = new Map(SPEED_DERIVED_STAT_RULES.map(rule => [rule.target.type, rule]));
+const horizontalSpeedSummaryTypes = new Set(SPEED_DERIVED_STAT_RULES.map(rule => rule.sourceType));
+
+export function isHorizontalSpeedSummary(type: string): boolean {
+  return horizontalSpeedSummaryTypes.has(type);
+}
+
+export function validHorizontalSpeed(value: number | null | undefined): value is number {
+  return value !== undefined && value !== null && Number.isFinite(value) && value >= 0;
+}
+
+/** An invalid attached source is distinct from a legitimately detached pace. */
+export function hasInvalidSpeedDerivedSource(target: Pick<StatsClassInterface, 'getStat'>, type: string): boolean {
+  const rule = speedDerivedRulesByType.get(type);
+  const source = rule && target.getStat<number>(rule.sourceType);
+
+  return !!source && !validHorizontalSpeed(source.getValue());
+}
 
 /** Event pace uses compatible sporting evidence, excluding transitions. */
 export function eventPaceGroup(activityType: ActivityTypes, scope: EventPaceScope): string | undefined {
@@ -155,14 +171,15 @@ export function eventPaceStats(scope: EventPaceScope, valueFor: (rule: SpeedDeri
 /** An independently supplied event speed contributes only within its matching scope.
  * Single-leg grade pace keeps the activity formula; multi-leg pace uses the
  * corresponding aggregate speed. */
-export function independentEventSpeedPaces(target: StatsClassInterface, types: readonly unknown[]): DataInterface<number>[] {
+export function independentEventSpeedPaces(target: StatsClassInterface, types: readonly unknown[], refreshed: ReadonlySet<string>): DataInterface<number>[] {
   const stats: DataInterface<number>[] = [];
+  const isCurrent = (type: string) => refreshed.has(type) || !isGeneratedStat(target, type);
 
   for (const rule of SPEED_DERIVED_STAT_RULES) {
-    const independentRelated = types.length === 1 && rule.relatedSourceType && target.getStat(rule.relatedSourceType) && !isGeneratedStat(target, rule.relatedSourceType);
+    const independentRelated = types.length === 1 && rule.relatedSourceType && speedValue(target, rule.relatedSourceType) !== null && !isGeneratedStat(target, rule.relatedSourceType);
 
     if (isGeneratedStat(target, rule.sourceType) && !independentRelated) continue;
-    const value = eventSpeedDerivedValue(target, rule, types);
+    const value = eventSpeedDerivedValue(target, rule, types, isCurrent);
 
     if (value !== undefined) stats.push(new rule.target(value));
   }
@@ -183,20 +200,26 @@ export function createEventSpeedDerivedStat(
   return value === undefined ? undefined : new rule.target(value);
 }
 
-function eventSpeedDerivedValue(target: Pick<StatsClassInterface, 'getStat'>, rule: SpeedDerivedStatRule, types: readonly unknown[]): number | undefined {
+function eventSpeedDerivedValue(target: Pick<StatsClassInterface, 'getStat'>, rule: SpeedDerivedStatRule, types: readonly unknown[], isCurrent?: (type: string) => boolean): number | undefined {
   if (!eventPaceScopeMatches(types, rule.eventScope)) return;
 
-  return speedDerivedValue(target, rule, { combineRelated: types.length <= 1, nonnegative: true });
+  return speedDerivedValue(target, rule, { combineRelated: types.length <= 1, isCurrent });
 }
 
-function speedDerivedValue(target: Pick<StatsClassInterface, 'getStat'>, rule: SpeedDerivedStatRule, { combineRelated = true, nonnegative = false } = {}): number | undefined {
-  const sourceValue = StatsUtilities.getFiniteStatValue(target, rule.sourceType);
+function speedValue(target: Pick<StatsClassInterface, 'getStat'>, type: string, isCurrent?: (type: string) => boolean): number | null {
+  if (isCurrent && !isCurrent(type)) return null;
+  const value = target.getStat<number>(type)?.getValue();
 
-  if (sourceValue === null || nonnegative && sourceValue < 0) return undefined;
+  return validHorizontalSpeed(value) ? value : null;
+}
 
-  const relatedValue = combineRelated && rule.relatedSourceType
-    ? StatsUtilities.getFiniteStatValue(target, rule.relatedSourceType)
-    : null;
+function speedDerivedValue(target: Pick<StatsClassInterface, 'getStat'>, rule: SpeedDerivedStatRule, { combineRelated = true, isCurrent }: { combineRelated?: boolean; isCurrent?: (type: string) => boolean } = {}): number | undefined {
+  const sourceValue = speedValue(target, rule.sourceType, isCurrent);
+
+  if (sourceValue === null) return undefined;
+
+  const relatedValue = combineRelated && rule.relatedSourceType ? speedValue(target, rule.relatedSourceType, isCurrent) : null;
+
   const valueToConvert =
     relatedValue !== null && rule.combineSourceValues
       ? rule.combineSourceValues(sourceValue, relatedValue)
@@ -210,7 +233,7 @@ export function isIndependentSpeedDerivedStat(target: StatsClassInterface, type:
   const rule = speedDerivedRulesByType.get(type);
 
   if (!rule || isGeneratedStat(target, rule.sourceType) || rule.relatedSourceType &&
-    StatsUtilities.getFiniteStatValue(target, rule.relatedSourceType) !== null && isGeneratedStat(target, rule.relatedSourceType)) return false;
+    speedValue(target, rule.relatedSourceType) !== null && isGeneratedStat(target, rule.relatedSourceType)) return false;
   const value = speedDerivedValue(target, rule);
 
   return value !== undefined && Object.is(target.getStat(type)?.getValue(), value);
@@ -245,5 +268,6 @@ export function hydrateMissingSpeedDerivedStats(target: StatsClassInterface, ref
     const value = eventTypes === undefined ? speedDerivedValue(target, rule) : eventSpeedDerivedValue(target, rule, eventTypes);
 
     if (value !== undefined && !Object.is(current?.getValue(), value)) target.addStat(new rule.target(value));
+    else if (current && value === undefined && hasInvalidSpeedDerivedSource(target, rule.target.type)) removeGeneratedStat(target, rule.target.type);
   }
 }

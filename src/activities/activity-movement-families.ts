@@ -17,7 +17,7 @@ import { DataWeight } from '../data/data.weight';
 import { DynamicDataLoader } from '../data/data.store';
 import { powerBalanceSummaryTypes } from '../streams/stream.derivation.registry';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
-import { retireSpeedDerivedStats } from '../stats/speed-derived-stats';
+import { hasInvalidSpeedDerivedSource, isHorizontalSpeedSummary, retireSpeedDerivedStats, validHorizontalSpeed } from '../stats/speed-derived-stats';
 import { generatedStatOwnership, isGeneratedStat, isGeneratingStats, removeGeneratedStat } from '../stats/generated-stat-ownership';
 
 export const movementFamilies = [DataDistance.type, DataGNSSDistance.type, DataSpeed.type];
@@ -100,7 +100,18 @@ export function hydrateMovementSummaryUnits(target: StatsClassInterface, request
     if (current ? !isGeneratedStat(target, type) : !requested) continue;
     const source = target.getStat<number>(rule.source);
 
-    if (!source) continue;
+    if (!source) {
+      if (hasInvalidSpeedDerivedSource(target, rule.source)) removeGeneratedStat(target, type);
+
+      continue;
+    }
+
+    if (isHorizontalSpeedSummary(rule.source) && !validHorizontalSpeed(source.getValue())) {
+      removeGeneratedStat(target, type);
+
+      continue;
+    }
+
     const value = rule.convert(source.getValue());
 
     if (!Object.is(current?.getValue(), value)) target.addStat(DynamicDataLoader.getDataInstanceFromDataType(type, value));

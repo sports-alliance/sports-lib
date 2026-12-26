@@ -174,15 +174,25 @@ export function validateElapsedRecordingWindow(bounds: RecordingWindow): void {
     throw new RangeError('Invalid native applied recording window');
 }
 
-/** A dormant source clock must have a different Date association and agree
- * with any precise prior calculation clock for the same recording. */
-export function validateRetainedPreciseDateWindow(bounds: AppliedRecordingWindow, dateStart: number, dateEnd: number, pending?: AppliedRecordingWindow): void {
-  validateAppliedDateWindow(bounds);
-  const dates = bounds.dateAssociation, prior = pending?.dateAssociation;
+/** A recording has one precise source clock, even while the public Dates and
+ * the applied calculation clock temporarily have different integer bounds. */
+export function validateRecordingDateAssociations(current: AppliedRecordingWindow, pending?: AppliedRecordingWindow, retained?: AppliedRecordingWindow): void {
+  if (retained) {
+    validateAppliedDateWindow(retained);
+    const dates = retained.dateAssociation, currentDates = current.dateAssociation;
 
-  if (!dates || !preciseDateWindow(bounds) || dates.dateStart === dateStart && dates.dateEnd === dateEnd ||
-    pending && prior && preciseDateWindow(pending) && (prior.dateStart !== dateStart || prior.dateEnd !== dateEnd) && !sameDateWindow(bounds, pending))
-    throw new RangeError('Invalid native retained recording timeline');
+    if (!dates || !preciseDateWindow(retained) || dates.dateStart === currentDates?.dateStart && dates.dateEnd === currentDates.dateEnd)
+      throw new RangeError('Invalid native retained recording timeline');
+  }
+
+  let precise: AppliedRecordingWindow | undefined;
+
+  for (const clock of [current, pending, retained]) {
+    if (!clock || !preciseDateWindow(clock)) continue;
+
+    if (precise && !sameDateWindow(precise, clock)) throw new RangeError('Conflicting native precise recording timelines');
+    precise = clock;
+  }
 }
 
 /** Restore the former precise clock without applying it to the edited Dates. */

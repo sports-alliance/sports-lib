@@ -237,6 +237,25 @@ it.each(['startDate', 'endDate'] as const)('retains the original precise recordi
   }
 });
 
+it('rejects a second precise source clock in native recording metadata', () => {
+  const activity = new Activity(new Date(0), new Date(6000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  setRecordingTimeline(activity, { originFractionMs: 0.125, start: 0, end: 6000.375 });
+  activity.addStream(Stream.fromSamples('Heart Rate', [{ time: 0, value: 100 }, { time: 1000, value: 120 }]));
+  activity.setAllEvents([new DataStopEvent(4)]);
+  activity.recalculate();
+  const wire = activity.toJSON();
+  const conflicting = { start: 0, end: 6000.375, dateAssociation: { dateStart: 1, dateEnd: 6001, originFractionMs: 0.125 } };
+
+  wire.recording!.retainedTimeline = conflicting;
+  expect(() => EventImporterJSON.getActivityFromJSON(wire)).toThrow('Conflicting native precise recording timelines');
+  activity.getAllEvents()[0].setValue(2);
+  const pending = activity.toJSON();
+
+  expect(() => EventImporterJSON.getActivityFromJSON(pending)).not.toThrow();
+  pending.recording!.calculationState!.pendingRecordingBounds = conflicting;
+  expect(() => EventImporterJSON.getActivityFromJSON(pending)).toThrow('Conflicting native precise recording timelines');
+});
+
 it('restores the original power integral and rolling proof after undoing a selectively reopened Date edit', () => {
   const first = new Activity(new Date(0), new Date(120000), ActivityTypes.Cycling, new Creator('Synthetic'));
   const second = new Activity(new Date(120000), new Date(180000), ActivityTypes.Cycling, new Creator('Synthetic'));

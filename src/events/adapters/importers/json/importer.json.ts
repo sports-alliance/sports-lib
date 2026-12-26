@@ -482,7 +482,7 @@ export class EventImporterJSON {
 
       if (sourceContext?.calculationEvidence !== undefined) {
         storeCalculationEvidence(activity, normalizedEvidence, { priorTimer: recording?.calculationState?.pendingTimerSupport,
-          powerRollingTails: recording?.calculationState?.powerRollingTails });
+          priorBounds: recording?.calculationState?.pendingRecordingBounds, powerRollingTails: recording?.calculationState?.powerRollingTails });
         validateDeclaredEvidenceRevisions(sourceContext.calculationEvidence, revisions);
       }
     });

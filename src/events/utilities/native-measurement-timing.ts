@@ -260,7 +260,7 @@ export function retainedObservationDependency(stream: NativeStreamInterface | St
  * HR, IBI and cumulative endpoint semantics have their own integration policies. */
 export function nativeMeasurementTiming(activity: ActivityInterface, stream: NativeStreamInterface | Stream,
   active: readonly RecordingWindow[] = activeRecordingSegments(activity), eligible: (value: number) => boolean = () => true,
-  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward', includePointEligibility = false, appliedEndpoints?: ReadonlySet<number>): NativeMeasurementTiming {
+  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward', includePointEligibility = false, appliedEndpoints?: ReadonlySet<number>, appliedBounds?: RecordingWindow): NativeMeasurementTiming {
   const timing = stream.getNativeTimingEvidence();
   const original = stream.getSamples(), midpoint = pointIntegration === 'midpoint';
   const observationsOnly = pointIntegration === 'observations';
@@ -326,7 +326,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   }
 
   const legacyPeriod = hasNativeRecording(stream) ? undefined : 1000;
-  const observationBounds = midpoint || observationsOnly || includePointEligibility ? recordingTimeline(activity) : undefined;
+  const observationBounds = midpoint || observationsOnly || includePointEligibility ? appliedBounds ?? recordingTimeline(activity) : undefined;
   const terminal = observationBounds ? observationTerminal(observationBounds.end, timing) : undefined;
   const pointAvailable = terminal === undefined ? undefined : observedPointEligibility(active, terminal, timing, appliedEndpoints ?? retainedTimerEndpoints(activity, observationBounds), extents);
 

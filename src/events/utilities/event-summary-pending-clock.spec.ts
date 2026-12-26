@@ -1,0 +1,167 @@
+import { Activity } from '../../activities/activity';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import { ActivityTypes } from '../../activities/activity.types';
+import { Creator } from '../../creators/creator';
+import { DataStopEvent } from '../../data/data.stop-event';
+import { DataPowerAvg } from '../../data/data.power-avg';
+import { DataPowerNormalized } from '../../data/data.power-normalized';
+import { Stream } from '../../streams/stream';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { Event } from '../event';
+import { FileType } from '../adapters/file-type.enum';
+import { EventUtilities } from './event.utilities';
+
+const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+
+const fields = [
+  ['Temperature', -4, ActivityTypes.Cycling], ['Absolute Pressure', 975, ActivityTypes.Cycling],
+  ['Heart Rate', 120, ActivityTypes.Cycling], ['Cadence', 76, ActivityTypes.Cycling],
+  ['Stroke Rate', 22, ActivityTypes.Rowing], ['Vertical Speed', -2, ActivityTypes.Cycling], ['Power', 187, ActivityTypes.Cycling]
+] as const;
+
+it.each(fields)('replays the original native %s proof against its applied clock after a pending Date edit', (type, value, sport) => {
+  const source = new Activity(new Date(0), new Date(10000), sport, new Creator('Synthetic'));
+
+  const samples = type === 'Heart Rate' ? Array.from({ length: 6 }, (_, index) => ({ time: index * 1000, value: value + index })) :
+    [{ time: 0, value, evidence: { interval: { direction: 'starting' as const, durationMs: 9000 } } }];
+
+  source.addStream(Stream.fromSamples(type, samples));
+  source.recalculate();
+  const family = `Average ${type}`, proof = source.getCalculationEvidence()?.aggregations?.find(item => item.family === family);
+  const raw = source.getStream(type).getData(), average = source.getStat(family)?.getValue();
+
+  expect(proof?.denominator).toBe(type === 'Heart Rate' ? 5000 : 9000);
+  source.endDate.setTime(6000);
+  const wire = source.toJSON();
+
+  expect(source.hasStaleCalculations()).toBe(true);
+  expect(wire.recording?.calculationState?.pendingRecordingBounds).toEqual({ start: 0, end: 10000 });
+  expect(source.getCalculationEvidence()?.aggregations?.find(item => item.family === family)).toEqual(proof);
+
+  for (const options of [undefined, selection]) {
+    const reopened = EventImporterJSON.getActivityFromJSON(wire, options);
+    const again = EventImporterJSON.getActivityFromJSON(reopened.toJSON(), options);
+
+    for (const candidate of [reopened, again]) {
+      expect(candidate.hasStaleCalculations?.()).toBe(true);
+      expect(candidate.getCalculationEvidence?.()?.aggregations?.find(item => item.family === family)).toEqual(proof);
+      expect(candidate.getStat(family)?.getValue()).toBe(average);
+      candidate.endDate.setTime(10000);
+      expect(candidate.getCalculationEvidence?.()?.aggregations?.find(item => item.family === family)).toEqual(proof);
+      expect(candidate.toJSON().recording?.calculationState?.pendingRecordingBounds).toBeUndefined();
+    }
+  }
+
+  expect(source.getStream(type).getData()).toEqual(raw);
+  source.recalculate();
+  expect(source.getCalculationEvidence()?.aggregations?.find(item => item.family === family)?.denominator).toBeLessThanOrEqual(6000);
+  expect(source.hasStaleCalculations()).toBe(false);
+});
+
+function stoppedTemperature() {
+  const activity = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+  activity.addStream(Stream.fromSamples('Temperature', [{ time: 0, value: 10 }, { time: 5000, value: 40 }]));
+  activity.setAllEvents([new DataStopEvent(5)]);
+  activity.recalculate();
+
+  return activity;
+}
+
+it('distinguishes a new terminal observation from an unchanged paused date extension', () => {
+  const source = stoppedTemperature(), before = source.toJSON();
+  const selected = EventImporterJSON.getActivityFromJSON(before, selection);
+  const selectedBefore = selected.toJSON();
+  const originalProof = source.getCalculationEvidence();
+
+  expect(source.getStat('Average Temperature')?.getValue()).toBe(10);
+  source.endDate = new Date(5000);
+  expect(source.hasStaleCalculations()).toBe(true);
+  const pending = EventImporterJSON.getActivityFromJSON(source.toJSON());
+
+  expect(pending.getCalculationEvidence?.()).toEqual(originalProof);
+  pending.recalculate?.();
+  expect(pending.getStat('Average Temperature')?.getValue()).toBe(25);
+  expect(pending.getStat('Maximum Temperature')?.getValue()).toBe(40);
+  expect(() => selected.editAndRecalculate!(() => selected.endDate.setTime(5000))).toThrow(/original/);
+  expect(selected.toJSON()).toEqual(selectedBefore);
+  selected.editAndRecalculate!(() => selected.endDate.setTime(12000));
+  expect(selected.getCalculationEvidence?.()).toEqual(originalProof);
+  expect(selected.getStat('Average Temperature')?.getValue()).toBe(10);
+});
+
+it('rejects a prior window inconsistent with the retained timer support', () => {
+  const source = stoppedTemperature();
+
+  source.endDate = new Date(6000);
+  const wire = source.toJSON(), state = wire.recording!.calculationState!;
+
+  for (const bounds of [{ start: 0, end: 4000 }, { start: -1, end: 10000 }, { start: 0, end: Infinity }]) {
+    const malformed = { ...wire, recording: { ...wire.recording!, calculationState: { ...state, pendingRecordingBounds: bounds } } };
+
+    expect(() => EventImporterJSON.getActivityFromJSON(malformed)).toThrow('Invalid native applied recording window');
+  }
+
+  const noTimer = { ...wire, recording: { ...wire.recording!, calculationState: { ...state, pendingTimerSupport: undefined } } };
+
+  expect(() => EventImporterJSON.getActivityFromJSON(noTimer)).toThrow('Invalid native applied recording window');
+});
+
+it('restores the original power integral and rolling proof after undoing a selectively reopened Date edit', () => {
+  const first = new Activity(new Date(0), new Date(120000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  const second = new Activity(new Date(120000), new Date(180000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+  first.addStream(Stream.fromSamples('Power', [{ time: 0, value: 100, evidence: { interval: { direction: 'starting', durationMs: 36000 } } }]));
+  second.addStream(Stream.fromSamples('Power', [{ time: 0, value: 300, evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+  first.recalculate();
+  second.recalculate();
+  const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+
+  event.addActivities([first, second]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const before = first.getCalculationEvidence(), normalized = event.getStat(DataPowerNormalized.type)?.getValue();
+
+  expect(event.getStat(DataPowerAvg.type)?.getValue()).toBe(225);
+  first.endDate.setTime(30000);
+  const reopened = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const pending = reopened.getFirstActivity();
+
+  expect(pending.getCalculationEvidence?.()).toEqual(before);
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataPowerAvg.type)).toBeUndefined();
+  pending.endDate.setTime(120000);
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataPowerAvg.type)?.getValue()).toBe(225);
+  expect(reopened.getStat(DataPowerNormalized.type)?.getValue()).toBe(normalized);
+  expect(pending.getCalculationEvidence?.()).toEqual(before);
+  expect(pending.hasStaleCalculations?.()).toBe(false);
+});
+
+
+it('keeps independently stale results and conservative historical state after undoing a pending date', () => {
+  const source = stoppedTemperature(), legacy = source.toJSON();
+  const state = legacy.recording!.calculationState!;
+
+  // An older saved stale state may have no changed-field list.
+  state.stale = true;
+  const stale = EventImporterJSON.getActivityFromJSON(legacy);
+
+  stale.endDate.setTime(6000);
+  const pending = stale.toJSON();
+
+  expect(pending.recording?.calculationState?.pendingRecordingBounds?.independentlyStale).toBe(true);
+  const reopened = EventImporterJSON.getActivityFromJSON(pending, selection);
+
+  reopened.endDate.setTime(10000);
+  expect(reopened.hasStaleCalculations?.()).toBe(true);
+  const before = source.toJSON();
+
+  source.endDate.setTime(6000);
+  const modern = source.toJSON();
+  const old = { ...modern, recording: { ...modern.recording!, calculationState: { ...modern.recording!.calculationState!, pendingRecordingBounds: undefined } } };
+  const historical = EventImporterJSON.getActivityFromJSON(old, selection);
+
+  historical.endDate.setTime(10000);
+  expect(historical.hasStaleCalculations?.()).toBe(true);
+  expect(historical.getCalculationEvidence?.()).toEqual(EventImporterJSON.getActivityFromJSON(before).getCalculationEvidence?.());
+});

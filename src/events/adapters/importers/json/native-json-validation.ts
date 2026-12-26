@@ -1,7 +1,7 @@
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { GEOGRAPHIC_OUTPUT_TYPES, validGeographicSmoothing } from '../../../../activities/geographic-policy';
 import { isSourceDateOffset } from '../../../../activities/activity-recording-timeline';
-import { validateTimerSupportKey } from '../../../../activities/active-recording-timeline';
+import { appliedRecordingWindow, validateAppliedRecordingWindow, validateTimerSupportKey } from '../../../../activities/active-recording-timeline';
 import type { ActivityJSONInterface, ActivityRecordingJSON } from '../../../../activities/activity.json.interface';
 import type { EventJSONInterface } from '../../../event.json.interface';
 import type { StreamJSONInterface } from '../../../../streams/stream';
@@ -185,6 +185,15 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
       pendingTimerSupport !== undefined && (String(pendingTimerSupport) !== pendingTimerSupport || !stale)) throw new RangeError('Invalid native calculation state');
 
     if (pendingTimerSupport !== undefined) validateTimerSupportKey(pendingTimerSupport);
+    const pendingBounds = recording.calculationState.pendingRecordingBounds;
+
+    if (pendingBounds !== undefined) {
+      requireJSONRecord(pendingBounds);
+
+      if (pendingTimerSupport === undefined || pendingBounds.independentlyStale !== undefined && pendingBounds.independentlyStale !== true) throw new RangeError('Invalid native applied recording window');
+      validateAppliedRecordingWindow(pendingTimerSupport, pendingBounds);
+    }
+
     validateNativeTypeList(changed);
     validateNativeTypeList(generatedStreams);
 
@@ -214,6 +223,8 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
       if (omitted.some(type => !runningPaceInputTypes.includes(type))) throw new RangeError('Invalid native omitted pace input');
     }
 
+    const rollingBounds = pendingTimerSupport === undefined ? recording.timeline : appliedRecordingWindow(pendingTimerSupport, recording.timeline, pendingBounds);
+
     for (const [metric, tails] of [['power', recording.calculationState.powerRollingTails], ['pace', recording.calculationState.paceRollingTails]] as const) if (tails !== undefined) {
       requireJSONArray(tails);
 
@@ -222,7 +233,7 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
       for (const tail of tails) {
         requireJSONRecord(tail);
 
-        if (!validRollingTailWindow(tail, recording.timeline) || tail.start < previousEnd) throw new RangeError(`Invalid native rolling ${metric} evidence`);
+        if (!validRollingTailWindow(tail, rollingBounds) || tail.start < previousEnd) throw new RangeError(`Invalid native rolling ${metric} evidence`);
         previousEnd = tail.end;
       }
     }

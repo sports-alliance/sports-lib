@@ -62,10 +62,10 @@ function coverageWithin(timing: NativeMeasurementTiming, start: number, end: num
 /** Resolve native power once per calculation. Historical grid inputs retain
  * their original one-second measurement layout and deliberate shaping. */
 export function powerIntervals(activity: ActivityInterface, recording?: StreamInterface,
-  appliedTimer?: { active: readonly RecordingWindow[]; stops: readonly number[] }): PowerIntervals {
+  appliedTimer?: { active: readonly RecordingWindow[]; stops: readonly number[]; bounds?: RecordingWindow }): PowerIntervals {
   const stream = recording ?? activity.getAllStreams().find(item => item.type === DataPower.type);
   const active = appliedTimer?.active ?? activeRecordingSegments(activity);
-  const clock = recordingTimeline(activity);
+  const clock = appliedTimer?.bounds ?? recordingTimeline(activity);
 
   const native = stream && isNativeStream(stream) && hasNativeRecording(stream);
 

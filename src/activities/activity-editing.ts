@@ -61,7 +61,7 @@ import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
-import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, inheritedTimerStops, retainedTimerEndpoints, changedRecordingSupport, changedTimerEndpoints } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, appliedRecordingWindow, readAppliedTimerSupport, inheritedTimerStops, retainedTimerEndpoints, changedRecordingSupport, changedTimerEndpoints } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
@@ -77,6 +77,20 @@ export interface ImportedHeartRateBoundary {
 
 type OmittedBalanceInput = Readonly<RecordingWindow & { type: string }>;
 
+interface AppliedTimerClock {
+  key: string;
+  bounds: RecordingWindow;
+  knownBounds: boolean;
+}
+
+function appliedTimerClock(activity: ActivityInterface, key = activityTimerSupportKey(activity), bounds: RecordingWindow = recordingTimeline(activity), knownBounds = true): AppliedTimerClock {
+  return { key, bounds: { start: bounds.start, end: bounds.end }, knownBounds };
+}
+
+function sameRecordingWindow(left: RecordingWindow, right: RecordingWindow): boolean {
+  return left.start === right.start && left.end === right.end;
+}
+
 interface ActivityState {
   depth: number;
   tracking: boolean;
@@ -86,7 +100,7 @@ interface ActivityState {
   generatedStreams: Set<string>;
   rrHeartRateSelected?: boolean;
   heartRateBoundary?: ImportedHeartRateBoundary;
-  lastTimerSupport?: string;
+  lastTimerSupport?: AppliedTimerClock;
   movement?: MovementOwnership;
   summaryOnlySpeed?: true;
   gradeAdjustmentSource?: 'terrain' | 'supplied';
@@ -261,7 +275,14 @@ export function retainsDetachedPaceScore(activity: ActivityInterface, support?: 
   return omitted.length > 0 && hasUnresolvedPaceInputs(support === undefined ? prepareRunningPaceSupport(activity) : support, omitted);
 }
 
+interface RecordingClockChange {
+  before: RecordingWindow;
+  after: RecordingWindow;
+  points: readonly number[];
+}
+
 interface TimerSupportChange {
+  clock?: RecordingClockChange;
   duration?: readonly [string, string];
   endpoints?: readonly number[];
   power: boolean;
@@ -270,13 +291,26 @@ interface TimerSupportChange {
 
 /** Duration, retained observation endpoints and rolling tails use different aspects of timer
  * evidence. Resolve rolling support only after a located stop set changes. */
-function timerSupportChange(activity: ActivityInterface, previous: string | undefined, current: string | undefined): TimerSupportChange | undefined {
-  if (previous === undefined || current === undefined || previous === current) return undefined;
-  const [previousDuration, previousPoints = '', previousStops = ''] = previous.split('|');
-  const [currentDuration, currentPoints = '', currentStops = ''] = current.split('|');
+function timerSupportChange(activity: ActivityInterface, previous: AppliedTimerClock | undefined, current: AppliedTimerClock | undefined): TimerSupportChange | undefined {
+  if (previous === undefined || current === undefined) return undefined;
+  let clock: RecordingClockChange | undefined;
+
+  if (!sameRecordingWindow(previous.bounds, current.bounds)) {
+    const before = readAppliedTimerSupport(previous.key).active, after = readAppliedTimerSupport(current.key).active;
+
+    const points = [...new Set([previous.bounds.start, previous.bounds.end, current.bounds.start, current.bounds.end])].filter(time =>
+      activeObservation(time, before, previous.bounds.end) !== activeObservation(time, after, current.bounds.end));
+
+    clock = { before: previous.bounds, after: current.bounds, points };
+  }
+
+  if (previous.key === current.key && !clock) return undefined;
+  const [previousDuration, previousPoints = '', previousStops = ''] = previous.key.split('|');
+  const [currentDuration, currentPoints = '', currentStops = ''] = current.key.split('|');
 
   const change: TimerSupportChange = {
-    duration: previousDuration !== currentDuration ? [previousDuration, currentDuration] : undefined,
+    clock,
+    duration: previousDuration !== currentDuration || clock?.points.length ? [previousDuration, currentDuration] : undefined,
     endpoints: previousPoints !== currentPoints ? changedTimerEndpoints(previousPoints, currentPoints) : undefined, power: false, pace: false
   };
 
@@ -321,11 +355,11 @@ function timerSupportChange(activity: ActivityInterface, previous: string | unde
 
 /** The last calculation association survives a pending change to active
  * duration, retained point eligibility or an effective rolling stop. */
-function pendingTimerSupport(activity: ActivityInterface, owner?: ActivityState): string | undefined {
+function pendingTimerSupport(activity: ActivityInterface, owner?: ActivityState): AppliedTimerClock | undefined {
   if (owner?.lastTimerSupport === undefined) return undefined;
-  const change = timerSupportChange(activity, owner.lastTimerSupport, activityTimerSupportKey(activity));
+  const change = timerSupportChange(activity, owner.lastTimerSupport, appliedTimerClock(activity));
 
-  return change && (change.duration || change.endpoints?.length || change.power || change.pace) ? owner.lastTimerSupport : undefined;
+  return change && (change.clock || change.duration || change.endpoints?.length || change.power || change.pace) ? owner.lastTimerSupport : undefined;
 }
 
 export function hasPendingTimerSupport(activity: ActivityInterface): boolean {
@@ -335,12 +369,13 @@ export function hasPendingTimerSupport(activity: ActivityInterface): boolean {
 /** A held timer edit can change measured duration, rolling windows or retained HR endpoints. */
 export function pendingAggregationSupport(activity: ActivityInterface) {
   const prior = states.get(activity)?.lastTimerSupport;
-  const change = prior === undefined ? undefined : timerSupportChange(activity, prior, activityTimerSupportKey(activity));
+  const change = prior === undefined ? undefined : timerSupportChange(activity, prior, appliedTimerClock(activity));
 
-  const observationEndpoints = !change?.duration && change?.endpoints?.length ? activeRecordingSegments(activity) : undefined;
-  const observations = !!(change?.duration || observationEndpoints && change?.endpoints?.some(time => !activeObservation(time, observationEndpoints, time)));
+  const observationEndpoints = !change?.clock && !change?.duration && change?.endpoints?.length ? activeRecordingSegments(activity) : undefined;
+  const observations = !!(change?.clock || change?.duration || observationEndpoints && change?.endpoints?.some(time => !activeObservation(time, observationEndpoints, time)));
 
-  return { mean: !!change?.duration, normalized: !!(change?.duration || change?.power), heartRate: !!(change?.duration || change?.endpoints?.length), observations, priorTimer: change ? prior : undefined };
+  return { mean: !!(change?.clock || change?.duration), normalized: !!(change?.clock || change?.duration || change?.power), heartRate: !!(change?.clock || change?.duration || change?.endpoints?.length), observations,
+    priorTimer: change ? prior?.key : undefined, priorBounds: change ? prior?.bounds : undefined };
 }
 
 export function hasStaleCalculations(activity: ActivityInterface): boolean {
@@ -902,6 +937,7 @@ interface InvalidationOptions {
   /** Actual input edits can differ from invalidated output families. */
   sourceChanges?: ReadonlySet<string>;
   durationKeys?: TimerSupportChange['duration'];
+  clockChange?: RecordingClockChange;
 }
 
 /** Refresh only the actual altitude summary source and its path dependency. */
@@ -936,7 +972,7 @@ function updateAltitudeSummaryDependencies(activity: ActivityInterface, owner: A
   return editedSource || sourceChanges.has(DataAltitudeSmooth.type) || altitudeSource !== 'supplied-smooth' && sourceChanges.has(DataAltitude.type);
 }
 
-function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, { clearSharedFill = false, before, sourceChanges = changes, durationKeys }: InvalidationOptions = {}): void {
+function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, { clearSharedFill = false, before, sourceChanges = changes, durationKeys, clockChange }: InvalidationOptions = {}): void {
   if (!changes.size) return;
   const owner = state(activity);
   const attached = new Set(activity.getAllStreams().map(stream => stream.type));
@@ -1002,10 +1038,14 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
   if (clock && detachedSummaries.size) {
     for (const [target, fields] of detachedSummaries) {
-      const bounds = target === activity ? clock : recordingRowBounds(activity, target, clock);
+      let bounds = target === activity ? clock : recordingRowBounds(activity, target, clock);
+
+      if (target === activity && clockChange) bounds = { start: Math.min(clockChange.before.start, clock.start), end: Math.max(clockChange.before.end, clock.end) };
+      const includesEnd = bounds.end === clock.end || bounds.end === clockChange?.before.end;
+      const boundaryChanged = clockChange?.points.some(time => time >= bounds.start && (time < bounds.end || includesEnd && time === bounds.end));
 
       for (const source of new Set(fields.values())) {
-        if (!support || (isOrdinaryObservationSummarySource(source) ? support.observationsChanged(bounds, bounds.end === clock.end) :
+        if (!support || boundaryChanged || (isOrdinaryObservationSummarySource(source) ? support.observationsChanged(bounds, includesEnd) :
           support.sections.some(section => section.start < bounds.end && section.end > bounds.start)))
           throw new RangeError(`Changing native summary support requires the original ${nativeSummarySourceName(source)} recording`);
       }
@@ -1318,8 +1358,8 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
   const transferring = wholeTransfer || !!transform?.targetBounds;
 
-  const pendingActiveSupportChange = !!(transferring || unavailable) && prior?.lastTimerSupport !== undefined &&
-    prior.lastTimerSupport.split('|', 1)[0] !== activityTimerSupportKey(source).split('|', 1)[0];
+  const pendingSupport = transferring || unavailable ? timerSupportChange(source, prior?.lastTimerSupport, appliedTimerClock(source)) : undefined;
+  const pendingActiveSupportChange = !!(pendingSupport?.duration || pendingSupport?.clock);
 
   const pending = pendingActiveSupportChange ? unavailable : undefined;
   const incomingSupportChanged = transferring && (pendingActiveSupportChange || !!prior?.changed.has(DataTimerTime.type));
@@ -1685,7 +1725,7 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
       attached: new Set(activity.getAllStreams().map(stream => stream.type)), generated: new Set(previous.generatedStreams)
     } : undefined;
 
-    const timerSupport = previous?.lastTimerSupport ?? (hasCalculatedState(activity, previous) ? activityTimerSupportKey(activity) : undefined);
+    const timerSupport = previous?.lastTimerSupport ?? (hasCalculatedState(activity, previous) ? appliedTimerClock(activity) : undefined);
     const result = work();
 
     if (result && 'then' in Object(result)) {
@@ -1696,13 +1736,13 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
     retireEditedTimerMetadata(activity.getAllEvents());
     const occupancyChanged = journal.changes.size > 0 && !sameGrid(occupancy, activityTimeGrid(activity, 0, [], true));
 
-    const currentTimerSupport = timerSupport === undefined ? undefined : activityTimerSupportKey(activity);
+    const currentTimerSupport = timerSupport === undefined ? undefined : appliedTimerClock(activity);
     const timingChange = timerSupportChange(activity, timerSupport, currentTimerSupport);
 
     if (timingChange?.duration) journal.changes.add(DataTimerTime.type);
 
     if (movementBefore) movementBefore.cleared = journal.clearedStreams;
-    invalidate(activity, journal.changes, { clearSharedFill: journal.recordingChanged || occupancyChanged, before: movementBefore, durationKeys: timingChange?.duration });
+    invalidate(activity, journal.changes, { clearSharedFill: journal.recordingChanged || occupancyChanged, before: movementBefore, durationKeys: timingChange?.duration, clockChange: timingChange?.clock });
 
     if (timingChange) {
       invalidateTimerSpecificResults(activity, timingChange, journal.changes);
@@ -1837,13 +1877,14 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
   requireActivityCalculationBoundary(activity);
   const owner = state(activity), segments = activeRecordingSegments(activity), support = activityTimerSupportKey(activity, segments);
 
-  const change = timerSupportChange(activity, owner.lastTimerSupport, support);
+  const current = appliedTimerClock(activity, support);
+  const change = timerSupportChange(activity, owner.lastTimerSupport, current);
 
   if (change) {
     if (currentEdit()) {
-      if (change.duration) invalidate(activity, new Set([DataTimerTime.type]), { durationKeys: change.duration });
+      if (change.duration) invalidate(activity, new Set([DataTimerTime.type]), { durationKeys: change.duration, clockChange: change.clock });
       invalidateTimerSpecificResults(activity, change);
-      owner.lastTimerSupport = support;
+      owner.lastTimerSupport = current;
     } else atomicActivityEdit(activity, () => undefined, undefined, false);
   }
 
@@ -1864,13 +1905,18 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
 export function recordTimerEvaluationSupport(activity: ActivityInterface): void {
   const owner = state(activity);
 
-  owner.lastTimerSupport ??= activityTimerSupportKey(activity);
+  owner.lastTimerSupport ??= appliedTimerClock(activity);
 }
 
 /** Standalone evaluation can persist generated NP/IF and score evidence. */
-export function recordTimerCalculation(activity: ActivityInterface, support: string): void {
+export function recordTimerCalculation(activity: ActivityInterface, support: string, bounds?: RecordingWindow, knownBounds = true): void {
   retireEditedTimerMetadata(activity.getAllEvents());
-  state(activity).lastTimerSupport = support;
+  state(activity).lastTimerSupport = appliedTimerClock(activity, support, bounds, knownBounds);
+}
+
+/** The recorded results retain their actual elapsed window until an edit settles. */
+export function appliedAggregationBounds(activity: ActivityInterface): RecordingWindow {
+  return states.get(activity)?.lastTimerSupport?.bounds ?? recordingTimeline(activity);
 }
 
 export function finishActivityCalculation(activity: ActivityInterface, support?: string): void {
@@ -1921,6 +1967,9 @@ export interface ActivityCalculationStateJSON {
   counterMovement?: CounterMovementAssociation;
   /** Prior support is retained only when an unsupported direct timer mutation is pending. */
   pendingTimerSupport?: string;
+  /** Former elapsed window, only when a pending Date edit changes its bounds.
+   * Independent invalidation remains stale even if the Date edit is undone. */
+  pendingRecordingBounds?: RecordingWindow & { independentlyStale?: true };
   /** Only otherwise eligible shifted windows of a generated normalized power. */
   powerRollingTails?: (RecordingWindow & { scheduledEnd: number })[];
   /** Eligible shifted windows of a generated running-pace score, including known empty support. */
@@ -1998,7 +2047,17 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
 
   if (movingSource) json.movingTimeSource = movingSource;
 
-  if (pending !== undefined) json.pendingTimerSupport = pending;
+  if (pending !== undefined) {
+    json.pendingTimerSupport = pending.key;
+
+    if (pending.knownBounds && !sameRecordingWindow(pending.bounds, recordingTimeline(activity))) {
+      json.pendingRecordingBounds = { ...pending.bounds };
+      const journal = currentEdit();
+
+      if (owner.stale || journal?.activity === activity && journal.changes.size > 0) json.pendingRecordingBounds.independentlyStale = true;
+    }
+  }
+
   const powerTails = currentRollingTails(activity, 'power', owner), pace = currentRollingEvidence(activity, 'pace', owner);
 
   if (powerTails && (powerTails.length || !activity.getAllStreams().some(stream => stream.type === DataPower.type)))
@@ -2066,7 +2125,7 @@ function restorePowerRollingTails(activity: ActivityInterface, json: ActivityCal
 
   if (!generated) return;
 
-  const sameDuration = !json.pendingTimerSupport || json.pendingTimerSupport.split('|', 1)[0] === activityTimerSupportKey(activity).split('|', 1)[0];
+  const sameDuration = !json.pendingRecordingBounds && (!json.pendingTimerSupport || json.pendingTimerSupport.split('|', 1)[0] === activityTimerSupportKey(activity).split('|', 1)[0]);
   const omitted = !hasPower && sameDuration ? streams?.find(stream => stream.type === DataPower.type && stream.role === undefined) : undefined;
   let actual: RollingTailWindow[] | undefined;
 
@@ -2113,7 +2172,7 @@ function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalc
   let inputs = streams && omitted !== undefined ? [...present, ...omitted] : unknownScope ? runningPaceInputTypes : present;
 
   if (!inputs.includes(DataSpeed.type)) throw new RangeError('Invalid native omitted pace input');
-  const sameDuration = !json.pendingTimerSupport || json.pendingTimerSupport.split('|', 1)[0] === activityTimerSupportKey(activity).split('|', 1)[0];
+  const sameDuration = !json.pendingRecordingBounds && (!json.pendingTimerSupport || json.pendingTimerSupport.split('|', 1)[0] === activityTimerSupportKey(activity).split('|', 1)[0]);
   let actual: RollingTailWindow[] | undefined;
 
   if (sameDuration && streams && present.includes(DataSpeed.type) && (summaryOnly || declared !== undefined)) {
@@ -2165,7 +2224,9 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   owner.initialized = json.initialized;
   // The pending public pace policy is independently detectable, like a
   // pending timer association. Restoring its old value can resolve that change.
-  owner.stale = json.stale && (json.appliedPaceFallbacks === undefined || json.changed.length > 0);
+  const independentlyStale = json.pendingRecordingBounds ? json.pendingRecordingBounds.independentlyStale === true : json.appliedPaceFallbacks === undefined;
+
+  owner.stale = json.stale && (json.changed.length > 0 || independentlyStale);
   owner.changed = new Set(json.changed);
 
   if (json.altitudeSummarySource && (json.altitudeSummarySource === 'supplied-smooth' && json.generatedStreams.includes(DataAltitudeSmooth.type) ||
@@ -2191,7 +2252,10 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
     }
   }
 
-  recordTimerCalculation(activity, json.pendingTimerSupport ?? activityTimerSupportKey(activity));
+  const clock = recordingTimeline(activity);
+  const applied = json.pendingTimerSupport === undefined ? clock : appliedRecordingWindow(json.pendingTimerSupport, clock, json.pendingRecordingBounds);
+
+  recordTimerCalculation(activity, json.pendingTimerSupport ?? activityTimerSupportKey(activity), applied, json.pendingTimerSupport === undefined || json.pendingRecordingBounds !== undefined);
   const available = restoreGeneratedActivityStreamOwnership(activity, json.generatedStreams, summaryOnly);
 
   restorePowerRollingTails(activity, json, streams, available.has(DataPower.type), summaryOnly);

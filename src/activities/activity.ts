@@ -288,7 +288,9 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   setCalculationEvidence(evidence?: ActivityCalculationEvidence): this {
     assertActivityEditOwner(this);
 
-    const verify = generatedAggregationRecordings(evidence).size ? { priorTimer: pendingAggregationSupport(this).priorTimer,
+    const pending = generatedAggregationRecordings(evidence).size ? pendingAggregationSupport(this) : undefined;
+
+    const verify = pending ? { priorTimer: pending.priorTimer, priorBounds: pending.priorBounds,
       powerRollingTails: currentPowerRollingTails(this) } : undefined;
 
     storeCalculationEvidence(this, evidence, verify);

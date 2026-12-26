@@ -238,6 +238,32 @@ export function readAppliedTimerSupport(key: string) {
   return { active: Array.from(readRecordingSupportKey(duration).values()), endpoints: readTimerPointKey(endpoints), stops: readTimerPointKey(stops) };
 }
 
+/** Prior windows are sparse on the wire. Earlier keys still establish the
+ * minimal inclusive envelope needed to read their retained support. */
+export function appliedRecordingWindow(key: string, current: RecordingWindow, declared?: RecordingWindow): RecordingWindow {
+  if (declared) return { start: declared.start, end: declared.end };
+  const { active, endpoints, stops } = readAppliedTimerSupport(key);
+  const start = Math.min(current.start, active[0]?.start ?? Infinity, endpoints[0] ?? Infinity, stops[0] ?? Infinity);
+  const last = active[active.length - 1]?.end ?? 0;
+  const end = Math.max(current.end, last, endpoints[endpoints.length - 1] ?? 0, stops[stops.length - 1] ?? 0);
+
+  return { start, end };
+}
+
+/** An explicitly retained prior window must describe a possible original
+ * clock, including the located stops and genuine retained recording edges. */
+export function validateAppliedRecordingWindow(key: string, bounds: RecordingWindow): void {
+  const { start, end } = bounds;
+  const { active, endpoints, stops } = readAppliedTimerSupport(key);
+  const inside = (time: number) => time >= start && time <= end;
+  const stopsAt = new Set(stops);
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start >= 1 || end < start ||
+    active.some(section => !inside(section.start) || !inside(section.end) || section.end < end && !stopsAt.has(section.end)) ||
+    stops.some(time => !inside(time)) || endpoints.some(time => time !== start && time !== end) ||
+    end > start && (active[0]?.start ?? end) > start && !stopsAt.has(start)) throw new RangeError('Invalid native applied recording window');
+}
+
 /** The union of active windows determines original point membership. Adjacent
  * stop/restart sections remain distinct for duration-dependent calculations. */
 export function continuousCoverage(sections: Iterable<RecordingWindow>): RecordingWindow[] {

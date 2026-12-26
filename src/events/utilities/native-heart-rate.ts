@@ -145,13 +145,13 @@ export function heartRateActivePrefix(active: readonly RecordingWindow[]): numbe
 /** Resolve original HR duplicates on their exact acquisition clock. Missing
  * fields do not erase an observation. Any explicit invalid tied reading
  * interrupts scoring, while other eligible tied values remain extrema. */
-export function heartRateRecording(activity: ActivityInterface, summaryWeights = true, timerSegments?: readonly RecordingWindow[], appliedEndpoints?: ReadonlySet<number>): HeartRateRecording | null {
+export function heartRateRecording(activity: ActivityInterface, summaryWeights = true, timerSegments?: readonly RecordingWindow[], appliedEndpoints?: ReadonlySet<number>, appliedBounds?: RecordingWindow): HeartRateRecording | null {
   const native = nativeHeartRateStream(activity);
   const source = native ?? activity.getAllStreams().find(item => item.type === DataHeartRate.type);
 
   if (!source || !native && (hasNativeRecording(source) || !!legacyIntervalSupport(source))) return null;
   const stream = native ?? new Stream(DataHeartRate.type, recordedGrid(source));
-  const timing = stream.getNativeTimingEvidence(), bounds = recordingTimeline(activity);
+  const timing = stream.getNativeTimingEvidence(), bounds = appliedBounds ?? recordingTimeline(activity);
   const active = timerSegments ?? activeRecordingSegments(activity), prefix = heartRateActivePrefix(active), clockRuns: number[] = [];
   let clockRun = 0;
 

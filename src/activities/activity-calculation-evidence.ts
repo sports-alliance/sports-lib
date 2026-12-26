@@ -2,7 +2,8 @@ import { compareExactDecimals, exactDecimal, MAX_JSON_STREAM_VALUES, shiftRecord
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
 import { recordingTimeline } from './activity-recording-timeline';
-import { activeRecordingDurationMs, activeRecordingSegments, continuousCoverage, locatedTimerStops, readAppliedTimerSupport, retainedTimerEndpoints } from './active-recording-timeline';
+import { appliedAggregationBounds } from './activity-editing';
+import { activeRecordingDurationMs, activeRecordingSegments, appliedRecordingWindow, continuousCoverage, locatedTimerStops, readAppliedTimerSupport, retainedTimerEndpoints } from './active-recording-timeline';
 import { normalizeIntervals, representedRollingWindowCount, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { powerIntervals } from '../events/utilities/power-intervals';
 import { heartRateActivePrefix, heartRateRecording, heartRateSummary } from '../events/utilities/native-heart-rate';
@@ -192,13 +193,14 @@ function rangesWithin(ranges: readonly RecordingWindow[], support: readonly Reco
 
 interface NativeAggregationVerification {
   priorTimer?: string;
+  priorBounds?: RecordingWindow;
   powerRollingTails?: readonly RollingTailWindow[];
 }
 
 /** Complete recordings verify numerical proof at admission. Detached recordings
  * can still establish compatible revisions, measurement and rolling support,
  * and the applied timer without inventing independent observations. */
-function validatePowerAggregations(activity: ActivityInterface, items: readonly NativeAggregationEvidence[], timer: ReturnType<typeof readAppliedTimerSupport>,
+function validatePowerAggregations(activity: ActivityInterface, items: readonly NativeAggregationEvidence[], timer: ReturnType<typeof readAppliedTimerSupport> & { bounds: RecordingWindow },
   powerRollingTails?: readonly RollingTailWindow[]): void {
   if (!items.length) return;
   const mean = items.find(item => item.family === DataPowerAvg.type), rolling = items.find(item => item.family === DataPowerNormalized.type);
@@ -242,7 +244,7 @@ function validatePowerAggregations(activity: ActivityInterface, items: readonly 
   }
 }
 
-function validateNativeAggregations(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[], { priorTimer, powerRollingTails }: NativeAggregationVerification): void {
+function validateNativeAggregations(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[], { priorTimer, powerRollingTails }: NativeAggregationVerification, bounds: RecordingWindow): void {
   const power = aggregations.filter(generatedPowerAggregation), heart = aggregations.find(generatedHeartRateAggregation);
 
   const measured = aggregations.flatMap(item => {
@@ -252,7 +254,8 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
   });
 
   if (!power.length && !heart && !measured.length) return;
-  const timer = priorTimer === undefined ? { active: activeRecordingSegments(activity), stops: locatedTimerStops(activity), endpoints: [...retainedTimerEndpoints(activity)] } : readAppliedTimerSupport(priorTimer);
+  const support = priorTimer === undefined ? { active: activeRecordingSegments(activity), stops: locatedTimerStops(activity), endpoints: [...retainedTimerEndpoints(activity)] } : readAppliedTimerSupport(priorTimer);
+  const timer = { ...support, bounds };
 
   validatePowerAggregations(activity, power, timer, powerRollingTails);
 
@@ -271,11 +274,10 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
     const stream = activity.getAllStreams().find(stream => stream.type === policy.sourceTypes[0]);
 
     if (!stream) continue;
-    const bounds = recordingTimeline(activity);
     let summary;
 
     if (isNativeStream(stream) && hasNativeRecording(stream)) {
-      const timing = nativeMeasurementTiming(activity, stream, timer.active, undefined, policy.nativeWeighting, false, new Set(timer.endpoints));
+      const timing = nativeMeasurementTiming(activity, stream, timer.active, undefined, policy.nativeWeighting, false, new Set(timer.endpoints), bounds);
 
       summary = environmental ? nativeEnvironmentalSummary(timing, bounds, bounds).aggregation :
         nativeForwardAggregation(nativeIntervalSummary(timing.intervals, bounds, policy.avg?.isValueValid, rounded, true), rounded);
@@ -297,14 +299,14 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
   }
 
   if (!activity.getAllStreams().some(stream => stream.type === DataHeartRate.type)) return;
-  const recording = heartRateRecording(activity, true, timer.active, new Set(timer.endpoints));
+  const recording = heartRateRecording(activity, true, timer.active, new Set(timer.endpoints), bounds);
   const summary = recording?.native ? heartRateSummary(recording, recording.bounds, true, true).aggregation : undefined;
 
   if (!summary || summary.weighting !== heart.weighting || !sameIntegral(summary.integral, { numerator: heart.numerator!, denominator: heart.denominator!, exact: heart.exact }))
     throw new RangeError('Native heart-rate aggregation does not match the original recording support');
 }
 
-function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvidence): NativeAggregationEvidence {
+function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvidence, bounds: RecordingWindow = recordingTimeline(activity)): NativeAggregationEvidence {
   requireJSONRecord(item);
   const { evidenceVersion, calculationVersion, family, provenance, validity, weighting, numerator, denominator } = item;
 
@@ -329,7 +331,7 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
     return Object.freeze({ type, revision: source.revision });
   }));
 
-  const support = item.support === undefined ? undefined : copyRanges(item.support, recordingTimeline(activity));
+  const support = item.support === undefined ? undefined : copyRanges(item.support, bounds);
 
   const meanPolicy = generatedMeanPolicy(item);
 
@@ -380,7 +382,7 @@ export function calculationEvidence(activity: ActivityInterface): ActivityCalcul
 
   const obsolete = (item: NativeAggregationEvidence) => item.provenance === 'calculated' &&
     nativeAggregationSource(item.family) !== undefined &&
-    (!isGeneratedStat(activity, item.family) || item.support?.some(range => !validRange(range, clock ??= recordingTimeline(activity))));
+    (!isGeneratedStat(activity, item.family) || item.support?.some(range => !validRange(range, clock ??= appliedAggregationBounds(activity))));
 
   const aggregations = evidence.aggregations?.some(obsolete) ? Object.freeze(evidence.aggregations.filter(item => !obsolete(item))) : evidence.aggregations;
   let witness = evidence.powerCapacityWitness;
@@ -433,12 +435,13 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
   }
 
   requireJSONRecord(input);
-  const families = new Set<string>();
+  const families = new Set<string>(), current = recordingTimeline(activity);
+  const bounds = verify?.priorTimer === undefined ? current : appliedRecordingWindow(verify.priorTimer, current, verify.priorBounds);
 
   if (input.aggregations !== undefined) requireJSONArray(input.aggregations, 1024);
 
   const aggregations = input.aggregations === undefined ? undefined : Object.freeze(Array.from(input.aggregations, item => {
-    const copy = copyAggregation(activity, item);
+    const copy = copyAggregation(activity, item, bounds);
 
     if (families.has(copy.family)) throw new RangeError('Duplicate native aggregation family');
     families.add(copy.family);
@@ -446,7 +449,7 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
     return copy;
   }));
 
-  if (verify && aggregations) validateNativeAggregations(activity, aggregations, verify);
+  if (verify && aggregations) validateNativeAggregations(activity, aggregations, verify, bounds);
   const powerCapacityWitness = input.powerCapacityWitness === undefined ? undefined : copyWitness(activity, input.powerCapacityWitness);
   replace(activity, { ...instructions.get(activity), calculationEvidence: Object.freeze({ aggregations, powerCapacityWitness }) });
 }

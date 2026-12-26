@@ -19,7 +19,7 @@ import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataTimerTime } from '../../data/data.timer-time';
-import { Stream } from '../../streams/stream';
+import { Stream, type StreamJSONInterface } from '../../streams/stream';
 import { isNativeStream } from '../../streams/stream-views';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { ActivityUtilities } from './activity.utilities';
@@ -346,6 +346,21 @@ it.each(['raw', 0.05, 0.1] as const)('rejects effective timer changes atomically
 });
 
 
+/** Recreate the prior writer's calculated arrival flags from controlled timer exclusions. */
+function historicalGeographicCounters(streams: readonly StreamJSONInterface[], excluded: readonly number[], retainTimerPauses = false): StreamJSONInterface[] {
+  return streams.flatMap(stream => {
+    if (![DataDistance.type, DataGNSSDistance.type].includes(stream.type)) return [];
+    const recording = stream.recording!;
+    const overrides = new Map(recording.observations!.overrides?.map(item => [item.index, item]));
+
+    for (const index of excluded) overrides.set(index, { ...overrides.get(index), index, evidence: { discontinuityBefore: true } });
+
+    const timing = retainTimerPauses ? recording.timing : { ...recording.timing!, discontinuities: recording.timing!.discontinuities?.filter(gap => !gap.inheritedTimerPause) };
+
+    return [{ ...stream, recording: { ...recording, timing, observations: { ...recording.observations!, overrides: [...overrides.values()].sort((left, right) => left.index - right.index) } } }];
+  });
+}
+
 it.each(['raw', 0.05, 0.1] as const)('restores timer-only counter breaks from complete older native paths (%s)', policy => {
   const counters = [DataDistance.type, DataGNSSDistance.type];
 
@@ -365,17 +380,7 @@ it.each(['raw', 0.05, 0.1] as const)('restores timer-only counter breaks from co
       const doc = a.toJSON();
 
       if (!Array.isArray(doc.streams)) throw new Error('Expected native recordings');
-      const originalCounters = doc.streams.filter(stream => counters.includes(stream.type));
-
-      const olderCounters = originalCounters.map(stream => {
-        const recording = stream.recording!;
-        const overrides = new Map(recording.observations!.overrides?.map(item => [item.index, item]));
-
-        for (const index of excluded) overrides.set(index, { ...overrides.get(index), index, evidence: { discontinuityBefore: true } });
-
-        return { ...stream, recording: { ...recording, timing: { ...recording.timing!, discontinuities: recording.timing!.discontinuities?.filter(gap => !gap.inheritedTimerPause) },
-          observations: { ...recording.observations!, overrides: [...overrides.values()].sort((left, right) => left.index - right.index) } } };
-      });
+      const olderCounters = historicalGeographicCounters(doc.streams, excluded);
 
       const older = { ...doc, streams: doc.streams.map(stream => olderCounters.find(item => item.type === stream.type) ?? stream) };
 
@@ -411,6 +416,63 @@ it.each(['raw', 0.05, 0.1] as const)('restores timer-only counter breaks from co
 
       expect(native(detached, DataDistance.type).getSamples().filter(sample => sample.evidence?.discontinuityBefore).length).toBeGreaterThanOrEqual(excluded.length);
       expect(native(detached, DataDistance.type).getNativeTimingEvidence()?.discontinuities?.some(gap => gap.inheritedTimerPause)).not.toBe(true);
+    }
+  }
+});
+
+it.each(['adjacent', 'inherited', 'pending', 'pending-partial'] as const)('reconciles older geographic counters with %s timer evidence', mode => {
+  const counters = [DataDistance.type, DataGNSSDistance.type];
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: counters } });
+  const adjacent = mode === 'adjacent', partial = mode === 'pending-partial', pending = mode.startsWith('pending');
+  const [stop, resume] = adjacent ? [.5, .5] : partial ? [1, 3] : [0, 4.5];
+  const excluded = adjacent ? [1] : partial ? [2, 3] : [1, 2, 3, 4];
+
+  for (const structural of [false, true]) {
+    const original = new Activity(new Date(0), new Date(5000), ActivityTypes.Running, new Creator('Synthetic'), options('raw'));
+    const rows = Array.from({ length: adjacent ? 2 : 5 }, (_, i) => ({ time: i * 1000, value: degrees(i * 4) }));
+
+    original.addStream(Stream.fromSamples(DataLatitudeDegrees.type, rows.map(row => ({ ...row, value: 0 }))));
+    original.addStream(Stream.fromSamples(DataLongitudeDegrees.type, rows.map((row, i) => ({ ...row,
+      evidence: structural && i === (adjacent ? 1 : 2) ? { discontinuityBefore: true } : undefined }))));
+    original.setAllEvents([new DataStopEvent(stop), new DataStartEvent(resume)]);
+    generate(original);
+    let source = original;
+
+    if (mode === 'inherited') {
+      source = new Activity(new Date(0), new Date(8000), ActivityTypes.Running, new Creator('Synthetic'), options('raw'));
+      source.transferStreamsFrom(original, { alignment: { offsetMs: 1100.125 } });
+    }
+
+    const expected = adjacent && structural ? undefined : partial ? 8 : 0;
+
+    expect(source.getDistance()?.getValue()).toBe(expected);
+
+    if (pending) original.getAllEvents()[1].setValue(2);
+    const doc = source.toJSON();
+
+    if (!Array.isArray(doc.streams)) throw new Error('Expected native recordings');
+    const oldCounters = historicalGeographicCounters(doc.streams, excluded, adjacent || mode === 'inherited');
+    const old = { ...doc, streams: doc.streams.map(stream => oldCounters.find(counter => counter.type === stream.type) ?? stream) };
+
+    for (const opts of [undefined, selection]) {
+      const restored = EventImporterJSON.getActivityFromJSON(old, opts);
+
+      if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+
+      for (const type of counters) expect(native(restored, type).getSamples()).toEqual(native(source, type).getSamples());
+
+      if (pending) {
+        expect(restored.hasStaleCalculations()).toBe(true);
+        restored.getAllEvents()[1].setValue(resume);
+      }
+
+      const donor = restored.clone(), before = donor.toJSON();
+
+      restored.transferStreamsFrom(donor);
+      expect(donor.toJSON()).toEqual(before);
+      expect(restored.getDistance()?.getValue()).toBe(expected);
+      expect(restored.getStat(DataGNSSDistance.type)?.getValue()).toBe(expected);
+      expect(EventImporterJSON.getActivityFromJSON(restored.toJSON()).getDistance()?.getValue()).toBe(expected);
     }
   }
 });

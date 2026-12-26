@@ -59,7 +59,12 @@ export function retainedTimerEndpoints(activity: ActivityInterface, bounds: Reco
 /** Located timer exclusions carried with a derived or transferred recording. */
 export function explicitSourcePauses(source: ActivityInterface, from: RecordingWindow, segments = activeRecordingSegments(source)): NativeRecordingBreak[] | undefined {
   if (!source.getAllEvents().some(event => isTimerEventType(event.getType()))) return undefined;
-  const endpoints = retainedTimerEndpoints(source, from);
+
+  return sourcePauseRanges(from, segments, retainedTimerEndpoints(source, from));
+}
+
+/** Recover source timer gaps within the supplied clock using its applied sections and retained endpoints. */
+export function sourcePauseRanges(from: RecordingWindow, segments: readonly RecordingWindow[], endpoints: ReadonlySet<number>): NativeRecordingBreak[] {
   const pauses: NativeRecordingBreak[] = [];
   let cursor = from.start;
 
@@ -222,11 +227,11 @@ export function validateTimerSupportKey(key: string): void {
   }
 }
 
-/** Applied power support for validating proof retained during a pending timer edit. */
+/** Applied recording support for validating proof retained during a pending timer edit. */
 export function readAppliedTimerSupport(key: string) {
-  const [duration, , stops] = key.split('|');
+  const [duration, endpoints, stops] = key.split('|');
 
-  return { active: Array.from(readRecordingSupportKey(duration).values()), stops: readTimerPointKey(stops) };
+  return { active: Array.from(readRecordingSupportKey(duration).values()), endpoints: readTimerPointKey(endpoints), stops: readTimerPointKey(stops) };
 }
 
 /** The union of active windows determines original point membership. Adjacent

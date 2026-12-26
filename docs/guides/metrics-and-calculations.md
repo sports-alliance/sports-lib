@@ -594,7 +594,8 @@ Swim Pace (sec/100m) = 100 / Speed(m/s)
   interval. Empty, invalid and isolated observations cannot establish one. Omitted fields alone do not interrupt
   an otherwise valid path. Equal endpoints, a known path wholly excluded by the current timer, and reported zeroes
   remain valid zero totals. Complete older native documents can recover timer-only counter breaks from their retained
-  original coordinates before stream selection; an already detached historical path cannot establish this evidence.
+  original coordinates before stream selection, including inherited timer exclusions and the prior applied sections
+  of a pending edit. An already detached historical path cannot establish this evidence.
   Generated geographic counters retain the timer exclusions that bounded their source
   path, so a paused path remains distinguishable from a structural interruption after selective transfer.
 - Missing Distance readings remain `null` at their original elapsed timestamps. A recorded zero or repeated distance

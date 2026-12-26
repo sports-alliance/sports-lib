@@ -448,8 +448,8 @@ export class EventImporterJSON {
 
       const calculation = recording?.calculationState;
 
-      if (calculation && !calculation.pendingTimerSupport && Array.isArray(json.streams)) {
-        for (const { previous, replacement } of restoreGeographicCounterPauses(activity, json.streams, calculation.generatedStreams))
+      if (calculation && Array.isArray(json.streams)) {
+        for (const { previous, replacement } of restoreGeographicCounterPauses(activity, json.streams, calculation.generatedStreams, calculation.pendingTimerSupport))
           activity[replaceStreamAttachment](previous, replacement);
       }
 

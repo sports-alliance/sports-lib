@@ -41,9 +41,10 @@ export function representedRollingWindowCount(support: readonly RecordingWindow[
       const tail = knownTails[tailIndex];
 
       if (tail?.start === start) {
-        const expectedEnd = timerBlocksAdjustment(timerStops, tail.end, tail.scheduledEnd) ? shiftRecordingTime(tail.scheduledEnd, -CADENCE_MS) : tail.end;
-
-        if (end !== expectedEnd) return null;
+        if (timerBlocksAdjustment(timerStops, tail.end, tail.scheduledEnd)) {
+          // Both scheduled endpoints belong to the same original run clock.
+          if (end !== scheduledEnd || shiftRecordingTime(start, WINDOW_MS + (additional + 1) * CADENCE_MS) !== tail.scheduledEnd) return null;
+        } else if (end !== tail.end) return null;
         tailIndex++;
       } else if (shortfall > 0) return null;
     }

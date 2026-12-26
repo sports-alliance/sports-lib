@@ -15,6 +15,7 @@ import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStartEvent } from '../../data/data.start-event';
 import { Stream } from '../../streams/stream';
 import { isNativeStream } from '../../streams/stream-views';
+import { shiftRecordingTime } from '../../streams/recording-clock';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { aggregateEventPower } from './power-aggregation';
 import type { NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
@@ -350,6 +351,50 @@ it('requires known terminal-window evidence to agree with selected rolling suppo
       pending.getAllEvents().pop();
       expect(pending.getCalculationEvidence!()).toEqual(evidence);
     }
+  }
+});
+
+it('validates a blocked rolling tail on the original fractional run clock', () => {
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
+
+  for (const offset of [6000 + 1 / 3, 6000 + 1000 / 59, 2000 / 3, 125.125]) {
+    const source = new Activity(new Date(0), new Date(60000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+    source.addStream(Stream.fromSamples('Power', Array.from({ length: 60 }, (_, index) => ({ time: index * 1000, value: 100 }))));
+    source.recalculate();
+    source.cropPrecise({ start: 0, end: 59999 });
+    const receiver = new Activity(new Date(0), new Date(80000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+    receiver.transferStreamsFrom(source, { alignment: { offsetMs: offset } });
+    const end = shiftRecordingTime(offset, 59999), normalEnd = shiftRecordingTime(offset, 59000);
+
+    receiver.editAndRecalculate(() => receiver.setAllEvents([new DataStopEvent((end + .5) / 1000)]));
+    const evidence = receiver.getCalculationEvidence()!;
+    const normal = evidence.aggregations!.find(item => item.family === DataPowerNormalized.type)!;
+
+    expect(normal).toMatchObject({ denominator: 30, support: [{ start: offset, end: normalEnd }] });
+
+    for (const candidate of [receiver, EventImporterJSON.getActivityFromJSON(receiver.toJSON()), EventImporterJSON.getActivityFromJSON(receiver.toJSON(), selection)]) {
+      const before = candidate.toJSON();
+
+      candidate.setCalculationEvidence!(evidence);
+      expect(candidate.toJSON()).toEqual(before);
+      const earlier = { ...normal, numerator: 29 * 100 ** 4, denominator: 29, support: [{ start: offset, end: shiftRecordingTime(offset, 58000) }] };
+
+      expect(() => candidate.setCalculationEvidence!({ ...evidence, aggregations: [earlier] })).toThrow(/rolling support/i);
+      expect(candidate.toJSON()).toEqual(before);
+      const stop = candidate.getAllEvents().pop()!;
+
+      const pending = EventImporterJSON.getActivityFromJSON(candidate.toJSON(), selection);
+
+      expect(pending.getCalculationEvidence!()).toEqual(evidence);
+      pending.setCalculationEvidence!(evidence);
+      expect(aggregateEventPower([pending]).normalized).toBeNull();
+      candidate.getAllEvents().push(stop);
+    }
+
+    receiver.editAndRecalculate(() => receiver.setAllEvents([]));
+    expect(receiver.getCalculationEvidence()!.aggregations!.find(item => item.family === DataPowerNormalized.type)).toMatchObject({ denominator: 31, support: [{ start: offset, end }] });
   }
 });
 

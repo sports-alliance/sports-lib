@@ -1,3 +1,4 @@
+import { DataTimerTime } from '../../data/data.timer-time';
 import { ActivityTypes, ActivityTypesHelper } from '../../activities/activity.types';
 import { DynamicDataLoader } from '../../data/data.store';
 import { powerBalanceSummaryTypes } from '../../streams/stream.derivation.registry';
@@ -126,6 +127,7 @@ import { StatsClassInterface } from '../../stats/stats.class.interface';
 
 import type { LapInterface } from '../../laps/lap.interface';
 import type { ActivityInterface } from '../../activities/activity.interface';
+import type { StreamInterface } from '../../streams/stream.interface';
 import { activeRecordingSegments, appliedRecordingWindow, readAppliedTimerSupport, retainedTimerEndpoints } from '../../activities/active-recording-timeline';
 import { recordingRowBounds, recordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
@@ -430,29 +432,79 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
   if (!balanceInputs.some(type => attached.has(type)))
     addSummaryDependencies(retained, activity, observedBalanceSummaries(activity, changed, balanceSource), balanceInputs[0]);
 
-  if (strokeMeanSource && !attached.has(strokeMeanSource) && !changed.has(strokeMeanSource))
-    addSummaryDependencies(retained, activity, [DataStrokeRateAvg.type], strokeMeanSource);
+  const rateEdited = changed.has(DataCadence.type) || changed.has(DataStrokeRate.type);
+
+  const retainRateSource = (source: string) => !changed.has(source) &&
+    (!attached.has(source) || rateEdited && !changed.has(DataTimerTime.type));
+
+  if (strokeMeanSource && retainRateSource(strokeMeanSource)) addSummaryDependencies(retained, activity, [DataStrokeRateAvg.type], strokeMeanSource);
 
   for (const target of targets) for (const field of strokeRateFields) {
     const source = generatedStrokeRateSource(target, field);
 
-    if (source && !attached.has(source) && !changed.has(source)) addSummaryDependencies(retained, target, [field], source);
+    if (source && retainRateSource(source)) addSummaryDependencies(retained, target, [field], source);
   }
 
   return retained;
 }
 
-/** A selected recording can only replace an affected generated field when
- * its own eligible support suffices. A known omitted competitor is required
- * if the preferred recording can change or the surviving one loses support. */
+/** Determine which generated or currently missing fields may need a source. */
+function affectedRateFields(target: StatsClassInterface, changed: ReadonlySet<string>, timingChanged: boolean): string[] {
+  return strokeRateFields.filter(field => {
+    if (!target.getStat(field)) return timingChanged || changed.has(field);
+
+    return isGeneratedStat(target, field) && !generatedStatOwnership(target)?.get(field)?.method;
+  });
+}
+
+/** Selection during a staged edit may hide an input whose current eligible
+ * support was never calculated. Determine only the required recording identities. */
+export function pendingStrokeRateSelectionSources(activity: ActivityInterface, recordings: readonly StreamInterface[], omitted: readonly string[],
+  changed: ReadonlySet<string>, strokeMeanSource?: string): ReadonlySet<string> {
+  const required = new Set<string>();
+
+  if (!ActivityTypesHelper.usesStrokeRate(activity.type)) return required;
+  const clock = recordingTimeline(activity), active = activeRecordingSegments(activity);
+  const policy = RATE_SUMMARY_POLICIES.find(item => item.sourceTypes.includes(DataStrokeRate.type))!;
+  const preferred = recordings.find(stream => stream.type === DataStrokeRate.type), fallback = recordings.find(stream => stream.type === DataCadence.type);
+  const primaryTiming = preferred && streamMeasurementTiming(activity, preferred, active);
+  const fallbackTiming = fallback && streamMeasurementTiming(activity, fallback, active);
+  const timingChanged = changed.has(DataTimerTime.type);
+
+  for (const target of [activity, ...activity.getLaps()]) {
+    const fields = affectedRateFields(target, changed, true);
+
+    if (!fields.length) continue;
+    const row = target === activity ? clock : recordingRowBounds(activity, target, clock);
+    const range = { start: row.start, end: Math.min(row.end, clock.end) };
+    const primary = primaryTiming ? rateFieldValues(policy, primaryTiming, clock, range, fields, false) : [];
+    const fallbackFields = fields.filter(field => !primary.some(item => item.field === field && item.value !== undefined));
+    const secondary = fallbackTiming && fallbackFields.length ? rateFieldValues(policy, fallbackTiming, clock, range, fallbackFields, false) : [];
+
+    for (const [source, values] of [[DataStrokeRate.type, primary], [DataCadence.type, secondary]] as const) {
+      if (!omitted.includes(source)) continue;
+
+      for (const { field, value } of values) {
+        if (value === undefined) continue;
+        const retained = generatedStrokeRateSource(target, field) ?? (target === activity && field === DataStrokeRateAvg.type ? strokeMeanSource : undefined);
+
+        if (retained !== source || timingChanged || changed.has(source)) required.add(source);
+      }
+    }
+  }
+
+  return required;
+}
+
+/** A surviving preferred recording can replace an affected fallback field.
+ * Retire only that dependency; other fields still require their actual source. */
 export function requireCompetingStrokeRateSource(activity: ActivityInterface, omitted: readonly string[], changed: ReadonlySet<string>,
   retained: NativeSummaryDependencies, timingChanged?: (target: ActivityInterface | LapInterface) => boolean): void {
   if (!ActivityTypesHelper.usesStrokeRate(activity.type)) return;
-  const strokeEdited = changed.has(DataStrokeRate.type);
+  const preferredOmitted = omitted.includes(DataStrokeRate.type), fallbackOmitted = omitted.includes(DataCadence.type);
+  const strokeEdited = changed.has(DataStrokeRate.type), fallbackEdited = fallbackOmitted && changed.has(DataCadence.type);
 
-  if (!strokeEdited && !timingChanged) return;
-  const preferredOmitted = omitted.includes(DataStrokeRate.type);
-  const fallbackOmitted = omitted.includes(DataCadence.type);
+  if (!strokeEdited && !fallbackEdited && !timingChanged) return;
   const clock = recordingTimeline(activity);
   const stream = fallbackOmitted ? activity.getAllStreams().find(item => item.type === DataStrokeRate.type) : undefined;
   const timing = stream && streamMeasurementTiming(activity, stream);
@@ -460,27 +512,24 @@ export function requireCompetingStrokeRateSource(activity: ActivityInterface, om
 
   for (const target of [activity, ...activity.getLaps()]) {
     const changedTiming = timingChanged?.(target) === true;
-
-    const fields = strokeRateFields.filter(field => {
-      if (!target.getStat(field)) return changedTiming || changed.has(field);
-
-      return isGeneratedStat(target, field) && !generatedStatOwnership(target)?.get(field)?.method;
-    });
+    const fields = affectedRateFields(target, changed, changedTiming || fallbackEdited || preferredOmitted && strokeEdited);
 
     if (!fields.length) continue;
 
     if (preferredOmitted && (changedTiming || strokeEdited)) throw new RangeError('Changing stroke-rate support requires the original Stroke Rate recording');
 
-    if (!fallbackOmitted || !strokeEdited && !changedTiming) continue;
+    if (!fallbackOmitted || !strokeEdited && !fallbackEdited && !changedTiming) continue;
     const dependencies = retained.get(target);
-    const required = changedTiming ? fields : fields.filter(field => dependencies?.get(field) !== DataCadence.type);
-
-    if (!required.length) continue;
     const row = target === activity ? clock : recordingRowBounds(activity, target, clock);
     const range = { start: row.start, end: Math.min(row.end, clock.end) };
+    const available = timing ? rateFieldValues(policy, timing, clock, range, fields, false) : fields.map(field => ({ field, value: undefined }));
 
-    if (!timing || rateFieldValues(policy, timing, clock, range, required, false).some(({ value }) => value === undefined))
-      throw new RangeError('Changing stroke-rate support requires the original Cadence recording');
+    for (const { field, value } of available) {
+      if (value !== undefined) {
+        if (dependencies?.get(field) === DataCadence.type) dependencies.delete(field);
+      } else if (changedTiming || fallbackEdited || dependencies?.get(field) !== DataCadence.type)
+        throw new RangeError('Changing stroke-rate support requires the original Cadence recording');
+    }
   }
 }
 

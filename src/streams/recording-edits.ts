@@ -25,6 +25,7 @@ export interface EditJournal {
   recalculating: boolean;
   recordingChanged: boolean;
   clearedStreams?: boolean;
+  checkedStrokeRateSource?: true;
   receivingMovementSupport?: { readonly changed: boolean; readonly movingTime?: DataInterface<unknown> };
 }
 

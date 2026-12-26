@@ -1090,7 +1090,7 @@ export class ActivityUtilities {
     const rateSources = {
       attributeStrokeSources: competingRates || timings.has(DataStrokeRate.type) && (strokeMeanRecording(activity) === DataCadence.type ||
         [activity, ...activity.getLaps()].some(target => strokeRateFields.some(field => generatedStrokeRateSource(target, field) !== undefined))),
-      strokeRecordingEdited: pendingRecordingChanges(activity).has(DataStrokeRate.type)
+      strokeRecordingEdited: pendingRecordingChanges(activity).has(DataStrokeRate.type) || pendingRecordingChanges(activity).has(DataTimerTime.type)
     };
 
     if (altitude) {
@@ -3768,7 +3768,7 @@ export class ActivityUtilities {
     const hrSummary = heart ? heartRateSummary(heart, heart.bounds, needHeartRate, needHeartRate && heart.native) : null;
     const speedSummary = speed ? nativeSpeedSummary(speed) : null;
 
-    if (strokeMeanRecording(activity) === DataCadence.type && pendingRecordingChanges(activity).has(DataStrokeRate.type) && native.get(DataStrokeRate.type)?.average != null) {
+    if (strokeMeanRecording(activity) === DataCadence.type && rateSources.strokeRecordingEdited && native.get(DataStrokeRate.type)?.average != null) {
       removeGeneratedStat(activity, DataStrokeRateAvg.type);
       storeGeneratedAggregation(activity, DataStrokeRateAvg.type);
     }

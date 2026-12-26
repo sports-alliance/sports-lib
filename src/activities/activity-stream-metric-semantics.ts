@@ -1,3 +1,4 @@
+import type { StreamInterface } from '../streams/stream.interface';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityTypesHelper } from './activity.types';
 import { hasCompetingStrokeRateInputs, recordStrokeRateCompetition } from './activity-editing';
@@ -11,6 +12,24 @@ import { competingRateRecordings, normalizeStrokeRateStats, removeExcludedTerrai
 
 interface RateNormalizationOptions {
   competingNativeRates?: boolean;
+}
+
+/** Transfer keeps the donor's documentary selection only after the receiving
+ * stream roles have been resolved. A cadence recording actually normalized to
+ * stroke rate now belongs to that selection under its committed name. */
+export function transferredRecordingSelection(activity: ActivityInterface, incoming: readonly StreamInterface[], scope?: readonly string[]): string[] | undefined {
+  const requestedCadence = activity.parseOptions.streams.includeTypes?.includes(DataCadence.type);
+
+  if (!ActivityTypesHelper.usesStrokeRate(activity.type) || !requestedCadence && !scope?.includes(DataCadence.type)) return scope?.slice();
+  const committed = activity.getAllStreams();
+  const retainsCadence = committed.some(stream => stream.type === DataCadence.type);
+
+  // Keep the receiver's explicit cadence role when it actually survived.
+  if (requestedCadence && retainsCadence) return scope?.length ? [...new Set([...scope, DataCadence.type])] : committed.map(stream => stream.type);
+
+  const cadenceRenamed = incoming.some(stream => stream.type === DataCadence.type) && !retainsCadence && committed.some(stream => stream.type === DataStrokeRate.type);
+
+  return cadenceRenamed && scope ? [...new Set(scope.map(type => type === DataCadence.type ? DataStrokeRate.type : type))] : scope?.slice();
 }
 
 /**

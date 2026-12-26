@@ -19,6 +19,7 @@ import { geographicCounterInput } from '../events/utilities/native-movement-sour
 import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
 import { competingUnitParents, isUnitConversion, matchingOriginalUnitConversions, replayUnitConversions, replayUnitFromParent, sameUnitProjection, unitConversionParent } from '../events/utilities/activity-unit-streams';
 import { getStreamSelectionOutputTypes } from '../streams/stream.selection';
+import { transferredRecordingSelection } from './activity-stream-metric-semantics';
 import { clipMeasurementWindow } from '../events/utilities/native-measurement-support';
 import { lapMovingSummary, movingTimeLimit } from '../events/utilities/lap-moving-time';
 import type { MovingTimeSource } from './activity-movement-ownership';
@@ -677,15 +678,6 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
     if (whole) removeGeneratedStat(target, DataMovingTime.type);
     replaceActivityStreams(target, streams);
 
-    // Both transfer modes replace all recording streams. The donor's known
-    // selection scope remains relevant to conversions with omitted inputs;
-    // keep the receiving calculation options independently owned.
-    const sourceScope = source.parseOptions.streams.includeTypes;
-
-    if (sourceScope?.length || target.parseOptions.streams.includeTypes?.length) target.parseOptions = new ActivityParsingOptions({
-      ...target.parseOptions, streams: { ...target.parseOptions.streams, includeTypes: sourceScope }
-    });
-
     evidence.retireTransferred(target, geographicSupport);
 
     if (events) {
@@ -704,6 +696,15 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
     }
 
     recalculate();
+
+    // Resolve the receiving sport and its requested recording roles before
+    // persisting the incoming recording's known prior selection.
+    const scope = transferredRecordingSelection(target, streams, source.parseOptions.streams.includeTypes);
+
+    if (scope?.length || target.parseOptions.streams.includeTypes?.length) target.parseOptions = new ActivityParsingOptions({
+      ...target.parseOptions, streams: { ...target.parseOptions.streams, includeTypes: scope }
+    });
+
     revalidateCalculationEvidence(target);
   });
 }

@@ -698,6 +698,9 @@ it('rebinds a transferred cadence recording to the receiving stroke rate without
   const reopened = EventImporterJSON.getActivityFromJSON(receiver.toJSON());
 
   expect(reopened.hasStreamData('Cadence')).toBe(false);
+  expect(reopened.parseOptions.streams.includeTypes).toEqual(['Stroke Rate']);
+  const selected = EventImporterJSON.getActivityFromJSON(reopened.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Stroke Rate'] } }));
+  expect(selected.getStream('Stroke Rate').getData()).toEqual(reopened.getStream('Stroke Rate').getData());
   expect(reopened.getCalculationEvidence?.()?.aggregations?.find(item => item.family === DataStrokeRateAvg.type)).toMatchObject({ denominator: 1500.25, recordings: [{ type: 'Stroke Rate' }] });
   const stroke = reopened.getStream('Stroke Rate');
 

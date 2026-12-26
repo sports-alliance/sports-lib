@@ -467,3 +467,52 @@ it.each([0, -1, 3])('projects current single-child speed and grade pace after a 
   expect(event.getStat(DataPaceAvg.type)?.getValue()).toBe(321);
   expect(event.getStat(DataGradeAdjustedPaceAvgMinutesPerMile.type)?.getValue()).toBe(500);
 });
+
+it.each([ActivityTypes.Running, ActivityTypes.Swimming, ActivityTypes.Transition])('fills absent single-child pace siblings from current speed (%s)', sport => {
+  const child = new Activity(new Date(0), new Date(60000), sport, new Creator('Synthetic'));
+  const held = new DataSpeedAvg(-1);
+
+  child.addStat(held);
+  child.recalculate();
+  const event = eventFor([child]);
+
+  expect(child.getStat(DataPaceAvg.type)).toBeUndefined();
+  expect(child.getStat(DataSwimPaceAvg.type)).toBeUndefined();
+  held.setValue(4);
+  const before = child.toJSON();
+
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataPaceAvg.type)?.getValue()).toBe(sport === ActivityTypes.Transition ? undefined : 250);
+  expect(event.getStat(DataPaceAvgMinutesPerMile.type)?.getValue()).toBe(sport === ActivityTypes.Transition ? undefined : 250 * 1.60934);
+  expect(event.getStat(DataSwimPaceAvg.type)?.getValue()).toBe(sport === ActivityTypes.Swimming ? 25 : undefined);
+  expect(event.getStat(DataSwimPaceAvgMinutesPer100Yard.type)?.getValue()).toBe(sport === ActivityTypes.Swimming ? 25 * .9144 : undefined);
+  expect(child.toJSON()).toEqual(before);
+  const restored = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+  EventUtilities.reGenerateStatsForEvent(restored);
+  expect(restored.getStat(DataPaceAvg.type)?.getValue()).toBe(event.getStat(DataPaceAvg.type)?.getValue());
+  expect(restored.getStat(DataSwimPaceAvg.type)?.getValue()).toBe(event.getStat(DataSwimPaceAvg.type)?.getValue());
+});
+
+it('fills absent grade pace when the ordinary child speed has been withdrawn', () => {
+  const child = new Activity(new Date(0), new Date(60000), ActivityTypes.TrailRunning, new Creator('Synthetic'));
+
+  child.addStat(new DataSpeedAvg(4));
+  child.addStat(new DataGradeAdjustedSpeedAvg(2));
+  child.recalculate();
+  const event = eventFor([child]);
+
+  expect(event.getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(250);
+  child.removeStat(DataSpeedAvg.type);
+  const before = child.toJSON();
+
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataPaceAvg.type)).toBeUndefined();
+  expect(event.getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(500);
+  expect(event.getStat(DataGradeAdjustedPaceAvgMinutesPerMile.type)?.getValue()).toBe(500 * 1.60934);
+  expect(child.toJSON()).toEqual(before);
+  event.addStat(new DataGradeAdjustedPaceAvg(321));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataGradeAdjustedPaceAvg.type)?.getValue()).toBe(321);
+  expect(event.getStat(DataGradeAdjustedPaceAvgMinutesPerMile.type)?.getValue()).toBe(321 * 1.60934);
+});

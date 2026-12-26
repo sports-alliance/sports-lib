@@ -297,7 +297,7 @@ import { type ActivityParsingTssOverridesOptions, type GeographicSmoothing } fro
 import { DataMovingTime } from '../../data/data.moving-time';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
 import { hydrateMovementSummaryUnits, lapStrokeRateFallback, retireGeneratedSummaryDependents } from '../../activities/activity-movement-families';
-import { hydrateMissingSpeedDerivedStats } from '../../stats/speed-derived-stats';
+import { createEventSpeedDerivedStat, hydrateMissingSpeedDerivedStats, SPEED_DERIVED_STAT_TYPES } from '../../stats/speed-derived-stats';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataElapsedTime } from '../../data/data.elapsed-time';
 import { DataNumber } from '../../data/data.number';
@@ -1336,6 +1336,13 @@ export class ActivityUtilities {
         const projected = singleEventSpeedStat(child, stat);
 
         if (projected) single.push(projected);
+      }
+
+      for (const type of SPEED_DERIVED_STAT_TYPES) {
+        if (child.getStat(type)) continue;
+        const pace = createEventSpeedDerivedStat(child, type, [child.type]);
+
+        if (pace) single.push(pace);
       }
 
       if (isGeneratedStat(child, DataPowerWattsPerKg.type)) {

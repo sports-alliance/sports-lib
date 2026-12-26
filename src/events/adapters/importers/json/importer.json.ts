@@ -79,9 +79,9 @@ interface NativeStreamHydration { revisions: Map<string, number>; context?: Stre
 
 export class EventImporterJSON {
   /**
-   * Restores a native JSON event, canonicalizing stat keys and activity-aware summary semantics
-   * while hydrating missing speed-derived pace summaries on the event, its activities, and their
-   * laps. Null and non-finite scalar stats are omitted; stream null gaps remain intact.
+   * Restores native event JSON with canonical stat keys, activity-aware summary semantics and tagged
+   * nonfinite stats. Native missing pace stays absent until regeneration. Legacy JSON hydration fills
+   * eligible missing speed-derived pace on the event, its activities and laps. Stream null gaps survive.
    */
   static getEventFromJSON(json: EventJSONInterface, options?: ActivityParsingOptions): EventInterface {
     const native = nativeJSONVersion(json.schemaVersion);
@@ -178,7 +178,7 @@ export class EventImporterJSON {
   /**
    * Restores a native JSON lap, retaining a nonnegative safe-integer source ID (including zero).
    * Missing/invalid IDs use the one-based array position. Activity hydration additionally
-   * avoids fallback collisions with saved IDs. Missing speed-derived pace summaries are hydrated.
+   * avoids fallback collisions with saved IDs. Legacy JSON hydration fills eligible missing pace summaries.
    */
   static getLapFromJSON(json: LapJSONInterface, lapIndex: number, native = false): LapInterface {
     const lap = new Lap(
@@ -319,8 +319,8 @@ export class EventImporterJSON {
   }
 
   /**
-   * Restores a native JSON activity including its name, normalizes activity-aware summary semantics, and hydrates
-   * missing speed-derived pace summaries on it and its laps. Canonical sport names and aliases are restored;
+   * Restores activity JSON including its name and activity-aware summary semantics. Native summaries retain
+   * recorded values; legacy hydration fills eligible missing pace on the activity and laps. Canonical sport names and aliases are restored;
    * invalid or unrecognized sport names become Unknown Sport.
    */
   static getActivityFromJSON(json: ActivityJSONInterface, options?: ActivityParsingOptions): ActivityInterface {

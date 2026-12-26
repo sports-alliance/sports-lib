@@ -380,7 +380,7 @@ export function singleEventSpeedStat(activity: ActivityInterface, stat: DataInte
   if (scope !== undefined && !eventPaceScopeMatches([activity.type], scope)) return;
 
   if (activity.type === ActivityTypes.Transition && SPEED_SUMMARY_POLICIES.some(policy => policy.sourceTypes.includes(DataGradeAdjustedSpeed.type) && streamSummaryTargets(policy).includes(parent))) return;
-  const generatedParent = !conversion || isGeneratedStat(activity, parent);
+  const generatedParent = !conversion || !activity.getStat(parent) || isGeneratedStat(activity, parent);
 
   if (scope !== undefined && generatedParent && hasInvalidSpeedDerivedSource(activity, parent)) return;
   const pace = scope !== undefined && generatedParent ? createActivitySpeedDerivedStat(activity, parent) : undefined;

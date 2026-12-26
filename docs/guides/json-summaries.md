@@ -30,9 +30,12 @@ Supply `id` in the JSON when the storage document's ID is separate from its payl
 
 Creating a summary copies raw JSON values and canonicalizes their keys without constructing metric objects.
 The first `getStat` constructs and caches that metric; aliases return the same cached instance. Missing speed-derived
-pace, swim-pace and grade-adjusted-pace metrics use the same rules as full JSON hydration, but only the requested
-metric and its source dependencies are constructed. Explicit finite canonical values take precedence over aliases.
-Null, undefined and non-finite scalar summaries are omitted; valid zero values and null gaps inside arrays survive.
+pace, swim-pace and grade-adjusted-pace metrics use the legacy hydration rules, with only the requested metric
+and its source dependencies constructed. Native restoration preserves saved summary presence and tagged nonfinite
+values. Missing native pace stays absent until regeneration, while this finite-only summary projection may derive
+a display pace from remaining eligible speed. Consumers needing authoritative recorded summaries can use full
+native restoration. Explicit finite canonical values take precedence over aliases. Null, undefined and non-finite
+scalar summaries are omitted from this raw projection; valid zero values and null gaps inside arrays survive.
 
 Sport-specific cadence/stroke-rate and Diving terrain exclusions use embedded activity types when supplied,
 otherwise the persisted `Activity Types` summary stat. This matches applications that normalize separately stored

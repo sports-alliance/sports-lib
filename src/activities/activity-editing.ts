@@ -2220,7 +2220,16 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
       [...generatedStatOwnership(activity)?.keys() ?? []].every(type => independentMovementConversion(activity, type)));
 
   if (dormant && (owner.lastTimerSupport === undefined || !calculationEvidence(activity))) return undefined;
-  const pending = pendingTimerSupport(activity, owner);
+
+  const prior = owner.lastTimerSupport;
+  const priorDates = prior?.bounds.dateAssociation;
+
+  // A relative clock can be unchanged even though its absolute origin moved.
+  // Pending lap coordinates still belong to the previous Date association.
+  const pendingRowOrigin = priorDates && priorDates.dateStart !== +activity.startDate &&
+    activity.getLaps().some(lap => pendingLapRecordingBounds(activity, lap)?.activityDateStart === priorDates.dateStart);
+
+  const pending = pendingTimerSupport(activity, owner) ?? (pendingRowOrigin ? prior : undefined);
 
   if (dormant && !pending) return undefined;
 

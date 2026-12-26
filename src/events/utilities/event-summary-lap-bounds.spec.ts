@@ -1,7 +1,8 @@
 import { Activity } from '../../activities/activity';
+import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
-import { recordingTimeline, setRowBoundsOnClock } from '../../activities/activity-recording-timeline';
+import { recordingRowBounds, recordingTimeline, setRowBoundsOnClock } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
@@ -174,4 +175,74 @@ it.each([true, false])('keeps the original source requirement for generated movi
     expect(lap.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
     expect(activity.hasStaleCalculations?.()).toBe(false);
   }
+});
+
+it('retains the old activity Date association only for laps with changed relative support', () => {
+  const activity = regularFixture('Temperature'), fixed = activity.getLaps()[0];
+  const translated = new Lap(new Date(100), new Date(2100), 2, LapTypes.Manual);
+
+  activity.addLap(translated);
+  activity.recalculate();
+
+  const shift = (target: ActivityInterface, delta: number) => {
+    target.startDate.setTime(delta);
+    target.endDate.setTime(10000 + delta);
+    target.getLaps()[1].startDate.setTime(100 + delta);
+    target.getLaps()[1].endDate.setTime(2100 + delta);
+  };
+
+  shift(activity, 2000);
+  const wire = activity.toJSON();
+
+  expect(wire.laps[0].pendingRecordingBounds).toMatchObject({ start: 5100, end: 9100, activityDateStart: 0 });
+  expect(wire.laps[1].pendingRecordingBounds).toBeUndefined();
+  expect(wire.recording?.calculationState?.pendingRecordingBounds?.dateAssociation?.dateStart).toBe(0);
+
+  const reopened = EventImporterJSON.getActivityFromJSON(wire);
+
+  expect(reopened.hasStaleCalculations?.()).toBe(true);
+  expect(reopened.getLaps()[0].getStat(DataTemperatureAvg.type)?.getValue()).toBe(4);
+  expect(reopened.getLaps()[1].getStat(DataTemperatureAvg.type)?.getValue()).toBe(2);
+
+  for (const target of [activity.clone(), reopened]) {
+    target.recalculate?.();
+    expect(target.getLaps()[0].getStat(DataTemperatureAvg.type)?.getValue()).toBeCloseTo(3.05);
+    expect(target.getLaps()[1].getStat(DataTemperatureAvg.type)?.getValue()).toBe(2);
+    expect(target.hasStaleCalculations?.()).toBe(false);
+  }
+
+  const detached = EventImporterJSON.getActivityFromJSON(wire, selected);
+
+  expect(() => detached.recalculate?.()).toThrow('original Temperature recording');
+  expect(detached.toJSON()).toEqual(EventImporterJSON.getActivityFromJSON(wire, selected).toJSON());
+  shift(detached, 0);
+  expect(detached.hasStaleCalculations?.()).toBe(false);
+  expect(detached.getLaps()[0].getStat(DataTemperatureAvg.type)?.getValue()).toBe(4);
+  detached.getLaps()[1].startDate.setTime(300);
+  expect(EventImporterJSON.getActivityFromJSON(detached.toJSON()).hasStaleCalculations?.()).toBe(true);
+  expect(fixed.getStat(DataTemperatureAvg.type)?.getValue()).toBe(4);
+});
+
+it.each(['start', 'end'] as const)('preserves the untouched precise lap endpoint on a one-sided %s Date edit', edge => {
+  const activity = fixture(), lap = activity.getLaps()[0];
+  const date = lap[`${edge}Date`];
+
+  date.setTime(edge === 'start' ? 100 : 400);
+  const changed = { ...early, [edge]: +date };
+  const wire = activity.toJSON();
+  const reopened = EventImporterJSON.getActivityFromJSON(wire);
+  const undo = EventImporterJSON.getActivityFromJSON(wire);
+
+  for (const target of [activity, activity.clone(), reopened]) {
+    const row = target.getLaps()[0];
+
+    expect(recordingRowBounds(target, row)).toEqual(changed);
+    target.recalculate?.();
+    expect(recordingRowBounds(target, row)).toEqual(changed);
+    expect(EventImporterJSON.getActivityFromJSON(target.toJSON()).toJSON().laps[0].recordingBounds).toEqual(changed);
+  }
+
+  undo.getLaps()[0][`${edge}Date`].setTime(250);
+  expect(recordingRowBounds(undo, undo.getLaps()[0])).toEqual(early);
+  expect(undo.hasStaleCalculations?.()).toBe(false);
 });

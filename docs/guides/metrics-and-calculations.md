@@ -854,6 +854,8 @@ A balance of 101% therefore cannot produce a complementary −1% or negative sid
 decoded percentage in Sports Lib, not a change to FIT bit decoding. Existing invalid saved streams require an
 original-file reparse and refresh of affected summaries; native JSON restoration does not silently rewrite them.
 
+Generated activity balance is the arithmetic mean of eligible original percentages, rounded to two decimals with the complementary side calculated from that result. An explicit balance interval that retains positive support after cropping contributes its percentage once. A supplied balance field retains independent authority, including zero. Side power uses the exact supported overlap of total power and the corresponding balance recording. For equal-duration observations of 100 W at 60% left and 300 W at 40% left, the mean balance is 50% and the left contribution to the paired work is 45%. A coincident original point can supply a compatibility value without adding paired duration. A timer edit that requires omitted original balance or power measurements cannot regenerate the affected result.
+
 FIT session and lap `left_right_balance100` summaries are decoded in hundredths of a percent, with the side flag
 selecting left or right. A valid summary supplies both canonical balance statistics and keeps its precision in JSON;
 it does not replace per-record balance or derived left/right watts. The existing display rounding is unchanged.

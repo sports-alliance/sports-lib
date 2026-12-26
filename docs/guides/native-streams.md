@@ -232,6 +232,8 @@ Native activity grade uses the selected credible movement path and original alti
 
 Ordinary observation families, including running dynamics, accuracy and satellite metrics, stamina, effort pace, air power and estimated sustainable distance, use eligible original readings at their exact timestamps for activity and lap extrema and arithmetic averages. Their existing numerical filters remain in effect. Genuine ties count individually, and display fills and invalid or paused readings supply no observations. Lap point ownership is half-open and includes the activity terminal in the final lap. Independent supplied summaries keep their authority. A timer edit that changes possible point membership in a retained generated summary requires the omitted source recording. Unchanged point coverage, including a same-time stop and restart, preserves such detached results. Native reopening retains the saved summary snapshot. Explicit regeneration with the original measurements applies the observation policy.
 
+Derived left and right power preserve the exact overlap of eligible total-power and corresponding balance measurements, including explicit interval directions, pauses and subsecond clocks. Native calculated samples retain their interval boundaries. Exact coincident measured point pairs can also supply sparse compatibility display values without creating duration. The independent balance percentage retains its original-observation arithmetic mean and complementary rounding. Crop and alignment preserve supported intervals and per-field supplied summary authority. A detached balance summary remains current for unchanged point membership. Changing its eligible support requires the original measurement.
+
 
 ### Activity and event JSON
 

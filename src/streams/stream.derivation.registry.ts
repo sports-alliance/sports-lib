@@ -29,6 +29,11 @@ export interface StreamDerivationRule {
   importDependencies?: string[];
 }
 
+export const powerBalanceSides = [
+  { powerType: DataPowerLeft.type, balanceType: DataPowerBalanceLeft.type },
+  { powerType: DataPowerRight.type, balanceType: DataPowerBalanceRight.type }
+];
+
 const STREAM_DERIVATION_RULES: StreamDerivationRule[] = [
   {
     // Source protocols commonly name this field cadence; activity semantics perform the relabel.
@@ -77,14 +82,7 @@ const STREAM_DERIVATION_RULES: StreamDerivationRule[] = [
     provides: DataGradeAdjustedPace.type,
     requiresAll: [DataGradeAdjustedSpeed.type]
   },
-  {
-    provides: DataPowerLeft.type,
-    requiresAll: [DataPower.type, DataPowerBalanceLeft.type]
-  },
-  {
-    provides: DataPowerRight.type,
-    requiresAll: [DataPower.type, DataPowerBalanceRight.type]
-  },
+  ...powerBalanceSides.map(({ powerType, balanceType }) => ({ provides: powerType, requiresAll: [DataPower.type, balanceType] })),
   {
     provides: DataStanceTimeBalanceRight.type,
     requiresAll: [DataStanceTimeBalanceLeft.type]

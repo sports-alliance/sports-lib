@@ -1,7 +1,13 @@
 import { Activity } from '../../activities/activity';
 import { ActivityTypes } from '../../activities/activity.types';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import { DataStartEvent } from '../../data/data.start-event';
+import { DataStopEvent } from '../../data/data.stop-event';
 import { Creator } from '../../creators/creator';
 import { Stream } from '../../streams/stream';
+import { isNativeStream } from '../../streams/stream-views';
+import { explicitMeasurementBounds } from '../../streams/recording-clock';
+import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { DataPower } from '../../data/data.power';
 import { DataPowerLeft } from '../../data/data.power-left';
 import { DataPowerRight } from '../../data/data.power-right';
@@ -87,4 +93,142 @@ describe('left/right power derived from nullable readings', () => {
       for (const stream of recorded) expect(a.getStream(stream.type)).toBe(stream);
     }
   });
+});
+
+const nativeActivity = (duration = 3000) => new Activity(new Date(0), new Date(duration), ActivityTypes.Cycling,
+  new Creator('synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+
+const reopen = (activity: Activity, options?: ActivityParsingOptions) => EventImporterJSON.getActivityFromJSON(activity.toJSON(), options);
+
+function sideIntervals(activity: Activity, type = DataPowerLeft.type) {
+  const stream = activity.getStream(type);
+
+  if (!isNativeStream(stream)) throw new Error('Expected native side power');
+
+  return stream.getSamples().map(sample => ({ ...explicitMeasurementBounds(sample), watts: sample.value, origin: sample.origin }));
+}
+
+it.each(['starting', 'ending'] as const)('keeps %s balance observations independent of paired work through edits and crops', direction => {
+  const a = nativeActivity();
+
+  const samples = (values: number[]) => values.map((value, i) => ({ time: i * 1000 + (direction === 'ending' ? 1000 : 0), value,
+    evidence: { interval: { direction, durationMs: 1000 } } }));
+
+  a.addStream(Stream.fromSamples(DataPower.type, samples([100, 300])));
+  a.addStream(Stream.fromSamples(DataPowerBalanceLeft.type, samples([60, 40])));
+  a.recalculate();
+  const expected = [{ start: 0, end: 1000, watts: 60, origin: 'calculated' }, { start: 1000, end: 2000, watts: 120, origin: 'calculated' }];
+  expect(sideIntervals(a)).toEqual(expected);
+  expect(a.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(50);
+  expect(a.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(50);
+  expect((60 * 1000 + 120 * 1000) / (100 * 1000 + 300 * 1000)).toBe(0.45);
+  const cropped = a.clone();
+  cropped.cropPrecise({ start: 500.125, end: 1500.125 });
+  expect(cropped.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(50);
+  expect(sideIntervals(cropped)).toEqual([
+    { start: 0, end: 499.875, watts: 60, origin: 'calculated' },
+    { start: 499.875, end: 1000, watts: 120, origin: 'calculated' }
+  ]);
+  a.editAndRecalculate(() => a.setAllEvents([new DataStopEvent(.25), new DataStartEvent(.75)]));
+  expect(sideIntervals(a)).toEqual([
+    { start: 0, end: 250, watts: 60, origin: 'calculated' },
+    { start: 750, end: 1000, watts: 60, origin: 'calculated' },
+    expected[1]
+  ]);
+  const restored = reopen(a);
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  expect(sideIntervals(restored)).toEqual(sideIntervals(a));
+  a.addStat(new DataPowerBalanceLeft(0));
+  a.recalculate();
+  expect(a.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(100);
+  expect(isGeneratedStat(a, DataPowerBalanceLeft.type)).toBe(false);
+  expect(isGeneratedStat(a, DataPowerBalanceRight.type)).toBe(true);
+});
+
+it('pairs irregular native intervals only where both recordings have eligible support on the receiving clock', () => {
+  const source = nativeActivity();
+  source.addStream(Stream.fromSamples(DataPower.type, [
+    { time: 0, value: 100, evidence: { interval: { direction: 'starting', durationMs: 1000 } } },
+    { time: 1500, value: 300, evidence: { interval: { direction: 'starting', durationMs: 1000 } } }
+  ]));
+  source.addStream(Stream.fromSamples(DataPowerBalanceLeft.type, [
+    { time: 750, value: 60, evidence: { interval: { direction: 'ending', durationMs: 500 } } },
+    { time: 2250, value: 40, evidence: { interval: { direction: 'ending', durationMs: 1000 } } }
+  ]));
+  source.recalculate();
+  const target = nativeActivity(5500);
+  target.setAllEvents([new DataStopEvent(1.5), new DataStartEvent(1.625)]);
+  target.transferStreamsFrom(source, { alignment: { offsetMs: 1000.125 } });
+  expect(sideIntervals(target)).toEqual([
+    { start: 1250.125, end: 1500, watts: 60, origin: 'calculated' },
+    { start: 1625, end: 1750.125, watts: 60, origin: 'calculated' },
+    { start: 2500.125, end: 3250.125, watts: 120, origin: 'calculated' }
+  ]);
+  expect(sideIntervals(source)).toEqual([
+    { start: 250, end: 750, watts: 60, origin: 'calculated' },
+    { start: 1500, end: 2250, watts: 120, origin: 'calculated' }
+  ]);
+});
+
+it('keeps a coincident singleton as a display point without creating paired duration', () => {
+  const a = nativeActivity();
+  a.addStream(Stream.fromSamples(DataPower.type, [{ time: 750.125, value: 250 }]));
+  a.addStream(Stream.fromSamples(DataPowerBalanceLeft.type, [{ time: 750.125, value: 40 }]));
+  a.recalculate();
+  const restored = reopen(a);
+
+  if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+  expect(sideIntervals(restored)).toEqual([]);
+  expect(restored.getStreamData(DataPowerLeft.type)).toEqual([null, 100, null, null]);
+  expect(restored.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(40);
+});
+
+it('preserves detached balance summaries for unchanged support and rejects an unreproducible pause', () => {
+  const a = nativeActivity(5000);
+  a.addStream(new Stream(DataPowerBalanceLeft.type, [50, 50, 90, 50, 60]));
+  a.addStream(new Stream('Cadence', [80, 80, 80, 80, 80]));
+  a.recalculate();
+  const selected = reopen(a, new ActivityParsingOptions({ streams: { includeTypes: ['Cadence'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.editAndRecalculate(() => selected.setAllEvents([new DataStopEvent(1.75), new DataStartEvent(1.75)]));
+  expect(selected.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(60);
+  expect(selected.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(40);
+  const before = selected.toJSON();
+  expect(() => selected.editAndRecalculate(() => selected.setAllEvents([new DataStopEvent(1.75), new DataStartEvent(2.5)]))).toThrow('original power balance recording');
+  expect(selected.toJSON()).toEqual(before);
+});
+
+
+it('refreshes only the paired display when a retained terminal resume is withdrawn', () => {
+  const a = nativeActivity(5000);
+  a.setAllEvents([new DataStopEvent(3.25), new DataStartEvent(4)]);
+  a.addStream(Stream.fromSamples(DataPower.type, [100, 200, 300, 400, 500].map((value, i) => ({ time: i * 1000, value }))));
+  a.addStream(Stream.fromSamples(DataPowerBalanceLeft.type, [40, 50, 60, 70, 80].map((value, i) => ({ time: i * 1000, value }))));
+  a.recalculate();
+  a.cropPrecise({ start: 0, end: 4000 });
+  a.addStat(new DataPowerBalanceLeft(40));
+  a.addStat(new DataPowerBalanceRight(60));
+  const intervals = sideIntervals(a);
+  expect(a.getStreamData(DataPowerLeft.type)[4]).toBe(400);
+  a.editAndRecalculate(() => a.setAllEvents(a.getAllEvents().filter(event => event.getType() !== DataStartEvent.type)));
+  expect(a.getStreamData(DataPowerLeft.type)[4]).toBeNull();
+  expect(sideIntervals(a)).toEqual(intervals);
+  expect(a.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(40);
+  expect(a.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(60);
+});
+
+
+it('refreshes the available right balance when the left recording has no valid values', () => {
+  const a = nativeActivity(5000);
+  a.setAllEvents([new DataStopEvent(3.25), new DataStartEvent(4)]);
+  a.addStream(Stream.fromSamples(DataPowerBalanceLeft.type, [0, 1000, 2000, 3000, 4000].map(time => ({ time, value: 101, validity: 'invalid' }))));
+  a.addStream(Stream.fromSamples(DataPowerBalanceRight.type, [40, 50, 60, 70, 80].map((value, i) => ({ time: i * 1000, value }))));
+  a.recalculate();
+  a.cropPrecise({ start: 0, end: 4000 });
+  expect(a.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(60);
+  a.editAndRecalculate(() => a.setAllEvents(a.getAllEvents().filter(event => event.getType() !== DataStartEvent.type)));
+  expect(a.getStat(DataPowerBalanceRight.type)?.getValue()).toBe(55);
+  expect(a.getStat(DataPowerBalanceLeft.type)?.getValue()).toBe(45);
 });

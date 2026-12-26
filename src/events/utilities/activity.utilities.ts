@@ -177,7 +177,7 @@ import {
 } from './helpers';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { StreamInterface } from '../../streams/stream.interface';
-import { canDeriveStreamType } from '../../streams/stream.derivation.registry';
+import { canDeriveStreamType, getStreamDerivationRule, powerBalanceSides } from '../../streams/stream.derivation.registry';
 import { DataEnergy } from '../../data/data.energy';
 import { DataStartAltitude } from '../../data/data.start-altitude';
 import { DataEndAltitude } from '../../data/data.end-altitude';
@@ -190,10 +190,8 @@ import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
 import { DataCriticalPower } from '../../data/data.critical-power';
 import { DataWPrime } from '../../data/data.w-prime';
 import { DataFTP } from '../../data/data.ftp';
-import { DataPowerLeft } from '../../data/data.power-left';
 import { DataPowerBalanceLeft } from '../../data/data.power-balance-left';
 import { DataPowerBalanceRight } from '../../data/data.power-balance-right';
-import { DataPowerRight } from '../../data/data.power-right';
 import { DataAirPowerMin } from '../../data/data.air-power-min';
 import { DataAirPowerMax } from '../../data/data.air-power-max';
 import { DataAirPowerAvg } from '../../data/data.air-power-avg';
@@ -335,6 +333,7 @@ import { createActivityUnitStreams } from './activity-unit-streams';
 import { nativeRunningPaceCandidate, nativeRunningPaceThreshold } from './native-running-pace-score';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
 import { nativeAdjustedSpeedFromGrade } from './native-terrain-overlap';
+import { powerBalanceAverage, powerBalanceTiming, powerSideStream } from './native-power-balance';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
@@ -582,13 +581,24 @@ export class ActivityUtilities {
     activity: ActivityInterface,
     LeftDataClass: { type: string; new (value: number): DataInterface },
     RightDataClass: { type: string; new (value: number): DataInterface },
-    readAverage: (streamType: string) => number = streamType => this.getDataTypeAvg(activity, streamType)
+    readAverage: (streamType: string) => number | undefined = streamType => this.getDataTypeAvg(activity, streamType),
+    refreshComplement = false
   ): void {
-    const leftStat = activity.getStat(LeftDataClass.type);
-    const rightStat = activity.getStat(RightDataClass.type);
+    const leftStat = activity.getStat<number>(LeftDataClass.type);
+    const rightStat = activity.getStat<number>(RightDataClass.type);
     const leftStatValue = leftStat?.getValue();
     const rightStatValue = rightStat?.getValue();
     if (leftStat && rightStat) {
+      if (refreshComplement && leftStatValue !== undefined && rightStatValue !== undefined && Number.isFinite(leftStatValue) && Number.isFinite(rightStatValue)) {
+        const leftGenerated = isGeneratedStat(activity, LeftDataClass.type), rightGenerated = isGeneratedStat(activity, RightDataClass.type);
+
+        if (!leftGenerated && rightGenerated && rightStatValue !== this.round(100 - leftStatValue, 2))
+          activity.addStat(new RightDataClass(this.round(100 - leftStatValue, 2)));
+
+        if (leftGenerated && !rightGenerated && leftStatValue !== this.round(100 - rightStatValue, 2))
+          activity.addStat(new LeftDataClass(this.round(100 - rightStatValue, 2)));
+      }
+
       return;
     }
 
@@ -603,16 +613,25 @@ export class ActivityUtilities {
     }
 
     if (activity.hasStreamData(LeftDataClass.type)) {
-      const avgLeftBalance = this.round(readAverage(LeftDataClass.type), 2);
-      activity.addStat(new LeftDataClass(avgLeftBalance));
-      activity.addStat(new RightDataClass(this.round(100 - avgLeftBalance, 2)));
-      return;
+      const average = readAverage(LeftDataClass.type);
+
+      if (average !== undefined) {
+        const avgLeftBalance = this.round(average, 2);
+        activity.addStat(new LeftDataClass(avgLeftBalance));
+        activity.addStat(new RightDataClass(this.round(100 - avgLeftBalance, 2)));
+
+        return;
+      }
     }
 
     if (activity.hasStreamData(RightDataClass.type)) {
-      const avgRightBalance = this.round(readAverage(RightDataClass.type), 2);
-      activity.addStat(new RightDataClass(avgRightBalance));
-      activity.addStat(new LeftDataClass(this.round(100 - avgRightBalance, 2)));
+      const average = readAverage(RightDataClass.type);
+
+      if (average !== undefined) {
+        const avgRightBalance = this.round(average, 2);
+        activity.addStat(new RightDataClass(avgRightBalance));
+        activity.addStat(new LeftDataClass(this.round(100 - avgRightBalance, 2)));
+      }
     }
   }
 
@@ -3601,22 +3620,31 @@ export class ActivityUtilities {
       }
     }
 
-    // Derive each side from paired observations only. Keep every time slot explicit,
-    // including trailing gaps, so in-memory reads and JSON restoration agree.
-    for (const [powerType, balanceType] of [
-      [DataPowerRight.type, DataPowerBalanceRight.type],
-      [DataPowerLeft.type, DataPowerBalanceLeft.type]
-    ]) {
-      if (activity.hasStreamData(powerType) || !this.canGenerateDerivedStream(activity, powerType)) continue;
-      const power = recordedGrid(activity.getStream(DataPower.type), true);
-      const balance = recordedGrid(activity.getStream(balanceType), true);
+    let pairedPower: NativeMeasurementTiming | undefined;
+    let balanceActive: ReturnType<typeof activeRecordingSegments> | undefined;
 
-      const data = Array.from({ length: Math.max(power.length, balance.length) }, (_, index) => {
-        const watts = power[index], percent = balance[index];
-        return typeof watts === 'number' && Number.isFinite(watts) &&
-          typeof percent === 'number' && Number.isFinite(percent) ? watts * (percent / 100) : null;
-      });
-      activity.addStream(new Stream(powerType, data));
+    // Retain the established right-first insertion order of generated side streams.
+    for (const { powerType, balanceType } of [...powerBalanceSides].reverse()) {
+      const existing = activity.hasStreamData(powerType);
+      const refresh = existing && isGeneratedActivityStream(activity, powerType) && movementSupportChanged(activity);
+
+      if (existing && !refresh) continue;
+
+      if (!this.canGenerateDerivedStream(activity, powerType)) {
+        if (refresh) {
+          const missing = getStreamDerivationRule(powerType)?.requiresAll?.find(type => !activity.hasStreamData(type));
+          throw new RangeError(`Changing paired power support requires the original ${missing} recording`);
+        }
+
+        continue;
+      }
+
+      balanceActive ??= activeRecordingSegments(activity);
+      pairedPower ??= powerBalanceTiming(activity, activity.getStream(DataPower.type), balanceActive, true);
+      const side = powerSideStream(activity, powerType, pairedPower, activity.getStream(balanceType), balanceActive);
+
+      if (refresh) activity.removeStream(powerType);
+      activity.addStream(side);
     }
 
     // If left stance time stream available, then add the right balance stream too
@@ -4173,9 +4201,7 @@ export class ActivityUtilities {
     }
 
     this.addLeftRightBalanceStatsFromStreams(activity, DataPowerBalanceLeft, DataPowerBalanceRight, streamType =>
-      this.getAverage(recordedGrid(activity.getStream(streamType), true).filter(
-        (value): value is number => typeof value === 'number' && Number.isFinite(value)
-      ))
+      powerBalanceAverage(activity, activity.getStream(streamType)), true
     );
 
     this.addLeftRightBalanceStatsFromStreams(

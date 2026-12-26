@@ -1178,7 +1178,7 @@ describe('Activity Utilities', () => {
     });
 
     it('should generate power balance stats from a left-only balance stream', () => {
-      const activity = new Activity(new Date(), new Date(), ActivityTypes.Cycling, new Creator('test'));
+      const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('test'));
       activity.addStream(new Stream(DataPowerBalanceLeft.type, [51, 52, 53]));
 
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);

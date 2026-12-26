@@ -8,8 +8,8 @@ import { DataGrade } from '../../data/data.grade';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataSpeed } from '../../data/data.speed';
 import { DataVerticalSpeed } from '../../data/data.vertical-speed';
-import type { NativeMeasurementInterval, NativeMeasurementTiming } from './native-measurement-timing';
-import { streamMeasurementTiming, visitTerrainOverlap } from './native-terrain-overlap';
+import { visitMeasurementOverlap, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
+import { streamMeasurementTiming } from './native-terrain-overlap';
 import { clipMeasurementWindow, mergeRecordingWindows } from './native-measurement-support';
 
 const terrainTypes = [DataGradeSmooth.type, DataGrade.type, DataVerticalSpeed.type];
@@ -70,7 +70,7 @@ export function prepareRunningPaceSupport(activity: ActivityInterface, speedTimi
   let previousLayer: number | undefined, previousTerrainRun: number | undefined, run = -1;
   let unpairedPositiveSpeed = false;
 
-  visitTerrainOverlap(timing.intervals, layers.map(layer => layer?.intervals ?? []), (rate, start, end, terrain, layer) => {
+  visitMeasurementOverlap(timing.intervals, layers.map(layer => layer?.intervals ?? []), (rate, start, end, terrain, layer) => {
     const speedValue = rate.sample.value!;
     const usedLayer = speedValue === 0 ? undefined : layer;
     const grade = speedValue === 0 ? 0 : terrain ? terrain.sample.value! / (layer !== undefined && terrainTypes[layer] === DataVerticalSpeed.type ? speedValue : 100) : allowFlat ? 0 : undefined;

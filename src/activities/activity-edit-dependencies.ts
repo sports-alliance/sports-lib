@@ -1,5 +1,5 @@
 import { DynamicDataLoader } from '../data/data.store';
-import { getStreamDerivationRules } from '../streams/stream.derivation.registry';
+import { getStreamDerivationRules, powerBalanceSides } from '../streams/stream.derivation.registry';
 import { STREAM_SUMMARY_FAMILY_POLICIES, streamSummaryTargets } from '../events/utilities/stream-summary-policies';
 import { gradeAdjustedOutputTypes, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { DataPower } from '../data/data.power';
@@ -91,6 +91,11 @@ export function affectedStreamAndStatTypes(changes: ReadonlySet<string>, running
 
 export function isAffectedGeneratedStat(type: string, affected: ReturnType<typeof affectedStreamAndStatTypes>): boolean {
   if ([DataDuration.type, DataTimerTime.type, DataElapsedTime.type, DataActivityTypes.type, DataDeviceNames.type].includes(type)) return false;
+
+  // Balance percentages are also recording type names. Their complementary
+  // summaries share a dependency without coupling independent side recordings.
+  if (powerBalanceSides.some(side => side.balanceType === type)) return affected.types.has(DataTimerTime.type) ||
+    powerBalanceSides.some(side => affected.types.has(side.balanceType));
 
   if (affected.types.has(type)) return true;
 

@@ -1,5 +1,6 @@
 import { ActivityTypes, ActivityTypesHelper } from '../../activities/activity.types';
 import { DynamicDataLoader } from '../../data/data.store';
+import { powerBalanceSides } from '../../streams/stream.derivation.registry';
 import {
   DataEstimatedSustainableDistance,
   DataEstimatedSustainableDistanceMin
@@ -340,11 +341,12 @@ const altitudePolicy = STREAM_SUMMARY_FAMILY_POLICIES.find(policy => policy.sour
 /** Altitude profile results depend on the actual section boundaries when the library filters the heights. */
 export const altitudeSummaryTargets = streamSummaryTargets(altitudePolicy);
 const lapAltitudeSummaryTargets = streamSummaryTargets(altitudePolicy, false);
+const balanceSummaryTypes = powerBalanceSides.map(side => side.balanceType);
 
 /** Ordinary point summaries depend on observation membership, without the
  * neighboring measurements needed by filtered or duration-weighted families. */
 export function isOrdinaryObservationSummarySource(type: string): boolean {
-  return nativeSummaryFamilies.some(policy => policy !== altitudePolicy && policy.nativeWeighting === 'observations' && policy.sourceTypes.includes(type));
+  return balanceSummaryTypes.includes(type) || nativeSummaryFamilies.some(policy => policy !== altitudePolicy && policy.nativeWeighting === 'observations' && policy.sourceTypes.includes(type));
 }
 
 export function hasGeneratedAltitudeSummary(activity: ActivityInterface): boolean {
@@ -369,8 +371,19 @@ export function needsAltitudeProfile(activity: ActivityInterface): boolean {
 
 type NativeSummaryDependencies = Map<ActivityInterface | LapInterface, Map<string, string>>;
 
-function addSummaryDependencies(dependencies: NativeSummaryDependencies, target: ActivityInterface | LapInterface, policy: StreamSummaryFamilyPolicy, forActivity: boolean, sourceType = policy === altitudePolicy ? DataAltitude.type : policy.sourceTypes[0]): void {
-  for (const type of streamSummaryTargets(policy, forActivity)) {
+export function nativeSummarySourceName(type: string): string {
+  return balanceSummaryTypes.includes(type) ? 'power balance' : type;
+}
+
+/** A supplied percentage is the sole authority for its generated complement. */
+function observedBalanceSummaries(activity: ActivityInterface, changed: ReadonlySet<string>): string[] {
+  if (balanceSummaryTypes.some(type => changed.has(type) || activity.getStat(type) && !isGeneratedStat(activity, type))) return [];
+
+  return balanceSummaryTypes.filter(type => isGeneratedStat(activity, type));
+}
+
+function addSummaryDependencies(dependencies: NativeSummaryDependencies, target: ActivityInterface | LapInterface, fields: readonly string[], sourceType: string): void {
+  for (const type of fields) {
     if (!isGeneratedStat(target, type) || generatedStatOwnership(target)?.get(type)?.method) continue;
     let summaries = dependencies.get(target);
 
@@ -397,8 +410,13 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
 
     if (!omittedAltitude && sources.some(type => attached.has(type) || changed.has(type))) continue;
 
-    for (const target of targets) addSummaryDependencies(retained, target, policy, target === activity, omittedAltitude);
+    const sourceType = omittedAltitude ?? (policy === altitudePolicy ? DataAltitude.type : policy.sourceTypes[0]);
+
+    for (const target of targets) addSummaryDependencies(retained, target, streamSummaryTargets(policy, target === activity), sourceType);
   }
+
+  if (!balanceSummaryTypes.some(type => attached.has(type)))
+    addSummaryDependencies(retained, activity, observedBalanceSummaries(activity, changed), balanceSummaryTypes[0]);
 
   return retained;
 }
@@ -440,8 +458,18 @@ export function nativePointSummaryDependencies(activity: ActivityInterface, poin
       const range = target === activity ? clock : recordingRowBounds(activity, target, clock);
 
       if (affected.some(time => time >= range.start && (time < range.end || time === range.end && time === clock.end)))
-        addSummaryDependencies(dependencies, target, policy, target === activity, requiredSource);
+        addSummaryDependencies(dependencies, target, streamSummaryTargets(policy, target === activity), requiredSource);
     }
+  }
+
+  const balanceFields = observedBalanceSummaries(activity, changed);
+
+  if (balanceFields.length) {
+    const available = balanceSummaryTypes.flatMap(type => streams.get(type) ?? []);
+    const affectedSource = available.find(stream => retainedObservationDependency(measurementSource(stream), active, clock, affectedPoints, true) !== undefined);
+
+    if (affectedSource || !available.length)
+      addSummaryDependencies(dependencies, activity, balanceFields, affectedSource?.type ?? balanceSummaryTypes[0]);
   }
 
   return dependencies;

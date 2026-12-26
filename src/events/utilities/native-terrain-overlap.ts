@@ -13,7 +13,7 @@ import { compatibilityCell, projectIntervalSupport } from '../../streams/stream-
 import { calculatedMeasurementInterval } from '../../streams/recording-clock';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { GradeCalculator } from './grade-calculator/grade-calculator';
-import { nativeClosingObservation, nativeMeasurementTiming, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
+import { nativeClosingObservation, nativeMeasurementTiming, visitMeasurementOverlap, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
 
 /** Use original native observations or the established legacy measurement grid. */
 export function measurementSource(stream: StreamInterface, includeLegacyTransform = true) {
@@ -29,43 +29,6 @@ export function streamMeasurementTiming(activity: ActivityInterface, stream: Str
   const speed = stream.type === DataSpeed.type;
 
   return nativeMeasurementTiming(activity, source, active, value => !speed || value >= 0, pointIntegration);
-}
-
-/** Sweep speed support against ordered terrain sources. Higher priority
- * layers own only their actual overlap; gaps make the next layer eligible.
- * Returning false stops after the first qualifying piece. */
-export function visitTerrainOverlap<S extends RecordingWindow>(speed: readonly S[], layers: readonly (readonly NativeMeasurementInterval[])[],
-  visit: (rate: S, start: number, end: number, terrain?: NativeMeasurementInterval, layer?: number) => void | false): void {
-  const cursors = layers.map(() => 0);
-
-  for (const rate of speed) {
-    let start = rate.start;
-
-    while (start < rate.end) {
-      let end = rate.end, terrain: NativeMeasurementInterval | undefined, layer: number | undefined;
-
-      for (let index = 0; index < layers.length; index++) {
-        const intervals = layers[index];
-
-        while (cursors[index] < intervals.length && intervals[cursors[index]].end <= start) cursors[index]++;
-        const candidate = intervals[cursors[index]];
-
-        if (!candidate) continue;
-
-        if (candidate.start <= start) {
-          terrain = candidate;
-          layer = index;
-          end = Math.min(end, candidate.end);
-          break;
-        }
-
-        end = Math.min(end, candidate.start);
-      }
-
-      if (visit(rate, start, end, terrain, layer) === false) return;
-      start = end;
-    }
-  }
 }
 
 function adjustedSpeedValue(speed: number, grade?: NativeMeasurementInterval): number | undefined {
@@ -100,7 +63,7 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
     if (value !== undefined && index !== undefined && index < length) (closingDisplay ??= []).push({ time: previousEnd, value });
   };
 
-  visitTerrainOverlap(rates.intervals, [grades.intervals], (rate, start, end, terrain) => {
+  visitMeasurementOverlap(rates.intervals, [grades.intervals], (rate, start, end, terrain) => {
     const adjusted = adjustedSpeedValue(rate.sample.value!, terrain);
 
     if (adjusted === undefined) return;

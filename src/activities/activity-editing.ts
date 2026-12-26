@@ -38,7 +38,10 @@ import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
-import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, needsAltitudeProfile } from '../events/utilities/stream-summary-policies';
+import { getStreamDerivationRule, powerBalanceSides } from '../streams/stream.derivation.registry';
+import { pairedPowerEndpointAffected } from '../events/utilities/native-power-balance';
+import { activeObservation } from '../events/utilities/native-measurement-support';
+import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile } from '../events/utilities/stream-summary-policies';
 import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
@@ -815,6 +818,15 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
   if (timingChanged && movement.missing) throw new RangeError(movement.missing);
 
+  if (timingChanged) for (const { powerType } of powerBalanceSides) {
+    if (!attached.has(powerType) || !owner.generatedStreams.has(powerType) || sourceChanges.has(powerType)) continue;
+    const sources = getStreamDerivationRule(powerType)?.requiresAll ?? [];
+    const missing = sources.find(type => !attached.has(type));
+
+    if (missing && !sources.some(type => !attached.has(type) && sourceChanges.has(type)))
+      throw new RangeError(`Changing paired power support requires the original ${missing} recording`);
+  }
+
   const retainMovement = movement.families.flatMap(item => item.retain ? [item.family] : []);
   const separateMovingTime = owner.movement?.sources?.has(DataMovingTime.type);
   const affected = affectedStreamAndStatTypes(new Set([...changes, ...movement.families.flatMap(item => item.disposed ? [item.family] : [])]), supportsRunningPaceTrainingStressScore(activity.type));
@@ -862,7 +874,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
       for (const source of new Set(fields.values())) {
         if (!support || (isOrdinaryObservationSummarySource(source) ? support.observationsChanged(bounds, bounds.end === clock.end) :
           support.sections.some(section => section.start < bounds.end && section.end > bounds.start)))
-          throw new RangeError(`Changing native summary support requires the original ${source} recording`);
+          throw new RangeError(`Changing native summary support requires the original ${nativeSummarySourceName(source)} recording`);
       }
     }
   }
@@ -961,7 +973,7 @@ function invalidateObservedSummaryEndpoints(activity: ActivityInterface, points:
   const available = new Set(activity.getAllStreams().map(stream => stream.type));
 
   for (const fields of dependencies.values()) for (const source of fields.values()) {
-    if (!available.has(source)) throw new RangeError(`Changing native summary support requires the original ${source} recording`);
+    if (!available.has(source)) throw new RangeError(`Changing native summary support requires the original ${nativeSummarySourceName(source)} recording`);
   }
 
   if (!dependencies.size) return;
@@ -1044,13 +1056,46 @@ function invalidateRollingResults(activity: ActivityInterface, change: Pick<Time
   for (const event of events) eventStale.set(event, true);
 }
 
+/** Refresh display-only paired observations when a retained endpoint loses or
+ * gains eligibility independently of the active duration. */
+function invalidatePowerSideEndpoints(activity: ActivityInterface, points: readonly number[]): void {
+  const owner = state(activity), active = activeRecordingSegments(activity);
+  const affected = points.filter(time => !activeObservation(time, active, time));
+
+  if (!affected.length) return;
+  const streams = new Map(activity.getAllStreams().map(stream => [stream.type, stream]));
+  const power = streams.get(DataPower.type), bounds = recordingTimeline(activity);
+
+  for (const { powerType, balanceType } of powerBalanceSides) {
+    const side = streams.get(powerType), balance = streams.get(balanceType);
+
+    if (!side || !owner.generatedStreams.has(powerType)) continue;
+
+    if (!power || !balance) {
+      if (isInternalStream(side) && side.getClosingDisplayPoints()?.some(point => affected.includes(point.time)))
+        throw new RangeError(`Changing paired power support requires the original ${power ? balanceType : DataPower.type} recording`);
+
+      continue;
+    }
+
+    if (!pairedPowerEndpointAffected(power, balance, active, bounds, affected)) continue;
+
+    withCalculationPreparation(activity, () => activity.removeStream(side));
+    owner.generatedStreams.delete(powerType);
+    owner.changed.add(powerType);
+  }
+}
+
 /** Duration invalidation runs first. Dispatch the remaining support changes
  * identically after immediate edits and pending calculation restoration. */
 function invalidateTimerSpecificResults(activity: ActivityInterface, change: TimerSupportChange, changed: ReadonlySet<string> = new Set()): void {
   if (change.endpoints?.length) {
     invalidateObservedSummaryEndpoints(activity, change.endpoints, changed);
 
-    if (!change.duration) invalidateObservedHeartRateEndpoints(activity);
+    if (!change.duration) {
+      invalidatePowerSideEndpoints(activity, change.endpoints);
+      invalidateObservedHeartRateEndpoints(activity);
+    }
   }
 
   if (!change.duration) invalidateRollingResults(activity, change);

@@ -263,7 +263,7 @@ export function retainedObservationDependency(stream: NativeStreamInterface | St
  * HR, IBI and cumulative endpoint semantics have their own integration policies. */
 export function nativeMeasurementTiming(activity: ActivityInterface, stream: NativeStreamInterface | Stream,
   active: readonly RecordingWindow[] = activeRecordingSegments(activity), eligible: (value: number) => boolean = () => true,
-  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward'): NativeMeasurementTiming {
+  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward', includePointEligibility = false): NativeMeasurementTiming {
   const timing = stream.getNativeTimingEvidence();
   const original = stream.getSamples(), midpoint = pointIntegration === 'midpoint';
   const observationsOnly = pointIntegration === 'observations';
@@ -329,7 +329,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   }
 
   const legacyPeriod = hasNativeRecording(stream) ? undefined : 1000;
-  const observationBounds = midpoint || observationsOnly ? recordingTimeline(activity) : undefined;
+  const observationBounds = midpoint || observationsOnly || includePointEligibility ? recordingTimeline(activity) : undefined;
   const terminal = observationBounds ? observationTerminal(observationBounds.end, timing) : undefined;
   const pointAvailable = terminal === undefined ? undefined : observedPointEligibility(active, terminal, timing, retainedTimerEndpoints(activity, observationBounds), extents);
 
@@ -465,6 +465,43 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 }
 
 
+/** Sweep one measurement against ordered supporting sources. Higher priority
+ * layers own only their actual overlap; gaps make the next layer eligible.
+ * Returning false stops after the first qualifying piece. */
+export function visitMeasurementOverlap<S extends RecordingWindow>(measurements: readonly S[], layers: readonly (readonly NativeMeasurementInterval[])[],
+  visit: (rate: S, start: number, end: number, matched?: NativeMeasurementInterval, layer?: number) => void | false): void {
+  const cursors = layers.map(() => 0);
+
+  for (const rate of measurements) {
+    let start = rate.start;
+
+    while (start < rate.end) {
+      let end = rate.end, matched: NativeMeasurementInterval | undefined, layer: number | undefined;
+
+      for (let index = 0; index < layers.length; index++) {
+        const intervals = layers[index];
+
+        while (cursors[index] < intervals.length && intervals[cursors[index]].end <= start) cursors[index]++;
+        const candidate = intervals[cursors[index]];
+
+        if (!candidate) continue;
+
+        if (candidate.start <= start) {
+          matched = candidate;
+          layer = index;
+          end = Math.min(end, candidate.end);
+          break;
+        }
+
+        end = Math.min(end, candidate.start);
+      }
+
+      if (visit(rate, start, end, matched, layer) === false) return;
+      start = end;
+    }
+  }
+}
+
 /** An independently observed point at the exact end of supported duration
  * can supply a compatibility display value without adding measurement time. */
 export function nativeClosingObservation(timing: NativeMeasurementTiming, interval: NativeMeasurementInterval): NativeSample | undefined {
@@ -517,10 +554,15 @@ function supportedObservation(timing: NativeMeasurementTiming, point: TimingPoin
   return timing.pointAvailable?.(point) ?? activeObservation(point.time, timing.supportSegments, bounds.end);
 }
 
+/** A valid original reading can contribute independently of duration. */
+export function eligibleOriginalValue(sample: NativeSample, eligible: (value: number) => boolean = () => true): boolean {
+  return originalObservation(sample) && validValue(sample, eligible);
+}
+
 /** Original observations can qualify independently of inferred duration. */
 export function eligibleSummaryObservation(timing: NativeMeasurementTiming, point: TimingPoint, bounds: RecordingWindow,
   eligible: (value: number) => boolean = () => true): boolean {
-  return originalObservation(point.sample) && validValue(point.sample, eligible) && supportedObservation(timing, point, bounds);
+  return eligibleOriginalValue(point.sample, eligible) && supportedObservation(timing, point, bounds);
 }
 
 /** Eligible original point extrema and actual interval overlap share the

@@ -25,7 +25,7 @@ import { heartRateRecording, heartRateSummary, nativeHeartRateStream, type Heart
 import { eventAggregationEstimate } from './tss/scoring-duration';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { isNativeStream, hasNativeRecording } from '../../streams/stream-views';
-import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming } from './native-measurement-timing';
+import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
 import { ENVIRONMENTAL_SUMMARY_POLICIES, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, streamSummaryTargets } from './stream-summary-policies';
 
 interface MeanRecordingClock {
@@ -45,7 +45,7 @@ interface MeasurementFamily {
   acceptRoundedZero?: boolean;
   pendingSupport: 'heartRate' | 'observations' | 'mean';
   group?: (activity: ActivityInterface) => string | undefined;
-  read: (activity: ActivityInterface, sourceFamily: string, clock?: MeanRecordingClock) => NativeMeanIntegral | null | undefined;
+  read: (activity: ActivityInterface, sourceFamily: string, clock?: MeanRecordingClock, prepared?: Map<string, NativeMeasurementTiming>) => NativeMeanIntegral | null | undefined;
 }
 
 /** Own the same unrounded terms that generated the activity's mean. */
@@ -319,7 +319,7 @@ function rateFamily(policy: (typeof RATE_SUMMARY_POLICIES)[number]): Measurement
   return { mean, minimum: policy.min!.target.type, maximum: policy.max!.target.type, rounded: policy.avg?.transform === Math.round,
     meanEligible: policy.avg?.isValueValid, minimumEligible: policy.min?.isValueValid, maximumEligible: policy.max?.isValueValid,
     acceptRoundedZero: true, pendingSupport: 'mean', group,
-    read: (activity, sourceFamily, clock) => {
+    read: (activity, sourceFamily, clock, prepared) => {
       const family = sourceFamily === DataStrokeRateAvg.type && strokeMeanRecording(activity) === DataCadence.type ? DataCadenceAvg.type : sourceFamily;
       const actual = RATE_SUMMARY_POLICIES.find(candidate => candidate.avg?.target.type === family);
 
@@ -328,7 +328,10 @@ function rateFamily(policy: (typeof RATE_SUMMARY_POLICIES)[number]): Measurement
 
       if (!stream) return;
       const bounds = clock?.bounds ?? recordingTimeline(activity), rounded = actual.avg?.transform === Math.round;
-      const timing = nativeMeasurementTiming(activity, stream, clock?.active, undefined, 'forward', false, clock?.endpoints, bounds);
+      const rateTimings = stream.type === DataCadence.type || stream.type === DataStrokeRate.type ? prepared : undefined;
+      const timing = rateTimings?.get(stream.type) ?? nativeMeasurementTiming(activity, stream, clock?.active, undefined, 'forward', false, clock?.endpoints, bounds);
+
+      rateTimings?.set(stream.type, timing);
       const summary = nativeIntervalSummary(timing.intervals, bounds, actual.avg?.isValueValid, rounded, true);
 
       return nativeForwardAggregation(summary, rounded) ?? null;
@@ -366,7 +369,7 @@ function speedFamily(policy: SummaryPolicy): MeasurementFamily {
 /** Admit a historical generated mean only while its actual source and applied
  * clock are available. An unresolved comparison is itself retained evidence,
  * so selection cannot change a previously unprovable mean into an estimate. */
-export function retainHistoricalMeanEvidence(activity: ActivityInterface, retained: ReadonlySet<string>): void {
+export function retainHistoricalMeanEvidence(activity: ActivityInterface, retained: ReadonlySet<string>, prepared?: Map<string, NativeMeasurementTiming>): void {
   const existing = aggregationEvidenceEntries(calculationEvidence(activity));
   const pending = pendingAggregationSupport(activity), changed = pendingRecordingChanges(activity);
   const prior = pending.priorTimer !== undefined && pending.priorBounds ? readAppliedTimerSupport(pending.priorTimer) : undefined;
@@ -387,7 +390,7 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
 
     if (!stream || value === undefined || !Number.isFinite(value)) continue;
     const revision = stream.getRecordingRevision();
-    const integral = changed.has(source) ? null : policy.read(activity, family, clock);
+    const integral = changed.has(source) ? null : policy.read(activity, family, clock, clock ? undefined : prepared);
 
     const stored = integral && matchesIntegralMean(integral.integral, value, policy.rounded) ? recordMeanEvidence(activity, family, source, revision, integral, clock?.bounds) :
       storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',

@@ -43,6 +43,8 @@ export interface NativeMeasurementTiming {
   activeDurationMs: number;
   /** Declarations and counters are preserved separately from inferred local periods. */
   sourceTiming?: NativeTimingEvidence;
+  /** Original missing-row clocks already resolved for these observations. */
+  sourceRows?: ReturnType<typeof sourceRowClocks>;
   /** Explicit pool lengths own the generated metric independently of sensor alternatives. */
   lengthDerived: boolean;
   /** Optional point eligibility independent of forward duration ownership. */
@@ -458,7 +460,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 
   for (const gap of mergedBreaks) if (gap.start === gap.end && !gap.sharedEndpoint) closingTimes.delete(gap.start);
 
-  return { observations: resolved, supportSegments: observationSegments, closingDisplayTimes: closingTimes, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing, lengthDerived, ...(pointAvailable && { pointAvailable }) };
+  return { observations: resolved, supportSegments: observationSegments, closingDisplayTimes: closingTimes, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing, lengthDerived, ...(pointAvailable && { pointAvailable }), ...(rowClocks?.size && { sourceRows: rowClocks }) };
 }
 
 
@@ -502,7 +504,7 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
       last >= first ? terminalPointSupportEnd(points[last].time, Infinity, section.end) : section.start };
   });
 
-  const rowClocks = sourceRowClocks(timing.observations, source);
+  const rowClocks = timing.sourceRows;
   let latestExtentEnd = -Infinity;
 
   for (const extent of timing.sourceExtents.values()) latestExtentEnd = Math.max(latestExtentEnd, extent.end);

@@ -370,7 +370,7 @@ export class EventImporterJSON {
     const rateProofSources = new Set(recording && nativeStrokeRateSources(recording).map(role => role.source));
     const pendingTimer = recording?.calculationState?.pendingTimerSupport;
     const priorRowClock = recording && pendingTimer !== undefined ? appliedRecordingWindow(pendingTimer, recording.timeline, recording.calculationState?.pendingRecordingBounds) : undefined;
-    let selectionRateTimings: ReadonlyMap<string, NativeMeasurementTiming> | undefined;
+    let selectionRateTimings: Map<string, NativeMeasurementTiming> | undefined;
     const reservedLapIds = new Set((json.laps ?? []).map(lap => lap.lapId).filter(id => this.isValidLapId(id)));
     let nextFallbackLapId = 1;
     (json.laps ?? []).forEach((lapJSON: LapJSONInterface, index: number) => {
@@ -526,10 +526,11 @@ export class EventImporterJSON {
 
       if (recording && rateProofSources.size) validateStrokeRateSources(activity, recording.calculationState?.pendingTimerSupport, recording.calculationState?.pendingRecordingBounds, preparedRateTimings);
 
-      if (selection && recording?.calculationState?.pendingTimerSupport === undefined) selectionRateTimings = preparedRateTimings;
       const original = json.streams;
-
       const competingNativeRates = recording?.calculationState?.strokeRateOmittedInputs !== undefined || competingRateRecordings(activity, Array.isArray(original) ? original : undefined);
+
+      if (selection && recording?.calculationState?.pendingTimerSupport === undefined)
+        selectionRateTimings = preparedRateTimings ?? (competingNativeRates ? new Map() : undefined);
 
       withRestoredSensorFillTimes(activity, () => normalizeActivityMetricSemanticsForActivity(activity, { competingNativeRates }));
     });
@@ -574,7 +575,7 @@ export class EventImporterJSON {
         // Semantic normalization can rename an originally selected recording.
         // Preserve the actual surviving source before final selection drops it.
         if (selection && activity.getAllStreams().some(stream => hasNativeRecording(stream) && !selection.outputAllowSet.has(stream.type))) {
-          retainHistoricalMeanEvidence(activity, selection.outputAllowSet);
+          retainHistoricalMeanEvidence(activity, selection.outputAllowSet, selectionRateTimings);
           retainHistoricalPowerEvidence(activity, selection.outputAllowSet, restoredPower);
         }
 

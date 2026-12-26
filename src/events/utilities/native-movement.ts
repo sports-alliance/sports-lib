@@ -9,14 +9,15 @@ import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import type { DataPositionInterface } from '../../data/data.position.interface';
 import { DataSpeed } from '../../data/data.speed';
-import { rememberRecordingBreak, type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
-import { Stream } from '../../streams/stream';
+import { recordingBreakKey, rememberRecordingBreak, sameSampleEvidence, type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleId } from '../../streams/native-stream';
+import { Stream, type StreamJSONInterface } from '../../streams/stream';
+import type { StreamInterface } from '../../streams/stream.interface';
 import { projectIntervalSupport } from '../../streams/stream-internal';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { calculatedMeasurementInterval, exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import type { MovementCrop, RecordingWindow } from '../../streams/recording-transform';
 import { hasLengthDistance, nativeMovementInputs, nativeMovementSources } from './native-movement-source';
-import { coordinateRecording, nativeMovementStream, resolvedMovementSamples, withinSource, type CoordinateRecording, type NativeMovementStream } from './native-movement-clock';
+import { coordinateRecording, nativeMovementRecording, nativeMovementStream, resolvedMovementSamples, withinSource, type CoordinateRecording, type NativeMovementStream } from './native-movement-clock';
 import { cumulativeSteps, geographicMovement, selectedGeometry, distanceWithinSteps, nativeDistanceWithin, type CounterSteps, type GeographicMovement, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
 import { isGeneratedActivityStream, ownsGeographicOutput, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput, movementSupportChanged, retireGeneratedMovementOutputs } from '../../activities/activity-editing';
 import { GEOGRAPHIC_DISTANCE_SOURCE, GEOGRAPHIC_SPEED_SOURCE, GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy, geographicStreamSource } from '../../activities/geographic-policy';
@@ -487,6 +488,92 @@ function derivedMovementTiming(support: NativeTimingEvidence, sourceId: string, 
   return { ...support, sourceId, discontinuities: [...breaks.values()] };
 }
 
+/** Counter samples keep intrinsic source breaks distinct from the timer gaps
+ * that excluded whole geographic displacements. */
+function geographicCounterBreaks(pauses: readonly NativeRecordingBreak[], geometry: GeographicMovement): NativeRecordingBreak[] {
+  return [...pauses, ...[...geometry.sharedEndpoints].map(time => ({ start: time, end: time, sharedEndpoint: true as const }))];
+}
+
+/** A complete older native document can prove which calculated counter point
+ * breaks were only timer exclusions. Preserve the counter's original identity,
+ * values and declared structural gaps before either coordinate is selected out. */
+export function restoreGeographicCounterPauses(activity: ActivityInterface,
+  original: readonly StreamJSONInterface[], generated: readonly string[]): { previous: StreamInterface; replacement: Stream }[] {
+  const candidates = activity.getAllStreams().flatMap(previous => {
+    if (![DataDistance.type, DataGNSSDistance.type].includes(previous.type) || !generated.includes(previous.type)) return [];
+    const wire = original.find(item => item.role === undefined && item.type === previous.type);
+    const timing = wire?.recording?.timing, observations = wire?.recording?.observations;
+    const policy = geographicStreamPolicy(timing?.sourceId);
+
+    return wire && timing && observations && policy !== undefined && timing.sourceId === geographicStreamSource(GEOGRAPHIC_DISTANCE_SOURCE, policy) &&
+      observations.overrides?.some(item => item.evidence?.discontinuityBefore) ? [{ previous, wire, timing, observations, policy }] : [];
+  });
+
+  if (!candidates.length) return [];
+  const range = recordingTimeline(activity), active = activeRecordingSegments(activity);
+  const pauses = explicitSourcePauses(activity, range, active);
+
+  if (!pauses?.length) return [];
+
+  const unresolved = candidates.filter(({ timing }) => {
+    const known = new Set(timing.discontinuities?.map(recordingBreakKey));
+
+    return pauses.some(pause => !known.has(recordingBreakKey(pause)));
+  });
+
+  if (!unresolved.length) return [];
+
+  const coordinate = (type: string) => {
+    const wire = original.find(item => item.role === undefined && item.type === type && item.recording?.observations);
+
+    return nativeMovementStream(activity, type) ?? (wire && nativeMovementRecording(Stream.fromNativeJSON(wire)));
+  };
+
+  const latitude = coordinate(DataLatitudeDegrees.type), longitude = coordinate(DataLongitudeDegrees.type);
+
+  if (!latitude || !longitude) return [];
+  const excluded = new Set<SampleId>();
+
+  const raw = geographicMovement(coordinateRecording(latitude, longitude), active, { range, retainSteps: false,
+    captureSections: unresolved.some(item => item.policy !== 'raw'), visitTimerExcludedArrival: id => excluded.add(id) });
+
+  if (!raw.sourceInterval) return [];
+  const geometries = new Map<GeographicSmoothing, GeographicMovement>();
+
+  return unresolved.flatMap(({ previous, wire, timing, observations, policy }) => {
+    const geometry = geometries.get(policy) ?? selectedGeometry(raw, policy, false);
+
+    geometries.set(policy, geometry);
+    const samples = nativeMovementRecording(previous)?.getSamples();
+    const cleared = new Set<number>();
+
+    if (!samples || samples.length !== geometry.samples.length || !samples.every((sample, index) => {
+      const expected = geometry.samples[index];
+
+      if (sample.id !== expected.id || sample.time !== expected.time || sample.value !== expected.value || sample.origin !== 'calculated' || sample.validity !== 'valid') return false;
+
+      if (sameSampleEvidence(sample.evidence, expected.evidence)) return true;
+
+      if (!excluded.has(sample.id) || expected.evidence || !sameSampleEvidence(sample.evidence, { discontinuityBefore: true })) return false;
+      cleared.add(index);
+
+      return true;
+    }) || !cleared.size) return [];
+
+    const overrides = observations.overrides?.flatMap(item => {
+      if (!cleared.has(item.index)) return [item];
+      const { evidence: _evidence, ...retained } = item;
+
+      return retained.id !== undefined || retained.validity !== undefined || retained.origin !== undefined ? [retained] : [];
+    });
+
+    const updated = { ...wire.recording!, observations: { ...observations, overrides: overrides?.length ? overrides : undefined },
+      timing: derivedMovementTiming(timing, timing.sourceId!, geographicCounterBreaks(pauses, geometry)) };
+
+    return [{ previous, replacement: Stream.fromNativeJSON({ ...wire, recording: updated }) }];
+  });
+}
+
 function speedFromSteps(steps: readonly MovementStep[], sourceId: string, support: NativeTimingEvidence, length: number, projectionEnd: number, sharedEndpoints?: ReadonlySet<number>): Stream {
   const discontinuities = steps.flatMap((step, index) => index > 0 && step.breakBefore && steps[index - 1].end === step.start ? [{ start: step.start, end: step.start, sharedEndpoint: sharedEndpoints?.has(step.start) ? true as const : undefined }] : []);
 
@@ -587,8 +674,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   if (refreshGnss) retireGeneratedMovementOutputs(activity, DataGNSSDistance.type);
 
   if (geometry?.samples.length && coordinateSupport && (needDistance || needGnss)) {
-    const discontinuities = [...(explicitSourcePauses(activity, range, active) ?? []),
-      ...[...geometry.sharedEndpoints].map(time => ({ start: time, end: time, sharedEndpoint: true as const }))];
+    const discontinuities = geographicCounterBreaks(explicitSourcePauses(activity, range, active) ?? [], geometry);
 
     const timing = derivedMovementTiming(coordinateSupport, geographicStreamSource(GEOGRAPHIC_DISTANCE_SOURCE, policy), discontinuities);
 

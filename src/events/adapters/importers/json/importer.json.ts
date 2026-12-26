@@ -1,4 +1,4 @@
-import { verifyOriginalCounterAssessment } from '../../../utilities/native-movement';
+import { restoreGeographicCounterPauses, verifyOriginalCounterAssessment } from '../../../utilities/native-movement';
 import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-duration';
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
@@ -51,6 +51,7 @@ import { normalizeActivityMetricSemanticsForActivity } from '../../../../activit
 import { IntensityZonesJSONInterface } from '../../../../intensity-zones/intensity-zones.json.interface';
 import { StreamInterface } from '../../../../streams/stream.interface';
 import { Stream, StreamJSONInterface } from '../../../../streams/stream';
+import { replaceStreamAttachment } from '../../../../streams/recording-edits';
 import { canonicalRecordingType } from '../../../../streams/activity-stream-json';
 import { DataPower } from '../../../../data/data.power';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
@@ -443,6 +444,13 @@ export class EventImporterJSON {
 
           activity.addEvent(parsed);
         });
+      }
+
+      const calculation = recording?.calculationState;
+
+      if (calculation && !calculation.pendingTimerSupport && Array.isArray(json.streams)) {
+        for (const { previous, replacement } of restoreGeographicCounterPauses(activity, json.streams, calculation.generatedStreams))
+          activity[replaceStreamAttachment](previous, replacement);
       }
 
       if (recording && (recording.generatedStatTypes || recording.strokeRateMethod !== undefined))

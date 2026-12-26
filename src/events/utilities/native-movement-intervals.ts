@@ -73,10 +73,11 @@ interface GeographicMovementOptions {
   retainSamples?: boolean;
   captureSections?: boolean;
   visitStep?: (left: Endpoint, right: Endpoint) => void;
+  visitTimerExcludedArrival?: (id: NativeSample['id']) => void;
 }
 
 export function geographicMovement(recording: CoordinateRecording, active: readonly RecordingWindow[],
-  { range, retainSteps = true, retainSamples = true, captureSections = false, visitStep }: GeographicMovementOptions): GeographicMovement {
+  { range, retainSteps = true, retainSamples = true, captureSections = false, visitStep, visitTimerExcludedArrival }: GeographicMovementOptions): GeographicMovement {
   const sum = new CompensatedSum(), samples: NativeSampleInput[] = [], steps: MovementStep[] = [];
   const sections: GeographicSection[] | undefined = captureSections ? [] : undefined;
   const sharedEndpoints = sharedMovementEndpoints(active, recording.breaks);
@@ -96,6 +97,8 @@ export function geographicMovement(recording: CoordinateRecording, active: reado
     const connected = previous && continuousMovement(previous, point, active, recording.breaks);
     const sourceConnected = !!previous && (connected || continuousRecording(previous, point, structuralBreaks));
     sourceInterval ||= sourceConnected;
+
+    if (sourceConnected && !connected) visitTimerExcludedArrival?.(point.sample.id);
     const startsAtSharedEndpoint = connected && previous && sharedEndpoints.has(previous.time);
     let stationaryBefore: true | undefined;
 

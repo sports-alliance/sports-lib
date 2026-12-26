@@ -346,6 +346,75 @@ it.each(['raw', 0.05, 0.1] as const)('rejects effective timer changes atomically
 });
 
 
+it.each(['raw', 0.05, 0.1] as const)('restores timer-only counter breaks from complete older native paths (%s)', policy => {
+  const counters = [DataDistance.type, DataGNSSDistance.type];
+
+  for (const [stop, resume, excluded] of [[0, 4.5, [1, 2, 3, 4]], [1, 3, [2, 3]]] as const) {
+    for (const structural of [false, true]) {
+      const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Running, new Creator('Synthetic'), options(policy));
+      const rows = Array.from({ length: 5 }, (_, i) => ({ time: i * 1000, value: degrees(i * 4) }));
+
+      a.addStream(Stream.fromSamples(DataLatitudeDegrees.type, rows.map(row => ({ ...row, value: 0 }))));
+      a.addStream(Stream.fromSamples(DataLongitudeDegrees.type, rows.map((row, i) => ({ ...row,
+        evidence: structural && i === 1 ? { discontinuityBefore: true } : undefined }))));
+      a.setAllEvents([new DataStopEvent(stop), new DataStartEvent(resume)]);
+      generate(a);
+      const expected = stop === 0 ? 0 : structural ? 4 : 8;
+
+      expect(requiredDistance(a)).toBe(expected);
+      const doc = a.toJSON();
+
+      if (!Array.isArray(doc.streams)) throw new Error('Expected native recordings');
+      const originalCounters = doc.streams.filter(stream => counters.includes(stream.type));
+
+      const olderCounters = originalCounters.map(stream => {
+        const recording = stream.recording!;
+        const overrides = new Map(recording.observations!.overrides?.map(item => [item.index, item]));
+
+        for (const index of excluded) overrides.set(index, { ...overrides.get(index), index, evidence: { discontinuityBefore: true } });
+
+        return { ...stream, recording: { ...recording, timing: { ...recording.timing!, discontinuities: recording.timing!.discontinuities?.filter(gap => !gap.inheritedTimerPause) },
+          observations: { ...recording.observations!, overrides: [...overrides.values()].sort((left, right) => left.index - right.index) } } };
+      });
+
+      const older = { ...doc, streams: doc.streams.map(stream => olderCounters.find(item => item.type === stream.type) ?? stream) };
+
+      for (const types of [undefined, [DataDistance.type], [DataGNSSDistance.type], counters]) {
+        const restored = EventImporterJSON.getActivityFromJSON(older, new ActivityParsingOptions({ streams: { includeTypes: types } }));
+
+        if (!(restored instanceof Activity)) throw new Error('Expected native activity');
+        const retained = counters.filter(type => !types || types.includes(type));
+
+        for (const type of retained) {
+          expect(native(restored, type).getSamples()).toEqual(native(a, type).getSamples());
+          expect(native(restored, type).getRecordingRevision()).toBe(native(a, type).getRecordingRevision());
+          expect(native(restored, type).getNativeTimingEvidence()).toEqual(native(a, type).getNativeTimingEvidence());
+        }
+
+        if (types) expect(restored.getAllStreams().map(stream => stream.type)).toEqual(types);
+        restored.transferStreamsFrom(restored.clone());
+        expect(requiredDistance(restored)).toBe(expected);
+        expect(restored.getStat(DataGNSSDistance.type)?.getValue()).toBe(expected);
+        const reopened = EventImporterJSON.getActivityFromJSON(restored.toJSON());
+
+        expect(requiredDistance(reopened)).toBe(expected);
+      }
+
+      // A historically detached recording cannot establish which point breaks
+      // belonged to its original coordinates; its retained wire remains intact.
+      const selectedDoc = EventImporterJSON.getActivityFromJSON(doc, new ActivityParsingOptions({ streams: { includeTypes: counters } })).toJSON();
+
+      if (!Array.isArray(selectedDoc.streams)) throw new Error('Expected selected native recordings');
+
+      const detached = EventImporterJSON.getActivityFromJSON({ ...selectedDoc,
+        streams: selectedDoc.streams.map(stream => olderCounters.find(item => item.type === stream.type) ?? stream) });
+
+      expect(native(detached, DataDistance.type).getSamples().filter(sample => sample.evidence?.discontinuityBefore).length).toBeGreaterThanOrEqual(excluded.length);
+      expect(native(detached, DataDistance.type).getNativeTimingEvidence()?.discontinuities?.some(gap => gap.inheritedTimerPause)).not.toBe(true);
+    }
+  }
+});
+
 it.each([0.05, 0.1] as const)('protects a genuine 400ms stationary hold beside dense noisy movement (%s)', policy => {
   const a = new Activity(new Date(0), new Date(5000), ActivityTypes.Running, new Creator('Synthetic'), options(policy));
   const timing = { timestampPrecisionMs: 1, acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 100, periodDenominator: 1 } };

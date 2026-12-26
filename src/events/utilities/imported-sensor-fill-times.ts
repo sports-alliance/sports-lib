@@ -1,5 +1,5 @@
 import { shiftRecordingTime } from '../../streams/recording-clock';
-import { compatibilityGridLength, recordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
+import { compatibilityGridLength, recordingTimeline, type AppliedRecordingWindow, type RecordingDateAssociation } from '../../activities/activity-recording-timeline';
 import type { RecordingTransform } from '../../streams/recording-transform';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { StreamInterface } from '../../streams/stream.interface';
@@ -31,6 +31,8 @@ interface ImportedFillEvidence {
   independentHeartRateIndices?: Uint32Array | Float64Array;
 }
 
+type FillDates = Pick<RecordingDateAssociation, 'dateStart' | 'dateEnd'>;
+
 // Original record timestamps inform the legacy display fill, independently of
 // the current prepared display. They never supply native or power observations.
 // Both public module formats must share the same weak activity association so
@@ -45,7 +47,7 @@ function sensorStreams(activity: ActivityInterface): StreamInterface[] {
   return activity.getAllStreams().filter(stream => stream.type !== DataTime.type && stream.type !== DataIBI.type);
 }
 
-function fillBasis(activity: ActivityInterface): FillBasis {
+function fillBasis(activity: ActivityInterface, dates?: FillDates): FillBasis {
   const streams = sensorStreams(activity);
   const witnesses = new WeakMap<StreamInterface, RecordingWitness>();
 
@@ -56,8 +58,8 @@ function fillBasis(activity: ActivityInterface): FillBasis {
   }
 
   return {
-    start: +activity.startDate,
-    end: +activity.endDate,
+    start: dates?.dateStart ?? +activity.startDate,
+    end: dates?.dateEnd ?? +activity.endDate,
     activityType: activity.type,
     poolLengths: activity.getSwimLengths().length,
     count: streams.length,
@@ -66,11 +68,19 @@ function fillBasis(activity: ActivityInterface): FillBasis {
   };
 }
 
-function unchangedRecording(activity: ActivityInterface, basis: FillBasis, excludeHeartRate = false): boolean {
+function basisDates(basis: FillBasis): FillDates {
+  return { dateStart: basis.start, dateEnd: basis.end };
+}
+
+function basisGridLength(basis: FillBasis): number {
+  return compatibilityGridLength(new Date(basis.start), new Date(basis.end));
+}
+
+function unchangedRecording(activity: ActivityInterface, basis: FillBasis, excludeHeartRate = false, dates?: FillDates): boolean {
   const streams = sensorStreams(activity).filter(stream => !excludeHeartRate || stream.type !== DataHeartRate.type);
   const count = basis.count - Number(excludeHeartRate && basis.heartRatePresent);
 
-  if (basis.start !== +activity.startDate || basis.end !== +activity.endDate || basis.activityType !== activity.type ||
+  if (basis.start !== (dates?.dateStart ?? +activity.startDate) || basis.end !== (dates?.dateEnd ?? +activity.endDate) || basis.activityType !== activity.type ||
     basis.poolLengths !== activity.getSwimLengths().length || count !== streams.length) return false;
 
   return streams.every(stream => {
@@ -117,7 +127,7 @@ export function retainPreparedSensorFillTimes(activity: ActivityInterface, grid:
   const evidence = importedSensorFillTimes.get(activity);
 
   if (!evidence || evidence.exclusive) return;
-  const indices = new Set(evidence.indices), length = compatibilityGridLength(activity.startDate, activity.endDate);
+  const indices = new Set(evidence.indices), length = basisGridLength(evidence.basis);
 
   for (const index of grid) if (index !== null && index < length) indices.add(index);
 
@@ -139,14 +149,13 @@ export function replaceImportedHeartRateFillTimes(activity: ActivityInterface, t
   evidence.basis = fillBasis(activity);
 }
 
-/** Retain the same import occupancy through nested regeneration, and refresh its
- * basis only after the library finishes creating or replacing preparation streams. */
-export function withImportedSensorFillTimes<Result>(activity: ActivityInterface, generate: () => Result): Result {
+function withSensorFillTimes<Result>(activity: ActivityInterface, generate: () => Result, restoring: boolean): Result {
   const evidence = importedSensorFillTimes.get(activity);
 
   if (!evidence) return generate();
+  const dates = restoring ? basisDates(evidence.basis) : undefined;
 
-  if (evidence.depth === 0 && !unchangedRecording(activity, evidence.basis)) {
+  if (evidence.depth === 0 && !unchangedRecording(activity, evidence.basis, false, dates)) {
     importedSensorFillTimes.delete(activity);
 
     return generate();
@@ -157,7 +166,7 @@ export function withImportedSensorFillTimes<Result>(activity: ActivityInterface,
   try {
     const result = generate();
 
-    if (evidence.depth === 1) evidence.basis = fillBasis(activity);
+    if (evidence.depth === 1) evidence.basis = fillBasis(activity, dates);
 
     return result;
   } catch (error) {
@@ -168,12 +177,23 @@ export function withImportedSensorFillTimes<Result>(activity: ActivityInterface,
   }
 }
 
+/** Retain source occupancy through nested regeneration and rebind its inputs. */
+export function withImportedSensorFillTimes<Result>(activity: ActivityInterface, generate: () => Result): Result {
+  return withSensorFillTimes(activity, generate, false);
+}
+
+/** Native reopening reconstructs the prepared view on its applied Date basis. */
+export function withRestoredSensorFillTimes<Result>(activity: ActivityInterface, generate: () => Result): Result {
+  return withSensorFillTimes(activity, generate, true);
+}
+
 /** Prepared generation can use its retained source clock. Outside that scope
  * an edit that supersedes the clock must not revive it through a display read. */
 export function importedSensorFillClock(activity: ActivityInterface) {
   const evidence = importedSensorFillTimes.get(activity);
 
-  return evidence && (evidence.depth > 0 || unchangedRecording(activity, evidence.basis)) ? { indices: evidence.indices.values(), exclusive: evidence.exclusive } : undefined;
+  return evidence && (evidence.depth > 0 || unchangedRecording(activity, evidence.basis)) ? { indices: evidence.indices.values(), exclusive: evidence.exclusive,
+    length: basisGridLength(evidence.basis), durationMs: evidence.basis.end - evidence.basis.start } : undefined;
 }
 
 /** @internal Restore imported occupancy and its revision witness on failed edits. */
@@ -187,7 +207,16 @@ export function snapshotImportedSensorFillTimes(activity: ActivityInterface): vo
 /** Reuse the original display clock, independent of selected stream membership. */
 export function prepareImportedFillTimes(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface) => void {
   const evidence = importedSensorFillTimes.get(source);
-  const usable = evidence && unchangedRecording(source, evidence.basis);
+  const dates = !transform && evidence ? basisDates(evidence.basis) : undefined;
+  const usable = evidence && unchangedRecording(source, evidence.basis, false, dates);
+
+  if (!transform) return target => {
+    journalWeakMap(importedSensorFillTimes, target);
+
+    if (!evidence || !usable) importedSensorFillTimes.delete(target);
+    else importedSensorFillTimes.set(target, { ...evidence, indices: evidence.indices.slice(), basis: fillBasis(target, dates), depth: 0,
+      independentHeartRateIndices: evidence.independentHeartRateIndices?.slice() });
+  };
 
   const rebase = (indices: Iterable<number>): number[] => Array.from(indices, index => index * 1000)
     .filter(time => !transform?.window || time >= transform.window.start && time <= transform.window.end)
@@ -236,10 +265,14 @@ export function importedFillClockLength(activity: ActivityInterface, prior?: App
   return Math.max(length, Math.ceil(prior.end / 1000) + 1);
 }
 
-export function importedFillTimesToJSON(activity: ActivityInterface, length: number): ImportedFillTimesJSON | undefined {
+export function importedFillTimesToJSON(activity: ActivityInterface, length: number, prior?: AppliedRecordingWindow): ImportedFillTimesJSON | undefined {
   const evidence = importedSensorFillTimes.get(activity);
 
-  if (!evidence || !unchangedRecording(activity, evidence.basis)) return undefined;
+  if (!evidence) return undefined;
+  const association = prior?.dateAssociation;
+  const dates = association?.dateStart === evidence.basis.start && association.dateEnd === evidence.basis.end ? association : undefined;
+
+  if (!unchangedRecording(activity, evidence.basis, false, dates)) return undefined;
   const result: ImportedFillTimesJSON = { indices: Array.from(evidence.indices).filter(index => index < length), exclusive: evidence.exclusive };
 
   if (evidence.independentHeartRateIndices) result.independentHeartRateIndices = Array.from(evidence.independentHeartRateIndices).filter(index => index < length);
@@ -263,6 +296,6 @@ export function restoreImportedFillTimes(activity: ActivityInterface, json: Impo
     return length <= 0xffffffff ? Uint32Array.from(values) : Float64Array.from(values);
   };
 
-  importedSensorFillTimes.set(activity, { indices: indices(json.indices), basis: fillBasis(activity), depth: 0, exclusive: json.exclusive,
+  importedSensorFillTimes.set(activity, { indices: indices(json.indices), basis: fillBasis(activity, prior?.dateAssociation), depth: 0, exclusive: json.exclusive,
     independentHeartRateIndices: json.independentHeartRateIndices === undefined ? undefined : indices(json.independentHeartRateIndices) });
 }

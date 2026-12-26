@@ -647,9 +647,10 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     if (!legacy) {
       streams.push(...importedSourceEvidenceToJSON(this));
 
-      const fillLength = importedFillClockLength(this, appliedAggregationBounds(this));
+      const applied = appliedAggregationBounds(this);
+      const fillLength = importedFillClockLength(this, applied);
 
-      const fillTimes = importedFillTimesToJSON(this, fillLength) ?? (preparedDisplay ? {
+      const fillTimes = importedFillTimesToJSON(this, fillLength, applied) ?? (preparedDisplay ? {
         indices: activitySensorFillGrid(this, ActivityUtilities.getDataLength(this.startDate, this.endDate), type => isGeneratedActivityStream(this, type)).filter((index): index is number => index !== null && index < fillLength), exclusive: true
       } : undefined);
 

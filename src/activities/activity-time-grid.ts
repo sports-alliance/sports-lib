@@ -59,13 +59,13 @@ function occupancyGrid(activity: ActivityInterface, activityLength: number, stre
 }
 
 /** The shared eligible sensor compatibility-fill clock, independent of display values. */
-export function activitySensorFillGrid(activity: ActivityInterface, length: number, isGenerated: (type: string) => boolean): (number | null)[] {
+export function activitySensorFillGrid(activity: ActivityInterface, length: number, isGenerated: (type: string) => boolean,
+  clock = importedSensorFillClock(activity)): (number | null)[] {
   const hasPoolLengths = activity.getSwimLengths().length > 0, poolHR = recordedPoolHeartRate.has(activity);
 
   const types = poolHR || hasPoolLengths ? activity.getAllStreams().filter(stream =>
     stream.type !== DataIBI.type && !(stream.type === DataHeartRate.type && poolHR) && !(stream.type === DataPower.type && hasPoolLengths)).map(stream => stream.type) : [];
 
-  const clock = importedSensorFillClock(activity);
   const grid: (number | null)[] = clock?.exclusive ? Array(length).fill(null) : occupancyGrid(activity, length, types, sensorSourceGrid, isGenerated);
 
   if (clock && (clock.exclusive || !hasPoolLengths && !poolHR)) {

@@ -88,6 +88,25 @@ describe.each([['TCX', tcxActivity], ['GPX', gpxActivity], ['FIT', fitActivity]]
       expect(activity.generateTimeStream().getData()).toEqual([0, null, null, null, 4, null, null]);
     }
   });
+
+  it.each([false, true])('restores prepared native fill after undoing a pending Date (selective=%s)', async selective => {
+    const activity = await read(selective);
+    const before = activity.getStreamData(DataHeartRate.type).slice(), end = +activity.endDate;
+    const selection = options(true);
+
+    activity.endDate.setTime(end - 3000);
+    const wire = activity.toJSON();
+    const full = EventImporterJSON.getActivityFromJSON(wire), selected = EventImporterJSON.getActivityFromJSON(wire, selection);
+
+    for (const candidate of [activity, activity.clone?.(), full, selected, EventImporterJSON.getActivityFromJSON(selected.toJSON(), selection)]) {
+      if (!candidate) throw new Error('Expected library activity');
+      candidate.endDate.setTime(end);
+      expect(candidate.getStreamData(DataHeartRate.type)).toEqual(before);
+      candidate.recalculate?.();
+      expect(candidate.getStreamData(DataHeartRate.type)).toEqual(before);
+      expect(EventImporterJSON.getActivityFromJSON(candidate.toJSON()).getStreamData(DataHeartRate.type)).toEqual(before);
+    }
+  });
 });
 
 it('keeps source timestamps for other sensor filling without storing clock metadata or padding watts', () => {
@@ -163,6 +182,18 @@ it.each(['remove', 'replace'] as const)('invalidates captured clock evidence on 
   ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
   expect(hr.getData()).toEqual([100, null, null, null, 110, null, null]);
   expect(activity.generateTimeStream().getData()).toEqual([0, null, null, null, 4, null, null]);
+});
+
+it('does not restore prior imported fill after a genuine sensor edit on a pending clock', async () => {
+  const activity = await tcxActivity(true), end = +activity.endDate;
+  activity.endDate.setTime(end - 3000);
+  const pending = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+
+  pending.getStream(DataPower.type).setData(rawPower);
+  pending.endDate.setTime(end);
+  pending.recalculate?.();
+  expect(pending.getStreamData(DataHeartRate.type)).toEqual(rawHeartRate);
+  expect(EventImporterJSON.getActivityFromJSON(pending.toJSON()).getStreamData(DataHeartRate.type)).toEqual(rawHeartRate);
 });
 
 it('retains native original evidence and its recorded Time while display fill repeats', () => {

@@ -6,7 +6,7 @@ import { multiplyExact, roundedExactRatio } from './compensated-sum';
 import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
-import { retainPreparedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
+import { importedSensorFillClock, retainPreparedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
 import { activitySensorFillGrid } from '../../activities/activity-time-grid';
 import { measurementValues, measurementPositions, measurementSamplesByDuration, withOwnedBoundaryStreams } from '../../activities/activity-stream-data';
 import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
@@ -3535,8 +3535,9 @@ export class ActivityUtilities {
       // DataSpeed.type, @todo should we be backfilling speed?
     ];
 
-    const length = this.getDataLength(activity.startDate, activity.endDate);
-    const fillGrid = activitySensorFillGrid(activity, length, type => isGeneratedActivityStream(activity, type));
+    const fillClock = importedSensorFillClock(activity);
+    const length = fillClock?.length ?? this.getDataLength(activity.startDate, activity.endDate);
+    const fillGrid = activitySensorFillGrid(activity, length, type => isGeneratedActivityStream(activity, type), fillClock);
     retainPreparedSensorFillTimes(activity, fillGrid);
     /**
      * We do a second pass here and we add missing data on crossing time indexes
@@ -3554,7 +3555,7 @@ export class ActivityUtilities {
       .forEach(stream => {
         // Recompute from original evidence; neither a previous fill nor a filter supplies occupancy.
         const source = unfilledGrid(stream);
-        const segmented = fillTCXRecordingSegments(stream, source, fillGrid, +activity.endDate - +activity.startDate + 1);
+        const segmented = fillTCXRecordingSegments(stream, source, fillGrid, (fillClock?.durationMs ?? +activity.endDate - +activity.startDate) + 1);
 
         if (segmented && isNativeStream(stream)) {
           stream.setCompatibilityFill?.(segmented);

@@ -13,7 +13,7 @@ import { ActivityParsingOptions } from '../../../../activities/activity-parsing-
 import { restoreGeneratedStatTypes } from '../../../../stats/generated-stat-ownership';
 import { restoreImportedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
 import { nativeReconstructionOrder, restoreRebuildableStreams, restoreUnitConversionParents, settleRebuiltUnitChanges } from '../../../../activities/activity-json-derived';
-import { restoreImportedFillTimes, withImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
+import { restoreImportedFillTimes, withRestoredSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-rate';
 import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
@@ -463,7 +463,7 @@ export class EventImporterJSON {
 
       if (recording?.preparedDisplay && activity.getAllStreams().length) {
         if (recording.calculationState?.generatedStreams.length) restoreGeneratedActivityStreamOwnership(activity, recording.calculationState.generatedStreams, true);
-        ActivityUtilities.addMissingDataToStreams(activity);
+        withRestoredSensorFillTimes(activity, () => ActivityUtilities.addMissingDataToStreams(activity));
       }
 
       if (recording && Array.isArray(json.streams) && json.streams.length) {
@@ -474,7 +474,7 @@ export class EventImporterJSON {
 
         for (const item of recording.rebuildStreams ?? []) revisions.set(item.type, 0);
 
-        if (recording.rebuildStreams?.length) withImportedSensorFillTimes(activity, () => activity.restoreStreamOrder(restoreRebuildableStreams(activity, order, selection?.importAllowSet, recording.unitConversionParents, originalStreams)));
+        if (recording.rebuildStreams?.length) withRestoredSensorFillTimes(activity, () => activity.restoreStreamOrder(restoreRebuildableStreams(activity, order, selection?.importAllowSet, recording.unitConversionParents, originalStreams)));
       }
 
       if (recording?.powerCapacityCurve !== undefined) restorePowerCapacityCurve(activity, recording.powerCapacityCurve);
@@ -524,7 +524,8 @@ export class EventImporterJSON {
     }
 
     if (options) {
-      pruneActivityStreamsBySelection(activity, selection, recording && Array.isArray(json.streams) ? json.streams : undefined);
+      if (recording) withRestoredSensorFillTimes(activity, () => pruneActivityStreamsBySelection(activity, selection, Array.isArray(json.streams) ? json.streams : undefined));
+      else pruneActivityStreamsBySelection(activity, selection);
 
       if (recording && options.streams.includeTypes) activity.parseOptions.streams.includeTypes = options.streams.includeTypes.slice();
     }

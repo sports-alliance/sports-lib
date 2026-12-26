@@ -14,7 +14,7 @@ import { appliedRecordingWindow } from '../../../../activities/active-recording-
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { restoreGeneratedStatTypes, withGeneratedStats } from '../../../../stats/generated-stat-ownership';
 import { restoreImportedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
-import { nativeReconstructionOrder, restoreRebuildableStreams, restoreUnitConversionParents, settleRebuiltUnitChanges } from '../../../../activities/activity-json-derived';
+import { nativeReconstructionOrder, restoreHistoricalHorizontalUnits, restoreRebuildableStreams, restoreUnitConversionParents, settleRebuiltUnitChanges } from '../../../../activities/activity-json-derived';
 import { restoreImportedFillTimes, withRestoredSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-rate';
 import { fileActiveDuration } from '../../../utilities/tss/tss-evaluation';
@@ -508,6 +508,9 @@ export class EventImporterJSON {
         for (const item of recording.rebuildStreams ?? []) revisions.set(item.type, 0);
 
         if (recording.rebuildStreams?.length) withRestoredSensorFillTimes(activity, () => activity.restoreStreamOrder(restoreRebuildableStreams(activity, order, selection?.importAllowSet, recording.unitConversionParents, originalStreams)));
+
+        for (const { previous, replacement } of restoreHistoricalHorizontalUnits(activity, calculation, recording.rebuildStreams, recording.unitConversionParents))
+          activity[replaceStreamAttachment](previous, replacement);
       }
 
       if (recording?.powerCapacityCurve !== undefined) restorePowerCapacityCurve(activity, recording.powerCapacityCurve);

@@ -16,15 +16,20 @@ import { convertSpeedToPace, convertSpeedToSwimPace, isNumber } from './helpers'
 
 /** A conversion inherits only the actual recording grid and separately
  * projected closing points, using the same conversion for both. */
-function convertedStream(source: StreamInterface, type: string, convert: (value: number) => number, read = filteredGrid): Stream {
-  const rate = rateBaseConversions.has(source.type), pace = derivedPaceBases.has(source.type);
-  const project = (value: number) => rate && !validHorizontalSpeed(value) || pace && !(value >= 0) ? null : convert(value);
+function convertedStream(source: StreamInterface, type: string, convert: (value: number) => number, read = filteredGrid, validOnly = true): Stream {
+  const eligible = unitInputValidity(source.type);
+  const project = (value: number) => validOnly && !eligible(value) ? null : convert(value);
   const converted = new Stream(type, read(source).map(value => isNumber(value) ? project(Number(value)) : null));
 
   if (isInternalStream(source)) source.convertClosingDisplayTo(converted, project);
 
   return converted;
 }
+
+type UnitProjection = (source: StreamInterface, type: string, convert: (value: number) => number, read?: typeof filteredGrid) => Stream;
+
+// Used only to compare an earlier generated recording with its original input.
+const historicalUnitProjection: UnitProjection = (source, type, convert, read) => convertedStream(source, type, convert, read, false);
 
 interface RateBaseConversions {
   defaults(activityType: ActivityTypes): string[];
@@ -47,6 +52,12 @@ interface CompetingUnitConversion {
 
 const competingUnitConversions = new Map<string, CompetingUnitConversion>();
 const derivedPaceBases = new Set<string>();
+
+function unitInputValidity(type: string): (value: number) => boolean {
+  if (rateBaseConversions.has(type)) return validHorizontalSpeed;
+
+  return derivedPaceBases.has(type) ? value => value >= 0 : () => true;
+}
 
 for (const [rate, policy] of rateBaseConversions) for (const [base, toBase] of policy.conversions) {
   derivedPaceBases.add(base);
@@ -79,11 +90,15 @@ export function awaitsUnitConversion(stream: StreamInterface): boolean {
 
 /** Replay one registered path using its actual recording parent. */
 export function replayUnitFromParent(streams: readonly StreamInterface[], type: string, parent: string, read = filteredGrid): Stream | undefined {
+  return projectUnitFromParent(streams, type, parent, read, convertedStream);
+}
+
+function projectUnitFromParent(streams: readonly StreamInterface[], type: string, parent: string, read: typeof filteredGrid, project: UnitProjection): Stream | undefined {
   const paths = competingUnitConversions.get(type), source = streams.find(stream => stream.type === parent);
 
   if (!paths || !source || !validUnitConversionParent(type, parent)) return undefined;
-  const base = parent === paths.rate ? convertedStream(source, paths.base, paths.toBase, read) : source;
-  const result = convertedStream(base, type, paths.toUnit, read);
+  const base = parent === paths.rate ? project(source, paths.base, paths.toBase, read) : source;
+  const result = project(base, type, paths.toUnit, read);
   result[streamUnitConversionParent] = { parent };
   markGeneratedGrid(result);
 
@@ -92,7 +107,7 @@ export function replayUnitFromParent(streams: readonly StreamInterface[], type: 
 
 /** Replay retains the sport's original conversion precedence when both
  * parents exist, and can supply otherwise unselected missing intermediates. */
-function rateBases(stream: StreamInterface, policy: RateBaseConversions, activityType: ActivityTypes, requested: readonly string[], existing: ReadonlySet<string>, replay: boolean): StreamInterface[] {
+function rateBases(stream: StreamInterface, policy: RateBaseConversions, activityType: ActivityTypes, requested: readonly string[], existing: ReadonlySet<string>, replay: boolean, project: UnitProjection): StreamInterface[] {
   let selected = policy.defaults(activityType);
 
   if (replay) {
@@ -109,7 +124,7 @@ function rateBases(stream: StreamInterface, policy: RateBaseConversions, activit
     if (type === stream.type) return [stream];
     const convert = policy.conversions.get(type);
 
-    return convert ? [convertedStream(stream, type, convert)] : [];
+    return convert ? [project(stream, type, convert)] : [];
   });
 }
 
@@ -127,7 +142,7 @@ export function createActivityUnitStreams(
 }
 
 function generateUnitStreams(streams: StreamInterface[], unitStreamTypes: string[] | undefined,
-  options: { includeDerivedTypes?: boolean; includeUnitVariants?: boolean }, activityType: ActivityTypes, replay = false): StreamInterface[] {
+  options: { includeDerivedTypes?: boolean; includeUnitVariants?: boolean }, activityType: ActivityTypes, replay = false, project: UnitProjection = convertedStream): StreamInterface[] {
   // @todo perhaps check input to be unitStreamTypesStrictly
   // TODO(sports-lib): make unit-stream generation canonical when both base and pre-existing unit streams
   // are present (or when multiple base streams map to the same unit variant), so downstream apps never
@@ -156,7 +171,7 @@ function generateUnitStreams(streams: StreamInterface[], unitStreamTypes: string
     const ratePolicy = rateBaseConversions.get(baseDataType);
 
     if (ratePolicy && options.includeDerivedTypes) {
-      baseUnitStreams = baseUnitStreams.concat(rateBases(stream, ratePolicy, activityType, unitStreamTypesToCreate, existingStreamTypes, replay));
+      baseUnitStreams = baseUnitStreams.concat(rateBases(stream, ratePolicy, activityType, unitStreamTypesToCreate, existingStreamTypes, replay, project));
 
       return;
     }
@@ -208,7 +223,7 @@ function generateUnitStreams(streams: StreamInterface[], unitStreamTypes: string
         const unitGroup = DynamicDataLoader.dataTypeUnitGroups[baseDataType];
         const convert = unitGroup[unitBasedDataType].bind(unitGroup);
 
-        const converted = convertedStream(baseStream, unitBasedDataType, convert);
+        const converted = project(baseStream, unitBasedDataType, convert);
         const paths = competingUnitConversions.get(unitBasedDataType);
 
         if (paths && existingStreamTypes.has(paths.rate) && existingStreamTypes.has(paths.base)) {
@@ -256,15 +271,20 @@ export function matchesUnitConversionParent(unit: StreamInterface, parent: Strea
 /** Compute only requested missing conversions from retained base streams. */
 export function replayUnitConversions(streams: readonly StreamInterface[], activityType: ActivityTypes, types: readonly string[],
   associations: readonly UnitConversionAssociation[] = []): ReadonlyMap<string, StreamInterface> {
+  return projectUnitConversions(streams, activityType, types, associations, convertedStream);
+}
+
+function projectUnitConversions(streams: readonly StreamInterface[], activityType: ActivityTypes, types: readonly string[],
+  associations: readonly UnitConversionAssociation[], project: UnitProjection): ReadonlyMap<string, StreamInterface> {
   const excluded = new Set(types), originals = streams.filter(stream => !excluded.has(stream.type));
   const declared = new Map(associations.map(({ type, parent }) => [type, parent]));
   const defaults = types.filter(type => !declared.has(type));
 
   const replay = new Map((defaults.length ? generateUnitStreams(originals, defaults,
-    { includeDerivedTypes: true, includeUnitVariants: true }, activityType, true) : []).map(stream => [stream.type, stream]));
+    { includeDerivedTypes: true, includeUnitVariants: true }, activityType, true, project) : []).map(stream => [stream.type, stream]));
 
   for (const [type, parent] of declared) if (excluded.has(type)) {
-    const converted = replayUnitFromParent(originals, type, parent) ?? replayUnitFromParent([...originals, ...replay.values()], type, parent);
+    const converted = projectUnitFromParent(originals, type, parent, filteredGrid, project) ?? projectUnitFromParent([...originals, ...replay.values()], type, parent, filteredGrid, project);
 
     if (converted) replay.set(type, converted);
   }
@@ -276,6 +296,11 @@ export function replayUnitConversions(streams: readonly StreamInterface[], activ
  * competing path can establish that source; a historical coincidence cannot. */
 export function matchingUnitConversions(streams: readonly StreamInterface[], activityType: ActivityTypes, candidates: readonly StreamInterface[],
   excludedTypes = candidates.map(stream => stream.type)): Map<string, string | undefined> {
+  return matchingUnitProjections(streams, activityType, candidates, excludedTypes, convertedStream);
+}
+
+function matchingUnitProjections(streams: readonly StreamInterface[], activityType: ActivityTypes, candidates: readonly StreamInterface[],
+  excludedTypes: readonly string[], project: UnitProjection): Map<string, string | undefined> {
   const matches = new Map<string, string | undefined>();
 
   if (!candidates.length) return matches;
@@ -286,7 +311,7 @@ export function matchingUnitConversions(streams: readonly StreamInterface[], act
     const parent = unitConversionParent(stream), possible = competingUnitParents(stream.type);
 
     if (parent) {
-      const converted = replayUnitFromParent(streams, stream.type, parent);
+      const converted = projectUnitFromParent(streams, stream.type, parent, filteredGrid, project);
 
       if (converted && sameUnitProjection(stream, converted)) matches.set(stream.type, parent);
       continue;
@@ -294,7 +319,7 @@ export function matchingUnitConversions(streams: readonly StreamInterface[], act
 
     if (possible.length && possible.every(type => originals.some(source => source.type === type))) {
       const supported = possible.filter(type => {
-        const converted = replayUnitFromParent(originals, stream.type, type);
+        const converted = projectUnitFromParent(originals, stream.type, type, filteredGrid, project);
 
         return converted && sameUnitProjection(stream, converted);
       });
@@ -306,7 +331,7 @@ export function matchingUnitConversions(streams: readonly StreamInterface[], act
     defaults.push(stream);
   }
 
-  const replay = replayUnitConversions(originals, activityType, defaults.map(stream => stream.type));
+  const replay = projectUnitConversions(originals, activityType, defaults.map(stream => stream.type), [], project);
 
   for (const stream of defaults) {
     const converted = replay.get(stream.type);
@@ -315,4 +340,50 @@ export function matchingUnitConversions(streams: readonly StreamInterface[], act
   }
 
   return matches;
+}
+
+/** Recover earlier generated horizontal conversions only when the entire
+ * retained projection still proves its actual recording parent. The earlier
+ * arithmetic is a comparison witness; the replacement uses current rules. */
+export function historicalHorizontalUnitReplacements(streams: readonly StreamInterface[], activityType: ActivityTypes,
+  candidates: readonly StreamInterface[], generatedTypes: ReadonlySet<string>): { previous: StreamInterface; replacement: StreamInterface }[] {
+  if (!candidates.length) return [];
+  const originals = streams.filter(stream => !generatedTypes.has(stream.type));
+  const retained = new Set(candidates.map(stream => stream.type));
+  const affected = new Set<string>();
+
+  for (const stream of originals) {
+    const rate = rateBaseConversions.get(stream.type);
+
+    if (!rate && !derivedPaceBases.has(stream.type)) continue;
+    const bases = [stream.type, ...rate?.conversions.keys() ?? []];
+    const outputs: string[] = [];
+
+    for (const base of bases) {
+      if (base !== stream.type && retained.has(base)) outputs.push(base);
+
+      for (const type of Object.keys(DynamicDataLoader.dataTypeUnitGroups[base] ?? {})) if (retained.has(type)) outputs.push(type);
+    }
+
+    if (!outputs.length) continue;
+    const eligible = unitInputValidity(stream.type);
+    const invalid = (value: number | null) => value != null && !Number.isNaN(value) && !eligible(value);
+
+    if (filteredGrid(stream).some(invalid) || isInternalStream(stream) && stream.getClosingDisplayPoints()?.some(point => invalid(point.value)))
+      outputs.forEach(type => affected.add(type));
+  }
+
+  if (!affected.size) return [];
+  const possible = candidates.filter(stream => affected.has(stream.type));
+  const matches = matchingUnitProjections(originals, activityType, possible, [], historicalUnitProjection);
+
+  if (!matches.size) return [];
+  const parents = Array.from(matches).flatMap(([type, parent]) => parent ? [{ type, parent }] : []);
+  const current = replayUnitConversions(originals, activityType, [...matches.keys()], parents);
+
+  return possible.flatMap(previous => {
+    const replacement = current.get(previous.type);
+
+    return replacement && !sameUnitRecordingProjection(previous, replacement) ? [{ previous, replacement }] : [];
+  });
 }

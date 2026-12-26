@@ -337,7 +337,10 @@ export function pendingAggregationSupport(activity: ActivityInterface) {
   const prior = states.get(activity)?.lastTimerSupport;
   const change = prior === undefined ? undefined : timerSupportChange(activity, prior, activityTimerSupportKey(activity));
 
-  return { mean: !!change?.duration, normalized: !!(change?.duration || change?.power), heartRate: !!(change?.duration || change?.endpoints?.length), priorTimer: change ? prior : undefined };
+  const observationEndpoints = !change?.duration && change?.endpoints?.length ? activeRecordingSegments(activity) : undefined;
+  const observations = !!(change?.duration || observationEndpoints && change?.endpoints?.some(time => !activeObservation(time, observationEndpoints, time)));
+
+  return { mean: !!change?.duration, normalized: !!(change?.duration || change?.power), heartRate: !!(change?.duration || change?.endpoints?.length), observations, priorTimer: change ? prior : undefined };
 }
 
 export function hasStaleCalculations(activity: ActivityInterface): boolean {

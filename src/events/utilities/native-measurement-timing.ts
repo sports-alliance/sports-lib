@@ -14,8 +14,8 @@ import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
 import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, inRecordingGapInterior, mergeRecordingWindows, ordinaryDurationOwners, recordingGapInteriors } from './native-measurement-support';
 import { acquisitionPoint, pointIntervalBounds, pointRunSupport, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
-import { WeightedMean, type VisitExactWeights } from './compensated-sum';
-import { captureWeightedIntegral, roundedIntegralMean } from './aggregation-integrals';
+import { multiplyExact, WeightedMean, type VisitExactWeights } from './compensated-sum';
+import { captureWeightedIntegral, roundedIntegralMean, type NativeMeanIntegral } from './aggregation-integrals';
 import { environmentalPairWeight } from './native-continuity';
 import { nextOmittedRow, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
 
@@ -260,7 +260,7 @@ export function retainedObservationDependency(stream: NativeStreamInterface | St
  * HR, IBI and cumulative endpoint semantics have their own integration policies. */
 export function nativeMeasurementTiming(activity: ActivityInterface, stream: NativeStreamInterface | Stream,
   active: readonly RecordingWindow[] = activeRecordingSegments(activity), eligible: (value: number) => boolean = () => true,
-  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward', includePointEligibility = false): NativeMeasurementTiming {
+  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward', includePointEligibility = false, appliedEndpoints?: ReadonlySet<number>): NativeMeasurementTiming {
   const timing = stream.getNativeTimingEvidence();
   const original = stream.getSamples(), midpoint = pointIntegration === 'midpoint';
   const observationsOnly = pointIntegration === 'observations';
@@ -328,7 +328,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   const legacyPeriod = hasNativeRecording(stream) ? undefined : 1000;
   const observationBounds = midpoint || observationsOnly || includePointEligibility ? recordingTimeline(activity) : undefined;
   const terminal = observationBounds ? observationTerminal(observationBounds.end, timing) : undefined;
-  const pointAvailable = terminal === undefined ? undefined : observedPointEligibility(active, terminal, timing, retainedTimerEndpoints(activity, observationBounds), extents);
+  const pointAvailable = terminal === undefined ? undefined : observedPointEligibility(active, terminal, timing, appliedEndpoints ?? retainedTimerEndpoints(activity, observationBounds), extents);
 
   if (observationsOnly) return { observations: resolved, supportSegments: observationSegments, closingDisplayTimes: closingTimes,
     sourceExtents: extents, maximumExplicitDurationMs, intervals: [], issues, activeDurationMs: activeRecordingDurationMs(active),
@@ -624,14 +624,42 @@ export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, boun
   const weighted = new WeightedMean(0), intervals = timing.intervals;
   const extrema = nativeExtremaWithin(timing, bounds, range);
 
-  for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
-    const interval = intervals[index], start = Math.max(interval.start, range.start), end = Math.min(interval.end, range.end);
-    const pair = interval.summaryPair;
+  const visit = (add: (value: number, start: number, end: number, scale: number) => void) => {
+    for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
+      const interval = intervals[index], start = Math.max(interval.start, range.start), end = Math.min(interval.end, range.end);
+      const pair = interval.summaryPair;
 
-    if (end > start) weighted.add(pair?.value ?? interval.sample.value!, shiftRecordingTime(end, -start) * (pair?.weightScale ?? 1));
-  }
+      if (end > start) add(pair?.value ?? interval.sample.value!, start, end, pair?.weightScale ?? 1);
+    }
+  };
 
-  if (weighted.value !== null || range.end <= range.start) return { average: weighted.value, roundedAverage: undefined, extrema };
+  visit((value, start, end, scale) => weighted.add(value, shiftRecordingTime(end, -start) * scale));
+
+  const summarize = (weighting: NativeMeanIntegral['weighting']) => {
+    const average = weighted.value;
+    let integral = weighted.integral;
+    const values = weighted.extrema, constant = values[0] === values[1];
+
+    // Fractional endpoint subtraction can overstate the entire active clock by a
+    // representable step. Replay actual endpoints and the established guard scale,
+    // then project the existing unrounded mean onto the corrected measurement weight.
+    if (integral && average !== null && weighting === 'measurement-integral' && integral.denominator > timing.activeDurationMs) {
+      let weight = exactDecimal(0);
+      visit((_value, start, end, scale) => {
+        weight = addExact(weight, multiplyExact(addExact(exactDecimal(end), exactDecimal(-start)), exactDecimal(scale)));
+      });
+      const duration = Number(`${weight.coefficient}e${-weight.scale}`);
+
+      if (duration > 0) integral = { numerator: average * duration, denominator: duration };
+    }
+
+    if (integral && average !== null && constant) integral.numerator = average * integral.denominator;
+    const aggregation: NativeMeanIntegral | undefined = integral ? { integral, weighting } : undefined;
+
+    return { average, roundedAverage: undefined, extrema, aggregation };
+  };
+
+  if (weighted.value !== null || range.end <= range.start) return summarize('measurement-integral');
   const first = firstObservationAtOrAfter(timing.observations, range.start);
   let end = first;
 
@@ -645,5 +673,5 @@ export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, boun
       weighted.add(sample.value!, 1);
   }
 
-  return { average: weighted.value, roundedAverage: undefined, extrema };
+  return summarize('sample-count');
 }

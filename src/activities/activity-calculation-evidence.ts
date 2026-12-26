@@ -7,7 +7,7 @@ import { normalizeIntervals, representedRollingWindowCount, type RollingTailWind
 import { powerIntervals } from '../events/utilities/power-intervals';
 import { heartRateActivePrefix, heartRateRecording, heartRateSummary } from '../events/utilities/native-heart-rate';
 import { copyExactIntegral, exactTerms, sameIntegral } from '../events/utilities/aggregation-integrals';
-import { hasNativeRecording } from '../streams/stream-views';
+import { hasNativeRecording, isNativeStream } from '../streams/stream-views';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
 import { requireJSONArray, requireJSONRecord } from '../streams/recording-json';
 import { journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
@@ -18,7 +18,8 @@ import { DataHeartRate } from '../data/data.heart-rate';
 import { DataHeartRateAvg } from '../data/data.heart-rate-avg';
 import { isGeneratedStat } from '../stats/generated-stat-ownership';
 import type { DataPowerCurvePoint } from '../data/data.power-curve';
-import type { NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
+import { nativeEnvironmentalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
+import { ENVIRONMENTAL_SUMMARY_POLICIES } from '../events/utilities/stream-summary-policies';
 import type { ExactShortPowerAnchors } from '../events/utilities/power-capacity-proof';
 import { validRange, requireRecordingRevision } from './activity-evidence-validation';
 import { calculatePowerCapacityWitness, copyWitness, nativePowerCapacityCurve, replaceCapacityCurve, validateWitnessAssociation, type NativePowerCapacityWitness } from './activity-power-capacity-evidence';
@@ -100,18 +101,28 @@ function nativeAggregationSource(family: string): string | undefined {
   if (family === DataPowerAvg.type || family === DataPowerNormalized.type) return DataPower.type;
 
   if (family === DataHeartRateAvg.type) return DataHeartRate.type;
+
+  return ENVIRONMENTAL_SUMMARY_POLICIES.find(policy => policy.avg?.target.type === family)?.sourceTypes[0];
+}
+
+function validCalculatedAggregation(item: NativeAggregationEvidence): boolean {
+  return !!item && item.provenance === 'calculated' && item.validity === 'valid';
 }
 
 function generatedNativeAggregation(item: NativeAggregationEvidence): boolean {
-  return !!item && item.provenance === 'calculated' && item.validity === 'valid' && nativeAggregationSource(item.family) !== undefined;
+  return validCalculatedAggregation(item) && nativeAggregationSource(item.family) !== undefined;
 }
 
 function generatedPowerAggregation(item: NativeAggregationEvidence): boolean {
-  return generatedNativeAggregation(item) && nativeAggregationSource(item.family) === DataPower.type;
+  return validCalculatedAggregation(item) && (item.family === DataPowerAvg.type || item.family === DataPowerNormalized.type);
+}
+
+function generatedEnvironmentalAggregation(item: NativeAggregationEvidence): boolean {
+  return validCalculatedAggregation(item) && ENVIRONMENTAL_SUMMARY_POLICIES.some(policy => policy.avg?.target.type === item.family);
 }
 
 function generatedHeartRateAggregation(item: NativeAggregationEvidence): boolean {
-  return generatedNativeAggregation(item) && item.family === DataHeartRateAvg.type;
+  return validCalculatedAggregation(item) && item.family === DataHeartRateAvg.type;
 }
 
 /** Complete original sources needed to admit generated measurement evidence. */
@@ -209,11 +220,27 @@ function validatePowerAggregations(activity: ActivityInterface, items: readonly 
 
 function validateNativeAggregations(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[], { priorTimer, powerRollingTails }: NativeAggregationVerification): void {
   const power = aggregations.filter(generatedPowerAggregation), heart = aggregations.find(generatedHeartRateAggregation);
+  const environmental = aggregations.filter(generatedEnvironmentalAggregation);
 
-  if (!power.length && !heart) return;
+  if (!power.length && !heart && !environmental.length) return;
   const timer = priorTimer === undefined ? { active: activeRecordingSegments(activity), stops: locatedTimerStops(activity), endpoints: [...retainedTimerEndpoints(activity)] } : readAppliedTimerSupport(priorTimer);
 
   validatePowerAggregations(activity, power, timer, powerRollingTails);
+
+  for (const item of environmental) {
+    if (item.weighting === 'measurement-integral' && item.denominator! > activeRecordingDurationMs(timer.active))
+      throw new RangeError('Invalid native environmental aggregation duration');
+
+    const source = nativeAggregationSource(item.family);
+    const stream = activity.getAllStreams().find(stream => stream.type === source);
+
+    if (!stream) continue;
+    const bounds = recordingTimeline(activity);
+    const summary = isNativeStream(stream) && hasNativeRecording(stream) ? nativeEnvironmentalSummary(nativeMeasurementTiming(activity, stream, timer.active, undefined, 'midpoint', false, new Set(timer.endpoints)), bounds, bounds).aggregation : undefined;
+
+    if (!summary || summary.weighting !== item.weighting || !sameIntegral(summary.integral, { numerator: item.numerator!, denominator: item.denominator! }))
+      throw new RangeError('Native environmental aggregation does not match the original recording support');
+  }
 
   if (!heart) return;
 
@@ -274,6 +301,10 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
       compareExactDecimals(exactTerms({ numerator: numerator!, denominator: denominator!, exact }).denominator, exactDecimal(denominator!)) !== 0)
       throw new RangeError('Invalid native heart-rate aggregation count');
   }
+
+  if (generatedEnvironmentalAggregation(item) && (!['measurement-integral', 'sample-count'].includes(weighting) ||
+    weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES || recordings.length !== 1 ||
+    recordings[0].type !== nativeAggregationSource(family) || support !== undefined)) throw new RangeError('Invalid native environmental aggregation support');
 
   if (generatedPowerAggregation(item)) {
     const normalized = family === DataPowerNormalized.type;

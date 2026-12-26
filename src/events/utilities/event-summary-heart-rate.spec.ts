@@ -19,7 +19,7 @@ import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { Event } from '../event';
 import { ActivityUtilities } from './activity.utilities';
 import { EventUtilities } from './event.utilities';
-import { aggregateEventHeartRate } from './heart-rate-aggregation';
+import { aggregateEventHeartRate } from './measurement-aggregation';
 
 const selected = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
 

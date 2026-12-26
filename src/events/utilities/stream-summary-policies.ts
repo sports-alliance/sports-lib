@@ -132,6 +132,7 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import { measurementSource, nativeTerrainTimings, streamMeasurementTiming } from './native-terrain-overlap';
 import { activeObservation, firstObservationAtOrAfter } from './native-measurement-support';
 import { missingAltitudeSummarySource, type AltitudeSummarySource } from './native-altitude';
+import type { NativeMeanIntegral } from './aggregation-integrals';
 import { eligibleSummaryObservation, nativeEnvironmentalSummary, nativeExtremaWithin, nativeIntervalSummary, retainedObservationDependency, type NativeMeasurementTiming } from './native-measurement-timing';
 
 type NumericDataConstructor = { type: string; new (value: number): DataInterface };
@@ -332,6 +333,9 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
 
 const nativeSummaryFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting);
 
+/** The measurement families using the established symmetric environmental clock. */
+export const ENVIRONMENTAL_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'midpoint');
+
 export function streamSummaryTargets(policy: StreamSummaryFamilyPolicy, includeActivity = true): string[] {
   return [...[policy.min, policy.max, policy.avg].flatMap(field => field ? [field.target.type] : []),
     ...(includeActivity ? policy.additionalActivityStats ?? [] : []).map(field => field.type)];
@@ -525,8 +529,15 @@ function nativeObservationSummary(policy: StreamSummaryFamilyPolicy, timing: Nat
 
 /** Apply the registry's aggregate eligibility to the resolved support. A
  * positive minimum can coexist with an eligible stationary maximum of zero. */
+interface NativeStreamSummary {
+  average: number | null;
+  roundedAverage?: number | null;
+  extrema: number[];
+  aggregation?: NativeMeanIntegral;
+}
+
 export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTiming>, bounds: RecordingWindow, target: StatsClassInterface, range = bounds) {
-  return new Map([...timings].map(([type, timing]) => {
+  return new Map<string, NativeStreamSummary>([...timings].map(([type, timing]) => {
     const policy = STREAM_SUMMARY_FAMILY_POLICIES.find(family => family.sourceTypes.includes(type));
 
     if (policy?.nativeWeighting === 'observations') return [type, nativeObservationSummary(policy, timing, bounds, range)];

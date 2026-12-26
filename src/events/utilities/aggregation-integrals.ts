@@ -11,6 +11,11 @@ export interface Integral {
   exact?: ExactIntegral;
 }
 
+export interface NativeMeanIntegral {
+  integral: Integral;
+  weighting: 'measurement-integral' | 'sample-count';
+}
+
 function sameDecimal(left: ExactDecimal, right: ExactDecimal): boolean {
   return compareExactDecimals(left, right) === 0;
 }
@@ -73,6 +78,8 @@ export function exactTerms(integral: Integral): { numerator: ExactDecimal; denom
 }
 
 export function sameIntegral(left: Integral, right: Integral): boolean {
+  if (!left.exact && !right.exact) return left.numerator === right.numerator && left.denominator === right.denominator;
+
   const a = exactTerms(left), b = exactTerms(right);
 
   return sameDecimal(a.numerator, b.numerator) && sameDecimal(a.denominator, b.denominator);

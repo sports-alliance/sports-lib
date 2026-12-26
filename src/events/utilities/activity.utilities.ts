@@ -22,7 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { aggregateEventHeartRate, recordHeartRateMeanEvidence } from './heart-rate-aggregation';
+import { aggregateEventEnvironment, aggregateEventHeartRate, recordEnvironmentalMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
@@ -136,12 +136,6 @@ import {
 import { DataPowerMax } from '../../data/data.power-max';
 import { DataPowerMin } from '../../data/data.power-min';
 import { DataPowerAvg } from '../../data/data.power-avg';
-import { DataTemperatureMax } from '../../data/data.temperature-max';
-import { DataTemperatureMin } from '../../data/data.temperature-min';
-import { DataTemperatureAvg } from '../../data/data.temperature-avg';
-import { DataAbsolutePressureMin } from '../../data/data.absolute-pressure-min';
-import { DataAbsolutePressureMax } from '../../data/data.absolute-pressure-max';
-import { DataAbsolutePressureAvg } from '../../data/data.absolute-pressure-avg';
 import { DataDistance } from '../../data/data.distance';
 import { DataDuration } from '../../data/data.duration';
 import { DataPause } from '../../data/data.pause';
@@ -1363,8 +1357,6 @@ export class ActivityUtilities {
     let averageEffortPace = 0;
     let averageGradeAdjustedPace = 0;
     let averageSwimPace = 0;
-    let averageTemperature = 0;
-    let averageAbsolutePressure = 0;
     let averageEVPE = 0;
     let hasAverageEVPE = false;
     let averageEHPE = 0;
@@ -1570,32 +1562,7 @@ export class ActivityUtilities {
       stats.push(new DataSwimPaceAvg(averageSwimPace));
     }
 
-    // Avg Avg Temperature
-    activities.forEach(activity => {
-      const activityAvgTemperature = activity.getStat(DataTemperatureAvg.type);
-      if (activityAvgTemperature) {
-        // The below will fallback for 0
-        averageTemperature = averageTemperature
-          ? (averageTemperature + <number>activityAvgTemperature.getValue()) / 2
-          : <number>activityAvgTemperature.getValue();
-      }
-    });
-    if (averageTemperature) {
-      stats.push(new DataTemperatureAvg(averageTemperature));
-    }
-
-    // Avg Avg Absolute Pressure
-    activities.forEach(activity => {
-      const activityAvgAbsolutePressure = activity.getStat(DataAbsolutePressureAvg.type);
-      if (activityAvgAbsolutePressure) {
-        averageAbsolutePressure = averageAbsolutePressure
-          ? (averageAbsolutePressure + <number>activityAvgAbsolutePressure.getValue()) / 2
-          : <number>activityAvgAbsolutePressure.getValue();
-      }
-    });
-    if (averageAbsolutePressure) {
-      stats.push(new DataAbsolutePressureAvg(averageAbsolutePressure));
-    }
+    stats.push(...aggregateEventEnvironment(activities));
 
     // Avg Avg EVPE
     activities.forEach(activity => {
@@ -1951,30 +1918,6 @@ export class ActivityUtilities {
       stats.push(new DataAltitudeMin(minAltitude));
     }
 
-    // Max Temperature
-    let maxTemperature = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxTemperature = activity.getStat(DataTemperatureMax.type);
-      if (activityMaxTemperature) {
-        maxTemperature = Math.max(maxTemperature, <number>activityMaxTemperature.getValue());
-      }
-    });
-    if (maxTemperature !== -Infinity) {
-      stats.push(new DataTemperatureMax(maxTemperature));
-    }
-
-    // Min Temperature
-    let minTemperature = Infinity;
-    activities.forEach(activity => {
-      const activityMinTemperature = activity.getStat(DataTemperatureMin.type);
-      if (activityMinTemperature) {
-        minTemperature = Math.min(minTemperature, <number>activityMinTemperature.getValue());
-      }
-    });
-    if (minTemperature !== Infinity) {
-      stats.push(new DataTemperatureMin(minTemperature));
-    }
-
     // Max Air Power
     let maxAirPower = -Infinity;
     activities.forEach(activity => {
@@ -2273,30 +2216,6 @@ export class ActivityUtilities {
     });
     if (minGrade !== Infinity) {
       stats.push(new DataGradeMin(minGrade));
-    }
-
-    // Max Absolute Pressure
-    let maxAbsolutePressure = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxAbsolutePressure = activity.getStat(DataAbsolutePressureMax.type);
-      if (activityMaxAbsolutePressure) {
-        maxAbsolutePressure = Math.max(maxAbsolutePressure, <number>activityMaxAbsolutePressure.getValue());
-      }
-    });
-    if (maxAbsolutePressure !== -Infinity) {
-      stats.push(new DataAbsolutePressureMax(maxAbsolutePressure));
-    }
-
-    // Min Absolute Pressure
-    let minAbsolutePressure = Infinity;
-    activities.forEach(activity => {
-      const activityMinAbsolutePressure = activity.getStat(DataAbsolutePressureMin.type);
-      if (activityMinAbsolutePressure) {
-        minAbsolutePressure = Math.min(minAbsolutePressure, <number>activityMinAbsolutePressure.getValue());
-      }
-    });
-    if (minAbsolutePressure !== Infinity) {
-      stats.push(new DataAbsolutePressureMin(minAbsolutePressure));
     }
 
     // Max EVPE
@@ -3990,6 +3909,7 @@ export class ActivityUtilities {
     });
 
     recordHeartRateMeanEvidence(activity, heart, hrSummary?.aggregation);
+    recordEnvironmentalMeanEvidence(activity, native);
 
     // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.
     if (!activity.getStat(DataDistance.type)) {

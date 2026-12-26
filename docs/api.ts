@@ -766,7 +766,8 @@ export type {
  * unrounded measurement integrals and durations. Normalized power combines native fourth-power sums and counts
  * or uses the reported-only or mixed arithmetic estimate without creating windows across activities.
  * General event heart rate combines the original guarded pair weights and valid reported-duration estimates,
- * rounds once, and uses eligible observation counts only when no timed contributions exist.
+ * rounds once, and uses eligible observation counts only when no timed contributions exist. Temperature and absolute
+ * pressure similarly use their actual midpoint or explicit-interval weights and retain signed or zero measurements.
  *
  * @category Activities and events
  */

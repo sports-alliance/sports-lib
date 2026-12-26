@@ -1,3 +1,4 @@
+import { competingStrokeRateInputs } from '../../../../activities/activity.metric-semantics';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { GEOGRAPHIC_OUTPUT_TYPES, validGeographicSmoothing } from '../../../../activities/geographic-policy';
 import { isSourceDateOffset, validateAppliedDateWindow, validateRecordingDateAssociations } from '../../../../activities/activity-recording-timeline';
@@ -229,6 +230,14 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
       if (omitted.some(type => !runningPaceInputTypes.includes(type))) throw new RangeError('Invalid native omitted pace input');
     }
 
+    const rateOmissions = recording.calculationState.strokeRateOmittedInputs;
+
+    if (rateOmissions !== undefined) {
+      validateNativeTypeList(rateOmissions, competingStrokeRateInputs.length);
+
+      if (rateOmissions.some(type => !competingStrokeRateInputs.includes(type))) throw new RangeError('Invalid native omitted stroke-rate input');
+    }
+
     const rollingBounds = pendingTimerSupport === undefined ? recording.timeline : appliedRecordingWindow(pendingTimerSupport, recording.timeline, pendingBounds);
 
     for (const [metric, tails] of [['power', recording.calculationState.powerRollingTails], ['pace', recording.calculationState.paceRollingTails]] as const) if (tails !== undefined) {
@@ -342,7 +351,7 @@ export function validateNativeEventJSON(json: EventJSONInterface): void {
 
   if (json.generatedStatTypes !== undefined) validateNativeTypeList(json.generatedStatTypes);
 
-  if (json.strokeRateExtremaSources !== undefined) throw new RangeError('Invalid native event stroke-rate extremum source');
+  if (json.strokeRateExtremaSources !== undefined || json.strokeRateMeanSource !== undefined) throw new RangeError('Invalid native event stroke-rate extremum source');
 
   if (json.staleCalculations !== undefined && json.staleCalculations !== true || json.powerCurveShared !== undefined && json.powerCurveShared !== true)
     throw new RangeError('Invalid native event marker');

@@ -1,8 +1,10 @@
+import { competingRateRecordings } from '../../../../activities/activity.metric-semantics';
+import type { NativeMeasurementTiming } from '../../../utilities/native-measurement-timing';
 import { restoreGeographicCounterPauses, verifyOriginalCounterAssessment } from '../../../utilities/native-movement';
 import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-duration';
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
-import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeStrokeExtremumSources, restoreNativeStrokeExtremumSources } from '../../../../stats/native-stat-metadata';
+import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeStrokeRateSources, restoreNativeStrokeRateSources } from '../../../../stats/native-stat-metadata';
 import { generatedAggregationRecordings, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
@@ -55,9 +57,7 @@ import { Stream, StreamJSONInterface } from '../../../../streams/stream';
 import { replaceStreamAttachment } from '../../../../streams/recording-edits';
 import { canonicalRecordingType } from '../../../../streams/activity-stream-json';
 import { DataPower } from '../../../../data/data.power';
-import { DataStrokeRate } from '../../../../data/data.stroke-rate';
-import { DataCadence } from '../../../../data/data.cadence';
-import { validateStrokeExtremumSources } from '../../../utilities/stream-summary-policies';
+import { validateStrokeRateSources } from '../../../utilities/stream-summary-policies';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { isNativeStream, isRawIBI } from '../../../../streams/stream-views';
 import { DataIBI } from '../../../../data/data.ibi';
@@ -354,7 +354,7 @@ export class EventImporterJSON {
 
     if (recording) restoreNativeNonFiniteStats(activity, recording);
     this.restoreCurve(activity, json.powerCurve, native, recording?.powerCurveShared);
-    const extremumProofSources = new Set(recording && nativeStrokeExtremumSources(recording).map(role => role.source));
+    const rateProofSources = new Set(recording && nativeStrokeRateSources(recording).map(role => role.source));
     const reservedLapIds = new Set((json.laps ?? []).map(lap => lap.lapId).filter(id => this.isValidLapId(id)));
     let nextFallbackLapId = 1;
     (json.laps ?? []).forEach((lapJSON: LapJSONInterface, index: number) => {
@@ -379,7 +379,7 @@ export class EventImporterJSON {
           restoreGeneratedStatTypes(lap, lapJSON.generatedStatTypes ?? [], lapJSON.strokeRateMethod);
         }
 
-        for (const { source } of restoreNativeStrokeExtremumSources(lap, lapJSON)) extremumProofSources.add(source);
+        for (const { source } of restoreNativeStrokeRateSources(lap, lapJSON)) rateProofSources.add(source);
 
         if (lapJSON.sourceLap) {
           if (lapJSON.sourceLap.sourceLap) throw new RangeError('Nested native source lap');
@@ -396,7 +396,7 @@ export class EventImporterJSON {
             if (lapJSON.sourceLap.generatedStatTypes.some(type => !(type in originalStats) && !nonFinite.some(entry => entry.type === type))) throw new RangeError('Missing generated native source lap summary');
           }
 
-          nativeStrokeExtremumSources(lapJSON.sourceLap);
+          nativeStrokeRateSources(lapJSON.sourceLap);
 
           lap.sourceLap = Object.freeze(copySerializableMetadata(lapJSON.sourceLap));
         }
@@ -430,7 +430,7 @@ export class EventImporterJSON {
     let sourceContext: StreamJSONInterface['sourceContext'];
     withCalculationPreparation(activity, () => {
       if (native) {
-        const restored = this.restoreNativeActivityStreams(activity, json.streams, selection, recording, extremumProofSources);
+        const restored = this.restoreNativeActivityStreams(activity, json.streams, selection, recording, rateProofSources);
         nativeMembers = Array.from(restored.revisions.keys());
         revisions = restored.revisions;
         sourceContext = restored.context;
@@ -467,7 +467,7 @@ export class EventImporterJSON {
       if (recording && (recording.generatedStatTypes || recording.strokeRateMethod !== undefined))
         restoreGeneratedStatTypes(activity, (recording.generatedStatTypes ?? []).filter(type => !!activity.getStat(type)), recording.strokeRateMethod);
 
-      if (recording) restoreNativeStrokeExtremumSources(activity, recording);
+      if (recording) restoreNativeStrokeRateSources(activity, recording);
 
       if (recording?.preparedDisplay && activity.getAllStreams().length) {
         if (recording.calculationState?.generatedStreams.length) restoreGeneratedActivityStreamOwnership(activity, recording.calculationState.generatedStreams, true);
@@ -489,18 +489,19 @@ export class EventImporterJSON {
 
       if (recording?.timingReconstruction !== undefined) restoreTimingReconstruction(activity, recording.timingReconstruction, true);
 
+      const preparedRateTimings = rateProofSources.size && sourceContext?.calculationEvidence ? new Map<string, NativeMeasurementTiming>() : undefined;
+
       if (sourceContext?.calculationEvidence !== undefined) {
         storeCalculationEvidence(activity, sourceContext.calculationEvidence, { priorTimer: recording?.calculationState?.pendingTimerSupport,
-          priorBounds: recording?.calculationState?.pendingRecordingBounds, powerRollingTails: recording?.calculationState?.powerRollingTails });
+          priorBounds: recording?.calculationState?.pendingRecordingBounds, powerRollingTails: recording?.calculationState?.powerRollingTails, preparedRateTimings });
         validateDeclaredEvidenceRevisions(sourceContext.calculationEvidence, revisions);
       }
 
-      if (recording && extremumProofSources.size) validateStrokeExtremumSources(activity, recording.calculationState?.pendingTimerSupport, recording.calculationState?.pendingRecordingBounds);
+      if (recording && rateProofSources.size) validateStrokeRateSources(activity, recording.calculationState?.pendingTimerSupport, recording.calculationState?.pendingRecordingBounds, preparedRateTimings);
 
       const original = json.streams;
 
-      const rateRecordings = Array.isArray(original) ? original.filter(stream => stream.type === DataCadence.type || stream.type === DataStrokeRate.type) : [];
-      const competingNativeRates = rateRecordings.length === 2 && rateRecordings.some(stream => stream.recording?.kind === 'observations');
+      const competingNativeRates = recording?.calculationState?.strokeRateOmittedInputs !== undefined || competingRateRecordings(activity, Array.isArray(original) ? original : undefined);
 
       withRestoredSensorFillTimes(activity, () => normalizeActivityMetricSemanticsForActivity(activity, { competingNativeRates }));
     });
@@ -551,7 +552,7 @@ export class EventImporterJSON {
   }
 
   private static restoreNativeActivityStreams(activity: ActivityInterface, input: ActivityJSONInterface['streams'], selection: StreamSelection | null, recording: ActivityJSONInterface['recording'],
-    extremumProofSources: ReadonlySet<string>): NativeStreamHydration {
+    rateProofSources: ReadonlySet<string>): NativeStreamHydration {
     if (input === undefined) return { revisions: new Map() };
 
     if (!Array.isArray(input)) throw new TypeError('Native activity streams must be an array');
@@ -592,7 +593,7 @@ export class EventImporterJSON {
 
     const selectedHR = context?.suuntoHeartRate?.selected && (!selection || selection.outputAllowSet.has(DataHeartRate.type));
     const witness = context?.calculationEvidence?.powerCapacityWitness;
-    const proofSources = new Set([...generatedAggregationRecordings(context?.calculationEvidence), ...extremumProofSources]);
+    const proofSources = new Set([...generatedAggregationRecordings(context?.calculationEvidence), ...rateProofSources]);
 
     for (const stream of primary) {
       if (selection && !selection.importAllowSet.has(stream.type) && !proofSources.has(stream.type) && !((witness || recording?.powerCapacityCurve) && stream.type === DataPower.type)) {

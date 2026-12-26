@@ -1,3 +1,6 @@
+import type { ActivityInterface } from './activity.interface';
+import type { StreamJSONInterface } from '../streams/stream';
+import { hasNativeRecording } from '../streams/stream-views';
 import { DataAltitudeAvg } from '../data/data.altitude-avg';
 import { DataAltitudeMax } from '../data/data.altitude-max';
 import { DataAltitudeMin } from '../data/data.altitude-min';
@@ -17,7 +20,7 @@ import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
 import { StatsClassInterface } from '../stats/stats.class.interface';
-import { forgetGeneratedStat, isGeneratedStat, markGeneratedStat, generatedStrokeExtremumSource, markGeneratedStrokeExtremumSource } from '../stats/generated-stat-ownership';
+import { forgetGeneratedStat, generatedStatOwnership, isGeneratedStat, markGeneratedStat, generatedStrokeRateSource, markGeneratedStrokeRateSource, strokeRateFields } from '../stats/generated-stat-ownership';
 import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from './activity.types';
 
 type NumericDataConstructor = {
@@ -38,6 +41,18 @@ const CADENCE_TO_STROKE_RATE_STATS: MetricSemanticMapping[] = [
 ];
 
 export const competingStrokeRateInputs = [DataCadence.type, DataStrokeRate.type] as const;
+
+/** An actual pair can include an edited grid. Previous field ownership can
+ * establish the same pair when neither recording still has native samples. */
+export function competingRateRecordings(activity: ActivityInterface, original?: readonly StreamJSONInterface[]): boolean {
+  const attached = activity.getAllStreams().filter(stream => competingStrokeRateInputs.includes(stream.type));
+  const declared = original?.filter(stream => stream.role === undefined && competingStrokeRateInputs.includes(stream.type));
+
+  if ((declared ?? attached).length !== competingStrokeRateInputs.length) return false;
+
+  return (declared ? declared.some(stream => stream.recording?.kind === 'observations') : attached.some(hasNativeRecording)) ||
+    [activity, ...activity.getLaps()].some(target => strokeRateFields.some(field => generatedStrokeRateSource(target, field) !== undefined));
+}
 
 const DIVING_TERRAIN_SUMMARY_DATA_TYPES = [
   DataAscent.type,
@@ -127,7 +142,7 @@ export function activitySummaryStatSource(target: StatsClassInterface, type: str
  * Re-labels cadence-shaped stats as stroke rate while preferring an explicitly supplied
  * stroke-rate value when both semantic families are present.
  */
-export function normalizeStrokeRateStats(target: StatsClassInterface, { retainCadenceRecording = false, competingNativeRates = false, deferGeneratedCadenceMean = false } = {}): void {
+export function normalizeStrokeRateStats(target: StatsClassInterface, { retainCadenceRecording = false, competingNativeRates = false } = {}): void {
   CADENCE_TO_STROKE_RATE_STATS.forEach(mapping => {
     const sourceStat = target.getStat<number>(mapping.source.type);
     if (!sourceStat) {
@@ -136,17 +151,16 @@ export function normalizeStrokeRateStats(target: StatsClassInterface, { retainCa
 
     const generated = isGeneratedStat(target, mapping.source.type);
 
-    if (deferGeneratedCadenceMean && mapping.source.type === DataCadenceAvg.type && generated && !target.getStat(mapping.target.type)) return;
     const replacement = cadenceRateReplacement(target, mapping, sourceStat);
-    const extremum = mapping.target.type === DataStrokeRateMin.type || mapping.target.type === DataStrokeRateMax.type;
+    const summary = mapping.target.type !== DataStrokeRate.type;
 
     if (replacement) {
       target.addStat(replacement);
 
-      if (generated) markGeneratedStat(target, mapping.target.type, replacement, undefined, extremum && retainCadenceRecording ? 'Cadence' : undefined);
+      if (generated) markGeneratedStat(target, mapping.target.type, replacement, undefined, summary && retainCadenceRecording ? 'Cadence' : undefined);
       else forgetGeneratedStat(target, mapping.target.type);
-    } else if (extremum && competingNativeRates && !generatedStrokeExtremumSource(target, mapping.target.type))
-      markGeneratedStrokeExtremumSource(target, mapping.target.type, 'Stroke Rate');
+    } else if (summary && competingNativeRates && !generatedStatOwnership(target)?.get(mapping.target.type)?.method && !generatedStrokeRateSource(target, mapping.target.type))
+      markGeneratedStrokeRateSource(target, mapping.target.type, 'Stroke Rate');
     target.removeStat(mapping.source.type);
   });
 }

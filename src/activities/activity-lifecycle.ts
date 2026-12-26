@@ -74,7 +74,7 @@ function copyStats(source: StatsClassInterface, target: StatsClassInterface, par
 
     if (generated) {
       const witness = generatedStatOwnership(source)?.get(type);
-      markGeneratedStat(target, type, copy, witness?.method, witness?.strokeExtremumSource);
+      markGeneratedStat(target, type, copy, witness?.method, witness?.strokeRateSource);
     }
   }
 }

@@ -23,7 +23,7 @@ import { ActivityTypesHelper } from './activity.types';
 import { activitySummaryStats, activitySummaryStatSource, normalizeStrokeRateStats } from './activity.metric-semantics';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataHeartRateAvg } from '../data/data.heart-rate-avg';
-import { isGeneratedStat } from '../stats/generated-stat-ownership';
+import { generatedStrokeRateSource, isGeneratedStat } from '../stats/generated-stat-ownership';
 import type { DataPowerCurvePoint } from '../data/data.power-curve';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 import { rangesWithinRecordingSupport } from '../events/utilities/native-measurement-support';
@@ -176,7 +176,7 @@ function generatedHeartRateAggregation(item: NativeAggregationEvidence): boolean
 export function strokeMeanRecording(activity: ActivityInterface): string | undefined {
   if (!isGeneratedStat(activity, DataStrokeRateAvg.type)) return;
 
-  return instructions.get(activity)?.calculationEvidence?.aggregations?.find(item => generatedNativeAggregation(item) &&
+  return generatedStrokeRateSource(activity, DataStrokeRateAvg.type) ?? instructions.get(activity)?.calculationEvidence?.aggregations?.find(item => generatedNativeAggregation(item) &&
     item.family === DataStrokeRateAvg.type)?.recordings[0]?.type;
 }
 
@@ -243,6 +243,7 @@ interface NativeAggregationVerification {
   priorTimer?: string;
   priorBounds?: RecordingWindow;
   powerRollingTails?: readonly RollingTailWindow[];
+  preparedRateTimings?: Map<string, NativeMeasurementTiming>;
 }
 
 /** Complete recordings verify numerical proof at admission. Detached recordings
@@ -292,7 +293,7 @@ function validatePowerAggregations(activity: ActivityInterface, items: readonly 
   }
 }
 
-function validateNativeAggregations(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[], { priorTimer, powerRollingTails }: NativeAggregationVerification, bounds: RecordingWindow): void {
+function validateNativeAggregations(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[], { priorTimer, powerRollingTails, preparedRateTimings }: NativeAggregationVerification, bounds: RecordingWindow): void {
   const power = aggregations.filter(generatedPowerAggregation), heart = aggregations.find(generatedHeartRateAggregation);
 
   const measured = aggregations.flatMap(item => {
@@ -326,6 +327,8 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
 
     if (isNativeStream(stream) && hasNativeRecording(stream)) {
       const timing = nativeMeasurementTiming(activity, stream, timer.active, undefined, policy.nativeWeighting, false, new Set(timer.endpoints), bounds);
+
+      if (stream.type === DataCadence.type || stream.type === DataStrokeRate.type) preparedRateTimings?.set(stream.type, timing);
 
       summary = environmental ? nativeEnvironmentalSummary(timing, bounds, bounds).aggregation :
         nativeForwardAggregation(nativeIntervalSummary(timing.intervals, bounds, policy.avg?.isValueValid, rounded, true), rounded);
@@ -404,6 +407,9 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
 
     const source = recordings[0]?.type;
     const canonicalStrokeSource = family === DataStrokeRateAvg.type && source === DataCadence.type;
+    const strokeSource = family === DataStrokeRateAvg.type ? generatedStrokeRateSource(activity, family) : undefined;
+
+    if (strokeSource && strokeSource !== source) throw new RangeError('Conflicting native stroke-rate mean source');
 
     if (!weights.includes(weighting) || meanPolicy.avg?.isValueValid && !positive || weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES ||
       recordings.length !== 1 || source !== meanPolicy.sourceTypes[0] && !canonicalStrokeSource || support !== undefined)

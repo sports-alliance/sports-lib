@@ -1,4 +1,4 @@
-import { recordIndependentMovementSources, recordPaceSelectionOmissions, recordPowerBalanceSelectionOmission, withCalculationPreparation } from '../activities/activity-editing';
+import { recordIndependentMovementSources, recordPaceSelectionOmissions, recordStrokeRateSelectionOmissions, recordPowerBalanceSelectionOmission, withCalculationPreparation } from '../activities/activity-editing';
 import { ActivityParsingOptions } from '../activities/activity-parsing-options';
 import { ActivityInterface } from '../activities/activity.interface';
 import { DynamicDataLoader } from '../data/data.store';
@@ -105,6 +105,7 @@ export function pruneActivityStreamsBySelection(
 
     recordIndependentMovementSources(activity, omitted.map(stream => stream.type));
     recordPaceSelectionOmissions(activity, streamSelection.outputAllowSet, original);
+    recordStrokeRateSelectionOmissions(activity, streamSelection.outputAllowSet, original);
     recordPowerBalanceSelectionOmission(activity, streamSelection.outputAllowSet, original);
     omitted.forEach(stream => activity.removeStream(stream));
   }));

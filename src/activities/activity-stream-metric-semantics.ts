@@ -1,24 +1,16 @@
-import type { StreamInterface } from '../streams/stream.interface';
 import type { ActivityInterface } from './activity.interface';
 import { ActivityTypesHelper } from './activity.types';
+import { hasCompetingStrokeRateInputs, recordStrokeRateCompetition } from './activity-editing';
 import { strokeMeanRecording, normalizeStrokeRateSummaries } from './activity-calculation-evidence';
 import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { replaceStreamAttachment } from '../streams/recording-edits';
 import { cloneRecording, hasNativeRecording } from '../streams/stream-views';
-import { generatedStrokeExtremumSource, strokeExtremumFields } from '../stats/generated-stat-ownership';
-import { competingStrokeRateInputs, normalizeStrokeRateStats, removeExcludedTerrainSummaryMetricsForStats } from './activity.metric-semantics';
-
-/** Native observations can coexist with a separately edited compatibility grid. */
-export function competingRateRecordings(streams: readonly StreamInterface[]): boolean {
-  const rates = streams.filter(stream => competingStrokeRateInputs.includes(stream.type));
-
-  return rates.length === competingStrokeRateInputs.length && rates.some(hasNativeRecording);
-}
+import { generatedStrokeRateSource, strokeRateFields } from '../stats/generated-stat-ownership';
+import { competingRateRecordings, normalizeStrokeRateStats, removeExcludedTerrainSummaryMetricsForStats } from './activity.metric-semantics';
 
 interface RateNormalizationOptions {
   competingNativeRates?: boolean;
-  deferLapCadenceMean?: boolean;
 }
 
 /**
@@ -40,7 +32,9 @@ export function normalizeActivityMetricSemanticsForActivity(activity: ActivityIn
  * Source importers can remain protocol-focused and emit cadence-shaped fields; adding another
  * supported sport only requires extending ActivityTypesHelper.usesStrokeRate().
  */
-export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterface, { competingNativeRates = false, deferLapCadenceMean = false }: RateNormalizationOptions = {}): void {
+export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterface, { competingNativeRates = false }: RateNormalizationOptions = {}): void {
+  recordStrokeRateCompetition(activity);
+
   if (!ActivityTypesHelper.usesStrokeRate(activity.type)) {
     return;
   }
@@ -48,10 +42,10 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
   const cadenceStream = activity.getAllStreams().find(stream => stream.type === DataCadence.type);
   const strokeRateStream = activity.getAllStreams().find(stream => stream.type === DataStrokeRate.type);
   const selectedCadence = cadenceStream && hasNativeRecording(cadenceStream) && activity.parseOptions.streams.includeTypes?.includes(DataCadence.type);
-  const competition = competingNativeRates || competingRateRecordings(activity.getAllStreams());
+  const competition = competingNativeRates || hasCompetingStrokeRateInputs(activity) || competingRateRecordings(activity);
 
   const preserve = competition || selectedCadence || strokeMeanRecording(activity) !== undefined || !!cadenceStream &&
-    [activity, ...activity.getLaps()].some(target => strokeExtremumFields.some(field => generatedStrokeExtremumSource(target, field) !== undefined));
+    [activity, ...activity.getLaps()].some(target => strokeRateFields.some(field => generatedStrokeRateSource(target, field) !== undefined));
 
   normalizeStrokeRateSummaries(activity, !preserve && !strokeRateStream, competition);
 
@@ -72,6 +66,6 @@ export function normalizeStrokeRateSemanticsForActivity(activity: ActivityInterf
   activity
     .getLaps()
     .filter(lap => +lap.startDate >= +activity.startDate)
-    .forEach(lap => normalizeStrokeRateStats(lap, { retainCadenceRecording: !!preserve, competingNativeRates: competition, deferGeneratedCadenceMean: !!strokeRateStream && deferLapCadenceMean }));
+    .forEach(lap => normalizeStrokeRateStats(lap, { retainCadenceRecording: !!preserve, competingNativeRates: competition }));
 
 }

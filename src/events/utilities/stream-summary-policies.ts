@@ -121,7 +121,7 @@ import { DataVerticalSpeed } from '../../data/data.vertical-speed';
 import { DataVerticalSpeedAvg } from '../../data/data.vertical-speed-avg';
 import { DataVerticalSpeedMax } from '../../data/data.vertical-speed-max';
 import { DataVerticalSpeedMin } from '../../data/data.vertical-speed-min';
-import { generatedStatOwnership, isGeneratedStat, generatedStrokeExtremumSource, markGeneratedStrokeExtremumSource, removeGeneratedStat, strokeExtremumFields } from '../../stats/generated-stat-ownership';
+import { generatedStatOwnership, isGeneratedStat, generatedStrokeRateSource, markGeneratedStrokeRateSource, removeGeneratedStat, strokeRateFields } from '../../stats/generated-stat-ownership';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
 
 import type { LapInterface } from '../../laps/lap.interface';
@@ -162,7 +162,7 @@ export interface StreamSummaryPolicyContext {
   readStream: (streamType: string) => readonly (number | null)[] | undefined;
   /** Calculation-only interval mean. Undefined keeps recorded sample policy; null is unavailable. */
   readAverage?: (streamType: string) => IntervalMean | undefined;
-  attributeStrokeExtrema?: boolean;
+  attributeStrokeSources?: boolean;
   strokeRecordingEdited?: boolean;
 }
 
@@ -433,13 +433,55 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
   if (strokeMeanSource && !attached.has(strokeMeanSource) && !changed.has(strokeMeanSource))
     addSummaryDependencies(retained, activity, [DataStrokeRateAvg.type], strokeMeanSource);
 
-  for (const target of targets) for (const field of strokeExtremumFields) {
-    const source = generatedStrokeExtremumSource(target, field);
+  for (const target of targets) for (const field of strokeRateFields) {
+    const source = generatedStrokeRateSource(target, field);
 
     if (source && !attached.has(source) && !changed.has(source)) addSummaryDependencies(retained, target, [field], source);
   }
 
   return retained;
+}
+
+/** A selected recording can only replace an affected generated field when
+ * its own eligible support suffices. A known omitted competitor is required
+ * if the preferred recording can change or the surviving one loses support. */
+export function requireCompetingStrokeRateSource(activity: ActivityInterface, omitted: readonly string[], changed: ReadonlySet<string>,
+  retained: NativeSummaryDependencies, timingChanged?: (target: ActivityInterface | LapInterface) => boolean): void {
+  if (!ActivityTypesHelper.usesStrokeRate(activity.type)) return;
+  const strokeEdited = changed.has(DataStrokeRate.type);
+
+  if (!strokeEdited && !timingChanged) return;
+  const preferredOmitted = omitted.includes(DataStrokeRate.type);
+  const fallbackOmitted = omitted.includes(DataCadence.type);
+  const clock = recordingTimeline(activity);
+  const stream = fallbackOmitted ? activity.getAllStreams().find(item => item.type === DataStrokeRate.type) : undefined;
+  const timing = stream && streamMeasurementTiming(activity, stream);
+  const policy = RATE_SUMMARY_POLICIES.find(item => item.sourceTypes.includes(DataStrokeRate.type))!;
+
+  for (const target of [activity, ...activity.getLaps()]) {
+    const changedTiming = timingChanged?.(target) === true;
+
+    const fields = strokeRateFields.filter(field => {
+      if (!target.getStat(field)) return changedTiming || changed.has(field);
+
+      return isGeneratedStat(target, field) && !generatedStatOwnership(target)?.get(field)?.method;
+    });
+
+    if (!fields.length) continue;
+
+    if (preferredOmitted && (changedTiming || strokeEdited)) throw new RangeError('Changing stroke-rate support requires the original Stroke Rate recording');
+
+    if (!fallbackOmitted || !strokeEdited && !changedTiming) continue;
+    const dependencies = retained.get(target);
+    const required = changedTiming ? fields : fields.filter(field => dependencies?.get(field) !== DataCadence.type);
+
+    if (!required.length) continue;
+    const row = target === activity ? clock : recordingRowBounds(activity, target, clock);
+    const range = { start: row.start, end: Math.min(row.end, clock.end) };
+
+    if (!timing || rateFieldValues(policy, timing, clock, range, required, false).some(({ value }) => value === undefined))
+      throw new RangeError('Changing stroke-rate support requires the original Cadence recording');
+  }
 }
 
 /** Select only summaries whose original point eligibility can change. Omitted
@@ -573,7 +615,7 @@ export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTi
 
     if (policy?.nativeWeighting === 'midpoint') return [type, nativeEnvironmentalSummary(timing, bounds, range)];
     const rounded = policy?.avg?.transform === Math.round;
-    const roundAverage = rounded && !target.getStat(policy.avg!.target.type);
+    const roundAverage = rounded && (!target.getStat(policy.avg!.target.type) || type === DataStrokeRate.type && generatedStrokeRateSource(target, DataStrokeRateAvg.type) === DataCadence.type);
     const retainIntegral = !!nativeMeanSources?.has(type) && policy?.nativeWeighting === 'forward';
     const mean = nativeIntervalSummary(timing.intervals, range, policy?.avg?.isValueValid, roundAverage, retainIntegral);
     const extrema = nativeSummaryExtrema(policy, timing, bounds, range, mean.extrema);
@@ -582,8 +624,8 @@ export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTi
   }));
 }
 
-/** Validate attributed extrema against the original recordings before narrowing selection. */
-export function validateStrokeExtremumSources(activity: ActivityInterface, priorTimer?: string, priorBounds?: AppliedRecordingWindow): void {
+/** Validate attributed rate summaries against the original recordings before narrowing selection. */
+export function validateStrokeRateSources(activity: ActivityInterface, priorTimer?: string, priorBounds?: AppliedRecordingWindow, prepared?: ReadonlyMap<string, NativeMeasurementTiming>): void {
   const targets = [activity, ...activity.getLaps()];
   const current = recordingTimeline(activity);
   const bounds = priorTimer === undefined ? current : appliedRecordingWindow(priorTimer, current, priorBounds);
@@ -592,29 +634,65 @@ export function validateStrokeExtremumSources(activity: ActivityInterface, prior
   const endpoints = new Set(support.endpoints);
 
   for (const source of [DataCadence.type, DataStrokeRate.type]) {
-    if (!targets.some(target => strokeExtremumFields.some(field => generatedStrokeExtremumSource(target, field) === source))) continue;
+    if (!targets.some(target => strokeRateFields.some(field => generatedStrokeRateSource(target, field) === source))) continue;
     const stream = activity.getAllStreams().find(item => item.type === source);
 
     if (!stream) continue;
 
     const policy = RATE_SUMMARY_POLICIES.find(item => item.sourceTypes.includes(source))!;
-    const timing = nativeMeasurementTiming(activity, measurementSource(stream), support.active, undefined, 'forward', false, endpoints, bounds);
+    const timing = prepared?.get(source) ?? nativeMeasurementTiming(activity, measurementSource(stream), support.active, undefined, 'forward', false, endpoints, bounds);
 
     for (const target of targets) {
-      const fields = strokeExtremumFields.filter(field => generatedStrokeExtremumSource(target, field) === source);
+      const fields = strokeRateFields.filter(field => generatedStrokeRateSource(target, field) === source);
 
       if (!fields.length) continue;
       const row = target === activity ? bounds : recordingRowBounds(activity, target, { ...bounds, originFractionMs: dates?.originFractionMs ?? current.originFractionMs }, dates);
-      const extrema = nativeSummaryExtrema(policy, timing, bounds, { start: row.start, end: Math.min(row.end, bounds.end) });
-      const eligible = policy.min?.isValueValid;
+      const range = { start: row.start, end: Math.min(row.end, bounds.end) };
 
-      for (const field of fields) {
-        const expected = field === DataStrokeRateMin.type ? extrema.find(value => !eligible || eligible(value)) : extrema[extrema.length - 1];
-
-        if (target.getStat(field)?.getValue() !== expected) throw new RangeError('Native stroke-rate extremum source does not match the original recording support');
+      for (const { field, value } of rateFieldValues(policy, timing, bounds, range, fields, true)) {
+        if (target.getStat(field)?.getValue() !== value) throw new RangeError('Native stroke-rate source does not match the original recording support');
       }
     }
   }
+}
+
+/** The generation, original-source admission and omitted-source guard all use
+ * the same field eligibility and rounding for prepared support. */
+function summaryAggregateValue(policy: StreamSummaryAggregatePolicy, aggregate: 'min' | 'max' | 'avg', values: readonly (number | null)[], intervalMean?: IntervalMean): number | undefined {
+  const mean = intervalMean?.average;
+
+  if (aggregate === 'avg' && mean !== undefined) {
+    if (mean === null || !Number.isFinite(mean) || policy.isValueValid && !policy.isValueValid(mean)) return;
+    const rounded = policy.transform === Math.round ? intervalMean?.roundedAverage : undefined;
+
+    return rounded ?? (policy.transform ? policy.transform(mean) : mean);
+  }
+
+  const valid = values.filter((value): value is number => value !== null && Number.isFinite(value) && (!policy.isValueValid || policy.isValueValid(value)));
+
+  if (!valid.length) return;
+  let value: number;
+
+  if (aggregate === 'min') value = valid.reduce((minimum, current) => Math.min(minimum, current), Infinity);
+  else if (aggregate === 'max') value = valid.reduce((maximum, current) => Math.max(maximum, current), -Infinity);
+  else value = valid.reduce((sum, current) => sum + current, 0) / valid.length;
+
+  return policy.transform ? policy.transform(value) : value;
+}
+
+function rateFieldValues(policy: StreamSummaryFamilyPolicy, timing: NativeMeasurementTiming, bounds: RecordingWindow,
+  range: RecordingWindow, fields: readonly string[], roundMean: boolean) {
+  const mean = fields.includes(DataStrokeRateAvg.type) ? nativeIntervalSummary(timing.intervals, range, policy.avg?.isValueValid, roundMean) : undefined;
+  const extrema = fields.some(field => field !== DataStrokeRateAvg.type) ? nativeSummaryExtrema(policy, timing, bounds, range, mean?.extrema) : [];
+
+  return fields.map(field => {
+    let aggregate: 'min' | 'max' | 'avg' = 'avg';
+
+    if (field === DataStrokeRateMin.type) aggregate = 'min';
+    else if (field === DataStrokeRateMax.type) aggregate = 'max';
+
+    return { field, value: summaryAggregateValue(policy[aggregate]!, aggregate, extrema, mean) };
+  });
 }
 
 function deriveAggregate(
@@ -628,42 +706,17 @@ function deriveAggregate(
 ): void {
   if (!policy) return;
   const field = policy.target.type;
-  const replaceCadence = strokeRecordingEdited && generatedStrokeExtremumSource(target, field) === 'Cadence';
+  const replaceCadence = strokeRecordingEdited && generatedStrokeRateSource(target, field) === 'Cadence';
 
   if (target.getStat(field) && !replaceCadence) return;
+  const value = summaryAggregateValue(policy, aggregate, values, intervalMean);
 
-  const mean = intervalMean?.average;
-
-  if (aggregate === 'avg' && mean !== undefined) {
-    if (mean !== null && Number.isFinite(mean) && (!policy.isValueValid || policy.isValueValid(mean))) {
-      const rounded = policy.transform === Math.round ? intervalMean?.roundedAverage : undefined;
-      target.addStat(new policy.target(rounded ?? (policy.transform ? policy.transform(mean) : mean)));
-    }
-    return;
-  }
-
-  const validValues = values.filter(
-    (value): value is number =>
-      typeof value === 'number' && Number.isFinite(value) && (!policy.isValueValid || policy.isValueValid(value))
-  );
-  if (validValues.length === 0) {
-    return;
-  }
+  if (value === undefined) return;
 
   if (replaceCadence) removeGeneratedStat(target, field);
+  target.addStat(new policy.target(value));
 
-  let value: number;
-  if (aggregate === 'min') {
-    value = validValues.reduce((minimum, current) => Math.min(minimum, current), Infinity);
-  } else if (aggregate === 'max') {
-    value = validValues.reduce((maximum, current) => Math.max(maximum, current), -Infinity);
-  } else {
-    value = validValues.reduce((sum, current) => sum + current, 0) / validValues.length;
-  }
-
-  target.addStat(new policy.target(policy.transform ? policy.transform(value) : value));
-
-  if (attributeStroke || replaceCadence) markGeneratedStrokeExtremumSource(target, field, 'Stroke Rate');
+  if (attributeStroke || replaceCadence) markGeneratedStrokeRateSource(target, field, 'Stroke Rate');
 }
 
 /** Fill missing canonical min/max/average stats using the registered stream policies. */
@@ -686,7 +739,7 @@ export function addMissingStreamSummaryStats(context: StreamSummaryPolicyContext
       return;
     }
 
-    const attributeStroke = selectedType === DataStrokeRate.type && context.attributeStrokeExtrema;
+    const attributeStroke = selectedType === DataStrokeRate.type && context.attributeStrokeSources;
     const editedStroke = selectedType === DataStrokeRate.type && context.strokeRecordingEdited;
     deriveAggregate(context.target, values, policy.min, 'min', undefined, attributeStroke, editedStroke);
     deriveAggregate(context.target, values, policy.max, 'max', undefined, attributeStroke, editedStroke);
@@ -695,7 +748,8 @@ export function addMissingStreamSummaryStats(context: StreamSummaryPolicyContext
       values,
       policy.avg,
       'avg',
-      selectedType ? context.readAverage?.(selectedType) : undefined
+      selectedType ? context.readAverage?.(selectedType) : undefined,
+      attributeStroke, editedStroke
     );
   });
 }

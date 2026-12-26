@@ -41,6 +41,7 @@ import { DataStopEvent } from '../data/data.stop-event';
 import { DataJSONInterface } from '../data/data.json.interface';
 import { DataStopAllEvent } from '../data/data.stop-all-event';
 import { DataTime } from '../data/data.time';
+import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataIBI } from '../data/data.ibi';
 import { retireWithdrawnSummaryDependents } from './activity-movement-families';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
@@ -645,6 +646,8 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       streams.push(timeStream);
     }
 
+    const evidence = legacy ? undefined : calculationEvidence(this);
+
     if (!legacy) {
       streams.push(...importedSourceEvidenceToJSON(this));
 
@@ -657,7 +660,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
       const suuntoHeartRate = suuntoHeartRateSelectionToJSON(this);
 
-      const exclusions = confirmedPaceExclusions(this), evidence = calculationEvidence(this);
+      const exclusions = confirmedPaceExclusions(this);
       const exclusionWindow = exclusions.length ? retainedPaceExclusionWindow(this) : undefined;
 
       if (fillTimes || suuntoHeartRate || exclusions.length || evidence) streams.push({ type: DataTime.type, data: [], role: 'source-context', sourceContext: { fillTimes, suuntoHeartRate, confirmedPaceExclusions: exclusions.length ? exclusions : undefined,
@@ -742,7 +745,12 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
 
       if (parents.length) activityJSON.recording.unitConversionParents = parents.map(({ type, parent }) => ({ type: wireNames.get(type) ?? canonicalRecordingType(type),
         parent: wireNames.get(parent) ?? canonicalRecordingType(parent) }));
-      Object.assign(activityJSON.recording, nativeStatMetadata(this, stats));
+      const statMetadata = nativeStatMetadata(this, stats);
+
+      if (statMetadata.strokeRateMeanSource && evidence?.aggregations?.some(item => item.family === DataStrokeRateAvg.type && item.provenance === 'calculated' &&
+        item.validity === 'valid' && item.recordings[0]?.type === statMetadata.strokeRateMeanSource))
+        delete statMetadata.strokeRateMeanSource;
+      Object.assign(activityJSON.recording, statMetadata);
 
       if (this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) activityJSON.recording.powerCurveShared = true;
       const powerCapacityCurve = nativePowerCapacityCurve(this);

@@ -3,7 +3,7 @@ import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
 import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
 import type { DataJSONInterface } from '../data/data.json.interface';
-import { generatedStatOwnership, generatedStatTypes, generatedStrokeExtremumSource, markGeneratedStrokeExtremumSource, isGeneratedStat, type StrokeExtremumSource } from './generated-stat-ownership';
+import { generatedStatOwnership, generatedStatTypes, generatedStrokeRateSource, markGeneratedStrokeRateSource, isGeneratedStat, type StrokeRateSource } from './generated-stat-ownership';
 import { DynamicDataLoader } from '../data/data.store';
 import { requireJSONArray, requireJSONRecord } from '../streams/recording-json';
 
@@ -13,7 +13,9 @@ export interface NativeStatMetadata {
   /** Generated stroke rate from active-lap cycles or activity lap rates. */
   strokeRateMethod?: 'cycles' | 'laps';
   /** Original recording behind each ambiguous generated stroke-rate extremum. */
-  strokeRateExtremaSources?: { minimum?: StrokeExtremumSource; maximum?: StrokeExtremumSource };
+  strokeRateExtremaSources?: { minimum?: StrokeRateSource; maximum?: StrokeRateSource };
+  /** Original recording behind an ambiguous generated stroke-rate mean. */
+  strokeRateMeanSource?: StrokeRateSource;
   nonFiniteStats?: { type: string; value: 'NaN' | 'Infinity' | '-Infinity' }[];
 }
 
@@ -39,9 +41,12 @@ export function nativeStatMetadata(target: StatsClassInterface, serialized: Data
     if (method === 'cycles' || method === 'laps') metadata.strokeRateMethod = method;
   }
 
-  const minimum = generatedStrokeExtremumSource(target, DataStrokeRateMin.type), maximum = generatedStrokeExtremumSource(target, DataStrokeRateMax.type);
+  const minimum = generatedStrokeRateSource(target, DataStrokeRateMin.type), maximum = generatedStrokeRateSource(target, DataStrokeRateMax.type);
 
   if (minimum || maximum) metadata.strokeRateExtremaSources = { ...(minimum && { minimum }), ...(maximum && { maximum }) };
+  const mean = generatedStrokeRateSource(target, DataStrokeRateAvg.type);
+
+  if (mean) metadata.strokeRateMeanSource = mean;
 
   if (nonFinite.length) metadata.nonFiniteStats = nonFinite;
 
@@ -49,30 +54,41 @@ export function nativeStatMetadata(target: StatsClassInterface, serialized: Data
 }
 
 /** Validate the declared role even when its original recording was selected away. */
-export function nativeStrokeExtremumSources(metadata: NativeStatMetadata): readonly { field: string; source: StrokeExtremumSource }[] {
+export function nativeStrokeRateSources(metadata: NativeStatMetadata): readonly { field: string; source: StrokeRateSource }[] {
   const sources = metadata.strokeRateExtremaSources;
+  const roles: { field: string; source: StrokeRateSource }[] = [];
 
-  if (sources === undefined) return [];
-  requireJSONRecord(sources);
-  const entries = Object.entries(sources);
+  if (sources !== undefined) {
+    requireJSONRecord(sources);
+    const entries = Object.entries(sources);
 
-  if (!entries.length || entries.some(([key]) => key !== 'minimum' && key !== 'maximum')) throw new RangeError('Invalid native stroke-rate extremum source');
+    if (!entries.length || entries.some(([key]) => key !== 'minimum' && key !== 'maximum')) throw new RangeError('Invalid native stroke-rate extremum source');
 
-  return entries.map(([key, source]) => {
-    const field = key === 'minimum' ? DataStrokeRateMin.type : DataStrokeRateMax.type;
+    for (const [key, source] of entries) {
+      const field = key === 'minimum' ? DataStrokeRateMin.type : DataStrokeRateMax.type;
 
-    if (source !== 'Cadence' && source !== 'Stroke Rate' || !metadata.generatedStatTypes?.includes(field)) throw new RangeError('Invalid native stroke-rate extremum source');
+      if (source !== 'Cadence' && source !== 'Stroke Rate' || !metadata.generatedStatTypes?.includes(field)) throw new RangeError('Invalid native stroke-rate extremum source');
+      roles.push({ field, source });
+    }
+  }
 
-    return { field, source };
-  });
+  const mean = metadata.strokeRateMeanSource;
+
+  if (mean !== undefined) {
+    if (mean !== 'Cadence' && mean !== 'Stroke Rate' || !metadata.generatedStatTypes?.includes(DataStrokeRateAvg.type) || metadata.strokeRateMethod !== undefined)
+      throw new RangeError('Invalid native stroke-rate mean source');
+    roles.push({ field: DataStrokeRateAvg.type, source: mean });
+  }
+
+  return roles;
 }
 
-export function restoreNativeStrokeExtremumSources(target: StatsClassInterface, metadata: NativeStatMetadata) {
-  const roles = nativeStrokeExtremumSources(metadata);
+export function restoreNativeStrokeRateSources(target: StatsClassInterface, metadata: NativeStatMetadata) {
+  const roles = nativeStrokeRateSources(metadata);
 
   for (const { field, source } of roles) {
-    if (!isGeneratedStat(target, field) || !Number.isFinite(target.getStat(field)?.getValue())) throw new RangeError('Invalid native stroke-rate extremum source');
-    markGeneratedStrokeExtremumSource(target, field, source);
+    if (!isGeneratedStat(target, field) || !Number.isFinite(target.getStat(field)?.getValue())) throw new RangeError('Invalid native stroke-rate source');
+    markGeneratedStrokeRateSource(target, field, source);
   }
 
   return roles;

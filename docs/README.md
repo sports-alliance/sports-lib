@@ -384,6 +384,8 @@ summaries separately from activities can explicitly canonicalize those projectio
 `normalizeActivityMetricSemanticsForStats` after determining the contributing activity types. Independently recorded
 cadence and stroke rate retain their source identity when one recording is replaced with an editable one-second grid.
 The generated stroke fields and native reopening use the same recorded inputs, including the edited grid support.
+Selecting only one of two competing recordings retains the contributing source for each generated field. Recalculation
+requires the omitted original if an edit eliminates the preferred support or a timing change can expose the omitted source.
 
 Activity groups distinguish generic and inline skating from Ice Skating, retain flight altitude metrics with vertical
 speed for aerial activities, and classify motorized and adaptive-mobility activities without deriving training stress or

@@ -139,4 +139,4 @@ export type { ActivityCalculationEvidence, NativeAggregationEvidence, NativePowe
 
 export type { NativeStatMetadata } from './stats/native-stat-metadata';
 
-export type { StrokeExtremumSource } from './stats/generated-stat-ownership';
+export type { StrokeExtremumSource, StrokeRateSource } from './stats/generated-stat-ownership';

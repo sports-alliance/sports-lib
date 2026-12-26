@@ -442,8 +442,14 @@ export class Stream implements StreamInterface {
   }
 
   /** @internal Unit conversions inherit the display point without making a measurement. */
-  convertClosingDisplayTo(target: Stream, convert: (value: number) => number): void {
-    if (this.closingDisplayPoints) target.setClosingDisplayPoints(this.closingDisplayPoints.map(({ time, value }) => ({ time, value: convert(value) })));
+  convertClosingDisplayTo(target: Stream, convert: (value: number) => number | null): void {
+    if (!this.closingDisplayPoints) return;
+
+    target.setClosingDisplayPoints(this.closingDisplayPoints.flatMap(({ time, value }) => {
+      const converted = convert(value);
+
+      return converted === null ? [] : [{ time, value: converted }];
+    }));
   }
 
   private displayWithClosings(data: (number | null)[]): (number | null)[] {

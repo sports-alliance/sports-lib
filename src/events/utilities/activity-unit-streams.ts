@@ -6,6 +6,7 @@ import { DataSwimPace } from '../../data/data.swim-pace';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
 import { DataGradeAdjustedPace } from '../../data/data.grade-adjusted-pace';
 import { DataVerticalSpeed } from '../../data/data.vertical-speed';
+import { validHorizontalSpeed } from '../../stats/speed-derived-stats';
 import { Stream } from '../../streams/stream';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { filteredGrid, isInternalStream, recordedGrid, unfilledGrid } from '../../streams/stream-views';
@@ -16,9 +17,11 @@ import { convertSpeedToPace, convertSpeedToSwimPace, isNumber } from './helpers'
 /** A conversion inherits only the actual recording grid and separately
  * projected closing points, using the same conversion for both. */
 function convertedStream(source: StreamInterface, type: string, convert: (value: number) => number, read = filteredGrid): Stream {
-  const converted = new Stream(type, read(source).map(value => isNumber(value) ? convert(Number(value)) : null));
+  const rate = rateBaseConversions.has(source.type), pace = derivedPaceBases.has(source.type);
+  const project = (value: number) => rate && !validHorizontalSpeed(value) || pace && !(value >= 0) ? null : convert(value);
+  const converted = new Stream(type, read(source).map(value => isNumber(value) ? project(Number(value)) : null));
 
-  if (isInternalStream(source)) source.convertClosingDisplayTo(converted, convert);
+  if (isInternalStream(source)) source.convertClosingDisplayTo(converted, project);
 
   return converted;
 }
@@ -43,8 +46,10 @@ interface CompetingUnitConversion {
 }
 
 const competingUnitConversions = new Map<string, CompetingUnitConversion>();
+const derivedPaceBases = new Set<string>();
 
 for (const [rate, policy] of rateBaseConversions) for (const [base, toBase] of policy.conversions) {
+  derivedPaceBases.add(base);
   const units = DynamicDataLoader.dataTypeUnitGroups[base] ?? {};
 
   for (const [type, toUnit] of Object.entries(units)) competingUnitConversions.set(type, { rate, base, toBase, toUnit: toUnit.bind(units) });

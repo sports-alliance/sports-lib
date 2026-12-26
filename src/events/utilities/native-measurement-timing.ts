@@ -4,7 +4,7 @@ import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoi
 import { DataSpeed } from '../../data/data.speed';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataStrokeRate } from '../../data/data.stroke-rate';
-import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
+import { isOriginalSampleOrigin, type NativeSample, type NativeTimingEvidence } from '../../streams/native-stream';
 import type { NativeStreamInterface } from '../../streams/stream.interface';
 import type { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
@@ -82,12 +82,8 @@ function recordingSupportSegments(active: readonly RecordingWindow[], merged: re
   return available;
 }
 
-function originalObservation(sample: NativeSample): boolean {
-  return sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited';
-}
-
 function eligiblePoint(sample: NativeSample): boolean {
-  return originalObservation(sample) && !sample.evidence?.timestampEdited;
+  return isOriginalSampleOrigin(sample.origin) && !sample.evidence?.timestampEdited;
 }
 
 function validValue(sample: NativeSample, eligible: (value: number) => boolean): boolean {
@@ -248,7 +244,7 @@ export function retainedObservationDependency(stream: NativeStreamInterface | St
 
     if (!verified && sample.time > terminal) break;
 
-    if (!includeIntervalAnchors && sample.evidence?.interval || !originalObservation(sample) || !validValue(sample, () => true)) continue;
+    if (!includeIntervalAnchors && sample.evidence?.interval || !isOriginalSampleOrigin(sample.origin) || !validValue(sample, () => true)) continue;
 
     const point = acquisitionPoint(sample, timing, issues);
 
@@ -556,7 +552,7 @@ function supportedObservation(timing: NativeMeasurementTiming, point: TimingPoin
 
 /** A valid original reading can contribute independently of duration. */
 export function eligibleOriginalValue(sample: NativeSample, eligible: (value: number) => boolean = () => true): boolean {
-  return originalObservation(sample) && validValue(sample, eligible);
+  return isOriginalSampleOrigin(sample.origin) && validValue(sample, eligible);
 }
 
 /** Original observations can qualify independently of inferred duration. */

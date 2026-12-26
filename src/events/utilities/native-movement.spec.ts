@@ -1939,7 +1939,10 @@ it.each(['starting', 'ending'] as const)('uses verified acquisition bounds for e
   expect(reopened.getStat(DataPowerWork.type)?.getValue()).toBeCloseTo(1.499925, 12);
   expect(reopened.getStat(DataHeartRateMax.type)?.getValue()).toBe(160);
   expect(reopened.getStat(DataSpeedMax.type)?.getValue()).toBe(4);
-  expect(samples(reopened, DataPower.type).map(point => point.id)).toEqual(Array.from({ length: 12 }, (_, i) => direction === 'starting' ? i : i + 1));
+  const power = samples(reopened, DataPower.type);
+  expect(power.map(point => point.id)).toEqual(Array.from({ length: direction === 'starting' ? 12 : 13 }, (_, i) => i));
+
+  if (direction === 'ending') expect(power[0].evidence?.interval?.support).toEqual({ startOffsetMs: 0, endOffsetMs: 0 });
   const speed = reopened.getStream(DataSpeed.type);
 
   if (!isNativeStream(speed)) throw new Error('Expected native speed');

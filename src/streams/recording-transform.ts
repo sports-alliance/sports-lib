@@ -1,10 +1,10 @@
 import { acquisitionProjection, acquisitionSourceTime, acquisitionTimeAt, explicitMeasurementBounds, retainedAcquisitionIntervalBounds, retainedSupportUsesAcquisitionClock, shiftRecordingTime } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
-import { DataHeartRate } from '../data/data.heart-rate';
+import { DataIBI } from '../data/data.ibi';
 import { isLengthDerivedSample } from './pool-length-projection';
 import { IBIStream } from './ibi-stream';
-import { rememberRecordingBreak, type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
+import { isOriginalSampleOrigin, rememberRecordingBreak, type NativeRecordingBreak, type NativeSample, type NativeTimingEvidence, type SampleEvidence, type SampleId } from './native-stream';
 import { Stream, StreamIntervalSupport } from './stream';
 import { rebaseCounterSections, rebaseUnsegmentedCounter } from './counter-rebase';
 import { projectIntervalSupport } from './stream-internal';
@@ -233,7 +233,9 @@ export function transformSamples(type: string, samples: readonly NativeSample[],
     const admitted = retainedSource ? acquisitionProjection(sample, timing, true) : undefined;
     const position = originalPosition ?? (projection?.agrees ? projection.expected : admitted?.agrees ? admitted.expected : sample.time);
 
-    const pointAnchor = window && type === DataHeartRate.type && ['recorded', 'unknown', 'edited'].includes(sample.origin) &&
+    // Original point identity survives at a retained boundary even if its own
+    // interval lies outside. Beat and pool length intervals own duration only.
+    const pointAnchor = window && sample.evidence?.interval && type !== DataIBI.type && isOriginalSampleOrigin(sample.origin) &&
       !isLengthDerivedSample(sample.origin, sample.evidence, timing?.sourceId) && contains(position, window) && contains(position, segment) ? position : undefined;
 
     const interval = retainedInterval(sample, transform, { projection, sourceTiming: timing, targetTiming: options.targetTiming, extent: window ? segment : undefined, pointAnchor });

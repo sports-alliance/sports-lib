@@ -27,6 +27,80 @@ it('retains original interval endpoints and clips support across repeated fracti
 });
 
 
+it.each(['starting', 'ending'] as const)('retains original %s point anchors with zero supported duration across fractional lifecycle transforms', direction => {
+  const start = 1000.125, end = 3500.125, anchor = direction === 'starting' ? end : start;
+  const interval = { direction, durationMs: 555.125 };
+
+  const source = Stream.fromSamples('Stamina', [
+    { id: 'recorded', time: anchor, value: 90, origin: 'recorded', evidence: { interval } },
+    { id: 'unknown', time: anchor, value: 0, origin: 'unknown', evidence: { interval } },
+    { id: 'edited', time: anchor, value: 65, origin: 'edited', evidence: { interval } },
+    { id: 'invalid', time: anchor, value: 91, origin: 'recorded', validity: 'invalid', evidence: { interval } },
+    { id: 'missing', time: anchor, value: null, origin: 'recorded', validity: 'missing', evidence: { interval } },
+    { id: 'calculated', time: anchor, value: 70, origin: 'calculated', evidence: { interval } }
+  ]);
+
+  const original = source.getSamples();
+  const cropped = transformRecording(source, { window: { start, end }, shift: -start }, 4, 2500.001);
+
+  if (!isNativeStream(cropped)) throw new Error('Expected native measurement');
+  const aligned = transformRecording(cropped, { shift: 1250.125, targetBounds: { start: 0, end: 6000 } }, 7, 6000.001);
+  const reopened = EventImporterJSON.getStreamFromJSON(aligned.toJSON({ format: 'native' }));
+  const twice = transformRecording(reopened, { window: { start: 1250.125, end: 3750.125 }, shift: -1250.125 }, 4, 2500.001);
+
+  if (!isNativeStream(twice)) throw new Error('Expected native measurement');
+  const retained = twice.getSamples();
+  const expected = { ...interval, support: { startOffsetMs: 0, endOffsetMs: 0 } };
+  expect(retained.map(sample => [sample.id, sample.time, sample.value, sample.origin, sample.validity, sample.evidence?.interval])).toEqual(
+    original.slice(0, 5).map(sample => [sample.id, anchor - start, sample.value, sample.origin, sample.validity, expected]));
+  expect(retained.every(sample => explicitMeasurementBounds(sample)?.start === explicitMeasurementBounds(sample)?.end)).toBe(true);
+  twice.updateSample?.('recorded', 85);
+  expect(twice.getSamples()[0]).toMatchObject({ id: 'recorded', value: 85, origin: 'edited', evidence: { interval: expected } });
+  expect(source.getSamples()).toEqual(original);
+});
+
+it('keeps interval-only beat and length-derived measurements subject to retained duration', () => {
+  const interval = { direction: 'ending' as const, durationMs: 1000 };
+  const length = Stream.fromSamples('Stroke Rate', [{ time: 1000, value: 40, origin: 'edited', evidence: { sourceId: 'fit:length', interval } }]);
+  const beat = new IBIStream([1000, 1000], [1000, 2000]);
+  const transform = { window: { start: 1000, end: 2000 }, shift: -1000 };
+  const clipped = transformRecording(length, transform, 2, 1000.001);
+  const beats = transformRecording(beat, transform, 2, 1000.001);
+
+  if (!isNativeStream(clipped) || !isNativeStream(beats)) throw new Error('Expected native duration measurements');
+  expect(clipped.getSamples()).toEqual([]);
+  expect(beats.getSamples().map(sample => [sample.id, sample.time])).toEqual([[1, 1000]]);
+});
+
+it('keeps the existing distinction between legacy point grids and calculated interval grids', () => {
+  const observed = new Stream('Stamina', [10, 20, 90, null]);
+  const calculated = new Stream('Stamina', [10, 20, 90, null], { direction: 'starting', durations: [null, null, 1, null] });
+  const transform = { window: { start: 0, end: 2000 }, shift: 0 };
+  const first = transformRecording(observed, transform, 3, 2000.001), second = transformRecording(calculated, transform, 3, 2000.001);
+
+  if (!isNativeStream(first) || !isNativeStream(second)) throw new Error('Expected native recordings');
+  expect(first.getSamples().map(sample => [sample.value, sample.origin])).toEqual([[10, 'unknown'], [20, 'unknown'], [90, 'unknown']]);
+  expect(second.getSamples().map(sample => [sample.value, sample.origin])).toEqual([[10, 'calculated'], [20, 'calculated']]);
+});
+
+it('retains a verified original anchor without widening its fractional acquisition-clock interval', () => {
+  const clock = { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 6 };
+  const time = 1000 / 6;
+
+  const source = Stream.fromSamples('Altitude', [{ id: 7, time: 167, value: 90, evidence: { acquisitionPosition: 1, precisionMs: 1,
+    interval: { direction: 'starting', durationMs: 125 } } }], { acquisitionClock: clock, timestampPrecisionMs: 1 });
+
+  const cropped = transformRecording(source, { window: { start: 0, end: time }, shift: 0 }, 1, time + 1);
+  const moved = transformRecording(cropped, { shift: 2000.375, targetBounds: { start: 0, end: 4000 } }, 5, 4000.001);
+  const reopened = EventImporterJSON.getStreamFromJSON(moved.toJSON({ format: 'native' }));
+
+  if (!isNativeStream(reopened)) throw new Error('Expected native measurement');
+  const retained = reopened.getSamples()[0];
+  expect(retained).toMatchObject({ id: 7, value: 90, evidence: { interval: { direction: 'starting', durationMs: 125 } } });
+  const bound = shiftRecordingTime(time, 2000.375);
+  expect(explicitMeasurementBounds(retained)).toEqual({ start: bound, end: bound });
+});
+
 it('retains inherited timer provenance through clipping, reopening and a coincident structural break', () => {
   const pause = { start: 1500, end: 2500, inheritedTimerPause: true as const };
 

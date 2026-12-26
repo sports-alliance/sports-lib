@@ -10,6 +10,12 @@ export type SampleValidity = 'valid' | 'invalid' | 'missing';
 /** Origins describe independent measurement evidence. Display fills are never native samples. */
 export type SampleOrigin = 'recorded' | 'calculated' | 'ibi-derived' | 'repaired' | 'edited' | 'unknown';
 
+/** A supplied or explicitly edited observation keeps its own identity and
+ * value independently of the duration it can establish. */
+export function isOriginalSampleOrigin(origin: SampleOrigin): boolean {
+  return origin === 'recorded' || origin === 'unknown' || origin === 'edited';
+}
+
 /** IDs are unique within a stream recording revision, including duplicate timestamps. */
 export type SampleId = number | string;
 

@@ -87,6 +87,34 @@ it('crops fractional ordered samples, rebases distance and retains genuine overl
   expect(() => native(source, 'Power').insertSample?.({ id: 'outside', time: 100, value: 1 })).toThrow();
 });
 
+it.each([false, true])('preserves ordinary observations on a crop edge without manufacturing rate duration (legacy=%s)', legacy => {
+  const a = activity(0, 4000);
+  const expectedInterval = { direction: 'starting' as const, durationMs: 1000, support: { startOffsetMs: 0, endOffsetMs: 0 } };
+
+  const stamina = Stream.fromSamples('Stamina', [{ time: 0, value: 10 }, { time: 1000, value: 20 },
+    { time: 2000, value: 90, evidence: { interval: { direction: 'starting', durationMs: 1000 } } }]);
+
+  a.addStream(stamina);
+  a.addStream(Stream.fromSamples('Power', [{ time: 2000, value: 500, evidence: { interval: { direction: 'starting', durationMs: 1000 } } }]));
+  a.recalculate();
+
+  if (legacy) {
+    ActivityUtilities.cropTime(a, new Date(0), new Date(2000));
+    a.recalculate();
+  } else a.cropPrecise({ start: 0, end: 2000 });
+  const reopened = EventImporterJSON.getActivityFromJSON(a.toJSON());
+
+  for (const candidate of [a, reopened, a.clone()]) {
+    expect(native(candidate, 'Stamina').getSamples().map(sample => sample.value)).toEqual([10, 20, 90]);
+    expect(native(candidate, 'Stamina').getSamples()[2].evidence?.interval).toEqual(expectedInterval);
+    expect(candidate.getStat('Average Stamina')?.getValue()).toBe(40);
+    expect(candidate.getStat('Maximum Stamina')?.getValue()).toBe(90);
+    expect(native(candidate, 'Power').getSamples()[0].evidence?.interval).toEqual(expectedInterval);
+    expect(ActivityUtilities.getPowerCoverage(candidate).coveredDurationSeconds).toBe(0);
+    expect(candidate.getStat(DataPowerAvg.type)?.getValue()).toBeUndefined();
+  }
+});
+
 it('retains the same 15 m cumulative change when both original endpoints are active', () => {
   const source = activity();
 

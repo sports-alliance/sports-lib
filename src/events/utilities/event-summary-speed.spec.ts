@@ -27,6 +27,7 @@ import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { Event } from '../event';
 import { EventSummary } from '../event-summary';
 import { EventUtilities } from './event.utilities';
+import { ActivityUtilities } from './activity.utilities';
 
 const selected = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
 
@@ -357,4 +358,78 @@ it('does not copy stale generated pace or units after a held child speed becomes
   expect(event.getStat(DataPaceAvg.type)).toBeUndefined();
   expect(event.getStat(DataPaceAvgMinutesPerMile.type)).toBeUndefined();
   expect(child.toJSON()).toEqual(before);
+});
+
+
+it.each(['Speed', 'Grade Adjusted Speed'])('keeps negative original %s samples but excludes them from native and legacy summaries', type => {
+  const average = `Average ${type}`, minimum = `Minimum ${type}`, maximum = `Maximum ${type}`;
+
+  const make = (legacy: boolean, last: number) => {
+    const activity = new Activity(new Date(0), new Date(3000), ActivityTypes.Running, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(3));
+    activity.addStat(new DataDuration(3));
+    const values = [0, -2, last];
+
+    const stream = legacy ? new Stream(type, values) : Stream.fromSamples(type, values.map((value, index) => ({
+      time: index * 1000, value, evidence: { interval: { direction: 'starting', durationMs: 1000 } }
+    })));
+
+    activity.addStream(stream);
+    activity.recalculate();
+
+    return activity;
+  };
+
+  for (const legacy of [false, true]) for (const last of [0, 4]) {
+    const activity = make(legacy, last), stream = activity.getStream(type);
+
+    expect(activity.getStat(average)?.getValue()).toBe(last / 2);
+    expect(activity.getStat(minimum)?.getValue()).toBe(0);
+    expect(activity.getStat(maximum)?.getValue()).toBe(last);
+    expect(stream.getData()[1]).toBe(-2);
+    const full = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+
+    expect(full.getStream(type).getData()[1]).toBe(-2);
+    expect(full.getStat(average)?.getValue()).toBe(last / 2);
+    const partial = EventImporterJSON.getActivityFromJSON(activity.toJSON(), selected);
+
+    expect(partial.getStat(average)?.getValue()).toBe(last / 2);
+
+    if (!legacy) {
+      expect(partial.getCalculationEvidence?.()?.aggregations?.find(item => item.family === average)).toMatchObject({ numerator: last * 1000, denominator: 2000 });
+      const native = full.getStream(type);
+
+      if (!isNativeStream(native)) throw new Error('Expected native speed recording');
+      expect(native.getSamples().map(sample => sample.value)).toEqual([0, -2, last]);
+      full.cropPrecise?.({ start: 500, end: 2500 });
+      expect(full.getStat(average)?.getValue()).toBe(last / 2);
+      expect(full.getCalculationEvidence?.()?.aggregations?.find(item => item.family === average)).toMatchObject({ numerator: last * 500, denominator: 1000 });
+    } else {
+      ActivityUtilities.cropTime(full, new Date(1000), new Date(3000));
+      full.recalculate?.();
+      expect(full.getStream(type).getData()).toEqual([-2, last]);
+      // The transformed grid has only an isolated eligible point, with no measured pair.
+      expect(full.getStat(average)).toBeUndefined();
+      expect(full.getStat(minimum)?.getValue()).toBe(last);
+      expect(full.getStat(maximum)?.getValue()).toBe(last);
+    }
+
+    expect(EventImporterJSON.getActivityFromJSON(full.toJSON()).getStat(average)?.getValue()).toBe(full.getStat(average)?.getValue());
+  }
+
+  const first = make(false, 4), second = leg(3000, ActivityTypes.Running, 6, 1000, type);
+  const event = eventFor([first, second]);
+  const reopened = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(average)?.getValue()).toBeCloseTo(10 / 3);
+  const wire = first.toJSON();
+
+  if (!Array.isArray(wire.streams)) throw new Error('Expected native streams');
+  const context = wire.streams.find(stream => stream.role === 'source-context')?.sourceContext;
+
+  if (!context?.calculationEvidence?.aggregations) throw new Error('Expected native speed proof');
+  context.calculationEvidence = { ...context.calculationEvidence, aggregations: context.calculationEvidence.aggregations.map(item =>
+    item.family === average ? { ...item, numerator: 6000, denominator: 3000 } : item) };
+  expect(() => EventImporterJSON.getActivityFromJSON(wire, selected)).toThrow('Native speed aggregation does not match the original recording support');
 });

@@ -6,6 +6,7 @@ import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataSpeedMax } from '../../data/data.speed-max';
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
+import { validHorizontalSpeed } from '../../stats/speed-derived-stats';
 import { CompensatedSum } from './compensated-sum';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
@@ -28,7 +29,7 @@ export function nativeSpeedRecording(activity: ActivityInterface, active?: reado
   const stream = activity.getAllStreams().find(item => item.type === DataSpeed.type);
 
   if (!stream || !isNativeStream(stream) || !hasNativeRecording(stream)) return null;
-  const timing = nativeMeasurementTiming(activity, stream, active, value => value >= 0);
+  const timing = nativeMeasurementTiming(activity, stream, active, validHorizontalSpeed);
 
   return { timing, bounds: recordingTimeline(activity) };
 }
@@ -37,7 +38,7 @@ export function nativeSpeedSummary(speed: NativeSpeedRecording, range = speed.bo
   const summary = nativeIntervalSummary(speed.timing.intervals, range, undefined, false, retainIntegral);
   const aggregation = retainIntegral ? nativeForwardAggregation(summary, false) : undefined;
 
-  return { average: summary.average, extrema: speed.timing.lengthDerived ? summary.extrema : nativeExtremaWithin(speed.timing, speed.bounds, range, value => value >= 0),
+  return { average: summary.average, extrema: speed.timing.lengthDerived ? summary.extrema : nativeExtremaWithin(speed.timing, speed.bounds, range, validHorizontalSpeed),
     ...(aggregation && { aggregation }) };
 }
 

@@ -5,6 +5,7 @@ import { DataSpeed } from '../../data/data.speed';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
 import { DataGrade } from '../../data/data.grade';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
+import { validHorizontalSpeed } from '../../stats/speed-derived-stats';
 import type { NativeRecordingBreak, NativeSample } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import type { StreamInterface } from '../../streams/stream.interface';
@@ -26,9 +27,9 @@ export function measurementSource(stream: StreamInterface, includeLegacyTransfor
 export function streamMeasurementTiming(activity: ActivityInterface, stream: StreamInterface, active?: readonly RecordingWindow[],
   pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward'): NativeMeasurementTiming {
   const source = measurementSource(stream);
-  const speed = stream.type === DataSpeed.type;
+  const speed = stream.type === DataSpeed.type || stream.type === DataGradeAdjustedSpeed.type;
 
-  return nativeMeasurementTiming(activity, source, active, value => !speed || value >= 0, pointIntegration);
+  return nativeMeasurementTiming(activity, source, active, speed ? validHorizontalSpeed : undefined, pointIntegration);
 }
 
 function adjustedSpeedValue(speed: number, grade?: NativeMeasurementInterval): number | undefined {
@@ -37,7 +38,7 @@ function adjustedSpeedValue(speed: number, grade?: NativeMeasurementInterval): n
   if (speed < 0 || !grade) return undefined;
   const value = Math.round(GradeCalculator.estimateAdjustedSpeed(speed, grade.sample.value!) * 100) / 100;
 
-  return Number.isFinite(value) ? value : undefined;
+  return validHorizontalSpeed(value) ? value : undefined;
 }
 
 /** Grade-adjusted display speed uses the existing speed estimator, distinct

@@ -124,6 +124,7 @@ import { DataVerticalSpeedAvg } from '../../data/data.vertical-speed-avg';
 import { DataVerticalSpeedMax } from '../../data/data.vertical-speed-max';
 import { DataVerticalSpeedMin } from '../../data/data.vertical-speed-min';
 import { generatedStatOwnership, isGeneratedStat, generatedStrokeRateSource, markGeneratedStrokeRateSource, removeGeneratedStat, strokeRateFields } from '../../stats/generated-stat-ownership';
+import { validHorizontalSpeed } from '../../stats/speed-derived-stats';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
 
 import type { LapInterface } from '../../laps/lap.interface';
@@ -236,7 +237,7 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     avgTransform: Math.round,
     nativeWeighting: 'forward'
   }),
-  family('speed', [DataSpeed.type], DataSpeedMin, DataSpeedMax, DataSpeedAvg, { nativeWeighting: 'forward' }),
+  family('speed', [DataSpeed.type], DataSpeedMin, DataSpeedMax, DataSpeedAvg, { minFilter: validHorizontalSpeed, maxFilter: validHorizontalSpeed, avgFilter: validHorizontalSpeed, nativeWeighting: 'forward' }),
   family('effort-pace', [DataEffortPace.type], DataEffortPaceMin, DataEffortPaceMax, DataEffortPaceAvg, { nativeWeighting: 'observations' }),
   family(
     'grade-adjusted-speed',
@@ -244,7 +245,7 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     DataGradeAdjustedSpeedMin,
     DataGradeAdjustedSpeedMax,
     DataGradeAdjustedSpeedAvg,
-    { nativeWeighting: 'forward' }
+    { minFilter: validHorizontalSpeed, maxFilter: validHorizontalSpeed, avgFilter: validHorizontalSpeed, nativeWeighting: 'forward' }
   ),
   family('grade', [DataGradeSmooth.type, DataGrade.type], DataGradeMin, DataGradeMax, DataGradeAvg, {
     isActivityTypeEligible: excludesTerrainSummary

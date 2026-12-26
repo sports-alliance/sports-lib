@@ -1,4 +1,3 @@
-import { DataSpeed } from '../data/data.speed';
 import { compareExactDecimals, exactDecimal, MAX_JSON_STREAM_VALUES, shiftRecordingTime } from '../streams/recording-clock';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
@@ -29,6 +28,7 @@ import type { DataPowerCurvePoint } from '../data/data.power-curve';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 import { rangesWithinRecordingSupport } from '../events/utilities/native-measurement-support';
 import { NATIVE_MEAN_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES } from '../events/utilities/stream-summary-policies';
+import { validHorizontalSpeed } from '../stats/speed-derived-stats';
 import type { ExactShortPowerAnchors } from '../events/utilities/power-capacity-proof';
 import { validRange, requireRecordingRevision } from './activity-evidence-validation';
 import { calculatePowerCapacityWitness, copyWitness, nativePowerCapacityCurve, replaceCapacityCurve, validateWitnessAssociation, type NativePowerCapacityWitness } from './activity-power-capacity-evidence';
@@ -335,7 +335,7 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
     let summary;
 
     if (isNativeStream(stream) && hasNativeRecording(stream)) {
-      const timing = nativeMeasurementTiming(activity, stream, timer.active, stream.type === DataSpeed.type ? value => value >= 0 : undefined, policy.nativeWeighting, false, new Set(timer.endpoints), bounds);
+      const timing = nativeMeasurementTiming(activity, stream, timer.active, SPEED_SUMMARY_POLICIES.includes(policy) ? validHorizontalSpeed : undefined, policy.nativeWeighting, false, new Set(timer.endpoints), bounds);
 
       if (stream.type === DataCadence.type || stream.type === DataStrokeRate.type) preparedRateTimings?.set(stream.type, timing);
 
@@ -420,7 +420,7 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
 
     if (strokeSource && strokeSource !== source) throw new RangeError('Conflicting native stroke-rate mean source');
 
-    if (!weights.includes(weighting) || meanPolicy.avg?.isValueValid && !positive || SPEED_SUMMARY_POLICIES.includes(meanPolicy) && numerator! < 0 || weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES ||
+    if (!weights.includes(weighting) || meanPolicy.avg?.isValueValid?.(0) === false && !positive || SPEED_SUMMARY_POLICIES.includes(meanPolicy) && numerator! < 0 || weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES ||
       recordings.length !== 1 || source !== meanPolicy.sourceTypes[0] && !canonicalStrokeSource || support !== undefined)
       throw new RangeError(`Invalid native ${nativeMeanLabel(meanPolicy)} aggregation support`);
   }

@@ -357,9 +357,9 @@ function speedFamily(policy: SummaryPolicy): MeasurementFamily {
         return recording && nativeSpeedSummary(recording, bounds, true).aggregation || null;
       }
 
-      const timing = nativeMeasurementTiming(activity, stream);
+      const timing = nativeMeasurementTiming(activity, stream, undefined, validHorizontalSpeed);
 
-      return nativeForwardAggregation(nativeIntervalSummary(timing.intervals, bounds, undefined, false, true), false) ?? null;
+      return nativeForwardAggregation(nativeIntervalSummary(timing.intervals, bounds, validHorizontalSpeed, false, true), false) ?? null;
     } };
 }
 

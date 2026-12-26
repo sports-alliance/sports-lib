@@ -234,7 +234,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
 
   const restore = (target: ActivityInterface, terminal: number, clone: boolean, whole: boolean): DataInterface<unknown> | undefined => {
     retainSource(target);
-    retainFill(target);
+    retainFill(target, clone);
 
     const retainedMoving = whole && !clone && source !== target ? copyTransferredTiming(source, target, retainOwnership.incomingSupportChanged, retainOwnership.movingSource) : undefined;
     retainOwnership.restore(target, terminal, clone);

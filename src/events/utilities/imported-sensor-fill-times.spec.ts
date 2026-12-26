@@ -107,6 +107,25 @@ describe.each([['TCX', tcxActivity], ['GPX', gpxActivity], ['FIT', fitActivity]]
       expect(EventImporterJSON.getActivityFromJSON(candidate.toJSON()).getStreamData(DataHeartRate.type)).toEqual(before);
     }
   });
+
+  it('rebinds prepared fill to the receiver of a whole relative transfer', async () => {
+    const source = await read(true);
+    const expected = source.getStreamData(DataHeartRate.type).slice();
+
+    for (const [offset, alignment] of [[-20000, 'relative'], [20000, { offsetMs: 0 }]] as const) {
+      const target = new Activity(new Date(+source.startDate + offset), new Date(+source.endDate + offset), source.type, new Creator('Synthetic'));
+      target.transferStreamsFrom(source, { alignment });
+      expect(target.getStreamData(DataHeartRate.type)).toEqual(expected);
+      expect(+target.startDate).toBe(+source.startDate + offset);
+      expect(+target.endDate).toBe(+source.endDate + offset);
+      target.recalculate();
+      expect(target.getStreamData(DataHeartRate.type)).toEqual(expected);
+      const opened = EventImporterJSON.getActivityFromJSON(target.toJSON());
+
+      expect(opened.getStreamData(DataHeartRate.type)).toEqual(expected);
+      expect(+opened.startDate).toBe(+target.startDate);
+    }
+  });
 });
 
 it('keeps source timestamps for other sensor filling without storing clock metadata or padding watts', () => {

@@ -205,16 +205,17 @@ export function snapshotImportedSensorFillTimes(activity: ActivityInterface): vo
 }
 
 /** Reuse the original display clock, independent of selected stream membership. */
-export function prepareImportedFillTimes(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface) => void {
+export function prepareImportedFillTimes(source: ActivityInterface, transform?: RecordingTransform): (target: ActivityInterface, clone: boolean) => void {
   const evidence = importedSensorFillTimes.get(source);
   const dates = !transform && evidence ? basisDates(evidence.basis) : undefined;
   const usable = evidence && unchangedRecording(source, evidence.basis, false, dates);
+  const currentDates = dates?.dateStart === +source.startDate && dates.dateEnd === +source.endDate;
 
-  if (!transform) return target => {
+  if (!transform) return (target, clone) => {
     journalWeakMap(importedSensorFillTimes, target);
 
-    if (!evidence || !usable) importedSensorFillTimes.delete(target);
-    else importedSensorFillTimes.set(target, { ...evidence, indices: evidence.indices.slice(), basis: fillBasis(target, dates), depth: 0,
+    if (!evidence || !usable || !clone && !currentDates) importedSensorFillTimes.delete(target);
+    else importedSensorFillTimes.set(target, { ...evidence, indices: evidence.indices.slice(), basis: fillBasis(target, clone ? dates : undefined), depth: 0,
       independentHeartRateIndices: evidence.independentHeartRateIndices?.slice() });
   };
 

@@ -52,11 +52,12 @@ function includedWindows(bounds: RecordingWindow, exclusions: readonly Recording
 /** Resolve actual grade support on the horizontal-speed clock. A subdivision
  * retains the speed observation's identity and period for rolling eligibility. */
 export function prepareRunningPaceSupport(activity: ActivityInterface, speedTiming?: NativeMeasurementTiming, streams: readonly StreamInterface[] = activity.getAllStreams(),
-  allowFlat = activity.parseOptions?.tss?.enableHeuristicFallbacks ?? true): RunningPaceSupport | null {
+  allowFlat = activity.parseOptions?.tss?.enableHeuristicFallbacks ?? true,
+  applied?: { active: readonly RecordingWindow[]; bounds: RecordingWindow }): RunningPaceSupport | null {
   const speed = streams.find(stream => stream.type === DataSpeed.type);
 
   if (!speed) return null;
-  const active = activeRecordingSegments(activity), bounds = recordingTimeline(activity);
+  const active = applied?.active ?? activeRecordingSegments(activity), bounds = applied?.bounds ?? recordingTimeline(activity);
   const timing = speedTiming ?? streamMeasurementTiming(activity, speed, active);
 
   const layers = terrainTypes.map(type => {

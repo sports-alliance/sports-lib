@@ -177,6 +177,33 @@ it('restores the original power integral and rolling proof after undoing a selec
   expect(pending.hasStaleCalculations?.()).toBe(false);
 });
 
+it.each(['power', 'pace'] as const)('checks retained %s rolling tails against the applied clock', metric => {
+  const pace = metric === 'pace', tailField = pace ? 'paceRollingTails' : 'powerRollingTails';
+  const stat = pace ? 'Training Stress Score' : DataPowerNormalized.type;
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: 1, functionalThresholdPower: 250 } } });
+  const activity = new Activity(new Date(0), new Date(30999), pace ? ActivityTypes.Running : ActivityTypes.Cycling, new Creator('Synthetic'), options);
+  activity.addStream(Stream.fromSamples(pace ? 'Speed' : 'Power', Array.from({ length: 31 }, (_, index) => ({ time: index * 1000, value: (pace ? 1 : 100) * (index < 30 ? 1 : 4) }))));
+  activity.recalculate();
+  const original = activity.getStat(stat)?.getValue();
+  expect(original).toBeDefined();
+
+  activity.endDate.setTime(33000);
+  const wire = activity.toJSON();
+  const state = wire.recording!.calculationState!;
+
+  expect(state[tailField]).toEqual([{ start: 0, end: 30999, scheduledEnd: 31000 }]);
+
+  for (const options of [undefined, selection]) {
+    const restored = EventImporterJSON.getActivityFromJSON(wire, options);
+    restored.endDate.setTime(30999);
+    expect(restored.hasStaleCalculations?.()).toBe(false);
+    expect(restored.getStat(stat)?.getValue()).toBe(original);
+    const invalid = { ...wire, recording: { ...wire.recording!, calculationState: { ...state, [tailField]: [] } } };
+
+    expect(() => EventImporterJSON.getActivityFromJSON(invalid, options)).toThrow(/rolling.*evidence|rolling.*support/);
+  }
+});
+
 
 it('keeps independently stale results and conservative historical state after undoing a pending date', () => {
   const source = stoppedTemperature(), legacy = source.toJSON();

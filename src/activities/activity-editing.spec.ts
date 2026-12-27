@@ -1232,3 +1232,45 @@ it.each([true, false])('keeps an unresolved score during committed clock changes
   expect(ActivityUtilities.getTrainingStressScoreEvaluations(reopened).automatic.score).toBe(expectedDuration);
   expect(reopened.toJSON().recording?.calculationState?.pendingScoringDuration).toBeUndefined();
 });
+
+it.each([false, true])('separates a standalone evaluation from a retained score after source edits (%s)', editSource => {
+  const activity = stoppedScoreActivity(true), initial = ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  activity.addStat(new DataTrainingStressScore(initial.automatic.score!));
+  activity.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
+  const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+  event.addActivity(activity);
+  EventUtilities.reGenerateStatsForEvent(event);
+  activity.setTimer(new DataTimerTime(72));
+
+  if (editSource) activity.getStream(DataPower.type).setData(Array(91).fill(300));
+  const current = ActivityUtilities.evaluateTrainingStressScore(activity);
+
+  expect(current.automatic.score).toBe(editSource ? 2.9 : 2);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toBe(current);
+  expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2.4);
+  expect(activity.toJSON().recording?.calculationState?.pendingScoringDuration?.seconds).toBe(85);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  expect(event.getStat(DataTrainingStressScoreMethod.type)).toBeUndefined();
+
+  const clone = activity.clone!();
+  const restored = EventImporterJSON.getActivityFromJSON(activity.toJSON(), activity.parseOptions);
+  const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } }));
+
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(clone).automatic.score).toBe(current.automatic.score);
+
+  for (const candidate of [clone, restored, selected]) {
+    const parent = new Event('Synthetic', candidate.startDate, candidate.endDate, FileType.FIT);
+    parent.addActivity(candidate);
+    EventUtilities.reGenerateStatsForEvent(parent);
+    expect(parent.getStat(DataTrainingStressScore.type)).toBeUndefined();
+    candidate.setTimer(new DataTimerTime(85));
+    EventUtilities.reGenerateStatsForEvent(parent);
+    expect(parent.getStat(DataTrainingStressScore.type)?.getValue()).toBe(editSource ? undefined : 2.4);
+  }
+
+  activity.recalculate();
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(current.automatic.score);
+  expect(activity.toJSON().recording?.calculationState?.pendingScoringDuration).toBeUndefined();
+});

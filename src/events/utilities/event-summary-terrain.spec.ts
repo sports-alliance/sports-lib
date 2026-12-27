@@ -586,10 +586,16 @@ function fullAltitudeEvidence(): NativeAggregationEvidence[] {
     provenance: 'device', validity: 'valid', weighting: 'active-timer-estimate', numerator: 20, denominator: 10, recordings: [] }));
 }
 
-function capacityAltitudeDocument(smooth: boolean, evidence: NativeAggregationEvidence[], alreadySelected = false) {
+function capacityAltitudeDocument(smooth: boolean, evidence: NativeAggregationEvidence[], alreadySelected = false, nativeMeans = false) {
   const activity = leg(0);
   activity.parseOptions.streams.smooth.altitudeSmooth = smooth;
   activity.addStream(Stream.fromSamples('Altitude', [100.125, 200.25, 300.375].map(time => ({ time, value: 6 }))));
+
+  if (nativeMeans) {
+    activity.removeStream('Temperature');
+    activity.addStreams([Stream.fromSamples('Temperature', [{ time: 100, value: 10 }, { time: 1000, value: 20 }]), grade(3, 3500)]);
+  }
+
   activity.recalculate();
   const source = alreadySelected ? EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Altitude', 'Temperature'] } })) : activity;
 
@@ -648,11 +654,11 @@ it('admits complete legacy height support at capacity and rejects only a selecti
   generic.setCalculationEvidence({ aggregations: [{ family: DataAltitudeAvg.type, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'valid',
     weighting: 'sample-count', numerator: 600, denominator: 100, recordings: [{ type: 'Altitude', revision: 0 }] }, ...evidence.slice(1, 1023)] });
   generic.setCalculationEvidence(generic.getCalculationEvidence());
-  expect(eventFor([generic, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(6);
+  expect(eventFor([generic, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(13);
   const genericCopy = EventImporterJSON.getActivityFromJSON(generic.toJSON());
 
   if (!(genericCopy instanceof Activity)) throw new Error('Expected native activity');
-  expect(eventFor([genericCopy, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(6);
+  expect(eventFor([genericCopy, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(13);
   const edited = rawKept.clone();
   edited.parseOptions = new ActivityParsingOptions({ streams: { smooth: { altitudeSmooth: false } } });
   const height = edited.getStream('Altitude');
@@ -741,6 +747,73 @@ it.each([1023, 1024])('preserves an unresolved receiving mean during transfer in
   if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
   expect(eventFor([receiver, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(13);
   expect(eventFor([reopened, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(13);
+});
+
+it.each([[1023, false], [1023, true], [1024, false], [1024, true]] as const)('retires explicit altitude evidence replacement after retained support (%s entries, clear %s)', (count, clear) => {
+  const evidence = fullAltitudeEvidence().slice(0, count);
+  evidence[0] = { ...evidence[0], recordings: [{ type: 'Temperature', revision: 0 }] };
+  const activity = EventImporterJSON.getActivityFromJSON(capacityAltitudeDocument(false, evidence));
+
+  if (!(activity instanceof Activity)) throw new Error('Expected native activity');
+  const reported = leg(10000);
+  reported.addStat(new DataAltitudeAvg(20));
+  activity.removeStream('Temperature');
+  expect(eventFor([activity, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(6);
+  const existing = activity.getCalculationEvidence()!;
+  activity.setCalculationEvidence(JSON.parse(JSON.stringify(existing)));
+  expect(eventFor([activity, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(6);
+  const original = activity.toJSON();
+  expect(() => activity.editAndRecalculate(() => {
+    activity.setCalculationEvidence(undefined);
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(activity.toJSON()).toEqual(original);
+
+  if (clear) activity.setCalculationEvidence(undefined);
+  else activity.setCalculationEvidence({ aggregations: evidence.slice(1, 1022) });
+  expect(activity.getStat(DataAltitudeAvg.type)?.getValue()).toBe(6);
+  expect(altitudeProof(activity)).toMatchObject({ altitudeProfile: 'unresolved', numerator: null, denominator: null });
+  expect(eventFor([activity, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(13);
+  const reopened = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+  expect(eventFor([reopened, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(13);
+  activity.setCalculationEvidence(undefined);
+  reopened.setCalculationEvidence(undefined);
+  expect(eventFor([activity, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(13);
+  expect(eventFor([reopened, reported]).getStat(DataAltitudeAvg.type)?.getValue()).toBe(13);
+});
+
+it('reserves an omitted observation contribution before retaining reconstructible height and grade evidence', () => {
+  const evidence = fullAltitudeEvidence();
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Altitude', 'Altitude Smooth', 'Grade', 'Grade Smooth'] } });
+  const document = capacityAltitudeDocument(false, evidence.slice(0, 1023), false, true);
+  const original = JSON.stringify(document);
+  const selected = EventImporterJSON.getActivityFromJSON(document, options);
+  const reference = EventImporterJSON.getActivityFromJSON(capacityAltitudeDocument(false, evidence.slice(0, 1021), false, true), options);
+
+  if (!(selected instanceof Activity) || !(reference instanceof Activity)) throw new Error('Expected native activity');
+  const reported = leg(10000);
+  reported.addStat(new DataAltitudeAvg(20));
+  reported.addStat(new DataGradeAvg(10));
+  const expected = eventFor([reference, reported]);
+  const reopened = EventImporterJSON.getActivityFromJSON(selected.toJSON(), options);
+
+  if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+
+  for (const candidate of [selected, reopened]) {
+    expect(candidate.getCalculationEvidence()?.aggregations).toHaveLength(1024);
+    expect(candidate.getCalculationEvidence()?.aggregations?.[1023].family).toBe('Average Temperature');
+    expect(candidate.toJSON().recording?.calculationState?.altitudeMeanSource?.altitudeProfile).toBe('raw');
+    expect(candidate.hasStreamData('Temperature')).toBe(false);
+    const event = eventFor([candidate, reported]);
+
+    for (const family of [DataAltitudeAvg.type, DataGradeAvg.type, 'Average Temperature']) expect(event.getStat(family)?.getValue()).toBe(expected.getStat(family)?.getValue());
+  }
+
+  expect(JSON.stringify(document)).toBe(original);
+  expect(() => EventImporterJSON.getActivityFromJSON(document, new ActivityParsingOptions({ streams: { includeTypes: ['Altitude Smooth', 'Grade', 'Grade Smooth'] } }))).toThrow('Native aggregation evidence limit prevents preserving selected measurement support');
+  expect(JSON.stringify(document)).toBe(original);
 });
 
 it('keeps an existing count association when a full replacement would have no room to mark its retirement', () => {

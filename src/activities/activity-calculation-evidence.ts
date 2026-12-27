@@ -725,36 +725,62 @@ function matchesGeneratedField(activity: ActivityInterface, item: NativeAggregat
   return matchesIntegralMean(integral, value, heart || policy?.avg?.transform === Math.round);
 }
 
-/** Clearing calculation evidence does not replace a retained generated
- * altitude mean with a newly calculated one. Its count becomes unavailable
- * until the mean itself is regenerated, even when a sibling uses a known profile. */
-function retainClearedAltitudeMean(activity: ActivityInterface, entries?: readonly NativeAggregationEvidence[]): readonly NativeAggregationEvidence[] | undefined {
-  if (!isGeneratedStat(activity, DataAltitudeAvg.type) || entries?.some(item => item.family === DataAltitudeAvg.type && !externalAggregationEvidence(item))) return entries;
-  const previousEntries = aggregationEvidenceEntries(instructions.get(activity)?.calculationEvidence);
+/** Explicit replacement retires the count of the retained generated altitude
+ * mean. Internal invalidation and unchanged copies preserve its known source. */
+function installEvidenceRetainingAltitude(activity: ActivityInterface, entries: readonly NativeAggregationEvidence[] | undefined,
+  witness: NativePowerCapacityWitness | undefined, retiring: boolean): void {
+  const source = altitudeMeanSourceAssociation(activity);
+
+  if (!retiring && source?.altitudeProfile !== 'unresolved' || !isGeneratedStat(activity, DataAltitudeAvg.type) ||
+    entries?.some(item => item.family === DataAltitudeAvg.type && !externalAggregationEvidence(item))) {
+    installAdmittedEvidence(activity, entries, witness);
+
+    return;
+  }
+
+  const previousEntries = retiring ? aggregationEvidenceEntries(instructions.get(activity)?.calculationEvidence) : undefined;
 
   const previous = previousEntries?.find(item => item.family === DataAltitudeAvg.type && !externalAggregationEvidence(item)) ??
     previousEntries?.find(item => item.family === DataAltitudeAvg.type && item.provenance === 'calculated');
 
-  const source = altitudeMeanSourceAssociation(activity);
+  if (!previous && !source) {
+    installAdmittedEvidence(activity, entries, witness);
 
-  if (source && source.altitudeProfile !== 'unresolved' || !previous && !source) return entries;
-
-  if ((entries?.length ?? 0) >= MAX_NATIVE_AGGREGATIONS) {
-    const external = entries?.some(item => item.family === DataAltitudeAvg.type && item.provenance === 'calculated' && externalAggregationEvidence(item));
-
-    if (external || !previous) return entries;
-    throw new RangeError('Native aggregation evidence limit prevents preserving unresolved altitude support');
+    return;
   }
 
   const recordings = previous ? previous.altitudeProfile === undefined ? [] : previous.recordings : source?.recordings;
   const unresolved = previous && unresolvedAltitudeMean(previous) ? previous : unknownAltitudeMeanEvidence(recordings);
 
-  return [...entries ?? [], unresolved];
+  if ((entries?.length ?? 0) >= MAX_NATIVE_AGGREGATIONS) {
+    const external = entries?.some(item => item.family === DataAltitudeAvg.type && item.provenance === 'calculated' && externalAggregationEvidence(item));
+
+    if (!external && (previous || source?.altitudeProfile !== 'unresolved')) throw new RangeError('Native aggregation evidence limit prevents preserving unresolved altitude support');
+    installAdmittedEvidence(activity, entries, witness, source && { altitudeProfile: 'unresolved', recordings: unresolved.recordings });
+
+    return;
+  }
+
+  installAdmittedEvidence(activity, [...entries ?? [], unresolved], witness);
+}
+
+/** Compare admitted evidence by content only for a compact known source.
+ * Ordering and a consumer's choice of object identity do not retire it. */
+function unchangedCalculationEvidence(activity: ActivityInterface, input: ActivityCalculationEvidence,
+  entries: readonly NativeAggregationEvidence[] | undefined, witness?: NativePowerCapacityWitness): boolean {
+  const previous = calculationEvidence(activity);
+
+  if (input === previous) return true;
+  const before = (aggregationEvidenceEntries(previous) ?? []).map(item => JSON.stringify(item)).sort();
+  const after = (entries ?? []).map(item => JSON.stringify(item)).sort();
+
+  return before.length === after.length && before.every((item, index) => item === after[index]) &&
+    JSON.stringify(previous?.powerCapacityWitness) === JSON.stringify(witness);
 }
 
 export function storeCalculationEvidence(activity: ActivityInterface, input?: ActivityCalculationEvidence, verify?: NativeAggregationVerification): void {
   if (input === undefined) {
-    installAdmittedEvidence(activity, retainClearedAltitudeMean(activity));
+    installEvidenceRetainingAltitude(activity, undefined, undefined, true);
 
     return;
   }
@@ -793,7 +819,12 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
 
   if (verify && entries) validateNativeAggregations(activity, entries, verify, bounds);
   const powerCapacityWitness = input.powerCapacityWitness === undefined ? undefined : copyWitness(activity, input.powerCapacityWitness);
-  installAdmittedEvidence(activity, retainClearedAltitudeMean(activity, entries), powerCapacityWitness);
+  const source = altitudeMeanSourceAssociation(activity);
+
+  const retiring = !source || source.altitudeProfile === 'unresolved' ||
+    (entries?.length ?? 0) < MAX_NATIVE_AGGREGATIONS && !unchangedCalculationEvidence(activity, input, entries, powerCapacityWitness);
+
+  installEvidenceRetainingAltitude(activity, entries, powerCapacityWitness, retiring);
 }
 
 /** Keep one primary entry per family. Split only collisions with an external
@@ -811,9 +842,9 @@ function admittedEvidence(entries: readonly NativeAggregationEvidence[] | undefi
 }
 
 /** Install only proofs already admitted or calculated by the library. */
-function installAdmittedEvidence(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[] | undefined, witness?: NativePowerCapacityWitness): void {
+function installAdmittedEvidence(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[] | undefined, witness?: NativePowerCapacityWitness,
+  source = altitudeMeanSourceAssociation(activity)): void {
   const prior = instructions.get(activity);
-  const source = altitudeMeanSourceAssociation(activity);
   const retained = source && !aggregations?.some(item => item.family === DataAltitudeAvg.type && !externalAggregationEvidence(item)) ? source : undefined;
 
   replace(activity, { ...prior, calculationEvidence: admittedEvidence(aggregations, witness), altitudeMeanSource: retained });
@@ -906,8 +937,7 @@ export function invalidateCalculationEvidence(activity: ActivityInterface, affec
 
   // Surviving immutable proofs still describe their applied clock, which can
   // differ from the pending public Dates. They have already passed admission.
-  const retainedAltitude = altitudeMeanSourceAssociation(activity)?.altitudeProfile === 'unresolved';
-  installAdmittedEvidence(activity, retainedAltitude ? retainClearedAltitudeMean(activity, aggregations) : aggregations, witness);
+  installEvidenceRetainingAltitude(activity, aggregations, witness, false);
 }
 
 /** Capture the immutable inputs before replacing a target recording. Crops and shifts require new calculation evidence. */

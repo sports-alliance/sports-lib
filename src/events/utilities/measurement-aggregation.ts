@@ -594,9 +594,10 @@ export function aggregateEventAltitude(activities: readonly ActivityInterface[],
 /** Admit a historical generated mean only while its actual source and applied
  * clock are available. An unresolved comparison is itself retained evidence,
  * so selection cannot change a previously unprovable mean into an estimate. */
-export function retainHistoricalMeanEvidence(activity: ActivityInterface, retained: ReadonlySet<string>, prepared?: Map<string, NativeMeasurementTiming>): void {
+export function retainHistoricalMeanEvidence(activity: ActivityInterface, retained: ReadonlySet<string>, prepared?: Map<string, NativeMeasurementTiming>): () => void {
   const existing = aggregationEvidenceEntries(calculationEvidence(activity)), changed = pendingRecordingChanges(activity);
   let clock: MeanRecordingClock | null | undefined;
+  const recoverable: (() => void)[] = [];
 
   const families = [heartRateFamily(), ...NATIVE_MEAN_SUMMARY_POLICIES.filter(policy => policy !== ALTITUDE_SUMMARY_POLICY).map(policy => ENVIRONMENTAL_SUMMARY_POLICIES.includes(policy) ? environmentalFamily(policy) :
     SPEED_SUMMARY_POLICIES.includes(policy) ? speedFamily(policy) : policy.eventObservation ? observationFamily(policy) : policy === GRADE_SUMMARY_POLICY ? gradeFamily() : rateFamily(policy))];
@@ -613,18 +614,27 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
     if (!isGeneratedStat(activity, family) || generatedStatOwnership(activity)?.get(family)?.method || existing?.some(item => item.family === family && item.provenance === 'calculated')) continue;
     const source = family === DataStrokeRateAvg.type ? strokeMeanRecording(activity) ?? DataStrokeRate.type : policy.recording ? policy.recording(activity) : nativeAggregationSource(family);
 
-    if (!source || retained.has(source) && (!policy.recording || !hasAggregationEvidenceCapacity(activity))) continue;
+    if (!source || retained.has(source) && !policy.recording) continue;
     const stream = measurementStream(activity, source, policy.preferCounts === true);
     const value = activity.getStat<number>(family)?.getValue();
 
     if (!stream || value === undefined || !Number.isFinite(value)) continue;
 
-    const applied = historicalClock(), recordings = [{ type: source, revision: stream.getRecordingRevision() }];
-    const integral = changed.has(source) ? null : policy.read(activity, family, applied, applied ? undefined : prepared);
+    const retainProof = () => {
+      const applied = historicalClock(), recordings = [{ type: source, revision: stream.getRecordingRevision() }];
+      const integral = changed.has(source) ? null : policy.read(activity, family, applied, applied ? undefined : prepared);
 
-    retainMeanEvidence(activity, family, value, recordings, integral, policy.rounding === 'nearest', policy.preferCounts ? 'sample-count' : 'measurement-integral', applied?.bounds);
+      retainMeanEvidence(activity, family, value, recordings, integral, policy.rounding === 'nearest', policy.preferCounts ? 'sample-count' : 'measurement-integral', applied?.bounds);
+    };
+
+    if (retained.has(source)) recoverable.push(retainProof);
+    else retainProof();
   }
 
+  // First reserve the required contributions of all omitted recordings.
+  return () => {
+    for (const retainProof of recoverable) if (hasAggregationEvidenceCapacity(activity)) retainProof();
+  };
 }
 
 function historicalMeanClock(activity: ActivityInterface): MeanRecordingClock | undefined {

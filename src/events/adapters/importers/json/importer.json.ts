@@ -557,7 +557,8 @@ export class EventImporterJSON {
 
       if (recording.unitConversionParents?.length) restoreUnitConversionParents(activity, recording.unitConversionParents, original ?? [], calculation);
       restoredPower = restoreActivityCalculationState(activity, calculation, original, !!selection || !activity.getAllStreams().length);
-      restoreHistoricalAltitudeMeanEvidence(activity, calculation?.altitudeSummarySource, selection?.outputAllowSet, calculation?.altitudeMeanSource);
+
+      if (!selection) restoreHistoricalAltitudeMeanEvidence(activity, calculation?.altitudeSummarySource, undefined, calculation?.altitudeMeanSource);
 
       if (recording.elapsedDateStatTypes !== undefined) restoreElapsedDateTiming(activity, recording.elapsedDateStatTypes, appliedAggregationBounds(activity));
 
@@ -606,11 +607,13 @@ export class EventImporterJSON {
         // Semantic normalization can rename an originally selected recording.
         // Preserve the actual surviving source before final selection drops it.
         if (selection) {
-          retainHistoricalMeanEvidence(activity, selection.outputAllowSet, selectionRateTimings);
+          const retainRecoverable = retainHistoricalMeanEvidence(activity, selection.outputAllowSet, selectionRateTimings);
 
           if (activity.getAllStreams().some(stream => (hasNativeRecording(stream) || EVENT_OBSERVATION_SUMMARY_POLICIES.some(policy => policy.sourceTypes.includes(stream.type))) && !selection.outputAllowSet.has(stream.type)))
             retainHistoricalPowerEvidence(activity, selection.outputAllowSet, restoredPower);
 
+          restoreHistoricalAltitudeMeanEvidence(activity, recording.calculationState?.altitudeSummarySource, selection.outputAllowSet, recording.calculationState?.altitudeMeanSource);
+          retainRecoverable();
           retainUnitConversionParents(activity, selection.outputAllowSet);
         }
 

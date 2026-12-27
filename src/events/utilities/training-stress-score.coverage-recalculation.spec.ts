@@ -522,9 +522,8 @@ it.each([
   expect(original).toMatchObject({ estimated, method: sensor === 'Power' ? 'POWER' : 'HR' });
   expect(original.hrAlgorithm).toBe(algorithm);
   const wire = source.toJSON(), status = wire.recording!.trainingStressScoreStatus!;
-  expect(status).toMatchObject({ version: 1, method: original.method, score: original.score, estimated });
-  expect(status.hrAlgorithm).toBe(algorithm);
-  expect(JSON.stringify(wire)).not.toMatch(/functionalThresholdPower|lactateThresholdHR|maxHeartRate|restingHeartRate/);
+  expect(status).toEqual({ version: 1, method: original.method, score: original.score, estimated });
+  expect(JSON.stringify(wire)).not.toMatch(/hrAlgorithm|functionalThresholdPower|lactateThresholdHR|maxHeartRate|restingHeartRate/);
 
   const optionsForSelection = new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } });
   const selected = EventImporterJSON.getActivityFromJSON(wire, optionsForSelection);
@@ -553,8 +552,17 @@ it.each([
     expect(saved.recording?.trainingStressScoreStatus).toEqual(status);
   }
 
+  if (algorithm) {
+    const earlierTagged = source.toJSON();
+    earlierTagged.recording!.trainingStressScoreStatus!.hrAlgorithm = algorithm;
+    const reopenedTagged = EventImporterJSON.getActivityFromJSON(earlierTagged, optionsForSelection);
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(reopenedTagged).automatic.hrAlgorithm).toBe(algorithm);
+    expect(reopenedTagged.toJSON().recording?.trainingStressScoreStatus).toEqual(status);
+    expect(JSON.stringify(reopenedTagged.toJSON())).not.toMatch(/hrAlgorithm/);
+  }
+
   for (const change of [{ score: status.score + 1 }, { method: status.method === 'HR' ? 'POWER' : 'HR' }, { version: 2 },
-    { estimated: undefined }, { hrAlgorithm: status.method === 'HR' ? undefined : 'THRESHOLD' }]) {
+    { estimated: undefined }, { hrAlgorithm: algorithm === 'THRESHOLD' ? 'BANISTER' : 'THRESHOLD' }, { hrAlgorithm: 'UNKNOWN' }]) {
     const corrupted = source.toJSON();
     Object.assign(corrupted.recording!.trainingStressScoreStatus!, change);
     expect(() => EventImporterJSON.getActivityFromJSON(corrupted, optionsForSelection)).toThrow('Invalid native training stress score status');

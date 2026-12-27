@@ -20,7 +20,9 @@ interface GeneratedStat {
 
 /** The private calibration is deliberately absent. Both generated summary fields
  * must retain their current ownership for this calculation status to apply. */
-type GeneratedTrainingStressStatus = NonNullable<ActivityRecordingJSON['trainingStressScoreStatus']>;
+type SerializedTrainingStressStatus = NonNullable<ActivityRecordingJSON['trainingStressScoreStatus']>;
+
+type GeneratedTrainingStressStatus = Omit<SerializedTrainingStressStatus, 'hrAlgorithm'>;
 
 export type StrokeRateSource = 'Cadence' | 'Stroke Rate';
 
@@ -125,18 +127,18 @@ export function generatedTrainingStressStatus(target: StatsClassInterface): Gene
 }
 
 /** Validate and bind the compact status to the current generated score and method. */
-export function markGeneratedTrainingStressStatus(target: StatsClassInterface, status: GeneratedTrainingStressStatus): boolean {
+export function markGeneratedTrainingStressStatus(target: StatsClassInterface, status: SerializedTrainingStressStatus): boolean {
   const ownership = generated.get(target), witness = ownership?.get(DataTrainingStressScore.type);
 
   if (!ownership || !witness || !isGeneratedStat(target, DataTrainingStressScore.type) || !isGeneratedStat(target, DataTrainingStressScoreMethod.type) ||
     status.version !== 1 || status.estimated !== true && status.estimated !== false || !Number.isFinite(status.score) || status.score < 0 ||
     status.score !== witness.value || status.method !== target.getStat(DataTrainingStressScoreMethod.type)?.getValue() ||
-    (status.method === TrainingStressScoreMethod.HR ? status.hrAlgorithm !== 'BANISTER' && status.hrAlgorithm !== 'THRESHOLD' || status.estimated !== (status.hrAlgorithm === 'THRESHOLD') :
+    (status.method === TrainingStressScoreMethod.HR ? status.hrAlgorithm !== undefined && status.hrAlgorithm !== (status.estimated ? 'THRESHOLD' : 'BANISTER') :
       status.method !== TrainingStressScoreMethod.POWER || status.hrAlgorithm !== undefined)) return false;
 
   currentEdit()?.capture(ownership);
   ownership.set(DataTrainingStressScore.type, { ...witness, trainingStressStatus: Object.freeze({ version: 1, score: status.score,
-    method: status.method, estimated: status.estimated, ...(status.hrAlgorithm && { hrAlgorithm: status.hrAlgorithm }) }) });
+    method: status.method, estimated: status.estimated }) });
 
   return true;
 }

@@ -2128,7 +2128,7 @@ export class ActivityUtilities {
         const evaluation: TrainingStressScoreEvaluation = { preference, score: result.trainingStressScore, method: result.calculationMethod,
           estimated: known?.estimated ?? false, provenance: 'calculated', reasons: [...new Set([...reasons, reason])] };
 
-        if (known?.hrAlgorithm) evaluation.hrAlgorithm = known.hrAlgorithm;
+        if (known?.method === TrainingStressScoreMethod.HR) evaluation.hrAlgorithm = known.estimated ? 'THRESHOLD' : 'BANISTER';
 
         return evaluation;
       }
@@ -2357,7 +2357,7 @@ export class ActivityUtilities {
 
     if (activity.getStat(DataTrainingStressScoreMethod.type)?.getValue() !== result.method) this.setTrainingStressScoreMethod(activity, result.method);
 
-    if (result.provenance === 'calculated' && (result.method === TrainingStressScoreMethod.HR || result.method === TrainingStressScoreMethod.POWER))
+    if (result.provenance === 'calculated' && (result.method === TrainingStressScoreMethod.POWER || result.method === TrainingStressScoreMethod.HR && result.hrAlgorithm !== undefined))
       markGeneratedTrainingStressStatus(activity, { version: 1, method: result.method, score: result.score, estimated: result.estimated, hrAlgorithm: result.hrAlgorithm });
 
     if (paceEvidence) {

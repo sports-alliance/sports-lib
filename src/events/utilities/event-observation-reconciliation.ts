@@ -4,7 +4,7 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import { combineIntegrals, sameIntegral, type Integral } from './aggregation-integrals';
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { CompensatedSum } from './compensated-sum';
-import { exactPositionKey, possibleWindows, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
+import { exactPositionKey, possibleWindows, validMeasurementBounds, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
 
 /** Closed, coincident observation multisets retain their original multiplicity.
  * Their numerical admission and rounding rules do not manage event ownership. */
@@ -217,10 +217,8 @@ export function agreesWithMaximum(resolution: ObservationResolution, result: Int
 
 export function validObservedBounds(member: EventObservationMember, bounds?: RecordingWindow, fingerprint?: string): boolean {
   if (!bounds) return true;
-  const support = member.support.length ? member.support : [member.recording], contains = (time: number) => support.some(window => time >= window.start && time <= window.end);
 
-  if (!fingerprint || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.end < bounds.start || bounds.start < member.recording.start || bounds.end > member.recording.end ||
-    !contains(bounds.start) || !contains(bounds.end) || member.observedBounds && (bounds.start !== member.observedBounds.start || bounds.end !== member.observedBounds.end)) return false;
+  if (!validMeasurementBounds(member, bounds, fingerprint)) return false;
 
   // A single eligible reading is completely determined by its count, value
   // and bound. The original observation fingerprint still verifies it after

@@ -23,7 +23,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { completeNonnegativeTotal, eventClockSummary, eventPauseSeconds, hasUncertainTotal, heldEventMovementTotal, type EventTotalSupport } from './event-recording-timing';
+import { completeNonnegativeTotal, eventClockSummary, eventPauseSeconds, hasUncertainTotal, heldEventMovementTotal, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
 import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
@@ -1368,19 +1368,20 @@ export class ActivityUtilities {
     if (power.normalized) stats.push(new DataPowerNormalized(power.normalized.value));
 
 
-    stats.push(...aggregateEventRates(activities, childSummaries));
+    const measurementPlacement = overlappingEventLegs(activities, true);
+    stats.push(...aggregateEventRates(activities, childSummaries, event, measurementPlacement));
 
-    stats.push(...aggregateEventSpeed(activities, childSummaries));
+    stats.push(...aggregateEventSpeed(activities, childSummaries, event, measurementPlacement));
 
     stats.push(...aggregateEventEnvironment(activities));
-    stats.push(...aggregateEventObservations(activities, childSummaries, event));
+    stats.push(...aggregateEventObservations(activities, childSummaries, event, measurementPlacement));
     stats.push(...aggregateEventRatings(activities));
 
-    const averageGrade = aggregateEventGrade(terrainSummaryActivities, childSummaries);
+    const averageGrade = aggregateEventGrade(terrainSummaryActivities, childSummaries, event, measurementPlacement);
 
     if (averageGrade !== null) stats.push(new DataGradeAvg(averageGrade));
 
-    const averageAltitude = aggregateEventAltitude(terrainSummaryActivities, childSummaries, event);
+    const averageAltitude = aggregateEventAltitude(terrainSummaryActivities, childSummaries, event, measurementPlacement);
 
     if (averageAltitude !== null) stats.push(new DataAltitudeAvg(averageAltitude));
 

@@ -617,7 +617,7 @@ export function nativeClosingObservation(timing: NativeMeasurementTiming, interv
 
 /** Summarize actual supported intervals, clipping their duration to a native
  * activity or lap window. Values already passed the family's eligibility rule. */
-export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow, eligible?: (value: number) => boolean, roundAverage = false, retainIntegral = false) {
+export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow, eligible?: (value: number) => boolean, roundAverage = false, retainIntegral = false, visitInterval?: (value: number, start: number, end: number) => void) {
   const weighted = new WeightedMean();
   let originalIntegers = true;
 
@@ -632,6 +632,7 @@ export function nativeIntervalSummary(intervals: readonly NativeMeasurementInter
 
   visit((value, start, end) => {
     weighted.add(value, shiftRecordingTime(end, -start));
+    visitInterval?.(value, start, end);
 
     if (retainIntegral) originalIntegers &&= Number.isSafeInteger(value) && Number.isSafeInteger(start) && Number.isSafeInteger(end);
   });

@@ -41,12 +41,14 @@ import { ALTITUDE_SUMMARY_POLICY, ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVAT
 
 import { altitudeSummarySourceInputs, altitudeSummaryWithin, replayAltitudeProfile, type NativeAltitudeProfile, type AltitudeSummarySource, type AltitudeMeanProfile } from './native-altitude';
 import { CapacityFingerprint } from './capacity-fingerprint';
-import { observationComponents, observationFingerprints, hasRetainedObservationOverlaps, retainedObservationActivities, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember } from './event-observation-overlap';
+import { observationComponents, observationFingerprints, hasRetainedObservationOverlaps, retainedObservationActivities, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember, type MeasurementOverlapPlacement } from './event-observation-overlap';
 import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { activeObservation } from './native-measurement-support';
 import { overlappingEventLegs } from './event-recording-timing';
 import { addExact, exactDecimal } from '../../streams/recording-clock';
+import { intervalFingerprint } from './event-interval-reconciliation';
+import { horizontalOverlapFamilies, type EventMeasurementInterval } from './event-measurement-overlap-support';
 
 interface MeanRecordingClock {
   active: readonly RecordingWindow[];
@@ -69,7 +71,9 @@ interface MeasurementFamily {
   group?: (activity: ActivityInterface) => string | undefined;
   recording?: (activity: ActivityInterface) => string | undefined;
   observationPolicy?: SummaryPolicy;
-  read: (activity: ActivityInterface, sourceFamily: string, clock?: MeanRecordingClock, prepared?: Map<string, NativeMeasurementTiming>) => NativeMeanIntegral | null | undefined;
+  intervalSupport?: true;
+  overlapFamily?: string;
+  read: (activity: ActivityInterface, sourceFamily: string, clock?: MeanRecordingClock, prepared?: Map<string, NativeMeasurementTiming>, visitInterval?: (value: number, start: number, end: number) => void) => NativeMeanIntegral | null | undefined;
 }
 
 /** Own the same unrounded terms that generated the activity's mean. */
@@ -173,7 +177,7 @@ interface MeasurementContribution {
   weighting: NativeAggregationEvidence['weighting'];
 }
 
-interface CountedMeasurement {
+interface MeasurementInput {
   activity: ActivityInterface;
   field: MeasurementField;
   integral: Integral;
@@ -223,9 +227,13 @@ interface MeasurementSummary {
   maximum: number | null;
 }
 
+interface WeightedMeasurement extends MeasurementInput {
+  weighting: MeasurementContribution['weighting'];
+}
+
 interface MeasurementAccumulator {
-  measured: Integral[];
-  counted: CountedMeasurement[];
+  measured: WeightedMeasurement[];
+  counted: MeasurementInput[];
   meanGroups: Set<string>;
   minimumGroups: Set<string>;
   maximumGroups: Set<string>;
@@ -239,7 +247,7 @@ interface MeasurementAccumulator {
 /** Each leg's evidence is read once, even when general speed and an eligible
  * sport-specific pace use the same contribution. */
 function aggregateEventMeasurements(activities: readonly ActivityInterface[], policy: MeasurementFamily, groups: readonly MeasurementFamily['group'][],
-  summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport, event?: EventInterface): MeasurementSummary[] {
+  summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport, event?: EventInterface, placement?: MeasurementOverlapPlacement, familyKeys?: readonly string[]): MeasurementSummary[] {
   const results: MeasurementAccumulator[] = groups.map(() => ({ measured: [], counted: [], meanGroups: new Set<string>(), minimumGroups: new Set<string>(), maximumGroups: new Set<string>(),
     minimum: Infinity, maximum: -Infinity, unresolved: false, unresolvedMinimum: false, unresolvedMaximum: false }));
 
@@ -279,19 +287,53 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
         if (group !== undefined) result.meanGroups.add(group);
 
         if (item.weighting === 'sample-count') result.counted.push({ activity, field: avg!, integral: item.integral });
-        else result.measured.push(item.integral);
+        else result.measured.push({ activity, field: avg!, integral: item.integral, weighting: item.weighting });
       }
     }
   }
 
-  return results.map(result => {
+  let intervalMembers: Map<ActivityInterface, EventObservationMember> | undefined;
+
+  const readInterval = (item: WeightedMeasurement) => {
+    intervalMembers ??= new Map();
+    let member = intervalMembers.get(item.activity);
+
+    if (!member) {
+      member = intervalMember(policy, item);
+      intervalMembers.set(item.activity, member);
+    }
+
+    return member;
+  };
+
+  // General speed and a matching pace scope can have precisely the same
+  // contributor list. Reuse its resolved terms instead of sweeping it again.
+  const reconciledIntervals: { items: readonly WeightedMeasurement[]; terms: Integral[] | null }[] = [];
+
+  const intervalTerms = (items: readonly WeightedMeasurement[], family: string) => {
+    const previous = groups.length > 1 ? reconciledIntervals.find(entry => entry.items.length === items.length && entry.items.every((item, index) => item.activity === items[index].activity)) : undefined;
+
+    if (previous) return previous.terms;
+    const terms = reconcileObservationContributions(items, family, readInterval, event, 'measurement-integral', placement);
+
+    if (groups.length > 1) reconciledIntervals.push({ items, terms });
+
+    return terms;
+  };
+
+  return results.map((result, index) => {
     let mean: number | null = null;
 
     if (!result.unresolved && result.meanGroups.size <= 1) {
       const useCounts = policy.preferCounts && result.counted.length > 0 || !result.measured.length;
 
-      const contributions = useCounts ? policy.preferCounts ? reconcileObservationContributions(result.counted, policy.mean, item => observationMember(policy, item), event) :
-        result.counted.map(item => item.integral) : result.measured;
+      let contributions: Integral[] | null;
+
+      if (useCounts) {
+        contributions = policy.preferCounts ? reconcileObservationContributions(result.counted, policy.mean, item => observationMember(policy, item), event, undefined, placement) : result.counted.map(item => item.integral);
+      } else if (policy.intervalSupport) {
+        contributions = intervalTerms(result.measured, familyKeys?.[index] ?? policy.mean);
+      } else contributions = result.measured.map(item => item.integral);
 
       if (contributions && policy.rounding) mean = roundedIntegralMean(contributions, policy.rounding);
       else if (contributions) {
@@ -307,8 +349,8 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
   });
 }
 
-function aggregateEventMeasurement(activities: readonly ActivityInterface[], policy: MeasurementFamily, summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport, event?: EventInterface): MeasurementSummary {
-  return aggregateEventMeasurements(activities, policy, [policy.group], summaries, prepared, event)[0];
+function aggregateEventMeasurement(activities: readonly ActivityInterface[], policy: MeasurementFamily, summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport, event?: EventInterface, placement?: MeasurementOverlapPlacement): MeasurementSummary {
+  return aggregateEventMeasurements(activities, policy, [policy.group], summaries, prepared, event, placement)[0];
 }
 
 type SummaryPolicy = (typeof RATE_SUMMARY_POLICIES)[number];
@@ -377,11 +419,11 @@ function observationFamily(policy: SummaryPolicy): MeasurementFamily {
     } };
 }
 
-export function aggregateEventObservations(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface): DataInterface[] {
+export function aggregateEventObservations(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement): DataInterface[] {
   const prepared: PreparedAggregationSupport = new Map();
 
   return EVENT_OBSERVATION_SUMMARY_POLICIES.flatMap(policy => materializeMeasurementStats(policy,
-    aggregateEventMeasurement(activities, observationFamily(policy), summaries, prepared, event)));
+    aggregateEventMeasurement(activities, observationFamily(policy), summaries, prepared, event, placement)));
 }
 
 /** Reported ratings are estimated by the same leg timer, with one final ceiling. */
@@ -421,8 +463,8 @@ function rateFamily(policy: (typeof RATE_SUMMARY_POLICIES)[number]): Measurement
 
   return { mean, minimum: policy.min!.target.type, maximum: policy.max!.target.type, rounding: policy.avg?.transform === Math.round ? 'nearest' : undefined,
     meanEligible: policy.avg?.isValueValid, minimumEligible: policy.min?.isValueValid, maximumEligible: policy.max?.isValueValid,
-    acceptRoundedZero: true, pendingSupport: 'mean', group,
-    read: (activity, sourceFamily, clock, prepared) => {
+    acceptRoundedZero: true, pendingSupport: 'mean', group, intervalSupport: true,
+    read: (activity, sourceFamily, clock, prepared, visitInterval) => {
       const family = sourceFamily === DataStrokeRateAvg.type && strokeMeanRecording(activity) === DataCadence.type ? DataCadenceAvg.type : sourceFamily;
       const actual = RATE_SUMMARY_POLICIES.find(candidate => candidate.avg?.target.type === family);
 
@@ -435,7 +477,7 @@ function rateFamily(policy: (typeof RATE_SUMMARY_POLICIES)[number]): Measurement
       const timing = rateTimings?.get(stream.type) ?? nativeMeasurementTiming(activity, stream, clock?.active, undefined, 'forward', false, clock?.endpoints, bounds);
 
       rateTimings?.set(stream.type, timing);
-      const summary = nativeIntervalSummary(timing.intervals, bounds, actual.avg?.isValueValid, rounded, true);
+      const summary = nativeIntervalSummary(timing.intervals, bounds, actual.avg?.isValueValid, rounded, true, visitInterval);
 
       return nativeForwardAggregation(summary, rounded) ?? null;
     } };
@@ -453,23 +495,24 @@ export function eligibleEventSummaryStat(activity: ActivityInterface, type: stri
     [...policy.sourceTypes, ...streamSummaryTargets(policy)].includes(parent));
 }
 
-export function aggregateEventRates(activities: readonly ActivityInterface[], summaries: ChildSummaryViews) {
-  return RATE_SUMMARY_POLICIES.flatMap(policy => materializeMeasurementStats(policy, aggregateEventMeasurement(activities, rateFamily(policy), summaries)));
+export function aggregateEventRates(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement) {
+  return RATE_SUMMARY_POLICIES.flatMap(policy => materializeMeasurementStats(policy, aggregateEventMeasurement(activities, rateFamily(policy), summaries, undefined, event, placement)));
 }
 
 function speedFamily(policy: SummaryPolicy): MeasurementFamily {
   const source = policy.sourceTypes[0];
 
-  return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type, pendingSupport: 'mean',
+  return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type, pendingSupport: 'mean', intervalSupport: true,
     meanEligible: validHorizontalSpeed, minimumEligible: validHorizontalSpeed, maximumEligible: validHorizontalSpeed,
-    read: (activity, _source, clock) => {
+    group: source === DataGradeAdjustedSpeed.type ? activity => eventPaceGroup(activity.type, 'grade') : undefined,
+    read: (activity, _source, clock, _prepared, visitInterval) => {
       const stream = measurementStream(activity, source);
 
       if (!stream) return;
       const bounds = clock?.bounds ?? recordingTimeline(activity);
       const timing = nativeMeasurementTiming(activity, stream, clock?.active, validHorizontalSpeed, 'forward', false, clock?.endpoints, bounds);
 
-      return nativeForwardAggregation(nativeIntervalSummary(timing.intervals, bounds, validHorizontalSpeed, false, true), false) ?? null;
+      return nativeForwardAggregation(nativeIntervalSummary(timing.intervals, bounds, validHorizontalSpeed, false, true, visitInterval), false) ?? null;
     } };
 }
 
@@ -481,21 +524,21 @@ function gradeEvidenceRecording(activity: ActivityInterface) {
 
 /** A grade mean is weighted by its actual represented native intervals. */
 function gradeFamily(): MeasurementFamily {
-  return { mean: GRADE_SUMMARY_POLICY.avg!.target.type, pendingSupport: 'mean',
+  return { mean: GRADE_SUMMARY_POLICY.avg!.target.type, pendingSupport: 'mean', intervalSupport: true,
     recording: activity => gradeEvidenceRecording(activity)?.type,
-    read: (activity, _source, clock) => {
+    read: (activity, _source, clock, _prepared, visitInterval) => {
       const grade = gradeEvidenceRecording(activity);
 
       if (!grade || !isNativeStream(grade) || !hasNativeRecording(grade)) return;
       const bounds = clock?.bounds ?? recordingTimeline(activity);
       const timing = nativeMeasurementTiming(activity, grade, clock?.active, undefined, 'forward', false, clock?.endpoints, bounds);
 
-      return nativeForwardAggregation(nativeIntervalSummary(timing.intervals, bounds, undefined, false, true), false) ?? null;
+      return nativeForwardAggregation(nativeIntervalSummary(timing.intervals, bounds, undefined, false, true, visitInterval), false) ?? null;
     } };
 }
 
-export function aggregateEventGrade(activities: readonly ActivityInterface[], summaries: ChildSummaryViews): number | null {
-  return aggregateEventMeasurement(activities, gradeFamily(), summaries).mean;
+export function aggregateEventGrade(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement): number | null {
+  return aggregateEventMeasurement(activities, gradeFamily(), summaries, undefined, event, placement).mean;
 }
 
 function historicalAltitudeProfile(activity: ActivityInterface, clock?: MeanRecordingClock): NativeAltitudeProfile | undefined {
@@ -626,11 +669,26 @@ function observationExtrema(activity: ActivityInterface, policy: SummaryPolicy, 
   if (minimum?.generated && maximum?.generated && minimum.value <= maximum.value) return { minimum: minimum.value, maximum: maximum.value };
 }
 
+/** Share the applied clock and exact placement before resolving the family's
+ * source-specific evidence. */
+function overlapRecordingPlacement(activity: ActivityInterface, clock?: MeanRecordingClock) {
+  const current = recordingTimeline(activity), bounds = clock?.bounds ?? current;
+  const date = clock ? pendingEventRecordingWindow(activity)?.dateAssociation : undefined;
+  const coverage = continuousCoverage(clock?.active ?? activeRecordingSegments(activity));
+  const origin = addExact(exactDecimal(date?.dateStart ?? +activity.startDate), exactDecimal(date?.originFractionMs ?? current.originFractionMs));
+
+  return { current, bounds, date, coverage, origin };
+}
+
+function recordingRevisionKey(recordings?: readonly EvidenceRecordingRevision[]) {
+  return recordings?.map(recording => [recording.type, recording.revision]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+}
+
 /** Recover the same eligible observations that established an owned count. A
  * detached altitude profile has no substitute in another attached height stream. */
-function observationMember(policy: MeasurementFamily, item: CountedMeasurement): EventObservationMember {
-  const { activity, field, integral, clock } = item, current = recordingTimeline(activity);
-  const bounds = clock?.bounds ?? current, date = clock ? pendingEventRecordingWindow(activity)?.dateAssociation : undefined;
+function observationMember(policy: MeasurementFamily, item: MeasurementInput): EventObservationMember {
+  const { activity, field, integral, clock } = item;
+  const { current, bounds, date, coverage, origin } = overlapRecordingPlacement(activity, clock);
   const proof = currentGeneratedAggregation(activity, field.source, aggregationEvidenceEntries(calculationEvidence(activity)));
   const points: { time: number; value: number }[] = [];
   const visit = (time: number, value: number) => points.push({ time, value });
@@ -662,10 +720,8 @@ function observationMember(policy: MeasurementFamily, item: CountedMeasurement):
     }
   }
 
-  const revisionKey = recordings?.map(recording => [recording.type, recording.revision]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  const revisionKey = recordingRevisionKey(recordings);
   const hash = new CapacityFingerprint();
-  const sections = clock?.active ?? activeRecordingSegments(activity);
-  const coverage = continuousCoverage(sections);
   const endpoints = [...(clock?.endpoints ?? retainedTimerEndpoints(activity))].filter(time => !activeObservation(time, coverage, time)).sort((a, b) => a - b);
   const clockSupport = profile && profile !== 'raw' && profile !== 'supplied-smooth' ? item.priorTimer ?? activityTimerSupportKey(activity) : [recordingSupportKey(coverage), endpoints];
 
@@ -673,7 +729,6 @@ function observationMember(policy: MeasurementFamily, item: CountedMeasurement):
     date?.originFractionMs ?? current.originFractionMs, bounds.start, bounds.end, clockSupport, revisionKey, profile, integral.numerator, integral.denominator]));
 
   const known = recordings?.length && reproduced && sameIntegral(reproduced.integral, integral);
-  const origin = addExact(exactDecimal(date?.dateStart ?? +activity.startDate), exactDecimal(date?.originFractionMs ?? current.originFractionMs));
 
   let observedBounds: { start: number; end: number } | undefined, extrema: EventObservationMember['extrema'];
 
@@ -696,19 +751,46 @@ function observationMember(policy: MeasurementFamily, item: CountedMeasurement):
     ...(known && { points, ...observationFingerprints(points, origin) }) };
 }
 
-function observationFamilies(): MeasurementFamily[] {
-  return [...EVENT_OBSERVATION_SUMMARY_POLICIES.map(observationFamily), altitudeFamily()];
+/** Resolve a measured interval only from the actual source revision that
+ * owns the child mean. An independent duration estimate has a possible
+ * clock extent, but no located eligible readings. */
+function intervalMember(policy: MeasurementFamily, item: WeightedMeasurement): EventObservationMember {
+  const { activity, field, integral, clock, weighting } = item;
+  const { current, bounds, date, coverage, origin } = overlapRecordingPlacement(activity, clock);
+  const proof = field.generated ? currentGeneratedAggregation(activity, field.source, aggregationEvidenceEntries(calculationEvidence(activity))) : undefined;
+  const source = field.source === DataStrokeRateAvg.type ? strokeMeanRecording(activity) ?? DataStrokeRate.type : policy.recording ? policy.recording(activity) : nativeAggregationSource(field.source);
+  const stream = source && measurementStream(activity, source), readings: EventMeasurementInterval[] = [];
+  const recordings = weighting === 'measurement-integral' ? proof?.recordings ?? (stream ? [{ type: stream.type, revision: stream.getRecordingRevision() }] : undefined) : undefined;
+  const revisionKey = recordingRevisionKey(recordings);
+  const actual = weighting === 'measurement-integral' && field.generated && stream && recordings?.length === 1 && recordings[0].type === stream.type && recordings[0].revision === stream.getRecordingRevision();
+  const reproduced = actual ? policy.read(activity, field.source, clock, undefined, (value, start, end) => readings.push({ start, end, value })) : undefined;
+  const known = !!(reproduced?.weighting === 'measurement-integral' && sameIntegral(reproduced.integral, integral) && readings.length);
+  const hash = new CapacityFingerprint();
+  hash.add('basis', JSON.stringify([field.source, field.value, activity.getID(), activity.type, date?.dateStart ?? +activity.startDate, date?.dateEnd ?? +activity.endDate,
+    date?.originFractionMs ?? current.originFractionMs, bounds.start, bounds.end, recordingSupportKey(coverage), revisionKey, weighting, integral.numerator, integral.denominator, integral.exact]));
+  const observedBounds = known ? { start: readings[0].start, end: readings[readings.length - 1].end } : undefined;
+
+  return { activity, integral, owner: activity.getStat(field.source) || undefined, origin, recording: bounds, observedBounds, basis: hash.digest('observation-basis-v1'), support: coverage,
+    ...(known && { intervals: readings, fingerprint: intervalFingerprint(readings, origin) }) };
 }
 
-function countedMeasurement(activity: ActivityInterface, policy: MeasurementFamily, summaries: ChildSummaryViews, pending: ReturnType<typeof pendingAggregationSupport>, clock?: MeanRecordingClock): CountedMeasurement | undefined {
-  if (policy.group && policy.group(activity) === undefined || policy.mean === DataAltitudeAvg.type && ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type)) return;
+function overlapFamilies(): MeasurementFamily[] {
+  const speeds = SPEED_SUMMARY_POLICIES.map(speedFamily), horizontal = speeds.find(policy => policy.mean === horizontalOverlapFamilies[0])!;
+
+  return [...EVENT_OBSERVATION_SUMMARY_POLICIES.map(observationFamily), altitudeFamily(), ...RATE_SUMMARY_POLICIES.map(rateFamily), ...speeds, gradeFamily(),
+    { ...horizontal, overlapFamily: horizontalOverlapFamilies[1], group: activity => eventPaceGroup(activity.type, 'ground') },
+    { ...horizontal, overlapFamily: horizontalOverlapFamilies[2], group: activity => eventPaceGroup(activity.type, 'swimming') }];
+}
+
+function overlapMeasurement(activity: ActivityInterface, policy: MeasurementFamily, summaries: ChildSummaryViews, pending: ReturnType<typeof pendingAggregationSupport>, clock?: MeanRecordingClock): WeightedMeasurement | undefined {
+  if (policy.group && policy.group(activity) === undefined || (policy.mean === DataAltitudeAvg.type || policy.mean === GRADE_SUMMARY_POLICY.avg!.target.type) && ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type)) return;
   const field = measurementField(activity, policy.mean, summaries);
-  // Persistence retains a still-owned prior count while a held clock edit
+  // Persistence retains a still-owned prior integral while a held clock edit
   // prevents the current event from publishing it. Actual source edits retire
   // the existing evidence through the normal activity calculation lifecycle.
   const item = field && contribution(activity, policy, field, pending[policy.pendingSupport], clock);
 
-  return field && item?.weighting === 'sample-count' && item.integral.denominator > 0 ? { activity, field, integral: item.integral, clock, priorTimer: clock ? pending.priorTimer : undefined } : undefined;
+  return field && item && (policy.intervalSupport ? item.weighting !== 'sample-count' : item.weighting === 'sample-count') && item.integral.denominator > 0 ? { activity, field, integral: item.integral, weighting: item.weighting, clock, priorTimer: clock ? pending.priorTimer : undefined } : undefined;
 }
 
 /** Read candidate source evidence before native selection removes it. No
@@ -718,27 +800,43 @@ export function captureEventObservationMembers(activity: ActivityInterface): Rea
   const clock = historicalMeanClock(activity, pending);
   const members = new Map<string, EventObservationMember>();
 
-  for (const policy of observationFamilies()) {
-    const counted = countedMeasurement(activity, policy, summaries, pending, clock);
+  for (const policy of overlapFamilies()) {
+    const counted = overlapMeasurement(activity, policy, summaries, pending, clock);
 
-    if (counted) members.set(policy.mean, observationMember(policy, counted));
+    if (counted) members.set(policy.overlapFamily ?? policy.mean, members.get(policy.mean) ?? (policy.intervalSupport ? intervalMember(policy, counted) : observationMember(policy, counted)));
   }
 
   return members;
 }
 
 function eventObservationComponents(activities: readonly ActivityInterface[], retained: ReadonlySet<ActivityInterface>): EventObservationComponent[] {
-  const overlapping = overlappingEventLegs(activities, true, true).flatMap(group => group.map(leg => leg.activity));
+  const placement = overlappingEventLegs(activities, true, true);
+  const overlapping = placement.flatMap(group => group.map(leg => leg.activity));
   const candidates = [...new Set([...overlapping, ...activities.filter(activity => retained.has(activity))])];
   const summaries = new Map(candidates.map(activity => [activity, activitySummaryStats(activity, activity.type)]));
   const pending = new Map(candidates.map(activity => [activity, pendingAggregationSupport(activity)]));
   const clocks = new Map(candidates.map(activity => [activity, historicalMeanClock(activity, pending.get(activity)!)]));
+  const horizontal = new Map<ActivityInterface, EventObservationMember>();
 
-  return observationFamilies().flatMap(policy => {
-    const groups = new Map<string | undefined, CountedMeasurement[]>();
+  const readMember = (policy: MeasurementFamily, item: WeightedMeasurement) => {
+    if (!policy.intervalSupport) return observationMember(policy, item);
+
+    if (policy.mean !== horizontalOverlapFamilies[0]) return intervalMember(policy, item);
+    let member = horizontal.get(item.activity);
+
+    if (!member) {
+      member = intervalMember(policy, item);
+      horizontal.set(item.activity, member);
+    }
+
+    return member;
+  };
+
+  return overlapFamilies().flatMap(policy => {
+    const groups = new Map<string | undefined, WeightedMeasurement[]>();
 
     for (const activity of candidates) {
-      const counted = countedMeasurement(activity, policy, summaries, pending.get(activity)!, clocks.get(activity));
+      const counted = overlapMeasurement(activity, policy, summaries, pending.get(activity)!, clocks.get(activity));
 
       if (!counted) continue;
       const group = policy.group?.(activity), items = groups.get(group) ?? [];
@@ -747,7 +845,7 @@ function eventObservationComponents(activities: readonly ActivityInterface[], re
       groups.set(group, items);
     }
 
-    return [...groups.values()].flatMap(items => observationComponents(items, policy.mean, item => observationMember(policy, item), true, undefined, true));
+    return [...groups.values()].flatMap(items => observationComponents(items, policy.overlapFamily ?? policy.mean, item => readMember(policy, item), true, undefined, true, policy.intervalSupport ? 'measurement-integral' : undefined, placement));
   });
 }
 
@@ -758,7 +856,7 @@ export function restoreEventObservationEvidence(event: EventInterface, activitie
   const referenced = new Set<ActivityInterface>();
 
   if (input !== undefined) {
-    requireJSONArray(input, activities.length * observationFamilies().length);
+    requireJSONArray(input, activities.length * overlapFamilies().length);
 
     for (const proof of input) {
       if (!Array.isArray(proof?.members) || proof.members.length !== 1) continue;
@@ -778,8 +876,8 @@ export function eventObservationEvidenceToJSON(event: EventInterface): EventObse
   return serializeObservationOverlaps(event, activities, eventObservationComponents(activities, retainedObservationActivities(event)));
 }
 
-export function aggregateEventAltitude(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface): number | null {
-  return aggregateEventMeasurement(activities, altitudeFamily(), summaries, undefined, event).mean;
+export function aggregateEventAltitude(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement): number | null {
+  return aggregateEventMeasurement(activities, altitudeFamily(), summaries, undefined, event, placement).mean;
 }
 
 /** Admit a historical generated mean only while its actual source and applied
@@ -966,11 +1064,11 @@ function paceStats(policy: SummaryPolicy, scope: EventPaceScope, summary: Measur
   });
 }
 
-export function aggregateEventSpeed(activities: readonly ActivityInterface[], summaries: ChildSummaryViews): DataInterface[] {
+export function aggregateEventSpeed(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement): DataInterface[] {
   const horizontal = SPEED_SUMMARY_POLICIES.find(policy => policy.sourceTypes.includes(DataSpeed.type))!;
   const adjusted = SPEED_SUMMARY_POLICIES.find(policy => policy.sourceTypes.includes(DataGradeAdjustedSpeed.type))!;
-  const [speed, ground, swimming] = aggregateEventMeasurements(activities, speedFamily(horizontal), [undefined, activity => eventPaceGroup(activity.type, 'ground'), activity => eventPaceGroup(activity.type, 'swimming')], summaries);
-  const [grade] = aggregateEventMeasurements(activities, speedFamily(adjusted), [activity => eventPaceGroup(activity.type, 'grade')], summaries);
+  const [speed, ground, swimming] = aggregateEventMeasurements(activities, speedFamily(horizontal), [undefined, activity => eventPaceGroup(activity.type, 'ground'), activity => eventPaceGroup(activity.type, 'swimming')], summaries, undefined, event, placement, horizontalOverlapFamilies);
+  const [grade] = aggregateEventMeasurements(activities, speedFamily(adjusted), [activity => eventPaceGroup(activity.type, 'grade')], summaries, undefined, event, placement);
 
   return [...materializeMeasurementStats(horizontal, speed), ...materializeMeasurementStats(adjusted, grade),
     ...paceStats(horizontal, 'ground', ground, activities, summaries),

@@ -1,14 +1,17 @@
+import type { NativeAggregationEvidence } from '../activities/activity-calculation-evidence';
 import type { NativeStatMetadata } from '../stats/native-stat-metadata';
 import { DataJSONInterface } from '../data/data.json.interface';
 import { Privacy } from '../privacy/privacy.class.interface';
 import { ActivityJSONInterface } from '../activities/activity.json.interface';
 import { FileType } from './adapters/file-type.enum';
 
-/** Compact evidence for one native event observation-count mean. Contributor
+/** Compact evidence for one native event measurement mean. Contributor
  * indices refer to the activities of the enclosing native event. A fingerprint
  * is present when the actual eligible readings contributed to reconciliation. */
 export interface EventObservationOverlapJSON {
   family: string;
+  /** Omitted for historical observation-count proofs. */
+  weighting?: 'measurement-integral';
   /** Retained contributor observation bounds use that contributor’s local clock. */
   members: { activity: number; basis: string; fingerprint?: string; bounds?: { start: number; end: number } }[];
   /** Fingerprint of the aligned reconciled multiset, when all originals are available. */
@@ -16,7 +19,7 @@ export interface EventObservationOverlapJSON {
   /** Consistency fingerprint of the original reconciled result and contributor associations. */
   associationFingerprint?: string;
   /** Null represents a confirmed unresolved conflict. */
-  result: { numerator: number; denominator: number } | null;
+  result: { numerator: number; denominator: number; exact?: NativeAggregationEvidence['exact'] } | null;
 }
 
 export interface EventJSONInterface extends NativeStatMetadata {
@@ -25,7 +28,7 @@ export interface EventJSONInterface extends NativeStatMetadata {
   powerCurveShared?: true;
   /** Separate property mirrored from the contributing activity curve. */
   powerCurveGenerated?: true;
-  /** Reconciled observation components whose original measurements were omitted. */
+  /** Reconciled measurement components whose original measurements were omitted. */
   observationOverlaps?: EventObservationOverlapJSON[];
   id?: string;
   name: string;

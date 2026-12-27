@@ -101,6 +101,11 @@ export function overlappingEventLegs(activities: readonly ActivityInterface[], i
     })
     .sort((left, right) => compareExactDecimals(left.elapsed.start, right.elapsed.start));
 
+  return groupOverlappingLegs(legs, includeTouching);
+}
+
+/** Filter or partition already placed clocks without rescanning recordings. */
+export function groupOverlappingLegs(legs: readonly EventLegClock[], includeTouching: boolean): EventLegClock[][] {
   const groups: EventLegClock[][] = [];
   let group: EventLegClock[] = [], end: ExactDecimal | undefined;
 

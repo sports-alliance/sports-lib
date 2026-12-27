@@ -740,9 +740,16 @@ describe('ActivityUtilities', () => {
         expect((stats.find(s => s.getType() === DataAirPowerAvg.type) as DataAirPowerAvg).getValue()).toBe(100);
       });
 
-      it('should average Vertical Speed', () => {
+      it('withholds overlapping reported Vertical Speed and averages separate windows', () => {
         const a1 = createMockActivity({ [DataVerticalSpeedAvg.type]: new DataVerticalSpeedAvg(0.4) });
         const a2 = createMockActivity({ [DataVerticalSpeedAvg.type]: new DataVerticalSpeedAvg(0.8) });
+        const overlapping = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
+        expect(overlapping.find(stat => stat.getType() === DataVerticalSpeedAvg.type)).toBeUndefined();
+        expect(a1.getStat(DataVerticalSpeedAvg.type)?.getValue()).toBe(0.4);
+        expect(a2.getStat(DataVerticalSpeedAvg.type)?.getValue()).toBe(0.8);
+
+        a2.startDate = new Date(100000);
+        a2.endDate = new Date(200000);
         const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
         expect(
           (stats.find(s => s.getType() === DataVerticalSpeedAvg.type) as DataVerticalSpeedAvg).getValue()

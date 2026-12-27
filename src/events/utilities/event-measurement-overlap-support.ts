@@ -1,10 +1,15 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { addExact, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
+import { DataSpeedAvg } from '../../data/data.speed-avg';
+import { DataPaceAvg } from '../../data/data.pace-avg';
+import { DataSwimPaceAvg } from '../../data/data.swim-pace-avg';
 import type { Integral } from './aggregation-integrals';
 
 /** Shared contributor coordinates and compact proof associations. Numerical
  * reconciliation is independent of event membership and native selection. */
+export interface EventMeasurementInterval extends RecordingWindow { value: number }
+
 export interface EventObservationMember {
   activity: ActivityInterface;
   integral: Integral;
@@ -16,6 +21,7 @@ export interface EventObservationMember {
   fingerprint?: string;
   legacyFingerprint?: string;
   points?: readonly { time: number; value: number }[];
+  intervals?: readonly EventMeasurementInterval[];
   observedBounds?: RecordingWindow;
   extrema?: { minimum: number; maximum: number };
 }
@@ -29,6 +35,7 @@ export interface ObservationAssociation {
 
 export interface StoredOverlap {
   family: string;
+  weighting?: 'measurement-integral';
   members: (ObservationAssociation & { activity: ActivityInterface; owner?: object })[];
   reconciledFingerprint?: string;
   associationFingerprint?: string;
@@ -37,6 +44,7 @@ export interface StoredOverlap {
 
 export interface EventObservationComponent {
   family: string;
+  weighting?: 'measurement-integral';
   members: EventObservationMember[];
   offsets: ExactDecimal[];
   windows: { start: ExactDecimal; end: ExactDecimal }[];
@@ -54,7 +62,7 @@ export function possibleWindows(component: EventObservationComponent, leg: numbe
 }
 
 export function subset(component: EventObservationComponent, indices: readonly number[]): EventObservationComponent {
-  return { family: component.family, members: indices.map(index => component.members[index]), offsets: indices.map(index => component.offsets[index]), windows: indices.map(index => component.windows[index]) };
+  return { family: component.family, weighting: component.weighting, members: indices.map(index => component.members[index]), offsets: indices.map(index => component.offsets[index]), windows: indices.map(index => component.windows[index]) };
 }
 
 /** Canonical absolute decimal positions compare across different recording
@@ -64,4 +72,26 @@ export function exactPositionKey(position: ExactDecimal): string {
   const digits = String(position.coefficient), canonical = digits.replace(/0+$/, '');
 
   return `${canonical}e${digits.length - canonical.length - position.scale}`;
+}
+
+/** Both reducers retain original evidence only while it is actually available. */
+export function hasOriginalSupport(member: EventObservationMember): boolean {
+  return member.points !== undefined || member.intervals !== undefined;
+}
+
+/** Bounds belong to the eligible source clock, independent of how that
+ * source contributes observations or intervals. */
+export function validMeasurementBounds(member: EventObservationMember, bounds: RecordingWindow, fingerprint?: string): boolean {
+  const support = member.support.length ? member.support : [member.recording], contains = (time: number) => support.some(window => time >= window.start && time <= window.end);
+
+  return !!fingerprint && Number.isFinite(bounds.start) && Number.isFinite(bounds.end) && bounds.end >= bounds.start && bounds.start >= member.recording.start && bounds.end <= member.recording.end &&
+    contains(bounds.start) && contains(bounds.end) && (!member.observedBounds || bounds.start === member.observedBounds.start && bounds.end === member.observedBounds.end);
+}
+
+/** Pace projections share the same horizontal-speed integral with a
+ * narrower eligible contributor set. */
+export const horizontalOverlapFamilies = [DataSpeedAvg.type, DataPaceAvg.type, DataSwimPaceAvg.type] as const;
+
+export function relatedOverlapFamilies(family: string): readonly string[] {
+  return horizontalOverlapFamilies.some(type => type === family) ? horizontalOverlapFamilies : [family];
 }

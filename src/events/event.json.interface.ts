@@ -9,10 +9,12 @@ import { FileType } from './adapters/file-type.enum';
  * is present when the actual eligible readings contributed to reconciliation. */
 export interface EventObservationOverlapJSON {
   family: string;
-  /** A separately retained individual can include its eligible observation bounds on its local clock. */
+  /** Retained contributor observation bounds use that contributor’s local clock. */
   members: { activity: number; basis: string; fingerprint?: string; bounds?: { start: number; end: number } }[];
   /** Fingerprint of the aligned reconciled multiset, when all originals are available. */
   reconciledFingerprint?: string;
+  /** Consistency fingerprint of the original reconciled result and contributor associations. */
+  associationFingerprint?: string;
   /** Null represents a confirmed unresolved conflict. */
   result: { numerator: number; denominator: number } | null;
 }

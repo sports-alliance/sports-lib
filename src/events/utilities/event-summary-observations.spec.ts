@@ -246,6 +246,45 @@ it.each([7000.000001, 1000])('preserves selected overlap evidence while another 
   expect(() => EventImporterJSON.getEventFromJSON(contrary)).toThrow('Invalid native observation overlap association');
 });
 
+it.each([10000.000001, 10000])('preserves independent reconciled subgroups around the shared endpoint %s', earliest => {
+  const first = measured(0, [1, 3]), second = leg(0), third = leg(8000), fourth = leg(8000);
+
+  second.addStream(Stream.fromSamples('Air Power', [{ time: 0, value: 1 }, { time: 2000, value: 5 }]));
+  third.addStream(Stream.fromSamples('Air Power', [{ time: earliest - 8000, value: 7 }, { time: 4000, value: 9 }]));
+  fourth.addStream(Stream.fromSamples('Air Power', [{ time: earliest - 8000, value: 7 }, { time: 5000, value: 11 }]));
+
+  for (const activity of [second, third, fourth]) activity.recalculate();
+  const selected = EventImporterJSON.getEventFromJSON(eventFor([first, second]).toJSON(), selection);
+  selected.addActivities([third, fourth]);
+  const expected = earliest > 10000 ? 6 : undefined;
+  const narrowed = EventImporterJSON.getEventFromJSON(selected.toJSON(), selection);
+  const nested = EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection);
+
+  expect(narrowed.toJSON().observationOverlaps).toHaveLength(2);
+
+  if (earliest > 10000) {
+    const oneRemaining = EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection);
+    oneRemaining.removeActivity(oneRemaining.getActivities()[3]);
+    EventUtilities.reGenerateStatsForEvent(oneRemaining);
+    expect(oneRemaining.getStat(DataAirPowerAvg.type)?.getValue()).toBe(5);
+    const restored = EventImporterJSON.getEventFromJSON(oneRemaining.toJSON(), selection);
+    EventUtilities.reGenerateStatsForEvent(restored);
+    expect(restored.getStat(DataAirPowerAvg.type)?.getValue()).toBe(5);
+  }
+
+  for (const event of [selected, narrowed, nested]) {
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataAirPowerAvg.type)?.getValue()).toBe(expected);
+
+    for (const activity of event.getActivities().filter(activity => +activity.startDate === 0)) event.removeActivity(activity);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataAirPowerAvg.type)?.getValue()).toBe(9);
+    const reopened = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+    EventUtilities.reGenerateStatsForEvent(reopened);
+    expect(reopened.getStat(DataAirPowerAvg.type)?.getValue()).toBe(9);
+  }
+});
+
 it('accepts the public activity summary method as an array callback with omitted originals', () => {
   const first = measured(0, [1, 3]), second = leg(0);
 
@@ -351,8 +390,8 @@ it.each([
     }
   }
 
-  if (edit !== undefined) {
-    const impossible = { ...json, observationOverlaps: json.observationOverlaps!.map(proof => ({ ...proof, result: { numerator: total + edit, denominator } })) };
+  if (edit !== undefined || independent) {
+    const impossible = { ...json, observationOverlaps: json.observationOverlaps!.map(proof => ({ ...proof, result: { numerator: total + (edit ?? 1e12), denominator } })) };
 
     expect(() => EventImporterJSON.getEventFromJSON(impossible)).toThrow('Invalid native observation overlap evidence');
   }
@@ -426,7 +465,7 @@ it('rejects a complete reduction of distinct aligned multisets and reads legitim
   const historical = (recording: ReturnType<typeof make>) => {
     const selected = EventImporterJSON.getEventFromJSON(recording.event.toJSON(), selection).toJSON();
 
-    return { ...selected, observationOverlaps: selected.observationOverlaps!.map(item => ({ ...item, reconciledFingerprint: undefined, members: item.members.map(member => {
+    return { ...selected, observationOverlaps: selected.observationOverlaps!.map(item => ({ ...item, reconciledFingerprint: undefined, associationFingerprint: undefined, members: item.members.map(member => {
       const hash = new CapacityFingerprint();
 
       for (const point of recording.points[member.activity]) {

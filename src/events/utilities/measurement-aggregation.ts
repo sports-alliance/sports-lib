@@ -616,11 +616,11 @@ function altitudeFamily(): MeasurementFamily {
 
 /** Use only the extrema generated for the same eligible observation family.
  * Independent extrema cannot constrain a detached measurement's roundoff. */
-function observationMagnitude(activity: ActivityInterface, policy: SummaryPolicy): number | undefined {
+function observationExtrema(activity: ActivityInterface, policy: SummaryPolicy): EventObservationMember['extrema'] {
   if (!policy.min || !policy.max || policy.min.isValueValid !== policy.avg?.isValueValid || policy.max.isValueValid !== policy.avg?.isValueValid) return;
   const minimum = measurementField(activity, policy.min.target.type), maximum = measurementField(activity, policy.max.target.type);
 
-  if (minimum?.generated && maximum?.generated && minimum.value <= maximum.value) return Math.max(Math.abs(minimum.value), Math.abs(maximum.value));
+  if (minimum?.generated && maximum?.generated && minimum.value <= maximum.value) return { minimum: minimum.value, maximum: maximum.value };
 }
 
 /** Recover the same eligible observations that established an owned count. A
@@ -672,20 +672,23 @@ function observationMember(policy: MeasurementFamily, item: CountedMeasurement):
   const known = recordings?.length && reproduced && sameIntegral(reproduced.integral, integral);
   const origin = addExact(exactDecimal(date?.dateStart ?? +activity.startDate), exactDecimal(date?.originFractionMs ?? current.originFractionMs));
 
-  let observedBounds: { start: number; end: number } | undefined;
+  let observedBounds: { start: number; end: number } | undefined, extrema: EventObservationMember['extrema'];
 
   if (known && points.length) {
     observedBounds = { start: points[0].time, end: points[0].time };
+    extrema = { minimum: points[0].value, maximum: points[0].value };
 
     for (const point of points) {
       observedBounds.start = Math.min(observedBounds.start, point.time);
       observedBounds.end = Math.max(observedBounds.end, point.time);
+      extrema.minimum = Math.min(extrema.minimum, point.value);
+      extrema.maximum = Math.max(extrema.maximum, point.value);
     }
   }
 
-  const magnitude = !known && integral.denominator > 1 ? observationMagnitude(activity, policy.observationPolicy ?? ALTITUDE_SUMMARY_POLICY) : undefined;
+  extrema ??= observationExtrema(activity, policy.observationPolicy ?? ALTITUDE_SUMMARY_POLICY);
 
-  return { activity, integral, owner: activity.getStat(field.source) || undefined, origin, recording: bounds, observedBounds, magnitude, basis: hash.digest('observation-basis-v1'),
+  return { activity, integral, owner: activity.getStat(field.source) || undefined, origin, recording: bounds, observedBounds, extrema, basis: hash.digest('observation-basis-v1'),
     support: [...coverage, ...endpoints.map(time => ({ start: time, end: time }))],
     ...(known && { points, ...observationFingerprints(points, origin) }) };
 }

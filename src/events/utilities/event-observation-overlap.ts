@@ -23,19 +23,21 @@ export interface EventObservationMember {
   legacyFingerprint?: string;
   points?: readonly { time: number; value: number }[];
   observedBounds?: RecordingWindow;
-  magnitude?: number;
+  extrema?: { minimum: number; maximum: number };
 }
 
 interface ObservationAssociation {
   basis: string;
   fingerprint?: string;
   bounds?: RecordingWindow;
+  individual?: Integral;
 }
 
 interface StoredOverlap {
   family: string;
   members: (ObservationAssociation & { activity: ActivityInterface; owner?: object })[];
   reconciledFingerprint?: string;
+  associationFingerprint?: string;
   result: Integral | null;
 }
 
@@ -117,14 +119,14 @@ interface OwnedComponent { proof: StoredOverlap; indices: number[] }
 
 /** Each leg owns one indivisible count. Connect only intersecting possible
  * observation windows, including all sections of a leg that joins components. */
-function supportComponents(component: EventObservationComponent, established: readonly OwnedComponent[] = [], includeSingles = false): EventObservationComponent[] {
-  const associations = new Map<number, OwnedComponent>();
+function supportComponents(component: EventObservationComponent, established: readonly OwnedComponent[] = [], includeSingles = false,
+  useObserved = established.length > 0): EventObservationComponent[] {
+  const associations = new Map<number, { group: OwnedComponent; bounds?: RecordingWindow }>();
 
-  for (const group of established) for (const index of group.indices) associations.set(index, group);
+  for (const group of established) group.indices.forEach((leg, index) => associations.set(leg, { group, bounds: group.proof.members[index].bounds }));
 
   const windows = component.members.flatMap((member, leg) => {
-    const group = associations.get(leg);
-    const observed = established.length && (!group || group.indices.length === 1) ? member.observedBounds ?? group?.proof.members[0].bounds : undefined;
+    const observed = useObserved ? member.observedBounds ?? associations.get(leg)?.bounds : undefined;
 
     return possibleWindows(component, leg, observed).map(window => ({ ...window, leg }));
   })
@@ -164,7 +166,7 @@ function supportComponents(component: EventObservationComponent, established: re
 
   return [...groups.values()].flatMap(indices => {
     if (!includeSingles && indices.length < 2) return [];
-    const group = subset(component, indices), established = associations.get(indices[0]);
+    const group = subset(component, indices), established = associations.get(indices[0])?.group;
 
     if (established?.indices.length === indices.length) group.proof = established.proof;
 
@@ -192,6 +194,20 @@ export function observationFingerprints(points: NonNullable<EventObservationMemb
   }
 
   return { fingerprint: aligned.digest('observations-v2'), legacyFingerprint: legacy.digest('observations-v1') };
+}
+
+/** Bind the retained value and the contributor evidence at capture. Ordering
+ * the associations canonically preserves the same proof across event order. */
+function associationFingerprint(proof: StoredOverlap): string {
+  const hash = new CapacityFingerprint();
+  hash.add('family', proof.family);
+  hash.add('result', proof.result === null ? 'conflict' : JSON.stringify([proof.result.numerator, proof.result.denominator]));
+  hash.add('reconciled', proof.reconciledFingerprint);
+  const members = proof.members.map(member => JSON.stringify([member.basis, member.fingerprint, member.bounds?.start, member.bounds?.end])).sort();
+
+  for (const member of members) hash.add('member', member);
+
+  return hash.digest('observation-overlap-v1');
 }
 
 /** A larger coincident multiset can establish the multiplicity of a smaller
@@ -226,7 +242,7 @@ interface ObservationResolution {
   minimum: number;
   maximum: number;
   maximumResult?: Integral | null;
-  maximumError: number;
+  maximumError?: number;
   fingerprint?: string;
 }
 
@@ -250,14 +266,15 @@ function sumError(count: number, absoluteSum: number): number {
  * groups only their already rounded sums remain. Bound their projection,
  * regrouping and the final original sum separately. If no generated bound
  * exists for a detached group's magnitudes, its roundoff is unknowable. */
-function regroupingError(count: number, magnitude: number, integers: boolean, missing: readonly EventObservationMember[]): number {
+function regroupingError(count: number, magnitude: number, integers: boolean, missing: readonly EventObservationMember[]): number | undefined {
   let maximum = magnitude;
 
   for (const member of missing) {
     const singleton = member.integral.denominator === 1;
-    const bound = singleton ? Math.abs(member.integral.numerator) : member.magnitude;
+    const range = member.extrema;
+    const bound = singleton ? Math.abs(member.integral.numerator) : range && Math.max(Math.abs(range.minimum), Math.abs(range.maximum));
 
-    if (bound === undefined) return Infinity;
+    if (bound === undefined) return;
     maximum = Math.max(maximum, bound);
     integers &&= singleton && Number.isSafeInteger(member.integral.numerator);
   }
@@ -267,7 +284,9 @@ function regroupingError(count: number, magnitude: number, integers: boolean, mi
   const projectionError = sumError(count, absoluteSum);
   const groupingError = sumError(missing.length + 1, outward(absoluteSum + projectionError));
 
-  return outward(outward(2 * projectionError) + groupingError);
+  const error = outward(outward(2 * projectionError) + groupingError);
+
+  return Number.isFinite(error) ? error : undefined;
 }
 
 function reconcile(component: EventObservationComponent, fingerprint = false): ObservationResolution {
@@ -350,7 +369,7 @@ function reconcile(component: EventObservationComponent, fingerprint = false): O
   const omitted = component.members.filter(member => !member.points), missingIntegrals = omitted.map(member => member.integral);
   const minimum = component.members.reduce((largest, member) => Math.max(largest, member.integral.denominator), count);
   const maximum = missingIntegrals.reduce((total, item) => total + item.denominator, count - requiredWitnesses);
-  let maximumResult: Integral | null | undefined, maximumError = 0;
+  let maximumResult: Integral | null | undefined, maximumError: number | undefined = 0;
 
   if (!requiredWitnesses) {
     if (count === placed.length) maximumResult = combineIntegrals(component.members.map(member => member.integral));
@@ -368,15 +387,21 @@ function reconcile(component: EventObservationComponent, fingerprint = false): O
     ...(hash && maximumResult && { fingerprint: hash.digest('observations-v2') }) };
 }
 
-function agreesWithMaximum(resolution: ObservationResolution, result: Integral): boolean {
+function withinRoundoff(center: number, value: number, error: number): boolean {
+  if (error === 0) return center === value;
+
+  return value >= outward(center - error, false) && value <= outward(center + error);
+}
+
+/** An unknown original magnitude cannot establish a numerical disagreement. */
+function agreesWithMaximum(resolution: ObservationResolution, result: Integral): boolean | undefined {
   const { maximumResult, maximumError } = resolution;
 
   if (!maximumResult || result.denominator !== resolution.maximum) return false;
 
-  if (maximumError === 0) return sameIntegral(maximumResult, result);
-  const lower = outward(maximumResult.numerator - maximumError, false), upper = outward(maximumResult.numerator + maximumError);
+  if (sameIntegral(maximumResult, result)) return true;
 
-  return result.numerator >= lower && result.numerator <= upper;
+  return maximumError === undefined ? undefined : withinRoundoff(maximumResult.numerator, result.numerator, maximumError);
 }
 
 function matching(component: EventObservationComponent, proof: StoredOverlap): boolean {
@@ -386,17 +411,29 @@ function matching(component: EventObservationComponent, proof: StoredOverlap): b
   return component.members.every(member => {
     const saved = members.get(member.activity);
 
-    return !!saved && saved.basis === member.basis && validObservedBounds(member, saved.bounds) &&
+    return !!saved && saved.basis === member.basis && validObservedBounds(member, saved.bounds, saved.fingerprint) &&
       (member.fingerprint !== undefined ? saved.fingerprint === undefined || saved.fingerprint === member.fingerprint || saved.fingerprint === member.legacyFingerprint : !saved.owner || saved.owner === member.owner);
   });
 }
 
-function validObservedBounds(member: EventObservationMember, bounds?: RecordingWindow): boolean {
+function validObservedBounds(member: EventObservationMember, bounds?: RecordingWindow, fingerprint?: string): boolean {
   if (!bounds) return true;
   const support = member.support.length ? member.support : [member.recording], contains = (time: number) => support.some(window => time >= window.start && time <= window.end);
 
-  return Number.isFinite(bounds.start) && Number.isFinite(bounds.end) && bounds.end >= bounds.start && (member.integral.denominator !== 1 || bounds.start === bounds.end) &&
-    bounds.start >= member.recording.start && bounds.end <= member.recording.end && contains(bounds.start) && contains(bounds.end) && (!member.observedBounds || bounds.start === member.observedBounds.start && bounds.end === member.observedBounds.end);
+  if (!fingerprint || !Number.isFinite(bounds.start) || !Number.isFinite(bounds.end) || bounds.end < bounds.start || bounds.start < member.recording.start || bounds.end > member.recording.end ||
+    !contains(bounds.start) || !contains(bounds.end) || member.observedBounds && (bounds.start !== member.observedBounds.start || bounds.end !== member.observedBounds.end)) return false;
+
+  // A single eligible reading is completely determined by its count, value
+  // and bound. The original observation fingerprint still verifies it after
+  // selection, including older local-clock fingerprints.
+  if (member.integral.denominator === 1) {
+    if (bounds.start !== bounds.end) return false;
+    const original = observationFingerprints([{ time: bounds.start, value: member.integral.numerator }], member.origin);
+
+    return fingerprint === original.fingerprint || fingerprint === original.legacyFingerprint;
+  }
+
+  return true;
 }
 
 function proofSubset(component: EventObservationComponent, proof: StoredOverlap, indices: ReadonlyMap<ActivityInterface, number>): OwnedComponent | undefined {
@@ -426,18 +463,36 @@ function ownedComponents(component: EventObservationComponent, event?: EventInte
   return matchingComponents(component, [...parents].flatMap(([owner, members]) => retainedProofs(owner, members, component.family)));
 }
 
+/** Bounds belong to the actual contributor and can survive a smaller group. */
+function boundedMemberProofs(family: string, members: readonly StoredOverlap['members'][number][]): StoredOverlap[] {
+  return members.flatMap(member => {
+    if (!member.bounds || !member.individual) return [];
+    const singleton: StoredOverlap = { family, members: [member], result: member.individual };
+    singleton.associationFingerprint = associationFingerprint(singleton);
+
+    return [singleton];
+  });
+}
+
 function matchingComponents(component: EventObservationComponent, proofs: Iterable<StoredOverlap>): OwnedComponent[] {
-  const claimed = new Set<number>(), result: OwnedComponent[] = [];
+  const claimed = new Set<number>(), result: OwnedComponent[] = [], fallback: StoredOverlap[] = [];
   const indices = new Map(component.members.map((member, index) => [member.activity, index]));
+
+  const accept = (owned: OwnedComponent | undefined) => {
+    if (!owned || owned.indices.some(index => claimed.has(index))) return;
+    result.push(owned);
+
+    for (const index of owned.indices) claimed.add(index);
+  };
 
   for (const proof of proofs) {
     const owned = proofSubset(component, proof, indices);
 
-    if (!owned || owned.indices.some(index => claimed.has(index))) continue;
-    result.push(owned);
-
-    for (const index of owned.indices) claimed.add(index);
+    if (!owned && proof.members.length > 1) fallback.push(...boundedMemberProofs(proof.family, proof.members));
+    else accept(owned);
   }
+
+  for (const proof of fallback) accept(proofSubset(component, proof, indices));
 
   return result;
 }
@@ -451,7 +506,7 @@ export function reconcileObservationContributions<T extends { activity: Activity
 
   for (const component of components) {
     const resolution = reconcile(component), live = resolution.result, saved = component.proof?.result;
-    const integral = live === undefined || live && saved && agreesWithMaximum(resolution, saved) ? saved : live;
+    const integral = live === undefined || live && saved && agreesWithMaximum(resolution, saved) !== false ? saved : live;
 
     if (!integral) return null;
 
@@ -489,7 +544,14 @@ function retainedProofs(event: EventInterface, activities: readonly ActivityInte
     }
   }
 
-  return [...grouped].flatMap(([proof, members]) => members.length === proof.memberCount ? [{ family: proof.family, result: proof.result, reconciledFingerprint: proof.reconciledFingerprint, members }] : []);
+  const complete: StoredOverlap[] = [], individual: StoredOverlap[] = [];
+
+  for (const [proof, members] of grouped) {
+    if (members.length === proof.memberCount) complete.push({ family: proof.family, result: proof.result, reconciledFingerprint: proof.reconciledFingerprint, associationFingerprint: proof.associationFingerprint, members });
+    else individual.push(...boundedMemberProofs(proof.family, members));
+  }
+
+  return complete.concat(individual);
 }
 
 export function retainedObservationActivities(event: EventInterface): ReadonlySet<ActivityInterface> {
@@ -524,8 +586,9 @@ function retainProofs(event: EventInterface, proofs: readonly StoredOverlap[]): 
   if (!proofs.length) return;
   const membership = membershipForWrite(event);
 
-  for (const { family, members, result, reconciledFingerprint } of proofs) {
-    const proof = { family, memberCount: members.length, result, reconciledFingerprint };
+  for (const evidence of proofs) {
+    const { family, members, result, reconciledFingerprint } = evidence;
+    const proof = { family, memberCount: members.length, result, reconciledFingerprint, associationFingerprint: associationFingerprint(evidence) };
 
     for (const { activity, ...association } of members) attachMember(membership, activity, { proof, association });
   }
@@ -582,6 +645,23 @@ function coveringFingerprintsAgree(component: EventObservationComponent, proof: 
   });
 }
 
+/** Complete covering multisets have the same actual extrema and total. The
+ * original sums of more than two readings can differ through summation order. */
+function coveringSumsAgree(covering: readonly EventObservationMember[], result: Integral): boolean {
+  if (!covering.some(member => sameIntegral(member.integral, result))) return false;
+  const ranges = covering.flatMap(member => member.extrema ? [member.extrema] : []), range = ranges[0];
+
+  if (range && ranges.some(item => item.minimum !== range.minimum || item.maximum !== range.maximum)) return false;
+
+  if (result.denominator <= 2) return covering.every(member => sameIntegral(member.integral, result));
+
+  if (!range) return true;
+  const magnitude = Math.max(Math.abs(range.minimum), Math.abs(range.maximum));
+  const error = outward(2 * sumError(result.denominator, outward(result.denominator * magnitude)));
+
+  return covering.every(member => withinRoundoff(result.numerator, member.integral.numerator, error));
+}
+
 function validateOverlapResult(component: EventObservationComponent, proof: StoredOverlap): void {
   const resolution = reconcile(component, proof.reconciledFingerprint !== undefined), result = proof.result, live = resolution.result;
 
@@ -593,17 +673,13 @@ function validateOverlapResult(component: EventObservationComponent, proof: Stor
     const count = result.denominator;
     const covering = component.members.filter(member => member.integral.denominator === count);
 
-    // One or two observations have an order-independent original sum. For
-    // longer covering multisets aligned fingerprints establish identity even
-    // when different original summation orders changed the last bit.
     if (!Number.isFinite(result.numerator) || !Number.isSafeInteger(count) || count < resolution.minimum || count > resolution.maximum || result.exact !== undefined ||
-      count === resolution.maximum && resolution.maximumResult !== undefined && !agreesWithMaximum(resolution, result) ||
-      covering.length && (!covering.some(member => sameIntegral(member.integral, result)) ||
-        count <= 2 && covering.some(member => !sameIntegral(member.integral, result)) || !coveringFingerprintsAgree(component, proof, count)))
+      count === resolution.maximum && resolution.maximumResult !== undefined && agreesWithMaximum(resolution, result) === false ||
+      covering.length && (!coveringSumsAgree(covering, result) || !coveringFingerprintsAgree(component, proof, count)))
       throw new RangeError('Invalid native observation overlap evidence');
   }
 
-  if (live !== undefined && (live === null || result === null ? live !== result : !agreesWithMaximum(resolution, result))) throw new RangeError('Invalid native observation overlap evidence');
+  if (live !== undefined && (live === null || result === null ? live !== result : agreesWithMaximum(resolution, result) === false)) throw new RangeError('Invalid native observation overlap evidence');
 }
 
 /** Validate incoming associations against the actual contributor objects and
@@ -635,11 +711,11 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
       });
 
       if (wire.reconciledFingerprint !== undefined && (String(wire.reconciledFingerprint) !== wire.reconciledFingerprint || !/^observations-v2:[0-9a-f]{16}$/.test(wire.reconciledFingerprint))) throw new RangeError('Invalid native observation overlap evidence');
-      const proof: StoredOverlap = { family: wire.family, members, result: wire.result, reconciledFingerprint: wire.reconciledFingerprint };
+      const proof: StoredOverlap = { family: wire.family, members, result: wire.result, reconciledFingerprint: wire.reconciledFingerprint, associationFingerprint: wire.associationFingerprint };
       const broad = index.get(wire.family)?.get(members[0]?.activity), match = broad && proofSubset(broad, proof, positions.get(broad)!);
       const claimed = seen.get(wire.family) ?? new Set<ActivityInterface>();
 
-      if (!broad || !match || !members.some(member => member.fingerprint) || (members.length === 1 ? !members[0].bounds : members.some(member => member.bounds)) ||
+      if (!broad || !match || !members.some(member => member.fingerprint) || (members.length === 1 ? !members[0].bounds : !wire.associationFingerprint && members.some(member => member.bounds)) ||
         new Set(members.map(member => member.activity)).size !== members.length || members.some(member => claimed.has(member.activity)))
         throw new RangeError('Invalid native observation overlap association');
 
@@ -649,13 +725,18 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
 
       if (!matching(available, proof)) throw new RangeError('Invalid native observation overlap association');
 
+      if (proof.result !== null) requireJSONRecord(proof.result);
+
+      if (wire.associationFingerprint !== undefined && (String(wire.associationFingerprint) !== wire.associationFingerprint ||
+        wire.associationFingerprint !== associationFingerprint(proof))) throw new RangeError('Invalid native observation overlap evidence');
+
       if (members.length === 1 && (!proof.result || !sameIntegral(component.members[0].integral, proof.result))) throw new RangeError('Invalid native observation overlap evidence');
       validateOverlapResult(available, proof);
 
       if (component.members.some(member => !member.points)) {
-        const owners = new Map(component.members.map(member => [member.activity, member.owner]));
+        const owners = new Map(component.members.map(member => [member.activity, member]));
 
-        proofs.push({ ...proof, members: members.map(member => ({ ...member, owner: owners.get(member.activity) })),
+        proofs.push({ ...proof, members: members.map(member => ({ ...member, owner: owners.get(member.activity)?.owner, individual: member.bounds ? owners.get(member.activity)?.integral : undefined })),
           result: wire.result && { numerator: wire.result.numerator, denominator: wire.result.denominator } });
       }
     }
@@ -678,21 +759,27 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
     const established = matchingComponents(available, candidates);
     const associated = new Set(established.flatMap(group => group.proof.members.map(member => member.activity)));
 
-    // Keep an admitted subgroup even if a newly joined recording now makes
-    // its larger component unresolved. For a newly omitted individual, its
-    // observed extent can establish separation without retaining its readings.
-    for (const group of supportComponents(available, established, true)) {
-      const hasAssociation = group.members.some(member => associated.has(member.activity));
+    // Reconcile newly available contributors independently of established
+    // subgroups. Their own evidence survives even if the larger event is
+    // unresolved. Keep eligible bounds only where an earlier subgroup makes
+    // the distinction necessary after selection.
+    const unassociated = available.members.flatMap((member, index) => associated.has(member.activity) ? [] : [index]);
 
-      if (group.members.length > 1 && !hasAssociation) {
-        const { result, fingerprint } = reconcile(group, true);
+    if (!unassociated.length) continue;
 
-        if (result === undefined || !group.members.some(member => member.fingerprint) || group.members.every(member => current.get(member.activity)?.points)) continue;
-        proofs.push({ family: group.family, result, reconciledFingerprint: fingerprint, members: group.members.map(member => ({ activity: member.activity, basis: member.basis, fingerprint: member.fingerprint, owner: current.get(member.activity)?.owner })) });
+    for (const group of supportComponents(subset(available, unassociated), [], true, established.length > 0)) {
+      const omitted = group.members.filter(member => !current.get(member.activity)?.points);
+
+      if (!omitted.length) continue;
+      const { result, fingerprint } = reconcile(group, true);
+
+      if (group.members.length > 1 && result !== undefined && group.members.some(member => member.fingerprint)) {
+        proofs.push({ family: group.family, result, reconciledFingerprint: fingerprint, members: group.members.map(member => ({ activity: member.activity, basis: member.basis, fingerprint: member.fingerprint,
+          bounds: established.length && member.fingerprint ? member.observedBounds : undefined, individual: established.length && member.fingerprint && member.observedBounds ? member.integral : undefined, owner: current.get(member.activity)?.owner })) });
       } else if (established.length) {
-        for (const member of group.members) {
-          if (associated.has(member.activity) || current.get(member.activity)?.points || !member.fingerprint || !member.observedBounds) continue;
-          proofs.push({ family: group.family, result: member.integral, members: [{ activity: member.activity, basis: member.basis, fingerprint: member.fingerprint, bounds: member.observedBounds, owner: current.get(member.activity)?.owner }] });
+        for (const member of omitted) {
+          if (!member.fingerprint || !member.observedBounds) continue;
+          proofs.push({ family: group.family, result: member.integral, members: [{ activity: member.activity, basis: member.basis, fingerprint: member.fingerprint, bounds: member.observedBounds, individual: member.integral, owner: current.get(member.activity)?.owner }] });
         }
       }
     }
@@ -715,7 +802,7 @@ export function serializeObservationOverlaps(event: EventInterface, activities: 
   }
 
   const result = [...candidates].flatMap(([component, proofs]) => matchingComponents(component, proofs).flatMap(({ proof, indices: members }) => members.some(index => !component.members[index].points) ?
-    [{ family: proof.family, result: proof.result && { ...proof.result }, ...(proof.reconciledFingerprint && { reconciledFingerprint: proof.reconciledFingerprint }),
+    [{ family: proof.family, result: proof.result && { ...proof.result }, associationFingerprint: proof.associationFingerprint, ...(proof.reconciledFingerprint && { reconciledFingerprint: proof.reconciledFingerprint }),
       members: proof.members.map(member => ({ basis: member.basis, ...(member.fingerprint && { fingerprint: member.fingerprint }), ...(member.bounds && { bounds: { ...member.bounds } }), activity: indices.get(member.activity)! })) }] : []));
 
   return result.length ? result : undefined;

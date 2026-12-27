@@ -2,7 +2,7 @@ import { compareExactDecimals, exactDecimal, MAX_JSON_STREAM_VALUES, shiftRecord
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
 import { appliedDateWindow, copyAppliedDateWindow, recordingTimeline, validateAppliedDateWindow, type AppliedRecordingWindow } from './activity-recording-timeline';
-import { appliedAggregationBounds, pendingRecordingChanges, type ActivityCalculationStateJSON } from './activity-editing';
+import { appliedAggregationBounds, pendingRecordingChanges, recordGradeSummarySource, type ActivityCalculationStateJSON } from './activity-editing';
 import { activeRecordingDurationMs, activeRecordingSegments, appliedRecordingWindow, continuousCoverage, locatedTimerStops, readAppliedTimerSupport, retainedTimerEndpoints } from './active-recording-timeline';
 import { normalizeIntervals, representedRollingWindowCount, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { powerIntervals } from '../events/utilities/power-intervals';
@@ -855,27 +855,34 @@ function installAdmittedEvidence(activity: ActivityInterface, aggregations: read
   replace(activity, { ...prior, calculationEvidence: admittedEvidence(aggregations, witness), altitudeMeanSource: retained });
 }
 
-/** Make room for indispensable selected evidence without discarding a count
- * that is reproducible from the unchanged, retained original height profile. */
+/** Make room for indispensable selected evidence. A measured terrain proof
+ * can use its existing source association while all original inputs survive. */
 export function reserveSelectionEvidence(activity: ActivityInterface, retained: ReadonlySet<string>): void {
   const evidence = instructions.get(activity)?.calculationEvidence;
   const entries = aggregationEvidenceEntries(evidence);
 
   if (!entries || entries.length < MAX_NATIVE_AGGREGATIONS) return;
-  const proof = entries.find(generatedAltitudeEvidence);
+  const changed = pendingRecordingChanges(activity), streams = activity.getAllStreams();
 
-  if (!proof?.altitudeProfile || !matchesGeneratedField(activity, proof)) return;
+  const proof = entries.find(item => {
+    if (!generatedAltitudeEvidence(item) && generatedMeanPolicy(item) !== GRADE_SUMMARY_POLICY) return false;
 
-  if (proof.altitudeProfile !== 'unresolved') {
-    // Native admission already checked the original revision and its terms.
-    const changed = pendingRecordingChanges(activity), streams = activity.getAllStreams();
+    if (!matchesGeneratedField(activity, item)) return false;
 
-    if (proof.recordings.some(recording => changed.has(recording.type) || !retained.has(recording.type) ||
-      !streams.some(stream => stream.type === recording.type))) return;
+    // Native admission already checked the original revisions and terms.
+    return item.altitudeProfile === 'unresolved' || item.recordings.every(recording => !changed.has(recording.type) && retained.has(recording.type) &&
+      streams.some(stream => stream.type === recording.type));
+  });
+
+  if (!proof) return;
+  const remaining = entries.filter(item => item !== proof);
+
+  if (proof.altitudeProfile) {
+    installAdmittedEvidence(activity, remaining, evidence?.powerCapacityWitness, { altitudeProfile: proof.altitudeProfile, recordings: proof.recordings });
+  } else {
+    recordGradeSummarySource(activity, proof.recordings[0].type);
+    installAdmittedEvidence(activity, remaining, evidence?.powerCapacityWitness);
   }
-
-  installAdmittedEvidence(activity, entries.filter(item => item !== proof), evidence?.powerCapacityWitness,
-    { altitudeProfile: proof.altitudeProfile, recordings: proof.recordings });
 }
 
 /** Retire affected, previously admitted proof without revalidating its applied clock. */

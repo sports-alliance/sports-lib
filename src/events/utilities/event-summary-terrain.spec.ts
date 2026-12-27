@@ -871,3 +871,73 @@ it('keeps an existing count association when a full replacement would have no ro
   expect(() => activity.setCalculationEvidence({ aggregations: fullAltitudeEvidence() })).toThrow('Native aggregation evidence limit prevents preserving unresolved altitude support');
   expect(activity.toJSON()).toEqual(original);
 });
+
+
+it.each(['raw', 'smooth', 'competing'])('reserves an omitted measurement after saving reconstructible %s grade evidence', gradeSource => {
+  const source = leg(0);
+  source.removeStream('Temperature');
+  source.addStream(grade(12, 2000, 'Temperature'));
+
+  if (gradeSource !== 'smooth') source.addStream(grade(-6, 3000));
+
+  if (gradeSource !== 'raw') source.addStream(grade(-6, 1000, 'Grade Smooth'));
+  source.recalculate();
+  const document = source.toJSON(), evidence = fullAltitudeEvidence().slice(0, 1023);
+
+  if (!Array.isArray(document.streams)) throw new Error('Expected native streams');
+  const context = document.streams.find(stream => stream.role === 'source-context')?.sourceContext;
+
+  if (!context) throw new Error('Expected recording context');
+  context.calculationEvidence = { aggregations: evidence };
+  const all = new ActivityParsingOptions({ streams: { includeTypes: ['Grade', 'Grade Smooth', 'Temperature'] } });
+  const grades = new ActivityParsingOptions({ streams: { includeTypes: ['Grade', 'Grade Smooth'] } });
+  const full = EventImporterJSON.getActivityFromJSON(document, all);
+
+  if (!(full instanceof Activity)) throw new Error('Expected native activity');
+  expect(gradeProof(full)?.recordings[0].type).toBe(gradeSource === 'raw' ? 'Grade' : 'Grade Smooth');
+  const selected = EventImporterJSON.getActivityFromJSON(full.toJSON(), grades);
+  const peer = leg(10000);
+  peer.removeStream('Temperature');
+  peer.addStreams([grade(9, 3000), grade(24, 4000, 'Temperature')]);
+  peer.recalculate();
+
+  for (const candidate of [selected, EventImporterJSON.getActivityFromJSON(selected.toJSON(), grades)]) {
+    if (!(candidate instanceof Activity)) throw new Error('Expected native activity');
+    expect(candidate.getCalculationEvidence()?.aggregations).toHaveLength(1024);
+    expect(candidate.getCalculationEvidence()?.aggregations?.slice(0, 1023)).toEqual(full.getCalculationEvidence()?.aggregations?.slice(0, 1023));
+    expect(gradeProof(candidate)).toBeUndefined();
+    expect(eventFor([candidate, peer]).getStat(DataGradeAvg.type)?.getValue()).toBe(gradeSource === 'raw' ? 1.5 : 5.25);
+    expect(eventFor([candidate, peer]).getStat('Average Temperature')?.getValue()).toBe(20);
+    const before = candidate.toJSON();
+    expect(() => candidate.editAndRecalculate(() => {
+      candidate.removeStream(gradeSource === 'raw' ? 'Grade' : 'Grade Smooth');
+      throw new Error('rollback');
+    })).toThrow('rollback');
+    expect(candidate.toJSON()).toEqual(before);
+    expect(() => EventImporterJSON.getActivityFromJSON(before, selection)).toThrow('Native aggregation evidence limit prevents preserving selected measurement support');
+    expect(candidate.toJSON()).toEqual(before);
+  }
+});
+
+
+it('does not release an unavailable historical grade proof to admit another omitted recording', () => {
+  const source = leg(0);
+  source.removeStream('Temperature');
+  source.addStreams([grade(-6, 3000), grade(12, 2000, 'Temperature')]);
+  source.recalculate();
+  const document = source.toJSON();
+
+  if (!Array.isArray(document.streams)) throw new Error('Expected native streams');
+  const context = document.streams.find(stream => stream.role === 'source-context')?.sourceContext;
+
+  if (!context) throw new Error('Expected recording context');
+  context.calculationEvidence = { aggregations: fullAltitudeEvidence().slice(0, 1023) };
+  document.stats[DataGradeAvg.type] = -9;
+  const retained = EventImporterJSON.getActivityFromJSON(document, new ActivityParsingOptions({ streams: { includeTypes: ['Grade', 'Grade Smooth', 'Temperature'] } }));
+
+  if (!(retained instanceof Activity)) throw new Error('Expected native activity');
+  expect(gradeProof(retained)?.validity).toBe('unavailable');
+  const saved = retained.toJSON();
+  expect(() => EventImporterJSON.getActivityFromJSON(saved, new ActivityParsingOptions({ streams: { includeTypes: ['Grade', 'Grade Smooth'] } }))).toThrow('Native aggregation evidence limit prevents preserving selected measurement support');
+  expect(retained.toJSON()).toEqual(saved);
+});

@@ -17,6 +17,8 @@ import { Event } from '../event';
 import type { EventInterface } from '../event.interface';
 import { FileType } from '../adapters/file-type.enum';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { EventImporterGPX } from '../adapters/importers/gpx/importer.gpx';
+import { DOMParser } from '@xmldom/xmldom';
 import { EventUtilities } from './event.utilities';
 import { Stream } from '../../streams/stream';
 import { addGeneratedStat, isGeneratedStat } from '../../stats/generated-stat-ownership';
@@ -271,7 +273,7 @@ it.each([-1, 0, 1])('preserves fractional leg boundaries across a %s ns gap at a
   }
 });
 
-it('does not place a retained generated clock on a pending changed activity window', () => {
+it.each([8000, 5000, 4000])('does not place a retained generated clock on a pending activity ending at %s ms', requestedEnd => {
   const first = clockLeg(0, 10000, [10, 10, 10, 0, 10]);
   const second = clockLeg(5000, 15000, [10, 10, 10, 0, 10]);
 
@@ -283,11 +285,69 @@ it('does not place a retained generated clock on a pending changed activity wind
   expect(clockValues(event)).toEqual([15, 15, 15, 0, 15]);
   const independent = new DataPause(0);
   event.addStat(independent);
-  first.endDate.setTime(8000);
+  first.endDate.setTime(requestedEnd);
   EventUtilities.reGenerateStatsForEvent(event);
   expect(clockValues(event)).toEqual([undefined, undefined, undefined, 0, undefined]);
   expect(event.getPause()).toBe(independent);
   first.endDate.setTime(10000);
   EventUtilities.reGenerateStatsForEvent(event);
   expect(clockValues(event)).toEqual([15, 15, 15, 0, 15]);
+});
+
+
+it.each([true, false])('combines explicit GPX timer stops across concurrent legs (%s segmented)', async segmented => {
+  const point = (seconds: number) => `<trkpt lat="0" lon="0"><time>${new Date(seconds * 1000).toISOString()}</time></trkpt>`;
+  const event = await EventImporterGPX.getFromString(`<gpx version="1.1" creator="Synthetic"><trk><type>running</type><trkseg>${point(0)}${point(1)}${segmented ? '</trkseg><trkseg>' : ''}${point(19)}${point(20)}</trkseg></trk><trk><type>running</type><trkseg>${point(4)}${point(6)}</trkseg></trk></gpx>`, DOMParser);
+  const first = event.getFirstActivity();
+  first.setAllEvents([new DataStopEvent(8), new DataStartEvent(12)]);
+  const selected = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+
+  for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON(), selected)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getTimer()?.getValue()).toBe(16);
+    expect(candidate.getStat(DataElapsedTime.type)?.getValue()).toBe(20);
+  }
+
+  first.setAllEvents([new DataStopEvent(0)]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getTimer()?.getValue()).toBe(2);
+  const before = event.toJSON();
+  expect(() => first.editAndRecalculate!(() => {
+    first.setAllEvents([]);
+    throw new Error('cancel');
+  })).toThrow('cancel');
+  expect(event.toJSON()).toEqual(before);
+  first.editAndRecalculate!(() => first.setAllEvents([]));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getTimer()?.getValue()).toBe(20);
+});
+
+it.each([DataDuration, DataPause])('withholds invalid disjoint %p totals while retaining independent event authority', Clock => {
+  const event = new Event('Synthetic', new Date(0), new Date(30000), FileType.FIT);
+  const first = clockLeg(0, 10000, [10, 10, 10, 0, 10]);
+  const second = clockLeg(20000, 30000, [10, 10, 10, 0, 10]);
+  first.addStat(new Clock(-3));
+  event.addActivities([first, second]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(Clock.type)).toBeUndefined();
+  expect(event.getTimer()?.getValue()).toBe(20);
+  const owned = new Clock(0);
+  event.addStat(owned);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(Clock.type)).toBe(owned);
+});
+
+it('withholds generated clocks when a leg cannot be placed on the event timeline', () => {
+  const event = new Event('Synthetic', new Date(0), new Date(15000), FileType.FIT);
+  const first = clockLeg(0, 10000, [10, 10, 10, 0, 10]);
+  const second = clockLeg(5000, 15000, [10, 10, 10, 0, 10]);
+  event.addActivities([first, second]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getTimer()?.getValue()).toBe(15);
+  first.endDate.setTime(-1);
+  const owned = new DataTimerTime(0);
+  event.addStat(owned);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([0, undefined, undefined, undefined, undefined]);
+  expect(event.getTimer()).toBe(owned);
 });

@@ -37,10 +37,14 @@ function placeWindow(offset: ExactDecimal, window: RecordingWindow): ExactWindow
   return { start: addExact(offset, exactDecimal(window.start)), end: addExact(offset, exactDecimal(window.end)) };
 }
 
+function validEventLegDates(activity: ActivityInterface): boolean {
+  return Number.isFinite(+activity.startDate) && Number.isFinite(+activity.endDate) && +activity.endDate >= +activity.startDate;
+}
+
 /** Put only intersecting positive-length leg windows into components. Integer
  * Date origins are shifted before adding any fractional native offsets. */
 export function overlappingEventLegs(activities: readonly ActivityInterface[]): EventLegClock[][] {
-  const dated = activities.filter(activity => Number.isFinite(+activity.startDate) && Number.isFinite(+activity.endDate) && +activity.endDate >= +activity.startDate)
+  const dated = activities.filter(validEventLegDates)
     .sort((left, right) => +left.startDate - +right.startDate);
 
   let latestEnd = -Infinity, possible = false;
@@ -116,11 +120,10 @@ interface PlacedLeg extends EventLegClock {
   historical?: readonly { type: string }[];
 }
 
-function prepareLeg(leg: EventLegClock, values: ClockValues): PlacedLeg {
+function prepareLeg(leg: EventLegClock, values: ClockValues, pending: ReturnType<typeof pendingAggregationSupport>): PlacedLeg {
   const { activity, clock, offset, elapsed } = leg;
   const active = activeRecordingSegments(activity, clock);
   const activeDuration = activeRecordingDurationMs(active, true), elapsedDuration = subtract(elapsed.end, elapsed.start);
-  const pending = pendingAggregationSupport(activity);
   const history = timingReconstructionToJSON(activity);
 
   return { ...leg, values, active: active.map(window => placeWindow(offset, window)), activeSeconds: seconds(activeDuration), elapsedSeconds: seconds(elapsedDuration),
@@ -150,6 +153,11 @@ function placedClock(leg: PlacedLeg, field: Exclude<ClockField, 'pause'>): Exact
 
   const dateOwned = leg.dateOwned.includes(timingTypes[field]);
   const reconstructed = field !== 'moving' && leg.reconstructed && isGeneratedStat(leg.activity, timingTypes[field]);
+
+  // A directly elapsed GPX timer supplies an elapsed compatibility value.
+  // Located stops can establish its actual active support independently.
+  if (field === 'timer' && dateOwned)
+    return eligibleLegClock(leg, field, false) && fileActiveDuration.get(leg.activity) !== null ? leg.active : undefined;
 
   if (field === 'elapsed' || dateOwned || field === 'duration' && !reconstructed && value === leg.elapsedSeconds) {
     if (field === 'duration' && !dateOwned && leg.pendingActive && isGeneratedStat(leg.activity, DataDuration.type)) return;
@@ -192,31 +200,44 @@ export function completeNonnegativeTotal(values: readonly unknown[]): number | u
   return Number.isFinite(total) ? total : undefined;
 }
 
-function finiteTotal(values: readonly (number | undefined)[]): number | undefined {
-  return values.every((value): value is number => Number.isFinite(value)) ? values.reduce((sum, value) => sum + value, 0) : undefined;
-}
-
 /** Retain the established independent scalar totals for disjoint legs. For an
  * intersecting component each field must have its own located contribution. */
 export function eventClockSummary(activities: readonly ActivityInterface[]): ClockValues {
+  if (activities.some(activity => !validEventLegDates(activity))) return { duration: undefined, timer: undefined, elapsed: undefined, pause: undefined, moving: undefined };
+
   const values = activities.map(activity => ({ duration: activity.getDuration()?.getValue(), timer: activity.getStat<number>(DataTimerTime.type)?.getValue(),
     elapsed: activity.getStat<number>(DataElapsedTime.type)?.getValue(), pause: activity.getPause()?.getValue(), moving: activity.getStat<number>(DataMovingTime.type)?.getValue() }));
 
   const durations = values.map(value => value.duration), moving = values.map(value => value.moving);
 
-  const totals: ClockValues = { duration: finiteTotal(durations), timer: completeNonnegativeTotal(values.map(value => value.timer)),
-    elapsed: completeNonnegativeTotal(values.map(value => value.elapsed)), pause: finiteTotal(values.map(value => value.pause)),
-    moving: activities.length && durations.every(value => Number.isFinite(value)) && moving.every(value => value !== undefined && value >= 0) ? finiteTotal(moving) : undefined };
+  const totals: ClockValues = { duration: completeNonnegativeTotal(durations), timer: completeNonnegativeTotal(values.map(value => value.timer)),
+    elapsed: completeNonnegativeTotal(values.map(value => value.elapsed)), pause: completeNonnegativeTotal(values.map(value => value.pause)),
+    moving: durations.every(value => Number.isFinite(value)) ? completeNonnegativeTotal(moving) : undefined };
+
+  const pending = activities.map(activity => pendingAggregationSupport(activity));
+  // SAFETY: timingTypes is the fixed private object declaring exactly the ClockField keys.
+  const fields = Object.keys(timingTypes) as ClockField[];
+
+  for (const [index, activity] of activities.entries()) {
+    if (!pending[index].clock) continue;
+
+    for (const field of fields) if (isGeneratedStat(activity, timingTypes[field])) totals[field] = undefined;
+  }
 
   const groups = overlappingEventLegs(activities);
 
   if (!groups.length) return totals;
-  const byActivity = new Map(activities.map((activity, index) => [activity, values[index]]));
-  const overlapping = new Set(groups.flatMap(group => group.map(leg => leg.activity)));
-  const placed = groups.map(group => group.map(leg => prepareLeg(leg, byActivity.get(leg.activity)!)));
 
-  // SAFETY: timingTypes is the fixed private object declaring exactly the ClockField keys.
-  for (const field of Object.keys(timingTypes) as ClockField[]) {
+  const byActivity = new Map(activities.map((activity, index) => [activity, { values: values[index], pending: pending[index] }]));
+  const overlapping = new Set(groups.flatMap(group => group.map(leg => leg.activity)));
+
+  const placed = groups.map(group => group.map(leg => {
+    const child = byActivity.get(leg.activity)!;
+
+    return prepareLeg(leg, child.values, child.pending);
+  }));
+
+  for (const field of fields) {
     if (totals[field] === undefined) continue;
     let total = zero;
     let valid = true;

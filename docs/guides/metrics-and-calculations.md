@@ -244,7 +244,10 @@ existing scalar totals. Intersecting recordings contribute the union of their lo
 precise relative native timestamps. A timer or moving total that agrees with the complete located active duration contributes
 those intervals, and a genuine empty contribution adds zero. Duration uses its established elapsed or active support. A
 known reconstructed or elapsed-derived generated clock uses its native associated boundaries, including fractional offsets.
-Pause time within an intersecting component measures its elapsed union minus its active union. A missing, contradictory or
+A generated elapsed-date timer uses explicit located stops when combining active time across intersecting legs, while
+its duration and elapsed summaries keep their elapsed-clock meaning. A pending changed Date boundary prevents reuse of
+the affected generated child clocks even when its revised window is touching or disjoint. A leg without valid Date bounds
+cannot establish its location within the combined clock. Pause time within an intersecting component measures its elapsed union minus its active union. A missing, contradictory or
 unlocated member makes the corresponding generated combined field unavailable. A neighboring representable scalar can
 agree with located timer duration without rounding the original interval boundaries. Literal gaps between disjoint activity
 windows do not become pause time. Event bounds cover the earliest start and latest end of all legs. A generated multisport

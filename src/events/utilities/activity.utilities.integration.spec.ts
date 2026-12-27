@@ -28,6 +28,10 @@ import { DataSwimPaceMax } from '../../data/data.swim-pace-max';
 import { DataSwimPaceMin } from '../../data/data.swim-pace-min';
 import { DataTemperatureMin } from '../../data/data.temperature-min';
 import { DataAltitudeAvg } from '../../data/data.altitude-avg';
+import { DataAltitude } from '../../data/data.altitude';
+import { recordingTimeline } from '../../activities/activity-recording-timeline';
+import { activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { isNativeStream } from '../../streams/stream-views';
 import { DataGradeAdjustedPace } from '../../data/data.grade-adjusted-pace';
 import { DataJumpEvent } from '../../data/data.jump-event';
 import { DataDuration } from '../../data/data.duration';
@@ -352,30 +356,50 @@ describe('ActivityUtilities summary aggregation integration', () => {
       a1.addStream(new Stream(DataNumberOfSatellites.type, [8, 9, 10]));
       ActivityUtilities.generateMissingStreamsAndStatsForActivity(a1);
 
-      const a2 = new Activity(new Date(0), new Date(10_000), ActivityTypes.Running, new Creator('test'));
-      a2.addStream(new Stream(DataEVPE.type, [3.5, 4.2, 4.8]));
-      a2.addStream(new Stream(DataEHPE.type, [2.8, 3.2, 3.8]));
-      a2.addStream(new Stream(DataSatellite5BestSNR.type, [33, 34, 35]));
-      a2.addStream(new Stream(DataNumberOfSatellites.type, [10, 11, 12]));
-      ActivityUtilities.generateMissingStreamsAndStatsForActivity(a2);
+      const secondActivity = (start: number) => {
+        const activity = new Activity(new Date(start), new Date(start + 10_000), ActivityTypes.Running, new Creator('test'));
 
-      const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
+        activity.addStream(new Stream(DataEVPE.type, [3.5, 4.2, 4.8]));
+        activity.addStream(new Stream(DataEHPE.type, [2.8, 3.2, 3.8]));
+        activity.addStream(new Stream(DataSatellite5BestSNR.type, [33, 34, 35]));
+        activity.addStream(new Stream(DataNumberOfSatellites.type, [10, 11, 12]));
+        ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+
+        return activity;
+      };
+
+      const a2 = secondActivity(0), disjoint = secondActivity(15_000);
+      const fields = [DataEVPEAvg.type, DataEHPEAvg.type, DataSatellite5BestSNRAvg.type, DataNumberOfSatellitesAvg.type];
+      const state = (activity: Activity) => fields.map(type => ({ mean: getStatValue(activity, type), count: activity.getCalculationEvidence()?.aggregations?.find(item => item.family === type)?.denominator }));
+      const firstState = state(a1), secondState = state(a2);
+
+      expect(firstState.map(item => item.count)).toEqual([3, 3, 3, 3]);
+      expect(secondState.map(item => item.count)).toEqual([3, 3, 3, 3]);
+      const conflict = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
+      const stats = ActivityUtilities.getSummaryStatsForActivities([a1, disjoint]);
       const getSummary = (type: string) => stats.find(s => s.getType() === type);
 
-      expect(getSummary(DataEVPEMin.type)?.getValue()).toBe(Math.min(4.0, 3.5));
-      expect(getSummary(DataEVPEMax.type)?.getValue()).toBe(Math.max(5.0, 4.8));
+      for (const summary of [conflict, stats]) {
+        const value = (type: string) => summary.find(stat => stat.getType() === type)?.getValue();
+
+        expect(value(DataEVPEMin.type)).toBe(Math.min(4.0, 3.5));
+        expect(value(DataEVPEMax.type)).toBe(Math.max(5.0, 4.8));
+        expect(value(DataEHPEMin.type)).toBe(Math.min(3.0, 2.8));
+        expect(value(DataEHPEMax.type)).toBe(Math.max(4.2, 3.8));
+        expect(value(DataSatellite5BestSNRMin.type)).toBe(Math.min(30, 33));
+        expect(value(DataSatellite5BestSNRMax.type)).toBe(Math.max(32, 35));
+        expect(value(DataNumberOfSatellitesMin.type)).toBe(Math.min(8, 10));
+        expect(value(DataNumberOfSatellitesMax.type)).toBe(Math.max(10, 12));
+      }
+
+      for (const type of fields) expect(conflict.find(stat => stat.getType() === type)).toBeUndefined();
       expect(getSummary(DataEVPEAvg.type)?.getValue()).toBeCloseTo((4.5 + 4.1666666667) / 2, 10);
-      expect(getSummary(DataEHPEMin.type)?.getValue()).toBe(Math.min(3.0, 2.8));
-      expect(getSummary(DataEHPEMax.type)?.getValue()).toBe(Math.max(4.2, 3.8));
       expect(getSummary(DataEHPEAvg.type)?.getValue()).toBeCloseTo((3.6 + 3.2666666667) / 2, 10);
-
-      expect(getSummary(DataSatellite5BestSNRMin.type)?.getValue()).toBe(Math.min(30, 33));
-      expect(getSummary(DataSatellite5BestSNRMax.type)?.getValue()).toBe(Math.max(32, 35));
       expect(getSummary(DataSatellite5BestSNRAvg.type)?.getValue()).toBeCloseTo((31 + 34) / 2, 10);
-
-      expect(getSummary(DataNumberOfSatellitesMin.type)?.getValue()).toBe(Math.min(8, 10));
-      expect(getSummary(DataNumberOfSatellitesMax.type)?.getValue()).toBe(Math.max(10, 12));
       expect(getSummary(DataNumberOfSatellitesAvg.type)?.getValue()).toBeCloseTo((9 + 11) / 2, 10);
+      expect(state(a1)).toEqual(firstState);
+      expect(state(a2)).toEqual(secondState);
+      expect(state(disjoint)).toEqual(secondState);
     });
 
     it('aggregates Vertical Speed min/max across activities', async () => {
@@ -572,12 +596,45 @@ describe('ActivityUtilities summary aggregation integration', () => {
       const a1 = await loadActivity('../../specs/fixtures/runs/fit/6782987395.fit');
       const a2 = await loadActivity('../../specs/fixtures/runs/fit/6916728382.fit');
 
-      const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-      const avg = stats.find(s => s.getType() === DataAltitudeAvg.type) as DataAltitudeAvg;
+      const countEligibleHeights = (activity: typeof a1): number => {
+        const heights = activity.getStream(DataAltitude.type), bounds = recordingTimeline(activity);
 
-      expect(avg).toBeDefined();
-      const expectedAvg = (getStatValue(a1, DataAltitudeAvg.type) + getStatValue(a2, DataAltitudeAvg.type)) / 2;
-      expect(avg.getValue()).toBe(expectedAvg);
+        if (!isNativeStream(heights)) throw new Error('Expected native altitude observations');
+        // Independently count the selected elapsed-second positions in each
+        // active run. An interior stop has no forward observation ownership.
+        const sections = activeRecordingSegments(activity);
+        const terminal = Math.min(bounds.end, heights.getNativeTimingEvidence()?.activityBounds?.end ?? Infinity);
+
+        const eligible = heights.getSamples().filter(sample => sample.validity === 'valid' && Number.isFinite(sample.value) &&
+          (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited'));
+
+        return sections.reduce((total, section) => {
+          const positions = new Set(eligible.flatMap(sample => sample.time >= section.start && (sample.time < section.end || sample.time === terminal && section.end === terminal) ?
+            [Math.round((sample.time - bounds.start) / 1000)] : []));
+
+          return total + positions.size;
+        }, 0);
+      };
+
+      const [count1, count2] = [a1, a2].map(countEligibleHeights);
+      const [mean1, mean2] = [a1, a2].map(activity => getStatValue(activity, DataAltitudeAvg.type));
+      const expectedAvg = (mean1 * count1 + mean2 * count2) / (count1 + count2);
+
+      expect(count1).toBeGreaterThan(0);
+      expect(count2).toBeGreaterThan(0);
+      expect(count1).not.toBe(count2);
+      expect(expectedAvg).not.toBe((mean1 + mean2) / 2);
+
+      for (const activities of [[a1, a2], [a2, a1]]) {
+        const stats = ActivityUtilities.getSummaryStatsForActivities(activities);
+        const avg = stats.find(s => s.getType() === DataAltitudeAvg.type);
+
+        expect(avg).toBeDefined();
+        expect(avg?.getValue()).toBe(expectedAvg);
+      }
+
+      expect(getStatValue(a1, DataAltitudeAvg.type)).toBe(mean1);
+      expect(getStatValue(a2, DataAltitudeAvg.type)).toBe(mean2);
     });
   });
 

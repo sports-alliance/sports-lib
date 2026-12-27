@@ -131,11 +131,37 @@ describe('ActivityUtilities', () => {
     };
 
     describe('Sum Aggregations', () => {
-      it('should sum Moving Time', () => {
+      it('withholds a combined Moving Time when an overlapping leg exceeds its complete window', () => {
         const a1 = createMockActivity({ [DataMovingTime.type]: new DataMovingTime(100) });
         const a2 = createMockActivity({ [DataMovingTime.type]: new DataMovingTime(200) });
         const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
+
+        expect(stats.find(s => s.getType() === DataMovingTime.type)).toBeUndefined();
+        expect(a1.getStat(DataMovingTime.type)?.getValue()).toBe(100);
+        expect(a2.getStat(DataMovingTime.type)?.getValue()).toBe(200);
+      });
+
+      it('counts a completely overlapping moving window only once', () => {
+        const a1 = createMockActivity({ [DataMovingTime.type]: new DataMovingTime(100) });
+        const a2 = createMockActivity({ [DataMovingTime.type]: new DataMovingTime(100) });
+        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
+
+        expect(getSummaryValue(stats, DataMovingTime.type)).toBe(100);
+        expect(a1.getStat(DataMovingTime.type)?.getValue()).toBe(100);
+        expect(a2.getStat(DataMovingTime.type)?.getValue()).toBe(100);
+      });
+
+      it('should sum Moving Time across separate complete windows', () => {
+        const a1 = createMockActivity({ [DataMovingTime.type]: new DataMovingTime(100) });
+        const a2 = createMockActivity({ [DataMovingTime.type]: new DataMovingTime(200), [DataDuration.type]: new DataDuration(200) });
+
+        a2.startDate = new Date(100000);
+        a2.endDate = new Date(300000);
+        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
+
         expect((stats.find(s => s.getType() === DataMovingTime.type) as DataMovingTime).getValue()).toBe(300);
+        expect(a1.getStat(DataMovingTime.type)?.getValue()).toBe(100);
+        expect(a2.getStat(DataMovingTime.type)?.getValue()).toBe(200);
       });
 
       it('should sum Total Grit', () => {

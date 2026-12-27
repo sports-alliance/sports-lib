@@ -23,12 +23,14 @@ import { ActivityTypesHelper } from './activity.types';
 import { activitySummaryStats, activitySummaryStatSource, normalizeStrokeRateStats } from './activity.metric-semantics';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataHeartRateAvg } from '../data/data.heart-rate-avg';
+import { DataGradeAvg } from '../data/data.grade-avg';
 import { generatedStrokeRateSource, isGeneratedStat } from '../stats/generated-stat-ownership';
 import type { DataPowerCurvePoint } from '../data/data.power-curve';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 import { rangesWithinRecordingSupport } from '../events/utilities/native-measurement-support';
-import { NATIVE_MEAN_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, nativeObservationAggregation } from '../events/utilities/stream-summary-policies';
+import { GRADE_SUMMARY_POLICY, NATIVE_MEAN_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, nativeObservationAggregation } from '../events/utilities/stream-summary-policies';
 import { validHorizontalSpeed } from '../stats/speed-derived-stats';
+import { gradeSummaryRecording } from '../events/utilities/native-terrain-overlap';
 import type { ExactShortPowerAnchors } from '../events/utilities/power-capacity-proof';
 import { validRange, requireRecordingRevision } from './activity-evidence-validation';
 import { calculatePowerCapacityWitness, copyWitness, nativePowerCapacityCurve, replaceCapacityCurve, validateWitnessAssociation, type NativePowerCapacityWitness } from './activity-power-capacity-evidence';
@@ -155,12 +157,16 @@ export function restoreConfirmedPaceExclusions(activity: ActivityInterface, rang
   replace(activity, { ...instructions.get(activity), confirmedPaceExclusions: copy, confirmedPaceExclusionWindow: copy.length ? copyAppliedDateWindow(window) : undefined });
 }
 
+export function nativeAggregationSources(family: string): readonly string[] {
+  if (family === DataPowerAvg.type || family === DataPowerNormalized.type) return [DataPower.type];
+
+  if (family === DataHeartRateAvg.type) return [DataHeartRate.type];
+
+  return NATIVE_MEAN_SUMMARY_POLICIES.find(policy => policy.avg?.target.type === family)?.sourceTypes ?? [];
+}
+
 export function nativeAggregationSource(family: string): string | undefined {
-  if (family === DataPowerAvg.type || family === DataPowerNormalized.type) return DataPower.type;
-
-  if (family === DataHeartRateAvg.type) return DataHeartRate.type;
-
-  return NATIVE_MEAN_SUMMARY_POLICIES.find(policy => policy.avg?.target.type === family)?.sourceTypes[0];
+  return nativeAggregationSources(family)[0];
 }
 
 function validCalculatedAggregation(item: NativeAggregationEvidence): boolean {
@@ -174,12 +180,12 @@ function generatedNativeAggregation(item: NativeAggregationEvidence): boolean {
 /** Unavailable calculated measurements retain their source association for
  * semantic normalization, without claiming a positive weighting. */
 function ownedNativeAggregation(item: NativeAggregationEvidence): boolean {
-  const source = nativeAggregationSource(item.family);
+  const sources = nativeAggregationSources(item.family);
 
   const unavailable = item.validity === 'unavailable' && item.numerator === null && item.denominator === null && item.support === undefined && item.exact === undefined;
 
-  return !!source && item.provenance === 'calculated' && (item.validity === 'valid' || unavailable) && item.recordings.length === 1 &&
-    (item.recordings[0].type === source || item.family === DataStrokeRateAvg.type && item.recordings[0].type === DataCadence.type);
+  return sources.length > 0 && item.provenance === 'calculated' && (item.validity === 'valid' || unavailable) && item.recordings.length === 1 &&
+    (sources.includes(item.recordings[0].type) || item.family === DataStrokeRateAvg.type && item.recordings[0].type === DataCadence.type);
 }
 
 function generatedPowerAggregation(item: NativeAggregationEvidence): boolean {
@@ -199,6 +205,8 @@ function nativeMeanLabel(policy: NonNullable<ReturnType<typeof generatedMeanPoli
 
   if (policy.eventObservation) return 'observation';
 
+  if (policy === GRADE_SUMMARY_POLICY) return 'grade';
+
   if (SPEED_SUMMARY_POLICIES.includes(policy)) return 'speed';
 
   return 'rate';
@@ -206,6 +214,12 @@ function nativeMeanLabel(policy: NonNullable<ReturnType<typeof generatedMeanPoli
 
 function generatedHeartRateAggregation(item: NativeAggregationEvidence): boolean {
   return validCalculatedAggregation(item) && item.family === DataHeartRateAvg.type;
+}
+
+/** Retain the proven source even if selection detached the preferred grade stream. */
+export function gradeMeanRecording(activity: ActivityInterface): string | undefined {
+  return isGeneratedStat(activity, DataGradeAvg.type) ? aggregationEvidenceEntries(instructions.get(activity)?.calculationEvidence)?.find(item =>
+    item.family === DataGradeAvg.type && ownedNativeAggregation(item))?.recordings[0]?.type : undefined;
 }
 
 /** A canonical stroke-rate mean can still be owned by an original cadence recording. */
@@ -247,10 +261,10 @@ export function generatedAggregationRecordings(evidence?: ActivityCalculationEvi
 
   for (const item of aggregationEvidenceEntries(evidence) ?? []) {
     if (generatedNativeAggregation(item)) {
-      const source = item.family === DataStrokeRateAvg.type && Array.isArray(item.recordings) && item.recordings[0]?.type === DataCadence.type ?
-        DataCadence.type : nativeAggregationSource(item.family)!;
+      const recordings = item.family === DataStrokeRateAvg.type && Array.isArray(item.recordings) && item.recordings[0]?.type === DataCadence.type ?
+        [DataCadence.type] : nativeAggregationSources(item.family);
 
-      sources.add(source);
+      for (const source of recordings) sources.add(source);
     }
   }
 
@@ -359,6 +373,9 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
     const stream = activity.getAllStreams().find(stream => stream.type === item.recordings[0].type);
 
     if (!stream) continue;
+
+    if (policy === GRADE_SUMMARY_POLICY && gradeSummaryRecording(activity.getAllStreams()) !== stream)
+      throw new RangeError('Conflicting native grade mean source');
     let summary;
 
     if (isNativeStream(stream) && policy.eventObservation) {
@@ -452,7 +469,7 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
     const invalidObservationMean = !!meanPolicy.eventObservation && meanPolicy.avg?.isValueValid?.(numerator! / denominator!) === false;
 
     if (!weights.includes(weighting) || invalidObservationMean || meanPolicy.avg?.isValueValid?.(0) === false && !positive || SPEED_SUMMARY_POLICIES.includes(meanPolicy) && numerator! < 0 || weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES ||
-      recordings.length !== 1 || source !== meanPolicy.sourceTypes[0] && !canonicalStrokeSource || support !== undefined)
+      recordings.length !== 1 || !meanPolicy.sourceTypes.includes(source) && !canonicalStrokeSource || support !== undefined)
       throw new RangeError(`Invalid native ${nativeMeanLabel(meanPolicy)} aggregation support`);
   }
 
@@ -675,7 +692,9 @@ export function invalidateCalculationEvidence(activity: ActivityInterface, affec
   if (!evidence) return;
 
   const aggregations = aggregationEvidenceEntries(evidence)?.filter(item => {
-    if (item.provenance === 'calculated' && nativeMeanPolicy(item.family)?.eventObservation && retainedSummaries?.get(item.family) === item.recordings[0]?.type) return true;
+    const policy = nativeMeanPolicy(item.family);
+
+    if (item.provenance === 'calculated' && (policy?.eventObservation || policy === GRADE_SUMMARY_POLICY) && retainedSummaries?.get(item.family) === item.recordings[0]?.type) return true;
 
     if (item.provenance === 'calculated' && item.family === DataStrokeRateAvg.type) {
       if (retainedStrokeMean && !timingChanged) return true;

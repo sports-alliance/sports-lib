@@ -91,13 +91,18 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
   return { stream, supported: samples.length > 0 };
 }
 
+/** The activity and lap grade summary use the same preferred recording. */
+export function gradeSummaryRecording(streams: readonly StreamInterface[]): StreamInterface | undefined {
+  return streams.find(stream => stream.type === DataGradeSmooth.type) ?? streams.find(stream => stream.type === DataGrade.type);
+}
+
 /** Resolve native terrain summaries once from the same interval ownership as
  * their generation. Each lap then clips these intervals to its exact bounds. */
 export function nativeTerrainTimings(activity: ActivityInterface, { active, adjustedActive }: {
   active?: readonly RecordingWindow[]; adjustedActive?: readonly RecordingWindow[];
 } = {}): Map<string, NativeMeasurementTiming> {
   const streams = activity.getAllStreams(), timings = new Map<string, NativeMeasurementTiming>();
-  const grade = streams.find(stream => stream.type === DataGradeSmooth.type) ?? streams.find(stream => stream.type === DataGrade.type);
+  const grade = gradeSummaryRecording(streams);
   const adjusted = streams.find(stream => stream.type === DataGradeAdjustedSpeed.type);
 
   if (grade && hasNativeRecording(grade)) timings.set(grade.type, streamMeasurementTiming(activity, grade, active));

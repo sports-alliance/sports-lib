@@ -31,7 +31,9 @@ import { eventAggregationEstimate } from './tss/scoring-duration';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { isNativeStream, hasNativeRecording } from '../../streams/stream-views';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
-import { ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVATION_SUMMARY_POLICIES, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, STREAM_SUMMARY_FAMILY_POLICIES, nativeObservationAggregation, streamSummaryTargets } from './stream-summary-policies';
+import { ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVATION_SUMMARY_POLICIES, GRADE_SUMMARY_POLICY, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, STREAM_SUMMARY_FAMILY_POLICIES, nativeObservationAggregation, streamSummaryTargets } from './stream-summary-policies';
+
+import { gradeSummaryRecording } from './native-terrain-overlap';
 
 interface MeanRecordingClock {
   active: readonly RecordingWindow[];
@@ -52,6 +54,7 @@ interface MeasurementFamily {
   pendingSupport: 'heartRate' | 'observations' | 'points' | 'mean';
   preferCounts?: boolean;
   group?: (activity: ActivityInterface) => string | undefined;
+  recording?: (activity: ActivityInterface) => string | undefined;
   read: (activity: ActivityInterface, sourceFamily: string, clock?: MeanRecordingClock, prepared?: Map<string, NativeMeasurementTiming>) => NativeMeanIntegral | null | undefined;
 }
 
@@ -80,7 +83,7 @@ function measurementStream(activity: ActivityInterface, type: string, allowGrid 
 
 export function recordNativeMeanEvidence(activity: ActivityInterface, summaries: ReadonlyMap<string, { aggregation?: NativeMeanIntegral }>): void {
   for (const policy of NATIVE_MEAN_SUMMARY_POLICIES) {
-    const source = policy.sourceTypes[0], stat = policy.avg!.target.type;
+    const source = policy.sourceTypes.find(type => summaries.has(type)) ?? policy.sourceTypes[0], stat = policy.avg!.target.type;
 
     if (!isGeneratedStat(activity, stat) || generatedStatOwnership(activity)?.get(stat)?.method) {
       storeGeneratedAggregation(activity, stat);
@@ -416,6 +419,35 @@ function speedFamily(policy: SummaryPolicy): MeasurementFamily {
     } };
 }
 
+function historicalGradeRecording(activity: ActivityInterface) {
+  const grade = gradeSummaryRecording(activity.getAllStreams()), priorSelection = activity.parseOptions?.streams?.includeTypes;
+
+  // An earlier narrowed recording cannot establish that its raw grade was
+  // selected over a competing smooth grade which is no longer available.
+  if (grade?.type === GRADE_SUMMARY_POLICY.sourceTypes[1] && priorSelection?.length && !priorSelection.includes(GRADE_SUMMARY_POLICY.sourceTypes[0])) return;
+
+  return grade;
+}
+
+/** A grade mean is weighted by its actual represented native intervals. */
+function gradeFamily(): MeasurementFamily {
+  return { mean: GRADE_SUMMARY_POLICY.avg!.target.type, pendingSupport: 'mean',
+    recording: activity => historicalGradeRecording(activity)?.type,
+    read: (activity, _source, clock) => {
+      const grade = historicalGradeRecording(activity);
+
+      if (!grade || !isNativeStream(grade) || !hasNativeRecording(grade)) return;
+      const bounds = clock?.bounds ?? recordingTimeline(activity);
+      const timing = nativeMeasurementTiming(activity, grade, clock?.active, undefined, 'forward', false, clock?.endpoints, bounds);
+
+      return nativeForwardAggregation(nativeIntervalSummary(timing.intervals, bounds, undefined, false, true), false) ?? null;
+    } };
+}
+
+export function aggregateEventGrade(activities: readonly ActivityInterface[], summaries: ChildSummaryViews): number | null {
+  return aggregateEventMeasurement(activities, gradeFamily(), summaries).mean;
+}
+
 /** Admit a historical generated mean only while its actual source and applied
  * clock are available. An unresolved comparison is itself retained evidence,
  * so selection cannot change a previously unprovable mean into an estimate. */
@@ -426,13 +458,13 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
   const clock = prior && pending.priorBounds ? { active: prior.active, endpoints: new Set(prior.endpoints), bounds: pending.priorBounds } : undefined;
 
   const families = [heartRateFamily(), ...NATIVE_MEAN_SUMMARY_POLICIES.map(policy => ENVIRONMENTAL_SUMMARY_POLICIES.includes(policy) ? environmentalFamily(policy) :
-    SPEED_SUMMARY_POLICIES.includes(policy) ? speedFamily(policy) : policy.eventObservation ? observationFamily(policy) : rateFamily(policy))];
+    SPEED_SUMMARY_POLICIES.includes(policy) ? speedFamily(policy) : policy.eventObservation ? observationFamily(policy) : policy === GRADE_SUMMARY_POLICY ? gradeFamily() : rateFamily(policy))];
 
   for (const policy of families) {
     const family = policy.mean;
 
     if (!isGeneratedStat(activity, family) || generatedStatOwnership(activity)?.get(family)?.method || existing?.some(item => item.family === family && item.provenance === 'calculated')) continue;
-    const source = family === DataStrokeRateAvg.type ? strokeMeanRecording(activity) ?? DataStrokeRate.type : nativeAggregationSource(family);
+    const source = family === DataStrokeRateAvg.type ? strokeMeanRecording(activity) ?? DataStrokeRate.type : policy.recording?.(activity) ?? nativeAggregationSource(family);
 
     if (!source || retained.has(source)) continue;
     const stream = measurementStream(activity, source, policy.preferCounts === true);

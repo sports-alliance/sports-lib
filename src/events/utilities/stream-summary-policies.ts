@@ -353,7 +353,8 @@ const summaryFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => !SPEED_S
 const nativeSummaryFamilies = summaryFamilies.filter(policy => policy.nativeWeighting);
 
 export const EVENT_OBSERVATION_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.eventObservation !== undefined);
-export const NATIVE_MEAN_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting === 'midpoint' || policy.nativeWeighting === 'forward' || policy.eventObservation !== undefined);
+export const GRADE_SUMMARY_POLICY = STREAM_SUMMARY_FAMILY_POLICIES.find(policy => policy.sourceTypes.includes(DataGrade.type))!;
+export const NATIVE_MEAN_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting === 'midpoint' || policy.nativeWeighting === 'forward' || policy.eventObservation !== undefined || policy === GRADE_SUMMARY_POLICY);
 export const ENVIRONMENTAL_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'midpoint');
 export const RATE_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'forward');
 
@@ -425,7 +426,7 @@ function addSummaryDependencies(dependencies: NativeSummaryDependencies, target:
 /** Resolve retained sensor-derived summaries with omitted sources. Independent
  * and cycle/lap-derived estimates have their own authority. */
 export function detachedNativeSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource, balanceSource?: string,
-  strokeMeanSource?: string, rows?: readonly LapInterface[]) {
+  strokeMeanSource?: string, rows?: readonly LapInterface[], gradeMeanSource?: string) {
   const targets = rows ?? [activity, ...activity.getLaps()];
   const retained: NativeSummaryDependencies = new Map();
 
@@ -442,6 +443,16 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
     const sourceType = omittedAltitude ?? (policy === altitudePolicy ? DataAltitude.type : policy.sourceTypes[0]);
 
     for (const target of targets) addSummaryDependencies(retained, target, streamSummaryTargets(policy, target === activity), sourceType);
+  }
+
+  const preferredGrade = GRADE_SUMMARY_POLICY.sourceTypes[0];
+  const replacesGrade = gradeMeanSource !== preferredGrade && changed.has(preferredGrade) && attached.has(preferredGrade);
+
+  // Retiring an absent grade has always been supported. A retained competing
+  // recording cannot silently replace the proven selected source.
+  if (gradeMeanSource && !attached.has(gradeMeanSource) && !changed.has(gradeMeanSource) && !replacesGrade &&
+    GRADE_SUMMARY_POLICY.sourceTypes.some(type => attached.has(type))) {
+    for (const target of targets) addSummaryDependencies(retained, target, streamSummaryTargets(GRADE_SUMMARY_POLICY), gradeMeanSource);
   }
 
   const balanceInputs = balanceSource ? [balanceSource] : powerBalanceSummaryTypes;
@@ -960,7 +971,7 @@ export function nativeSummaries(timings: ReadonlyMap<string, NativeMeasurementTi
     const roundAverage = rounded && (!target.getStat(policy.avg!.target.type) || refreshGeneratedSources?.has(type) && isGeneratedStat(target, policy.avg!.target.type) ||
       type === DataStrokeRate.type && generatedStrokeRateSource(target, DataStrokeRateAvg.type) === DataCadence.type);
 
-    const retainIntegral = !!nativeMeanSources?.has(type) && policy?.nativeWeighting === 'forward';
+    const retainIntegral = !!nativeMeanSources?.has(type) && (policy?.nativeWeighting === 'forward' || policy === GRADE_SUMMARY_POLICY);
     const mean = nativeIntervalSummary(timing.intervals, range, policy?.avg?.isValueValid, roundAverage, retainIntegral);
     const extrema = nativeSummaryExtrema(policy, timing, bounds, range, mean.extrema);
 

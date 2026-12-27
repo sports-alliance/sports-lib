@@ -22,7 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
+import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
@@ -1291,8 +1291,6 @@ export class ActivityUtilities {
     let descent = 0;
     let energy = 0;
     let pauseTime = 0;
-    let averageGrade = 0;
-    let hasAverageGrade = false;
     let averageAltitude = 0;
 
     // Sum Duration
@@ -1373,19 +1371,9 @@ export class ActivityUtilities {
     stats.push(...aggregateEventObservations(activities, childSummaries));
     stats.push(...aggregateEventRatings(activities));
 
-    // Avg Grade
-    terrainSummaryActivities.forEach(activity => {
-      const activityAvgGrade = activity.getStat(DataGradeAvg.type);
-      if (activityAvgGrade) {
-        averageGrade = hasAverageGrade
-          ? (averageGrade + <number>activityAvgGrade.getValue()) / 2
-          : <number>activityAvgGrade.getValue();
-        hasAverageGrade = true;
-      }
-    });
-    if (hasAverageGrade) {
-      stats.push(new DataGradeAvg(averageGrade));
-    }
+    const averageGrade = aggregateEventGrade(terrainSummaryActivities, childSummaries);
+
+    if (averageGrade !== null) stats.push(new DataGradeAvg(averageGrade));
 
     // Avg Avg Altitude
     terrainSummaryActivities.forEach(activity => {

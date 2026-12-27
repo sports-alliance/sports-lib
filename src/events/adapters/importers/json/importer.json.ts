@@ -5,7 +5,7 @@ import { restoreElapsedDateTiming, restoreTimingReconstruction } from '../../../
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeOmittedStrokeRateFields, nativeOmittedStrokeRateSupport, nativeStrokeRateSources, restoreNativeStrokeRateSources } from '../../../../stats/native-stat-metadata';
-import { aggregationEvidenceEntries, generatedAggregationRecordings, nativeAggregationSource, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
+import { aggregationEvidenceEntries, generatedAggregationRecordings, nativeAggregationSources, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { appliedAggregationBounds, hasGeneratedLapSupport, isGeneratedActivityStream, recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
@@ -675,9 +675,8 @@ export class EventImporterJSON {
 
       for (const family of recording.generatedStatTypes) {
         if (existing.has(family)) continue;
-        const source = nativeAggregationSource(family);
 
-        if (source && !selection.outputAllowSet.has(source)) historicalSources.add(source);
+        for (const source of nativeAggregationSources(family)) if (!selection.outputAllowSet.has(source)) historicalSources.add(source);
 
         if (family === DataStrokeRateAvg.type && !selection.outputAllowSet.has(DataCadence.type)) historicalSources.add(DataCadence.type);
       }

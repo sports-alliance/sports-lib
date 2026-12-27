@@ -27,7 +27,7 @@ import { DataDuration } from '../data/data.duration';
 import { DataElapsedTime } from '../data/data.elapsed-time';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DataPause } from '../data/data.pause';
-import { TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
+import { setReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
@@ -37,7 +37,7 @@ import { DataSpeed } from '../data/data.speed';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { fileFunctionalThresholdPower } from '../events/utilities/tss/tss-evaluation';
-import { isGeneratedStat } from '../stats/generated-stat-ownership';
+import { addGeneratedStat, isGeneratedStat } from '../stats/generated-stat-ownership';
 import { retainTimerTime, timerEventTime } from './timer-event-clock';
 
 function workout(seconds=1201) {
@@ -886,4 +886,81 @@ it.each([
       expect(isGeneratedStat(event, stat.getType())).toBe(false);
     }
   }
+});
+
+
+it.each([3500, 15125])('recalculates generated elapsed-window timers without replacing reported time (%s ms)', length => {
+  const make = (end: number, timer?: DataTimerTime, duration?: DataDuration) => {
+    const activity = new Activity(new Date(0), new Date(end), ActivityTypes.Running, new Creator('Synthetic'));
+
+    if (timer) activity.setTimer(timer);
+
+    if (duration) activity.setDuration(duration);
+    activity.addStream(Stream.fromSamples('Air Power', [2, 4, 8, 16, 32].map((value, index) => ({ time: index * 1000, value }))));
+    activity.addStat(new DataTrainingStressScore(0));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  for (const [timer, duration] of [[undefined, undefined], [new DataTimerTime(3), undefined], [undefined, new DataDuration(3)],
+    [new DataTimerTime(3), new DataDuration(3)]] as const) {
+    const activity = make(12000, timer, duration), fresh = make(length, timer, duration);
+    const before = activity.toJSON();
+    expect(() => activity.editAndRecalculate(() => {
+      activity.endDate.setTime(length);
+      throw new Error('abort');
+    })).toThrow('abort');
+    expect(activity.toJSON()).toEqual(before);
+    activity.endDate.setTime(length);
+    const pending = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+
+    if (!(pending instanceof Activity)) throw new Error('Expected native activity');
+    pending.recalculate();
+    activity.recalculate();
+
+    for (const candidate of [pending, activity, activity.clone()]) {
+      for (const type of [DataTimerTime.type, DataDuration.type]) {
+        expect(candidate.getStat(type)?.getValue()).toBe(fresh.getStat(type)?.getValue());
+        expect(isGeneratedStat(candidate, type)).toBe(isGeneratedStat(fresh, type));
+      }
+
+      expect(candidate.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
+      expect(isGeneratedStat(candidate, DataTrainingStressScore.type)).toBe(false);
+    }
+
+    if (timer) expect(activity.getTimer()).toBe(timer);
+
+    if (duration) expect(activity.getDuration()).toBe(duration);
+  }
+});
+
+it('keeps elapsed time and active time distinct on a changed recording clock', () => {
+  const make = () => new Activity(new Date(0), new Date(12000), ActivityTypes.Running, new Creator('Synthetic'));
+  const fallback = make();
+
+  for (const stat of [new DataElapsedTime(12), new DataDuration(12), new DataTimerTime(12)]) addGeneratedStat(fallback, stat);
+  fallback.recalculate();
+  fallback.editAndRecalculate(() => { fallback.endDate = new Date(15125); });
+  expect(fallback.getStat(DataElapsedTime.type)?.getValue()).toBe(15.125);
+  expect(fallback.getTimer()?.getValue()).toBe(15.13);
+  expect(fallback.getDuration()?.getValue()).toBe(15.125);
+  fallback.setDuration(new DataDuration(3));
+  fallback.removeStat(DataTimerTime.type);
+  fallback.recalculate();
+  fallback.editAndRecalculate(() => fallback.endDate.setTime(17725));
+  expect(fallback.getDuration()?.getValue()).toBe(3);
+  expect(fallback.getTimer()?.getValue()).toBe(3);
+  expect(fallback.getStat(DataElapsedTime.type)?.getValue()).toBe(17.725);
+
+  const paused = make();
+  paused.setAllEvents([new DataStopEvent(0)]);
+  setReconstructedTiming(paused, 0);
+  addGeneratedStat(paused, new DataElapsedTime(12));
+  paused.recalculate();
+  paused.editAndRecalculate(() => paused.endDate.setTime(15125));
+  expect(paused.getStat(DataElapsedTime.type)?.getValue()).toBe(15.125);
+  expect(paused.getTimer()?.getValue()).toBe(0);
+  expect(paused.getDuration()?.getValue()).toBe(0);
+  expect(paused.getPause()?.getValue()).toBe(15.125);
 });

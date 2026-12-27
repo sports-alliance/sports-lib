@@ -59,7 +59,7 @@ import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataTimerTime } from '../data/data.timer-time';
 import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/tss-eligibility';
-import { refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
+import { refreshGeneratedElapsedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, retireCalculationAggregations, storeGeneratedAggregation, storeConfirmedPaceExclusions, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
@@ -398,6 +398,10 @@ interface RecordingClockChange {
   before: RecordingWindow;
   after: RecordingWindow;
   points: readonly number[];
+}
+
+function elapsedClockChanged(change?: RecordingClockChange): boolean {
+  return change !== undefined && shiftRecordingTime(change.before.end, -change.before.start) !== shiftRecordingTime(change.after.end, -change.after.start);
 }
 
 interface TimerSupportChange {
@@ -945,6 +949,23 @@ function removeGeneratedTiming(event: EventInterface): void {
   for (const type of TIMING_STAT_TYPES) removeGeneratedStat(event, type);
 }
 
+/** Both duration and endpoint-only clock changes use the same timing authority. */
+function refreshChangedClockTiming(activity: ActivityInterface, change: RecordingClockChange | undefined, activeChanged: boolean): void {
+  const elapsedChanged = elapsedClockChanged(change);
+
+  if (!activeChanged && !elapsedChanged) return;
+  const reconstructed = refreshReconstructedTiming(activity);
+  const refreshed = reconstructed || elapsedChanged && refreshGeneratedElapsedTiming(activity);
+
+  if (!refreshed) return;
+  state(activity).stale = true;
+
+  for (const event of parents(activity)) {
+    if (reconstructed) removeGeneratedTiming(event);
+    eventStale.set(event, true);
+  }
+}
+
 /** Calculation and lifecycle callers use the same current dependency decision. */
 export function retainedMovementOutputs(activity: ActivityInterface, attached?: Pick<ReadonlySet<string>, 'has'>): ReadonlySet<string> {
   const owner = states.get(activity);
@@ -1276,7 +1297,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     const canonicalTypes = new Set(Array.from(affected.types, canonicalRecordingType));
     const retainedStrokeMean = strokeMeanSource !== undefined && detachedSummaries.get(activity)?.get(DataStrokeRateAvg.type) === strokeMeanSource;
     invalidateCalculationEvidence(activity, canonicalTypes, timingChanged, retainedStrokeMean, detachedSummaries.get(activity));
-    const reconstructed = timingChanged && refreshReconstructedTiming(activity);
+
+    if (timingChanged) refreshChangedClockTiming(activity, clockChange, true);
 
     for (const stream of activity.getAllStreams()) {
       const type = stream.type;
@@ -1337,7 +1359,6 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
       if (owner.changed.has(DataStrokeRateAvg.type)) removeGeneratedStat(event, DataStrokeRateAvg.type);
 
-      if (reconstructed) removeGeneratedTiming(event);
       eventStale.set(event, true);
     }
   });
@@ -1466,6 +1487,8 @@ function invalidatePowerSideEndpoints(activity: ActivityInterface, points: reado
 /** Duration invalidation runs first. Dispatch the remaining support changes
  * identically after immediate edits and pending calculation restoration. */
 function invalidateTimerSpecificResults(activity: ActivityInterface, change: TimerSupportChange, changed: ReadonlySet<string> = new Set()): void {
+  if (!change.duration) refreshChangedClockTiming(activity, change.clock, false);
+
   if (change.endpoints?.length) {
     invalidateObservedSummaryEndpoints(activity, change.endpoints, changed);
 

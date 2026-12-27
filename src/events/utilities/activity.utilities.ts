@@ -26,7 +26,7 @@ import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventObser
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
-import { hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
+import { defaultTimerSeconds, hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { activeRecordingDurationMs, activeRecordingSegments, inheritedTimerStops } from '../../activities/active-recording-timeline';
 import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
@@ -3721,7 +3721,7 @@ export class ActivityUtilities {
 
     // If timer time not set, then assign elapsed time by default (e.g. GPX file dont support timer time)
     if (!activity.getStat(DataTimerTime.type)) {
-      activity.addStat(new DataTimerTime(reconstructed ?? this.round(durationStat.getValue(), 2)));
+      activity.addStat(new DataTimerTime(reconstructed ?? defaultTimerSeconds(durationStat.getValue())));
     }
 
     // Preserve recorded moving time; use complete nonoverlapping source laps or observed speed intervals.

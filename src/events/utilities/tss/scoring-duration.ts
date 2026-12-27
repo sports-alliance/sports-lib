@@ -12,7 +12,7 @@ import { activeRecordingDurationMs, activeRecordingSegments } from '../../../act
 import { recordingTimeline } from '../../../activities/activity-recording-timeline';
 import type { RecordingWindow } from '../../../streams/recording-transform';
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../../streams/recording-clock';
-import { addGeneratedStat, isGeneratedStat } from '../../../stats/generated-stat-ownership';
+import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../../stats/generated-stat-ownership';
 import { fileActiveDuration } from './tss-evaluation';
 
 export const TIMING_STAT_TYPES = [DataTimerTime.type, DataDuration.type, DataMovingTime.type, DataElapsedTime.type, DataPause.type] as const;
@@ -234,6 +234,36 @@ export function refreshReconstructedTiming(activity: ActivityInterface, segments
   }
 
   return true;
+}
+
+/** Preserve the existing two-decimal default timer estimate when only a
+ * duration summary is available. */
+export function defaultTimerSeconds(duration: number): number {
+  return Math.round(duration * 100) / 100;
+}
+
+/** A changed elapsed window refreshes only the clock summaries that derive
+ * from it. Explicit file timing and historical reconstruction retain authority. */
+export function refreshGeneratedElapsedTiming(activity: ActivityInterface): boolean {
+  if (hasTimingReconstruction(activity) || fileActiveDuration.get(activity) === null) return false;
+  const owned = [DataElapsedTime.type, DataDuration.type, DataTimerTime.type].filter(type => isGeneratedStat(activity, type));
+
+  if (!owned.length) return false;
+  const clock = recordingTimeline(activity);
+  const elapsed = secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start));
+  const duration = owned.includes(DataDuration.type) ? elapsed : activity.getDuration()?.getValue() ?? elapsed;
+  const timer = defaultTimerSeconds(duration);
+  let changed = false;
+
+  for (const stat of [new DataElapsedTime(elapsed), new DataDuration(duration), new DataTimerTime(timer)]) {
+    if (!owned.includes(stat.getType()) || Object.is(activity.getStat(stat.getType())?.getValue(), stat.getValue())) continue;
+    addGeneratedStat(activity, stat);
+    changed = true;
+  }
+
+  if (changed) removeGeneratedStat(activity, DataPause.type);
+
+  return changed;
 }
 
 /** Scoring time in the same original unit used to establish its authority. */

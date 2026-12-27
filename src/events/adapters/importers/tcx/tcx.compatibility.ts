@@ -56,6 +56,12 @@ export const numericText = (element: Element | null, metres = false): number | n
   return Number.isFinite(value) ? value : null;
 };
 
+export function ownedNonnegative(owner: Element, field: string): number | null {
+  const value = numericText(uniqueChild(owner, field, [owner.namespaceURI || '']), field === 'DistanceMeters');
+
+  return value !== null && value >= 0 ? value : null;
+}
+
 /** Some TCX exporters put metre-valued altitude inside Position. An existing
  * standard field retains precedence, even when it is empty or malformed. */
 export const findTCXAltitude = (point: Element): number | null => {

@@ -1,4 +1,4 @@
-import { EventImporterTCX } from './importer.tcx';
+import { TCXActivityReader } from './tcx-activity-reader';
 import { Activity } from '../../../../activities/activity';
 import { ActivityTypes } from '../../../../activities/activity.types';
 import { Creator } from '../../../../creators/creator';
@@ -18,7 +18,7 @@ describe('TCX lap duration aggregation', () => {
     const target = activity();
     const source = lap();
     source.setDistance(new DataDistance(25));
-    EventImporterTCX['extractAndAssignActivityStatsFromLaps']([source], target);
+    TCXActivityReader['extractAndAssignActivityStatsFromLaps']([source], target);
     expect(target.getLaps()).toEqual([source]);
     expect(target.getDistance()?.getValue()).toBe(25);
     expect(target.getDuration()).toBeUndefined();
@@ -36,7 +36,7 @@ describe('TCX lap duration aggregation', () => {
       source.setMovingTime(new DataMovingTime(20));
       source.setPause(new DataPause(5));
     });
-    EventImporterTCX['extractAndAssignActivityStatsFromLaps'](laps, target);
+    TCXActivityReader['extractAndAssignActivityStatsFromLaps'](laps, target);
     expect(target.getDuration()?.getValue()).toBe(60);
     expect(target.getTimer()?.getValue()).toBe(50);
     expect(target.getMovingTime()?.getValue()).toBe(40);
@@ -48,7 +48,7 @@ describe('TCX lap duration aggregation', () => {
     const source = lap();
     source.setDuration(new DataDuration(0));
     source.setDistance(new DataDistance(25));
-    EventImporterTCX['extractAndAssignActivityStatsFromLaps']([source], target);
+    TCXActivityReader['extractAndAssignActivityStatsFromLaps']([source], target);
     expect(target.getLaps()).toEqual([]);
     expect(target.getDuration()).toBeUndefined();
     expect(target.getDistance()).toBeUndefined();

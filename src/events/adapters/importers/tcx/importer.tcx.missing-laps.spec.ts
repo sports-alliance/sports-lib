@@ -1,5 +1,6 @@
 import { DOMParser } from '@xmldom/xmldom';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
+import { DataActiveLap } from '../../../../data/data-active-lap';
 import { DataElapsedTime } from '../../../../data/data.elapsed-time';
 import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.error';
 import { ParsingEventLibError } from '../../../../errors/parsing-event-lib.error';
@@ -170,4 +171,48 @@ describe.each([
       expect(legs[1].getStreamData('Heart Rate').filter(Number.isFinite)).toEqual([120]);
     }
   });
+});
+
+
+it('dispatches concurrent TCX lap decisions through each public importer receiver after the asynchronous boundary', async () => {
+  const activeCalls: string[] = [], inactiveCalls: string[] = [];
+  const failure = new Error('Synthetic lap decision failure');
+
+  class ActiveImporter extends EventImporterTCX {
+    static override isActiveLap(element: HTMLElement): boolean {
+      expect(this).toBe(ActiveImporter);
+      activeCalls.push(element.getAttribute('StartTime') ?? '');
+
+      return true;
+    }
+  }
+
+  class InactiveImporter extends EventImporterTCX {
+    static override isActiveLap(element: HTMLElement): boolean {
+      expect(this).toBe(InactiveImporter);
+      inactiveCalls.push(element.getAttribute('StartTime') ?? '');
+
+      return false;
+    }
+  }
+
+  class ThrowingImporter extends EventImporterTCX {
+    static override isActiveLap(): boolean {
+      expect(this).toBe(ThrowingImporter);
+      throw failure;
+    }
+  }
+
+  const active = ActiveImporter.getFromXML(document(activity(summary)));
+  const inactive = InactiveImporter.getFromXML(document(activity(tracked)), new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } }));
+  const rejected = expect(ThrowingImporter.getFromXML(document(activity(summary)))).rejects.toBe(failure);
+  expect(activeCalls).toEqual([]);
+  expect(inactiveCalls).toEqual([]);
+  const [yes, no] = await Promise.all([active, inactive, rejected]);
+  expect(activeCalls).toEqual([start]);
+  expect(inactiveCalls).toEqual([next]);
+  expect(yes.getFirstActivity().getLaps()[0].getStat(DataActiveLap.type)?.getValue()).toBe(true);
+  expect(no.getFirstActivity().getLaps()[0].getStat(DataActiveLap.type)?.getValue()).toBe(false);
+  expect(no.getFirstActivity().hasStreamData('Heart Rate')).toBe(true);
+  await expect(ThrowingImporter.getFromXML(document(lapless + activity(summary)))).rejects.toBeInstanceOf(ParsingEventLibError);
 });

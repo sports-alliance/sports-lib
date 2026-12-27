@@ -4,6 +4,7 @@ import { ActivityTypes } from '../../activities/activity.types';
 import { Creator } from '../../creators/creator';
 import { DataGradeAvg } from '../../data/data.grade-avg';
 import { DataGradeMax } from '../../data/data.grade-max';
+import { DataGradeMin } from '../../data/data.grade-min';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataTimerTime } from '../../data/data.timer-time';
@@ -111,4 +112,99 @@ it('requalifies a newly supplied preferred grade after the raw source is detache
   selected.recalculate();
   expect(selected.getStat(DataGradeAvg.type)?.getValue()).toBe(0);
   expect(gradeProof(selected)).toMatchObject({ numerator: 0, denominator: 1000, recordings: [{ type: 'Grade Smooth' }] });
+});
+
+it.each([false, true])('preserves the incoming grade source across selection and a same-valued competing recording (%s)', competing => {
+  const first = leg(0), second = leg(10000);
+  first.addStream(grade(-6, competing ? 3000 : 1000));
+
+  if (competing) first.addStream(grade(-6, 1000, 'Grade Smooth'));
+  second.addStream(grade(9, 3000));
+  first.recalculate();
+  second.recalculate();
+  first.setCalculationEvidence(undefined);
+  const chosen = new ActivityParsingOptions({ streams: { includeTypes: ['Grade', 'Temperature'] } });
+  const selected = EventImporterJSON.getActivityFromJSON(first.toJSON(), chosen);
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const source = competing ? 'Grade Smooth' : 'Grade';
+  expect(gradeProof(selected)).toMatchObject({ denominator: 1000, recordings: [{ type: source }] });
+  const originalStat = selected.getStat(DataGradeAvg.type);
+  const event = eventFor([selected, second]);
+
+  selected.recalculate();
+  selected.getStream('Temperature').setData(Array(11).fill(17));
+  selected.recalculate();
+  expect(selected.getStat(DataGradeAvg.type)).toBe(originalStat);
+  expect(gradeProof(selected)).toMatchObject({ denominator: 1000, recordings: [{ type: source }] });
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataGradeAvg.type)?.getValue()).toBe(5.25);
+  const reopened = EventImporterJSON.getEventFromJSON(event.toJSON(), chosen);
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataGradeAvg.type)?.getValue()).toBe(5.25);
+});
+
+
+it('retains the independent zero mean and generated grade siblings on their shared selected source', () => {
+  const chosen = new ActivityParsingOptions({ streams: { includeTypes: ['Grade', 'Temperature'] } });
+
+  const make = (smooth: boolean) => {
+    const activity = leg(0);
+    activity.addStat(new DataGradeAvg(0));
+    activity.addStream(grade(-6, 1000));
+
+    if (smooth) activity.addStream(grade(-6, 1000, 'Grade Smooth'));
+    activity.recalculate();
+    const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), chosen);
+
+    if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+
+    return selected;
+  };
+
+  const raw = make(false), smooth = make(true);
+  const rawSaved = raw.toJSON(), smoothSaved = smooth.toJSON();
+  expect(rawSaved.recording?.calculationState?.gradeSummarySource).toBe('Grade');
+  expect(smoothSaved.recording?.calculationState?.gradeSummarySource).toBe('Grade Smooth');
+  expect(gradeProof(raw)).toBeUndefined();
+  expect(gradeProof(smooth)).toBeUndefined();
+
+  delete rawSaved.recording!.calculationState!.gradeSummarySource;
+  delete smoothSaved.recording!.calculationState!.gradeSummarySource;
+  expect(rawSaved).toEqual(smoothSaved);
+  const unknown = EventImporterJSON.getActivityFromJSON(rawSaved);
+  unknown.parseOptions = new ActivityParsingOptions();
+  unknown.recalculate!();
+  expect(unknown.toJSON().recording?.calculationState?.gradeSummarySource).toBeNull();
+  expect(unknown.getStat(DataGradeMin.type)?.getValue()).toBe(-6);
+  expect(unknown.getStat(DataGradeAvg.type)?.getValue()).toBe(0);
+
+  for (const [candidate, expected] of [[raw, 4], [smooth, -6]] as const) {
+    candidate.editAndRecalculate(() => candidate.replaceStreamData('Grade', [4, 4]));
+    expect(candidate.getStat(DataGradeMin.type)?.getValue()).toBe(expected);
+    expect(candidate.getStat(DataGradeMax.type)?.getValue()).toBe(expected);
+    expect(candidate.getStat(DataGradeAvg.type)?.getValue()).toBe(0);
+    expect(isGeneratedStat(candidate, DataGradeAvg.type)).toBe(false);
+  }
+
+  const restored = EventImporterJSON.getActivityFromJSON(smooth.toJSON(), chosen);
+  expect(restored.toJSON().recording?.calculationState?.gradeSummarySource).toBe('Grade Smooth');
+  restored.removeStat(DataGradeMin.type);
+  restored.removeStat(DataGradeMax.type);
+  expect(restored.toJSON().recording?.calculationState?.gradeSummarySource).toBeUndefined();
+  const invalid = JSON.parse(JSON.stringify(smooth.toJSON()));
+  invalid.recording.calculationState.gradeSummarySource = 'Temperature';
+  expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Invalid native grade summary source');
+
+  const noDependent = JSON.parse(JSON.stringify(restored.toJSON()));
+  noDependent.recording.calculationState.gradeSummarySource = 'Grade Smooth';
+  expect(() => EventImporterJSON.getActivityFromJSON(noDependent)).toThrow('Invalid native grade summary source');
+
+  const complete = leg(0);
+  complete.addStat(new DataGradeAvg(0));
+  complete.addStreams([grade(-6, 1000), grade(-6, 1000, 'Grade Smooth')]);
+  complete.recalculate();
+  const conflicting = JSON.parse(JSON.stringify(complete.toJSON()));
+  conflicting.recording.calculationState.gradeSummarySource = 'Grade';
+  expect(() => EventImporterJSON.getActivityFromJSON(conflicting, chosen)).toThrow('Invalid native grade summary source');
 });

@@ -259,7 +259,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, hasPendingScoringEvaluation, hasPendingStoredScore, recordScoringEvaluation, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, refreshesGeneratedSummaries, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, omittedStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPaceCalibration, recordPacePolicy, detachedTrainingStressMethod, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, hasPendingScoringEvaluation, hasPendingStoredScore, recordScoringEvaluation, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, refreshesGeneratedSummaries, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, gradeSummarySourceForCalculation, recordGradeSummarySource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, omittedStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPaceCalibration, recordPacePolicy, detachedTrainingStressMethod, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { activitySummaryStats, competingRateRecordings, normalizeStrokeRateStats } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile, type StreamSummaryPolicyContext } from './stream-summary-policies';
@@ -269,7 +269,7 @@ import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInput
 import { createActivityUnitStreams } from './activity-unit-streams';
 import { nativeRunningPaceCandidate, nativeRunningPaceThreshold } from './native-running-pace-score';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
-import { nativeAdjustedSpeedFromGrade } from './native-terrain-overlap';
+import { gradeSummaryRecording, historicalGradeSummaryRecording, nativeAdjustedSpeedFromGrade } from './native-terrain-overlap';
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage, powerBalanceTiming, powerSideStream } from './native-power-balance';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
@@ -1001,8 +1001,10 @@ export class ActivityUtilities {
     const nativeMeanSources = new Set(activity.getAllStreams().filter(hasNativeRecording).map(stream => stream.type));
     const activityNative = nativeSummaries(timings, clock, activity, clock, { nativeMeanSources, refreshGeneratedSources });
     const competingRates = hasCompetingStrokeRateInputs(activity) || competingRateRecordings(activity);
+    const gradeSource = gradeSummarySourceForCalculation(activity);
 
     const rateSources = {
+      gradeSummarySource: gradeSource,
       attributeStrokeSources: competingRates || timings.has(DataStrokeRate.type) && (strokeMeanRecording(activity) === DataCadence.type ||
         [activity, ...activity.getLaps()].some(target => strokeRateFields.some(field => generatedStrokeRateSource(target, field) !== undefined))),
       strokeRecordingEdited: pendingRecordingChanges(activity).has(DataStrokeRate.type) || pendingRecordingChanges(activity).has(DataTimerTime.type),
@@ -1136,6 +1138,8 @@ export class ActivityUtilities {
         }
       }
     });
+
+    recordGradeSummarySource(activity, gradeSource);
 
     if ((activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming) && activity.getLaps().length && this.needsStrokeRateEstimate(activity, 'laps')) {
       const rates = activity.getLaps().map(lap => lap.getStat<number>(DataStrokeRateAvg.type)?.getValue()).filter((value): value is number => value !== undefined && value > 0);
@@ -3173,6 +3177,8 @@ export class ActivityUtilities {
       storeGeneratedAggregation(activity, DataStrokeRateAvg.type);
     }
 
+    const previousGrade = activity.getStat(DataGradeAvg.type);
+
     addMissingStreamSummaryStats({
       activityType: activity.type,
       target: activity,
@@ -3206,7 +3212,7 @@ export class ActivityUtilities {
     recordHeartRateMeanEvidence(activity, heart, hrSummary?.aggregation);
 
     if (speedSummary) native.set(DataSpeed.type, speedSummary);
-    recordNativeMeanEvidence(activity, native);
+    recordNativeMeanEvidence(activity, native, previousGrade !== activity.getStat(DataGradeAvg.type));
     normalizeStrokeRateSummaries(activity);
 
     // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.

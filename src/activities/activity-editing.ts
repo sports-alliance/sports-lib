@@ -47,7 +47,7 @@ import { getStreamDerivationRule, powerBalanceSides, powerBalanceSummaryTypes } 
 import { generatedPowerBalanceSummaryTypes, hasIndependentPowerBalanceSummary, pairedPowerEndpointAffected, potentialBalanceBounds, powerBalanceAverage } from '../events/utilities/native-power-balance';
 import type { NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 import { activeObservation } from '../events/utilities/native-measurement-support';
-import { altitudeSummaryTargets, detachedNativeSummaries, hasGeneratedAltitudeSummary, hasExposedOmittedStrokeRateFields, hasUnresolvedStrokeRateSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile, recordSelectedStrokeRateFields, transformOmittedStrokeRateSupport, requireSelectedStrokeRateFields, requireCompetingStrokeRateSource } from '../events/utilities/stream-summary-policies';
+import { altitudeSummaryTargets, detachedNativeSummaries, gradeSummarySourceChanged, hasGeneratedGradeSummary, hasGeneratedAltitudeSummary, hasExposedOmittedStrokeRateFields, hasUnresolvedStrokeRateSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile, recordSelectedStrokeRateFields, transformOmittedStrokeRateSupport, requireSelectedStrokeRateFields, requireCompetingStrokeRateSource } from '../events/utilities/stream-summary-policies';
 import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementFamilyOfStream, movementFamilyOfSummary, movementSummaryFields } from './activity-movement-families';
 import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementConversion, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit, type MovementOwnership } from './activity-movement-ownership';
@@ -70,6 +70,7 @@ import { activityTimeGrid } from './activity-time-grid';
 import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, appliedRecordingWindow, readAppliedTimerSupport, inheritedTimerStops, retainedTimerEndpoints, changedRecordingSupport, changedTimerEndpoints } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { adjustedSpeedFromGrade } from '../events/utilities/distance-intervals';
+import { gradeSummaryRecording, historicalGradeSummaryRecording } from '../events/utilities/native-terrain-overlap';
 import { legacyMovementOriginalAvailable } from '../events/utilities/native-movement-source';
 import type { NativeMovementGeneration } from '../events/utilities/native-movement';
 import { nativeRunningPaceThreshold } from '../events/utilities/native-running-pace-score';
@@ -118,6 +119,7 @@ interface ActivityState {
   movement?: MovementOwnership;
   summaryOnlySpeed?: true;
   gradeAdjustmentSource?: 'terrain' | 'supplied';
+  gradeSummarySource?: string | null;
   altitudeSummarySource?: AltitudeSummarySource;
   powerBalanceSource?: string;
   powerBalanceOmittedInput?: OmittedBalanceInput;
@@ -803,6 +805,25 @@ export function recordAltitudeSummarySource(activity: ActivityInterface, source?
   state(activity).altitudeSummarySource = source;
 }
 
+/** Grade extrema and means share the same selected source. The mean proof
+ * already establishes this association whenever that field is generated. */
+export function currentGradeSummarySource(activity: ActivityInterface): string | null | undefined {
+  return gradeMeanRecording(activity) ?? (hasGeneratedGradeSummary(activity) ? states.get(activity)?.gradeSummarySource : undefined);
+}
+
+export function gradeSummarySourceForCalculation(activity: ActivityInterface): string | null | undefined {
+  const known = currentGradeSummarySource(activity);
+
+  if (known !== undefined) return known;
+  const streams = activity.getAllStreams();
+
+  return hasGeneratedGradeSummary(activity) ? historicalGradeSummaryRecording(activity, streams)?.type ?? null : gradeSummaryRecording(streams)?.type;
+}
+
+export function recordGradeSummarySource(activity: ActivityInterface, source?: string | null): void {
+  state(activity).gradeSummarySource = hasGeneratedGradeSummary(activity) ? source : undefined;
+}
+
 /** Whether the current attached stream is owned by library generation. */
 export function isGeneratedActivityStream(activity: ActivityInterface, type: string): boolean {
   return states.get(activity)?.generatedStreams.has(type) ?? false;
@@ -1320,7 +1341,10 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const cleared = currentEdit()?.clearedStreams;
   const omittedRates = cleared ? [] : priorOmittedRates.filter(type => !attached.has(type));
   const summaryChanges = cleared && priorOmittedRates.length ? new Set([...sourceChanges, ...priorOmittedRates]) : sourceChanges;
-  const detachedSummaries = detachedNativeSummaries(activity, attached, summaryChanges, owner.altitudeSummarySource, balance.source, strokeMeanSource, undefined, gradeMeanRecording(activity));
+  const gradeSource = currentGradeSummarySource(activity);
+  const detachedSummaries = detachedNativeSummaries(activity, attached, summaryChanges, owner.altitudeSummarySource, balance.source, strokeMeanSource, undefined, gradeSource ?? undefined);
+
+  if (gradeSummarySourceChanged(gradeSource ?? undefined, attached, sourceChanges)) owner.gradeSummarySource = undefined;
 
   if (omittedRates.length) {
     requireCompetingStrokeRateSource(activity, omittedRates, sourceChanges, detachedSummaries, clock && (target => {
@@ -1709,6 +1733,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const boundary = prior?.heartRateBoundary;
   const powerEvidence = currentRollingEvidence(source, 'power', prior), paceEvidence = currentRollingEvidence(source, 'pace', prior);
   const adjustmentSource = currentGradeAdjustmentSource(source), altitudeSummarySource = prior?.altitudeSummarySource;
+  const gradeSummarySource = currentGradeSummarySource(source);
   const balanceSource = currentPowerBalanceSource(source);
   const balanceOmission = balanceSource ? transformedBalanceOmission(omittedPowerBalanceInput(source), transform) : undefined;
   const altitudeMissing = unavailableAltitudeSummarySource(source);
@@ -1777,6 +1802,8 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
     if (incomingAltitude || (clone || source === target) && hasGeneratedAltitudeSummary(target)) owner.altitudeSummarySource = altitudeSummarySource;
     else if (!hasGeneratedAltitudeSummary(target)) owner.altitudeSummarySource = undefined;
+
+    if (clone || source === target) owner.gradeSummarySource = gradeSummarySource;
 
     if (clone || source === target || [...incomingGenerated].some(isGradeAdjustedOutput)) owner.gradeAdjustmentSource = adjustmentSource;
     else if (streams.some(stream => stream.type === DataGradeAdjustedSpeed.type) || owner.gradeAdjustmentSource && !hasRecordingDerivedAdjustment(target, owner)) owner.gradeAdjustmentSource = undefined;
@@ -2286,7 +2313,7 @@ function prepareChangedLapSummaries(activity: ActivityInterface, owner: Activity
   if (!changedRows.length) return;
   const changes = new Set([DataTimerTime.type]), affected = affectedStreamAndStatTypes(changes);
   const attached = new Set(activity.getAllStreams().map(stream => stream.type));
-  const detached = detachedNativeSummaries(activity, attached, changes, owner.altitudeSummarySource, owner.powerBalanceSource, strokeMeanRecording(activity), changedRows, gradeMeanRecording(activity));
+  const detached = detachedNativeSummaries(activity, attached, changes, owner.altitudeSummarySource, owner.powerBalanceSource, strokeMeanRecording(activity), changedRows, currentGradeSummarySource(activity) ?? undefined);
   const movement = movementSourceDecisions(activity, owner, { attached }).families;
 
   const invalidateRows = () => {
@@ -2478,6 +2505,8 @@ export interface ActivityCalculationStateJSON {
   appliedPaceFallbacks?: boolean;
   /** Grade source used by the retained library-generated adjusted outputs. */
   gradeAdjustmentSource?: 'terrain' | 'supplied';
+  /** Preferred recording of retained generated grade fields when the mean proof cannot carry it. */
+  gradeSummarySource?: string | null;
   /** Independent smooth heights or original path used for generated altitude summaries. */
   altitudeSummarySource?: 'counter' | 'coordinates' | 'supplied-smooth';
   /** Original percentage recording used for the retained generated balance summaries. */
@@ -2540,6 +2569,12 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   const adjustmentSource = currentGradeAdjustmentSource(activity);
 
   if (adjustmentSource) json.gradeAdjustmentSource = adjustmentSource;
+  const gradeSource = currentGradeSummarySource(activity);
+  const gradeStreams: readonly { type: string }[] = streams?.filter(stream => stream.role === undefined) ?? activity.getAllStreams();
+  const inferredGrade = historicalGradeSummaryRecording(activity, gradeStreams)?.type;
+
+  if (gradeSource !== undefined && !gradeMeanRecording(activity) && (gradeSource === null ? inferredGrade !== undefined : inferredGrade !== gradeSource))
+    json.gradeSummarySource = gradeSource;
 
   if (owner.altitudeSummarySource && (owner.stale || owner.generatedStreams.has(DataAltitudeSmooth.type) || hasGeneratedAltitudeSummary(activity)))
     json.altitudeSummarySource = owner.altitudeSummarySource;
@@ -2844,6 +2879,9 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
     if (summaryOnly && streams) recordIndependentMovementSources(activity, streams.filter(stream => stream.role === undefined && !activity.getAllStreams().some(item => item.type === stream.type)).map(stream => stream.type));
 
     if (hasCalculatedState(activity)) recordTimerCalculation(activity, activityTimerSupportKey(activity));
+
+    if (hasGeneratedGradeSummary(activity)) recordGradeSummarySource(activity,
+      gradeMeanRecording(activity) ?? historicalGradeSummaryRecording(activity, streams?.filter(stream => stream.role === undefined) ?? [])?.type ?? null);
     restoreAppliedScoringDuration(activity);
 
     return;
@@ -2874,6 +2912,15 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
     throw new RangeError('Invalid native altitude summary source');
 
   owner.altitudeSummarySource = json.altitudeSummarySource ?? historicalAltitudeSummarySource(activity, json, streams);
+  const gradeProof = gradeMeanRecording(activity), gradeStreams = streams?.filter(stream => stream.role === undefined) ?? [];
+  const historicalGrade = historicalGradeSummaryRecording(activity, gradeStreams)?.type;
+  const declaredGrade = json.gradeSummarySource, generatedGrade = hasGeneratedGradeSummary(activity);
+  const knownGrade = gradeProof ?? declaredGrade;
+
+  if (declaredGrade !== undefined && (!generatedGrade || gradeProof && gradeProof !== declaredGrade) ||
+    knownGrade !== undefined && gradeSummaryRecording(gradeStreams)?.type === DataGradeSmooth.type && knownGrade !== DataGradeSmooth.type)
+    throw new RangeError('Invalid native grade summary source');
+  owner.gradeSummarySource = knownGrade !== undefined ? knownGrade : generatedGrade ? historicalGrade ?? null : undefined;
 
   if (json.powerBalanceSource !== undefined) {
     if (!powerBalanceSummaryTypes.includes(json.powerBalanceSource) || hasIndependentPowerBalanceSummary(activity) ||

@@ -174,6 +174,7 @@ export interface StreamSummaryPolicyContext {
   strokeRecordingEdited?: boolean;
   refreshGeneratedSources?: ReadonlySet<string>;
   strokeMeanSource?: string;
+  gradeSummarySource?: string | null;
   omittedStrokeRateInputs?: readonly string[];
 }
 
@@ -376,6 +377,18 @@ export function isOrdinaryObservationSummarySource(type: string): boolean {
   return powerBalanceSummaryTypes.includes(type) || nativeSummaryFamilies.some(policy => policy !== altitudePolicy && policy.nativeWeighting === 'observations' && policy.sourceTypes.includes(type));
 }
 
+const gradeSummaryTargets = streamSummaryTargets(GRADE_SUMMARY_POLICY);
+
+export function hasGeneratedGradeSummary(activity: ActivityInterface): boolean {
+  return [activity, ...activity.getLaps()].some(target => gradeSummaryTargets.some(type => isGeneratedStat(target, type)));
+}
+
+export function gradeSummarySourceChanged(source: string | undefined, attached: ReadonlySet<string>, changed: ReadonlySet<string>): boolean {
+  const preferred = GRADE_SUMMARY_POLICY.sourceTypes[0];
+
+  return !!source && (changed.has(source) || source !== preferred && changed.has(preferred) && attached.has(preferred));
+}
+
 export function hasGeneratedAltitudeSummary(activity: ActivityInterface): boolean {
   return altitudeSummaryTargets.some(type => isGeneratedStat(activity, type)) ||
     activity.getLaps().some(lap => lapAltitudeSummaryTargets.some(type => isGeneratedStat(lap, type)));
@@ -445,14 +458,11 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
     for (const target of targets) addSummaryDependencies(retained, target, streamSummaryTargets(policy, target === activity), sourceType);
   }
 
-  const preferredGrade = GRADE_SUMMARY_POLICY.sourceTypes[0];
-  const replacesGrade = gradeMeanSource !== preferredGrade && changed.has(preferredGrade) && attached.has(preferredGrade);
-
   // Retiring an absent grade has always been supported. A retained competing
   // recording cannot silently replace the proven selected source.
-  if (gradeMeanSource && !attached.has(gradeMeanSource) && !changed.has(gradeMeanSource) && !replacesGrade &&
+  if (gradeMeanSource && !attached.has(gradeMeanSource) && !gradeSummarySourceChanged(gradeMeanSource, attached, changed) &&
     GRADE_SUMMARY_POLICY.sourceTypes.some(type => attached.has(type))) {
-    for (const target of targets) addSummaryDependencies(retained, target, streamSummaryTargets(GRADE_SUMMARY_POLICY), gradeMeanSource);
+    for (const target of targets) addSummaryDependencies(retained, target, gradeSummaryTargets, gradeMeanSource);
   }
 
   const balanceInputs = balanceSource ? [balanceSource] : powerBalanceSummaryTypes;
@@ -1098,9 +1108,12 @@ export function addMissingStreamSummaryStats(context: StreamSummaryPolicyContext
       return;
     }
 
+    if (policy === GRADE_SUMMARY_POLICY && context.gradeSummarySource === null) return;
+    const sources = policy === GRADE_SUMMARY_POLICY && context.gradeSummarySource ? [context.gradeSummarySource] : policy.sourceTypes;
     let values: readonly (number | null)[] | undefined;
     let selectedType: string | undefined;
-    for (const type of policy.sourceTypes) {
+
+    for (const type of sources) {
       values = context.readStream(type);
       if (values !== undefined) {
         selectedType = type;

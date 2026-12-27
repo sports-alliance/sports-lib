@@ -12,6 +12,7 @@ import { validRollingTailWindow } from '../../../utilities/normalized-intervals'
 import { runningPaceInputTypes } from '../../../utilities/native-running-pace';
 import { validUnitConversionParent } from '../../../utilities/activity-unit-streams';
 import { DataAltitudeSmooth } from '../../../../data/data.altitude-smooth';
+import { DataGrade } from '../../../../data/data.grade';
 import { DataGradeSmooth } from '../../../../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../../../../data/data.grade-adjusted-speed';
 import { secondsFromMilliseconds } from '../../../../streams/recording-clock';
@@ -221,6 +222,11 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
     validateNativeTypeList(generatedStreams);
 
     if (gradeAdjustmentSource !== undefined && gradeAdjustmentSource !== 'terrain' && gradeAdjustmentSource !== 'supplied') throw new RangeError('Invalid native grade adjustment source');
+
+    const gradeSummarySource = recording.calculationState.gradeSummarySource;
+
+    if (gradeSummarySource !== undefined && gradeSummarySource !== null && gradeSummarySource !== DataGrade.type && gradeSummarySource !== DataGradeSmooth.type)
+      throw new RangeError('Invalid native grade summary source');
 
     if (altitudeSummarySource !== undefined && altitudeSummarySource !== 'counter' && altitudeSummarySource !== 'coordinates' && altitudeSummarySource !== 'supplied-smooth') throw new RangeError('Invalid native altitude summary source');
 

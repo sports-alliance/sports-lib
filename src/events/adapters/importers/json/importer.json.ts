@@ -600,12 +600,15 @@ export class EventImporterJSON {
       if (recording) withRestoredSensorFillTimes(activity, () => {
         // Semantic normalization can rename an originally selected recording.
         // Preserve the actual surviving source before final selection drops it.
-        if (selection && activity.getAllStreams().some(stream => (hasNativeRecording(stream) || EVENT_OBSERVATION_SUMMARY_POLICIES.some(policy => policy.sourceTypes.includes(stream.type))) && !selection.outputAllowSet.has(stream.type))) {
+        if (selection) {
           retainHistoricalMeanEvidence(activity, selection.outputAllowSet, selectionRateTimings);
-          retainHistoricalPowerEvidence(activity, selection.outputAllowSet, restoredPower);
+
+          if (activity.getAllStreams().some(stream => (hasNativeRecording(stream) || EVENT_OBSERVATION_SUMMARY_POLICIES.some(policy => policy.sourceTypes.includes(stream.type))) && !selection.outputAllowSet.has(stream.type)))
+            retainHistoricalPowerEvidence(activity, selection.outputAllowSet, restoredPower);
+
+          retainUnitConversionParents(activity, selection.outputAllowSet);
         }
 
-        if (selection) retainUnitConversionParents(activity, selection.outputAllowSet);
         pruneActivityStreamsBySelection(activity, selection, Array.isArray(json.streams) ? json.streams : undefined, selectionRateTimings);
       });
       else pruneActivityStreamsBySelection(activity, selection);

@@ -92,8 +92,19 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
 }
 
 /** The activity and lap grade summary use the same preferred recording. */
-export function gradeSummaryRecording(streams: readonly StreamInterface[]): StreamInterface | undefined {
+export function gradeSummaryRecording<T extends { type: string }>(streams: readonly T[]): T | undefined {
   return streams.find(stream => stream.type === DataGradeSmooth.type) ?? streams.find(stream => stream.type === DataGrade.type);
+}
+
+/** An earlier narrowed raw-only save cannot establish the former absence of
+ * a preferred smooth recording. The incoming selection scope is independent
+ * of any new selection requested by its reader. */
+export function historicalGradeSummaryRecording<T extends { type: string }>(activity: ActivityInterface, streams: readonly T[]): T | undefined {
+  const grade = gradeSummaryRecording(streams), prior = activity.parseOptions?.streams?.includeTypes;
+
+  if (grade?.type === DataGrade.type && prior?.length && !prior.includes(DataGradeSmooth.type)) return;
+
+  return grade;
 }
 
 /** Resolve native terrain summaries once from the same interval ownership as

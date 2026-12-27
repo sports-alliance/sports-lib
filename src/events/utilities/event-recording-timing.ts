@@ -182,7 +182,7 @@ function pauseMovingTime(activity: ActivityInterface, support: PendingClock, sto
   const timer = timerStat ? movingTimeLimit(activity) : duration !== undefined && Number.isFinite(duration) && duration >= 0 ? defaultTimerSeconds(duration) : undefined;
   const validTimer = timer !== undefined && Number.isFinite(timer) && timer >= 0 && !(support.clock && isGeneratedStat(activity, timerStat ? DataTimerTime.type : DataDuration.type));
   const hasLaps = activity.getLaps().length > 0, method = generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method;
-  const attached = validTimer && generated && (hasLaps || method === 'attached-laps') ? attachedLapMovingDecision(activity, timer) : undefined;
+  const attached = validTimer && generated && (hasLaps || method === 'attached-laps' || method === 'recording-laps') ? attachedLapMovingDecision(activity, timer) : undefined;
 
   const pendingLaps = (attached !== undefined || stored === undefined) && hasLaps && activity.getLaps().some(lap => isGeneratedStat(lap, DataMovingTime.type) && !!pendingLapRecordingBounds(activity, lap));
 
@@ -208,10 +208,12 @@ function pauseMovingTime(activity: ActivityInterface, support: PendingClock, sto
 
   if (!validTimer || support.mean) return needsSupport ? null : undefined;
 
+  if (method === 'recording-laps' && !hasSpeed) return null;
+
   if (!hasSpeed && !hasLaps) return detachedSpeed ? null : undefined;
   const resolved = supportedActivityMovingTime(activity, timer, undefined, laps);
 
-  return resolved ? resolved.seconds : detachedSpeed ? null : undefined;
+  return resolved ? resolved.seconds : detachedSpeed || method === 'recording-laps' ? null : undefined;
 }
 
 /** Resolve both dependent clock fields from the same read-only current
@@ -225,7 +227,11 @@ export function eventMovementTiming(activity: ActivityInterface, readPending: Re
 
   if (isGeneratedStat(activity, DataMovingTime.type)) {
     if (readPending(activity).mean) moving = undefined;
-    else if (activity.getLaps().length) moving = readMoving() ?? undefined;
+    else {
+      const method = generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method;
+
+      if (activity.getLaps().length || method === 'attached-laps' || method === 'recording-laps') moving = readMoving() ?? undefined;
+    }
   }
 
   return { pause, moving };

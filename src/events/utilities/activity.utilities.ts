@@ -3714,7 +3714,7 @@ export class ActivityUtilities {
       const moving = supportedActivityMovingTime(activity, timerTime, speed, refreshedLaps);
 
       // Zero is a valid stationary result. Unsupported movement is not timer time.
-      if (moving) addGeneratedStat(activity, new DataMovingTime(moving.seconds), moving.independent ? 'attached-laps' : undefined);
+      if (moving) addGeneratedStat(activity, new DataMovingTime(moving.seconds), moving.method);
     }
 
     this.refreshGeneratedPause(activity, generatedActivityPause(activity, undefined, reconstructed));

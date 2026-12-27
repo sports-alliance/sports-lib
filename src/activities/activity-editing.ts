@@ -33,7 +33,7 @@ import { DataGradeSmooth } from '../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DataPause } from '../data/data.pause';
-import { currentLapMovingSummary, lapMovingSummary, type LapMovingSummary } from '../events/utilities/lap-moving-time';
+import { currentLapMovingSummary, lapMovingMethod, lapMovingSummary, type LapMovingSummary } from '../events/utilities/lap-moving-time';
 import { DataSpeed } from '../data/data.speed';
 import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
@@ -1258,7 +1258,7 @@ export function attachedLapMovingDecision(activity: ActivityInterface, timer?: n
   if (!owner || !isGeneratedStat(activity, DataMovingTime.type) || owner.movement?.sources?.has(DataMovingTime.type) || method === 'laps') return;
   const summary = timer === undefined ? currentLapMovingSummary(activity) : lapMovingSummary(activity, timer);
 
-  return { summary, formerlyAttached: method === 'attached-laps' };
+  return { summary, method, formerlyAttached: method === 'attached-laps' || method === 'recording-laps' };
 }
 
 /** Refresh the current complete aggregate. A mixed aggregate remains
@@ -1267,15 +1267,15 @@ export function refreshAttachedLapMovingTime(activity: ActivityInterface): LapMo
   const decision = attachedLapMovingDecision(activity);
 
   if (!decision) return;
-  const { summary, formerlyAttached } = decision;
+  const { summary, method: previousMethod, formerlyAttached } = decision;
 
   if (summary) {
     const stat = activity.getStat(DataMovingTime.type)!;
 
-    const method = summary.independent ? 'attached-laps' : undefined;
+    const method = lapMovingMethod(summary);
 
     if (stat.getValue() === summary.seconds) {
-      if (formerlyAttached !== summary.independent) markGeneratedStat(activity, DataMovingTime.type, stat, method);
+      if (previousMethod !== method) markGeneratedStat(activity, DataMovingTime.type, stat, method);
 
       return summary;
     }
@@ -1283,6 +1283,9 @@ export function refreshAttachedLapMovingTime(activity: ActivityInterface): LapMo
     addGeneratedStat(activity, new DataMovingTime(summary.seconds), method);
   } else {
     if (!formerlyAttached) return summary;
+
+    if (previousMethod === 'recording-laps' && !activity.getAllStreams().some(stream => stream.type === DataSpeed.type))
+      throw new RangeError(unavailableMovementSource(activity, state(activity)) ?? 'Changing movement support requires the original native speed');
     removeGeneratedStat(activity, DataMovingTime.type);
   }
 
@@ -1845,7 +1848,9 @@ function transformedBalanceOmission(omitted: OmittedBalanceInput | undefined, tr
 }
 
 /** Copy calculation ownership without sharing mutable state or retaining source activity objects. */
-export function prepareLifecycleCalculationState(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false, receivingSupportChanged = false } = {}) {
+export function prepareLifecycleCalculationState(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false, receivingSupportChanged = false, readMoving }: {
+  wholeTransfer?: boolean; receivingSupportChanged?: boolean; readMoving?: () => number | undefined;
+} = {}) {
   const prior = states.get(source);
   const retainInstructions = prepareCalculationInstructions(source, transform);
   const generated = new Set(prior?.generatedStreams);
@@ -1880,7 +1885,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
   const pending = pendingActiveSupportChange ? unavailable : undefined;
   const incomingSupportChanged = transferring && (pendingActiveSupportChange || !!prior?.changed.has(DataTimerTime.type));
-  const movingSource = wholeTransfer && prior && !incomingSupportChanged ? movingTimeSource(source, prior) : undefined;
+  const movingSource = wholeTransfer && prior && !incomingSupportChanged ? movingTimeSource(source, prior, readMoving) : undefined;
 
   const retireBalanceSelection = (target: ActivityInterface) => {
     const changed = currentEdit()?.changes;
@@ -2647,7 +2652,7 @@ export interface ActivityCalculationStateJSON {
   summaryOnlySpeed?: true;
   /** Independent recording sources of current generated movement results. */
   movementSources?: string[];
-  /** Original recording or independent lap source of a transferred generated duration. */
+  /** Current attached lap origin or original source of a transferred generated moving duration. */
   movingTimeSource?: string;
 }
 
@@ -2745,7 +2750,7 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   if (independent.size) json.movementSources = [...independent];
 
   const movingMethod = isGeneratedStat(activity, DataMovingTime.type) ? generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method : undefined;
-  const movingSource = movingMethod === 'laps' || movingMethod === 'attached-laps' ? movingMethod : ownsMovementSource(ownership, DataMovingTime.type);
+  const movingSource = movingMethod === 'laps' || movingMethod === 'attached-laps' || movingMethod === 'recording-laps' ? movingMethod : ownsMovementSource(ownership, DataMovingTime.type);
 
   if (movingSource) json.movingTimeSource = movingSource;
 
@@ -3123,19 +3128,23 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
   const declaredCounter = json.counterMovement && validateCounterMovementAssociation(streams ?? [], json.counterMovement, new Set(json.generatedStreams), streams === undefined);
 
   if (json.movingTimeSource !== undefined) {
-    if (!isGeneratedStat(activity, DataMovingTime.type) || ![DataSpeed.type, DataDistance.type, 'coordinates', 'laps', 'attached-laps'].includes(json.movingTimeSource))
+    if (!isGeneratedStat(activity, DataMovingTime.type) || ![DataSpeed.type, DataDistance.type, 'coordinates', 'laps', 'attached-laps', 'recording-laps'].includes(json.movingTimeSource))
       throw new RangeError('Invalid native moving-time source association');
 
-    if (json.movingTimeSource === 'laps' || json.movingTimeSource === 'attached-laps') {
+    if (json.movingTimeSource === 'laps' || json.movingTimeSource === 'attached-laps' || json.movingTimeSource === 'recording-laps') {
       const stat = activity.getStat<number>(DataMovingTime.type)!;
       const value = stat.getValue();
 
       if (!Number.isFinite(value) || value < 0) throw new RangeError('Invalid native moving-time source association');
       markGeneratedStat(activity, DataMovingTime.type, stat, json.movingTimeSource);
     } else assignMovementSource(owner, DataMovingTime.type, json.movingTimeSource);
-  } else if (independentLapMoving(activity, owner)) {
-    // Older payloads can still establish the local source from their actual complete laps.
-    markGeneratedStat(activity, DataMovingTime.type, activity.getStat(DataMovingTime.type)!, 'attached-laps');
+  } else if (isGeneratedStat(activity, DataMovingTime.type)) {
+    const summary = currentLapMovingSummary(activity);
+    const method = summary && lapMovingMethod(summary);
+
+    // Older payloads can establish a current complete local aggregate from
+    // their retained rows. An incomplete history cannot establish its origin.
+    if (method) markGeneratedStat(activity, DataMovingTime.type, activity.getStat(DataMovingTime.type)!, method);
   }
 
   const families = generatedMovementFamilies(activity, owner);

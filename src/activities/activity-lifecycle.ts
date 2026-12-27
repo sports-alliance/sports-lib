@@ -5,7 +5,7 @@ import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import type { DataInterface } from '../data/data.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, recordTransferredMovementSupport, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput, pendingUnitConversions, pendingLapRecordingBounds } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, recordCounterAssessment, requireWholeMovementCropSources, isGeneratedActivityStream, recordTransferredMovementSupport, croppedMovementOutputs, invalidateCroppedMovementSummaries, ownsGeographicOutput, pendingUnitConversions, pendingLapRecordingBounds, pendingAggregationSupport } from './activity-editing';
 import { recordingTimeline, setRecordingTimeline, recordingRowBounds, setRowBoundsOnClock, copyAppliedRowBounds, recordingDateOffset, retainedPreciseDateWindow, restoreAppliedDateWindow, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { measurementGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
@@ -22,6 +22,7 @@ import { getStreamSelectionOutputTypes } from '../streams/stream.selection';
 import { transferredRecordingSelection } from './activity-stream-metric-semantics';
 import { clipMeasurementWindow } from '../events/utilities/native-measurement-support';
 import { lapMovingSummary, movingTimeLimit } from '../events/utilities/lap-moving-time';
+import { eventMovementTiming } from '../events/utilities/event-recording-timing';
 import type { MovingTimeSource } from './activity-movement-ownership';
 import { hasSupportedCounterMovement } from '../events/utilities/native-movement-intervals';
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
@@ -210,6 +211,11 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
       method = 'laps';
     }
 
+    if (type === DataMovingTime.type && movingSource?.kind === 'recording' && movingSource.seconds !== undefined) {
+      value = movingSource.seconds;
+      method = undefined;
+    }
+
     // Generated pause depends on the receiver’s final timing, including any newly available moving time.
     if (generated && type === DataPause.type) continue;
 
@@ -239,7 +245,10 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
 
 function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false, receivingSupportChanged = false } = {}) {
   const retainSource = prepareSourceEvidence(source, transform), retainFill = prepareImportedFillTimes(source, transform);
-  const retainOwnership = prepareLifecycleCalculationState(source, transform, { wholeTransfer, receivingSupportChanged });
+
+  const retainOwnership = prepareLifecycleCalculationState(source, transform, { wholeTransfer, receivingSupportChanged,
+    ...(wholeTransfer && { readMoving: () => eventMovementTiming(source, pendingAggregationSupport).moving }) });
+
   const ftp = fileFunctionalThresholdPower.get(source), hr = fileHeartRateCalibration.get(source), active = currentFileActiveDuration(source);
   const evaluations = trainingStressScoreEvaluations.get(source), pool = recordedPoolHeartRate.has(source);
   const timing = timingReconstructionToJSON(source);

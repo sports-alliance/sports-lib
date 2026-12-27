@@ -7,7 +7,7 @@ import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataSpeedMax } from '../../data/data.speed-max';
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { ActivityTypesMoving } from '../../activities/activity.types';
-import { lapMovingSummary, type LapMovingSummary } from './lap-moving-time';
+import { lapMovingMethod, lapMovingSummary, type LapMovingSummary } from './lap-moving-time';
 import { movingSeconds } from './distance-intervals';
 import { validHorizontalSpeed } from '../../stats/speed-derived-stats';
 import { CompensatedSum } from './compensated-sum';
@@ -48,10 +48,10 @@ export function nativeSpeedSummary(speed: NativeSpeedRecording, range = speed.bo
 
 /** Resolve the same complete lap or recorded-speed support for generation
  * and a read-only event pause. A supplied prepared recording avoids replay. */
-export function supportedActivityMovingTime(activity: ActivityInterface, timer: number, speed?: NativeSpeedRecording | null, laps?: LapMovingSummary | null): LapMovingSummary | null {
+export function supportedActivityMovingTime(activity: ActivityInterface, timer: number, speed?: NativeSpeedRecording | null, laps?: LapMovingSummary | null): (LapMovingSummary & { method?: ReturnType<typeof lapMovingMethod> }) | null {
   const lapSummary = laps === undefined ? lapMovingSummary(activity, timer) : laps;
 
-  if (lapSummary) return Number.isFinite(lapSummary.seconds) && lapSummary.seconds <= timer ? lapSummary : null;
+  if (lapSummary) return Number.isFinite(lapSummary.seconds) && lapSummary.seconds <= timer ? { ...lapSummary, method: lapMovingMethod(lapSummary) } : null;
   const recording = speed === undefined ? nativeSpeedRecording(activity) : speed;
 
   // Activity generation fills eligible missing lap summaries before resolving
@@ -59,7 +59,7 @@ export function supportedActivityMovingTime(activity: ActivityInterface, timer: 
   if (speed === undefined && recording && activity.getLaps().length) {
     const projected = lapMovingSummary(activity, timer, (lap, bounds) => nativeLapMovingSeconds(activity, recording, lap, bounds));
 
-    if (projected) return projected;
+    if (projected) return { ...projected, method: lapMovingMethod(projected) };
   }
 
   const threshold = ActivityTypesMoving.getSpeedThreshold(activity.type);

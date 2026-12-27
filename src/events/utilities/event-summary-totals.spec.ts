@@ -673,19 +673,27 @@ it.each([
   }
 });
 
+function mixedLapMovement(reported: number | undefined, sparse = false) {
+  const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  activity.addStat(new DataDuration(4));
+  activity.addStat(new DataTimerTime(4));
+  const readings = sparse ? [0, 5] : [0, 5, 0, 0];
+  activity.addStream(Stream.fromSamples('Speed', readings.map((value, index) => ({ time: index * 1000, value, evidence: { interval: { direction: 'starting', durationMs: 1000 } } }))));
+  const first = new Lap(new Date(0), new Date(2000), 1, LapTypes.Manual), second = new Lap(new Date(2000), new Date(4000), 2, LapTypes.Manual);
+
+  if (reported !== undefined) second.addStat(new DataMovingTime(reported));
+  activity.addLap(first).addLap(second);
+  activity.recalculate();
+
+  return { activity, first, second };
+}
+
 it.each([
   { reported: 0, expected: 1 },
   { reported: 1.25, expected: 2.25 },
   { reported: undefined, expected: 1 }
 ])('refreshes current mixed lap movement when the supplied row becomes $reported', ({ reported, expected }) => {
-  const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'));
-  activity.addStat(new DataDuration(4));
-  activity.addStat(new DataTimerTime(4));
-  activity.addStream(Stream.fromSamples('Speed', [0, 5, 0, 0].map((value, index) => ({ time: index * 1000, value, evidence: { interval: { direction: 'starting', durationMs: 1000 } } }))));
-  const first = new Lap(new Date(0), new Date(2000), 1, LapTypes.Manual), second = new Lap(new Date(2000), new Date(4000), 2, LapTypes.Manual);
-  second.addStat(new DataMovingTime(0.75));
-  activity.addLap(first).addLap(second);
-  activity.recalculate();
+  const { activity, first, second } = mixedLapMovement(0.75);
   const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
   event.addActivity(activity);
   EventUtilities.reGenerateStatsForEvent(event);
@@ -733,8 +741,78 @@ it.each([
     expect(child.getStat(DataMovingTime.type)?.getValue()).toBe(expected);
     expect(child.getStat(DataPause.type)?.getValue()).toBe(4 - expected);
     expect(candidate.getStat(DataPause.type)?.getValue()).toBe(4 - expected);
-    expect(child.toJSON().recording?.calculationState?.movingTimeSource).not.toBe('attached-laps');
+    expect(child.toJSON().recording?.calculationState?.movingTimeSource).toBe(reported === undefined ? undefined : 'recording-laps');
   }
+});
+
+it('distinguishes a withdrawn mixed lap source from an unchanged sparse recording after omission', () => {
+  const eventFor = (activity: Activity) => {
+    const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+    event.addActivity(activity);
+    EventUtilities.reGenerateStatsForEvent(event);
+
+    return event;
+  };
+
+  const mixed = mixedLapMovement(0, true), fallback = mixedLapMovement(undefined, true);
+  const complete = eventFor(mixed.activity), incomplete = eventFor(fallback.activity);
+  expect(mixed.activity.toJSON().recording?.calculationState?.movingTimeSource).toBe('recording-laps');
+  expect(fallback.activity.toJSON().recording?.calculationState?.movingTimeSource).toBeUndefined();
+  const selected = EventImporterJSON.getEventFromJSON(complete.toJSON(), selection);
+  const twice = EventImporterJSON.getEventFromJSON(selected.toJSON(), selection);
+  const unmarked = EventImporterJSON.getEventFromJSON(incomplete.toJSON(), selection);
+  const detached = twice.getActivities()[0], before = twice.toJSON(), last = detached.getLaps()[1];
+  expect(() => detached.editAndRecalculate!(() => last.removeStat(DataMovingTime.type))).toThrow('original native speed');
+  expect(twice.toJSON()).toEqual(before);
+  expect(detached.getLaps()[1]).toBe(last);
+  last.removeStat(DataMovingTime.type);
+  const pending = detached.toJSON();
+
+  for (const candidate of [twice, EventImporterJSON.getEventFromJSON(twice.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataMovingTime.type)).toBeUndefined();
+    expect(candidate.getStat(DataPause.type)).toBeUndefined();
+    expect(candidate.getActivities()[0].toJSON()).toEqual(pending);
+    expect(() => candidate.getActivities()[0].recalculate!()).toThrow('original native speed');
+  }
+
+  unmarked.getActivities()[0].recalculate!();
+  EventUtilities.reGenerateStatsForEvent(unmarked);
+  expect(unmarked.getStat(DataMovingTime.type)?.getValue()).toBe(1);
+  expect(unmarked.getStat(DataPause.type)?.getValue()).toBe(3);
+
+  mixed.second.removeStat(DataMovingTime.type);
+  mixed.activity.recalculate();
+  expect(mixed.activity.getStat(DataMovingTime.type)?.getValue()).toBe(1);
+  expect(mixed.activity.toJSON().recording?.calculationState?.movingTimeSource).toBeUndefined();
+  expect(complete.getStat(DataPause.type)?.getValue()).toBe(3);
+});
+
+it.each([false, true])('transfers current mixed lap movement without mutating its donor (omitted %s)', omitted => {
+  const { activity } = mixedLapMovement(0.75);
+  const donor = omitted ? EventImporterJSON.getActivityFromJSON(activity.toJSON(), selection) : activity;
+  donor.getLaps()[1].addStat(new DataMovingTime(1.25));
+  const before = donor.toJSON();
+  const receiver = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  receiver.transferStreamsFrom(donor);
+  expect(donor.toJSON()).toEqual(before);
+  expect(receiver.getLaps()).toHaveLength(0);
+  expect(receiver.getStat(DataMovingTime.type)?.getValue()).toBe(2.25);
+  expect(receiver.getStat(DataPause.type)?.getValue()).toBe(1.75);
+  expect(receiver.toJSON().recording?.calculationState?.movingTimeSource).toBe('Speed');
+  const narrowed = EventImporterJSON.getActivityFromJSON(receiver.toJSON(), selection);
+  const onward = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  onward.transferStreamsFrom(narrowed);
+  expect(onward.getStat(DataMovingTime.type)?.getValue()).toBe(2.25);
+  expect(onward.getStat(DataPause.type)?.getValue()).toBe(1.75);
+  expect(onward.toJSON().recording?.calculationState?.movingTimeSource).toBe('Speed');
+  donor.addStat(new DataMovingTime(1.75));
+  const supplied = donor.toJSON();
+  expect(supplied.recording?.calculationState?.movingTimeSource).toBeUndefined();
+
+  if (!supplied.recording?.calculationState) throw new Error('Expected native calculation state');
+  supplied.recording.calculationState.movingTimeSource = 'recording-laps';
+  expect(() => EventImporterJSON.getActivityFromJSON(supplied)).toThrow('Invalid native moving-time source association');
 });
 
 it.each([[DataDistance, DataDistanceMiles], [DataGNSSDistance, DataGNSSDistanceMiles]] as const)('refreshes an existing generated %p unit from the authoritative leg or event parent', (Parent, Unit) => {

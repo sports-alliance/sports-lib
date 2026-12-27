@@ -12,7 +12,7 @@ import { captureEventStatValue, matchesEventStatValue } from './stat-value';
 interface GeneratedStat {
   stat: DataInterface<unknown>;
   value: unknown;
-  method?: 'cycles' | 'laps' | 'attached-laps' | 'elapsed-date';
+  method?: 'cycles' | 'laps' | 'attached-laps' | 'recording-laps' | 'elapsed-date';
   structured?: ReturnType<typeof captureEventStatValue>;
   strokeRateSource?: StrokeRateSource;
   trainingStressStatus?: GeneratedTrainingStressStatus;

@@ -70,21 +70,36 @@ export function independentLapMoving(activity: ActivityInterface, owner: Movemen
   return current?.independent ? { seconds: current.seconds, detached: false } : undefined;
 }
 
-export type MovingTimeSource = { kind: 'laps'; seconds: number } | { kind: 'recording'; source: string } | { kind: 'refresh' };
+export type MovingTimeSource = { kind: 'laps'; seconds: number } | { kind: 'recording'; source: string; seconds?: number } | { kind: 'refresh' };
 
-/** A whole transferred moving-time result needs its actual source and current
- * independent aggregate, even when some original inputs are absent. */
-export function movingTimeSource(activity: ActivityInterface, owner: MovementOwner): MovingTimeSource | undefined {
+/** A whole transferred moving-time result uses the current lap aggregate or
+ * the recording-dependent result that can still be established. */
+export function movingTimeSource(activity: ActivityInterface, owner: MovementOwner, readMoving?: () => number | undefined): MovingTimeSource | undefined {
   if (!isGeneratedStat(activity, DataMovingTime.type)) return undefined;
   const transferred = owner.movement?.sources?.get(DataMovingTime.type);
 
   if (transferred) return { kind: 'recording', source: transferred };
-  const laps = independentLapMoving(activity, owner);
+  const method = generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method;
+  const summary = method === 'laps' ? null : currentLapMovingSummary(activity);
+  const laps = independentLapMoving(activity, owner, summary);
 
   if (laps) return { kind: 'laps', seconds: laps.seconds };
 
-  if (generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method === 'attached-laps') return { kind: 'refresh' };
   const source = owner.movement?.sources?.get(DataSpeed.type);
+
+  if (summary || method === 'recording-laps' || method === 'attached-laps') {
+    const seconds = readMoving ? readMoving() : summary?.seconds;
+
+    if (seconds !== undefined) return { kind: 'recording', source: source ?? DataSpeed.type, seconds };
+
+    if (method === 'recording-laps' || summary) {
+      if (activity.hasStreamData(DataSpeed.type)) throw new RangeError('Cannot transfer unresolved lap movement support');
+
+      throw new RangeError('Changing movement support requires the original native speed');
+    }
+
+    return { kind: 'refresh' };
+  }
 
   return source ? { kind: 'recording', source } : undefined;
 }

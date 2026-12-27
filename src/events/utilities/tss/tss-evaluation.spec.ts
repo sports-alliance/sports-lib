@@ -2,6 +2,7 @@ import { Activity } from '../../../activities/activity';
 import { ActivityTypes } from '../../../activities/activity.types';
 import { ActivityParsingOptions } from '../../../activities/activity-parsing-options';
 import { Creator } from '../../../creators/creator';
+import { Stream } from '../../../streams/stream';
 import { DataEnergy } from '../../../data/data.energy';
 import { DataWeight } from '../../../data/data.weight';
 import { DataTimerTime } from '../../../data/data.timer-time';
@@ -466,4 +467,21 @@ it('does not revive a former calculated evaluation after a recording edit under 
   expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBeNull();
   activity.recalculate();
   expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: 'POWER', score: 144 });
+});
+
+
+it.each([false, true])('does not restore a calculation from a former clock during disposal (prior read=%s)', priorRead => {
+  const activity = new Activity(new Date(0), new Date(90000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  activity.parseOptions = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPower: 250 } } });
+  activity.addStreams([new Stream(DataPower.type, Array(91).fill(175)), new Stream('Temperature', Array(91).fill(20))]);
+  activity.recalculate();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: 'POWER', score: 1.2 });
+  activity.endDate.setTime(45000);
+
+  if (priorRead) expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBeNull();
+
+  activity.removeStream('Temperature');
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ score: null, method: null });
+  activity.recalculate();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: 'POWER', score: 0.6 });
 });

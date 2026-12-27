@@ -197,6 +197,18 @@ describe('zero power TSS with recorded evidence', () => {
     expect(activity.hasStaleCalculations?.()).toBe(false);
   });
 
+  it('preserves the previous valid calculation when a getter observes an equal score before restoring its method', async () => {
+    const activity = await ride({ hr: true });
+    const calculated = evaluate(activity).automatic;
+    activity.addStat(new DataTrainingStressScore(calculated.score!));
+    expect(evaluate(activity).automatic).toMatchObject({ method: 'IMPORTED', score: 0 });
+    activity.addStat(new DataTrainingStressScoreMethod('POWER'));
+    activity.removeStream(DataPower.type);
+    expect(evaluate(activity).automatic).toMatchObject({ method: 'POWER', score: 0, provenance: 'calculated' });
+    activity.recalculate?.();
+    expect(evaluate(activity).automatic).toMatchObject({ method: 'HR', score: 100 });
+  });
+
   it('preserves a positive device NP until explicit regeneration removes it', async () => {
     const activity = await ride({ summaryNP: 200 });
     expect(evaluate(activity).automatic).toMatchObject({ method: 'POWER', score: 64 });

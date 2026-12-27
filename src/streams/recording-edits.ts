@@ -24,6 +24,7 @@ export interface EditJournal {
   capture<T extends object>(value: T): void;
   recalculating: boolean;
   recordingChanged: boolean;
+  timerSupportChanged?: true;
   refreshGeneratedSummaries?: true;
   clearedStreams?: boolean;
   checkedStrokeRateSource?: true;

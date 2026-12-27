@@ -475,13 +475,17 @@ function timerSupportChange(activity: ActivityInterface, previous: AppliedTimerC
   return change;
 }
 
+function changesTimerSupport(change?: TimerSupportChange): boolean {
+  return !!(change && (change.clock || change.duration || change.endpoints?.length || change.power || change.pace));
+}
+
 /** The last calculation association survives a pending change to active
  * duration, retained point eligibility or an effective rolling stop. */
 function pendingTimerSupport(activity: ActivityInterface, owner?: ActivityState): AppliedTimerClock | undefined {
   if (owner?.lastTimerSupport === undefined) return undefined;
   const change = timerSupportChange(activity, owner.lastTimerSupport, appliedTimerClock(activity));
 
-  return change && (change.clock || change.duration || change.endpoints?.length || change.power || change.pace) ? owner.lastTimerSupport : undefined;
+  return changesTimerSupport(change) ? owner.lastTimerSupport : undefined;
 }
 
 export function hasPendingTimerSupport(activity: ActivityInterface): boolean {
@@ -1760,8 +1764,11 @@ export function atomicMembershipEdit<T>(
 
   assertActivityEditOwner(activity);
 
+  let memberEdit: EditJournal | undefined;
+
   const perform = () => {
     const edit = currentEdit();
+    memberEdit = edit;
 
     if (clear && !owner?.depth && activity.getAllStreams().length) {
       if (edit) edit.clearedStreams = true;
@@ -1781,7 +1788,8 @@ export function atomicMembershipEdit<T>(
       const cached = disposal ? trainingStressScoreEvaluations.get(activity) : undefined;
       const result = atomicActivityEdit(activity, perform, undefined, false);
 
-      if (cached && (cached.automatic.provenance === 'imported' || importedTrainingStressScore(activity) === undefined)) trainingStressScoreEvaluations.set(activity, cached);
+      if (cached && !memberEdit?.timerSupportChanged &&
+        (cached.automatic.provenance === 'imported' || importedTrainingStressScore(activity) === undefined)) trainingStressScoreEvaluations.set(activity, cached);
 
       return result;
     }
@@ -1986,6 +1994,8 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
 
     const currentTimerSupport = timerSupport === undefined ? undefined : appliedTimerClock(activity);
     const timingChange = timerSupportChange(activity, timerSupport, currentTimerSupport);
+
+    if (changesTimerSupport(timingChange)) journal.timerSupportChanged = true;
 
     if (timingChange?.duration) journal.changes.add(DataTimerTime.type);
 

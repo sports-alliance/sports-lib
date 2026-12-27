@@ -27,7 +27,7 @@ import { generatedStrokeRateSource, isGeneratedStat } from '../stats/generated-s
 import type { DataPowerCurvePoint } from '../data/data.power-curve';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 import { rangesWithinRecordingSupport } from '../events/utilities/native-measurement-support';
-import { NATIVE_MEAN_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES } from '../events/utilities/stream-summary-policies';
+import { NATIVE_MEAN_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, nativeObservationAggregation } from '../events/utilities/stream-summary-policies';
 import { validHorizontalSpeed } from '../stats/speed-derived-stats';
 import type { ExactShortPowerAnchors } from '../events/utilities/power-capacity-proof';
 import { validRange, requireRecordingRevision } from './activity-evidence-validation';
@@ -197,6 +197,8 @@ function generatedMeanPolicy(item: NativeAggregationEvidence) {
 function nativeMeanLabel(policy: NonNullable<ReturnType<typeof generatedMeanPolicy>>): string {
   if (policy.nativeWeighting === 'midpoint') return 'environmental';
 
+  if (policy.eventObservation) return 'observation';
+
   if (SPEED_SUMMARY_POLICIES.includes(policy)) return 'speed';
 
   return 'rate';
@@ -359,7 +361,9 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
     if (!stream) continue;
     let summary;
 
-    if (isNativeStream(stream) && hasNativeRecording(stream)) {
+    if (isNativeStream(stream) && policy.eventObservation) {
+      summary = nativeObservationAggregation(activity, policy, stream, timer.active, new Set(timer.endpoints), bounds);
+    } else if (isNativeStream(stream) && hasNativeRecording(stream)) {
       const timing = nativeMeasurementTiming(activity, stream, timer.active, SPEED_SUMMARY_POLICIES.includes(policy) ? validHorizontalSpeed : undefined, policy.nativeWeighting, false, new Set(timer.endpoints), bounds);
 
       if (stream.type === DataCadence.type || stream.type === DataStrokeRate.type) preparedRateTimings?.set(stream.type, timing);
@@ -436,7 +440,7 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
 
   if (meanPolicy) {
     const environmental = meanPolicy.nativeWeighting === 'midpoint';
-    const weights = environmental ? ['measurement-integral', 'sample-count'] : ['measurement-integral'];
+    const weights = meanPolicy.eventObservation ? ['sample-count'] : environmental ? ['measurement-integral', 'sample-count'] : ['measurement-integral'];
     const positive = exact ? BigInt(exact.numerator) > BigInt(0) : numerator !== null && numerator > 0;
 
     const source = recordings[0]?.type;
@@ -445,7 +449,9 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
 
     if (strokeSource && strokeSource !== source) throw new RangeError('Conflicting native stroke-rate mean source');
 
-    if (!weights.includes(weighting) || meanPolicy.avg?.isValueValid?.(0) === false && !positive || SPEED_SUMMARY_POLICIES.includes(meanPolicy) && numerator! < 0 || weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES ||
+    const invalidObservationMean = !!meanPolicy.eventObservation && meanPolicy.avg?.isValueValid?.(numerator! / denominator!) === false;
+
+    if (!weights.includes(weighting) || invalidObservationMean || meanPolicy.avg?.isValueValid?.(0) === false && !positive || SPEED_SUMMARY_POLICIES.includes(meanPolicy) && numerator! < 0 || weighting === 'sample-count' && denominator! > MAX_JSON_STREAM_VALUES ||
       recordings.length !== 1 || source !== meanPolicy.sourceTypes[0] && !canonicalStrokeSource || support !== undefined)
       throw new RangeError(`Invalid native ${nativeMeanLabel(meanPolicy)} aggregation support`);
   }
@@ -530,8 +536,13 @@ function matchesGeneratedField(activity: ActivityInterface, item: NativeAggregat
 
   if (value === undefined || !Number.isFinite(value)) return false;
 
-  if (item.validity === 'unavailable') return normalized ? item.weighting === 'rolling-window-fourth-power' :
-    item.weighting === 'measurement-integral' || item.weighting === 'sample-count' && (heart || policy?.nativeWeighting === 'midpoint');
+  if (item.validity === 'unavailable') {
+    if (normalized) return item.weighting === 'rolling-window-fourth-power';
+
+    if (policy?.eventObservation) return item.weighting === 'sample-count';
+
+    return item.weighting === 'measurement-integral' || item.weighting === 'sample-count' && (heart || policy?.nativeWeighting === 'midpoint');
+  }
 
   const integral = { numerator: item.numerator!, denominator: item.denominator!, exact: item.exact };
 
@@ -656,13 +667,16 @@ export function storeGeneratedPowerCapacity(activity: ActivityInterface, timing:
 
 /** Invalidate affected evidence even if the new recording or timer already
  * makes the previous proof unobservable through its public accessor. */
-export function invalidateCalculationEvidence(activity: ActivityInterface, affectedTypes: ReadonlySet<string>, timingChanged: boolean, retainedStrokeMean = false): void {
+export function invalidateCalculationEvidence(activity: ActivityInterface, affectedTypes: ReadonlySet<string>, timingChanged: boolean, retainedStrokeMean = false,
+  retainedSummaries?: ReadonlyMap<string, string>): void {
   if (timingChanged || affectedTypes.has(DataPower.type)) replaceCapacityCurve(activity);
   const evidence = instructions.get(activity)?.calculationEvidence;
 
   if (!evidence) return;
 
   const aggregations = aggregationEvidenceEntries(evidence)?.filter(item => {
+    if (item.provenance === 'calculated' && nativeMeanPolicy(item.family)?.eventObservation && retainedSummaries?.get(item.family) === item.recordings[0]?.type) return true;
+
     if (item.provenance === 'calculated' && item.family === DataStrokeRateAvg.type) {
       if (retainedStrokeMean && !timingChanged) return true;
 
@@ -687,14 +701,19 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
   const sourceEvidence = calculationEvidence(source);
 
   return (target, clone) => {
-    const existing = !clone ? calculationEvidence(target)?.powerCapacityWitness : undefined;
+    const receiverEvidence = !clone ? calculationEvidence(target) : undefined;
+    const existing = receiverEvidence?.powerCapacityWitness;
     const retainedWitness = existing?.exactSupport ? existing : undefined;
+    const observationProof = (item: NativeAggregationEvidence) => item.provenance === 'calculated' && !!nativeMeanPolicy(item.family)?.eventObservation;
+
+    const retainedObservations = !clone && source !== target ? aggregationEvidenceEntries(receiverEvidence)?.filter(item => observationProof(item) && ownedNativeAggregation(item) &&
+      !target.hasStreamData(item.recordings[0].type) && matchesGeneratedField(target, item)) ?? [] : [];
 
     if (clone && association) replaceCapacityCurve(target, association);
     else if (!clone && !retainedWitness && !nativePowerCapacityCurve(target)) replaceCapacityCurve(target);
 
     if (!prior) {
-      replace(target, { calculationEvidence: retainedWitness ? Object.freeze({ powerCapacityWitness: retainedWitness }) : undefined });
+      replace(target, { calculationEvidence: admittedEvidence(retainedObservations.length ? retainedObservations : undefined, retainedWitness) });
 
       return;
     }
@@ -718,8 +737,15 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
     const calculatedSpeedOrRate = (item: NativeAggregationEvidence) => item.provenance === 'calculated' && (item.family === DataCadenceAvg.type || item.family === DataStrokeRateAvg.type ||
       SPEED_SUMMARY_POLICIES.some(policy => policy.avg?.target.type === item.family));
 
-    if (!clone && source !== target && aggregations?.some(calculatedSpeedOrRate))
-      aggregations = Object.freeze(aggregations.filter(item => !calculatedSpeedOrRate(item)));
+    if (!clone && source !== target) {
+      if (aggregations?.some(item => calculatedSpeedOrRate(item) || observationProof(item)))
+        aggregations = Object.freeze(aggregations.filter(item => !calculatedSpeedOrRate(item) && !observationProof(item)));
+
+      if (retainedObservations.length) {
+        if ((aggregations?.length ?? 0) + retainedObservations.length > 1024) throw new RangeError('Native aggregation evidence limit prevents preserving selected measurement support');
+        aggregations = Object.freeze([...(aggregations ?? []), ...retainedObservations]);
+      }
+    }
 
     if (!clone && (retainedWitness || witness?.exactSupport)) witness = retainedWitness;
     let retained = evidence;

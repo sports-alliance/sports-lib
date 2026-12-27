@@ -490,10 +490,12 @@ export function pendingAggregationSupport(activity: ActivityInterface) {
   const prior = states.get(activity)?.lastTimerSupport;
   const change = prior === undefined ? undefined : timerSupportChange(activity, prior, appliedTimerClock(activity));
 
-  const observationEndpoints = !change?.clock && !change?.duration && change?.endpoints?.length ? activeRecordingSegments(activity) : undefined;
-  const observations = !!(change?.clock || change?.duration || observationEndpoints && change?.endpoints?.some(time => !activeObservation(time, observationEndpoints, time)));
+  const observationEndpoints = !change?.clock && change?.endpoints?.length ? activeRecordingSegments(activity) : undefined;
+  const endpointsChanged = observationEndpoints && change?.endpoints?.some(time => !activeObservation(time, observationEndpoints, time));
+  const observations = !!(change?.clock || change?.duration || endpointsChanged);
+  const points = !!(change?.clock || endpointsChanged || change?.duration && changedRecordingSupport(...change.duration).observationsChanged(recordingTimeline(activity), true));
 
-  return { mean: !!(change?.clock || change?.duration), normalized: !!(change?.clock || change?.duration || change?.power), heartRate: !!(change?.clock || change?.duration || change?.endpoints?.length), observations,
+  return { mean: !!(change?.clock || change?.duration), normalized: !!(change?.clock || change?.duration || change?.power), heartRate: !!(change?.clock || change?.duration || change?.endpoints?.length), observations, points,
     priorTimer: change ? prior?.key : undefined, priorBounds: change ? prior?.bounds : undefined };
 }
 
@@ -1233,7 +1235,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
     const canonicalTypes = new Set(Array.from(affected.types, canonicalRecordingType));
     const retainedStrokeMean = strokeMeanSource !== undefined && detachedSummaries.get(activity)?.get(DataStrokeRateAvg.type) === strokeMeanSource;
-    invalidateCalculationEvidence(activity, canonicalTypes, timingChanged, retainedStrokeMean);
+    invalidateCalculationEvidence(activity, canonicalTypes, timingChanged, retainedStrokeMean, detachedSummaries.get(activity));
     const reconstructed = timingChanged && refreshReconstructedTiming(activity);
 
     for (const stream of activity.getAllStreams()) {

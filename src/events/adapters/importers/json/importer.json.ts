@@ -57,7 +57,7 @@ import { Stream, StreamJSONInterface } from '../../../../streams/stream';
 import { replaceStreamAttachment } from '../../../../streams/recording-edits';
 import { canonicalRecordingType } from '../../../../streams/activity-stream-json';
 import { DataPower } from '../../../../data/data.power';
-import { validateStrokeRateSources } from '../../../utilities/stream-summary-policies';
+import { EVENT_OBSERVATION_SUMMARY_POLICIES, validateStrokeRateSources } from '../../../utilities/stream-summary-policies';
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { hasNativeRecording, isNativeStream, isRawIBI } from '../../../../streams/stream-views';
 import { DataIBI } from '../../../../data/data.ibi';
@@ -598,7 +598,7 @@ export class EventImporterJSON {
       if (recording) withRestoredSensorFillTimes(activity, () => {
         // Semantic normalization can rename an originally selected recording.
         // Preserve the actual surviving source before final selection drops it.
-        if (selection && activity.getAllStreams().some(stream => hasNativeRecording(stream) && !selection.outputAllowSet.has(stream.type))) {
+        if (selection && activity.getAllStreams().some(stream => (hasNativeRecording(stream) || EVENT_OBSERVATION_SUMMARY_POLICIES.some(policy => policy.sourceTypes.includes(stream.type))) && !selection.outputAllowSet.has(stream.type))) {
           retainHistoricalMeanEvidence(activity, selection.outputAllowSet, selectionRateTimings);
           retainHistoricalPowerEvidence(activity, selection.outputAllowSet, restoredPower);
         }
@@ -683,7 +683,7 @@ export class EventImporterJSON {
 
 
     for (const stream of primary) {
-      const history = historicalSources.has(stream.type) && stream.recording?.kind === 'observations';
+      const history = historicalSources.has(stream.type) && (stream.recording?.kind === 'observations' || EVENT_OBSERVATION_SUMMARY_POLICIES.some(policy => policy.sourceTypes.includes(stream.type)));
 
       if (selection && !selection.importAllowSet.has(stream.type) && !proofSources.has(stream.type) && !history && !((witness || recording?.powerCapacityCurve) && stream.type === DataPower.type)) {
         if (selectedHR && stream.type === DataIBI.type && stream.recording?.kind === 'raw-ibi') {

@@ -22,7 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventRates, aggregateEventSpeed, eligibleEventRateStat, singleEventSpeedStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
+import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSpeedStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
@@ -49,18 +49,6 @@ import {
   DataVerticalSpeedMetersPerMinute,
   DataVerticalSpeedMilesPerHour
 } from '../../data/data.vertical-speed';
-import { DataEVPEMin } from '../../data/data.evpe-min';
-import { DataEVPEMax } from '../../data/data.evpe-max';
-import { DataEVPEAvg } from '../../data/data.evpe-avg';
-import { DataEHPEMin } from '../../data/data.ehpe-min';
-import { DataEHPEMax } from '../../data/data.ehpe-max';
-import { DataEHPEAvg } from '../../data/data.ehpe-avg';
-import { DataSatellite5BestSNRMin } from '../../data/data.satellite-5-best-snr-min';
-import { DataSatellite5BestSNRMax } from '../../data/data.satellite-5-best-snr-max';
-import { DataSatellite5BestSNRAvg } from '../../data/data.satellite-5-best-snr-avg';
-import { DataNumberOfSatellitesMin } from '../../data/data.number-of-satellites-min';
-import { DataNumberOfSatellitesMax } from '../../data/data.number-of-satellites-max';
-import { DataNumberOfSatellitesAvg } from '../../data/data.number-of-satellites-avg';
 import { DataAltitude } from '../../data/data.altitude';
 import { DataPower } from '../../data/data.power';
 import { DataAltitudeMax } from '../../data/data.altitude-max';
@@ -175,21 +163,13 @@ import { DataSwimPaceMaxMinutesPer100Yard } from '../../data/data.swim-pace-max'
 import { DataSwimPace } from '../../data/data.swim-pace';
 import { DataSwimPaceMinMinutesPer100Yard } from '../../data/data.swim-pace-min';
 import { DataSwimPaceAvgMinutesPer100Yard } from '../../data/data.swim-pace-avg';
-import { DataFeeling } from '../../data/data.feeling';
 import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
 import { DataCriticalPower } from '../../data/data.critical-power';
 import { DataWPrime } from '../../data/data.w-prime';
 import { DataFTP } from '../../data/data.ftp';
 import { DataPowerBalanceLeft } from '../../data/data.power-balance-left';
 import { DataPowerBalanceRight } from '../../data/data.power-balance-right';
-import { DataAirPowerMin } from '../../data/data.air-power-min';
-import { DataAirPowerMax } from '../../data/data.air-power-max';
-import { DataAirPowerAvg } from '../../data/data.air-power-avg';
-import { DataLegStiffnessMin } from '../../data/data.leg-stiffness-min';
-import { DataLegStiffnessMax } from '../../data/data.leg-stiffness-max';
-import { DataLegStiffnessAvg } from '../../data/data.leg-stiffness-avg';
 import { DataInterface } from '../../data/data.interface';
-import { DataRPE } from '../../data/data.rpe';
 import { DataGNSSDistance } from '../../data/data.gnss-distance';
 import { DataHeartRateZoneOneDuration } from '../../data/data.heart-rate-zone-one-duration';
 import { DataHeartRateZoneTwoDuration } from '../../data/data.heart-rate-zone-two-duration';
@@ -208,25 +188,11 @@ import { DataSpeedZoneTwoDuration } from '../../data/data.speed-zone-two-duratio
 import { DataSpeedZoneThreeDuration } from '../../data/data.speed-zone-three-duration';
 import { DataSpeedZoneFourDuration } from '../../data/data.speed-zone-four-duration';
 import { DataSpeedZoneFiveDuration } from '../../data/data.speed-zone-five-duration';
-import { DataGroundContactTimeAvg } from '../../data/data.ground-contact-time-avg';
-import { DataGroundContactTimeMax } from '../../data/data.ground-contact-time-max';
-import { DataGroundContactTimeMin } from '../../data/data.ground-contact-time-min';
 import { DataIBI } from '../../data/data.ibi';
 import { IBIStream } from '../../streams/ibi-stream';
 import { addMissingRRStats } from './activity-rr';
 import { DataGroundContactTimeBalanceLeft } from '../../data/data-ground-contact-time-balance-left';
 import { DataGroundContactTimeBalanceRight } from '../../data/data-ground-contact-time-balance-right';
-import {
-  DataContactTimeToFlightTimeRatioAvg,
-  DataContactTimeToFlightTimeRatioMax,
-  DataContactTimeToFlightTimeRatioMin,
-  DataGroundContactTimePercentageAvg,
-  DataGroundContactTimePercentageMax,
-  DataGroundContactTimePercentageMin,
-  DataRunningFlightTimeAvg,
-  DataRunningFlightTimeMax,
-  DataRunningFlightTimeMin
-} from '../../data/data.running-dynamics';
 import {
   DataImpactLoadingRateBalanceLeft,
   DataImpactLoadingRateBalanceRight,
@@ -235,12 +201,6 @@ import {
   DataVerticalOscillationBalanceLeft,
   DataVerticalOscillationBalanceRight
 } from '../../data/data.running-dynamics-balance';
-import { DataVerticalOscillationAvg } from '../../data/data.vertical-oscillation-avg';
-import { DataVerticalOscillationMax } from '../../data/data.vertical-oscillation-max';
-import { DataVerticalOscillationMin } from '../../data/data.vertical-oscillation-min';
-import { DataVerticalRatioMin } from '../../data/data.vertical-ratio-min';
-import { DataVerticalRatioMax } from '../../data/data.vertical-ratio-max';
-import { DataVerticalRatioAvg } from '../../data/data.vertical-ratio-avg';
 import { DataStanceTimeBalanceLeft } from '../../data/data-stance-time-balance-left';
 import { DataStanceTimeBalanceRight } from '../../data/data-stance-time-balance-right';
 
@@ -976,51 +936,6 @@ export class ActivityUtilities {
     return stats;
   }
 
-  private static getSummaryRunningDynamicsStatsForActivities(activities: ActivityInterface[]): DataInterface[] {
-    const families: {
-      avg: { type: string; new (value: number): DataInterface };
-      min: { type: string; new (value: number): DataInterface };
-      max: { type: string; new (value: number): DataInterface };
-    }[] = [
-      {
-        avg: DataGroundContactTimePercentageAvg,
-        min: DataGroundContactTimePercentageMin,
-        max: DataGroundContactTimePercentageMax
-      },
-      { avg: DataRunningFlightTimeAvg, min: DataRunningFlightTimeMin, max: DataRunningFlightTimeMax },
-      {
-        avg: DataContactTimeToFlightTimeRatioAvg,
-        min: DataContactTimeToFlightTimeRatioMin,
-        max: DataContactTimeToFlightTimeRatioMax
-      }
-    ];
-    const stats: DataInterface[] = [];
-
-    families.forEach(family => {
-      const averages = activities
-        .map(activity => this.getFiniteStatValue(activity, family.avg.type))
-        .filter((value): value is number => value !== null);
-      const minima = activities
-        .map(activity => this.getFiniteStatValue(activity, family.min.type))
-        .filter((value): value is number => value !== null);
-      const maxima = activities
-        .map(activity => this.getFiniteStatValue(activity, family.max.type))
-        .filter((value): value is number => value !== null);
-
-      if (averages.length > 0) {
-        stats.push(new family.avg(averages.reduce((sum, value) => sum + value, 0) / averages.length));
-      }
-      if (minima.length > 0) {
-        stats.push(new family.min(Math.min(...minima)));
-      }
-      if (maxima.length > 0) {
-        stats.push(new family.max(Math.max(...maxima)));
-      }
-    });
-
-    return stats;
-  }
-
   /**
    * Fills missing activity streams and summary stats, then derives canonical min/max/average and
    * speed-derived pace summaries for existing laps. Lap stream windows are half-open so an exact
@@ -1348,7 +1263,7 @@ export class ActivityUtilities {
       for (const stat of childSummaries.get(child)!.values()) {
         const type = stat.getType();
 
-        if (type === DataDurabilityEvidence.type || type === DataThreeDimensionalStrainEvidence.type || !eligibleEventRateStat(child, type)) continue;
+        if (type === DataDurabilityEvidence.type || type === DataThreeDimensionalStrainEvidence.type || !eligibleEventSummaryStat(child, type)) continue;
         const projected = singleEventSpeedStat(child, stat);
 
         if (projected) single.push(projected);
@@ -1381,27 +1296,9 @@ export class ActivityUtilities {
     let descent = 0;
     let energy = 0;
     let pauseTime = 0;
-    let averageEffortPace = 0;
-    let averageEVPE = 0;
-    let hasAverageEVPE = false;
-    let averageEHPE = 0;
-    let hasAverageEHPE = false;
-    let averageSatellite5BestSNR = 0;
-    let hasAverageSatellite5BestSNR = false;
-    let averageNumberOfSatellites = 0;
-    let hasAverageNumberOfSatellites = false;
     let averageGrade = 0;
     let hasAverageGrade = false;
-    let averageAirPower = 0;
     let averageAltitude = 0;
-    let averageLegStiffness = 0;
-    let hasAverageLegStiffness = false;
-    let averageVerticalRatio = 0;
-    let hasAverageVerticalRatio = false;
-    let averageVerticalOscillation = 0;
-    let hasAverageVerticalOscillation = false;
-    let averageFeeling = 0;
-    let averageRPE = 0;
 
     // Sum Duration
     const durations = activities.map(activity => activity.getDuration()?.getValue());
@@ -1476,77 +1373,9 @@ export class ActivityUtilities {
 
     stats.push(...aggregateEventSpeed(activities, childSummaries));
 
-    // Avg Avg Effort Pace
-    activities.forEach(activity => {
-      const activityAvgEffortPace = activity.getStat(DataEffortPaceAvg.type);
-      if (activityAvgEffortPace) {
-        // The below will fallback for 0
-        averageEffortPace = averageEffortPace
-          ? (averageEffortPace + <number>activityAvgEffortPace.getValue()) / 2
-          : <number>activityAvgEffortPace.getValue();
-      }
-    });
-    if (averageEffortPace) {
-      stats.push(new DataEffortPaceAvg(averageEffortPace));
-    }
-
     stats.push(...aggregateEventEnvironment(activities));
-
-    // Avg Avg EVPE
-    activities.forEach(activity => {
-      const activityAvgEVPE = activity.getStat(DataEVPEAvg.type);
-      if (activityAvgEVPE) {
-        averageEVPE = hasAverageEVPE
-          ? (averageEVPE + <number>activityAvgEVPE.getValue()) / 2
-          : <number>activityAvgEVPE.getValue();
-        hasAverageEVPE = true;
-      }
-    });
-    if (hasAverageEVPE) {
-      stats.push(new DataEVPEAvg(averageEVPE));
-    }
-
-    // Avg Avg EHPE
-    activities.forEach(activity => {
-      const activityAvgEHPE = activity.getStat(DataEHPEAvg.type);
-      if (activityAvgEHPE) {
-        averageEHPE = hasAverageEHPE
-          ? (averageEHPE + <number>activityAvgEHPE.getValue()) / 2
-          : <number>activityAvgEHPE.getValue();
-        hasAverageEHPE = true;
-      }
-    });
-    if (hasAverageEHPE) {
-      stats.push(new DataEHPEAvg(averageEHPE));
-    }
-
-    // Avg Avg Satellite 5 Best SNR
-    activities.forEach(activity => {
-      const activityAvgSatellite5BestSNR = activity.getStat(DataSatellite5BestSNRAvg.type);
-      if (activityAvgSatellite5BestSNR) {
-        averageSatellite5BestSNR = hasAverageSatellite5BestSNR
-          ? (averageSatellite5BestSNR + <number>activityAvgSatellite5BestSNR.getValue()) / 2
-          : <number>activityAvgSatellite5BestSNR.getValue();
-        hasAverageSatellite5BestSNR = true;
-      }
-    });
-    if (hasAverageSatellite5BestSNR) {
-      stats.push(new DataSatellite5BestSNRAvg(averageSatellite5BestSNR));
-    }
-
-    // Avg Avg Number of Satellites
-    activities.forEach(activity => {
-      const activityAvgNumberOfSatellites = activity.getStat(DataNumberOfSatellitesAvg.type);
-      if (activityAvgNumberOfSatellites) {
-        averageNumberOfSatellites = hasAverageNumberOfSatellites
-          ? (averageNumberOfSatellites + <number>activityAvgNumberOfSatellites.getValue()) / 2
-          : <number>activityAvgNumberOfSatellites.getValue();
-        hasAverageNumberOfSatellites = true;
-      }
-    });
-    if (hasAverageNumberOfSatellites) {
-      stats.push(new DataNumberOfSatellitesAvg(averageNumberOfSatellites));
-    }
+    stats.push(...aggregateEventObservations(activities, childSummaries));
+    stats.push(...aggregateEventRatings(activities));
 
     // Avg Grade
     terrainSummaryActivities.forEach(activity => {
@@ -1562,20 +1391,6 @@ export class ActivityUtilities {
       stats.push(new DataGradeAvg(averageGrade));
     }
 
-    // Avg Avg Air Power
-    activities.forEach(activity => {
-      const activityAvgAirPower = activity.getStat(DataAirPowerAvg.type);
-      if (activityAvgAirPower) {
-        averageAirPower = averageAirPower
-          ? (averageAirPower + <number>activityAvgAirPower.getValue()) / 2
-          : <number>activityAvgAirPower.getValue();
-      }
-    });
-    if (averageAirPower) {
-      stats.push(new DataAirPowerAvg(averageAirPower));
-    }
-
-
     // Avg Avg Altitude
     terrainSummaryActivities.forEach(activity => {
       const activityAvgAltitude = activity.getStat(DataAltitudeAvg.type);
@@ -1587,62 +1402,6 @@ export class ActivityUtilities {
     });
     if (averageAltitude) {
       stats.push(new DataAltitudeAvg(averageAltitude));
-    }
-
-    // Avg Avg Leg Stiffness
-    activities.forEach(activity => {
-      const activityAvgLegStiffness = activity.getStat(DataLegStiffnessAvg.type);
-      if (activityAvgLegStiffness) {
-        averageLegStiffness = hasAverageLegStiffness
-          ? (averageLegStiffness + <number>activityAvgLegStiffness.getValue()) / 2
-          : <number>activityAvgLegStiffness.getValue();
-        hasAverageLegStiffness = true;
-      }
-    });
-    if (hasAverageLegStiffness) {
-      stats.push(new DataLegStiffnessAvg(averageLegStiffness));
-    }
-
-    // Avg Avg Vertical Ratio
-    activities.forEach(activity => {
-      const activityAvgVerticalRatio = activity.getStat(DataVerticalRatioAvg.type);
-      if (activityAvgVerticalRatio) {
-        averageVerticalRatio = hasAverageVerticalRatio
-          ? (averageVerticalRatio + <number>activityAvgVerticalRatio.getValue()) / 2
-          : <number>activityAvgVerticalRatio.getValue();
-        hasAverageVerticalRatio = true;
-      }
-    });
-    if (hasAverageVerticalRatio) {
-      stats.push(new DataVerticalRatioAvg(averageVerticalRatio));
-    }
-
-    // Avg Feeling
-    activities.forEach(activity => {
-      const activityAvgFeeling = activity.getStat(DataFeeling.type);
-      if (activityAvgFeeling) {
-        // The below will fallback for 0
-        averageFeeling = averageFeeling
-          ? Math.ceil((averageFeeling + <number>activityAvgFeeling.getValue()) / 2)
-          : <number>activityAvgFeeling.getValue();
-      }
-    });
-    if (averageFeeling) {
-      stats.push(new DataFeeling(averageFeeling));
-    }
-
-    // Avg RPE
-    activities.forEach(activity => {
-      const activityAvgRPE = activity.getStat(DataRPE.type);
-      if (activityAvgRPE) {
-        // The below will fallback for 0
-        averageRPE = averageRPE
-          ? Math.ceil((averageRPE + <number>activityAvgRPE.getValue()) / 2)
-          : <number>activityAvgRPE.getValue();
-      }
-    });
-    if (averageRPE) {
-      stats.push(new DataRPE(averageRPE));
     }
 
     // Max VO2 Max
@@ -1734,11 +1493,11 @@ export class ActivityUtilities {
     // Max Altitude
     let maxAltitude = -Infinity;
     terrainSummaryActivities.forEach(activity => {
-      const activityMaxAltitude = activity.getStat(DataAltitudeMax.type);
-      if (activityMaxAltitude) {
-        maxAltitude = Math.max(maxAltitude, <number>activityMaxAltitude.getValue());
-      }
+      const activityMaxAltitude = activity.getStat<number>(DataAltitudeMax.type);
+
+      if (activityMaxAltitude) maxAltitude = Math.max(maxAltitude, activityMaxAltitude.getValue());
     });
+
     if (maxAltitude !== -Infinity) {
       stats.push(new DataAltitudeMax(maxAltitude));
     }
@@ -1753,156 +1512,6 @@ export class ActivityUtilities {
     });
     if (minAltitude !== Infinity) {
       stats.push(new DataAltitudeMin(minAltitude));
-    }
-
-    // Max Air Power
-    let maxAirPower = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxAirPower = activity.getStat(DataAirPowerMax.type);
-      if (activityMaxAirPower) {
-        maxAirPower = Math.max(maxAirPower, <number>activityMaxAirPower.getValue());
-      }
-    });
-    if (maxAirPower !== -Infinity) {
-      stats.push(new DataAirPowerMax(maxAirPower));
-    }
-
-    // Min Air Power
-    let minAirPower = Infinity;
-    activities.forEach(activity => {
-      const activityMinAirPower = activity.getStat(DataAirPowerMin.type);
-      if (activityMinAirPower) {
-        minAirPower = Math.min(minAirPower, <number>activityMinAirPower.getValue());
-      }
-    });
-    if (minAirPower !== Infinity) {
-      stats.push(new DataAirPowerMin(minAirPower));
-    }
-
-
-    // Max Ground Contact Time
-    let maxGroundContactTime = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxGroundContactTime = activity.getStat(DataGroundContactTimeMax.type);
-      if (activityMaxGroundContactTime) {
-        maxGroundContactTime = Math.max(maxGroundContactTime, <number>activityMaxGroundContactTime.getValue());
-      }
-    });
-    if (maxGroundContactTime !== -Infinity) {
-      stats.push(new DataGroundContactTimeMax(maxGroundContactTime));
-    }
-
-    // Min Ground Contact Time
-    let minGroundContactTime = Infinity;
-    activities.forEach(activity => {
-      const activityMinGroundContactTime = activity.getStat(DataGroundContactTimeMin.type);
-      if (activityMinGroundContactTime) {
-        minGroundContactTime = Math.min(minGroundContactTime, <number>activityMinGroundContactTime.getValue());
-      }
-    });
-    if (minGroundContactTime !== Infinity) {
-      stats.push(new DataGroundContactTimeMin(minGroundContactTime));
-    }
-
-    // Max Vertical Oscillation
-    let maxVerticalOscillation = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxVerticalOscillation = activity.getStat(DataVerticalOscillationMax.type);
-      if (activityMaxVerticalOscillation) {
-        maxVerticalOscillation = Math.max(maxVerticalOscillation, <number>activityMaxVerticalOscillation.getValue());
-      }
-    });
-    if (maxVerticalOscillation !== -Infinity) {
-      stats.push(new DataVerticalOscillationMax(maxVerticalOscillation));
-    }
-
-    // Min Vertical Oscillation
-    let minVerticalOscillation = Infinity;
-    activities.forEach(activity => {
-      const activityMinVerticalOscillation = activity.getStat(DataVerticalOscillationMin.type);
-      if (activityMinVerticalOscillation) {
-        minVerticalOscillation = Math.min(minVerticalOscillation, <number>activityMinVerticalOscillation.getValue());
-      }
-    });
-    if (minVerticalOscillation !== Infinity) {
-      stats.push(new DataVerticalOscillationMin(minVerticalOscillation));
-    }
-
-    // Max Leg Stiffness
-    let maxLegStiffness = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxLegStiffness = activity.getStat(DataLegStiffnessMax.type);
-      if (activityMaxLegStiffness) {
-        maxLegStiffness = Math.max(maxLegStiffness, <number>activityMaxLegStiffness.getValue());
-      }
-    });
-    if (maxLegStiffness !== -Infinity) {
-      stats.push(new DataLegStiffnessMax(maxLegStiffness));
-    }
-
-    // Min Leg Stiffness
-    let minLegStiffness = Infinity;
-    activities.forEach(activity => {
-      const activityMinLegStiffness = activity.getStat(DataLegStiffnessMin.type);
-      if (activityMinLegStiffness) {
-        minLegStiffness = Math.min(minLegStiffness, <number>activityMinLegStiffness.getValue());
-      }
-    });
-    if (minLegStiffness !== Infinity) {
-      stats.push(new DataLegStiffnessMin(minLegStiffness));
-    }
-
-    // Max Vertical Ratio
-    let maxVerticalRatio = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxVerticalRatio = activity.getStat(DataVerticalRatioMax.type);
-      if (activityMaxVerticalRatio) {
-        maxVerticalRatio = Math.max(maxVerticalRatio, <number>activityMaxVerticalRatio.getValue());
-      }
-    });
-    if (maxVerticalRatio !== -Infinity) {
-      stats.push(new DataVerticalRatioMax(maxVerticalRatio));
-    }
-
-    // Min Vertical Ratio
-    let minVerticalRatio = Infinity;
-    activities.forEach(activity => {
-      const activityMinVerticalRatio = activity.getStat(DataVerticalRatioMin.type);
-      if (activityMinVerticalRatio) {
-        minVerticalRatio = Math.min(minVerticalRatio, <number>activityMinVerticalRatio.getValue());
-      }
-    });
-    if (minVerticalRatio !== Infinity) {
-      stats.push(new DataVerticalRatioMin(minVerticalRatio));
-    }
-
-    // Max Effort Pace
-    let maxEffortPace = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxEffortPace = activity.getStat<number>(DataEffortPaceMax.type);
-
-      if (activityMaxEffortPace) {
-        maxEffortPace = Math.max(maxEffortPace, activityMaxEffortPace.getValue());
-      }
-    });
-    if (maxEffortPace !== -Infinity) {
-      stats.push(new DataEffortPaceMax(maxEffortPace));
-    }
-
-    // Min Effort Pace
-    let minEffortPace = Infinity;
-    activities.forEach(activity => {
-      const activityMinEffortPace = activity.getStat<number>(DataEffortPaceMin.type);
-
-      if (activityMinEffortPace) {
-        const value = Number(activityMinEffortPace.getValue());
-        if (Number.isFinite(value)) {
-          minEffortPace = Math.min(minEffortPace, value);
-        }
-      }
-    });
-    if (minEffortPace !== Infinity) {
-      stats.push(new DataEffortPaceMin(minEffortPace));
     }
 
     // Max Grade
@@ -1932,131 +1541,6 @@ export class ActivityUtilities {
       stats.push(new DataGradeMin(minGrade));
     }
 
-    // Max EVPE
-    let maxEVPE = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxEVPE = activity.getStat(DataEVPEMax.type);
-      if (activityMaxEVPE) {
-        maxEVPE = Math.max(maxEVPE, <number>activityMaxEVPE.getValue());
-      }
-    });
-    if (maxEVPE !== -Infinity) {
-      stats.push(new DataEVPEMax(maxEVPE));
-    }
-
-    // Min EVPE
-    let minEVPE = Infinity;
-    activities.forEach(activity => {
-      const activityMinEVPE = activity.getStat(DataEVPEMin.type);
-      if (activityMinEVPE) {
-        minEVPE = Math.min(minEVPE, <number>activityMinEVPE.getValue());
-      }
-    });
-    if (minEVPE !== Infinity) {
-      stats.push(new DataEVPEMin(minEVPE));
-    }
-
-    // Max EHPE
-    let maxEHPE = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxEHPE = activity.getStat(DataEHPEMax.type);
-      if (activityMaxEHPE) {
-        maxEHPE = Math.max(maxEHPE, <number>activityMaxEHPE.getValue());
-      }
-    });
-    if (maxEHPE !== -Infinity) {
-      stats.push(new DataEHPEMax(maxEHPE));
-    }
-
-    // Min EHPE
-    let minEHPE = Infinity;
-    activities.forEach(activity => {
-      const activityMinEHPE = activity.getStat(DataEHPEMin.type);
-      if (activityMinEHPE) {
-        minEHPE = Math.min(minEHPE, <number>activityMinEHPE.getValue());
-      }
-    });
-    if (minEHPE !== Infinity) {
-      stats.push(new DataEHPEMin(minEHPE));
-    }
-
-    // Max Satellite 5 Best SNR
-    let maxSatellite5BestSNR = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxSatellite5BestSNR = activity.getStat(DataSatellite5BestSNRMax.type);
-      if (activityMaxSatellite5BestSNR) {
-        maxSatellite5BestSNR = Math.max(maxSatellite5BestSNR, <number>activityMaxSatellite5BestSNR.getValue());
-      }
-    });
-    if (maxSatellite5BestSNR !== -Infinity) {
-      stats.push(new DataSatellite5BestSNRMax(maxSatellite5BestSNR));
-    }
-
-    // Min Satellite 5 Best SNR
-    let minSatellite5BestSNR = Infinity;
-    activities.forEach(activity => {
-      const activityMinSatellite5BestSNR = activity.getStat(DataSatellite5BestSNRMin.type);
-      if (activityMinSatellite5BestSNR) {
-        minSatellite5BestSNR = Math.min(minSatellite5BestSNR, <number>activityMinSatellite5BestSNR.getValue());
-      }
-    });
-    if (minSatellite5BestSNR !== Infinity) {
-      stats.push(new DataSatellite5BestSNRMin(minSatellite5BestSNR));
-    }
-
-    // Max Number of Satellites
-    let maxNumberOfSatellites = -Infinity;
-    activities.forEach(activity => {
-      const activityMaxNumberOfSatellites = activity.getStat(DataNumberOfSatellitesMax.type);
-      if (activityMaxNumberOfSatellites) {
-        maxNumberOfSatellites = Math.max(maxNumberOfSatellites, <number>activityMaxNumberOfSatellites.getValue());
-      }
-    });
-    if (maxNumberOfSatellites !== -Infinity) {
-      stats.push(new DataNumberOfSatellitesMax(maxNumberOfSatellites));
-    }
-
-    // Min Number of Satellites
-    let minNumberOfSatellites = Infinity;
-    activities.forEach(activity => {
-      const activityMinNumberOfSatellites = activity.getStat(DataNumberOfSatellitesMin.type);
-      if (activityMinNumberOfSatellites) {
-        minNumberOfSatellites = Math.min(minNumberOfSatellites, <number>activityMinNumberOfSatellites.getValue());
-      }
-    });
-    if (minNumberOfSatellites !== Infinity) {
-      stats.push(new DataNumberOfSatellitesMin(minNumberOfSatellites));
-    }
-
-    // Avg Ground Contact Time
-    let averageGroundContactTime = 0;
-    activities.forEach(activity => {
-      const activityGCT = activity.getStat(DataGroundContactTimeAvg.type);
-      if (activityGCT) {
-        averageGroundContactTime = averageGroundContactTime
-          ? (averageGroundContactTime + <number>activityGCT.getValue()) / 2
-          : <number>activityGCT.getValue();
-      }
-    });
-    if (averageGroundContactTime) {
-      stats.push(new DataGroundContactTimeAvg(averageGroundContactTime));
-    }
-
-    // Avg Vertical Oscillation
-    activities.forEach(activity => {
-      const activityVerticalOscillation = activity.getStat(DataVerticalOscillationAvg.type);
-      if (activityVerticalOscillation) {
-        averageVerticalOscillation = hasAverageVerticalOscillation
-          ? (averageVerticalOscillation + <number>activityVerticalOscillation.getValue()) / 2
-          : <number>activityVerticalOscillation.getValue();
-        hasAverageVerticalOscillation = true;
-      }
-    });
-    if (hasAverageVerticalOscillation) {
-      stats.push(new DataVerticalOscillationAvg(averageVerticalOscillation));
-    }
-
-    stats.push(...this.getSummaryRunningDynamicsStatsForActivities(activities));
     stats.push(...this.getIntensityZonesStatsAggregated(activities));
 
     // Add start and end position

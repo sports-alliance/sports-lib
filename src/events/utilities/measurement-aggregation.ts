@@ -1,5 +1,8 @@
 import { createActivitySpeedDerivedStat, eventPaceGroup, eventPaceScope, eventPaceScopeMatches, eventPaceStats, hasInvalidSpeedDerivedSource, isHorizontalSpeedSummary, validHorizontalSpeed, type EventPaceScope } from '../../stats/speed-derived-stats';
 import { movementSummaryConversion } from '../../activities/activity-movement-families';
+import { DataEffortPace } from '../../data/data.effort-pace';
+import { DataFeeling } from '../../data/data.feeling';
+import { DataRPE } from '../../data/data.rpe';
 import { DataSpeed } from '../../data/data.speed';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
 import { DynamicDataLoader } from '../../data/data.store';
@@ -26,7 +29,7 @@ import { eventAggregationEstimate } from './tss/scoring-duration';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { isNativeStream, hasNativeRecording } from '../../streams/stream-views';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
-import { ENVIRONMENTAL_SUMMARY_POLICIES, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, streamSummaryTargets } from './stream-summary-policies';
+import { ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVATION_SUMMARY_POLICIES, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, nativeObservationAggregation, streamSummaryTargets } from './stream-summary-policies';
 
 interface MeanRecordingClock {
   active: readonly RecordingWindow[];
@@ -36,14 +39,16 @@ interface MeanRecordingClock {
 
 interface MeasurementFamily {
   mean: string;
-  minimum: string;
-  maximum: string;
+  minimum?: string;
+  maximum?: string;
   rounded: boolean;
   meanEligible?: (value: number) => boolean;
   minimumEligible?: (value: number) => boolean;
   maximumEligible?: (value: number) => boolean;
+  infiniteMaximum?: boolean;
   acceptRoundedZero?: boolean;
-  pendingSupport: 'heartRate' | 'observations' | 'mean';
+  pendingSupport: 'heartRate' | 'observations' | 'points' | 'mean';
+  preferCounts?: boolean;
   group?: (activity: ActivityInterface) => string | undefined;
   read: (activity: ActivityInterface, sourceFamily: string, clock?: MeanRecordingClock, prepared?: Map<string, NativeMeasurementTiming>) => NativeMeanIntegral | null | undefined;
 }
@@ -65,10 +70,10 @@ export function recordHeartRateMeanEvidence(activity: ActivityInterface, recordi
   recordMeanEvidence(activity, DataHeartRateAvg.type, DataHeartRate.type, recording?.recordingRevision, aggregation);
 }
 
-function measurementStream(activity: ActivityInterface, type: string) {
+function measurementStream(activity: ActivityInterface, type: string, allowGrid = false) {
   const stream = activity.getAllStreams().find(item => item.type === type);
 
-  return stream && isNativeStream(stream) && hasNativeRecording(stream) ? stream : undefined;
+  return stream && isNativeStream(stream) && (allowGrid || hasNativeRecording(stream)) ? stream : undefined;
 }
 
 export function recordNativeMeanEvidence(activity: ActivityInterface, summaries: ReadonlyMap<string, { aggregation?: NativeMeanIntegral }>): void {
@@ -91,7 +96,7 @@ export function recordNativeMeanEvidence(activity: ActivityInterface, summaries:
     }
 
     if (!aggregation || value === undefined || !matchesIntegralMean(aggregation.integral, value, policy.avg?.transform === Math.round)) continue;
-    const stream = measurementStream(activity, source);
+    const stream = measurementStream(activity, source, policy.eventObservation !== undefined);
 
     recordMeanEvidence(activity, stat, source, stream?.getRecordingRevision(), aggregation);
   }
@@ -105,11 +110,14 @@ interface MeasurementField {
 
 type ChildSummaryViews = ReadonlyMap<ActivityInterface, ReadonlyMap<string, DataInterface>>;
 
-function measurementField(activity: ActivityInterface, family: string, summaries?: ChildSummaryViews): MeasurementField | undefined {
+type PreparedAggregationSupport = Map<ActivityInterface, ReturnType<typeof pendingAggregationSupport>>;
+
+function measurementField(activity: ActivityInterface, family: string | undefined, summaries?: ChildSummaryViews, positiveInfinity = false): MeasurementField | undefined {
+  if (!family) return;
   const stat = summaries ? summaries.get(activity)?.get(family) : activity.getStat(family);
   const value = stat?.getValue();
 
-  if (!stat || !Number.isFinite(value)) return;
+  if (!stat || !Number.isFinite(value) && !(positiveInfinity && value === Infinity)) return;
   const source = activitySummaryStatSource(activity, family, stat);
 
   return { value: Number(value), source, generated: isGeneratedStat(activity, source) };
@@ -178,7 +186,8 @@ interface MeasurementAccumulator {
 
 /** Each leg's evidence is read once, even when general speed and an eligible
  * sport-specific pace use the same contribution. */
-function aggregateEventMeasurements(activities: readonly ActivityInterface[], policy: MeasurementFamily, groups: readonly MeasurementFamily['group'][], summaries?: ChildSummaryViews): MeasurementSummary[] {
+function aggregateEventMeasurements(activities: readonly ActivityInterface[], policy: MeasurementFamily, groups: readonly MeasurementFamily['group'][],
+  summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport): MeasurementSummary[] {
   const results: MeasurementAccumulator[] = groups.map(() => ({ measured: [], counted: [], meanGroups: new Set<string>(), minimumGroups: new Set<string>(), maximumGroups: new Set<string>(),
     minimum: Infinity, maximum: -Infinity, unresolved: false, unresolvedMinimum: false, unresolvedMaximum: false }));
 
@@ -186,9 +195,11 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
     const scoped = groups.map(group => group?.(activity));
 
     if (groups.every((group, index) => group && scoped[index] === undefined)) continue;
-    const avg = measurementField(activity, policy.mean, summaries), min = measurementField(activity, policy.minimum, summaries), max = measurementField(activity, policy.maximum, summaries);
+    const avg = measurementField(activity, policy.mean, summaries), min = measurementField(activity, policy.minimum, summaries), max = measurementField(activity, policy.maximum, summaries, policy.infiniteMaximum);
     const generated = avg?.generated || min?.generated || max?.generated;
-    const support = generated ? pendingAggregationSupport(activity) : undefined;
+    const support = generated ? prepared?.get(activity) ?? pendingAggregationSupport(activity) : undefined;
+
+    if (support) prepared?.set(activity, support);
     const pending = !!support?.[policy.pendingSupport];
     const item = avg && contribution(activity, policy, avg, pending);
 
@@ -220,7 +231,7 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
   }
 
   return results.map(result => {
-    const contributions = result.measured.length ? result.measured : result.counted;
+    const contributions = (policy.preferCounts && result.counted.length > 0) || result.measured.length === 0 ? result.counted : result.measured;
     let mean: number | null = null;
 
     if (!result.unresolved && result.meanGroups.size <= 1) {
@@ -234,12 +245,12 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
 
     return { mean,
       minimum: result.unresolvedMinimum || result.minimumGroups.size > 1 || !Number.isFinite(result.minimum) ? null : result.minimum,
-      maximum: result.unresolvedMaximum || result.maximumGroups.size > 1 || !Number.isFinite(result.maximum) ? null : result.maximum };
+      maximum: result.unresolvedMaximum || result.maximumGroups.size > 1 || !Number.isFinite(result.maximum) && !(policy.infiniteMaximum && result.maximum === Infinity) ? null : result.maximum };
   });
 }
 
-function aggregateEventMeasurement(activities: readonly ActivityInterface[], policy: MeasurementFamily, summaries?: ChildSummaryViews): MeasurementSummary {
-  return aggregateEventMeasurements(activities, policy, [policy.group], summaries)[0];
+function aggregateEventMeasurement(activities: readonly ActivityInterface[], policy: MeasurementFamily, summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport): MeasurementSummary {
+  return aggregateEventMeasurements(activities, policy, [policy.group], summaries, prepared)[0];
 }
 
 type SummaryPolicy = (typeof RATE_SUMMARY_POLICIES)[number];
@@ -291,6 +302,38 @@ export function aggregateEventEnvironment(activities: readonly ActivityInterface
   return ENVIRONMENTAL_SUMMARY_POLICIES.flatMap(policy => materializeMeasurementStats(policy, aggregateEventMeasurement(activities, environmentalFamily(policy))));
 }
 
+function observationSportGroup(activity: ActivityInterface): string | undefined {
+  if (activity.type !== ActivityTypes.Transition) return compatibleActivityMeasurementGroup(activity.type);
+}
+
+function observationFamily(policy: SummaryPolicy): MeasurementFamily {
+  const source = policy.sourceTypes[0];
+
+  return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type,
+    rounded: false, pendingSupport: 'points', preferCounts: true, infiniteMaximum: source === DataEffortPace.type, group: policy.eventObservation === 'sport' ? observationSportGroup : undefined,
+    read: (activity, _source, clock) => {
+      const stream = measurementStream(activity, source, true);
+
+      return stream && nativeObservationAggregation(activity, policy, stream, clock?.active, clock?.endpoints, clock?.bounds);
+    } };
+}
+
+export function aggregateEventObservations(activities: readonly ActivityInterface[], summaries: ChildSummaryViews): DataInterface[] {
+  const prepared: PreparedAggregationSupport = new Map();
+
+  return EVENT_OBSERVATION_SUMMARY_POLICIES.flatMap(policy => materializeMeasurementStats(policy,
+    aggregateEventMeasurement(activities, observationFamily(policy), summaries, prepared)));
+}
+
+/** Reported ratings are estimated by the same leg timer, with one final ceiling. */
+export function aggregateEventRatings(activities: readonly ActivityInterface[]): DataInterface[] {
+  return [DataFeeling, DataRPE].flatMap(target => {
+    const { mean } = aggregateEventMeasurement(activities, { mean: target.type, rounded: false, pendingSupport: 'observations', read: () => undefined });
+
+    return mean === null ? [] : [new target(Math.ceil(mean))];
+  });
+}
+
 function cadenceGroup(activity: ActivityInterface): string | undefined {
   if (activity.type === ActivityTypes.Transition) return;
   const group = compatibleActivityMeasurementGroup(activity.type);
@@ -338,11 +381,12 @@ function rateFamily(policy: (typeof RATE_SUMMARY_POLICIES)[number]): Measurement
     } };
 }
 
-/** Single-leg event copies keep the original authority and apply the same transition eligibility. */
-export function eligibleEventRateStat(activity: ActivityInterface, type: string): boolean {
+/** Single-leg event copies retain field authority and share transition eligibility. */
+export function eligibleEventSummaryStat(activity: ActivityInterface, type: string): boolean {
   if (activity.type !== ActivityTypes.Transition) return true;
 
-  return !RATE_SUMMARY_POLICIES.some(policy => (policy.avg?.target.type === DataCadenceAvg.type || policy.avg?.target.type === DataStrokeRateAvg.type) &&
+  return !EVENT_OBSERVATION_SUMMARY_POLICIES.some(policy => policy.eventObservation === 'sport' && streamSummaryTargets(policy).some(target => target === type || Object.prototype.hasOwnProperty.call(DynamicDataLoader.dataTypeUnitGroups[target] ?? {}, type))) &&
+    !RATE_SUMMARY_POLICIES.some(policy => (policy.avg?.target.type === DataCadenceAvg.type || policy.avg?.target.type === DataStrokeRateAvg.type) &&
     [...policy.sourceTypes, policy.avg?.target.type, policy.min?.target.type, policy.max?.target.type].includes(type));
 }
 
@@ -376,7 +420,7 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
   const clock = prior && pending.priorBounds ? { active: prior.active, endpoints: new Set(prior.endpoints), bounds: pending.priorBounds } : undefined;
 
   const families = [heartRateFamily(), ...NATIVE_MEAN_SUMMARY_POLICIES.map(policy => ENVIRONMENTAL_SUMMARY_POLICIES.includes(policy) ? environmentalFamily(policy) :
-    SPEED_SUMMARY_POLICIES.includes(policy) ? speedFamily(policy) : rateFamily(policy))];
+    SPEED_SUMMARY_POLICIES.includes(policy) ? speedFamily(policy) : policy.eventObservation ? observationFamily(policy) : rateFamily(policy))];
 
   for (const policy of families) {
     const family = policy.mean;
@@ -385,7 +429,7 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
     const source = family === DataStrokeRateAvg.type ? strokeMeanRecording(activity) ?? DataStrokeRate.type : nativeAggregationSource(family);
 
     if (!source || retained.has(source)) continue;
-    const stream = measurementStream(activity, source);
+    const stream = measurementStream(activity, source, policy.preferCounts === true);
     const value = activity.getStat<number>(family)?.getValue();
 
     if (!stream || value === undefined || !Number.isFinite(value)) continue;
@@ -394,7 +438,7 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
 
     const stored = integral && matchesIntegralMean(integral.integral, value, policy.rounded) ? recordMeanEvidence(activity, family, source, revision, integral, clock?.bounds) :
       storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
-        weighting: integral?.weighting ?? 'measurement-integral', numerator: null, denominator: null, recordings: [{ type: source, revision }] }, clock?.bounds);
+        weighting: integral?.weighting ?? (policy.preferCounts ? 'sample-count' : 'measurement-integral'), numerator: null, denominator: null, recordings: [{ type: source, revision }] }, clock?.bounds);
 
     if (!stored) throw new RangeError('Native aggregation evidence limit prevents preserving selected measurement support');
   }

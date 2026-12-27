@@ -158,6 +158,7 @@ interface StreamSummaryFamilyPolicy {
   avg?: StreamSummaryAggregatePolicy;
   isActivityTypeEligible?: (activityType: ActivityTypes) => boolean;
   nativeWeighting?: 'forward' | 'midpoint' | 'observations';
+  eventObservation?: 'general' | 'sport';
   additionalActivityStats?: readonly NumericDataConstructor[];
 }
 
@@ -195,6 +196,7 @@ function family(
     avgTransform?: (value: number) => number;
     isActivityTypeEligible?: (activityType: ActivityTypes) => boolean;
     nativeWeighting?: 'forward' | 'midpoint' | 'observations';
+    eventObservation?: 'general' | 'sport';
     additionalActivityStats?: readonly NumericDataConstructor[];
   } = {}
 ): StreamSummaryFamilyPolicy {
@@ -206,6 +208,7 @@ function family(
     avg: { target: avg, isValueValid: options.avgFilter, transform: options.avgTransform },
     isActivityTypeEligible: options.isActivityTypeEligible,
     nativeWeighting: options.nativeWeighting,
+    eventObservation: options.eventObservation,
     additionalActivityStats: options.additionalActivityStats
   };
 }
@@ -244,7 +247,7 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     nativeWeighting: 'forward'
   }),
   family('speed', [DataSpeed.type], DataSpeedMin, DataSpeedMax, DataSpeedAvg, { minFilter: validHorizontalSpeed, maxFilter: validHorizontalSpeed, avgFilter: validHorizontalSpeed, nativeWeighting: 'forward' }),
-  family('effort-pace', [DataEffortPace.type], DataEffortPaceMin, DataEffortPaceMax, DataEffortPaceAvg, { nativeWeighting: 'observations' }),
+  family('effort-pace', [DataEffortPace.type], DataEffortPaceMin, DataEffortPaceMax, DataEffortPaceAvg, { nativeWeighting: 'observations', eventObservation: 'sport' }),
   family(
     'grade-adjusted-speed',
     [DataGradeAdjustedSpeed.type],
@@ -258,7 +261,7 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
   }),
   family('vertical-speed', [DataVerticalSpeed.type], DataVerticalSpeedMin, DataVerticalSpeedMax, DataVerticalSpeedAvg, { nativeWeighting: 'forward' }),
   family('power', [DataPower.type], DataPowerMin, DataPowerMax, DataPowerAvg),
-  family('air-power', [DataAirPower.type], DataAirPowerMin, DataAirPowerMax, DataAirPowerAvg, { nativeWeighting: 'observations' }),
+  family('air-power', [DataAirPower.type], DataAirPowerMin, DataAirPowerMax, DataAirPowerAvg, { nativeWeighting: 'observations', eventObservation: 'sport' }),
   family(
     'absolute-pressure',
     [DataAbsolutePressure.type],
@@ -267,15 +270,15 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     DataAbsolutePressureAvg,
     { nativeWeighting: 'midpoint' }
   ),
-  family('evpe', [DataEVPE.type], DataEVPEMin, DataEVPEMax, DataEVPEAvg, { nativeWeighting: 'observations' }),
-  family('ehpe', [DataEHPE.type], DataEHPEMin, DataEHPEMax, DataEHPEAvg, { nativeWeighting: 'observations' }),
+  family('evpe', [DataEVPE.type], DataEVPEMin, DataEVPEMax, DataEVPEAvg, { nativeWeighting: 'observations', eventObservation: 'general' }),
+  family('ehpe', [DataEHPE.type], DataEHPEMin, DataEHPEMax, DataEHPEAvg, { nativeWeighting: 'observations', eventObservation: 'general' }),
   family(
     'satellite-5-best-snr',
     [DataSatellite5BestSNR.type],
     DataSatellite5BestSNRMin,
     DataSatellite5BestSNRMax,
     DataSatellite5BestSNRAvg,
-    { nativeWeighting: 'observations' }
+    { nativeWeighting: 'observations', eventObservation: 'general' }
   ),
   family(
     'number-of-satellites',
@@ -283,7 +286,7 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     DataNumberOfSatellitesMin,
     DataNumberOfSatellitesMax,
     DataNumberOfSatellitesAvg,
-    { nativeWeighting: 'observations' }
+    { nativeWeighting: 'observations', eventObservation: 'general' }
   ),
   family('temperature', [DataTemperature.type], DataTemperatureMin, DataTemperatureMax, DataTemperatureAvg, { nativeWeighting: 'midpoint' }),
   family(
@@ -292,7 +295,7 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     DataGroundContactTimeMin,
     DataGroundContactTimeMax,
     DataGroundContactTimeAvg,
-    { nativeWeighting: 'observations' }
+    { nativeWeighting: 'observations', eventObservation: 'sport' }
   ),
   family(
     'ground-contact-time-percentage',
@@ -304,7 +307,7 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
       minFilter: isValidGroundContactPercentage,
       maxFilter: isValidGroundContactPercentage,
       avgFilter: isValidGroundContactPercentage,
-      nativeWeighting: 'observations'
+      nativeWeighting: 'observations', eventObservation: 'sport'
     }
   ),
   family(
@@ -313,7 +316,7 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     DataRunningFlightTimeMin,
     DataRunningFlightTimeMax,
     DataRunningFlightTimeAvg,
-    { minFilter: isNonNegative, maxFilter: isNonNegative, avgFilter: isNonNegative, nativeWeighting: 'observations' }
+    { minFilter: isNonNegative, maxFilter: isNonNegative, avgFilter: isNonNegative, nativeWeighting: 'observations', eventObservation: 'sport' }
   ),
   family(
     'contact-time-to-flight-time-ratio',
@@ -321,18 +324,18 @@ export const STREAM_SUMMARY_FAMILY_POLICIES: readonly StreamSummaryFamilyPolicy[
     DataContactTimeToFlightTimeRatioMin,
     DataContactTimeToFlightTimeRatioMax,
     DataContactTimeToFlightTimeRatioAvg,
-    { minFilter: isNonNegative, maxFilter: isNonNegative, avgFilter: isNonNegative, nativeWeighting: 'observations' }
+    { minFilter: isNonNegative, maxFilter: isNonNegative, avgFilter: isNonNegative, nativeWeighting: 'observations', eventObservation: 'sport' }
   ),
-  family('leg-stiffness', [DataLegStiffness.type], DataLegStiffnessMin, DataLegStiffnessMax, DataLegStiffnessAvg, { nativeWeighting: 'observations' }),
+  family('leg-stiffness', [DataLegStiffness.type], DataLegStiffnessMin, DataLegStiffnessMax, DataLegStiffnessAvg, { nativeWeighting: 'observations', eventObservation: 'sport' }),
   family(
     'vertical-oscillation',
     [DataVerticalOscillation.type],
     DataVerticalOscillationMin,
     DataVerticalOscillationMax,
     DataVerticalOscillationAvg,
-    { nativeWeighting: 'observations' }
+    { nativeWeighting: 'observations', eventObservation: 'sport' }
   ),
-  family('vertical-ratio', [DataVerticalRatio.type], DataVerticalRatioMin, DataVerticalRatioMax, DataVerticalRatioAvg, { nativeWeighting: 'observations' }),
+  family('vertical-ratio', [DataVerticalRatio.type], DataVerticalRatioMin, DataVerticalRatioMax, DataVerticalRatioAvg, { nativeWeighting: 'observations', eventObservation: 'sport' }),
   family('stamina', [DataStamina.type], DataStaminaMin, DataStaminaMax, DataStaminaAvg, { nativeWeighting: 'observations' }),
   family(
     'potential-stamina',
@@ -349,7 +352,8 @@ export const SPEED_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(poli
 const summaryFamilies = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => !SPEED_SUMMARY_POLICIES.includes(policy));
 const nativeSummaryFamilies = summaryFamilies.filter(policy => policy.nativeWeighting);
 
-export const NATIVE_MEAN_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting === 'midpoint' || policy.nativeWeighting === 'forward');
+export const EVENT_OBSERVATION_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.eventObservation !== undefined);
+export const NATIVE_MEAN_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting === 'midpoint' || policy.nativeWeighting === 'forward' || policy.eventObservation !== undefined);
 export const ENVIRONMENTAL_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'midpoint');
 export const RATE_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'forward');
 
@@ -878,7 +882,7 @@ export function nativeSummaryTimings(activity: ActivityInterface, options: { act
 
 /** Each eligible original observation contributes once, at its own clock
  * position. Tied observations retain their individual measured values. */
-function nativeObservationSummary(policy: StreamSummaryFamilyPolicy, timing: NativeMeasurementTiming, bounds: RecordingWindow, range: RecordingWindow) {
+export function nativeObservationSummary(policy: StreamSummaryFamilyPolicy, timing: NativeMeasurementTiming, bounds: RecordingWindow, range: RecordingWindow): NativeStreamSummary {
   let minimum = Infinity, maximum = -Infinity, sum = 0, count = 0;
   const points = timing.observations;
 
@@ -900,7 +904,18 @@ function nativeObservationSummary(policy: StreamSummaryFamilyPolicy, timing: Nat
     }
   }
 
-  return { average: count ? sum / count : null, roundedAverage: undefined, extrema: [minimum, maximum].filter(Number.isFinite) };
+  const aggregation: NativeMeanIntegral | undefined = policy.eventObservation && count && Number.isFinite(sum) ?
+    { weighting: 'sample-count', integral: { numerator: sum, denominator: count } } : undefined;
+
+  return { average: count ? sum / count : null, roundedAverage: undefined, extrema: [minimum, maximum].filter(Number.isFinite), aggregation };
+}
+
+/** Reproduce an observation integral on the same applied clock used by the summary. */
+export function nativeObservationAggregation(activity: ActivityInterface, policy: StreamSummaryFamilyPolicy, stream: StreamInterface,
+  active?: readonly RecordingWindow[], endpoints?: ReadonlySet<number>, bounds: RecordingWindow = recordingTimeline(activity)): NativeMeanIntegral | null {
+  const timing = nativeMeasurementTiming(activity, measurementSource(stream), active, undefined, 'observations', false, endpoints, bounds);
+
+  return nativeObservationSummary(policy, timing, bounds, bounds).aggregation ?? null;
 }
 
 /** Apply the registry's aggregate eligibility to the resolved support. A

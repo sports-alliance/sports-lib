@@ -1,6 +1,9 @@
 import { independentEventSpeedPaces, eventPaceScope, isHorizontalSpeedSummary, validHorizontalSpeed } from '../../stats/speed-derived-stats';
 import { movementSummaryConversion, movementSummaryFields } from '../../activities/activity-movement-families';
 import { DynamicDataLoader } from '../../data/data.store';
+import { DataEffortPaceAvg } from '../../data/data.effort-pace-avg';
+import { DataEffortPaceMin } from '../../data/data.effort-pace-min';
+import { DataEffortPaceMax } from '../../data/data.effort-pace-max';
 import { DataSpeed } from '../../data/data.speed';
 import { cloneActivity } from '../../activities/activity-lifecycle';
 import { EventInterface } from '../event.interface';
@@ -133,6 +136,21 @@ export class EventUtilities {
 
       if (isHorizontalSpeedSummary(rule.source) && !validHorizontalSpeed(value)) refreshed.delete(type);
       else addSummary(DynamicDataLoader.getDataInstanceFromDataType(type, rule.convert(value)));
+    }
+
+    // Effort pace owns its registered conversions independently of ordinary speed.
+    for (const { type: base } of [DataEffortPaceAvg, DataEffortPaceMin, DataEffortPaceMax]) {
+      const source = event.getStat<number>(base);
+
+      if (!source || !refreshed.has(base) && isGeneratedStat(event, base)) continue;
+      const value = source.getValue();
+
+      if (!Number.isFinite(value) && value !== Infinity) continue;
+
+      for (const [type, convert] of Object.entries(DynamicDataLoader.dataTypeUnitGroups[base])) {
+        if (single && activities[0].getStat(type) && !isGeneratedStat(activities[0], type)) continue;
+        addSummary(DynamicDataLoader.getDataInstanceFromDataType(type, convert(value)));
+      }
     }
 
     if (single) {

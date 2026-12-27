@@ -1,3 +1,4 @@
+import { retireWithdrawnSummaryDependents } from '../activities/activity-movement-families';
 import { nativeStatMetadata } from '../stats/native-stat-metadata';
 import { copySerializableMetadata } from '../activities/activity-metadata';
 import { generatedStatTypes } from '../stats/generated-stat-ownership';
@@ -85,6 +86,8 @@ export class Event extends DurationClassAbstract implements EventInterface {
   }
 
   override removeStat(type: string): void {
+    retireWithdrawnSummaryDependents(this, type, 'event');
+
     if (type === DataPowerCurve.type && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(type)) this.powerCurve = undefined;
     super.removeStat(type);
   }

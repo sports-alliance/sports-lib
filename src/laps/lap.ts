@@ -20,7 +20,7 @@ export class Lap extends DurationClassAbstract implements LapInterface {
   }
 
   override removeStat(type: string): void {
-    retireWithdrawnSummaryDependents(this, type, true);
+    retireWithdrawnSummaryDependents(this, type, 'lap');
     super.removeStat(type);
   }
 

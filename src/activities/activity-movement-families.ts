@@ -102,13 +102,21 @@ export function summaryUnitConversion(type: string) {
   return summaryConversions.get(type);
 }
 
+/** Validate conversion inputs without changing the existing behavior of
+ * other registered summary units. Effort pace admits stationary infinity. */
+export function validSummaryUnitSource(type: string, value: number): boolean {
+  if (effortPaceSummaryBases.includes(type)) return Number.isFinite(value) || value === Infinity;
+
+  return !isHorizontalSpeedSummary(type) || validHorizontalSpeed(value);
+}
+
 /** Refresh unit summaries from their actual current parent. Laps retain their
  * existing set of units; activity generation also fills missing conversions. */
 export function hydrateSummaryUnits(target: StatsClassInterface, requested?: readonly string[]): void {
   for (const type of requested ?? generatedStatOwnership(target)?.keys() ?? []) {
-    const rule = summaryUnitConversion(type);
+    const rule = summaryUnitConversion(type), effort = effortPaceSummaryUnitTypes.includes(type);
 
-    if (!rule || !requested && movementSummaryFamily.get(type) !== DataSpeed.type && !effortPaceSummaryUnitTypes.includes(type)) continue;
+    if (!rule || !requested && movementSummaryFamily.get(type) !== DataSpeed.type && !effort) continue;
     const current = target.getStat(type);
 
     if (current ? !isGeneratedStat(target, type) : !requested) continue;
@@ -117,12 +125,12 @@ export function hydrateSummaryUnits(target: StatsClassInterface, requested?: rea
     const source = target.getStat<number>(rule.source);
 
     if (!source) {
-      if (effortPaceSummaryUnitTypes.includes(type) || hasInvalidSpeedDerivedSource(target, rule.source)) removeGeneratedStat(target, type);
+      if (effort || hasInvalidSpeedDerivedSource(target, rule.source)) removeGeneratedStat(target, type);
 
       continue;
     }
 
-    if (isHorizontalSpeedSummary(rule.source) && !validHorizontalSpeed(source.getValue())) {
+    if (!validSummaryUnitSource(rule.source, source.getValue())) {
       removeGeneratedStat(target, type);
 
       continue;
@@ -163,8 +171,18 @@ export function retireGeneratedSummaryDependents(target: StatsClassInterface, so
 /** A consumer can withdraw an attached parent before a later calculation or
  * save. An already missing parent or internal generated cleanup supplies no
  * such evidence. */
-export function retireWithdrawnSummaryDependents(target: StatsClassInterface, type: string, lap = false): void {
+export function retireWithdrawnSummaryDependents(target: StatsClassInterface, type: string, scope: 'activity' | 'lap' | 'event' = 'activity'): void {
+  if (scope === 'event' && !effortPaceSummaryBases.includes(type)) return;
+
   if (!target.getStat(type) || isGeneratedStat(target, type) && isGeneratingStats(target)) return;
+
+  if (scope === 'event') {
+    retireGeneratedSummaryDependents(target, type);
+
+    return;
+  }
+
+  const lap = scope === 'lap';
 
   if (!lap && !isGeneratedStat(target, type) && powerBalanceSummaryTypes.includes(type)) {
     for (const opposite of powerBalanceSummaryTypes) if (opposite !== type) removeGeneratedStat(target, opposite);

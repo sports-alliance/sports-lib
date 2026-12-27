@@ -230,3 +230,68 @@ it.each([
   EventUtilities.reGenerateStatsForEvent(selected);
   expect(selected.getStat(Unit.type)).toBeUndefined();
 });
+
+it.each([
+  [DataEffortPaceAvg, DataEffortPaceAvgMinutesPerMile],
+  [DataEffortPaceMin, DataEffortPaceMinMinutesPerMile],
+  [DataEffortPaceMax, DataEffortPaceMaxMinutesPerMile]
+] as const)('withdraws an event-owned effort parent immediately and preserves independent units for %s', (Base, Unit) => {
+  const activity = leg(0);
+  activity.recalculate();
+  const event = eventFor([activity]);
+  event.addStat(new Base(200));
+  EventUtilities.reGenerateStatsForEvent(event);
+  const base = event.getStat(Base.type), unit = event.getStat(Unit.type);
+  expect(isGeneratedStat(event, Unit.type)).toBe(true);
+  expect(() => activity.editAndRecalculate(() => {
+    event.removeStat(Base.type);
+    expect(event.getStat(Unit.type)).toBeUndefined();
+    throw new Error('abort');
+  })).toThrow('abort');
+  expect(event.getStat(Base.type)).toBe(base);
+  expect(event.getStat(Unit.type)).toBe(unit);
+  event.removeStat(Base.type);
+  expect(event.getStat(Unit.type)).toBeUndefined();
+
+  const detached = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  expect(detached.getStat(Unit.type)).toBeUndefined();
+  expect(activity.getStat(Base.type)).toBeUndefined();
+  event.addStat(new Base(200));
+  EventUtilities.reGenerateStatsForEvent(event);
+  const independent = new Unit(200 * 1.60934);
+  event.addStat(independent);
+  event.removeStat(Base.type);
+  expect(event.getStat(Unit.type)).toBe(independent);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(Unit.type)).toBe(independent);
+});
+
+it.each([
+  [DataEffortPaceAvg, DataEffortPaceAvgMinutesPerMile],
+  [DataEffortPaceMin, DataEffortPaceMinMinutesPerMile],
+  [DataEffortPaceMax, DataEffortPaceMaxMinutesPerMile]
+] as const)('derives only valid effort-pace units while preserving supplied parent values for %s', (Base, Unit) => {
+  const activity = leg(0);
+  const event = eventFor([activity]);
+
+  for (const value of [Infinity, NaN, 0, -Infinity, 320]) {
+    const supplied = new Base(value);
+    activity.addStat(supplied);
+    activity.recalculate();
+    EventUtilities.reGenerateStatsForEvent(event);
+    const expected = Number.isFinite(value) || value === Infinity ? value * 1.60934 : undefined;
+    expect(activity.getStat(Base.type)).toBe(supplied);
+    expect(activity.getStat(Unit.type)?.getValue()).toBe(expected);
+    expect(event.getStat(Unit.type)?.getValue()).toBe(expected);
+    const restored = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+    expect(restored.getActivities()[0].getStat(Base.type)?.getValue()).toBe(value);
+    expect(restored.getActivities()[0].getStat(Unit.type)?.getValue()).toBe(expected);
+  }
+
+  const unit = new Unit(410);
+  activity.addStat(unit);
+  activity.addStat(new Base(NaN));
+  activity.recalculate();
+  expect(activity.getStat(Unit.type)).toBe(unit);
+  expect(isGeneratedStat(activity, Unit.type)).toBe(false);
+});

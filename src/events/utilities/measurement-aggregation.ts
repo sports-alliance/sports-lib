@@ -1,5 +1,5 @@
 import { createActivitySpeedDerivedStat, eventPaceGroup, eventPaceScope, eventPaceScopeMatches, eventPaceStats, hasInvalidSpeedDerivedSource, isHorizontalSpeedSummary, validHorizontalSpeed, type EventPaceScope } from '../../stats/speed-derived-stats';
-import { effortPaceSummaryUnitTypes, summaryUnitConversion } from '../../activities/activity-movement-families';
+import { effortPaceSummaryUnitTypes, summaryUnitConversion, validSummaryUnitSource } from '../../activities/activity-movement-families';
 import { DataEffortPace } from '../../data/data.effort-pace';
 import { DataFeeling } from '../../data/data.feeling';
 import { DataRPE } from '../../data/data.rpe';
@@ -458,7 +458,7 @@ export function singleEventSummaryStat(activity: ActivityInterface, stat: DataIn
   if (conversion && effortPaceSummaryUnitTypes.includes(type)) {
     const source = activity.getStat<number>(parent)?.getValue();
 
-    if (source === undefined || !Number.isFinite(source) && source !== Infinity) return;
+    if (source === undefined || !validSummaryUnitSource(parent, source)) return;
     const value = conversion.convert(source);
 
     return Object.is(value, stat.getValue()) ? stat : DynamicDataLoader.getDataInstanceFromDataType(type, value);

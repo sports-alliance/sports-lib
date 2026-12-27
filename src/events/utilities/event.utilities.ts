@@ -1,5 +1,5 @@
-import { independentEventSpeedPaces, eventPaceScope, isHorizontalSpeedSummary, validHorizontalSpeed } from '../../stats/speed-derived-stats';
-import { effortPaceSummaryUnitTypes, summaryUnitConversion, movementSummaryFields } from '../../activities/activity-movement-families';
+import { independentEventSpeedPaces, eventPaceScope } from '../../stats/speed-derived-stats';
+import { effortPaceSummaryUnitTypes, summaryUnitConversion, movementSummaryFields, validSummaryUnitSource } from '../../activities/activity-movement-families';
 import { DynamicDataLoader } from '../../data/data.store';
 import { DataSpeed } from '../../data/data.speed';
 import { cloneActivity } from '../../activities/activity-lifecycle';
@@ -133,7 +133,7 @@ export class EventUtilities {
       if (!source || !refreshed.has(rule.source) && isGeneratedStat(event, rule.source)) continue;
       const value = source.getValue();
 
-      if (effort ? !Number.isFinite(value) && value !== Infinity : isHorizontalSpeedSummary(rule.source) && !validHorizontalSpeed(value)) refreshed.delete(type);
+      if (!validSummaryUnitSource(rule.source, value)) refreshed.delete(type);
       else addSummary(DynamicDataLoader.getDataInstanceFromDataType(type, rule.convert(value)));
     }
 

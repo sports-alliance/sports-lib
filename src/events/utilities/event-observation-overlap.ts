@@ -449,18 +449,7 @@ function proofSubset(component: EventObservationComponent, proof: StoredOverlap,
 function ownedComponents(component: EventObservationComponent, event?: EventInterface): OwnedComponent[] {
   const activities = component.members.map(member => member.activity);
 
-  if (event) return matchingComponents(component, retainedProofs(event, activities, component.family));
-  const parents = new Map<EventInterface, ActivityInterface[]>();
-
-  for (const activity of activities) for (const owner of activityEventParents(activity)) {
-    if (!retained.has(owner)) continue;
-    const members = parents.get(owner) ?? [];
-
-    members.push(activity);
-    parents.set(owner, members);
-  }
-
-  return matchingComponents(component, [...parents].flatMap(([owner, members]) => retainedProofs(owner, members, component.family)));
+  return matchingComponents(component, retainedProofs(activities, event, component.family));
 }
 
 /** Bounds belong to the actual contributor and can survive a smaller group. */
@@ -527,20 +516,30 @@ export function hasRetainedObservationOverlaps(event: EventInterface): boolean {
   return !!membership && event.getActivities().some(activity => membership.has(activity));
 }
 
-function retainedProofs(event: EventInterface, activities: readonly ActivityInterface[], family?: string): StoredOverlap[] {
-  const membership = retained.get(event);
+/** The shared proof identity is independent of its parent event. Collect
+ * each requested contributor's actual active associations once. An explicit
+ * event restricts collection to that event's own weak memberships. */
+function retainedProofs(activities: readonly ActivityInterface[], event?: EventInterface, family?: string): StoredOverlap[] {
+  if (event && !retained.has(event)) return [];
+  const direct = event ? [event] : undefined, grouped = new Map<RetainedProof, StoredOverlap['members']>();
 
-  if (!membership) return [];
-  const grouped = new Map<RetainedProof, StoredOverlap['members']>();
+  for (const activity of new Set(activities)) {
+    const seen = new Set<RetainedProof>();
 
-  for (const activity of new Set(activities)) for (const [type, links] of membership.get(activity) ?? []) {
-    if (family !== undefined && type !== family) continue;
+    for (const owner of direct ?? activityEventParents(activity)) {
+      const membership = retained.get(owner)?.get(activity);
 
-    for (const { proof, association } of links) {
-      const members = grouped.get(proof) ?? [];
+      if (!membership) continue;
+      const associations = family === undefined ? membership.values() : [membership.get(family) ?? []];
 
-      members.push({ ...association, activity });
-      grouped.set(proof, members);
+      for (const links of associations) for (const { proof, association } of links) {
+        if (seen.has(proof)) continue;
+        seen.add(proof);
+        const members = grouped.get(proof) ?? [];
+
+        members.push({ ...association, activity });
+        grouped.set(proof, members);
+      }
     }
   }
 
@@ -792,7 +791,7 @@ export function serializeObservationOverlaps(event: EventInterface, activities: 
   const index = indexComponents(components), indices = new Map(activities.map((activity, index) => [activity, index]));
   const candidates = new Map<EventObservationComponent, StoredOverlap[]>();
 
-  for (const proof of retainedProofs(event, activities)) {
+  for (const proof of retainedProofs(activities, event)) {
     const component = index.get(proof.family)?.get(proof.members[0].activity);
 
     if (!component) continue;

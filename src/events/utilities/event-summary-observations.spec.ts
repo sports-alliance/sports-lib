@@ -297,6 +297,37 @@ it('accepts the public activity summary method as an array callback with omitted
   expect(summaries.map(stats => stats.find(stat => stat.getType() === DataAirPowerAvg.type)?.getValue())).toEqual([3, 3]);
 });
 
+it('resolves the same retained proof through actual split parent memberships', () => {
+  const first = measured(0, [1, 3]), second = leg(0);
+
+  second.addStream(Stream.fromSamples('Air Power', [{ time: 0, value: 1 }, { time: 2000, value: 5 }]));
+  second.recalculate();
+  const original = EventImporterJSON.getEventFromJSON(eventFor([first, second]).toJSON(), selection);
+  const [a, b] = original.getActivities();
+  const another = new Event('Synthetic', new Date(0), new Date(10000), FileType.FIT);
+  another.addActivities([a, b]);
+  original.removeActivity(a);
+  another.removeActivity(b);
+
+  for (const [event, activity] of [[original, b], [another, a]] as const) {
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataAirPowerAvg.type)?.getValue()).toBe(activity.getStat(DataAirPowerAvg.type)?.getValue());
+  }
+
+  const total = (activities: typeof a[]) => ActivityUtilities.getSummaryStatsForActivities(activities).find(stat => stat.getType() === DataAirPowerAvg.type)?.getValue();
+  const joined = new Event('Synthetic', new Date(0), new Date(10000), FileType.FIT);
+
+  expect(total([a, b])).toBe(3);
+  expect(total([b, a])).toBe(3);
+  joined.addActivities([a, b]);
+  EventUtilities.reGenerateStatsForEvent(joined);
+  expect(joined.getStat(DataAirPowerAvg.type)?.getValue()).toBe(3);
+  joined.clearActivities();
+  expect(total([a, b])).toBe(3);
+  original.addActivity(a);
+  expect(total([b, a])).toBe(3);
+});
+
 it('adopts retained contributor evidence into another event independently of the original parent', () => {
   const first = measured(0, [1, 3]), second = leg(0);
 

@@ -106,6 +106,17 @@ export function markGeneratedStat(target: StatsClassInterface, type: string, sta
   ownership.set(type, { stat, value, method, structured, ...(strokeRateSource && { strokeRateSource }) });
 }
 
+/** An independently supplied score wins over a stale generated method.
+ * An unmarked historical calculation label retains its existing interpretation. */
+export function importedTrainingStressScore(target: StatsClassInterface): number | undefined {
+  const score = target.getStat<number>(DataTrainingStressScore.type)?.getValue();
+  const method = target.getStat(DataTrainingStressScoreMethod.type)?.getValue();
+
+  if (score === undefined || !Number.isFinite(score) || score < 0 || isGeneratedStat(target, DataTrainingStressScore.type)) return;
+
+  if (method === undefined || method === TrainingStressScoreMethod.IMPORTED || isGeneratedStat(target, DataTrainingStressScoreMethod.type)) return score;
+}
+
 export function generatedTrainingStressStatus(target: StatsClassInterface): GeneratedTrainingStressStatus | undefined {
   const status = generated.get(target)?.get(DataTrainingStressScore.type)?.trainingStressStatus;
 

@@ -1237,7 +1237,8 @@ observed peak, assumed threshold ratio, inferred zone boundary, or default resti
 The public evaluation adds optional `hrAlgorithm: 'BANISTER' | 'THRESHOLD'`; threshold results set `estimated: true`
 and include `threshold-hr-fallback`. Existing `HR` method/preferences and evaluation version 1 remain compatible.
 Older saved evaluations can omit the algorithm: consumers must not infer one from the score. Imported and non-HR
-results have no HR algorithm. This metadata and raw calibration remain absent from ordinary Activity JSON.
+results have no HR algorithm. Native recordings preserve the known generated score and method calculation status.
+Private calibration and the full evaluations remain absent from Activity JSON.
 
 For this fallback only, numeric zero in an otherwise selected FIT resting/maximum setting means unused/missing.
 Threshold zero remains invalid, and negative, nonnumeric, nonfinite or conflicting selected settings remain rejected.

@@ -76,7 +76,7 @@ import { nativeRunningPaceThreshold } from '../events/utilities/native-running-p
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
-import { withGeneratedStats, generatedStatOwnership, forgetGeneratedStat, isGeneratedStat, isGeneratingStats, markGeneratedStat, removeGeneratedStat, addGeneratedStat, omittedStrokeRateSupport, storeOmittedStrokeRateSupport } from '../stats/generated-stat-ownership';
+import { withGeneratedStats, generatedStatOwnership, importedTrainingStressScore, forgetGeneratedStat, isGeneratedStat, isGeneratingStats, markGeneratedStat, removeGeneratedStat, addGeneratedStat, omittedStrokeRateSupport, storeOmittedStrokeRateSupport } from '../stats/generated-stat-ownership';
 
 export interface ImportedHeartRateBoundary {
   time?: number;
@@ -454,8 +454,7 @@ function timerSupportChange(activity: ActivityInterface, previous: AppliedTimerC
 
   const scoreMethod = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
-  const importedScore = activity.getStat(DataTrainingStressScore.type) && !isGeneratedStat(activity, DataTrainingStressScore.type) &&
-    (scoreMethod === undefined || scoreMethod === TrainingStressScoreMethod.IMPORTED);
+  const importedScore = importedTrainingStressScore(activity) !== undefined;
 
   if (supportsRunningPaceTrainingStressScore(activity.type) && !importedScore) {
     const evidence = currentRollingEvidence(activity, 'pace');
@@ -564,6 +563,23 @@ export function recordPowerBalanceSelectionOmission(activity: ActivityInterface,
   const bounds = recording && potentialBalanceBounds(activity, recording);
 
   if (bounds) state(activity).powerBalanceOmittedInput = { type: other, ...bounds };
+}
+
+/** A consumer score edit retires a stale owned label and the former evaluation.
+ * Generation itself writes the pair after evaluating and must keep that cache. */
+export function trainingStressSummaryEdited(activity: ActivityInterface, type?: string, stat?: DataInterface<unknown>): void {
+  if (type !== undefined && type !== DataTrainingStressScore.type && type !== DataTrainingStressScoreMethod.type || isGeneratingStats(activity)) return;
+
+  if (type !== undefined) {
+    const previous = activity.getStat(type);
+
+    if (previous === stat) return;
+
+    if (type === DataTrainingStressScore.type && previous) removeGeneratedStat(activity, DataTrainingStressScoreMethod.type);
+  }
+
+  journalWeakMap(trainingStressScoreEvaluations, activity);
+  trainingStressScoreEvaluations.delete(activity);
 }
 
 /** Explicit withdrawal of the last owned percentage discards its recording

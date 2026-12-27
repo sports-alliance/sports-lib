@@ -581,3 +581,78 @@ it.each([
   selected.addStat(new DataTrainingStressScore(original.score!));
   expect(selected.toJSON().recording?.trainingStressScoreStatus).toBeUndefined();
 });
+
+it.each([
+  ['Power', 175, 'POWER'], ['Heart Rate', 152, 'HR'], ['Speed', 4, 'PACE']
+] as const)('preserves independent score ownership when replacing or withdrawing the method for %s', (sensor, value, method) => {
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: {
+    functionalThresholdPower: 250, lactateThresholdHR: 160, functionalThresholdPace: 4
+  } } });
+
+  const source = new Activity(new Date(0), new Date(90000), ActivityTypes.Running, new Creator('Synthetic'), options);
+  source.addStreams([new Stream(sensor, Array(91).fill(value)), new Stream('Temperature', Array(91).fill(20))]);
+  source.recalculate();
+  const original = ActivityUtilities.getTrainingStressScoreEvaluations(source);
+  expect(original.automatic.method).toBe(method);
+  const savedScore = original.automatic.score!;
+  const before = source.toJSON();
+  expect(() => source.editAndRecalculate(() => {
+    source.addStat(new DataTrainingStressScore(0));
+    expect(source.getStat(DataTrainingStressScoreMethod.type)).toBeUndefined();
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(source).automatic).toMatchObject({ score: 0, method: 'IMPORTED' });
+    throw new Error('abort');
+  })).toThrow('abort');
+  expect(source.toJSON()).toEqual(before);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(source)).toBe(original);
+
+  const scoreOnly = source.clone();
+  const score = scoreOnly.getStat(DataTrainingStressScore.type);
+  scoreOnly.removeStat(DataTrainingStressScoreMethod.type);
+  expect(scoreOnly.getStat(DataTrainingStressScore.type)).toBe(score);
+  expect(isGeneratedStat(scoreOnly, DataTrainingStressScore.type)).toBe(true);
+  scoreOnly.parseOptions = options;
+  scoreOnly.recalculate();
+  expect(scoreOnly.getStat(DataTrainingStressScore.type)?.getValue()).toBe(savedScore);
+  expect(scoreOnly.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(method);
+  expect(isGeneratedStat(scoreOnly, DataTrainingStressScore.type)).toBe(true);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(scoreOnly).automatic.provenance).toBe('calculated');
+
+  for (const supplied of [0, savedScore, savedScore + 1]) {
+    const independent = source.clone(), stat = new DataTrainingStressScore(supplied);
+    independent.addStat(stat);
+    expect(independent.getStat(DataTrainingStressScoreMethod.type)).toBeUndefined();
+    expect(independent.toJSON().recording?.trainingStressScoreStatus).toBeUndefined();
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(independent).automatic).toMatchObject({ score: supplied, method: 'IMPORTED', provenance: 'imported' });
+    independent.recalculate();
+    expect(independent.getStat(DataTrainingStressScore.type)).toBe(stat);
+    expect(independent.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe('IMPORTED');
+
+    const detached = EventImporterJSON.getActivityFromJSON(independent.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } }));
+
+    for (const target of [independent.clone(), detached]) {
+      if (!(target instanceof Activity)) throw new Error('Expected native activity');
+      target.parseOptions = options;
+      target.editAndRecalculate(() => target.replaceStreamData('Temperature', Array(91).fill(21)));
+      expect(target.getStat(DataTrainingStressScore.type)?.getValue()).toBe(supplied);
+      expect(isGeneratedStat(target, DataTrainingStressScore.type)).toBe(false);
+      expect(ActivityUtilities.getTrainingStressScoreEvaluations(target).automatic).toMatchObject({ score: supplied, method: 'IMPORTED' });
+    }
+  }
+
+  const marked = source.clone();
+  marked.addStat(new DataTrainingStressScore(0));
+  marked.addStat(new DataTrainingStressScoreMethod(method));
+  marked.parseOptions = options;
+  marked.recalculate();
+  expect(marked.getStat(DataTrainingStressScore.type)?.getValue()).toBe(savedScore);
+  expect(isGeneratedStat(marked, DataTrainingStressScore.type)).toBe(true);
+
+  const mutated = source.clone();
+  ActivityUtilities.getTrainingStressScoreEvaluations(mutated);
+  mutated.getStat<number>(DataTrainingStressScore.type)!.setValue(0);
+  expect(ActivityUtilities.evaluateTrainingStressScoreWithCalibration(mutated, {}).automatic).toMatchObject({ score: 0, method: 'IMPORTED' });
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(mutated).automatic).toMatchObject({ score: 0, method: 'IMPORTED' });
+  mutated.recalculate();
+  expect(mutated.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe('IMPORTED');
+  expect(isGeneratedStat(mutated, DataTrainingStressScore.type)).toBe(false);
+});

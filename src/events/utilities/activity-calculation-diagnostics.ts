@@ -14,8 +14,7 @@ import { DataPower } from '../../data/data.power';
 import { DataDistance } from '../../data/data.distance';
 import { DataGNSSDistance } from '../../data/data.gnss-distance';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
-import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../../data/data.training-stress-score-method';
-import { isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { importedTrainingStressScore } from '../../stats/generated-stat-ownership';
 import type { NativeSample } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { shiftRecordingTime, compareProducts, exactDecimal, scaledExactDecimal } from '../../streams/recording-clock';
@@ -261,18 +260,16 @@ function coordinateSupport(activity: ActivityInterface, evidence: GeographicEvid
 }
 
 function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | null, speed: NativeMeasurementTiming): (excluded: readonly RecordingWindow[]) => DiagnosticPaceResult {
-  const stat = activity.getStat<number>(DataTrainingStressScore.type), method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
+  const imported = importedTrainingStressScore(activity);
 
-  const imported = stat && !isGeneratedStat(activity, DataTrainingStressScore.type) && Number.isFinite(stat.getValue()) && stat.getValue() >= 0 &&
-    (method === undefined || method === TrainingStressScoreMethod.IMPORTED);
-
-  if (isActivityEditPending(activity) || hasPendingTimerSupport(activity)) return () => ({ score: imported ? stat.getValue() : null, method: imported ? 'IMPORTED' : null,
-    reason: imported ? 'imported-score' : 'calculation-unavailable', coverage: null });
+  if (isActivityEditPending(activity) || hasPendingTimerSupport(activity)) return () => ({ score: imported ?? null, method: imported !== undefined ? 'IMPORTED' : null,
+    reason: imported !== undefined ? 'imported-score' : 'calculation-unavailable', coverage: null });
 
   const support = prepareRunningPaceSupport(activity, speed);
 
   if (retainsDetachedPaceScore(activity, support)) {
     const pending = pendingPacePolicy(activity) || pendingPaceCalibration(activity);
+    const stat = activity.getStat<number>(DataTrainingStressScore.type);
 
     return excluded => {
       const unavailable = excluded.length > 0 || pending;
@@ -287,8 +284,8 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
   return excluded => {
     const candidate = evaluate(excluded);
 
-    return { score: imported ? stat.getValue() : candidate.result ? Math.round(candidate.result.trainingStressScore * 10) / 10 : null,
-      method: imported ? 'IMPORTED' : candidate.result ? 'PACE' : null, reason: imported ? 'imported-score' : candidate.reason, coverage: candidate.coverage ?? null };
+    return { score: imported ?? (candidate.result ? Math.round(candidate.result.trainingStressScore * 10) / 10 : null),
+      method: imported !== undefined ? 'IMPORTED' : candidate.result ? 'PACE' : null, reason: imported !== undefined ? 'imported-score' : candidate.reason, coverage: candidate.coverage ?? null };
   };
 }
 

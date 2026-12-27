@@ -39,6 +39,7 @@ import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-cur
 import { DataEvent } from '../data/data.event';
 import { DataStartEvent } from '../data/data.start-event';
 import { DataStopEvent } from '../data/data.stop-event';
+import type { DataInterface } from '../data/data.interface';
 import { DataJSONInterface } from '../data/data.json.interface';
 import { DataStopAllEvent } from '../data/data.stop-all-event';
 import { DataTime } from '../data/data.time';
@@ -47,7 +48,7 @@ import { DataIBI } from '../data/data.ibi';
 import { retireWithdrawnSummaryDependents } from './activity-movement-families';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, recalculateActivity, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, pendingLapRecordingBounds, pendingAggregationSupport, currentPowerRollingTails, retirePowerBalanceSource, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents, appliedAggregationBounds, recordRetainedEvidenceSupport } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, recalculateActivity, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, pendingLapRecordingBounds, pendingAggregationSupport, currentPowerRollingTails, trainingStressSummaryEdited, retirePowerBalanceSource, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents, appliedAggregationBounds, recordRetainedEvidenceSupport } from './activity-editing';
 import { currentEdit, assertActivityEditOwner, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';
@@ -315,13 +316,20 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     return this;
   }
 
+  protected override writeStat(type: string, stat: DataInterface<unknown>): void {
+    trainingStressSummaryEdited(this, type, stat);
+    super.writeStat(type, stat);
+  }
+
   override removeStat(type: string): void {
+    trainingStressSummaryEdited(this, type);
     retireWithdrawnSummaryDependents(this, type);
     super.removeStat(type);
     retirePowerBalanceSource(this, type);
   }
 
   override clearStats(): void {
+    trainingStressSummaryEdited(this);
     super.clearStats();
     retirePowerBalanceSource(this);
   }

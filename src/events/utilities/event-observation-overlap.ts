@@ -510,5 +510,27 @@ export function serializeObservationOverlaps(event: EventInterface, activities: 
     [{ family: proof.family, ...(proof.weighting && { weighting: proof.weighting }), result: proof.result && { ...proof.result, ...(proof.result.exact && { exact: { ...proof.result.exact } }) }, associationFingerprint: proof.associationFingerprint, ...(proof.reconciledFingerprint && { reconciledFingerprint: proof.reconciledFingerprint }),
       members: proof.members.map(member => ({ basis: member.basis, ...(member.fingerprint && { fingerprint: member.fingerprint }), ...(member.bounds && { bounds: { ...member.bounds } }), activity: indices.get(member.activity)! })) }] : []));
 
-  return result.length ? result : undefined;
+  // General and scope-specific speed associations with the same actual
+  // contributor set and proof are interchangeable. Keep their original
+  // semantic family when distinct, preferring general speed for an exact copy.
+  const compact: EventObservationOverlapJSON[] = [], equivalent = new Map<string, number>();
+
+  for (const proof of result) {
+    const related = relatedOverlapFamilies(proof.family);
+
+    if (related.length === 1) {
+      compact.push(proof);
+      continue;
+    }
+
+    const key = JSON.stringify([proof.weighting, proof.result, proof.members.slice().sort((a, b) => a.activity - b.activity)]);
+    const previous = equivalent.get(key);
+
+    if (previous === undefined) {
+      equivalent.set(key, compact.length);
+      compact.push(proof);
+    } else if (proof.family === related[0]) compact[previous] = proof;
+  }
+
+  return compact.length ? compact : undefined;
 }

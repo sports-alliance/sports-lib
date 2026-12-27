@@ -51,14 +51,25 @@ export interface EventObservationComponent {
   proof?: StoredOverlap;
 }
 
+/** An observed extent restricts each active section independently. It cannot
+ * convert a pause separating two eligible readings into possible support. */
+export function boundedMeasurementWindows(member: EventObservationMember, observed: RecordingWindow, closed: boolean): RecordingWindow[] {
+  const support = member.support.length ? member.support : [member.recording];
+
+  return support.flatMap(window => {
+    const start = Math.max(window.start, observed.start), end = Math.min(window.end, observed.end);
+
+    return start < end || closed && start === end ? [{ start, end }] : [];
+  });
+}
+
 export function possibleWindows(component: EventObservationComponent, leg: number, observed?: RecordingWindow) {
-  const support = component.members[leg].support, offset = component.offsets[leg];
+  const member = component.members[leg], offset = component.offsets[leg];
 
-  if (observed) return [{ start: addExact(offset, exactDecimal(observed.start)), end: addExact(offset, exactDecimal(observed.end)) }];
+  if (!observed && !member.support.length) return [component.windows[leg]];
+  const support = observed ? boundedMeasurementWindows(member, observed, component.weighting === undefined) : member.support;
 
-  // An original source can terminate at an active endpoint. A closed window
-  // therefore bounds possible observations even when its exact source is omitted.
-  return support.length ? support.map(window => ({ start: addExact(offset, exactDecimal(window.start)), end: addExact(offset, exactDecimal(window.end)) })) : [component.windows[leg]];
+  return support.map(window => ({ start: addExact(offset, exactDecimal(window.start)), end: addExact(offset, exactDecimal(window.end)) }));
 }
 
 export function subset(component: EventObservationComponent, indices: readonly number[]): EventObservationComponent {

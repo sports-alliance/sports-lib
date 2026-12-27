@@ -206,6 +206,72 @@ it.each([0, 0.000001, 0.000002])('distinguishes touching and one-nanosecond over
   }
 });
 
+function locatedSpeed(start: number, duration: number, sport: ActivityTypes, value: number, reported = false, fraction = 0) {
+  const activity = new Activity(new Date(start), new Date(start + duration), sport, new Creator('Synthetic'));
+
+  if (fraction) setRecordingTimeline(activity, { start: 0, end: duration, originFractionMs: fraction });
+  activity.addStat(new DataTimerTime(duration / 1000));
+  activity.addStat(new DataDuration(duration / 1000));
+
+  if (reported) activity.addStat(new DataSpeedAvg(value));
+  else activity.addStream(Stream.fromSamples('Speed', [{ time: 0, value, evidence: { interval: { direction: 'starting', durationMs: duration } } }]));
+  activity.recalculate();
+
+  return activity;
+}
+
+it.each([2000, 3000, 4000, 1999])('retains the actual pause gap after selection with a middle leg at %s ms', start => {
+  const stopped = () => {
+    const activity = locatedSpeed(0, 8000, ActivityTypes.Running, 2);
+    activity.setAllEvents([new DataStopEvent(2), new DataStartEvent(6)]);
+    activity.addStat(new DataTimerTime(4));
+    activity.addStat(new DataDuration(4));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const expected = start === 1999 ? undefined : 3;
+
+  for (const reported of [false, true]) {
+    for (const before of [false, true]) {
+      const middle = locatedSpeed(start, 2000, ActivityTypes.Running, 5, reported, start === 1999 ? 0.999999 : 0);
+      const event = eventFor(before ? [stopped(), middle, stopped()] : [stopped(), stopped()]);
+      const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+      if (!before) selected.addActivity(middle);
+
+      for (const candidate of [selected, EventImporterJSON.getEventFromJSON(selected.toJSON()), EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+        const originals = candidate.getActivities().map(activity => activity.toJSON());
+        EventUtilities.reGenerateStatsForEvent(candidate);
+        expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(expected);
+        expect(candidate.getStat(DataPaceAvg.type)?.getValue()).toBe(expected === undefined ? undefined : 1000 / expected);
+        expect(ActivityUtilities.getSummaryStatsForActivities(candidate.getActivities()).find(stat => stat.getType() === DataSpeedAvg.type)?.getValue()).toBe(expected);
+        expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(originals);
+      }
+    }
+  }
+});
+
+it.each([ActivityTypes.Running, ActivityTypes.Swimming])('writes one equivalent remaining horizontal-speed association for %s', sport => {
+  for (const removeFirst of [true, false]) {
+    const activities = [locatedSpeed(0, 4000, ActivityTypes.Running, 2), locatedSpeed(1000, 4000, ActivityTypes.Swimming, 1),
+      locatedSpeed(2000, 4000, ActivityTypes.Running, 2), locatedSpeed(3000, 4000, ActivityTypes.Swimming, 1)];
+
+    const selected = EventImporterJSON.getEventFromJSON(eventFor(activities).toJSON(), selection);
+    const matches = selected.getActivities().filter(activity => activity.type === sport);
+    selected.removeActivity(matches[removeFirst ? 0 : 1]);
+    EventUtilities.reGenerateStatsForEvent(selected);
+    const saved = selected.toJSON(), remaining = selected.getActivities().findIndex(activity => activity.type === sport);
+    const scopes = [DataSpeedAvg.type, DataPaceAvg.type, DataSwimPaceAvg.type];
+    expect(saved.observationOverlaps?.filter(proof => scopes.includes(proof.family) && proof.members.length === 1 && proof.members[0].activity === remaining)).toHaveLength(1);
+    const expected = scopes.map(type => selected.getStat(type)?.getValue());
+    const reopened = EventImporterJSON.getEventFromJSON(saved, selection);
+    EventUtilities.reGenerateStatsForEvent(reopened);
+    expect(scopes.map(type => reopened.getStat(type)?.getValue())).toEqual(expected);
+  }
+});
+
 it.each([DataSpeedAvg, DataCadenceAvg])('keeps exact retained interval evidence independent of exported JSON (%p)', Field => {
   const first = leg(0, 4000, [2.123456789, 4, -4, 80.123456789], false, 4000, 0.000001);
   const second = leg(2000, 4000, [2.123456789, 4, -4, 80.123456789], false, 4000, 0.000002);

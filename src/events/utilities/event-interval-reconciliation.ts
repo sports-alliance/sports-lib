@@ -3,7 +3,7 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import { exactTerms, integralFromExact, sameIntegral, type Integral } from './aggregation-integrals';
 import { multiplyExact } from './compensated-sum';
 import { CapacityFingerprint } from './capacity-fingerprint';
-import { exactPositionKey, possibleWindows, validMeasurementBounds, type EventMeasurementInterval, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
+import { boundedMeasurementWindows, exactPositionKey, possibleWindows, validMeasurementBounds, type EventMeasurementInterval, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
 
 /** Fingerprint actual eligible interval placement, independent of sample IDs. */
 export function intervalFingerprint(intervals: readonly EventMeasurementInterval[], origin: ExactDecimal): string {
@@ -19,7 +19,7 @@ export function intervalFingerprint(intervals: readonly EventMeasurementInterval
 }
 
 export function validIntervalBounds(member: EventObservationMember, bounds?: RecordingWindow, fingerprint?: string): boolean {
-  return bounds === undefined || bounds.end > bounds.start && validMeasurementBounds(member, bounds, fingerprint);
+  return bounds === undefined || bounds.end > bounds.start && validMeasurementBounds(member, bounds, fingerprint) && boundedMeasurementWindows(member, bounds, false).length > 0;
 }
 
 interface IntervalBoundary { time: ExactDecimal; value: number | undefined; opening: boolean }
@@ -31,8 +31,9 @@ interface IntervalResolution {
 
 /** Sweep half-open eligible support. Equal held values may share a segment;
  * neither an equal mean nor an unlocated estimate can establish equivalence. */
-export function reconcileIntervals(component: EventObservationComponent): IntervalResolution {
+export function reconcileIntervals(component: EventObservationComponent, proof = component.proof): IntervalResolution {
   const boundaries: IntervalBoundary[] = [], missing: Integral[] = [];
+  const savedBounds = proof && new Map(proof.members.map(member => [member.activity, member.bounds]));
 
   const append = (start: ExactDecimal, end: ExactDecimal, value?: number) => {
     if (compareExactDecimals(start, end) >= 0) return;
@@ -43,7 +44,7 @@ export function reconcileIntervals(component: EventObservationComponent): Interv
     if (!member.intervals) {
       missing.push(member.integral);
 
-      for (const window of possibleWindows(component, leg)) append(window.start, window.end);
+      for (const window of possibleWindows(component, leg, savedBounds?.get(member.activity))) append(window.start, window.end);
 
       return;
     }
@@ -106,7 +107,7 @@ export function reconcileIntervals(component: EventObservationComponent): Interv
 /** New interval evidence is bound to the captured result and contributors.
  * Where all originals remain, the same sweep must reproduce its terms. */
 export function validateIntervalResult(component: EventObservationComponent, proof: StoredOverlap): void {
-  const result = proof.result, live = reconcileIntervals(component).result;
+  const result = proof.result, live = reconcileIntervals(component, proof).result;
   const complete = component.members.every(member => member.intervals !== undefined);
 
   if (result !== null) {
@@ -125,6 +126,8 @@ export function validateIntervalResult(component: EventObservationComponent, pro
     if (compareExactDecimals(lower, maximum) > 0) throw new RangeError('Invalid native interval overlap evidence');
   }
 
-  if (live === null && result !== null || complete && (live === null || result === null ? live !== result : !live || !sameIntegral(live, result)))
-    throw new RangeError('Invalid native interval overlap evidence');
+  const conflictDisagrees = live !== undefined && (live === null || result === null) && live !== result;
+  const exactDisagrees = complete && (live === undefined || live && result && !sameIntegral(live, result));
+
+  if (conflictDisagrees || exactDisagrees) throw new RangeError('Invalid native interval overlap evidence');
 }

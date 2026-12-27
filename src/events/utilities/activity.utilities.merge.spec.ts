@@ -733,11 +733,31 @@ describe('ActivityUtilities', () => {
         ).toBe(4.5);
       });
 
-      it('should average Air Power', () => {
-        const a1 = createMockActivity({ [DataAirPowerAvg.type]: new DataAirPowerAvg(90) });
-        const a2 = createMockActivity({ [DataAirPowerAvg.type]: new DataAirPowerAvg(110) });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect((stats.find(s => s.getType() === DataAirPowerAvg.type) as DataAirPowerAvg).getValue()).toBe(100);
+      it.each([
+        [DataAirPowerAvg, 90, 110, 100],
+        [DataAltitudeAvg, 1000, 1200, 1100],
+        [DataLegStiffnessAvg, 8.2, 8.8, 8.5],
+        [DataVerticalRatioAvg, 8.1, 8.5, 8.3],
+        [DataEVPEAvg, 4.4, 4.8, 4.6],
+        [DataEHPEAvg, 3.5, 4.1, 3.8],
+        [DataSatellite5BestSNRAvg, 31.2, 33.2, 32.2],
+        [DataNumberOfSatellitesAvg, 9, 11, 10],
+        [DataGroundContactTimeAvg, 250, 300, 275],
+        [DataVerticalOscillationAvg, 10, 12, 11]
+      ] as const)('withholds overlapping reported %p and averages separate windows', (Field, left, right, expected) => {
+        const a1 = createMockActivity({ [Field.type]: new Field(left) });
+        const a2 = createMockActivity({ [Field.type]: new Field(right) });
+        expect(ActivityUtilities.getSummaryStatsForActivities([a1, a2]).find(stat => stat.getType() === Field.type)).toBeUndefined();
+        expect(a1.getStat(Field.type)?.getValue()).toBe(left);
+        expect(a2.getStat(Field.type)?.getValue()).toBe(right);
+
+        a2.startDate = new Date(100000);
+        a2.endDate = new Date(200000);
+
+        for (const order of [[a1, a2], [a2, a1]]) {
+          const stats = ActivityUtilities.getSummaryStatsForActivities(order);
+          expect(stats.find(stat => stat.getType() === Field.type)?.getValue()).toBe(expected);
+        }
       });
 
       it('withholds overlapping reported Vertical Speed and averages separate windows', () => {
@@ -754,77 +774,6 @@ describe('ActivityUtilities', () => {
         expect(
           (stats.find(s => s.getType() === DataVerticalSpeedAvg.type) as DataVerticalSpeedAvg).getValue()
         ).toBeCloseTo(0.6, 5);
-      });
-
-      it('should average Altitude', () => {
-        const a1 = createMockActivity({ [DataAltitudeAvg.type]: new DataAltitudeAvg(1000) });
-        const a2 = createMockActivity({ [DataAltitudeAvg.type]: new DataAltitudeAvg(1200) });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect((stats.find(s => s.getType() === DataAltitudeAvg.type) as DataAltitudeAvg).getValue()).toBe(1100);
-      });
-
-      it('should average Leg Stiffness', () => {
-        const a1 = createMockActivity({ [DataLegStiffnessAvg.type]: new DataLegStiffnessAvg(8.2) });
-        const a2 = createMockActivity({ [DataLegStiffnessAvg.type]: new DataLegStiffnessAvg(8.8) });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect((stats.find(s => s.getType() === DataLegStiffnessAvg.type) as DataLegStiffnessAvg).getValue()).toBe(8.5);
-      });
-
-      it('should average Vertical Ratio', () => {
-        const a1 = createMockActivity({ [DataVerticalRatioAvg.type]: new DataVerticalRatioAvg(8.1) });
-        const a2 = createMockActivity({ [DataVerticalRatioAvg.type]: new DataVerticalRatioAvg(8.5) });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect((stats.find(s => s.getType() === DataVerticalRatioAvg.type) as DataVerticalRatioAvg).getValue()).toBe(8.3);
-      });
-
-      it('should average EVPE', () => {
-        const a1 = createMockActivity({ [DataEVPEAvg.type]: new DataEVPEAvg(4.4) });
-        const a2 = createMockActivity({ [DataEVPEAvg.type]: new DataEVPEAvg(4.8) });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect((stats.find(s => s.getType() === DataEVPEAvg.type) as DataEVPEAvg).getValue()).toBe(4.6);
-      });
-
-      it('should average EHPE', () => {
-        const a1 = createMockActivity({ [DataEHPEAvg.type]: new DataEHPEAvg(3.5) });
-        const a2 = createMockActivity({ [DataEHPEAvg.type]: new DataEHPEAvg(4.1) });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect((stats.find(s => s.getType() === DataEHPEAvg.type) as DataEHPEAvg).getValue()).toBe(3.8);
-      });
-
-      it('should average Satellite 5 Best SNR', () => {
-        const a1 = createMockActivity({ [DataSatellite5BestSNRAvg.type]: new DataSatellite5BestSNRAvg(31.2) });
-        const a2 = createMockActivity({ [DataSatellite5BestSNRAvg.type]: new DataSatellite5BestSNRAvg(33.2) });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect((stats.find(s => s.getType() === DataSatellite5BestSNRAvg.type) as DataSatellite5BestSNRAvg).getValue()).toBe(
-          32.2
-        );
-      });
-
-      it('should average Number of Satellites', () => {
-        const a1 = createMockActivity({ [DataNumberOfSatellitesAvg.type]: new DataNumberOfSatellitesAvg(9) });
-        const a2 = createMockActivity({ [DataNumberOfSatellitesAvg.type]: new DataNumberOfSatellitesAvg(11) });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect((stats.find(s => s.getType() === DataNumberOfSatellitesAvg.type) as DataNumberOfSatellitesAvg).getValue()).toBe(
-          10
-        );
-      });
-
-      it('should average Ground Contact Time', () => {
-        const a1 = createMockActivity({ [DataGroundContactTimeAvg.type]: new DataGroundContactTimeAvg(250) });
-        const a2 = createMockActivity({ [DataGroundContactTimeAvg.type]: new DataGroundContactTimeAvg(300) });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect(
-          (stats.find(s => s.getType() === DataGroundContactTimeAvg.type) as DataGroundContactTimeAvg).getValue()
-        ).toBe(275);
-      });
-
-      it('should average Vertical Oscillation', () => {
-        const a1 = createMockActivity({ [DataVerticalOscillationAvg.type]: new DataVerticalOscillationAvg(10) });
-        const a2 = createMockActivity({ [DataVerticalOscillationAvg.type]: new DataVerticalOscillationAvg(12) });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect(
-          (stats.find(s => s.getType() === DataVerticalOscillationAvg.type) as DataVerticalOscillationAvg).getValue()
-        ).toBe(11);
       });
 
       it('should keep Vertical Oscillation average when value is zero', () => {

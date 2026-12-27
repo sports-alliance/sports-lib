@@ -8,6 +8,8 @@ import { DataAltitudeMin } from '../../data/data.altitude-min';
 import { DataAltitudeMax } from '../../data/data.altitude-max';
 import { DataAirPowerMin } from '../../data/data.air-power-min';
 import { DataAirPowerMax } from '../../data/data.air-power-max';
+import { DataEHPEAvg } from '../../data/data.ehpe-avg';
+import { DataGroundContactTimeAvg } from '../../data/data.ground-contact-time-avg';
 import { DataEffortPaceAvg, DataEffortPaceAvgMinutesPerMile } from '../../data/data.effort-pace-avg';
 import { DataEffortPaceMin, DataEffortPaceMinMinutesPerMile } from '../../data/data.effort-pace-min';
 import { DataEffortPaceMax, DataEffortPaceMaxMinutesPerMile } from '../../data/data.effort-pace-max';
@@ -92,6 +94,59 @@ it('pools genuine signed observation counts including grids and uses reported me
   expect(isGeneratedStat(independent, DataAirPowerAvg.type)).toBe(false);
   EventUtilities.reGenerateStatsForEvent(event);
   expect(event.getStat(DataAirPowerAvg.type)?.getValue()).toBe(15);
+});
+
+it.each([0, 5000, 10000])('uses reported observation-family estimates only where the eligible timing is separate (%s ms)', offset => {
+  const fields = [DataAirPowerAvg, DataAltitudeAvg, DataEHPEAvg, DataGroundContactTimeAvg], left = [0, 100, 2, 200], right = [20, 200, 8, 300];
+  const first = leg(0), second = leg(offset);
+
+  fields.forEach((Field, index) => {
+    first.addStat(new Field(left[index]));
+    second.addStat(new Field(right[index]));
+  });
+  first.addStat(new DataAirPowerMax(30));
+  second.addStat(new DataAirPowerMax(40));
+  first.addStat(new DataRPE(2));
+  second.addStat(new DataRPE(4));
+  const expected = offset === 10000 ? [10, 150, 5, 250] : fields.map(() => undefined);
+
+  for (const order of [[first, second], [second, first]]) {
+    const event = eventFor(order), selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+    for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+      const before = candidate.getActivities().map(activity => activity.toJSON());
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(fields.map(Field => candidate.getStat(Field.type)?.getValue())).toEqual(expected);
+      expect(candidate.getStat(DataAirPowerMax.type)?.getValue()).toBe(40);
+      expect(candidate.getStat(DataRPE.type)?.getValue()).toBe(3);
+      expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
+      const direct = ActivityUtilities.getSummaryStatsForActivities(candidate.getActivities());
+      expect(fields.map(Field => direct.find(stat => stat.getType() === Field.type)?.getValue())).toEqual(expected);
+      const supplied = new DataAltitudeAvg(0);
+      candidate.addStat(supplied);
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataAltitudeAvg.type)).toBe(supplied);
+    }
+  }
+});
+
+it('keeps actual observation counts ahead of overlapping estimates and respects located pauses for estimates', () => {
+  const first = leg(0), second = leg(5000);
+  first.addStat(new DataAirPowerAvg(2));
+  second.addStat(new DataAirPowerAvg(6));
+  first.addStat(new DataTimerTime(5));
+  first.setAllEvents([new DataStopEvent(5)]);
+  const count = measured(2000, [10, 30]);
+  const event = eventFor([first, second, count]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataAirPowerAvg.type)?.getValue()).toBe(20);
+    candidate.removeActivity(candidate.getActivities().find(activity => +activity.startDate === 2000)!);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataAirPowerAvg.type)?.getValue()).toBe(70 / 15);
+  }
 });
 
 it('keeps a selected count through same-point timer changes and unrelated transfers', () => {

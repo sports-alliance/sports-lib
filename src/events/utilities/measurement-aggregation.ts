@@ -332,7 +332,7 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
 
       if (useCounts) {
         contributions = policy.preferCounts || policy.pairedSupport ? reconcileObservationContributions(result.counted, policy.mean, item => observationMember(policy, item), event, undefined, placement) : result.counted.map(item => item.integral);
-      } else if (policy.intervalSupport) {
+      } else if (policy.intervalSupport || policy.preferCounts) {
         contributions = intervalTerms(result.measured, familyKeys?.[index] ?? policy.mean);
       } else contributions = result.measured.map(item => item.integral);
 

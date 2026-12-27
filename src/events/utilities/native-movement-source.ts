@@ -1,6 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
-import { counterMovementSource, ownsGeographicOutput } from '../../activities/activity-editing';
+import { counterMovementSource, isGeneratedActivityStream, ownsGeographicOutput } from '../../activities/activity-editing';
 import { GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy } from '../../activities/geographic-policy';
 import { DataDistance } from '../../data/data.distance';
 import { DataGNSSDistance } from '../../data/data.gnss-distance';
@@ -39,6 +39,16 @@ export function nativeMovementInputs(activity: ActivityInterface) {
     geographicDistance: ownsGeographicOutput(activity, DataDistance.type) && geographicStreamPolicy(distance?.getNativeTimingEvidence()?.sourceId) !== undefined,
     lengthDerived: !!distance && hasLengthDistance(activity, distance)
   };
+}
+
+/** An earlier generated grid can retain its original displacement association
+ * even when the actual coordinates or independent counter were selected out. */
+export function legacyMovementOriginalAvailable(activity: ActivityInterface, type: string, inputs = nativeMovementInputs(activity)): boolean {
+  const { streams, lengthDerived } = inputs;
+  const coordinates = streams.has(DataLatitudeDegrees.type) && streams.has(DataLongitudeDegrees.type);
+  const independentCounter = streams.has(DataDistance.type) && !isGeneratedActivityStream(activity, DataDistance.type) && !lengthDerived;
+
+  return coordinates || type === DataSpeed.type && independentCounter;
 }
 
 /** A retained path carries geographic source provenance on the canonical counter. */

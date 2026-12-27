@@ -16,7 +16,7 @@ import { projectIntervalSupport } from '../../streams/stream-internal';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { calculatedMeasurementInterval, exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import type { MovementCrop, RecordingWindow } from '../../streams/recording-transform';
-import { hasLengthDistance, nativeMovementInputs, nativeMovementSources } from './native-movement-source';
+import { hasLengthDistance, legacyMovementOriginalAvailable, nativeMovementInputs, nativeMovementSources } from './native-movement-source';
 import { coordinateRecording, nativeMovementRecording, nativeMovementStream, resolvedMovementSamples, withinSource, type CoordinateRecording, type NativeMovementStream } from './native-movement-clock';
 import { cumulativeSteps, geographicMovement, selectedGeometry, distanceWithinSteps, nativeDistanceWithin, type CounterSteps, type GeographicMovement, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
 import { isGeneratedActivityStream, ownsGeographicOutput, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput, movementSupportChanged, refreshesGeneratedSummaries, retireGeneratedMovementOutputs } from '../../activities/activity-editing';
@@ -608,12 +608,11 @@ export function prepareNativeMovement(activity: ActivityInterface) {
 
   if (refreshesGeneratedSummaries(activity)) {
     const coordinates = !!latitude && !!longitude;
-    const attachedCoordinates = streams.has(DataLatitudeDegrees.type) && streams.has(DataLongitudeDegrees.type);
     const independentCounter = streams.has(DataDistance.type) && !isGeneratedActivityStream(activity, DataDistance.type) && !inputs.lengthDerived;
     const legacy = (type: string) => streams.has(type) && isGeneratedActivityStream(activity, type) && !nativeMovementRecording(streams.get(type));
 
     for (const type of [DataDistance.type, DataGNSSDistance.type, DataSpeed.type]) if (legacy(type)) {
-      const available = attachedCoordinates || type === DataSpeed.type && independentCounter;
+      const available = legacyMovementOriginalAvailable(activity, type, inputs);
       const native = coordinates || type === DataSpeed.type && independentCounter && !!distance;
 
       if (native && !retained.has(type)) requalify.add(type);

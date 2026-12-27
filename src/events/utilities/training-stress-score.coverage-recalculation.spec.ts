@@ -9,6 +9,8 @@ import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
+import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../../data/data.training-stress-score-method';
+import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { DataFTP } from '../../data/data.ftp';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataDuration } from '../../data/data.duration';
@@ -356,4 +358,57 @@ it('retains a supported generated zero NP and IF through a cache miss after reop
   expect(reopened.getStat(DataPowerNormalized.type)).toBe(np);
   expect(reopened.getStat(DataPowerIntensityFactor.type)).toBe(factor);
   expect(reopened.toJSON()).toEqual(before);
+});
+
+
+it.each([TrainingStressScoreMethod.POWER, TrainingStressScoreMethod.HR, TrainingStressScoreMethod.PACE])('retains a detached calculated %s score through unrelated edits and normal method priority', method => {
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPower: 250, lactateThresholdHR: 160, functionalThresholdPace: 4 } } });
+  const source = new Activity(new Date(0), new Date(90000), ActivityTypes.Running, new Creator('Synthetic'), options);
+  source.addStream(Stream.fromSamples('Temperature', Array.from({ length: 91 }, (_, index) => ({ time: index * 1000, value: 20 }))));
+
+  if (method === TrainingStressScoreMethod.POWER) source.addStream(Stream.fromSamples(DataPower.type, Array.from({ length: 91 }, (_, index) => ({ time: index * 1000, value: 175 }))));
+  else if (method === TrainingStressScoreMethod.HR) source.addStream(Stream.fromSamples(DataHeartRate.type, Array.from({ length: 91 }, (_, index) => ({ time: index * 1000, value: 152 }))));
+  else source.addStream(Stream.fromSamples('Speed', Array.from({ length: 91 }, (_, index) => ({ time: index * 1000, value: 4 }))));
+  source.recalculate();
+  const score = source.getStat(DataTrainingStressScore.type)?.getValue();
+  expect(source.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(method);
+  const selected = EventImporterJSON.getActivityFromJSON(source.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.parseOptions = options;
+  selected.editAndRecalculate(() => selected.replaceStreamData('Temperature', Array(91).fill(21)));
+  expect(selected.getStat(DataTrainingStressScore.type)?.getValue()).toBe(score);
+  expect(selected.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(method);
+  expect(isGeneratedStat(selected, DataTrainingStressScore.type)).toBe(true);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(selected).automatic).toMatchObject({ score, method, provenance: 'calculated' });
+
+  const restored = EventImporterJSON.getActivityFromJSON(selected.toJSON());
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(restored).automatic).toMatchObject({ score, method, provenance: 'calculated' });
+
+  selected.editAndRecalculate(() => selected.addStream(Stream.fromSamples(method === TrainingStressScoreMethod.POWER ? DataHeartRate.type : DataPower.type,
+    Array.from({ length: 91 }, (_, index) => ({ time: index * 1000, value: method === TrainingStressScoreMethod.POWER ? 152 : 175 })))));
+  expect(selected.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(TrainingStressScoreMethod.POWER);
+
+  if (method === TrainingStressScoreMethod.POWER) expect(selected.getStat(DataTrainingStressScore.type)?.getValue()).toBe(score);
+});
+
+
+it('retains a detached grade-dependent pace score through an HR edit until HR actually becomes eligible', () => {
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: 4 } } });
+  const activity = new Activity(new Date(0), new Date(90000), ActivityTypes.Running, new Creator('Synthetic'), options);
+  const rows = (value: number) => Array.from({ length: 91 }, (_, index) => ({ time: index * 1000, value }));
+  activity.addStreams([Stream.fromSamples('Speed', rows(3)), Stream.fromSamples('Grade Smooth', rows(9)), Stream.fromSamples(DataHeartRate.type, rows(150))]);
+  activity.recalculate();
+  const original = activity.getStat(DataTrainingStressScore.type)?.getValue();
+  expect(activity.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(TrainingStressScoreMethod.PACE);
+  const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Speed', DataHeartRate.type] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  selected.parseOptions = options;
+  selected.editAndRecalculate(() => selected.replaceStreamData(DataHeartRate.type, Array(91).fill(152)));
+  expect(selected.getStat(DataTrainingStressScore.type)?.getValue()).toBe(original);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(selected).automatic).toMatchObject({ score: original, method: TrainingStressScoreMethod.PACE });
+  selected.parseOptions = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: 4, lactateThresholdHR: 160 } } });
+  selected.recalculate();
+  expect(selected.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(TrainingStressScoreMethod.HR);
 });

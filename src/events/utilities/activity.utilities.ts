@@ -307,7 +307,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, refreshesGeneratedSummaries, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, omittedStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPacePolicy, retainsDetachedPaceScore, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, refreshesGeneratedSummaries, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, omittedStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPaceCalibration, recordPacePolicy, detachedTrainingStressMethod, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { activitySummaryStats, competingRateRecordings, normalizeStrokeRateStats } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile, type StreamSummaryPolicyContext } from './stream-summary-policies';
@@ -2488,7 +2488,7 @@ export class ActivityUtilities {
   }
 
   private static evaluateTrainingStressScoreFromCurrentInputs(activity: ActivityInterface, mode: 'generate' | 'refresh' | 'read',
-    calibration?: TrainingStressScoreCalibration, powerIntervalsForActivity?: PowerIntervals | null, heart?: HeartRateRecording | null, nativeSwimAverage?: number | null, speedTiming?: NativeMeasurementTiming) {
+    calibration?: TrainingStressScoreCalibration, powerIntervalsForActivity?: PowerIntervals | null, heart?: HeartRateRecording | null, nativeSwimAverage?: number | null, support?: { speedTiming?: NativeMeasurementTiming; retainedMovementTypes?: ReadonlySet<string> }) {
     const walking = [
       ActivityTypes.Walking,
       ActivityTypes.IndoorWalking,
@@ -2566,10 +2566,14 @@ export class ActivityUtilities {
 
     const persistNormalizedPower = mode !== 'read' || !calibration && !activity.getStat(DataPowerNormalized.type);
 
-    const powerCandidate = eligible && !swimming ? this.calculatePowerTss(activity,
+    const retainedMethod = !calibration && eligible ? detachedTrainingStressMethod(activity, support?.retainedMovementTypes) : undefined;
+
+    const powerCandidate = eligible && !swimming && retainedMethod !== TrainingStressScoreMethod.POWER ? this.calculatePowerTss(activity,
       this.resolveFunctionalThresholdPower(activity) ?? calibration?.functionalThresholdPower ?? null, persistNormalizedPower, powerIntervalsForActivity) : null;
 
-    const power = powerCandidate?.result ?? null;
+    const retained: TssCalculationResult | undefined = retainedMethod ? { calculationMethod: retainedMethod, trainingStressScore: activity.getStat<number>(DataTrainingStressScore.type)!.getValue() } : undefined;
+    const power = !swimming && retained?.calculationMethod === TrainingStressScoreMethod.POWER ? retained : powerCandidate?.result ?? null;
+
     const calculateHr = (algorithm: 'BANISTER' | 'THRESHOLD'): TssCalculationResult | null => {
       if (!eligible || hrReason) return null;
       return algorithm === 'BANISTER' ? banister ? this.calculateHrTss(activity, hrSamples, banister) : null
@@ -2583,17 +2587,20 @@ export class ActivityUtilities {
     const formulaFallback = !!requestedAlgorithm && !hr;
     if (formulaFallback) hr = calculateHr(primaryAlgorithm === 'BANISTER' ? 'THRESHOLD' : 'BANISTER');
     const hrFormulaReasons: TrainingStressScoreReason[] = formulaFallback ? ['requested-hr-algorithm-unavailable'] : [];
+
+    if (retained?.calculationMethod === TrainingStressScoreMethod.HR) hr = retained;
     // Both pace preferences need a candidate even when power or HR wins Automatic.
     // Missing thresholds return before traversing speed/grade samples.
     const running = this.supportsPaceTss(activity);
     const needsPace = eligible && !walking && (swimming || running);
     const swimThreshold = needsPace && swimming
       ? this.resolveThresholdSwimSpeed(activity) ?? calibration?.thresholdSwimSpeed ?? null : null;
-    const paceCandidate = needsPace ? swimming
-      ? this.calculateSwimPaceTss(activity, swimThreshold, nativeSwimAverage) : running ? this.calculatePaceTss(activity,
-        this.resolveFunctionalThresholdPace(activity) ?? calibration?.thresholdRunningSpeed ?? null, speedTiming) : null : null;
 
-    const pace = paceCandidate?.result ?? null;
+    const paceCandidate = needsPace && retainedMethod !== TrainingStressScoreMethod.PACE ? swimming
+      ? this.calculateSwimPaceTss(activity, swimThreshold, nativeSwimAverage) : running ? this.calculatePaceTss(activity,
+        this.resolveFunctionalThresholdPace(activity) ?? calibration?.thresholdRunningSpeed ?? null, support?.speedTiming) : null : null;
+
+    const pace = running && retained?.calculationMethod === TrainingStressScoreMethod.PACE ? retained : paceCandidate?.result ?? null;
     const metCandidate = eligible ? this.calculateMetTss(activity, calibration?.bodyMassKg) : null;
     const met = metCandidate?.result ?? null;
     const automatic = swimming ? pace ?? hr ?? met : power ?? hr ?? pace ?? met;
@@ -2627,6 +2634,22 @@ export class ActivityUtilities {
               : preference === 'RUNNING_PACE' ? running ? paceCandidate?.reason ?? 'missing-pace-inputs' : 'unsupported-sport'
               : metCandidate?.reason ?? 'missing-met-inputs', ...automaticReasons
         ])];
+
+      if (result && result === retained) {
+        const reason: TrainingStressScoreReason = result.calculationMethod === TrainingStressScoreMethod.POWER ? 'missing-power-inputs' :
+          result.calculationMethod === TrainingStressScoreMethod.HR ? 'missing-hr-samples' : 'missing-pace-inputs';
+
+        const previous = trainingStressScoreEvaluations.get(activity)?.automatic;
+        const known = previous?.score === result.trainingStressScore && previous.method === result.calculationMethod ? previous : undefined;
+
+        const evaluation: TrainingStressScoreEvaluation = { preference, score: result.trainingStressScore, method: result.calculationMethod,
+          estimated: known?.estimated ?? false, provenance: 'calculated', reasons: [...new Set([...reasons, reason])] };
+
+        if (known?.hrAlgorithm) evaluation.hrAlgorithm = known.hrAlgorithm;
+
+        return evaluation;
+      }
+
       return { preference, score: result ? this.round(result.trainingStressScore, this.TRAINING_STRESS_SCORE_DECIMALS) : null,
         method: result?.calculationMethod ?? null,
         ...(result?.hrAlgorithm ? { hrAlgorithm: result.hrAlgorithm } : {}),
@@ -2641,7 +2664,7 @@ export class ActivityUtilities {
       automatic: resolve('AUTOMATIC'), hr: resolve('HR'), met: resolve('MET'), swimPace: resolve('SWIM_PACE'),
       runningPace: resolve('RUNNING_PACE') };
 
-    if (!calibration && automatic?.calculationMethod === TrainingStressScoreMethod.POWER) {
+    if (!calibration && automatic !== retained && automatic?.calculationMethod === TrainingStressScoreMethod.POWER) {
       if (mode !== 'read') this.persistCalibratedFunctionalThresholdPower(activity);
       this.updatePowerOutputsFromPowerTss(activity, automatic, mode === 'read');
     }
@@ -2651,7 +2674,8 @@ export class ActivityUtilities {
       trainingStressScoreEvaluations.set(activity, result);
     }
 
-    return { evaluations: result, paceEvidence: automatic?.calculationMethod === TrainingStressScoreMethod.PACE ? paceCandidate?.paceEvidence : undefined };
+    return { evaluations: result, retainedScore: !!retained && automatic === retained,
+      paceEvidence: automatic !== retained && automatic?.calculationMethod === TrainingStressScoreMethod.PACE ? paceCandidate?.paceEvidence : undefined };
   }
 
   /** Independent imported scores can be read without committing any calculation state. */
@@ -2807,13 +2831,14 @@ export class ActivityUtilities {
     activity.addStat(new DataTrainingStressScoreMethod(method));
   }
 
-  private static generateTrainingStressScore(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, nativeSwimAverage?: number | null, speedTiming?: NativeMeasurementTiming): void {
+  private static generateTrainingStressScore(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, nativeSwimAverage?: number | null,
+    support?: { speedTiming?: NativeMeasurementTiming; retainedMovementTypes?: ReadonlySet<string> }): void {
     // A cached disposal read may describe the former recording. Reevaluate the
     // current inputs on generation; the evaluator preserves independent scores.
-    const { evaluations, paceEvidence } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'generate', undefined, power, heart, nativeSwimAverage, speedTiming);
+    const { evaluations, paceEvidence, retainedScore } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'generate', undefined, power, heart, nativeSwimAverage, support);
     const result = evaluations.automatic;
 
-    if (!paceEvidence && retainsDetachedPaceScore(activity)) return;
+    if (retainedScore) return;
     // A failed recalculation must remove a previous calculated result, including its method.
     if (result.score === null || result.method === null) {
       activity.removeStat(DataTrainingStressScore.type);
@@ -2825,7 +2850,10 @@ export class ActivityUtilities {
 
     if (activity.getStat(DataTrainingStressScoreMethod.type)?.getValue() !== result.method) this.setTrainingStressScoreMethod(activity, result.method);
 
-    if (paceEvidence) recordRollingTails(activity, 'pace', paceEvidence.windows, paceEvidence.inputs);
+    if (paceEvidence) {
+      recordRollingTails(activity, 'pace', paceEvidence.windows, paceEvidence.inputs);
+      recordPaceCalibration(activity);
+    }
   }
 
   /**
@@ -3783,15 +3811,8 @@ export class ActivityUtilities {
       }
     }
 
-    // A legacy pace score cannot adopt new support from the detached
-    // calculated speed grid when its actual displacement source is unavailable.
-    const retainedLegacyPace = rateSources.refreshGeneratedSources !== undefined && rateSources.retainedMovementTypes.has(DataSpeed.type) &&
-      isGeneratedActivityStream(activity, DataSpeed.type) &&
-      activity.hasStreamData(DataSpeed.type) && !hasNativeRecording(activity.getStream(DataSpeed.type)) &&
-      isGeneratedStat(activity, DataTrainingStressScore.type) && activity.getStat(DataTrainingStressScoreMethod.type)?.getValue() === TrainingStressScoreMethod.PACE;
-
     // Training Stress Score (priority: POWER -> HR -> PACE/SWIM_PACE -> MET)
-    if (!retainedLegacyPace) this.generateTrainingStressScore(activity, power, heart, speedSummary?.average, speed?.timing);
+    this.generateTrainingStressScore(activity, power, heart, speedSummary?.average, { speedTiming: speed?.timing, retainedMovementTypes: rateSources.retainedMovementTypes });
 
     // Battery Consumption Avg
     if (!activity.getStat(DataBatteryConsumption.type) && activity.hasStreamData(DataBatteryCharge.type)) {

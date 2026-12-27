@@ -70,6 +70,8 @@ import { activityTimeGrid } from './activity-time-grid';
 import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, appliedRecordingWindow, readAppliedTimerSupport, inheritedTimerStops, retainedTimerEndpoints, changedRecordingSupport, changedTimerEndpoints } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { adjustedSpeedFromGrade } from '../events/utilities/distance-intervals';
+import { legacyMovementOriginalAvailable } from '../events/utilities/native-movement-source';
+import { nativeRunningPaceThreshold } from '../events/utilities/native-running-pace-score';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
@@ -124,6 +126,7 @@ interface ActivityState {
   strokeRateOmittedInputs?: readonly string[];
   strokeRateUnresolvedInputs?: readonly string[];
   appliedPaceFallbacks?: boolean;
+  observedPaceThreshold?: number | null;
 }
 
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
@@ -180,6 +183,18 @@ export function pendingPacePolicy(activity: ActivityInterface, owner = states.ge
 /** Record only the public policy used by real file-only evaluation. */
 export function recordPacePolicy(activity: ActivityInterface): void {
   if (supportsRunningPaceTrainingStressScore(activity.type)) state(activity).appliedPaceFallbacks = requestedPaceFallbacks(activity);
+}
+
+/** An explicitly changed observable calibration may request a new calculation.
+ * The baseline is transient: it does not assert an unknown earlier file threshold. */
+export function recordPaceCalibration(activity: ActivityInterface): void {
+  state(activity).observedPaceThreshold = nativeRunningPaceThreshold(activity);
+}
+
+export function pendingPaceCalibration(activity: ActivityInterface): boolean {
+  const previous = states.get(activity)?.observedPaceThreshold;
+
+  return previous != null && previous !== nativeRunningPaceThreshold(activity);
 }
 
 interface RollingTailEvidence { stat: DataInterface<unknown>; windows?: readonly RollingTailWindow[]; inputs?: readonly string[] }
@@ -339,13 +354,43 @@ export function recordStrokeRateSelectionOmissions(activity: ActivityInterface, 
 }
 
 /** Genuine selection retains the generated result until its support changes. */
-export function retainsDetachedPaceScore(activity: ActivityInterface, support?: RunningPaceSupport | null): boolean {
+export function retainsDetachedPaceScore(activity: ActivityInterface, support?: RunningPaceSupport | null, retainedMovementTypes?: ReadonlySet<string>): boolean {
+  if (!ownsRollingStat(activity, 'pace')) return false;
+  const score = activity.getStat<number>(DataTrainingStressScore.type)?.getValue();
+
+  if (score === undefined || !Number.isFinite(score) || score < 0) return false;
+  const speed = activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
+
+  if (!speed) return true;
+
+  if (isGeneratedActivityStream(activity, DataSpeed.type) && !hasNativeRecording(speed) &&
+    (retainedMovementTypes?.has(DataSpeed.type) ?? (retainsMovementOutput(activity, DataSpeed.type) || !legacyMovementOriginalAvailable(activity, DataSpeed.type)))) return true;
   const evidence = currentRollingEvidence(activity, 'pace');
 
   if (evidence?.windows === undefined) return false;
   const omitted = omittedPaceInputs(activity);
 
   return omitted.length > 0 && hasUnresolvedPaceInputs(support === undefined ? prepareRunningPaceSupport(activity) : support, omitted);
+}
+
+/** A saved generated score whose original recording is unavailable remains a
+ * candidate for its original method until that method's actual inputs change. */
+export function detachedTrainingStressMethod(activity: ActivityInterface, retainedMovementTypes?: ReadonlySet<string>) {
+  const value = activity.getStat<number>(DataTrainingStressScore.type)?.getValue();
+  const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
+
+  if (value === undefined || !Number.isFinite(value) || value < 0 || !isGeneratedStat(activity, DataTrainingStressScore.type)) return;
+
+  const streams = activity.getAllStreams();
+  const attached = (type: string) => streams.some(stream => stream.type === type);
+
+  if (method === TrainingStressScoreMethod.POWER && !attached(DataPower.type) &&
+    (!activity.getStat(DataPowerNormalized.type) || isGeneratedStat(activity, DataPowerNormalized.type))) return method;
+
+  if (method === TrainingStressScoreMethod.HR && !attached(DataHeartRate.type) && !attached(DataIBI.type)) return method;
+
+  if (method === TrainingStressScoreMethod.PACE && supportsRunningPaceTrainingStressScore(activity.type) && !pendingPacePolicy(activity) && !pendingPaceCalibration(activity) &&
+    retainsDetachedPaceScore(activity, undefined, retainedMovementTypes)) return method;
 }
 
 interface RecordingClockChange {
@@ -1224,8 +1269,14 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     const calibratedFtp = activity.getStat(DataFTP.type);
 
     if (calibratedFtp && calibratedFtp.getValue() === fileFunctionalThresholdPower.get(activity)) forgetGeneratedStat(activity, DataFTP.type);
+    const detachedScore = detachedTrainingStressMethod(activity);
+    const paceInputsChanged = editedAdjustment || runningPaceInputTypes.some(type => sourceChanges.has(type) || generatedBefore.has(type) && inputAffected.has(type));
+
+    const retainScore = !timingChanged && (detachedScore === TrainingStressScoreMethod.POWER && !affected.types.has(DataPower.type) ||
+      detachedScore === TrainingStressScoreMethod.HR && !affected.types.has(DataHeartRate.type) || detachedScore === TrainingStressScoreMethod.PACE && !paceInputsChanged);
+
     // Detached summaries in unaffected sections retain the same proven support.
-    removeGeneratedStats(activity, affected, { removed: owner.changed, retain: type => detachedSummaries.get(activity)?.has(type) ||
+    removeGeneratedStats(activity, affected, { removed: owner.changed, retain: type => retainScore && (type === DataTrainingStressScore.type || type === DataTrainingStressScoreMethod.type) || detachedSummaries.get(activity)?.has(type) ||
       balance.retain && powerBalanceSummaryTypes.includes(type) || type === DataMovingTime.type && retainLapMoving || retainSummary(type, !!separateMovingTime) });
 
     if (affected.types.has(DataThreeDimensionalStrainEvidence.type)) activity.removeStat(DataThreeDimensionalStrainEvidence.type);
@@ -1443,7 +1494,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
   const changed = new Set(prior?.changed);
   const initialized = prior?.initialized ?? false, stale = prior?.stale ?? false;
   const selected = prior?.rrHeartRateSelected;
-  const appliedPaceFallbacks = prior?.appliedPaceFallbacks;
+  const appliedPaceFallbacks = prior?.appliedPaceFallbacks, observedPaceThreshold = prior?.observedPaceThreshold;
   const paceOmissions = omittedPaceInputs(source);
   const rateOmissions = prior?.strokeRateOmittedInputs;
   const boundary = prior?.heartRateBoundary;
@@ -1529,6 +1580,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
       if (!clone && transform && rateOmissions?.length) transformOmittedStrokeRateSupport(target, transform);
       owner.appliedPaceFallbacks = appliedPaceFallbacks;
+      owner.observedPaceThreshold = observedPaceThreshold;
       owner.powerBalanceSource = balanceSource;
       owner.powerBalanceOmittedInput = balanceOmission;
 
@@ -2423,6 +2475,7 @@ function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalc
   if (omitted?.length) rememberPaceOmissions(state(activity), omitted);
 
   if (!generated) return;
+  recordPaceCalibration(activity);
 
   if (declared?.length && !validPaceRollingTails(activity, declared, appliedTimer)) throw new RangeError('Invalid native rolling pace evidence');
 

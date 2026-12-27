@@ -2,7 +2,7 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { confirmedPaceExclusions } from '../../activities/activity-calculation-evidence';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
-import { ownsGeographicOutput, retainsDetachedPaceScore, hasPendingTimerSupport, isActivityEditPending, pendingPacePolicy } from '../../activities/activity-editing';
+import { ownsGeographicOutput, retainsDetachedPaceScore, hasPendingTimerSupport, isActivityEditPending, pendingPaceCalibration, pendingPacePolicy } from '../../activities/activity-editing';
 import { geographicStreamPolicy } from '../../activities/geographic-policy';
 import { DataSpeed } from '../../data/data.speed';
 import { DataCadence } from '../../data/data.cadence';
@@ -272,7 +272,7 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
   const support = prepareRunningPaceSupport(activity, speed);
 
   if (retainsDetachedPaceScore(activity, support)) {
-    const pending = pendingPacePolicy(activity);
+    const pending = pendingPacePolicy(activity) || pendingPaceCalibration(activity);
 
     return excluded => {
       const unavailable = excluded.length > 0 || pending;

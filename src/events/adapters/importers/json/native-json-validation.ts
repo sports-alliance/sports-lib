@@ -213,7 +213,7 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
     if (scoreDuration !== undefined) {
       requireJSONRecord(scoreDuration);
 
-      if (!stale || !Number.isFinite(scoreDuration.seconds) || scoreDuration.seconds <= 0 ||
+      if (!Number.isFinite(scoreDuration.seconds) || scoreDuration.seconds <= 0 ||
         scoreDuration.nativeMs !== undefined && (!Number.isFinite(scoreDuration.nativeMs) || scoreDuration.nativeMs <= 0 || secondsFromMilliseconds(scoreDuration.nativeMs) !== scoreDuration.seconds) ||
         scoreDuration.independentlyStale !== undefined && scoreDuration.independentlyStale !== true) throw new RangeError('Invalid native pending scoring duration');
     }

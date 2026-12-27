@@ -1336,3 +1336,57 @@ it('retires the reattached pace pair when the original exclusion policy changes'
   EventUtilities.reGenerateStatsForEvent(event);
   expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2.5);
 });
+
+it.each([false, true])('retires a calculation if its original input changes between the two summary writes (method first %s)', methodFirst => {
+  const activity = stoppedScoreActivity(true), initial = ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic;
+  const score = new DataTrainingStressScore(initial.score!), method = new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER);
+  activity.addStat(methodFirst ? method : score);
+  activity.removeStream(DataPower.type);
+  const reopened = EventImporterJSON.getActivityFromJSON(activity.toJSON(), activity.parseOptions);
+
+  for (const candidate of [activity, reopened, activity.clone()]) {
+    candidate.addStat(methodFirst ? new DataTrainingStressScore(initial.score!) : new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
+    const event = new Event('Synthetic', candidate.startDate, candidate.endDate, FileType.FIT);
+    event.addActivity(candidate);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+    candidate.addStat(new DataTrainingStressScore(0));
+    candidate.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.IMPORTED));
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
+  }
+});
+
+it.each([false, true])('retains the unresolved calculation duration through a save between score and method writes (before timing edit %s)', beforeTimingEdit => {
+  let activity = stoppedScoreActivity(true);
+  const initial = ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic;
+  activity.addStat(new DataTrainingStressScore(initial.score!));
+
+  if (beforeTimingEdit) {
+    const interim = activity.toJSON();
+    expect(interim.recording?.calculationState?.stale).toBe(false);
+    expect(interim.recording?.calculationState?.pendingScoringDuration?.seconds).toBe(85);
+    const loaded = EventImporterJSON.getActivityFromJSON(interim, activity.parseOptions);
+
+    if (!(loaded instanceof Activity)) throw new Error('Expected native activity');
+    activity = loaded;
+  }
+
+  activity.setTimer(new DataTimerTime(72));
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.provenance).toBe('imported');
+  const saved = activity.toJSON();
+  expect(saved.recording?.calculationState?.pendingScoringDuration?.seconds).toBe(85);
+  const reopened = EventImporterJSON.getActivityFromJSON(saved, activity.parseOptions);
+  const event = new Event('Synthetic', reopened.startDate, reopened.endDate, FileType.FIT);
+  event.addActivity(reopened);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(initial.score);
+  reopened.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  reopened.setTimer(new DataTimerTime(85));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(initial.score);
+  activity.addStat(new DataTrainingStressScore(0));
+  expect(activity.toJSON().recording?.calculationState?.pendingScoringDuration).toBeUndefined();
+});

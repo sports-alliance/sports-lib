@@ -1,5 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, continuousCoverage } from '../../activities/active-recording-timeline';
 import { recordingTimeline, type ActivityRecordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation } from '../../activities/activity-calculation-evidence';
 import { attachedLapMovingDecision, pendingAggregationSupport, pendingEventRecordingWindow, pendingLapRecordingBounds, retainsMovementOutput } from '../../activities/activity-editing';
@@ -24,7 +24,7 @@ import { fileActiveDuration } from './tss/tss-evaluation';
 import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
 import { supportedActivityMovingTime } from './native-speed';
 
-interface ExactWindow { start: ExactDecimal; end: ExactDecimal }
+export interface ExactWindow { start: ExactDecimal; end: ExactDecimal }
 
 interface EventTotalWindow extends ExactWindow {
   leg: number;
@@ -34,6 +34,8 @@ export interface EventTotalSupport {
   activities: readonly ActivityInterface[];
   unplaced: readonly number[];
   windows: readonly EventTotalWindow[];
+  reportedWindows: ReadonlyMap<ActivityInterface, readonly RecordingWindow[]>;
+  priorReported?: { groups: EventLegClock[][]; windows: ReadonlyMap<ActivityInterface, readonly ExactWindow[]> };
 }
 
 interface EventLegClock {
@@ -242,6 +244,7 @@ type PendingEventWindow = ReturnType<typeof pendingEventRecordingWindow>;
 interface PlacedLeg extends EventLegClock {
   values: ClockValues;
   active: ExactWindow[];
+  localActive: readonly RecordingWindow[];
   activeSeconds: number;
   elapsedSeconds: number;
   pauseSeconds: number;
@@ -252,13 +255,12 @@ interface PlacedLeg extends EventLegClock {
   historical?: readonly { type: string }[];
 }
 
-function prepareLeg(leg: EventLegClock, values: ClockValues, pending: PendingClock): PlacedLeg {
-  const { activity, clock, offset, elapsed } = leg;
-  const active = activeRecordingSegments(activity, clock);
+function prepareLeg(leg: EventLegClock, values: ClockValues, pending: PendingClock, active: readonly RecordingWindow[] = activeRecordingSegments(leg.activity, leg.clock)): PlacedLeg {
+  const { activity, offset, elapsed } = leg;
   const activeDuration = activeRecordingDurationMs(active, true), elapsedDuration = subtract(elapsed.end, elapsed.start);
   const history = timingReconstructionToJSON(activity);
 
-  return { ...leg, values, active: active.map(window => placeWindow(offset, window)), activeSeconds: seconds(activeDuration), elapsedSeconds: seconds(elapsedDuration),
+  return { ...leg, values, localActive: active, active: active.map(window => placeWindow(offset, window)), activeSeconds: seconds(activeDuration), elapsedSeconds: seconds(elapsedDuration),
     pauseSeconds: seconds(subtract(elapsedDuration, activeDuration)), pendingActive: pending.mean, pendingElapsed: pending.clock, dateOwned: elapsedDateStatTypes(activity),
     reconstructed: hasResolvedTimingReconstruction(activity), historical: Array.isArray(history) ? history : undefined };
 }
@@ -349,6 +351,15 @@ function possibleTotalSupport(leg: PlacedLeg): ExactWindow[] {
   return leg.active.length ? leg.active : [leg.elapsed];
 }
 
+/** Use the same located-clock admission for a reported measurement when
+ * preparing native selection outside ordinary event summary regeneration. */
+export function possibleReportedMeasurementSupport(activity: ActivityInterface, clock: ActivityRecordingTimeline, active: readonly RecordingWindow[]): readonly RecordingWindow[] {
+  const values = { duration: activity.getDuration()?.getValue(), timer: activity.getTimer()?.getValue(), elapsed: undefined, moving: undefined, pause: undefined };
+  const leg = prepareLeg({ activity, clock, offset: zero, elapsed: placeWindow(zero, clock) }, values, pendingAggregationSupport(activity), active);
+
+  return possibleTotalSupport(leg) === leg.active ? active : [clock];
+}
+
 /** Reuse the prepared native clocks for the intersecting components. A pending
  * Date edit can also overlap a formerly disjoint leg, so include its former
  * window and the other legs' actual current support on the same event clock. */
@@ -361,6 +372,8 @@ function prepareTotalSupport(activities: readonly ActivityInterface[], dated: re
   const prepared = new Map(placed.flatMap(group => group.map(leg => [leg.activity, leg] as const)));
   const epoch = dated.length ? BigInt(dated.reduce((earliest, activity) => Math.min(earliest, +activity.startDate), Infinity)) : BigInt(0);
   const unplaced: number[] = [], windows: EventTotalWindow[] = [];
+  const reportedWindows = new Map<ActivityInterface, readonly RecordingWindow[]>();
+  const priorWindows = new Map<ActivityInterface, readonly ExactWindow[]>(), reportedClocks: EventLegClock[] = [];
 
   for (const [index, activity] of activities.entries()) {
     const datedIndex = byActivity.get(activity);
@@ -386,16 +399,29 @@ function prepareTotalSupport(activities: readonly ActivityInterface[], dated: re
     }
 
     const possible = possibleTotalSupport(leg);
+    reportedWindows.set(activity, possible === leg.active ? continuousCoverage(leg.localActive) : [leg.clock]);
     // The earlier and current windows belong to the same leg. Merge them
     // before comparing contributions, so a leg never conflicts with itself.
-    const combined = prior && dates ? mergeWindows([...possible, placeWindow(relativeOffset(epoch, dates.dateStart, dates.originFractionMs), prior)]) : possible;
+    const former = prior && dates ? placeWindow(relativeOffset(epoch, dates.dateStart, dates.originFractionMs), prior) : undefined;
+    const combined = former ? mergeWindows([...possible, former]) : possible;
+
+    if (former) {
+      const offset = leg.offset;
+      priorWindows.set(activity, combined.map(window => ({ start: subtract(window.start, offset), end: subtract(window.end, offset) })));
+      const start = compareExactDecimals(former.start, leg.elapsed.start) < 0 ? former.start : leg.elapsed.start;
+      const end = compareExactDecimals(former.end, leg.elapsed.end) > 0 ? former.end : leg.elapsed.end;
+
+      reportedClocks.push({ ...leg, elapsed: { start, end } });
+    } else if (hasPending) reportedClocks.push(leg);
 
     for (const window of combined) if (compareExactDecimals(window.start, window.end) < 0) windows.push({ ...window, leg: index });
   }
 
   windows.sort((left, right) => compareExactDecimals(left.start, right.start));
 
-  return { activities, unplaced, windows };
+  const priorReported = priorWindows.size ? { groups: groupOverlappingLegs(reportedClocks.sort((a, b) => compareExactDecimals(a.elapsed.start, b.elapsed.start)), true), windows: priorWindows } : undefined;
+
+  return { activities, unplaced, windows, reportedWindows, priorReported };
 }
 
 /** A zero or absent contribution cannot be counted twice. Scan eligible

@@ -1362,7 +1362,9 @@ export class ActivityUtilities {
 
     if (energy !== undefined) stats.push(new DataEnergy(energy));
 
-    const measurementPlacement = overlappingEventLegs(activities, true);
+    const measurementPlacement = { groups: overlappingEventLegs(activities, true), reportedWindows: totalSupport?.reportedWindows, priorReported: totalSupport?.priorReported,
+      unplaced: totalSupport?.unplaced.length ? new Set(totalSupport.unplaced.map(index => activities[index])) : undefined };
+
     const heartRate = aggregateEventHeartRate(activities, event, measurementPlacement);
 
     if (heartRate.mean !== null) stats.push(new DataHeartRateAvg(heartRate.mean));

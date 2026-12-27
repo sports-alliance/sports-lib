@@ -5,6 +5,7 @@ import { setRecordingTimeline } from '../../activities/activity-recording-timeli
 import { Creator } from '../../creators/creator';
 import { DataCadenceAvg } from '../../data/data.cadence-avg';
 import { DataDuration } from '../../data/data.duration';
+import { DataEnergy } from '../../data/data.energy';
 import { DataGradeAvg } from '../../data/data.grade-avg';
 import { DataGradeAdjustedSpeedAvg } from '../../data/data.grade-adjusted-speed-avg';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
@@ -17,6 +18,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import { DataVerticalSpeedAvg } from '../../data/data.vertical-speed-avg';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
+import { addGeneratedStat } from '../../stats/generated-stat-ownership';
 import { Stream } from '../../streams/stream';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { FileType } from '../adapters/file-type.enum';
@@ -340,6 +342,90 @@ it('keeps independently reported means without inventing their positions', () =>
   EventUtilities.reGenerateStatsForEvent(event);
   expect(event.getStat(DataSpeedAvg.type)?.getValue()).toBe(0);
   expect(second.getStat(DataSpeedAvg.type)?.getValue()).toBe(2);
+});
+
+it.each([
+  { timer: 5, generated: false, speed: 4, energy: 20 },
+  { timer: 10, generated: false, speed: undefined, energy: undefined },
+  { timer: 10, generated: true, speed: 50 / 15, energy: 20 }
+])('uses the same reported support for totals and means with timer $timer (generated $generated)', ({ timer, generated, speed, energy }) => {
+  const first = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  first.setAllEvents([new DataStopEvent(5)]);
+  first.addStat(new DataDuration(10));
+
+  if (generated) addGeneratedStat(first, new DataTimerTime(timer));
+  else first.addStat(new DataTimerTime(timer));
+  first.addStat(new DataSpeedAvg(2));
+  first.addStat(new DataEnergy(10));
+  const second = new Activity(new Date(5000), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  second.addStat(new DataDuration(5));
+  second.addStat(new DataTimerTime(5));
+  second.addStat(new DataSpeedAvg(6));
+  second.addStat(new DataEnergy(10));
+
+  for (const order of [[first, second], [second, first]]) {
+    const event = eventFor(order), selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+    for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(speed);
+      expect(candidate.getStat(DataEnergy.type)?.getValue()).toBe(energy);
+      expect(candidate.getActivities().map(activity => activity.getStat(DataSpeedAvg.type)?.getValue())).toEqual([2, 6]);
+    }
+  }
+});
+
+it('retains actual native mean support when an unrelated reported timer conflicts with a stop', () => {
+  const first = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  first.setAllEvents([new DataStopEvent(5)]);
+  first.addStat(new DataDuration(10));
+  first.addStat(new DataTimerTime(10));
+  first.addStream(Stream.fromSamples('Speed', [{ time: 0, value: 2, evidence: { interval: { direction: 'starting', durationMs: 5000 } } }]));
+  first.recalculate();
+  const second = new Activity(new Date(5000), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  second.addStat(new DataDuration(5));
+  second.addStat(new DataTimerTime(5));
+  second.addStat(new DataSpeedAvg(6));
+  const event = eventFor([first, second]), selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+  }
+});
+
+it.each([false, true])('keeps possible earlier and current reported windows through a held Date edit (extend %s)', extend => {
+  for (const location of [undefined, 0, 4000]) {
+    const first = new Activity(new Date(0), new Date(extend ? 5000 : 10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    first.addStat(new DataTimerTime(5));
+    first.addStat(new DataDuration(extend ? 5 : 10));
+    first.addStat(new DataSpeedAvg(2));
+    first.addStat(new DataEnergy(10));
+    first.recalculate();
+    const second = new Activity(new Date(8000), new Date(18000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    second.addStat(new DataTimerTime(5));
+    second.addStat(new DataDuration(10));
+    second.addStat(new DataEnergy(10));
+
+    if (location === undefined) second.addStat(new DataSpeedAvg(6));
+    else second.addStream(Stream.fromSamples('Speed', [{ time: location, value: 6, evidence: { interval: { direction: 'starting', durationMs: 2000 } } }]));
+    second.recalculate();
+    const event = eventFor([second, first]);
+    first.endDate.setTime(extend ? 10000 : 5000);
+    const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+    const expected = location === 4000 ? 22 / 7 : undefined;
+    const applied = extend && location !== 4000 ? undefined : location === undefined ? 4 : 22 / 7;
+
+    for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(expected);
+      expect(candidate.getStat(DataEnergy.type)).toBeUndefined();
+      candidate.getActivities()[0].recalculate!();
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(applied);
+      expect(candidate.getStat(DataEnergy.type)?.getValue()).toBe(extend ? undefined : 20);
+    }
+  }
 });
 
 it.each([0, 2000, 4000])('retains individual reported forward means and withholds only uncertain overlap (%s ms)', offset => {

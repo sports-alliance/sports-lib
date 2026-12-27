@@ -5,6 +5,7 @@ import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataPaceAvg } from '../../data/data.pace-avg';
 import { DataSwimPaceAvg } from '../../data/data.swim-pace-avg';
 import type { Integral } from './aggregation-integrals';
+import type { ExactWindow } from './event-recording-timing';
 
 /** Shared contributor coordinates and compact proof associations. Numerical
  * reconciliation is independent of event membership and native selection. */
@@ -32,6 +33,8 @@ export interface EventObservationMember {
   origin: ExactDecimal;
   recording: RecordingWindow;
   support: readonly RecordingWindow[];
+  /** Current and prior possible windows for an edited reported estimate. */
+  reportedSupport?: readonly ExactWindow[];
   fingerprint?: string;
   legacyFingerprint?: string;
   points?: readonly { time: number; value: number }[];
@@ -62,6 +65,7 @@ export interface EventObservationComponent {
   members: EventObservationMember[];
   offsets: ExactDecimal[];
   windows: { start: ExactDecimal; end: ExactDecimal }[];
+  retainSingleton?: true;
   proof?: StoredOverlap;
 }
 
@@ -79,6 +83,8 @@ export function boundedMeasurementWindows(member: EventObservationMember, observ
 
 export function possibleWindows(component: EventObservationComponent, leg: number, observed?: RecordingWindow) {
   const member = component.members[leg], offset = component.offsets[leg];
+
+  if (member.reportedSupport) return member.reportedSupport.map(window => ({ start: addExact(offset, window.start), end: addExact(offset, window.end) }));
 
   if (!observed && !member.support.length) return [component.windows[leg]];
   const support = observed ? boundedMeasurementWindows(member, observed, component.weighting === undefined) : member.support;

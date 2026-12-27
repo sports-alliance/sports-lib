@@ -8,13 +8,18 @@ import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { copyEventExactIntegral, requireRetainableIntervalTerms, sameIntegral, type Integral } from './aggregation-integrals';
 import { CapacityFingerprint } from './capacity-fingerprint';
-import { groupOverlappingLegs, overlappingEventLegs } from './event-recording-timing';
+import { groupOverlappingLegs, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
 
 import { hasOriginalSupport, possibleWindows, relatedOverlapFamilies, subset, type ObservationAssociation, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
 import { agreesWithMaximum, reconcile, validObservedBounds, validateOverlapResult } from './event-observation-reconciliation';
 import { reconcileIntervals, validIntervalBounds, validateIntervalResult } from './event-interval-reconciliation';
 
-export type MeasurementOverlapPlacement = ReturnType<typeof overlappingEventLegs>;
+export interface MeasurementOverlapPlacement {
+  groups: ReturnType<typeof overlappingEventLegs>;
+  reportedWindows?: ReadonlyMap<ActivityInterface, readonly RecordingWindow[]>;
+  priorReported?: EventTotalSupport['priorReported'];
+  unplaced?: ReadonlySet<ActivityInterface>;
+}
 
 export { observationFingerprints } from './event-observation-reconciliation';
 
@@ -56,7 +61,7 @@ export function observationComponents<T extends { activity: ActivityInterface }>
   const byActivity = new Map(items.map(item => [item.activity, item]));
   const grouped = new Set<ActivityInterface>();
 
-  const groups = placement ? placement.flatMap(group => groupOverlappingLegs(group.filter(leg => byActivity.has(leg.activity) && (weighting === undefined || compareExactDecimals(leg.elapsed.start, leg.elapsed.end) < 0)), weighting === undefined)) :
+  const groups = placement ? placement.groups.flatMap(group => groupOverlappingLegs(group.filter(leg => byActivity.has(leg.activity) && (weighting === undefined || compareExactDecimals(leg.elapsed.start, leg.elapsed.end) < 0)), weighting === undefined)) :
     overlappingEventLegs(items.map(item => item.activity), weighting === undefined, applied);
 
   const components = groups.flatMap(group => {
@@ -452,7 +457,7 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
   }
 
   for (const component of components) {
-    if (component.members.length < 2 || component.members.every(hasOriginalSupport)) continue;
+    if (component.members.length < 2 && !component.retainSingleton || component.members.every(hasOriginalSupport)) continue;
     const available = availableComponent(component, captured);
     const current = new Map(component.members.map(member => [member.activity, member]));
 

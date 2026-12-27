@@ -93,8 +93,8 @@ interface NativeStreamHydration { revisions: Map<string, number>; context?: Stre
  * Exact native placement and eligibility are resolved after activity hydration. */
 function observationSelectionCandidates(activities: readonly ActivityJSONInterface[]): ReadonlySet<ActivityJSONInterface> {
   const dates = (activity: ActivityJSONInterface) => activity.recording?.calculationState?.pendingRecordingBounds?.dateAssociation;
-  const start = (activity: ActivityJSONInterface) => dates(activity)?.dateStart ?? activity.startDate;
-  const finish = (activity: ActivityJSONInterface) => dates(activity)?.dateEnd ?? activity.endDate;
+  const start = (activity: ActivityJSONInterface) => Math.min(dates(activity)?.dateStart ?? activity.startDate, activity.startDate);
+  const finish = (activity: ActivityJSONInterface) => Math.max(dates(activity)?.dateEnd ?? activity.endDate, activity.endDate);
   const sorted = activities.slice().sort((a, b) => start(a) - start(b));
   const candidates = new Set<ActivityJSONInterface>();
   let latest: ActivityJSONInterface | undefined;

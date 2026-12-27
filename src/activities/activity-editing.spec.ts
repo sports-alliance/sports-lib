@@ -1274,3 +1274,65 @@ it.each([false, true])('separates a standalone evaluation from a retained score 
   expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(current.automatic.score);
   expect(activity.toJSON().recording?.calculationState?.pendingScoringDuration).toBeUndefined();
 });
+
+it.each([false, true])('accepts a freshly evaluated exact score and method in either setter order (%s)', methodFirst => {
+  const activity = stoppedScoreActivity(true), event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+  event.addActivity(activity);
+  activity.setTimer(new DataTimerTime(72));
+  const fresh = ActivityUtilities.evaluateTrainingStressScore(activity).automatic;
+  expect(fresh.score).toBe(2);
+  const score = new DataTrainingStressScore(fresh.score!), method = new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER);
+  activity.addStat(methodFirst ? method : score);
+  ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  activity.addStat(methodFirst ? score : method);
+  expect(activity.toJSON().recording?.calculationState?.pendingScoringDuration).toBeUndefined();
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2);
+  const reopened = EventImporterJSON.getEventFromJSON(event.toJSON());
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2);
+  activity.removeStream('Temperature');
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2);
+});
+
+it('cannot publish a legacy disposal evaluation as current after losing its original power input', () => {
+  const activity = stoppedScoreActivity(true), old = ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic;
+  activity.removeStream(DataPower.type);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBe(old.score);
+  activity.addStat(new DataTrainingStressScore(old.score!));
+  activity.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
+  const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+  event.addActivity(activity);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+});
+
+it('retires the reattached pace pair when the original exclusion policy changes', () => {
+  const activity = new Activity(new Date(0), new Date(90000), ActivityTypes.Running, new Creator('Synthetic'),
+    new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: 4 } } }));
+
+  activity.addStat(new DataTimerTime(90));
+  activity.addStream(Stream.fromSamples('Speed', Array.from({ length: 90 }, (_, index) => ({
+    time: index * 1000, value: index >= 36 && index < 43 ? 12 : 4, evidence: { interval: { direction: 'starting', durationMs: 1000 } }
+  }))));
+  activity.recalculate();
+  const prior = ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic;
+
+  expect(prior.score).toBe(4.1);
+  activity.addStat(new DataTrainingStressScore(prior.score!));
+  activity.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.PACE));
+  const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+  event.addActivity(activity);
+  activity.setConfirmedPaceExclusions([{ start: 36000, end: 43000 }]);
+  const fresh = ActivityUtilities.evaluateTrainingStressScore(activity).automatic;
+  expect(fresh.score).toBe(2.5);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  const reopened = EventImporterJSON.getEventFromJSON(event.toJSON());
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  activity.recalculate();
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2.5);
+});

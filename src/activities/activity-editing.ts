@@ -129,7 +129,7 @@ interface ActivityState {
   appliedPaceFallbacks?: boolean;
   observedPaceThreshold?: number | null;
   appliedScoringDuration?: ScoringDuration;
-  evaluatedScoringDuration?: ScoringDuration;
+  evaluatedScoringDuration?: ScoringDuration & { inputsChanged?: true };
 }
 
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
@@ -170,7 +170,7 @@ function staleCalculationState(activity: ActivityInterface, owner?: ActivityStat
 
   return !!owner?.stale || !!owner?.strokeRateOmittedInputs?.length && hasExposedOmittedStrokeRateFields(activity, owner.strokeRateOmittedInputs, owner.changed, strokeMeanRecording(activity)) ||
     !!owner?.strokeRateUnresolvedInputs?.length && hasUnresolvedStrokeRateSummary(activity, owner.strokeRateUnresolvedInputs, strokeMeanRecording(activity)) || journal?.activity === activity && journal.changes.size > 0 ||
-    pendingPacePolicy(activity, owner) && ownsPacePolicyScore(activity) ||
+    pendingPacePolicy(activity, owner) && pacePolicyScorePresent(activity) ||
     !!owner?.movement?.policy && geographicFamilies(owner.movement).length > 0 && requested !== undefined && requested !== owner.movement.policy;
 }
 
@@ -213,10 +213,10 @@ function ownsRollingStat(activity: ActivityInterface, metric: RollingMetric): bo
 }
 
 /** Pace policy can also determine whether the automatic score falls back to MET. */
-function ownsPacePolicyScore(activity: ActivityInterface): boolean {
+function pacePolicyScorePresent(activity: ActivityInterface): boolean {
   const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
-  return supportsRunningPaceTrainingStressScore(activity.type) && isGeneratedStat(activity, DataTrainingStressScore.type) &&
+  return supportsRunningPaceTrainingStressScore(activity.type) && calculatedScorePresent(activity) &&
     (method === TrainingStressScoreMethod.PACE || method === TrainingStressScoreMethod.MET);
 }
 
@@ -595,8 +595,8 @@ export function trainingStressSummaryEdited(activity: ActivityInterface, type?: 
         const owner = states.get(activity);
 
         if (owner) {
+          if (hasPendingStoredScore(activity)) invalidateStoredScore(activity);
           owner.appliedScoringDuration = undefined;
-          owner.changed.delete(DataTrainingStressScoreMethod.type);
         }
       }
 
@@ -612,15 +612,21 @@ export function trainingStressSummaryEdited(activity: ActivityInterface, type?: 
     const score = type === DataTrainingStressScore.type ? stat.getValue() : activity.getStat(DataTrainingStressScore.type)?.getValue();
     const method = type === DataTrainingStressScoreMethod.type ? stat.getValue() : activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
-    if (score === cached.automatic.score && method === cached.automatic.method) {
-      const owner = state(activity);
-      owner.appliedScoringDuration ??= owner.evaluatedScoringDuration;
+    const matchingScore = score === cached.automatic.score, matchingMethod = method === cached.automatic.method;
+
+    if (matchingScore && matchingMethod) {
+      const owner = state(activity), duration = owner.evaluatedScoringDuration;
+
+      if (duration && !duration.inputsChanged && !pendingPacePolicy(activity, owner) && !hasPendingTimerSupport(activity) &&
+        sameScoringDuration(duration, resolvedScoringTiming(activity))) {
+        owner.appliedScoringDuration = duration;
+        owner.changed.delete(DataTrainingStressScoreMethod.type);
+      }
 
       return;
     }
 
-    if (score === cached.automatic.score && type === DataTrainingStressScore.type &&
-      (method === undefined || method === TrainingStressScoreMethod.IMPORTED)) return;
+    if (type === DataTrainingStressScore.type && matchingScore || type === DataTrainingStressScoreMethod.type && matchingMethod) return;
   }
 
   journalWeakMap(trainingStressScoreEvaluations, activity);
@@ -690,7 +696,8 @@ function invalidateStoredScore(activity: ActivityInterface): void {
 }
 
 export function hasPendingStoredScore(activity: ActivityInterface): boolean {
-  return calculatedScorePresent(activity) && (!!states.get(activity)?.changed.has(DataTrainingStressScoreMethod.type) || hasPendingScoringDuration(activity, false));
+  return calculatedScorePresent(activity) && (!!states.get(activity)?.changed.has(DataTrainingStressScoreMethod.type) ||
+    pendingPacePolicy(activity) && pacePolicyScorePresent(activity) || hasPendingScoringDuration(activity, false));
 }
 
 /** Only generation publishes a score; standalone and read-only evaluations
@@ -704,10 +711,16 @@ export function recordScoringEvaluation(activity: ActivityInterface, duration?: 
 
 /** Recording and clock edits invalidate calculated evaluations, while an
  * independent imported score can still be resolved without those inputs. */
-function invalidateTrainingStressEvaluation(activity: ActivityInterface): void {
+function invalidateTrainingStressEvaluation(activity: ActivityInterface, inputsChanged = true): void {
   const cached = trainingStressScoreEvaluations.get(activity);
 
   if (cached === undefined) return;
+  const owner = states.get(activity);
+
+  // A legacy disposal read may still expose its old evaluation, but changed
+  // inputs can no longer establish a newly attached current calculated pair.
+  if (inputsChanged && cached?.automatic.provenance === 'calculated' && owner?.evaluatedScoringDuration)
+    owner.evaluatedScoringDuration = { ...owner.evaluatedScoringDuration, inputsChanged: true };
 
   if (importedTrainingStressScore(activity) === undefined) trainingStressScoreEvaluations.delete(activity);
   else if (cached && cached.automatic.provenance !== 'imported') trainingStressScoreEvaluations.set(activity, null);
@@ -1563,7 +1576,7 @@ function invalidateRollingAndScoreResults(activity: ActivityInterface, change: P
   // former duration still governs the stored result until reconciliation.
   if (affectsRollingScore) invalidateStoredScore(activity);
 
-  if (change.power || change.pace || scoreDuration?.cached && !pendingScore) invalidateTrainingStressEvaluation(activity);
+  if (change.power || change.pace || scoreDuration?.cached && !pendingScore) invalidateTrainingStressEvaluation(activity, change.power || change.pace);
 
   if (scoreDuration?.stored && !pendingScore) owner.appliedScoringDuration = retainedScore ? scoreDuration.current : undefined;
   owner.stale = true;
@@ -2181,12 +2194,8 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
     owner.changed.add(DataTrainingStressScore.type);
     retireCalculatedEvidence(activity, new Set(['pace', 'running-pace', 'running pace', 'pace-tss', DataTrainingStressScore.type.toLowerCase(), 'average pace', 'minimum pace', 'maximum pace']));
 
-    if (ownsPacePolicyScore(activity)) for (const target of [activity, ...parents(activity)]) {
-      removeGeneratedStat(target, DataTrainingStressScore.type);
-      removeGeneratedStat(target, DataTrainingStressScoreMethod.type);
-    }
-
-    invalidateTrainingStressEvaluation(activity);
+    if (pacePolicyScorePresent(activity)) invalidateRollingAndScoreResults(activity, { power: false, pace: true });
+    else invalidateTrainingStressEvaluation(activity);
 
     for (const event of parents(activity)) eventStale.set(event, true);
   };
@@ -2346,7 +2355,7 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
   prepareChangedLapSummaries(activity, owner);
 
   if (pendingPacePolicy(activity, owner)) {
-    if (ownsPacePolicyScore(activity)) invalidateRollingAndScoreResults(activity, { power: false, pace: true });
+    if (pacePolicyScorePresent(activity)) invalidateRollingAndScoreResults(activity, { power: false, pace: true });
     else invalidateTrainingStressEvaluation(activity);
 
     owner.appliedPaceFallbacks = undefined;
@@ -2599,7 +2608,7 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   if (omitted.length || pace?.inputs && activity.parseOptions.streams.includeTypes?.length && missingPaceInputs(activity, runningPaceInputTypes).length)
     json.paceOmittedInputs = omitted;
 
-  if (ownsPacePolicyScore(activity) && pendingPacePolicy(activity, owner)) json.appliedPaceFallbacks = owner.appliedPaceFallbacks;
+  if (pacePolicyScorePresent(activity) && pendingPacePolicy(activity, owner)) json.appliedPaceFallbacks = owner.appliedPaceFallbacks;
 
   if (ownership?.policy) {
     const outputs = geographicFamilies(ownership);
@@ -2677,7 +2686,7 @@ function restorePowerRollingTails(activity: ActivityInterface, json: ActivityCal
 function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalculationStateJSON, streams: readonly StreamJSONInterface[] | undefined,
   summaryOnly: boolean, appliedTimer?: AppliedRollingSupport): void {
   const generated = ownsRollingStat(activity, 'pace'), declared = json.paceRollingTails, omitted = json.paceOmittedInputs;
-  const dependent = ownsPacePolicyScore(activity);
+  const dependent = pacePolicyScorePresent(activity);
   const requested = requestedPaceFallbacks(activity), applied = json.appliedPaceFallbacks ?? requested;
 
   if (declared !== undefined && !generated) throw new RangeError('Native rolling pace evidence requires generated pace score');

@@ -30,7 +30,7 @@ import { DataHeartRateMin } from '../../data/data.heart-rate-min';
 import { DataHeartRateMax } from '../../data/data.heart-rate-max';
 import { generatedStatOwnership, isGeneratedStat } from '../../stats/generated-stat-ownership';
 import type { IntegralRounding } from './compensated-sum';
-import { durationEstimate, matchesIntegralMean, roundedIntegralMean, sameIntegral, unroundedIntegralMean, type Integral, type NativeMeanIntegral } from './aggregation-integrals';
+import { durationEstimate, exactTerms, matchesIntegralMean, roundedIntegralMean, sameIntegral, unroundedIntegralMean, type Integral, type NativeMeanIntegral } from './aggregation-integrals';
 import { heartRateRecording, heartRateSummary, nativeHeartRateStream, type HeartRateRecording } from './native-heart-rate';
 import { eligibleEventPowerValue, isEventPowerSummary } from './power-aggregation';
 import { eventAggregationEstimate } from './tss/scoring-duration';
@@ -46,7 +46,7 @@ import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { activeObservation } from './native-measurement-support';
 import { overlappingEventLegs, possibleReportedMeasurementSupport, type ExactWindow } from './event-recording-timing';
-import { addExact, exactDecimal, exactRecordingDifference } from '../../streams/recording-clock';
+import { addExact, decimalNumber, exactDecimal, exactRecordingDifference } from '../../streams/recording-clock';
 import { intervalFingerprint } from './event-interval-reconciliation';
 import { nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin } from './native-movement-intervals';
@@ -824,7 +824,10 @@ function distanceMember(item: DistanceContribution, clock?: MeanRecordingClock, 
       return;
     }
 
-    const increment = exactRecordingDifference(left.sample.evidence?.sourceValue ?? left.sample.value, right.sample.evidence?.sourceValue ?? right.sample.value);
+    // A surviving original endpoint cannot be subtracted from an edited
+    // relative reading. Use the original frame only when both values retain it.
+    const originalLeft = left.sample.evidence?.sourceValue, originalRight = right.sample.evidence?.sourceValue;
+    const increment = originalLeft !== undefined && originalRight !== undefined ? exactRecordingDifference(originalLeft, originalRight) : exactRecordingDifference(left.sample.value, right.sample.value);
     const value = right.sample.value - left.sample.value;
 
     if (increment.coefficient <= BigInt(0) || !(value > 0) || !Number.isFinite(value) || left.time < bounds.start || right.time > bounds.end) eligible = false;
@@ -860,7 +863,7 @@ export function reconcileEventDistance(activities: readonly ActivityInterface[],
   const terms = reconcileObservationContributions(items, DataDistance.type, item => distanceMember(item, undefined, placement.reportedWindows?.get(item.activity), prior?.windows.get(item.activity)), event, 'increment-total', placed);
 
   if (terms) {
-    const total = terms.reduce((sum, term) => sum + term.numerator, 0);
+    const total = decimalNumber(terms.reduce((sum, term) => addExact(sum, exactTerms(term).numerator), exactDecimal(0)));
 
     if (Number.isFinite(total)) return total;
   }

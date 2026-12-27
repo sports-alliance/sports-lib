@@ -21,6 +21,7 @@ import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { addGeneratedStat } from '../../stats/generated-stat-ownership';
 import { Stream } from '../../streams/stream';
+import { isNativeStream } from '../../streams/stream-views';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { FileType } from '../adapters/file-type.enum';
 import { Event } from '../event';
@@ -672,9 +673,10 @@ it.each([
   }
 });
 
-it('keeps projected distance from matching exact fractional counter origins and rejects detached alteration', () => {
+it('keeps the canonical distance from matching exact fractional counter origins and rejects detached alteration', () => {
   const legs = [distanceLeg(0, [[0, 0.1], [1000, 0.3]]), distanceLeg(0, [[0, 20.1], [1000, 20.3]])];
-  const expected = Math.max(...legs.map(activity => activity.getDistance()!.getValue()));
+  const expected = 0.2;
+  const individual = legs.map(activity => activity.getDistance()?.getValue());
   const event = eventFor(legs);
   const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
   const saved = selected.toJSON();
@@ -686,6 +688,7 @@ it('keeps projected distance from matching exact fractional counter origins and 
   for (const candidate of [selected, EventImporterJSON.getEventFromJSON(saved, omitDistance)]) {
     EventUtilities.reGenerateStatsForEvent(candidate);
     expect(candidate.getStat(DataDistance.type)?.getValue()).toBe(expected);
+    expect(candidate.getActivities().map(activity => activity.getDistance()?.getValue())).toEqual(individual);
     const original = candidate.toJSON(), tampered = candidate.toJSON();
     const result = tampered.observationOverlaps?.find(item => item.family === DataDistance.type)?.result;
 
@@ -757,5 +760,50 @@ it('retains a disjoint reported contribution between measured positive counter s
   for (const candidate of [selected, reopened]) {
     EventUtilities.reGenerateStatsForEvent(candidate);
     expect(candidate.getDistance()?.getValue()).toBe(9);
+  }
+});
+
+it.each([20, 20000])('sums repeated decimal counter increments once at origin %s', base => {
+  const make = (distance: number) => {
+    const activity = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(10));
+    activity.addStat(new DataDuration(10));
+    activity.addStream(Stream.fromSamples(DataDistance.type, Array.from({ length: 11 }, (_, i) => ({ time: i * 1000, value: (distance * 10 + i) / 10 }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  for (const legs of [[make(0), make(base)], [make(base), make(0)]]) {
+    expect(legs.map(activity => activity.getDistance()?.getValue())).toEqual([1, 1]);
+    const event = eventFor(legs);
+    const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+
+    for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), omitDistance)]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getDistance()?.getValue()).toBe(1);
+      expect(candidate.getActivities().map(activity => activity.getDistance()?.getValue())).toEqual([1, 1]);
+    }
+  }
+});
+
+it.each([0, 1])('matches whole counter steps after an equal edit of cropped endpoint %s', edited => {
+  const cropped = distanceLeg(-1000, [[1000, 5], [2000, 7]]);
+  cropped.cropPrecise({ start: 1000, end: 2400 });
+  const stream = cropped.getStream(DataDistance.type);
+
+  if (!(stream instanceof Stream) || !isNativeStream(stream)) throw new Error('Expected native counter');
+  cropped.editAndRecalculate(() => stream.updateSample(stream.getSamples()[edited].id, edited * 2));
+  expect(cropped.getDistance()?.getValue()).toBe(2);
+
+  for (const [other, expected] of [[2, 2], [7, undefined]] as const) {
+    const peer = distanceLeg(0, [[0, 0], [1000, other]]);
+    const event = eventFor([cropped, peer]);
+    const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+
+    for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), omitDistance)]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getDistance()?.getValue()).toBe(expected);
+    }
   }
 });

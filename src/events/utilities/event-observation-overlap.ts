@@ -244,7 +244,8 @@ export function reconcileObservationContributions<T extends { activity: Activity
 
     if (weighting) {
       const resolution = reconcileIntervals(component), saved = component.proof?.result;
-      integral = resolution.result === null ? null : component.members.some(member => !member.intervals) && saved !== undefined ? saved : resolution.result;
+      const resolved = weighting === 'increment-total' && resolution.result !== undefined;
+      integral = resolution.result === null || resolved ? resolution.result : component.members.some(member => !member.intervals) && saved !== undefined ? saved : resolution.result;
       independent = weighting !== 'increment-total' && resolution.result !== undefined && !resolution.duplicate;
     } else {
       const resolution = reconcile(component), live = resolution.result, saved = component.proof?.result;

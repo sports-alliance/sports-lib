@@ -654,8 +654,8 @@ export function hasPendingScoringDuration(activity: ActivityInterface, includeCa
 }
 
 /** Only an actual file-only evaluation advances its scoring-duration basis. */
-export function recordScoringEvaluation(activity: ActivityInterface, calculated: boolean): void {
-  state(activity).appliedScoringDuration = calculated ? resolvedScoringTiming(activity) : undefined;
+export function recordScoringEvaluation(activity: ActivityInterface, duration?: ScoringDuration): void {
+  state(activity).appliedScoringDuration = duration;
 }
 
 /** Recording and clock edits invalidate calculated evaluations, while an

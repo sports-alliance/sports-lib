@@ -6,6 +6,9 @@ import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataSpeedMax } from '../../data/data.speed-max';
 import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
+import { ActivityTypesMoving } from '../../activities/activity.types';
+import { lapMovingSummary, type LapMovingSummary } from './lap-moving-time';
+import { movingSeconds } from './distance-intervals';
 import { validHorizontalSpeed } from '../../stats/speed-derived-stats';
 import { CompensatedSum } from './compensated-sum';
 import type { ActivityInterface } from '../../activities/activity.interface';
@@ -40,6 +43,20 @@ export function nativeSpeedSummary(speed: NativeSpeedRecording, range = speed.bo
 
   return { average: summary.average, extrema: speed.timing.lengthDerived ? summary.extrema : nativeExtremaWithin(speed.timing, speed.bounds, range, validHorizontalSpeed),
     ...(aggregation && { aggregation }) };
+}
+
+/** Resolve the same complete lap or recorded-speed support for generation
+ * and a read-only event pause. A supplied prepared recording avoids replay. */
+export function supportedActivityMovingTime(activity: ActivityInterface, timer: number, speed?: NativeSpeedRecording | null, laps?: LapMovingSummary | null): LapMovingSummary | null {
+  const lapSummary = laps === undefined ? lapMovingSummary(activity, timer) : laps;
+
+  if (lapSummary) return Number.isFinite(lapSummary.seconds) && lapSummary.seconds <= timer ? lapSummary : null;
+  const recording = speed === undefined ? nativeSpeedRecording(activity) : speed;
+  const threshold = ActivityTypesMoving.getSpeedThreshold(activity.type);
+  const source = recording ? undefined : activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
+  const seconds = recording ? nativeMovingSeconds(recording, threshold) : source ? movingSeconds(activity, source, threshold) : null;
+
+  return seconds !== null && Number.isFinite(seconds) && seconds <= timer ? { seconds, independent: false } : null;
 }
 
 /** Supported moving time from the same native horizontal-speed intervals. */

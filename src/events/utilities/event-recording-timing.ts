@@ -1,7 +1,8 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { recordingTimeline, type ActivityRecordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
-import { pendingAggregationSupport, pendingEventRecordingWindow } from '../../activities/activity-editing';
+import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation } from '../../activities/activity-calculation-evidence';
+import { pendingAggregationSupport, pendingEventRecordingWindow, retainsMovementOutput } from '../../activities/activity-editing';
 import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { summaryUnitConversion } from '../../activities/activity-movement-families';
 import { DataDistance } from '../../data/data.distance';
@@ -10,6 +11,8 @@ import { DataAscent } from '../../data/data.ascent';
 import { DataDescent } from '../../data/data.descent';
 import { DataDuration } from '../../data/data.duration';
 import { DataElapsedTime } from '../../data/data.elapsed-time';
+import { DataSpeed } from '../../data/data.speed';
+import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { DataPause } from '../../data/data.pause';
 import { DataTimerTime } from '../../data/data.timer-time';
@@ -18,6 +21,8 @@ import { addExact, adjacentRecordingNumber, compareExactDecimals, exactDecimal, 
 import { decimalNumber } from './aggregation-integrals';
 import { defaultTimerSeconds, elapsedDateStatTypes, generatedActivityPause, hasResolvedTimingReconstruction, timingReconstructionToJSON } from './tss/scoring-duration';
 import { fileActiveDuration } from './tss/tss-evaluation';
+import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
+import { supportedActivityMovingTime } from './native-speed';
 
 interface ExactWindow { start: ExactDecimal; end: ExactDecimal }
 
@@ -161,6 +166,29 @@ export function heldEventMovementTotal(activity: ActivityInterface, type: string
   return support.mean || terrain && support.points;
 }
 
+/** An absent or now inadmissible generated movement value may still have
+ * an eligible original speed or complete lap aggregate. A detached recording
+ * cannot be replaced with a stationary assumption. */
+function pauseMovingTime(activity: ActivityInterface, support: PendingClock, stored?: number): number | null | undefined {
+  const timer = activity.getTimer() ? movingTimeLimit(activity) : defaultTimerSeconds(activity.getDuration()?.getValue() ?? NaN);
+
+  if (stored !== undefined && (!isGeneratedStat(activity, DataMovingTime.type) || stored <= timer)) return stored;
+  const hasLaps = activity.getLaps().length > 0, laps = hasLaps ? lapMovingSummary(activity, timer) : null;
+
+  if (laps?.independent) return laps.seconds;
+  const hasSpeed = activity.getAllStreams().some(stream => stream.type === DataSpeed.type);
+
+  const detachedSpeed = !hasSpeed && (retainsMovementOutput(activity, DataSpeed.type) || isGeneratedStat(activity, DataSpeedAvg.type) &&
+    currentGeneratedAggregation(activity, DataSpeedAvg.type, aggregationEvidenceEntries(calculationEvidence(activity)))?.weighting === 'measurement-integral');
+
+  if (support.mean && (hasSpeed || detachedSpeed || hasLaps)) return null;
+
+  if (!hasSpeed && !hasLaps) return detachedSpeed ? null : undefined;
+  const resolved = supportedActivityMovingTime(activity, timer, undefined, laps);
+
+  return resolved ? resolved.seconds : detachedSpeed ? null : undefined;
+}
+
 /** Read a generated pause on its actual source clock. An independent elapsed
  * and timer pair stays current through unrelated held movement or Date edits. */
 export function eventPauseSeconds(activity: ActivityInterface, readPending: ReadPendingClock): number | undefined {
@@ -168,7 +196,9 @@ export function eventPauseSeconds(activity: ActivityInterface, readPending: Read
 
   if (!isGeneratedStat(activity, DataPause.type)) return stored;
 
-  return generatedActivityPause(activity, readPending(activity));
+  const support = readPending(activity);
+
+  return generatedActivityPause(activity, support, undefined, moving => pauseMovingTime(activity, support, moving));
 }
 
 type PendingEventWindow = ReturnType<typeof pendingEventRecordingWindow>;

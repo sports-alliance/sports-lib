@@ -25,13 +25,13 @@ import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStroke
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import { completeNonnegativeTotal, eventClockSummary, eventPauseSeconds, hasUncertainTotal, heldEventMovementTotal, type EventTotalSupport } from './event-recording-timing';
 import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence } from './measurement-aggregation';
-import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
+import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
 import { defaultTimerSeconds, generatedActivityPause, hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming, type ScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { activeRecordingDurationMs, activeRecordingSegments, inheritedTimerStops } from '../../activities/active-recording-timeline';
-import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
+import { movingTimeLimit } from './lap-moving-time';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import { fileHeartRateCalibration, fileFunctionalThresholdPower, fileActiveDuration, isValidTrainingStressScoreHrCalibration, trainingStressScoreEvaluations, TrainingStressScoreEvaluations, TrainingStressScoreEvaluation, TrainingStressScorePreference, TrainingStressScoreReason, type TrainingStressScoreCalibration } from './tss/tss-evaluation';
 import { ActivityInterface } from '../../activities/activity.interface';
@@ -288,7 +288,6 @@ import {
   adjustedSpeedFromGrade,
   intervalAverage,
   intervalValues,
-  movingSeconds,
   smoothTerrainAltitude
 } from './distance-intervals';
 import { DataVO2Max } from '../../data/data.vo2-max';
@@ -3704,19 +3703,10 @@ export class ActivityUtilities {
     if (retainedMoving !== undefined && retainedMoving > timerTime) removeGeneratedStat(activity, DataMovingTime.type);
 
     if (!activity.getStat(DataMovingTime.type)) {
-      const laps = refreshedLaps === undefined ? lapMovingSummary(activity, timerTime) : refreshedLaps;
-      let movingTime = laps?.seconds ?? null;
+      const moving = supportedActivityMovingTime(activity, timerTime, speed, refreshedLaps);
 
-      if (movingTime === null) {
-        const threshold = ActivityTypesMoving.getSpeedThreshold(activity.type);
-        const source = activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
-
-        movingTime = speed ? nativeMovingSeconds(speed, threshold) : source ? movingSeconds(activity, source, threshold) : null;
-      }
       // Zero is a valid stationary result. Unsupported movement is not timer time.
-      if (movingTime !== null && Number.isFinite(movingTime) && movingTime <= timerTime) {
-        addGeneratedStat(activity, new DataMovingTime(movingTime), laps?.independent ? 'attached-laps' : undefined);
-      }
+      if (moving) addGeneratedStat(activity, new DataMovingTime(moving.seconds), moving.independent ? 'attached-laps' : undefined);
     }
 
     this.refreshGeneratedPause(activity, generatedActivityPause(activity, undefined, reconstructed));

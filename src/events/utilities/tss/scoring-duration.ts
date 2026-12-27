@@ -28,7 +28,7 @@ export function elapsedTimerPause(activity: ActivityInterface): number | undefin
 
 /** Resolve a generated pause from its current source. A held reconstruction
  * retains its applied value only while the located clock remains current. */
-export function generatedActivityPause(activity: ActivityInterface, pending?: { clock: boolean; mean: boolean }, reconstructed?: number): number | undefined {
+export function generatedActivityPause(activity: ActivityInterface, pending?: { clock: boolean; mean: boolean }, reconstructed?: number, readMoving?: (stored?: number) => number | null | undefined): number | undefined {
   if (reconstructed !== undefined) {
     const clock = recordingTimeline(activity);
     const elapsed = secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start));
@@ -46,9 +46,12 @@ export function generatedActivityPause(activity: ActivityInterface, pending?: { 
   // cannot settle that pair.
   if (pending && !activity.getStat(DataTimerTime.type) && Number.isFinite(activity.getStat<number>(DataElapsedTime.type)?.getValue())) return;
 
-  const moving = activity.getStat<number>(DataMovingTime.type)?.getValue();
+  const storedMoving = activity.getStat<number>(DataMovingTime.type)?.getValue();
 
-  if (pending?.mean && (isGeneratedStat(activity, DataMovingTime.type) || pending.clock && !!moving && isGeneratedStat(activity, DataDuration.type))) return;
+  if (pending?.mean && isGeneratedStat(activity, DataMovingTime.type)) return;
+  const moving = readMoving ? readMoving(storedMoving) : storedMoving;
+
+  if (moving === null || pending?.clock && !!moving && isGeneratedStat(activity, DataDuration.type)) return;
   const duration = activity.getDuration()?.getValue();
 
   return !moving ? 0 : duration === undefined ? undefined : Math.round(Math.max(duration - moving, 0) * 100) / 100;

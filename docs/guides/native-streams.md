@@ -335,7 +335,12 @@ Suunto JSON retains each timed sensor observation with the available fractional 
 `sourceRecordId` in the DeviceLog and `sourceSnapshotId` identifying the first occurrence of an equal complete
 non-clock payload. These IDs are independent of stream selection. Equality alone does not classify an observation
 as stale. When `UTC` is supplied separately, `sourceClockTimeMs` retains its activity-relative timestamp without
-assuming that it describes every sensor’s acquisition clock.
+assuming that it describes every sensor’s acquisition clock. Heart-rate and speed omissions are determined from the
+original unfiltered packet rows within uninterrupted timer sections. Repeated shared packet fields and locally
+established missing clock positions distinguish omitted measurements from independent staggered sensor updates.
+Same-time complementary measurements retain their supplied positions. Sparse or otherwise unresolved schedules
+retain conservative omission evidence, and explicitly absent, null and invalid measurements retain their existing
+distinct source roles. The resulting omission evidence survives native JSON and stream selection.
 
 The primary latitude and longitude pair is converted from radians to degrees atomically. Stationary zero coordinates
 are valid. Independently supplied `GPSLatitude` and `GPSLongitude` fields retain their original numerical values via

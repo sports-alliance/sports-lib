@@ -82,7 +82,7 @@ export function initialPeriod(times: readonly number[]): PeriodEstimate | undefi
 
 /** Estimate each side from its nearest settled clock before considering the
  * larger guarded neighborhood. A local cadence change must not look like loss. */
-function adjacentPeriod(times: readonly number[], anchor: number, direction: -1 | 1): number | undefined {
+export function adjacentPeriod(times: readonly number[], anchor: number, direction: -1 | 1): number | undefined {
   const context: number[] = [];
 
   for (let i = anchor; i >= 0 && i < times.length && context.length <= PERIOD_CONTEXT; i += direction) context.push(times[i] * direction);

@@ -14,7 +14,7 @@ import { DataPower } from '../../../../data/data.power';
 import { DataSpeed } from '../../../../data/data.speed';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
 import { DataTemperature } from '../../../../data/data.temperature';
-import { omittedMeasurements } from '../omitted-measurement-times';
+import { suuntoPacketSections, suuntoPacketOmissions, type SuuntoPacketRow } from './suunto-packet-timing';
 import type { NativeSampleInput, NativeTimingEvidence, SampleEvidence } from '../../../../streams/native-stream';
 import type { captureImportedSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
 import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
@@ -307,7 +307,7 @@ export function addSuuntoNativeStreams(
   const recordings = new Map<string, Recording>();
   const rawPositions = new Map<string, Recording>();
   const eligibleTimes: Date[] = [], independentTimes: Date[] = [];
-  const measurementRows: number[] = [];
+  const measurementRows: SuuntoPacketRow[] = [];
   const terminalReadings = new Map<string, Reading>();
   let terminalEligible = false, terminalIndependentEligible = false;
 
@@ -405,7 +405,8 @@ export function addSuuntoNativeStreams(
 
     const selectedEligible = eligible || !overrideHR && heartRateEligible;
 
-    if (!displayOnly && (include(DataHeartRate.type) || include(DataSpeed.type)) && (eligible || heartRateEligible)) measurementRows.push(time);
+    if (!displayOnly && (include(DataHeartRate.type) || include(DataSpeed.type)) && (eligible || heartRateEligible || present(sample, 'HR') || present(sample, 'Speed')))
+      measurementRows.push({ time, sample, eligible: eligible || heartRateEligible });
 
     if (displayOnly) {
       terminalEligible ||= selectedEligible;
@@ -418,6 +419,7 @@ export function addSuuntoNativeStreams(
     }
   }
 
+  const packetSections = suuntoPacketSections(measurementRows, pauses);
   const terminalTime = terminal[0]?.timing;
   const terminalIndex = terminalTime ? Math.round((terminalTime.timestamp - start + terminalTime.fraction) / 1000) : -1;
 
@@ -432,7 +434,7 @@ export function addSuuntoNativeStreams(
       sourceId: recording?.sourceId ?? `suunto:${sampleField}`,
       timestampPrecisionMs: commonPrecision,
       discontinuities: pauses,
-      omittedMeasurements: (dataType === DataHeartRate.type || dataType === DataSpeed.type) && recording?.hasValid ? omittedMeasurements(measurementRows, recording.times) : undefined
+      omittedMeasurements: (dataType === DataHeartRate.type || dataType === DataSpeed.type) && recording?.hasValid ? suuntoPacketOmissions(packetSections, sampleField, recording.times, mappings) : undefined
     };
 
     const type = dataType === DataCadence.type && ActivityTypesHelper.usesStrokeRate(activity.type) ? DataStrokeRate.type : dataType;

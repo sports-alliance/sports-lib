@@ -27,7 +27,7 @@ import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude,
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
-import { defaultTimerSeconds, hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming, type ScoringDuration } from './tss/scoring-duration';
+import { defaultTimerSeconds, elapsedTimerPause, hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming, type ScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { activeRecordingDurationMs, activeRecordingSegments, inheritedTimerStops } from '../../activities/active-recording-timeline';
 import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
@@ -3701,9 +3701,7 @@ export class ActivityUtilities {
     }
 
     // Generated pause time continues to follow the current independent clock.
-    const elapsed = activity.getStat<number>(DataElapsedTime.type)?.getValue();
-    const timer = activity.getStat<number>(DataTimerTime.type)?.getValue();
-    const sourcePause = elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) ? shiftRecordingTime(elapsed, -timer) : undefined;
+    const sourcePause = elapsedTimerPause(activity);
     const clock = recordingTimeline(activity);
     const reconstructedPause = reconstructed === undefined ? undefined : shiftRecordingTime(secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start)), -reconstructed);
     const exactPause = reconstructedPause ?? sourcePause;

@@ -2,6 +2,8 @@ import { independentEventSpeedPaces, eventPaceScope } from '../../stats/speed-de
 import { effortPaceSummaryUnitTypes, summaryUnitConversion, movementSummaryFields, validSummaryUnitSource } from '../../activities/activity-movement-families';
 import { DynamicDataLoader } from '../../data/data.store';
 import { DataSpeed } from '../../data/data.speed';
+import { DataDistance } from '../../data/data.distance';
+import { DataGNSSDistance } from '../../data/data.gnss-distance';
 import { cloneActivity } from '../../activities/activity-lifecycle';
 import { EventInterface } from '../event.interface';
 import { ActivityInterface } from '../../activities/activity.interface';
@@ -125,14 +127,17 @@ export class EventUtilities {
     });
 
     // Convert units from the actual authoritative or refreshed summary field.
-    for (const type of [...movementSummaryFields(DataSpeed.type), ...effortPaceSummaryUnitTypes]) {
+    for (const type of [...movementSummaryFields(DataSpeed.type), ...effortPaceSummaryUnitTypes, ...movementSummaryFields(DataDistance.type), ...movementSummaryFields(DataGNSSDistance.type)]) {
       const rule = summaryUnitConversion(type);
 
       if (!rule || single && activities[0].getStat(type) && !isGeneratedStat(activities[0], type)) continue;
 
       const effort = effortPaceSummaryUnitTypes.includes(type);
+      const distance = rule.source === DataDistance.type || rule.source === DataGNSSDistance.type;
 
-      if (!effort && eventPaceScope(rule.source) === undefined && (!single || !refreshed.has(type))) continue;
+      if (distance) {
+        if (!refreshed.has(type) && !isGeneratedStat(event, type) && !(single && isGeneratedStat(activities[0], type))) continue;
+      } else if (!effort && eventPaceScope(rule.source) === undefined && (!single || !refreshed.has(type))) continue;
       const source = event.getStat<number>(rule.source);
 
       if (!source || !refreshed.has(rule.source) && isGeneratedStat(event, rule.source)) continue;

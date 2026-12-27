@@ -16,7 +16,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { addExact, adjacentRecordingNumber, compareExactDecimals, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
 import { decimalNumber } from './aggregation-integrals';
-import { defaultTimerSeconds, elapsedDateStatTypes, hasResolvedTimingReconstruction, timingReconstructionToJSON } from './tss/scoring-duration';
+import { defaultTimerSeconds, elapsedDateStatTypes, elapsedTimerPause, hasResolvedTimingReconstruction, timingReconstructionToJSON } from './tss/scoring-duration';
 import { fileActiveDuration } from './tss/tss-evaluation';
 
 interface ExactWindow { start: ExactDecimal; end: ExactDecimal }
@@ -147,12 +147,24 @@ type PendingClock = ReturnType<typeof pendingAggregationSupport>;
 
 type ReadPendingClock = (activity: ActivityInterface) => PendingClock;
 
-/** A held calculation cannot supply a generated movement total on a changed
- * recording schedule. Independently supplied parent values retain their own
- * authority, including when a generated distance unit follows them. */
+/** A held calculation cannot supply a dependent generated summary when its
+ * actual movement or clock support changes. Supplied parents keep authority. */
 export function heldEventMovementTotal(activity: ActivityInterface, type: string, readPending: ReadPendingClock): boolean {
   const parent = summaryUnitConversion(type)?.source ?? type;
   const terrain = parent === DataAscent.type || parent === DataDescent.type;
+
+  if (parent === DataPause.type) {
+    if (!isGeneratedStat(activity, type)) return false;
+    const support = readPending(activity);
+
+    if (!support.mean) return false;
+
+    if (hasResolvedTimingReconstruction(activity)) return true;
+
+    if (elapsedTimerPause(activity) !== undefined) return support.clock && (isGeneratedStat(activity, DataElapsedTime.type) || isGeneratedStat(activity, DataTimerTime.type));
+
+    return isGeneratedStat(activity, DataMovingTime.type) || support.clock && !!activity.getStat<number>(DataMovingTime.type)?.getValue() && isGeneratedStat(activity, DataDuration.type);
+  }
 
   if (!terrain && parent !== DataDistance.type && parent !== DataGNSSDistance.type && parent !== DataMovingTime.type) return false;
 
@@ -198,7 +210,7 @@ function eligibleLegClock(leg: PlacedLeg, field: ClockField, active: boolean): b
   const type = timingTypes[field];
 
   return !leg.historical?.some(item => item.type === type) && !(active && fileActiveDuration.get(leg.activity) === null) &&
-    !(isGeneratedStat(leg.activity, type) && (active ? leg.pendingActive : leg.pendingElapsed));
+    !(field !== 'pause' && isGeneratedStat(leg.activity, type) && (active ? leg.pendingActive : leg.pendingElapsed));
 }
 
 /** A scalar can represent a complete known window or a genuine empty one.
@@ -363,7 +375,7 @@ export function eventClockSummary(activities: readonly ActivityInterface[], read
   const invalidDate = dated.length !== activities.length;
 
   const values = dated.map(activity => ({ duration: activity.getDuration()?.getValue(), timer: activity.getStat<number>(DataTimerTime.type)?.getValue(),
-    elapsed: activity.getStat<number>(DataElapsedTime.type)?.getValue(), pause: activity.getPause()?.getValue(),
+    elapsed: activity.getStat<number>(DataElapsedTime.type)?.getValue(), pause: heldEventMovementTotal(activity, DataPause.type, readPending) ? undefined : activity.getPause()?.getValue(),
     moving: heldEventMovementTotal(activity, DataMovingTime.type, readPending) ? undefined : activity.getStat<number>(DataMovingTime.type)?.getValue() }));
 
   const durations = values.map(value => value.duration), moving = values.map(value => value.moving);
@@ -379,7 +391,7 @@ export function eventClockSummary(activities: readonly ActivityInterface[], read
   for (const [index, activity] of dated.entries()) {
     if (!pending[index]) continue;
 
-    for (const field of fields) if (isGeneratedStat(activity, timingTypes[field])) totals[field] = undefined;
+    for (const field of fields) if (field !== 'pause' && isGeneratedStat(activity, timingTypes[field])) totals[field] = undefined;
   }
 
   const groups = overlappingEventLegs(dated);

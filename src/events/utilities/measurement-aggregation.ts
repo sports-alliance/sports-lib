@@ -4,6 +4,8 @@ import { DataEffortPace } from '../../data/data.effort-pace';
 import { DataFeeling } from '../../data/data.feeling';
 import { DataRPE } from '../../data/data.rpe';
 import { DataSpeed } from '../../data/data.speed';
+import { DataDistance } from '../../data/data.distance';
+import { DataGNSSDistance } from '../../data/data.gnss-distance';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
 import { DataAltitude } from '../../data/data.altitude';
 import { DataAltitudeAvg } from '../../data/data.altitude-avg';
@@ -807,10 +809,14 @@ export function singleEventSummaryStat(activity: ActivityInterface, stat: DataIn
   if (!isGeneratedStat(activity, type)) return stat;
   const conversion = summaryUnitConversion(type), parent = conversion?.source ?? type;
 
-  if (conversion && effortPaceSummaryUnitTypes.includes(type)) {
+  const effort = effortPaceSummaryUnitTypes.includes(type);
+
+  if (conversion && (effort || parent === DataDistance.type || parent === DataGNSSDistance.type)) {
     const source = activity.getStat<number>(parent)?.getValue();
 
-    if (source === undefined || !validSummaryUnitSource(parent, source)) return;
+    if (source === undefined) return effort ? undefined : stat;
+
+    if (!validSummaryUnitSource(parent, source)) return;
     const value = conversion.convert(source);
 
     return Object.is(value, stat.getValue()) ? stat : DynamicDataLoader.getDataInstanceFromDataType(type, value);

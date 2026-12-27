@@ -19,6 +19,13 @@ const elapsedClockStatTypes = [DataElapsedTime.type, DataDuration.type, DataTime
 
 export const TIMING_STAT_TYPES = [DataTimerTime.type, DataDuration.type, DataMovingTime.type, DataElapsedTime.type, DataPause.type] as const;
 
+/** An explicit elapsed and timer pair supplies pause independently of movement. */
+export function elapsedTimerPause(activity: ActivityInterface): number | undefined {
+  const elapsed = activity.getStat<number>(DataElapsedTime.type)?.getValue(), timer = activity.getStat<number>(DataTimerTime.type)?.getValue();
+
+  return elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) ? shiftRecordingTime(elapsed, -timer) : undefined;
+}
+
 /** Independent former-window timing summary retained by legacy cropping. */
 export interface LegacyTimingValue { readonly type: string; readonly value: number }
 

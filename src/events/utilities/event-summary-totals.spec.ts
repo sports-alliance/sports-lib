@@ -5,9 +5,13 @@ import { Creator } from '../../creators/creator';
 import { DataAscent } from '../../data/data.ascent';
 import { DataDescent } from '../../data/data.descent';
 import { DataDistance, DataDistanceMiles } from '../../data/data.distance';
+import { DataGNSSDistance } from '../../data/data.gnss-distance';
+import { DataGNSSDistanceMiles } from '../../data/data.gnss-distance-miles';
 import { DataDuration } from '../../data/data.duration';
+import { DataElapsedTime } from '../../data/data.elapsed-time';
 import { DataEnergy } from '../../data/data.energy';
 import { DataMovingTime } from '../../data/data.moving-time';
+import { DataPause } from '../../data/data.pause';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataHeartRateZoneThreeDuration } from '../../data/data.heart-rate-zone-three-duration';
 import { DataPowerZoneOneDuration } from '../../data/data.power-zone-one-duration';
@@ -27,6 +31,7 @@ import { FileType } from '../adapters/file-type.enum';
 import { Event } from '../event';
 import { ActivityUtilities } from './activity.utilities';
 import { EventUtilities } from './event.utilities';
+import { summaryUnitConversion } from '../../activities/activity-movement-families';
 
 const zones = [DataPowerZoneOneDuration, DataPowerZoneTwoDuration, DataPowerZoneThreeDuration, DataPowerZoneFourDuration,
   DataPowerZoneFiveDuration, DataPowerZoneSixDuration, DataPowerZoneSevenDuration];
@@ -362,6 +367,68 @@ it('preserves independent movement totals and owned units during a held timer ed
   expect(movementTotals.map(Stat => event.getStat(Stat.type)?.getValue())).toEqual([12, 0, 0, 4]);
   expect(event.getStat(DataDistanceMiles.type)?.getValue()).toBe(0);
   expect(activity.getStat(DataDistanceMiles.type)).toBe(supplied);
+});
+
+it.each(['movement', 'elapsed', 'leg', 'event'] as const)('holds only a pause with affected movement-derived support (%s)', owner => {
+  for (const multi of [false, true]) {
+    const activity = movementLeg(0), event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+
+    event.addActivity(activity);
+
+    if (multi) event.addActivity(movementLeg(5000));
+
+    if (owner === 'elapsed') {
+      activity.addStat(new DataElapsedTime(4));
+      activity.recalculate();
+    } else if (owner === 'leg') activity.addStat(new DataPause(0));
+    else if (owner === 'event') event.addStat(new DataPause(0));
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataPause.type)?.getValue()).toBe(0);
+    activity.getAllEvents()[0].setValue(2);
+
+    for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON(), selection)]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataPause.type)?.getValue()).toBe(owner === 'movement' ? undefined : 0);
+      expect(candidate.getActivities()[0].getStat(DataPause.type)?.getValue()).toBe(0);
+    }
+
+    activity.getAllEvents()[0].setValue(4);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataPause.type)?.getValue()).toBe(0);
+    activity.getAllEvents()[0].setValue(2);
+    activity.recalculate();
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataPause.type)?.getValue()).toBe(owner === 'movement' ? 2 : 0);
+  }
+});
+
+it.each([[DataDistance, DataDistanceMiles], [DataGNSSDistance, DataGNSSDistanceMiles]] as const)('refreshes an existing generated %p unit from the authoritative leg or event parent', (Parent, Unit) => {
+  for (const owner of ['leg', 'event'] as const) {
+    const activity = movementLeg(0), event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+    const convert = summaryUnitConversion(Unit.type)!.convert;
+
+    if (Parent === DataGNSSDistance) addGeneratedStat(activity, new Parent(12));
+    addGeneratedStat(activity, new Unit(convert(12)));
+    event.addActivity(activity);
+    EventUtilities.reGenerateStatsForEvent(event);
+    activity.getAllEvents()[0].setValue(2);
+    const target = owner === 'leg' ? activity : event;
+
+    for (const meters of [12, 0, 5]) {
+      target.addStat(new Parent(meters));
+
+      for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON(), selection)]) {
+        EventUtilities.reGenerateStatsForEvent(candidate);
+        expect(candidate.getStat(Parent.type)?.getValue()).toBe(meters);
+        expect(candidate.getStat(Unit.type)?.getValue()).toBe(convert(meters));
+        expect(candidate.getActivities()[0].getStat(Unit.type)?.getValue()).toBe(convert(12));
+      }
+    }
+
+    activity.addStat(new Unit(0));
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(Unit.type)?.getValue()).toBe(0);
+  }
 });
 
 it('withholds generated distance when a held stop moves the same active duration to another part of the recording', () => {

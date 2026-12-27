@@ -18,7 +18,7 @@ import { DataStrokeRate } from '../../data/data.stroke-rate';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, type NativeAggregationEvidence, type EvidenceRecordingRevision } from '../../activities/activity-calculation-evidence';
-import { pendingAggregationSupport, pendingRecordingChanges, currentGradeSummarySource, currentAltitudeSummarySource, isGeneratedActivityStream } from '../../activities/activity-editing';
+import { pendingAggregationSupport, pendingRecordingChanges, gradeSummarySourceForCalculation, currentAltitudeSummarySource, isGeneratedActivityStream } from '../../activities/activity-editing';
 import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { DataHeartRate } from '../../data/data.heart-rate';
@@ -36,7 +36,6 @@ import { isNativeStream, hasNativeRecording } from '../../streams/stream-views';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
 import { ALTITUDE_SUMMARY_POLICY, ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVATION_SUMMARY_POLICIES, GRADE_SUMMARY_POLICY, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, STREAM_SUMMARY_FAMILY_POLICIES, nativeObservationAggregation, streamSummaryTargets } from './stream-summary-policies';
 
-import { historicalGradeSummaryRecording } from './native-terrain-overlap';
 import { altitudeSummarySourceInputs, altitudeSummaryWithin, replayAltitudeProfile, type NativeAltitudeProfile, type AltitudeSummarySource, type AltitudeMeanProfile } from './native-altitude';
 
 interface MeanRecordingClock {
@@ -103,9 +102,7 @@ export function recordNativeMeanEvidence(activity: ActivityInterface, summaries:
     // attached recording has an equal mean. Earlier complete sources can still
     // establish a missing proof when their actual precedence is available.
     if (policy === GRADE_SUMMARY_POLICY && !gradeGenerated) {
-      const established = currentGradeSummarySource(activity);
-
-      if (established !== undefined ? established !== source : historicalGradeSummaryRecording(activity, activity.getAllStreams())?.type !== source) continue;
+      if (gradeSummarySourceForCalculation(activity) !== source) continue;
     }
 
     const aggregation = summaries.get(source)?.aggregation, value = activity.getStat<number>(stat)?.getValue();
@@ -444,9 +441,9 @@ function speedFamily(policy: SummaryPolicy): MeasurementFamily {
 }
 
 function gradeEvidenceRecording(activity: ActivityInterface) {
-  const known = currentGradeSummarySource(activity), streams = activity.getAllStreams();
+  const streams = activity.getAllStreams(), source = gradeSummarySourceForCalculation(activity, streams);
 
-  return known !== undefined ? streams.find(stream => stream.type === known) : historicalGradeSummaryRecording(activity, streams);
+  return streams.find(stream => stream.type === source);
 }
 
 /** A grade mean is weighted by its actual represented native intervals. */

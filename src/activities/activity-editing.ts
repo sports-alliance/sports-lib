@@ -59,7 +59,7 @@ import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataTimerTime } from '../data/data.timer-time';
 import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/tss-eligibility';
-import { refreshGeneratedElapsedTiming, refreshReconstructedTiming, resolvedScoringTiming, sameScoringDuration, TIMING_STAT_TYPES, type ScoringDuration } from '../events/utilities/tss/scoring-duration';
+import { hasResolvedTimingReconstruction, refreshGeneratedElapsedTiming, refreshReconstructedTiming, resolvedScoringTiming, sameScoringDuration, TIMING_STAT_TYPES, type ScoringDuration } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod, type TrainingStressScoreMethodType } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import { hasUnresolvedAltitudeSource, calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, retireCalculationAggregations, storeGeneratedAggregation, storeConfirmedPaceExclusions, gradeMeanRecording, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
@@ -692,13 +692,13 @@ function scoreDurationAffectsMethod(activity: ActivityInterface, change: ScoreDu
   return method !== TrainingStressScoreMethod.HR || (change.stored.seconds > 0) !== (change.current.seconds > 0);
 }
 
-function pendingScoringDurationChange(activity: ActivityInterface, owner = states.get(activity), includeCached = true): ScoreDurationChange | undefined {
+function pendingScoringDurationChange(activity: ActivityInterface, owner = states.get(activity), includeCached = true, active?: readonly RecordingWindow[]): ScoreDurationChange | undefined {
   reconcileScoreAttachment(activity, owner);
   const stored = owner?.appliedScoringDuration;
   const cached = includeCached && trainingStressScoreEvaluations.get(activity) ? owner?.evaluatedScoringDuration : undefined;
 
   if (!stored && !cached) return;
-  const current = resolvedScoringTiming(activity);
+  const current = resolvedScoringTiming(activity, active && hasResolvedTimingReconstruction(activity) ? activeRecordingDurationMs(active) : undefined);
   const changedStored = stored && !sameScoringDuration(stored, current) ? stored : undefined;
   const changedCached = cached && !sameScoringDuration(cached, current) ? cached : undefined;
 
@@ -866,13 +866,15 @@ export function currentGradeSummarySource(activity: ActivityInterface): string |
   return gradeMeanRecording(activity) ?? (hasGeneratedGradeSummary(activity) ? states.get(activity)?.gradeSummarySource : undefined);
 }
 
-export function gradeSummarySourceForCalculation(activity: ActivityInterface): string | null | undefined {
-  const known = currentGradeSummarySource(activity);
-
+function resolveGradeSummarySource(activity: ActivityInterface, known: string | null | undefined, recordings?: readonly { type: string }[]): string | null | undefined {
   if (known !== undefined) return known;
-  const streams = activity.getAllStreams();
+  const streams = recordings ?? activity.getAllStreams();
 
   return hasGeneratedGradeSummary(activity) ? historicalGradeSummaryRecording(activity, streams)?.type ?? null : gradeSummaryRecording(streams)?.type;
+}
+
+export function gradeSummarySourceForCalculation(activity: ActivityInterface, recordings?: readonly { type: string }[]): string | null | undefined {
+  return resolveGradeSummarySource(activity, currentGradeSummarySource(activity), recordings);
 }
 
 export function recordGradeSummarySource(activity: ActivityInterface, source?: string | null): void {
@@ -2441,7 +2443,7 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
 
   const current = appliedTimerClock(activity, support);
   const change = timerSupportChange(activity, owner.lastTimerSupport, current);
-  const scoreDuration = pendingScoringDurationChange(activity, owner);
+  const scoreDuration = pendingScoringDurationChange(activity, owner, true, segments);
 
   if (change || scoreDuration) {
     if (currentEdit()) {
@@ -3012,7 +3014,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
     if (hasCalculatedState(activity)) recordTimerCalculation(activity, activityTimerSupportKey(activity));
 
     if (hasGeneratedGradeSummary(activity)) recordGradeSummarySource(activity,
-      gradeMeanRecording(activity) ?? historicalGradeSummaryRecording(activity, streams?.filter(stream => stream.role === undefined) ?? [])?.type ?? null);
+      resolveGradeSummarySource(activity, gradeMeanRecording(activity), streams?.filter(stream => stream.role === undefined) ?? []));
     restoreAppliedScoringDuration(activity);
 
     return;
@@ -3044,14 +3046,13 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
 
   owner.altitudeSummarySource = json.altitudeSummarySource ?? historicalAltitudeSummarySource(activity, json, streams);
   const gradeProof = gradeMeanRecording(activity), gradeStreams = streams?.filter(stream => stream.role === undefined) ?? [];
-  const historicalGrade = historicalGradeSummaryRecording(activity, gradeStreams)?.type;
   const declaredGrade = json.gradeSummarySource, generatedGrade = hasGeneratedGradeSummary(activity);
   const knownGrade = gradeProof ?? declaredGrade;
 
   if (declaredGrade !== undefined && (!generatedGrade || gradeProof && gradeProof !== declaredGrade) ||
     knownGrade !== undefined && gradeSummaryRecording(gradeStreams)?.type === DataGradeSmooth.type && knownGrade !== DataGradeSmooth.type)
     throw new RangeError('Invalid native grade summary source');
-  owner.gradeSummarySource = knownGrade !== undefined ? knownGrade : generatedGrade ? historicalGrade ?? null : undefined;
+  owner.gradeSummarySource = generatedGrade ? resolveGradeSummarySource(activity, knownGrade, gradeStreams) : undefined;
 
   if (json.powerBalanceSource !== undefined) {
     if (!powerBalanceSummaryTypes.includes(json.powerBalanceSource) || hasIndependentPowerBalanceSummary(activity) ||

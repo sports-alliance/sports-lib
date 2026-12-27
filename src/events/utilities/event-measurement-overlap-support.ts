@@ -8,7 +8,18 @@ import type { Integral } from './aggregation-integrals';
 
 /** Shared contributor coordinates and compact proof associations. Numerical
  * reconciliation is independent of event membership and native selection. */
-export interface EventMeasurementInterval extends RecordingWindow { value: number }
+export interface EventMeasurementPair {
+  start: number;
+  end: number;
+  left: number;
+  right: number;
+  weightScale: number;
+}
+
+export interface EventMeasurementInterval extends RecordingWindow {
+  value: number;
+  pair?: EventMeasurementPair;
+}
 
 export interface EventObservationMember {
   activity: ActivityInterface;

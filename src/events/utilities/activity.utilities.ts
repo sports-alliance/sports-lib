@@ -1380,7 +1380,7 @@ export class ActivityUtilities {
 
     stats.push(...aggregateEventSpeed(activities, childSummaries, event, measurementPlacement));
 
-    stats.push(...aggregateEventEnvironment(activities));
+    stats.push(...aggregateEventEnvironment(activities, event, measurementPlacement));
     stats.push(...aggregateEventObservations(activities, childSummaries, event, measurementPlacement));
     stats.push(...aggregateEventRatings(activities));
 

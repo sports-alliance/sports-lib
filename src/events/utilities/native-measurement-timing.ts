@@ -18,6 +18,7 @@ import { multiplyExact, WeightedMean, type VisitExactWeights } from './compensat
 import { captureWeightedIntegral, roundedIntegralMean, type NativeMeanIntegral } from './aggregation-integrals';
 import { CLOCK_CONTEXT, environmentalPairWeight, hasDeliveryRecoverySpan } from './native-continuity';
 import { nextOmittedRow, sourceRowBounds, sourceRowClocks, sourceRowPeriod } from './native-source-row-timing';
+import type { EventMeasurementInterval, EventMeasurementPair } from './event-measurement-overlap-support';
 
 export interface NativeMeasurementInterval extends RecordingWindow {
   /** Original observation identity and provenance, even for recovered delivery. */
@@ -26,7 +27,7 @@ export interface NativeMeasurementInterval extends RecordingWindow {
   /** Adjacent intervals in different runs cannot form one rolling window. */
   run: number;
   /** Calculation-only symmetric pair weight; the sample remains original evidence. */
-  summaryPair?: { value: number; weightScale: number };
+  summaryPair?: { value: number; weightScale: number; original?: EventMeasurementPair };
 }
 
 export interface NativeMeasurementTiming {
@@ -262,7 +263,7 @@ export function retainedObservationDependency(stream: NativeStreamInterface | St
  * HR, IBI and cumulative endpoint semantics have their own integration policies. */
 export function nativeMeasurementTiming(activity: ActivityInterface, stream: NativeStreamInterface | Stream,
   active: readonly RecordingWindow[] = activeRecordingSegments(activity), eligible: (value: number) => boolean = () => true,
-  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward', includePointEligibility = false, appliedEndpoints?: ReadonlySet<number>, appliedBounds?: RecordingWindow): NativeMeasurementTiming {
+  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward', includePointEligibility = false, appliedEndpoints?: ReadonlySet<number>, appliedBounds?: RecordingWindow, capturePairs = false): NativeMeasurementTiming {
   const timing = stream.getNativeTimingEvidence();
   const original = stream.getSamples(), midpoint = pointIntegration === 'midpoint';
   const observationsOnly = pointIntegration === 'observations';
@@ -366,9 +367,11 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 
           if (end <= left.time || duration <= 0) continue;
           const weight = environmentalPairWeight(times, index, verifiedNumerator, verifiedDenominator);
+          const weightScale = weight / duration;
 
           candidates.push({ sample: right.sample, start: left.time, end, periodMs: weight, segment: segmentIndex,
-            explicit: false, run: -1, summaryPair: { value: (left.sample.value! + right.sample.value!) / 2, weightScale: weight / duration } });
+            explicit: false, run: -1, summaryPair: { value: (left.sample.value! + right.sample.value!) / 2, weightScale,
+              ...(capturePairs && { original: { start: left.time, end: right.time, left: left.sample.value!, right: right.sample.value!, weightScale } }) } });
         }
       } else pointRunSupport(points, limit, timing, legacyPeriod, issues, (sample, start, end, periodMs) => {
         const right = Math.min(end, limit);
@@ -617,7 +620,7 @@ export function nativeClosingObservation(timing: NativeMeasurementTiming, interv
 
 /** Summarize actual supported intervals, clipping their duration to a native
  * activity or lap window. Values already passed the family's eligibility rule. */
-export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow, eligible?: (value: number) => boolean, roundAverage = false, retainIntegral = false, visitInterval?: (value: number, start: number, end: number) => void) {
+export function nativeIntervalSummary(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow, eligible?: (value: number) => boolean, roundAverage = false, retainIntegral = false, visitInterval?: (interval: EventMeasurementInterval) => void) {
   const weighted = new WeightedMean();
   let originalIntegers = true;
 
@@ -632,7 +635,7 @@ export function nativeIntervalSummary(intervals: readonly NativeMeasurementInter
 
   visit((value, start, end) => {
     weighted.add(value, shiftRecordingTime(end, -start));
-    visitInterval?.(value, start, end);
+    visitInterval?.({ value, start, end });
 
     if (retainIntegral) originalIntegers &&= Number.isSafeInteger(value) && Number.isSafeInteger(start) && Number.isSafeInteger(end);
   });
@@ -722,22 +725,26 @@ export function nativeExtremaWithin(timing: NativeMeasurementTiming, bounds: Rec
 
 /** Environmental averages use symmetric pairs and explicit local duration.
  * If there is no duration, report only the observed point mean. */
-export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, bounds: RecordingWindow, range: RecordingWindow) {
+export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, bounds: RecordingWindow, range: RecordingWindow,
+  visitInterval?: (interval: EventMeasurementInterval) => void, visitObservation?: (time: number, value: number) => void) {
   // A fixed reference keeps equivalent reversed or reordered pairs on the
   // same compensated arithmetic path, including signed temperatures.
   const weighted = new WeightedMean(0), intervals = timing.intervals;
   const extrema = nativeExtremaWithin(timing, bounds, range);
 
-  const visit = (add: (value: number, start: number, end: number, scale: number) => void) => {
+  const visit = (add: (value: number, start: number, end: number, scale: number, pair?: EventMeasurementPair) => void) => {
     for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
       const interval = intervals[index], start = Math.max(interval.start, range.start), end = Math.min(interval.end, range.end);
       const pair = interval.summaryPair;
 
-      if (end > start) add(pair?.value ?? interval.sample.value!, start, end, pair?.weightScale ?? 1);
+      if (end > start) add(pair?.value ?? interval.sample.value!, start, end, pair?.weightScale ?? 1, pair?.original);
     }
   };
 
-  visit((value, start, end, scale) => weighted.add(value, shiftRecordingTime(end, -start) * scale));
+  visit((value, start, end, scale, pair) => {
+    weighted.add(value, shiftRecordingTime(end, -start) * scale);
+    visitInterval?.({ start, end, value, pair });
+  });
 
   const summarize = (weighting: NativeMeanIntegral['weighting']) => {
     const average = weighted.value;
@@ -773,8 +780,10 @@ export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, boun
   for (const point of owners) {
     const { sample } = point;
 
-    if (!sample.evidence?.interval && eligibleSummaryObservation(timing, point, bounds))
+    if (!sample.evidence?.interval && eligibleSummaryObservation(timing, point, bounds)) {
       weighted.add(sample.value!, 1);
+      visitObservation?.(point.time, sample.value!);
+    }
   }
 
   return summarize('sample-count');

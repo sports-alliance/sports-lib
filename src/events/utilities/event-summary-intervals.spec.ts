@@ -10,6 +10,7 @@ import { DataGradeAdjustedSpeedAvg } from '../../data/data.grade-adjusted-speed-
 import { DataPaceAvg } from '../../data/data.pace-avg';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataSwimPaceAvg } from '../../data/data.swim-pace-avg';
+import { DataTemperatureAvg } from '../../data/data.temperature-avg';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataVerticalSpeedAvg } from '../../data/data.vertical-speed-avg';
 import { DataStartEvent } from '../../data/data.start-event';
@@ -50,6 +51,85 @@ function eventFor(activities: Activity[]) {
 
   return event;
 }
+
+it.each([false, true])('uses original environmental pair endpoints even when pair means agree (conflict %s)', conflict => {
+  const temperatureLeg = (start: number, readings: number[]) => {
+    const activity = new Activity(new Date(start), new Date(start + 2000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(2));
+    activity.addStat(new DataDuration(2));
+    activity.addStream(Stream.fromSamples('Temperature', readings.map((value, index) => ({ time: index * 1000, value }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const first = temperatureLeg(0, [10, 20, 30]);
+  const second = temperatureLeg(1000, conflict ? [30, 20, 50] : [20, 30, 40]);
+  const third = temperatureLeg(4000, [-10, -10, -10]);
+  const expected = conflict ? undefined : 11;
+
+  for (const order of [[first, second, third], [third, second, first]]) {
+    const event = eventFor(order), selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+    for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getActivities().map(activity => activity.getStat(DataTemperatureAvg.type)?.getValue())).toEqual([20, 30, -10]);
+      expect(candidate.getStat(DataTemperatureAvg.type)?.getValue()).toBe(expected);
+      expect(ActivityUtilities.getSummaryStatsForActivities(candidate.getActivities()).find(stat => stat.getType() === DataTemperatureAvg.type)?.getValue()).toBe(expected);
+    }
+
+    selected.removeActivity(selected.getActivities()[1]);
+    EventUtilities.reGenerateStatsForEvent(selected);
+    expect(selected.getStat(DataTemperatureAvg.type)?.getValue()).toBe(5);
+  }
+});
+
+it.each([false, true])('reconciles point-only environmental support before selection (conflict %s)', conflict => {
+  const point = (time: number, value: number) => {
+    const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(2));
+    activity.addStat(new DataDuration(2));
+    activity.addStream(Stream.fromSamples('Temperature', [{ time, value }]));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const event = eventFor([point(500, 10), point(500, conflict ? 12 : 10), point(1500, -5)]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataTemperatureAvg.type)?.getValue()).toBe(conflict ? undefined : 2.5);
+  }
+});
+
+it('retains the guarded environmental pair weight with a separate contribution', () => {
+  const temperatureLeg = (offset: number, readings: number[]) => {
+    const activity = new Activity(new Date(offset), new Date(offset + 11000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(11));
+    activity.addStat(new DataDuration(11));
+    activity.addStream(Stream.fromSamples('Temperature', [0, 2000, 4000, 7000, 9000, 11000].map((time, index) => ({ time, value: readings[index] }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const first = temperatureLeg(0, [1, 2, 7, -4, 10, 5]);
+  const second = temperatureLeg(0, [1, 2, 7, -4, 10, 5]);
+  const disjoint = temperatureLeg(12000, [100, 100, 100, 100, 100, 100]);
+  const event = eventFor([first, second, disjoint]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  // The three-second gap carries two seconds of guarded weight, giving
+  // ten effective seconds per original series and a 3.6 degree mean.
+  expect(first.getStat(DataTemperatureAvg.type)?.getValue()).toBe(3.6);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataTemperatureAvg.type)?.getValue()).toBe(51.8);
+  }
+});
 
 it.each([false, true])('shares equivalent eligible forward intervals and isolates conflicts (conflicting speed %s)', conflict => {
   const first = leg(0, 4000, [2, 4, -4, 80], false, 12000);

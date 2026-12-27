@@ -5,6 +5,19 @@ import { multiplyExact } from './compensated-sum';
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { boundedMeasurementWindows, exactPositionKey, possibleWindows, validMeasurementBounds, type EventMeasurementInterval, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
 
+/** A nonconstant symmetric pair owns its original aligned endpoints. A
+ * constant pair can agree with a held value on subdivided support. */
+function intervalModel(interval: EventMeasurementInterval, origin: ExactDecimal) {
+  const pair = interval.pair, scale = pair?.weightScale ?? 1;
+
+  const endpoints = pair && pair.left !== pair.right ? [exactPositionKey(addExact(origin, exactDecimal(pair.start))),
+    exactPositionKey(addExact(origin, exactDecimal(pair.end))), pair.left, pair.right] : undefined;
+
+  const key = endpoints || scale !== 1 ? JSON.stringify([interval.value, scale, endpoints]) : interval.value;
+
+  return { key, scale, value: interval.value };
+}
+
 /** Fingerprint actual eligible interval placement, independent of sample IDs. */
 export function intervalFingerprint(intervals: readonly EventMeasurementInterval[], origin: ExactDecimal): string {
   const hash = new CapacityFingerprint();
@@ -13,6 +26,12 @@ export function intervalFingerprint(intervals: readonly EventMeasurementInterval
     hash.add('start', exactPositionKey(addExact(origin, exactDecimal(interval.start))));
     hash.add('end', exactPositionKey(addExact(origin, exactDecimal(interval.end))));
     hash.add('value', interval.value);
+
+    if (interval.pair) {
+      const { key } = intervalModel(interval, origin);
+
+      if (key !== interval.value) hash.add('pair', key);
+    }
   }
 
   return hash.digest('intervals-v1');
@@ -22,7 +41,9 @@ export function validIntervalBounds(member: EventObservationMember, bounds?: Rec
   return bounds === undefined || bounds.end > bounds.start && validMeasurementBounds(member, bounds, fingerprint) && boundedMeasurementWindows(member, bounds, false).length > 0;
 }
 
-interface IntervalBoundary { time: ExactDecimal; value: number | undefined; opening: boolean }
+type IntervalModel = ReturnType<typeof intervalModel>;
+
+interface IntervalBoundary { time: ExactDecimal; model: IntervalModel | undefined; opening: boolean }
 
 interface IntervalResolution {
   result: Integral | null | undefined;
@@ -35,9 +56,9 @@ export function reconcileIntervals(component: EventObservationComponent, proof =
   const boundaries: IntervalBoundary[] = [], missing: Integral[] = [];
   const savedBounds = proof && new Map(proof.members.map(member => [member.activity, member.bounds]));
 
-  const append = (start: ExactDecimal, end: ExactDecimal, value?: number) => {
+  const append = (start: ExactDecimal, end: ExactDecimal, model?: IntervalModel) => {
     if (compareExactDecimals(start, end) >= 0) return;
-    boundaries.push({ time: start, value, opening: true }, { time: end, value, opening: false });
+    boundaries.push({ time: start, model, opening: true }, { time: end, model, opening: false });
   };
 
   component.members.forEach((member, leg) => {
@@ -51,11 +72,11 @@ export function reconcileIntervals(component: EventObservationComponent, proof =
 
     const offset = component.offsets[leg];
 
-    for (const interval of member.intervals) append(addExact(offset, exactDecimal(interval.start)), addExact(offset, exactDecimal(interval.end)), interval.value);
+    for (const interval of member.intervals) append(addExact(offset, exactDecimal(interval.start)), addExact(offset, exactDecimal(interval.end)), intervalModel(interval, offset));
   });
   boundaries.sort((a, b) => compareExactDecimals(a.time, b.time) || Number(a.opening) - Number(b.opening));
 
-  const active = new Map<number, number>();
+  const active = new Map<number | string, { model: IntervalModel; count: number }>();
   let unknown = 0, duplicate = false, ambiguous = false, previous = boundaries[0]?.time;
   let total = exactDecimal(0), weight = total;
 
@@ -66,23 +87,25 @@ export function reconcileIntervals(component: EventObservationComponent, proof =
       if (unknown > 1 || unknown && active.size) ambiguous = true;
 
       if (active.size) {
-        const [value, count] = active.entries().next().value!;
+        const { model, count } = active.values().next().value!;
         const duration = addExact(boundary.time, { coefficient: -previous.coefficient, scale: previous.scale });
+        const supported = model.scale === 1 ? duration : multiplyExact(duration, exactDecimal(model.scale));
 
         duplicate ||= count > 1;
-        total = addExact(total, multiplyExact(exactDecimal(value), duration));
-        weight = addExact(weight, duration);
+        total = addExact(total, multiplyExact(exactDecimal(model.value), supported));
+        weight = addExact(weight, supported);
       }
     }
 
     const delta = boundary.opening ? 1 : -1;
 
-    if (boundary.value === undefined) unknown += delta;
+    if (!boundary.model) unknown += delta;
     else {
-      const count = (active.get(boundary.value) ?? 0) + delta;
+      const { model } = boundary;
+      const count = (active.get(model.key)?.count ?? 0) + delta;
 
-      if (count) active.set(boundary.value, count);
-      else active.delete(boundary.value);
+      if (count) active.set(model.key, { model, count });
+      else active.delete(model.key);
     }
 
     previous = boundary.time;

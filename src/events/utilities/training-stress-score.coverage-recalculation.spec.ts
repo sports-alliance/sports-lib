@@ -450,3 +450,55 @@ it.each(['direct', 'clone', 'abort', 'unrelated'])('observes calibration after s
   expect(result.getStat(DataTrainingStressScoreMethod.type)).toBeUndefined();
   expect(ActivityUtilities.getTrainingStressScoreEvaluations(result).automatic.score).toBeNull();
 });
+
+
+it('retires a generated pace score when complete original movement establishes that speed support is absent', () => {
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: 3 } } });
+  const source = new Activity(new Date(0), new Date(90000), ActivityTypes.Running, new Creator('Synthetic'), options);
+  source.addStreams([
+    new Stream('Speed', Array(91).fill(3)), new Stream('Temperature', Array(91).fill(20)),
+    Stream.fromSamples('Latitude', Array.from({ length: 360 }, (_, index) => ({ time: index * 250 + 1, value: 0 }))),
+    Stream.fromSamples('Longitude', Array.from({ length: 360 }, (_, index) => ({ time: index * 250, value: index * .00001 })))
+  ]);
+  source.recalculate();
+  const score = source.getStat(DataTrainingStressScore.type)?.getValue();
+  expect(source.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(TrainingStressScoreMethod.PACE);
+  const wire = source.toJSON(), calculation = wire.recording!.calculationState!;
+  calculation.generatedStreams.push('Speed');
+  calculation.movementSources = calculation.movementSources?.filter(type => type !== 'Speed');
+
+  const restore = (includeTypes?: string[]) => {
+    const result = EventImporterJSON.getActivityFromJSON(wire, includeTypes ? new ActivityParsingOptions({ streams: { includeTypes } }) : undefined);
+
+    if (!(result instanceof Activity)) throw new Error('Expected native activity');
+    result.parseOptions = options;
+
+    return result;
+  };
+
+  const detached = restore(['Speed', 'Temperature']);
+  detached.editAndRecalculate(() => detached.replaceStreamData('Temperature', Array(91).fill(21)));
+  detached.recalculate();
+  expect(detached.getStat(DataTrainingStressScore.type)?.getValue()).toBe(score);
+
+  const complete = restore();
+  const before = complete.toJSON();
+  expect(() => complete.editAndRecalculate(() => {
+    complete.replaceStreamData('Temperature', Array(91).fill(21));
+    throw new Error('abort');
+  })).toThrow('abort');
+  expect(complete.toJSON()).toEqual(before);
+  complete.recalculate();
+  expect(complete.hasStreamData('Speed')).toBe(false);
+  expect(complete.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(complete).automatic.score).toBeNull();
+
+  const selected = EventImporterJSON.getActivityFromJSON(complete.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } }));
+  expect(selected.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  const independent = restore();
+  independent.addStat(new DataTrainingStressScore(0));
+  independent.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.IMPORTED));
+  independent.recalculate();
+  expect(independent.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
+  expect(independent.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(TrainingStressScoreMethod.IMPORTED);
+});

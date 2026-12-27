@@ -1099,7 +1099,7 @@ export class ActivityUtilities {
       attributeStrokeSources: competingRates || timings.has(DataStrokeRate.type) && (strokeMeanRecording(activity) === DataCadence.type ||
         [activity, ...activity.getLaps()].some(target => strokeRateFields.some(field => generatedStrokeRateSource(target, field) !== undefined))),
       strokeRecordingEdited: pendingRecordingChanges(activity).has(DataStrokeRate.type) || pendingRecordingChanges(activity).has(DataTimerTime.type),
-      refreshGeneratedSources, omittedStrokeRateInputs: omittedStrokeRateInputs(activity), retainedMovementTypes: generatedMovement.retainedTypes
+      refreshGeneratedSources, omittedStrokeRateInputs: omittedStrokeRateInputs(activity), movement: generatedMovement
     };
 
     if (altitude) {
@@ -2489,7 +2489,7 @@ export class ActivityUtilities {
   }
 
   private static evaluateTrainingStressScoreFromCurrentInputs(activity: ActivityInterface, mode: 'generate' | 'refresh' | 'read',
-    calibration?: TrainingStressScoreCalibration, powerIntervalsForActivity?: PowerIntervals | null, heart?: HeartRateRecording | null, nativeSwimAverage?: number | null, support?: { speedTiming?: NativeMeasurementTiming; retainedMovementTypes?: ReadonlySet<string> }) {
+    calibration?: TrainingStressScoreCalibration, powerIntervalsForActivity?: PowerIntervals | null, heart?: HeartRateRecording | null, nativeSwimAverage?: number | null, support?: { speedTiming?: NativeMeasurementTiming; movement?: Pick<NativeMovementGeneration, 'retainedTypes' | 'rateSupported'> }) {
     const walking = [
       ActivityTypes.Walking,
       ActivityTypes.IndoorWalking,
@@ -2567,7 +2567,7 @@ export class ActivityUtilities {
 
     const persistNormalizedPower = mode !== 'read' || !calibration && !activity.getStat(DataPowerNormalized.type);
 
-    const retainedMethod = !calibration && eligible ? detachedTrainingStressMethod(activity, support?.retainedMovementTypes) : undefined;
+    const retainedMethod = !calibration && eligible ? detachedTrainingStressMethod(activity, support?.movement) : undefined;
 
     const powerCandidate = eligible && !swimming && retainedMethod !== TrainingStressScoreMethod.POWER ? this.calculatePowerTss(activity,
       this.resolveFunctionalThresholdPower(activity) ?? calibration?.functionalThresholdPower ?? null, persistNormalizedPower, powerIntervalsForActivity) : null;
@@ -2833,7 +2833,7 @@ export class ActivityUtilities {
   }
 
   private static generateTrainingStressScore(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, nativeSwimAverage?: number | null,
-    support?: { speedTiming?: NativeMeasurementTiming; retainedMovementTypes?: ReadonlySet<string> }): void {
+    support?: { speedTiming?: NativeMeasurementTiming; movement?: Pick<NativeMovementGeneration, 'retainedTypes' | 'rateSupported'> }): void {
     // A cached disposal read may describe the former recording. Reevaluate the
     // current inputs on generation; the evaluator preserves independent scores.
     const { evaluations, paceEvidence, retainedScore } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'generate', undefined, power, heart, nativeSwimAverage, support);
@@ -3668,7 +3668,7 @@ export class ActivityUtilities {
    * @param activity
    */
   private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, speed: NativeSpeedRecording | null, distanceSupport: NativeDistanceRecording | null, native: ReturnType<typeof nativeSummaries>,
-    rateSources: Pick<StreamSummaryPolicyContext, 'attributeStrokeSources' | 'strokeRecordingEdited' | 'refreshGeneratedSources' | 'omittedStrokeRateInputs'> & { retainedMovementTypes: ReadonlySet<string> }, altitude?: NativeAltitudeProfile) {
+    rateSources: Pick<StreamSummaryPolicyContext, 'attributeStrokeSources' | 'strokeRecordingEdited' | 'refreshGeneratedSources' | 'omittedStrokeRateInputs'> & { movement: NativeMovementGeneration }, altitude?: NativeAltitudeProfile) {
     if (power || isGeneratedStat(activity, DataPowerWork.type)) {
       const activeMs = power?.timing.activeDurationMs ?? activeRecordingDurationMs(activeRecordingSegments(activity));
       const coveredMs = power?.coveredDurationMs ?? activeMs;
@@ -3820,7 +3820,7 @@ export class ActivityUtilities {
     }
 
     // Training Stress Score (priority: POWER -> HR -> PACE/SWIM_PACE -> MET)
-    this.generateTrainingStressScore(activity, power, heart, speedSummary?.average, { speedTiming: speed?.timing, retainedMovementTypes: rateSources.retainedMovementTypes });
+    this.generateTrainingStressScore(activity, power, heart, speedSummary?.average, { speedTiming: speed?.timing, movement: rateSources.movement });
 
     // Battery Consumption Avg
     if (!activity.getStat(DataBatteryConsumption.type) && activity.hasStreamData(DataBatteryCharge.type)) {

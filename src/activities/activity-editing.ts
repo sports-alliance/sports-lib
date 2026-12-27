@@ -71,6 +71,7 @@ import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSuppor
 import { sameGrid } from '../streams/stream-internal';
 import { adjustedSpeedFromGrade } from '../events/utilities/distance-intervals';
 import { legacyMovementOriginalAvailable } from '../events/utilities/native-movement-source';
+import type { NativeMovementGeneration } from '../events/utilities/native-movement';
 import { nativeRunningPaceThreshold } from '../events/utilities/native-running-pace-score';
 import { retireEditedTimerMetadata } from './timer-event-clock';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
@@ -354,8 +355,8 @@ export function recordStrokeRateSelectionOmissions(activity: ActivityInterface, 
 }
 
 /** Genuine selection retains the generated result until its support changes. */
-export function retainsDetachedPaceScore(activity: ActivityInterface, support?: RunningPaceSupport | null, retainedMovementTypes?: ReadonlySet<string>): boolean {
-  if (!ownsRollingStat(activity, 'pace')) return false;
+export function retainsDetachedPaceScore(activity: ActivityInterface, support?: RunningPaceSupport | null, movement?: Pick<NativeMovementGeneration, 'retainedTypes' | 'rateSupported'>): boolean {
+  if (movement?.rateSupported === false || !ownsRollingStat(activity, 'pace')) return false;
   const score = activity.getStat<number>(DataTrainingStressScore.type)?.getValue();
 
   if (score === undefined || !Number.isFinite(score) || score < 0) return false;
@@ -364,7 +365,7 @@ export function retainsDetachedPaceScore(activity: ActivityInterface, support?: 
   if (!speed) return true;
 
   if (isGeneratedActivityStream(activity, DataSpeed.type) && !hasNativeRecording(speed) &&
-    (retainedMovementTypes?.has(DataSpeed.type) ?? (retainsMovementOutput(activity, DataSpeed.type) || !legacyMovementOriginalAvailable(activity, DataSpeed.type)))) return true;
+    (movement?.retainedTypes.has(DataSpeed.type) ?? (retainsMovementOutput(activity, DataSpeed.type) || !legacyMovementOriginalAvailable(activity, DataSpeed.type)))) return true;
   const evidence = currentRollingEvidence(activity, 'pace');
 
   if (evidence?.windows === undefined) return false;
@@ -375,7 +376,7 @@ export function retainsDetachedPaceScore(activity: ActivityInterface, support?: 
 
 /** A saved generated score whose original recording is unavailable remains a
  * candidate for its original method until that method's actual inputs change. */
-export function detachedTrainingStressMethod(activity: ActivityInterface, retainedMovementTypes?: ReadonlySet<string>) {
+export function detachedTrainingStressMethod(activity: ActivityInterface, movement?: Pick<NativeMovementGeneration, 'retainedTypes' | 'rateSupported'>) {
   const value = activity.getStat<number>(DataTrainingStressScore.type)?.getValue();
   const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
@@ -390,7 +391,7 @@ export function detachedTrainingStressMethod(activity: ActivityInterface, retain
   if (method === TrainingStressScoreMethod.HR && !attached(DataHeartRate.type) && !attached(DataIBI.type)) return method;
 
   if (method === TrainingStressScoreMethod.PACE && supportsRunningPaceTrainingStressScore(activity.type) && !pendingPacePolicy(activity) && !pendingPaceCalibration(activity) &&
-    retainsDetachedPaceScore(activity, undefined, retainedMovementTypes)) return method;
+    retainsDetachedPaceScore(activity, undefined, movement)) return method;
 }
 
 interface RecordingClockChange {

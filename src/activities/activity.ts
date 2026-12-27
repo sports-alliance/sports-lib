@@ -45,6 +45,7 @@ import { DataStopAllEvent } from '../data/data.stop-all-event';
 import { DataTime } from '../data/data.time';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataIBI } from '../data/data.ibi';
+import { DataAltitudeSmooth } from '../data/data.altitude-smooth';
 import { retireWithdrawnSummaryDependents } from './activity-movement-families';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
@@ -294,7 +295,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     const pending = evidence ? pendingAggregationSupport(this) : undefined;
 
     const verify = pending ? { priorTimer: pending.priorTimer, priorBounds: pending.priorBounds,
-      powerRollingTails: currentPowerRollingTails(this) } : undefined;
+      powerRollingTails: currentPowerRollingTails(this), generatedAltitudeSmooth: isGeneratedActivityStream(this, DataAltitudeSmooth.type) } : undefined;
 
     storeCalculationEvidence(this, evidence, verify);
     recordRetainedEvidenceSupport(this);

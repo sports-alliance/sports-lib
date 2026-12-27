@@ -5,7 +5,7 @@ import { restoreElapsedDateTiming, restoreTimingReconstruction } from '../../../
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeOmittedStrokeRateFields, nativeOmittedStrokeRateSupport, nativeStrokeRateSources, restoreNativeStrokeRateSources } from '../../../../stats/native-stat-metadata';
-import { aggregationEvidenceEntries, generatedAggregationRecordings, nativeAggregationSources, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
+import { aggregationEvidenceEntries, externalAggregationEvidence, generatedAggregationRecordings, nativeAggregationSources, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
 import { appliedAggregationBounds, hasGeneratedLapSupport, isGeneratedActivityStream, recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
@@ -679,7 +679,7 @@ export class EventImporterJSON {
     const aggregations = aggregationEvidenceEntries(context?.calculationEvidence);
 
     if (selection && recording?.generatedStatTypes?.length) {
-      const existing = new Set(aggregations?.filter(item => item?.provenance === 'calculated').map(item => item.family));
+      const existing = new Set(aggregations?.filter(item => item && !externalAggregationEvidence(item)).map(item => item.family));
 
       for (const family of recording.generatedStatTypes) {
         if (existing.has(family)) continue;

@@ -182,9 +182,14 @@ function validCalculatedAggregation(item: NativeAggregationEvidence): boolean {
   return !!item && item.provenance === 'calculated' && item.validity === 'valid';
 }
 
+/** Older untyped altitude evidence was admitted as external calculation
+ * evidence, even when its declared provenance was calculated. */
+export function externalAggregationEvidence(item: NativeAggregationEvidence): boolean {
+  return item.provenance !== 'calculated' || item.family === DataAltitudeAvg.type && item.altitudeProfile === undefined;
+}
+
 function nativeCalculatedFamily(item: NativeAggregationEvidence): boolean {
-  return item.provenance === 'calculated' && nativeAggregationSource(item.family) !== undefined &&
-    (item.family !== DataAltitudeAvg.type || item.altitudeProfile !== undefined);
+  return !externalAggregationEvidence(item) && nativeAggregationSource(item.family) !== undefined;
 }
 
 function generatedNativeAggregation(item: NativeAggregationEvidence): boolean {
@@ -203,6 +208,13 @@ function nativeMeanRecordings(family: string, recordings: readonly EvidenceRecor
 
   return recordings.length === 1 || recordings.length === 2 && recordings[1].type === DataDistance.type ||
     recordings.length === 3 && recordings[1].type === DataLatitudeDegrees.type && recordings[2].type === DataLongitudeDegrees.type;
+}
+
+/** Retire numerical height evidence while retaining a generated mean's
+ * known recording association, if it has one. */
+export function unknownAltitudeMeanEvidence(recordings: readonly EvidenceRecordingRevision[] = []): NativeAggregationEvidence {
+  return Object.freeze({ family: DataAltitudeAvg.type, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
+    weighting: 'sample-count', numerator: null, denominator: null, recordings: Object.freeze([...recordings]), altitudeProfile: 'unresolved' });
 }
 
 /** An older altitude mean can have complete saved heights but an unknown
@@ -329,7 +341,9 @@ export function generatedAggregationRecordings(evidence?: ActivityCalculationEvi
 /** Read a current owned proof without altering its child summary or recording. */
 export function currentGeneratedAggregation(activity: ActivityInterface, family: string, proofs: readonly NativeAggregationEvidence[] | undefined): NativeAggregationEvidence | null | undefined {
   if (!isGeneratedStat(activity, family)) return;
-  const proof = proofs?.find(item => item.family === family && item.provenance === 'calculated');
+
+  const proof = proofs?.find(item => item.family === family && !externalAggregationEvidence(item)) ??
+    (family === DataAltitudeAvg.type ? proofs?.find(item => item.family === family && item.provenance === 'calculated') : undefined);
 
   if (!proof) return;
 
@@ -655,15 +669,33 @@ function matchesGeneratedField(activity: ActivityInterface, item: NativeAggregat
   return matchesIntegralMean(integral, value, heart || policy?.avg?.transform === Math.round);
 }
 
+/** Clearing calculation evidence does not replace a retained generated
+ * altitude mean with a newly calculated one. Its count becomes unavailable
+ * until the mean itself is regenerated, even when a sibling uses a known profile. */
+function retainClearedAltitudeMean(activity: ActivityInterface, entries?: readonly NativeAggregationEvidence[]): readonly NativeAggregationEvidence[] | undefined {
+  if (!isGeneratedStat(activity, DataAltitudeAvg.type) || entries?.some(item => item.family === DataAltitudeAvg.type && !externalAggregationEvidence(item))) return entries;
+  const previousEntries = aggregationEvidenceEntries(instructions.get(activity)?.calculationEvidence);
+
+  const previous = previousEntries?.find(item => item.family === DataAltitudeAvg.type && !externalAggregationEvidence(item)) ??
+    previousEntries?.find(item => item.family === DataAltitudeAvg.type && item.provenance === 'calculated');
+
+  if (!previous) return entries;
+
+  if ((entries?.length ?? 0) >= 1024) throw new RangeError('Native aggregation evidence limit prevents preserving unresolved altitude support');
+  const unresolved = unresolvedAltitudeMean(previous) ? previous : unknownAltitudeMeanEvidence(previous.altitudeProfile === undefined ? [] : previous.recordings);
+
+  return [...entries ?? [], unresolved];
+}
+
 export function storeCalculationEvidence(activity: ActivityInterface, input?: ActivityCalculationEvidence, verify?: NativeAggregationVerification): void {
   if (input === undefined) {
-    replace(activity, { ...instructions.get(activity), calculationEvidence: undefined });
+    installAdmittedEvidence(activity, retainClearedAltitudeMean(activity));
 
     return;
   }
 
   requireJSONRecord(input);
-  const families = new Map<string, NativeAggregationEvidence['provenance']>(), current = recordingTimeline(activity);
+  const families = new Map<string, boolean>(), current = recordingTimeline(activity);
   const bounds = verify?.priorTimer === undefined ? current : appliedRecordingWindow(verify.priorTimer, current, verify.priorBounds);
 
   if (input.aggregations !== undefined) requireJSONArray(input.aggregations, 1024);
@@ -674,7 +706,7 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
     const copy = copyAggregation(activity, item, bounds);
 
     if (families.has(copy.family)) throw new RangeError('Duplicate native aggregation family');
-    families.set(copy.family, copy.provenance);
+    families.set(copy.family, externalAggregationEvidence(copy));
 
     return copy;
   });
@@ -685,7 +717,7 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
     const copy = copyAggregation(activity, item, bounds);
     const owner = families.get(copy.family);
 
-    if (!owner || owner === 'calculated' || generated.has(copy.family) || !ownedNativeAggregation(copy) || !matchesGeneratedField(activity, copy))
+    if (!owner || generated.has(copy.family) || !ownedNativeAggregation(copy) || !matchesGeneratedField(activity, copy))
       throw new RangeError('Invalid native generated aggregation companion');
     generated.add(copy.family);
 
@@ -696,7 +728,7 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
 
   if (verify && entries) validateNativeAggregations(activity, entries, verify, bounds);
   const powerCapacityWitness = input.powerCapacityWitness === undefined ? undefined : copyWitness(activity, input.powerCapacityWitness);
-  installAdmittedEvidence(activity, entries, powerCapacityWitness);
+  installAdmittedEvidence(activity, retainClearedAltitudeMean(activity, entries), powerCapacityWitness);
 }
 
 /** Keep one primary entry per family. Split only collisions with an external
@@ -705,9 +737,9 @@ function admittedEvidence(entries: readonly NativeAggregationEvidence[] | undefi
   if (!entries?.length && !witness) return;
   const external = new Set<string>();
 
-  for (const item of entries ?? []) if (item.provenance !== 'calculated') external.add(item.family);
-  const companions = external.size ? entries?.filter(item => item.provenance === 'calculated' && external.has(item.family)) : undefined;
-  const aggregations = companions?.length ? entries!.filter(item => item.provenance !== 'calculated' || !external.has(item.family)) : entries;
+  for (const item of entries ?? []) if (externalAggregationEvidence(item)) external.add(item.family);
+  const companions = external.size ? entries?.filter(item => !externalAggregationEvidence(item) && external.has(item.family)) : undefined;
+  const aggregations = companions?.length ? entries!.filter(item => externalAggregationEvidence(item) || !external.has(item.family)) : entries;
 
   return Object.freeze({ aggregations: aggregations && Object.freeze(aggregations),
     ...(companions?.length && { generatedAggregations: Object.freeze(companions) }), powerCapacityWitness: witness });
@@ -737,7 +769,7 @@ export function retireCalculatedEvidence(activity: ActivityInterface, families: 
 export function storeGeneratedAggregation(activity: ActivityInterface, family: string, value?: NativeAggregationEvidence, bounds?: RecordingWindow): boolean {
   const prior = instructions.get(activity), evidence = prior?.calculationEvidence;
   const previous = aggregationEvidenceEntries(evidence) ?? [];
-  const existing = previous.find(item => item.family === family && item.provenance === 'calculated');
+  const existing = previous.find(item => item.family === family && !externalAggregationEvidence(item));
 
   if (!existing && (!value || previous.length >= 1024)) return false;
   const aggregations = previous.filter(item => item !== existing);
@@ -745,7 +777,7 @@ export function storeGeneratedAggregation(activity: ActivityInterface, family: s
   if (value) {
     const copy = copyAggregation(activity, value, bounds);
 
-    if (previous.some(item => item.family === family && item.provenance !== 'calculated') && (!ownedNativeAggregation(copy) || !matchesGeneratedField(activity, copy))) return false;
+    if (previous.some(item => item.family === family && externalAggregationEvidence(item)) && (!ownedNativeAggregation(copy) || !matchesGeneratedField(activity, copy))) return false;
     aggregations.push(copy);
   }
 

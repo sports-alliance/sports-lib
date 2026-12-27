@@ -17,7 +17,7 @@ import { DataCadence } from '../../data/data.cadence';
 import { DataStrokeRate } from '../../data/data.stroke-rate';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, type NativeAggregationEvidence, type EvidenceRecordingRevision } from '../../activities/activity-calculation-evidence';
+import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, externalAggregationEvidence, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, unknownAltitudeMeanEvidence, type NativeAggregationEvidence, type EvidenceRecordingRevision } from '../../activities/activity-calculation-evidence';
 import { pendingAggregationSupport, pendingRecordingChanges, gradeSummarySourceForCalculation, currentAltitudeSummarySource, isGeneratedActivityStream } from '../../activities/activity-editing';
 import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
@@ -469,10 +469,7 @@ export function aggregateEventGrade(activities: readonly ActivityInterface[], su
  * actual generated profile is unprovable. A durable unavailable association
  * prevents a later selection or save from promoting that uncertainty to a count. */
 function retainUnknownAltitudeMean(activity: ActivityInterface, recordings: readonly EvidenceRecordingRevision[] = []): void {
-  const family = DataAltitudeAvg.type;
-
-  const stored = storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
-    weighting: 'sample-count', numerator: null, denominator: null, recordings, altitudeProfile: 'unresolved' });
+  const stored = storeGeneratedAggregation(activity, DataAltitudeAvg.type, unknownAltitudeMeanEvidence(recordings));
 
   if (!stored) throw new RangeError('Native aggregation evidence limit prevents preserving unresolved altitude support');
 }
@@ -500,7 +497,8 @@ export function restoreHistoricalAltitudeMeanEvidence(activity: ActivityInterfac
   const existing = aggregationEvidenceEntries(calculationEvidence(activity));
 
   if (!isGeneratedStat(activity, family) || value === undefined || !Number.isFinite(value) ||
-    existing?.some(item => item.family === family && item.provenance === 'calculated')) return;
+    existing?.some(item => item.family === family && !externalAggregationEvidence(item))) return;
+  const external = existing?.some(item => item.family === family && item.provenance === 'calculated');
   const smooth = activity.getAllStreams().find(stream => stream.type === DataAltitudeSmooth.type);
 
   if (declaredSource === undefined && smooth && isGeneratedActivityStream(activity, smooth.type)) {
@@ -545,7 +543,8 @@ export function restoreHistoricalAltitudeMeanEvidence(activity: ActivityInterfac
     }
   }
 
-  retainMeanEvidence(activity, family, value, profile.recordings, integral, false, 'sample-count', applied?.bounds, profile.summarySource ?? 'raw');
+  if (external) retainUnknownAltitudeMean(activity, profile.recordings);
+  else retainMeanEvidence(activity, family, value, profile.recordings, integral, false, 'sample-count', applied?.bounds, profile.summarySource ?? 'raw');
 }
 
 function altitudeFamily(): MeasurementFamily {
@@ -606,8 +605,8 @@ function historicalMeanClock(activity: ActivityInterface): MeanRecordingClock | 
 function retainMeanEvidence(activity: ActivityInterface, family: string, value: number, recordings: readonly EvidenceRecordingRevision[],
   integral: NativeMeanIntegral | null | undefined, rounded: boolean, fallbackWeighting: NativeMeanIntegral['weighting'], bounds?: RecordingWindow, altitudeProfile?: AltitudeMeanProfile): void {
   const stored = integral && matchesIntegralMean(integral.integral, value, rounded) ? recordMeanEvidence(activity, family, recordings, integral, bounds, altitudeProfile) :
-    storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
-      weighting: integral?.weighting ?? fallbackWeighting, numerator: null, denominator: null, recordings, ...(altitudeProfile !== undefined && { altitudeProfile: 'unresolved' }) }, bounds);
+    storeGeneratedAggregation(activity, family, altitudeProfile !== undefined ? unknownAltitudeMeanEvidence(recordings) : { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
+      weighting: integral?.weighting ?? fallbackWeighting, numerator: null, denominator: null, recordings }, bounds);
 
   if (!stored) throw new RangeError('Native aggregation evidence limit prevents preserving selected measurement support');
 }

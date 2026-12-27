@@ -3,7 +3,7 @@ import { cropActivity } from '../../activities/activity-lifecycle';
 import { recordingDateRange, recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
 import { exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { multiplyExact, roundedExactRatio } from './compensated-sum';
-import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, removeGeneratedStat, generatedStrokeRateSource, strokeRateFields } from '../../stats/generated-stat-ownership';
+import { addGeneratedStat, generatedStatOwnership, generatedTrainingStressStatus, isGeneratedStat, markGeneratedTrainingStressStatus, removeGeneratedStat, generatedStrokeRateSource, strokeRateFields } from '../../stats/generated-stat-ownership';
 import { importedSourceEvidence } from './imported-source-evidence';
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import { importedSensorFillClock, retainPreparedSensorFillTimes, withImportedSensorFillTimes } from './imported-sensor-fill-times';
@@ -2640,8 +2640,7 @@ export class ActivityUtilities {
         const reason: TrainingStressScoreReason = result.calculationMethod === TrainingStressScoreMethod.POWER ? 'missing-power-inputs' :
           result.calculationMethod === TrainingStressScoreMethod.HR ? 'missing-hr-samples' : 'missing-pace-inputs';
 
-        const previous = trainingStressScoreEvaluations.get(activity)?.automatic;
-        const known = previous?.score === result.trainingStressScore && previous.method === result.calculationMethod ? previous : undefined;
+        const known = generatedTrainingStressStatus(activity);
 
         const evaluation: TrainingStressScoreEvaluation = { preference, score: result.trainingStressScore, method: result.calculationMethod,
           estimated: known?.estimated ?? false, provenance: 'calculated', reasons: [...new Set([...reasons, reason])] };
@@ -2854,6 +2853,9 @@ export class ActivityUtilities {
     if (result.provenance !== 'imported' || !activity.getStat(DataTrainingStressScore.type)) activity.addStat(new DataTrainingStressScore(result.score));
 
     if (activity.getStat(DataTrainingStressScoreMethod.type)?.getValue() !== result.method) this.setTrainingStressScoreMethod(activity, result.method);
+
+    if (result.provenance === 'calculated' && (result.method === TrainingStressScoreMethod.HR || result.method === TrainingStressScoreMethod.POWER))
+      markGeneratedTrainingStressStatus(activity, { version: 1, method: result.method, score: result.score, estimated: result.estimated, hrAlgorithm: result.hrAlgorithm });
 
     if (paceEvidence) {
       recordRollingTails(activity, 'pace', paceEvidence.windows, paceEvidence.inputs);

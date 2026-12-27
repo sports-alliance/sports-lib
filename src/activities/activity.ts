@@ -7,6 +7,7 @@ import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, copyEvent, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
 import { localRecordingTimeline, recordingRowBounds, retainedPreciseDateWindow, type ActivityRecordingTimeline } from './activity-recording-timeline';
 import { StatsUtilities } from '../stats/stats.utilities';
+import { generatedTrainingStressStatus } from '../stats/generated-stat-ownership';
 import { nativeStatMetadata } from '../stats/native-stat-metadata';
 import { canonicalRecordingType, nativeActivityStreamJSON } from '../streams/activity-stream-json';
 import { NATIVE_JSON_VERSION } from '../streams/recording-json';
@@ -754,6 +755,9 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
         item.validity === 'valid' && item.recordings[0]?.type === statMetadata.strokeRateMeanSource))
         delete statMetadata.strokeRateMeanSource;
       Object.assign(activityJSON.recording, statMetadata);
+      const scoreStatus = generatedTrainingStressStatus(this);
+
+      if (scoreStatus) activityJSON.recording.trainingStressScoreStatus = { ...scoreStatus };
 
       if (this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) activityJSON.recording.powerCurveShared = true;
       const powerCapacityCurve = nativePowerCapacityCurve(this);

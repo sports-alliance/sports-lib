@@ -502,3 +502,82 @@ it('retires a generated pace score when complete original movement establishes t
   expect(independent.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
   expect(independent.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(TrainingStressScoreMethod.IMPORTED);
 });
+
+
+it.each([
+  ['Heart Rate', 90, false, true, 'THRESHOLD'], ['Heart Rate', 90, true, false, 'BANISTER'],
+  ['Power', 89, false, true, undefined], ['Power', 90, false, false, undefined]
+] as const)('retains the calculated %s status through narrowing and independent edits (%s observations, %s full HR calibration)', (sensor, count, complete, estimated, algorithm) => {
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPower: 250, lactateThresholdHR: 160,
+    ...(complete && { maxHeartRate: 190, restingHeartRate: 50 }) } } });
+
+  const source = new Activity(new Date(0), new Date(90000), ActivityTypes.Running, new Creator('Synthetic'), options);
+
+  const observations = (n: number, value: number) => Array.from({ length: n }, (_, index) => ({ time: index * 1000, value,
+    evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } } }));
+
+  source.addStreams([Stream.fromSamples('Temperature', observations(90, 20)), Stream.fromSamples(sensor, observations(count, sensor === 'Power' ? 175 : 152))]);
+  source.recalculate();
+  const original = ActivityUtilities.getTrainingStressScoreEvaluations(source).automatic;
+  expect(original).toMatchObject({ estimated, method: sensor === 'Power' ? 'POWER' : 'HR' });
+  expect(original.hrAlgorithm).toBe(algorithm);
+  const wire = source.toJSON(), status = wire.recording!.trainingStressScoreStatus!;
+  expect(status).toMatchObject({ version: 1, method: original.method, score: original.score, estimated });
+  expect(status.hrAlgorithm).toBe(algorithm);
+  expect(JSON.stringify(wire)).not.toMatch(/functionalThresholdPower|lactateThresholdHR|maxHeartRate|restingHeartRate/);
+
+  const optionsForSelection = new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } });
+  const selected = EventImporterJSON.getActivityFromJSON(wire, optionsForSelection);
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const copy = selected.clone();
+  const before = copy.toJSON();
+  expect(() => copy.editAndRecalculate(() => {
+    copy.replaceStreamData('Temperature', Array(91).fill(22));
+    throw new Error('abort');
+  })).toThrow('abort');
+  expect(copy.toJSON()).toEqual(before);
+  copy.editAndRecalculate(() => copy.replaceStreamData('Temperature', Array(91).fill(23)));
+  copy.recalculate();
+  const reopened = EventImporterJSON.getActivityFromJSON(copy.toJSON());
+  const transferred = selected.clone();
+
+  transferred.transferStreamsFrom(selected.clone());
+
+  for (const result of [selected, copy, reopened, transferred]) {
+    const saved = result.toJSON();
+    const evaluation = ActivityUtilities.getTrainingStressScoreEvaluations(result).automatic;
+    expect(evaluation).toMatchObject({ score: original.score, method: original.method, estimated });
+    expect(evaluation.hrAlgorithm).toBe(algorithm);
+    expect(result.toJSON()).toEqual(saved);
+    expect(saved.recording?.trainingStressScoreStatus).toEqual(status);
+  }
+
+  for (const change of [{ score: status.score + 1 }, { method: status.method === 'HR' ? 'POWER' : 'HR' }, { version: 2 },
+    { estimated: undefined }, { hrAlgorithm: status.method === 'HR' ? undefined : 'THRESHOLD' }]) {
+    const corrupted = source.toJSON();
+    Object.assign(corrupted.recording!.trainingStressScoreStatus!, change);
+    expect(() => EventImporterJSON.getActivityFromJSON(corrupted, optionsForSelection)).toThrow('Invalid native training stress score status');
+  }
+
+  const independentMethod = selected.clone();
+  independentMethod.addStat(new DataTrainingStressScoreMethod(original.method!));
+  expect(independentMethod.toJSON().recording?.trainingStressScoreStatus).toBeUndefined();
+
+  if (sensor === 'Heart Rate') {
+    const replacement = selected.clone();
+    replacement.parseOptions = options;
+    replacement.editAndRecalculate(() => replacement.addStream(Stream.fromSamples('Power', observations(90, 175))));
+    expect(replacement.toJSON().recording?.trainingStressScoreStatus).toMatchObject({ method: 'POWER', estimated: false });
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(replacement).automatic.hrAlgorithm).toBeUndefined();
+  }
+
+  const former = source.toJSON();
+  delete former.recording!.trainingStressScoreStatus;
+  const historical = EventImporterJSON.getActivityFromJSON(former, optionsForSelection);
+  expect(historical.toJSON().recording?.trainingStressScoreStatus).toBeUndefined();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(historical).automatic.hrAlgorithm).toBeUndefined();
+
+  selected.addStat(new DataTrainingStressScore(original.score!));
+  expect(selected.toJSON().recording?.trainingStressScoreStatus).toBeUndefined();
+});

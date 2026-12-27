@@ -1,3 +1,6 @@
+import type { ActivityRecordingJSON } from '../activities/activity.json.interface';
+import { DataTrainingStressScore } from '../data/data.training-stress-score';
+import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
 import { DataStrokeRateMin } from '../data/data.stroke-rate-min';
 import { DataStrokeRateMax } from '../data/data.stroke-rate-max';
@@ -12,7 +15,12 @@ interface GeneratedStat {
   method?: 'cycles' | 'laps' | 'attached-laps';
   structured?: ReturnType<typeof captureEventStatValue>;
   strokeRateSource?: StrokeRateSource;
+  trainingStressStatus?: GeneratedTrainingStressStatus;
 }
+
+/** The private calibration is deliberately absent. Both generated summary fields
+ * must retain their current ownership for this calculation status to apply. */
+type GeneratedTrainingStressStatus = NonNullable<ActivityRecordingJSON['trainingStressScoreStatus']>;
 
 export type StrokeRateSource = 'Cadence' | 'Stroke Rate';
 
@@ -96,6 +104,30 @@ export function markGeneratedStat(target: StatsClassInterface, type: string, sta
   const value = stat.getValue();
   const structured = 'getActivities' in target && value instanceof Object ? captureEventStatValue(stat) : undefined;
   ownership.set(type, { stat, value, method, structured, ...(strokeRateSource && { strokeRateSource }) });
+}
+
+export function generatedTrainingStressStatus(target: StatsClassInterface): GeneratedTrainingStressStatus | undefined {
+  const status = generated.get(target)?.get(DataTrainingStressScore.type)?.trainingStressStatus;
+
+  return status && isGeneratedStat(target, DataTrainingStressScore.type) && isGeneratedStat(target, DataTrainingStressScoreMethod.type) &&
+    status.score === target.getStat(DataTrainingStressScore.type)?.getValue() && status.method === target.getStat(DataTrainingStressScoreMethod.type)?.getValue() ? status : undefined;
+}
+
+/** Validate and bind the compact status to the current generated score and method. */
+export function markGeneratedTrainingStressStatus(target: StatsClassInterface, status: GeneratedTrainingStressStatus): boolean {
+  const ownership = generated.get(target), witness = ownership?.get(DataTrainingStressScore.type);
+
+  if (!ownership || !witness || !isGeneratedStat(target, DataTrainingStressScore.type) || !isGeneratedStat(target, DataTrainingStressScoreMethod.type) ||
+    status.version !== 1 || status.estimated !== true && status.estimated !== false || !Number.isFinite(status.score) || status.score < 0 ||
+    status.score !== witness.value || status.method !== target.getStat(DataTrainingStressScoreMethod.type)?.getValue() ||
+    (status.method === TrainingStressScoreMethod.HR ? status.hrAlgorithm !== 'BANISTER' && status.hrAlgorithm !== 'THRESHOLD' || status.estimated !== (status.hrAlgorithm === 'THRESHOLD') :
+      status.method !== TrainingStressScoreMethod.POWER || status.hrAlgorithm !== undefined)) return false;
+
+  currentEdit()?.capture(ownership);
+  ownership.set(DataTrainingStressScore.type, { ...witness, trainingStressStatus: Object.freeze({ version: 1, score: status.score,
+    method: status.method, estimated: status.estimated, ...(status.hrAlgorithm && { hrAlgorithm: status.hrAlgorithm }) }) });
+
+  return true;
 }
 
 export function generatedStrokeRateSource(target: StatsClassInterface, type: string): StrokeRateSource | undefined {

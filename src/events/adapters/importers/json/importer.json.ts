@@ -12,7 +12,7 @@ import { hasGeneratedLapSupport, isGeneratedActivityStream, recordPowerBalanceSo
 import { setRecordingTimeline, restoreRowRecordingBounds, recordAppliedRowBounds, restorePendingRowRecordingBounds, restoreAppliedDateWindow } from '../../../../activities/activity-recording-timeline';
 import { appliedRecordingWindow } from '../../../../activities/active-recording-timeline';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
-import { restoreGeneratedStatTypes, withGeneratedStats } from '../../../../stats/generated-stat-ownership';
+import { markGeneratedTrainingStressStatus, restoreGeneratedStatTypes, withGeneratedStats } from '../../../../stats/generated-stat-ownership';
 import { restoreImportedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
 import { nativeReconstructionOrder, restoreHistoricalHorizontalUnits, restoreRebuildableStreams, restoreUnitConversionParents, retainUnitConversionParents, settleRebuiltUnitChanges } from '../../../../activities/activity-json-derived';
 import { restoreImportedFillTimes, withRestoredSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
@@ -494,6 +494,12 @@ export class EventImporterJSON {
 
       if (recording && (recording.generatedStatTypes || recording.strokeRateMethod !== undefined))
         restoreGeneratedStatTypes(activity, (recording.generatedStatTypes ?? []).filter(type => !!activity.getStat(type)), recording.strokeRateMethod);
+
+      if (recording?.trainingStressScoreStatus !== undefined) {
+        requireJSONRecord(recording.trainingStressScoreStatus);
+
+        if (!markGeneratedTrainingStressStatus(activity, recording.trainingStressScoreStatus)) throw new RangeError('Invalid native training stress score status');
+      }
 
       if (recording) restoreNativeStrokeRateSources(activity, recording);
 

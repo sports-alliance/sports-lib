@@ -56,7 +56,7 @@ import type { LapInterface } from '../laps/lap.interface';
 import { SwimLength } from '../swim-lengths/swim-length';
 import type { SwimLengthInterface } from '../swim-lengths/swim-length.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
-import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, markGeneratedStat, removeGeneratedStat, omittedStrokeRateSupport, storeOmittedStrokeRateSupport } from '../stats/generated-stat-ownership';
+import { addGeneratedStat, generatedStatOwnership, generatedTrainingStressStatus, isGeneratedStat, markGeneratedStat, markGeneratedTrainingStressStatus, removeGeneratedStat, omittedStrokeRateSupport, storeOmittedStrokeRateSupport } from '../stats/generated-stat-ownership';
 
 /** A precise crop is relative to the exact activity start, in milliseconds. */
 export interface PreciseCropOptions { start: number; end: number }
@@ -80,6 +80,9 @@ function copyStats(source: StatsClassInterface, target: StatsClassInterface, par
     }
   }
 
+  const scoreStatus = generatedTrainingStressStatus(source);
+
+  if (!partial && scoreStatus) markGeneratedTrainingStressStatus(target, scoreStatus);
   storeOmittedStrokeRateSupport(target, omittedStrokeRateSupport(source));
 }
 

@@ -23,6 +23,8 @@ export interface ActivityRecordingJSON extends NativeStatMetadata {
   /** Calculation options without parser-only physiological calibration. */
   options: Pick<ActivityParsingOptionsInput, 'streams' | 'generateUnitStreams' | 'maxActivityDurationDays' | 'deviceInfoMode'> & { tss?: Pick<ActivityParsingTssOptions, 'enableHeuristicFallbacks'> };
   calculationVersion: 1;
+  /** Calculation status for an owned generated HR or Power score. */
+  trainingStressScoreStatus?: { version: 1; score: number; method: 'HR' | 'POWER'; estimated: boolean; hrAlgorithm?: 'BANISTER' | 'THRESHOLD' };
   calculationState?: ActivityCalculationStateJSON;
   rebuildStreams?: RebuildableStreamJSON[];
   /** Original parent when a generated unit has two competing conversion paths. */

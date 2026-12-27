@@ -1279,8 +1279,8 @@ export class ActivityUtilities {
         const index = single.findIndex(stat => stat.getType() === DataPowerWattsPerKg.type);
         const value = derivedPowerWattsPerKg(child);
 
-        if (value === undefined) single.splice(index, 1);
-        else if (single[index].getValue() !== value) single[index] = new DataPowerWattsPerKg(value);
+        if (index >= 0 && value === undefined) single.splice(index, 1);
+        else if (index >= 0 && value !== undefined && single[index].getValue() !== value) single[index] = new DataPowerWattsPerKg(value);
       }
 
       return single;
@@ -1367,6 +1367,7 @@ export class ActivityUtilities {
     if (power.relative !== null) stats.push(new DataPowerWattsPerKg(power.relative));
 
     if (power.normalized) stats.push(new DataPowerNormalized(power.normalized.value));
+
 
     stats.push(...aggregateEventRates(activities, childSummaries));
 
@@ -1464,30 +1465,9 @@ export class ActivityUtilities {
 
     if (heartRate.minimum !== null) stats.push(new DataHeartRateMin(heartRate.minimum));
 
-    // Max Power, including a measured zero.
-    let maxPower: number | null = null;
-    activities.forEach(activity => {
-      const value = activity.getStat(DataPowerMax.type)?.getValue();
-      if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-        maxPower = maxPower === null ? value : Math.max(maxPower, value);
-      }
-    });
-    if (maxPower !== null) {
-      stats.push(new DataPowerMax(maxPower));
-    }
+    if (power.maximum !== null) stats.push(new DataPowerMax(power.maximum));
 
-    // Min Power
-    let minPower: number | null = null;
-    activities.forEach(activity => {
-      const activityMinPower = activity.getStat(DataPowerMin.type);
-      if (activityMinPower) {
-        const val = <number>activityMinPower.getValue();
-        minPower = minPower === null ? val : Math.min(minPower, val);
-      }
-    });
-    if (minPower !== null) {
-      stats.push(new DataPowerMin(minPower));
-    }
+    if (power.minimum !== null) stats.push(new DataPowerMin(power.minimum));
 
     // Max Altitude
     let maxAltitude = -Infinity;
@@ -1504,11 +1484,11 @@ export class ActivityUtilities {
     // Min Altitude
     let minAltitude = Infinity;
     terrainSummaryActivities.forEach(activity => {
-      const activityMinAltitude = activity.getStat(DataAltitudeMin.type);
-      if (activityMinAltitude) {
-        minAltitude = Math.min(minAltitude, <number>activityMinAltitude.getValue());
-      }
+      const activityMinAltitude = activity.getStat<number>(DataAltitudeMin.type);
+
+      if (activityMinAltitude) minAltitude = Math.min(minAltitude, activityMinAltitude.getValue());
     });
+
     if (minAltitude !== Infinity) {
       stats.push(new DataAltitudeMin(minAltitude));
     }

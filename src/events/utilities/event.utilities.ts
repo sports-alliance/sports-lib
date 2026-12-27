@@ -21,6 +21,8 @@ import { DataDuration } from '../../data/data.duration';
 import { DataPower } from '../../data/data.power';
 import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
 import { DataRecoveryTime } from '../../data/data.recovery-time';
+import { compatibleEventPowerCurves } from './power-aggregation';
+import { eligibleEventSummaryStat } from './measurement-aggregation';
 import { normalizeActivityMetricSemanticsForStats } from '../../activities/activity.metric-semantics';
 
 export class EventUtilities {
@@ -138,7 +140,7 @@ export class EventUtilities {
     }
 
     if (single) {
-      candidateCurve = activities[0].powerCurve;
+      if (eligibleEventSummaryStat(activities[0], DataPowerCurve.type)) candidateCurve = activities[0].powerCurve;
       const description = event.getStat<string>(DataDescription.type);
 
       if (description && description.getValue()) event.description = description.getValue();
@@ -173,30 +175,25 @@ export class EventUtilities {
     // Map duration (seconds) -> { maxPower: number, maxWKg: number }
     const mergedCurve = new Map<number, { maxPower: number; maxWKg: number }>();
 
-    activities.forEach(activity => {
-      const curveStat = activity.getStat(DataPowerCurve.type);
-      if (curveStat && curveStat.getValue()) {
-        const points = <DataPowerCurvePoint[]>(<unknown>curveStat.getValue());
-        points.forEach(point => {
-          const duration = point.duration.getValue();
-          const power = point.power.getValue();
-          const wKg = point.wattsPerKg ? point.wattsPerKg.getValue() : 0;
+    const curves = compatibleEventPowerCurves(activities);
 
-          if (!mergedCurve.has(duration)) {
-            mergedCurve.set(duration, { maxPower: power, maxWKg: wKg });
-          } else {
-            const current = mergedCurve.get(duration)!;
-            if (power > current.maxPower) {
-              current.maxPower = power;
-              // Usually max power implies max W/kg, but if weight changed mid-event, we take the W/kg associated with this power or just max W/kg?
-              // Let's take max W/kg independently to be safe/best-effort.
-            }
-            if (wKg > current.maxWKg) {
-              current.maxWKg = wKg;
-            }
-          }
-        });
-      }
+    curves?.forEach(points => {
+      points.forEach(point => {
+        const duration = point.duration.getValue();
+        const power = point.power.getValue();
+        const wKg = point.wattsPerKg ? point.wattsPerKg.getValue() : 0;
+
+        if (!mergedCurve.has(duration)) {
+          mergedCurve.set(duration, { maxPower: power, maxWKg: wKg });
+        } else {
+          const current = mergedCurve.get(duration)!;
+
+          if (power > current.maxPower) current.maxPower = power;
+
+          // Peak relative power can come from a different leg with a different body mass.
+          if (wKg > current.maxWKg) current.maxWKg = wKg;
+        }
+      });
     });
 
     if (mergedCurve.size > 0) {

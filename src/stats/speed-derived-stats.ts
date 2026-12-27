@@ -130,13 +130,15 @@ export function hasRetainedInvalidSpeedSource(target: StatsClassInterface, type:
 
 /** Event pace uses compatible sporting evidence, excluding transitions. */
 export function eventPaceGroup(activityType: ActivityTypes, scope: EventPaceScope): string | undefined {
-  if (activityType === ActivityTypes.Transition) return;
+  const group = compatibleActivityMeasurementGroup(activityType);
 
-  if (scope === 'swimming') return ActivityTypesHelper.getActivityGroupForActivityType(activityType) === ActivityTypeGroups.SwimmingGroup ? ActivityTypeGroups.SwimmingGroup : undefined;
+  if (group === undefined) return;
+
+  if (scope === 'swimming') return group === ActivityTypeGroups.SwimmingGroup ? group : undefined;
 
   if (scope === 'ground' && !ActivityTypesHelper.averageSpeedDerivedDataTypesToUseForActivityType(activityType).includes(DataPaceAvg.type)) return;
 
-  return compatibleActivityMeasurementGroup(activityType);
+  return group;
 }
 
 export function eventPaceScope(type: string): EventPaceScope | undefined {

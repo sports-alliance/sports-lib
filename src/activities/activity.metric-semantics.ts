@@ -123,15 +123,19 @@ export function strokeRateSummaryStats(target: StatsClassInterface): ReadonlyMap
   return projected;
 }
 
-/** Canonical running and cycling subgroups share the same measurement meaning. */
-export function compatibleActivityMeasurementGroup(type: ActivityTypes): string {
+/** Sport-specific results share a measurement family only when the sports
+ * have compatible mechanics. General display categories are not such families. */
+export function compatibleActivityMeasurementGroup(type: ActivityTypes): string | undefined {
+  if (type === ActivityTypes.Transition) return;
   const group = ActivityTypesHelper.getActivityGroupForActivityType(type);
 
-  if (group === ActivityTypeGroups.TrailRunningGroup) return ActivityTypeGroups.RunningGroup;
+  if (group === ActivityTypeGroups.RunningGroup || group === ActivityTypeGroups.TrailRunningGroup) return ActivityTypeGroups.RunningGroup;
 
-  if (group === ActivityTypeGroups.MountainBikingGroup) return ActivityTypeGroups.CyclingGroup;
+  if (group === ActivityTypeGroups.CyclingGroup || group === ActivityTypeGroups.MountainBikingGroup) return ActivityTypeGroups.CyclingGroup;
 
-  return group;
+  if (group === ActivityTypeGroups.WalkingGroup || group === ActivityTypeGroups.SwimmingGroup) return group;
+
+  return type === ActivityTypes.VirtualRowing ? ActivityTypes.IndoorRowing : type;
 }
 
 /** Resolve ownership of a projected semantic field from its actual child stat. */

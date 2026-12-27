@@ -8,6 +8,13 @@ import { fileActiveDuration } from './tss/tss-evaluation';
 import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPowerAvg } from '../../data/data.power-avg';
+import { DataPowerMin } from '../../data/data.power-min';
+import { DataPowerCurve, type DataPowerCurvePoint } from '../../data/data.power-curve';
+import { DataPower } from '../../data/data.power';
+import { DataPaceAvg, DataPaceAvgMinutesPerMile } from '../../data/data.pace-avg';
+import { DataSwimPaceAvg } from '../../data/data.swim-pace-avg';
+import { DataAirPowerAvg } from '../../data/data.air-power-avg';
+import { DataEffortPaceAvg } from '../../data/data.effort-pace-avg';
 import { DataPowerMax } from '../../data/data.power-max';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataHeartRate } from '../../data/data.heart-rate';
@@ -740,4 +747,140 @@ it.each([false, true])('admits earlier generated rolling power and its actual fr
 
   expect(reopened.getCalculationEvidence?.()?.aggregations).toEqual(partial.getCalculationEvidence?.()?.aggregations);
   expect(reopened.getStat(DataPowerNormalized.type)?.getValue()).toBe(100);
+});
+
+
+const powerFields = [DataPowerAvg.type, DataPowerMin.type, DataPowerMax.type, DataPowerNormalized.type, DataPowerWattsPerKg.type, DataPowerCurve.type];
+
+it.each([
+  [ActivityTypes.Running, ActivityTypes.TrailRunning, true],
+  [ActivityTypes.Cycling, ActivityTypes.MountainBiking, true],
+  [ActivityTypes.IndoorRowing, ActivityTypes.VirtualRowing, true],
+  [ActivityTypes.Running, ActivityTypes.Cycling, false],
+  [ActivityTypes.Rowing, ActivityTypes.IndoorRowing, false],
+  [ActivityTypes.IndoorRowing, ActivityTypes.IndoorSkiing, false],
+  [ActivityTypes.Rowing, ActivityTypes.Kayaking, false]
+] as const)('uses the same sport scope for power scalars and curves (%s, %s)', (left, right, compatible) => {
+  const first = nativeLeg(0, 60000, 60000, 0, 50), second = nativeLeg(60000, 60000, 60000, 300, 75);
+  first.type = left;
+  second.type = right;
+  first.addStat(new DataEffortPaceAvg(200));
+  second.addStat(new DataEffortPaceAvg(400));
+  first.addStat(new DataAirPowerAvg(0));
+  second.addStat(new DataAirPowerAvg(40));
+  const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+  event.addActivities([second, first]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } }));
+
+  for (const candidate of [event, selected]) {
+    const children = candidate.getActivities().map(activity => activity.toJSON());
+    EventUtilities.reGenerateStatsForEvent(candidate);
+
+    if (compatible) {
+      expect(candidate.getStat(DataPowerMin.type)?.getValue()).toBe(0);
+      expect(candidate.getStat(DataPowerMax.type)?.getValue()).toBe(300);
+      expect(candidate.getStat(DataPowerAvg.type)?.getValue()).toBe(150);
+      expect(candidate.getStat(DataEffortPaceAvg.type)?.getValue()).toBe(300);
+      expect(candidate.getStat(DataAirPowerAvg.type)?.getValue()).toBe(20);
+      expect(candidate.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)?.getValue().find(point => point.duration.getValue() === 5)?.power.getValue()).toBe(300);
+    } else {
+      for (const type of [...powerFields, DataEffortPaceAvg.type, DataAirPowerAvg.type]) expect(candidate.getStat(type)).toBeUndefined();
+      expect(candidate.powerCurve).toBeUndefined();
+    }
+
+    expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(children);
+  }
+});
+
+it('separately scopes valid independent extrema and ignores a transition curve', () => {
+  const first = leg(null), second = leg(null), transition = leg(null);
+  first.type = ActivityTypes.Running;
+  second.type = ActivityTypes.Cycling;
+  transition.type = ActivityTypes.Transition;
+  first.addStat(new DataPowerMin(0));
+  second.addStat(new DataPowerMin(-4));
+  second.addStat(new DataPowerMax(300));
+  transition.addStat(new DataPowerMin(99));
+  transition.addStat(new DataPowerMax(500));
+  first.addStat(new DataPowerCurve([{ duration: new DataDuration(5), power: new DataPower(100) }]));
+  transition.addStat(new DataPowerCurve([{ duration: new DataDuration(5), power: new DataPower(500) }]));
+  const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+  event.addActivities([first, second, transition]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataPowerMin.type)?.getValue()).toBe(0);
+  expect(event.getStat(DataPowerMax.type)?.getValue()).toBe(300);
+  expect(event.powerCurve).toBeUndefined();
+  second.removeStat(DataPowerMax.type);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.powerCurve?.getValue()[0].power.getValue()).toBe(100);
+  second.addStat(new DataPowerMax(300));
+  second.addStat(new DataPowerMin(150));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataPowerMin.type)).toBeUndefined();
+  expect(event.getStat(DataPowerMax.type)?.getValue()).toBe(300);
+  expect(event.powerCurve).toBeUndefined();
+});
+
+it('excludes a transition-only leg from performance copies but retains an event owner and general measurements', () => {
+  const transition = nativeLeg(0, 60000, 60000, 300, 75);
+  transition.type = ActivityTypes.Transition;
+  transition.addStat(new DataPaceAvg(500));
+  transition.addStat(new DataPaceAvgMinutesPerMile(805));
+  transition.addStat(new DataSwimPaceAvg(50));
+  transition.addStat(new DataDistance(60));
+  const event = new Event('Synthetic', transition.startDate, transition.endDate, FileType.FIT);
+  event.addActivity(transition);
+  const independent = new DataPowerMax(480);
+  event.addStat(independent);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } }));
+
+  for (const candidate of [event, selected]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+
+    for (const type of [...powerFields.filter(field => field !== DataPowerMax.type), DataPaceAvg.type, DataPaceAvgMinutesPerMile.type, DataSwimPaceAvg.type])
+      expect(candidate.getStat(type)).toBeUndefined();
+    expect(candidate.getStat(DataPowerMax.type)?.getValue()).toBe(480);
+    expect(isGeneratedStat(candidate, DataPowerMax.type)).toBe(false);
+    expect(candidate.getStat(DataDistance.type)?.getValue()).toBe(60);
+    expect(candidate.getStat(DataDuration.type)?.getValue()).toBe(60);
+    expect(candidate.powerCurve).toBeUndefined();
+  }
+
+  expect(event.getStat(DataPowerMax.type)).toBe(independent);
+  expect(transition.getStat(DataPaceAvg.type)?.getValue()).toBe(500);
+});
+
+
+it('retires incompatible generated curves on sport changes and preserves a supplied event curve and rollback', () => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(60000, 60000, 60000, 300, 75);
+  const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+  event.addActivities([first, second]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const previous = event.toJSON();
+  const held = event.powerCurve;
+
+  expect(() => second.editAndRecalculate(() => {
+    second.type = ActivityTypes.Running;
+    throw new Error('cancel sport change');
+  })).toThrow('cancel sport change');
+  expect(event.toJSON()).toEqual(previous);
+  expect(event.powerCurve).toBe(held);
+  second.type = ActivityTypes.Running;
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.powerCurve).toBeUndefined();
+  expect(event.getStat(DataPowerCurve.type)).toBeUndefined();
+  const supplied = new DataPowerCurve([{ duration: new DataDuration(5), power: new DataPower(450) }]);
+  event.addStat(supplied);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataPowerCurve.type)).toBe(supplied);
+  expect(event.powerCurve).toBeUndefined();
+  event.powerCurve = supplied;
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.powerCurve).toBe(supplied);
+  event.removeStat(DataPowerCurve.type);
+  second.type = ActivityTypes.MountainBiking;
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.powerCurve?.getValue().find(point => point.duration.getValue() === 5)?.power.getValue()).toBe(300);
 });

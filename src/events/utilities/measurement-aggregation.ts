@@ -1,5 +1,6 @@
 import { createActivitySpeedDerivedStat, eventPaceGroup, eventPaceScope, eventPaceScopeMatches, eventPaceStats, hasInvalidSpeedDerivedSource, isHorizontalSpeedSummary, validHorizontalSpeed, type EventPaceScope } from '../../stats/speed-derived-stats';
 import { effortPaceSummaryUnitTypes, summaryUnitConversion, validSummaryUnitSource } from '../../activities/activity-movement-families';
+import { DataPower } from '../../data/data.power';
 import { DataEffortPace } from '../../data/data.effort-pace';
 import { DataFeeling } from '../../data/data.feeling';
 import { DataRPE } from '../../data/data.rpe';
@@ -26,11 +27,12 @@ import { generatedStatOwnership, isGeneratedStat } from '../../stats/generated-s
 import type { IntegralRounding } from './compensated-sum';
 import { combineIntegrals, durationEstimate, matchesIntegralMean, roundedIntegralMean, type Integral, type NativeMeanIntegral } from './aggregation-integrals';
 import { heartRateRecording, heartRateSummary, nativeHeartRateStream, type HeartRateRecording } from './native-heart-rate';
+import { eligibleEventPowerValue, isEventPowerSummary } from './power-aggregation';
 import { eventAggregationEstimate } from './tss/scoring-duration';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { isNativeStream, hasNativeRecording } from '../../streams/stream-views';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
-import { ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVATION_SUMMARY_POLICIES, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, nativeObservationAggregation, streamSummaryTargets } from './stream-summary-policies';
+import { ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVATION_SUMMARY_POLICIES, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, STREAM_SUMMARY_FAMILY_POLICIES, nativeObservationAggregation, streamSummaryTargets } from './stream-summary-policies';
 
 interface MeanRecordingClock {
   active: readonly RecordingWindow[];
@@ -304,7 +306,7 @@ export function aggregateEventEnvironment(activities: readonly ActivityInterface
 }
 
 function observationSportGroup(activity: ActivityInterface): string | undefined {
-  if (activity.type !== ActivityTypes.Transition) return compatibleActivityMeasurementGroup(activity.type);
+  return compatibleActivityMeasurementGroup(activity.type);
 }
 
 function observationFamily(policy: SummaryPolicy): MeasurementFamily {
@@ -336,8 +338,9 @@ export function aggregateEventRatings(activities: readonly ActivityInterface[]):
 }
 
 function cadenceGroup(activity: ActivityInterface): string | undefined {
-  if (activity.type === ActivityTypes.Transition) return;
   const group = compatibleActivityMeasurementGroup(activity.type);
+
+  if (group === undefined) return;
 
   if (group === ActivityTypeGroups.RunningGroup || group === ActivityTypeGroups.CyclingGroup || group === ActivityTypeGroups.WalkingGroup) return group;
 
@@ -385,10 +388,13 @@ function rateFamily(policy: (typeof RATE_SUMMARY_POLICIES)[number]): Measurement
 /** Single-leg event copies retain field authority and share transition eligibility. */
 export function eligibleEventSummaryStat(activity: ActivityInterface, type: string): boolean {
   if (activity.type !== ActivityTypes.Transition) return true;
+  const parent = summaryUnitConversion(type)?.source ?? type;
 
-  return !EVENT_OBSERVATION_SUMMARY_POLICIES.some(policy => policy.eventObservation === 'sport' && streamSummaryTargets(policy).some(target => target === type || Object.prototype.hasOwnProperty.call(DynamicDataLoader.dataTypeUnitGroups[target] ?? {}, type))) &&
-    !RATE_SUMMARY_POLICIES.some(policy => (policy.avg?.target.type === DataCadenceAvg.type || policy.avg?.target.type === DataStrokeRateAvg.type) &&
-    [...policy.sourceTypes, policy.avg?.target.type, policy.min?.target.type, policy.max?.target.type].includes(type));
+  if (eventPaceScope(parent) !== undefined || isEventPowerSummary(parent)) return false;
+
+  return !STREAM_SUMMARY_FAMILY_POLICIES.some(policy => (policy.eventObservation === 'sport' ||
+    policy.sourceTypes.some(source => [DataPower.type, DataGradeAdjustedSpeed.type, DataCadence.type, DataStrokeRate.type].includes(source))) &&
+    [...policy.sourceTypes, ...streamSummaryTargets(policy)].includes(parent));
 }
 
 export function aggregateEventRates(activities: readonly ActivityInterface[], summaries: ChildSummaryViews) {
@@ -450,7 +456,7 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
 export function singleEventSummaryStat(activity: ActivityInterface, stat: DataInterface): DataInterface | undefined {
   const type = stat.getType();
 
-  if (isHorizontalSpeedSummary(type) && !validHorizontalSpeed(activity.getStat<number>(type)?.getValue())) return;
+  if (!eligibleEventPowerValue(activity, type) || isHorizontalSpeedSummary(type) && !validHorizontalSpeed(activity.getStat<number>(type)?.getValue())) return;
 
   if (!isGeneratedStat(activity, type)) return stat;
   const conversion = summaryUnitConversion(type), parent = conversion?.source ?? type;
@@ -470,7 +476,6 @@ export function singleEventSummaryStat(activity: ActivityInterface, stat: DataIn
 
   if (scope !== undefined && !eventPaceScopeMatches([activity.type], scope)) return;
 
-  if (activity.type === ActivityTypes.Transition && SPEED_SUMMARY_POLICIES.some(policy => policy.sourceTypes.includes(DataGradeAdjustedSpeed.type) && streamSummaryTargets(policy).includes(parent))) return;
   const generatedParent = !conversion || !activity.getStat(parent) || isGeneratedStat(activity, parent);
 
   if (scope !== undefined && generatedParent && hasInvalidSpeedDerivedSource(activity, parent)) return;

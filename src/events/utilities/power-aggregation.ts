@@ -1,9 +1,11 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { ActivityTypes } from '../../activities/activity.types';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
 import { pendingAggregationSupport, pendingRecordingChanges } from '../../activities/activity-editing';
 import { DataPower } from '../../data/data.power';
 import { DataPowerAvg } from '../../data/data.power-avg';
+import { DataPowerMin } from '../../data/data.power-min';
+import { DataPowerMax } from '../../data/data.power-max';
+import { DataPowerCurve, type DataPowerCurvePoint } from '../../data/data.power-curve';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
 import { DataWeight } from '../../data/data.weight';
@@ -16,6 +18,16 @@ import { hasNativeRecording } from '../../streams/stream-views';
 import { compatibleActivityMeasurementGroup } from '../../activities/activity.metric-semantics';
 import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
 import { eventAggregationDuration } from './tss/scoring-duration';
+
+const powerNumericSummaries = [DataPowerAvg.type, DataPowerMin.type, DataPowerMax.type, DataPowerNormalized.type, DataPowerWattsPerKg.type];
+
+export function isEventPowerSummary(type: string): boolean {
+  return powerNumericSummaries.includes(type) || type === DataPowerCurve.type;
+}
+
+export function eligibleEventPowerValue(activity: ActivityInterface, type: string): boolean {
+  return !powerNumericSummaries.includes(type) || nonnegativeStat(activity, type) !== undefined;
+}
 
 function nonnegativeStat(activity: ActivityInterface, type: string): number | undefined {
   const value = activity.getStat<number>(type)?.getValue();
@@ -191,15 +203,27 @@ function normalizedContribution(activity: ActivityInterface, pending: boolean, r
   return windows === null ? null : { value, windows };
 }
 
+interface GroupedPowerLeg { group: string; activity: ActivityInterface }
+
+function groupedPowerLegs(activities: readonly ActivityInterface[]): GroupedPowerLeg[] {
+  return activities.flatMap(activity => {
+    const group = compatibleActivityMeasurementGroup(activity.type);
+
+    return group === undefined ? [] : [{ activity, group }];
+  });
+}
+
 interface LegPower {
   group: string;
+  minimum?: number | null;
+  maximum?: number | null;
   mean?: Integral | null;
   relative?: Integral | null;
   normalized?: NormalizedContribution | null;
 }
 
 /** Keep absent measurements distinct from unresolved evidence or incompatible contributors. */
-function compatibleContributions<T>(legs: readonly LegPower[], read: (leg: LegPower) => T | null | undefined): T[] | null {
+function compatibleContributions<Leg extends { group: string }, T>(legs: readonly Leg[], read: (leg: Leg) => T | null | undefined): T[] | null {
   const groups = new Set<string>(), contributions: T[] = [];
 
   for (const leg of legs) {
@@ -213,6 +237,26 @@ function compatibleContributions<T>(legs: readonly LegPower[], read: (leg: LegPo
   }
 
   return groups.size > 1 ? null : contributions;
+}
+
+/** A reported power summary establishes the leg's power family even when no
+ * curve can be recovered. An absent power family contributes neither. */
+export function compatibleEventPowerCurves(activities: readonly ActivityInterface[]): DataPowerCurvePoint[][] | null {
+  return compatibleContributions(groupedPowerLegs(activities), ({ activity }) => {
+    const points = activity.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)?.getValue();
+
+    return points?.length || powerNumericSummaries.some(type => nonnegativeStat(activity, type) !== undefined) ? points ?? [] : undefined;
+  });
+}
+
+function extremumContribution(activity: ActivityInterface, type: string, pending: boolean): number | null | undefined {
+  const value = nonnegativeStat(activity, type);
+
+  return value !== undefined && pending && isGeneratedStat(activity, type) ? null : value;
+}
+
+function aggregateExtremum(values: number[] | null, select: (left: number, right: number) => number): number | null {
+  return values?.length ? values.reduce((left, right) => select(left, right)) : null;
 }
 
 function aggregateMean(contributions: Integral[] | null): number | null {
@@ -243,9 +287,8 @@ function aggregateNormalized(contributions: NormalizedContribution[] | null): No
 export function aggregateEventPower(activities: readonly ActivityInterface[]) {
   const legs: LegPower[] = [];
 
-  for (const activity of activities) {
-    if (activity.type === ActivityTypes.Transition) continue;
-    const generated = isGeneratedStat(activity, DataPowerAvg.type) || isGeneratedStat(activity, DataPowerNormalized.type) || isGeneratedStat(activity, DataPowerWattsPerKg.type);
+  for (const { activity, group } of groupedPowerLegs(activities)) {
+    const generated = powerNumericSummaries.some(type => isGeneratedStat(activity, type));
     const pending = generated ? pendingAggregationSupport(activity) : { mean: false, normalized: false };
     const proofs = generated ? aggregationEvidenceEntries(calculationEvidence(activity)) : undefined;
 
@@ -263,10 +306,13 @@ export function aggregateEventPower(activities: readonly ActivityInterface[]) {
     const duration = activity.getStat(DataPowerAvg.type) || activity.getStat(DataPowerWattsPerKg.type) ? eventAggregationDuration(activity) : undefined;
     const mean = meanContribution(activity, duration, pending.mean, readHistorical, proofs);
 
-    legs.push({ group: compatibleActivityMeasurementGroup(activity.type), mean, relative: relativeContribution(activity, mean, duration), normalized: normalizedContribution(activity, pending.normalized, readHistorical, proofs) });
+    legs.push({ group, mean, relative: relativeContribution(activity, mean, duration), normalized: normalizedContribution(activity, pending.normalized, readHistorical, proofs),
+      minimum: extremumContribution(activity, DataPowerMin.type, pending.mean), maximum: extremumContribution(activity, DataPowerMax.type, pending.mean) });
   }
 
   return { mean: aggregateMean(compatibleContributions(legs, leg => leg.mean?.denominator === 0 ? undefined : leg.mean)),
     relative: aggregateMean(compatibleContributions(legs, leg => leg.relative?.denominator === 0 ? undefined : leg.relative)),
-    normalized: aggregateNormalized(compatibleContributions(legs, leg => leg.normalized)) };
+    normalized: aggregateNormalized(compatibleContributions(legs, leg => leg.normalized)),
+    minimum: aggregateExtremum(compatibleContributions(legs, leg => leg.minimum), Math.min),
+    maximum: aggregateExtremum(compatibleContributions(legs, leg => leg.maximum), Math.max) };
 }

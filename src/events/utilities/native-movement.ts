@@ -585,7 +585,7 @@ export function restoreGeographicCounterPauses(activity: ActivityInterface,
   });
 }
 
-function speedFromSteps(steps: readonly MovementStep[], sourceId: string, support: NativeTimingEvidence, length: number, projectionEnd: number, sharedEndpoints?: ReadonlySet<number>): Stream {
+function speedFromSteps(steps: readonly MovementStep[], sourceId: string, support: NativeTimingEvidence, sharedEndpoints?: ReadonlySet<number>, projection?: { length: number; end: number }): Stream {
   const discontinuities = steps.flatMap((step, index) => index > 0 && step.breakBefore && steps[index - 1].end === step.start ? [{ start: step.start, end: step.start, sharedEndpoint: sharedEndpoints?.has(step.start) ? true as const : undefined }] : []);
 
   const samples = steps.flatMap((step): NativeSample[] => {
@@ -596,8 +596,91 @@ function speedFromSteps(steps: readonly MovementStep[], sourceId: string, suppor
       evidence: { interval: calculatedMeasurementInterval(step, 'ending') } }] : [];
   });
 
-  return Stream.fromImportedSamples(DataSpeed.type, samples, derivedMovementTiming(support, sourceId, discontinuities),
-    length, undefined, 3, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
+  const timing = derivedMovementTiming(support, sourceId, discontinuities);
+
+  return projection ? Stream.fromImportedSamples(DataSpeed.type, samples, timing, projection.length, undefined, 3, projection.end,
+    projectIntervalSupport(samples, projection.length, projection.end)) : Stream.fromSamples(DataSpeed.type, samples, timing);
+}
+
+function speedFromMovementPath(inputs: ReturnType<typeof nativeMovementInputs>, sources: ReturnType<typeof nativeMovementSources>, policy: GeographicSmoothing,
+  range: RecordingWindow, path: CounterSteps | GeographicMovement, coordinateSupport?: NativeTimingEvidence, projection?: { length: number; end: number }): Stream {
+  const geographic = sources.rate === 'coordinates';
+
+  const sourceId = geographic ? geographicStreamSource(sources.rejected ? GEOGRAPHIC_COUNTER_FALLBACK_SOURCE : GEOGRAPHIC_SPEED_SOURCE, policy) :
+    inputs.geographicDistance ? geographicStreamSource(GEOGRAPHIC_SPEED_SOURCE, policy) : 'calculated:cumulative-distance';
+
+  const support = geographic && coordinateSupport ? coordinateSupport : movementSourceSupport(range, [inputs.distance?.getNativeTimingEvidence()]);
+
+  return speedFromSteps(path.steps, sourceId, support, path.sharedEndpoints, projection);
+}
+
+interface MovementPathNeeds {
+  speed: boolean;
+  distance: boolean;
+  geographicSamples: boolean;
+  sectionStarts?: boolean;
+}
+
+function needsCounterAssessment(activity: ActivityInterface, inputs: ReturnType<typeof nativeMovementInputs>): boolean {
+  return !!(inputs.distance && inputs.latitude && inputs.longitude && !inputs.geographicDistance && !inputs.lengthDerived && !counterMovementSource(activity));
+}
+
+/** Prepare the original path and evidence once. Only generation records
+ * the resulting association or publishes its derived streams. */
+function prepareMovementPaths(activity: ActivityInterface, inputs: ReturnType<typeof nativeMovementInputs>, active: readonly RecordingWindow[], range: RecordingWindow,
+  policy: GeographicSmoothing, needs: MovementPathNeeds) {
+  const { distance, latitude, longitude, lengthDerived } = inputs;
+  const whole = active.length === 1 && active[0].start === range.start && active[0].end === range.end;
+  let counter: CounterSteps | undefined, recordedCoordinates: CoordinateRecording | undefined, raw: GeographicMovement | undefined, rejected: boolean | undefined;
+
+  if (distance && latitude && longitude && needsCounterAssessment(activity, inputs)) {
+    // Assess the uninterrupted original source clock independently of the
+    // currently located timer. A timer edit cannot rehabilitate a bad counter.
+    if (whole && (needs.speed || needs.distance)) counter = cumulativeSteps(distance, active, { captureSectionStarts: needs.sectionStarts, range });
+
+    const assessment = assessCounterGeometry(distance, latitude, longitude, range, {
+      counter, retainSamples: whole && needs.geographicSamples, captureSections: whole && policy !== 'raw'
+    });
+
+    recordedCoordinates = assessment.recording;
+    rejected = assessment.rejected;
+
+    if (whole) raw = assessment.raw;
+  }
+
+  const sources = nativeMovementSources(activity, inputs, rejected);
+
+  if (sources.rate === 'counter' && distance && (needs.speed || needs.distance && !lengthDerived))
+    counter ??= cumulativeSteps(distance, active, { captureSectionStarts: needs.sectionStarts, range });
+
+  const retainSteps = sources.rate === 'coordinates' && (needs.speed || needs.distance);
+  const needGeometry = needs.geographicSamples || retainSteps;
+
+  if (latitude && longitude && needGeometry) {
+    recordedCoordinates ??= coordinateRecording(latitude, longitude);
+    raw ??= geographicMovement(recordedCoordinates, active, { range, retainSteps, retainSamples: needs.geographicSamples, captureSections: policy !== 'raw' });
+  }
+
+  const geometry = raw && needGeometry ? selectedGeometry(raw, policy, retainSteps) : undefined;
+  const coordinateSupport = geometry && recordedCoordinates ? movementSourceSupport(range, [recordedCoordinates.latitudeTiming, recordedCoordinates.longitudeTiming]) : undefined;
+
+  return { sources, counter, geometry, coordinateSupport, rejected };
+}
+
+/** Resolve an omitted derived speed from its surviving original native path
+ * without projecting a compatibility grid or attaching it to the activity. */
+export function nativeOriginalMovementSpeed(activity: ActivityInterface): NativeSpeedRecording | null {
+  const { inputs, retained } = prepareNativeMovement(activity);
+
+  if (inputs.streams.has(DataSpeed.type) || retained.has(DataSpeed.type) || !legacyMovementOriginalAvailable(activity, DataSpeed.type, inputs, retained.has(DataDistance.type))) return null;
+  const active = activeRecordingSegments(activity), range = recordingTimeline(activity), policy = selectedGeographicPolicy(activity);
+  const { sources, counter, geometry, coordinateSupport } = prepareMovementPaths(activity, inputs, active, range, policy, { speed: true, distance: false, geographicSamples: false });
+
+  if (sources.rate === 'counter' && (inputs.lengthDerived || isGeneratedActivityStream(activity, DataDistance.type))) return null;
+
+  const path = sources.rate === 'coordinates' ? geometry : counter;
+
+  return path?.steps.length ? nativeSpeedRecording(activity, active, speedFromMovementPath(inputs, sources, policy, range, path, coordinateSupport)) : null;
 }
 
 /** Generate native distance and ending speed before projection. A recorded
@@ -664,7 +747,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const needDistance = (!types.has(DataDistance.type) || refreshDistance && isGeneratedActivityStream(activity, DataDistance.type)) && !retained.has(DataDistance.type);
   const needGnss = (!types.has(DataGNSSDistance.type) || refreshGnss && isGeneratedActivityStream(activity, DataGNSSDistance.type)) && !retained.has(DataGNSSDistance.type);
   const nativeSpeed = needSpeed && (needDistance || !!recordedDistance);
-  const assess = !!recordedDistance && coordinates && !geographicDistance && !lengthDerived && !counterMovementSource(activity);
+  const assess = needsCounterAssessment(activity, inputs);
 
   if (recordedDistance && !coordinates && !geographicDistance && !lengthDerived && !counterMovementSource(activity)) recordCounterAssessment(activity, false);
 
@@ -673,42 +756,14 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
 
   if (!coordinates && !recordedDistance) return { geography: !!latitude || !!longitude, speed: retainSpeed, distance: null, rateSupported: undefined, retainedTypes: retained };
   const active = activeRecordingSegments(activity), range = recordingTimeline(activity);
-  const whole = active.length === 1 && active[0].start === range.start && active[0].end === range.end;
   const length = compatibilityGridLength(activity.startDate, activity.endDate), projectionEnd = Math.max(range.end + 1, +activity.endDate - +activity.startDate + 1);
-  let counter: CounterSteps | undefined, recordedCoordinates: CoordinateRecording | undefined, raw: GeographicMovement | undefined;
 
-  if (assess && recordedDistance && latitude && longitude) {
-    // Assess the uninterrupted original source clock independently of the
-    // currently located timer. A timer edit cannot rehabilitate a bad counter.
-    if (whole && (nativeSpeed || captureDistance)) counter = cumulativeSteps(recordedDistance, active, { captureSectionStarts, range });
+  const { sources, counter, geometry, coordinateSupport, rejected } = prepareMovementPaths(activity, inputs, active, range, policy,
+    { speed: nativeSpeed, distance: captureDistance, geographicSamples: needDistance || needGnss, sectionStarts: captureSectionStarts });
 
-    const assessment = assessCounterGeometry(recordedDistance, latitude, longitude, range, {
-      counter, retainSamples: whole && (needDistance || needGnss), captureSections: whole && policy !== 'raw'
-    });
-
-    recordedCoordinates = assessment.recording;
-
-    if (whole) raw = assessment.raw;
-    recordCounterAssessment(activity, assessment.rejected);
-  }
-
-  const sources = nativeMovementSources(activity, inputs);
-
-  if (sources.rate === 'counter' && recordedDistance && (nativeSpeed || captureDistance && !lengthDerived))
-    counter ??= cumulativeSteps(recordedDistance, active, { captureSectionStarts, range });
+  if (rejected !== undefined) recordCounterAssessment(activity, rejected);
 
   const useGeography = sources.rate === 'coordinates';
-  const needGeographicSpeed = nativeSpeed && useGeography;
-  const needGeographicDistance = captureDistance && useGeography;
-  const retainSteps = needGeographicSpeed || needGeographicDistance;
-
-  if (latitude && longitude && (needDistance || needGnss || retainSteps)) {
-    recordedCoordinates ??= coordinateRecording(latitude, longitude);
-    raw ??= geographicMovement(recordedCoordinates, active, { range, retainSteps, retainSamples: needDistance || needGnss, captureSections: policy !== 'raw' });
-  }
-
-  const geometry = raw && (needDistance || needGnss || retainSteps) ? selectedGeometry(raw, policy, retainSteps) : undefined;
-  const coordinateSupport = geometry && recordedCoordinates ? movementSourceSupport(range, [recordedCoordinates.latitudeTiming, recordedCoordinates.longitudeTiming]) : undefined;
   const outputs: string[] = [];
 
   if (refreshDistance) retireGeneratedMovementOutputs(activity, DataDistance.type);
@@ -736,17 +791,13 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   let rateSupported: boolean | undefined;
 
   if (nativeSpeed && (useGeography ? coordinates : recordedDistance)) {
-    const steps = useGeography ? geometry?.steps ?? [] : counter?.steps ?? [];
-    rateSupported = steps.length > 0;
+    const path = useGeography ? geometry : counter;
+    rateSupported = !!path?.steps.length;
 
     if (refreshSpeed || !rateSupported) retireGeneratedMovementOutputs(activity, DataSpeed.type);
 
-    const sourceId = useGeography ? geographicStreamSource(sources.rejected ? GEOGRAPHIC_COUNTER_FALLBACK_SOURCE : GEOGRAPHIC_SPEED_SOURCE, policy) :
-      geographicDistance ? geographicStreamSource(GEOGRAPHIC_SPEED_SOURCE, policy) : 'calculated:cumulative-distance';
-
-    if (steps.length) {
-      const support = useGeography && coordinateSupport ? coordinateSupport : movementSourceSupport(range, [recordedDistance?.getNativeTimingEvidence()]);
-      const speed = speedFromSteps(steps, sourceId, support, length, projectionEnd, useGeography ? geometry?.sharedEndpoints : counter?.sharedEndpoints);
+    if (path?.steps.length) {
+      const speed = speedFromMovementPath(inputs, sources, policy, range, path, coordinateSupport, { length, end: projectionEnd });
 
       activity.addStream(speed);
 

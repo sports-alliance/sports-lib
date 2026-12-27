@@ -29,9 +29,7 @@ export interface NativeSpeedRecording {
 
 /** Recorded horizontal speed uses shared native point support. Calculated
  * movement and pool lengths preserve their explicit interval ownership. */
-export function nativeSpeedRecording(activity: ActivityInterface, active?: readonly RecordingWindow[]): NativeSpeedRecording | null {
-  const stream = activity.getAllStreams().find(item => item.type === DataSpeed.type);
-
+export function nativeSpeedRecording(activity: ActivityInterface, active?: readonly RecordingWindow[], stream = activity.getAllStreams().find(item => item.type === DataSpeed.type)): NativeSpeedRecording | null {
   if (!stream || !isNativeStream(stream) || !hasNativeRecording(stream)) return null;
   const timing = nativeMeasurementTiming(activity, stream, active, validHorizontalSpeed);
 
@@ -48,11 +46,11 @@ export function nativeSpeedSummary(speed: NativeSpeedRecording, range = speed.bo
 
 /** Resolve the same complete lap or recorded-speed support for generation
  * and a read-only event pause. A supplied prepared recording avoids replay. */
-export function supportedActivityMovingTime(activity: ActivityInterface, timer: number, speed?: NativeSpeedRecording | null, laps?: LapMovingSummary | null): (LapMovingSummary & { method?: ReturnType<typeof lapMovingMethod> }) | null {
+export function supportedActivityMovingTime(activity: ActivityInterface, timer: number, speed?: NativeSpeedRecording | null, laps?: LapMovingSummary | null, readOriginalSpeed?: () => NativeSpeedRecording | null): (LapMovingSummary & { method?: ReturnType<typeof lapMovingMethod> }) | null {
   const lapSummary = laps === undefined ? lapMovingSummary(activity, timer) : laps;
 
   if (lapSummary) return Number.isFinite(lapSummary.seconds) && lapSummary.seconds <= timer ? { ...lapSummary, method: lapMovingMethod(lapSummary) } : null;
-  const recording = speed === undefined ? nativeSpeedRecording(activity) : speed;
+  const recording = speed === undefined ? nativeSpeedRecording(activity) ?? readOriginalSpeed?.() ?? null : speed;
 
   // Activity generation fills eligible missing lap summaries before resolving
   // the activity total. Predict that same complete aggregate in an event read.

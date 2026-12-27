@@ -951,3 +951,57 @@ it.each([undefined, 0, 2.25])('resolves transferred pause from final movement wh
     expect(result.getStat(DataPause.type)?.getValue()).toBe(supplied ?? 22);
   }
 });
+
+it.each([
+  ['Distance', 'raw'], ['coordinates', 'raw'], ['coordinates', 0.05], ['coordinates', 0.10]
+] as const)('resolves withdrawn mixed-lap movement from retained %s (%s)', (kind, policy) => {
+  const donor = activity(0, 32000);
+  donor.parseOptions = new ActivityParsingOptions({ generateUnitStreams: false, streams: { smooth: { geographicSmoothing: policy } } });
+  const rows = Array.from({ length: 33 }, (_, second) => ({ time: second * 1000, value: Math.min(second, 23) * 3 }));
+  const originals = kind === 'Distance' ? ['Distance'] : ['Latitude', 'Longitude'];
+
+  if (kind === 'Distance') donor.addStream(Stream.fromSamples(kind, rows));
+  else {
+    donor.addStream(Stream.fromSamples('Latitude', rows.map(row => ({ time: row.time, value: 0 }))));
+    donor.addStream(Stream.fromSamples('Longitude', rows.map(row => ({ time: row.time, value: row.value * 180 / (Math.PI * 6378137) }))));
+  }
+
+  donor.setAllEvents([new DataStopEvent(12), new DataStartEvent(14)]);
+  donor.addStat(new DataTimerTime(30));
+  donor.addStat(new DataDuration(32));
+  const first = new Lap(new Date(0), new Date(16000), 1, LapTypes.Manual), second = new Lap(new Date(16000), donor.endDate, 2, LapTypes.Manual);
+  second.addStat(new DataMovingTime(0.75));
+  donor.addLap(first);
+  donor.addLap(second);
+  donor.recalculate();
+  expect(donor.toJSON().recording?.calculationState?.movingTimeSource).toBe('recording-laps');
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes: originals } });
+  const pair = (child: ActivityInterface | Event) => [child.getStat(DataMovingTime.type)?.getValue(), child.getStat(DataPause.type)?.getValue()];
+  const selected = EventImporterJSON.getActivityFromJSON(donor.toJSON(), options);
+  const reopened = EventImporterJSON.getActivityFromJSON(selected.toJSON(), options);
+
+  for (const result of [selected, reopened]) {
+    if (!(result instanceof Activity)) throw new Error('Expected native activity');
+    expect(result.hasStreamData('Speed')).toBe(false);
+    result.getLaps()[1].removeStat(DataMovingTime.type);
+    const saved = result.toJSON(), applied = result.clone();
+    applied.recalculate();
+    expect(applied.getStat<number>(DataMovingTime.type)?.getValue()).toBeGreaterThan(0);
+    const expected = pair(applied);
+    const event = new Event('Synthetic', result.startDate, result.endDate, FileType.FIT);
+    event.addActivity(result);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(pair(event)).toEqual(expected);
+    expect(ActivityUtilities.getSummaryStatsForActivities([result]).filter(stat => [DataMovingTime.type, DataPause.type].includes(stat.getType())).map(stat => stat.getValue()).sort()).toEqual(expected.slice().sort());
+    const receiver = activity(0, 32000);
+    receiver.parseOptions = new ActivityParsingOptions({ generateUnitStreams: false, streams: { smooth: { geographicSmoothing: policy } } });
+    receiver.transferStreamsFrom(result);
+    expect(pair(receiver)).toEqual(expected);
+    expect(result.toJSON()).toEqual(saved);
+    const narrow = EventImporterJSON.getActivityFromJSON(receiver.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } }));
+    const onward = activity(0, 32000);
+    onward.parseOptions = receiver.parseOptions;
+    onward.transferStreamsFrom(narrow);
+    expect(pair(onward)).toEqual(expected);
+  }
+});

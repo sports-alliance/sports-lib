@@ -22,7 +22,8 @@ import { decimalNumber } from './aggregation-integrals';
 import { defaultTimerSeconds, elapsedDateStatTypes, generatedActivityPause, hasResolvedTimingReconstruction, timingReconstructionToJSON } from './tss/scoring-duration';
 import { fileActiveDuration } from './tss/tss-evaluation';
 import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
-import { supportedActivityMovingTime } from './native-speed';
+import { supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
+import { nativeOriginalMovementSpeed } from './native-movement';
 
 export interface ExactWindow { start: ExactDecimal; end: ExactDecimal }
 
@@ -192,7 +193,10 @@ function pauseMovingTime(activity: ActivityInterface, support: PendingClock, sto
 
   if (pendingLaps) return null;
 
-  const lapSpeedAvailable = attached && hasLaps ? activity.getAllStreams().some(stream => stream.type === DataSpeed.type) : undefined;
+  const hasSpeed = activity.getAllStreams().some(stream => stream.type === DataSpeed.type);
+  let originalSpeed: { recording: NativeSpeedRecording | null } | undefined;
+  const readOriginalSpeed = () => (originalSpeed ??= { recording: nativeOriginalMovementSpeed(activity) }).recording;
+  const lapSpeedAvailable = attached && hasLaps ? hasSpeed || !!(validTimer && !support.mean && readOriginalSpeed()) : undefined;
 
   if (stored !== undefined && validTimer && stored <= timer && !attached?.formerlyAttached && !lapSpeedAvailable) {
     return support.mean && method !== 'laps' ? null : stored;
@@ -201,7 +205,6 @@ function pauseMovingTime(activity: ActivityInterface, support: PendingClock, sto
   const laps = attached ? attached.summary : validTimer && hasLaps ? lapMovingSummary(activity, timer) : null;
 
   if (laps?.independent) return laps.seconds;
-  const hasSpeed = lapSpeedAvailable ?? activity.getAllStreams().some(stream => stream.type === DataSpeed.type);
 
   const detachedSpeed = !hasSpeed && (retainsMovementOutput(activity, DataSpeed.type) || isGeneratedStat(activity, DataSpeedAvg.type) &&
     currentGeneratedAggregation(activity, DataSpeedAvg.type, aggregationEvidenceEntries(calculationEvidence(activity)))?.weighting === 'measurement-integral');
@@ -210,10 +213,8 @@ function pauseMovingTime(activity: ActivityInterface, support: PendingClock, sto
 
   if (!validTimer || support.mean) return needsSupport ? null : undefined;
 
-  if (method === 'recording-laps' && !hasSpeed) return null;
-
-  if (!hasSpeed && !hasLaps) return detachedSpeed ? null : undefined;
-  const resolved = supportedActivityMovingTime(activity, timer, undefined, laps);
+  if (!needsSupport) return;
+  const resolved = supportedActivityMovingTime(activity, timer, undefined, laps, readOriginalSpeed);
 
   return resolved ? resolved.seconds : detachedSpeed || method === 'recording-laps' ? null : undefined;
 }

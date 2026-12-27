@@ -23,6 +23,7 @@ import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
 import { DataHeartRateMin } from '../../data/data.heart-rate-min';
 import { DataHeartRateMax } from '../../data/data.heart-rate-max';
 import { generatedStatOwnership, isGeneratedStat } from '../../stats/generated-stat-ownership';
+import type { IntegralRounding } from './compensated-sum';
 import { combineIntegrals, durationEstimate, matchesIntegralMean, roundedIntegralMean, type Integral, type NativeMeanIntegral } from './aggregation-integrals';
 import { heartRateRecording, heartRateSummary, nativeHeartRateStream, type HeartRateRecording } from './native-heart-rate';
 import { eventAggregationEstimate } from './tss/scoring-duration';
@@ -41,7 +42,7 @@ interface MeasurementFamily {
   mean: string;
   minimum?: string;
   maximum?: string;
-  rounded: boolean;
+  rounding?: IntegralRounding;
   meanEligible?: (value: number) => boolean;
   minimumEligible?: (value: number) => boolean;
   maximumEligible?: (value: number) => boolean;
@@ -151,16 +152,16 @@ function contribution(activity: ActivityInterface, policy: MeasurementFamily, fi
     if (proof) {
       const integral = { numerator: proof.numerator!, denominator: proof.denominator!, exact: proof.exact };
 
-      return matchesIntegralMean(integral, value, policy.rounded) ? { integral, weighting: proof.weighting } : null;
+      return matchesIntegralMean(integral, value, policy.rounding === 'nearest') ? { integral, weighting: proof.weighting } : null;
     }
 
     const historical = policy.read(activity, family);
 
-    if (historical !== undefined) return historical && matchesIntegralMean(historical.integral, value, policy.rounded) ? historical : null;
+    if (historical !== undefined) return historical && matchesIntegralMean(historical.integral, value, policy.rounding === 'nearest') ? historical : null;
   }
 
   if (!eligible) return;
-  const integral = durationEstimate(value, estimate?.seconds, policy.rounded);
+  const integral = durationEstimate(value, estimate?.seconds, policy.rounding !== undefined);
 
   return integral && estimate ? { integral, weighting: estimate.weighting } : null;
 }
@@ -235,7 +236,7 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
     let mean: number | null = null;
 
     if (!result.unresolved && result.meanGroups.size <= 1) {
-      if (policy.rounded) mean = roundedIntegralMean(contributions);
+      if (policy.rounding) mean = roundedIntegralMean(contributions, policy.rounding);
       else {
         const integral = combineIntegrals(contributions);
 
@@ -269,7 +270,7 @@ function materializeMeasurementStats(policy: SummaryPolicy, summary: Measurement
 
 function heartRateFamily(): MeasurementFamily {
   return {
-    mean: DataHeartRateAvg.type, minimum: DataHeartRateMin.type, maximum: DataHeartRateMax.type, rounded: true, acceptRoundedZero: true, pendingSupport: 'heartRate',
+    mean: DataHeartRateAvg.type, minimum: DataHeartRateMin.type, maximum: DataHeartRateMax.type, rounding: 'nearest', acceptRoundedZero: true, pendingSupport: 'heartRate',
     meanEligible: value => value > 0, minimumEligible: value => value > 0, maximumEligible: value => value > 0,
     read: (activity, _source, clock) => {
       if (!nativeHeartRateStream(activity)) return;
@@ -287,7 +288,7 @@ export function aggregateEventHeartRate(activities: readonly ActivityInterface[]
 function environmentalFamily(policy: (typeof ENVIRONMENTAL_SUMMARY_POLICIES)[number]): MeasurementFamily {
   const source = policy.sourceTypes[0];
 
-  return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type, rounded: false, pendingSupport: 'observations',
+  return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type, pendingSupport: 'observations',
     read: (activity, _source, clock) => {
       const stream = measurementStream(activity, source);
 
@@ -310,7 +311,7 @@ function observationFamily(policy: SummaryPolicy): MeasurementFamily {
   const source = policy.sourceTypes[0];
 
   return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type,
-    rounded: false, pendingSupport: 'points', preferCounts: true, infiniteMaximum: source === DataEffortPace.type, group: policy.eventObservation === 'sport' ? observationSportGroup : undefined,
+    pendingSupport: 'points', preferCounts: true, infiniteMaximum: source === DataEffortPace.type, group: policy.eventObservation === 'sport' ? observationSportGroup : undefined,
     read: (activity, _source, clock) => {
       const stream = measurementStream(activity, source, true);
 
@@ -328,9 +329,9 @@ export function aggregateEventObservations(activities: readonly ActivityInterfac
 /** Reported ratings are estimated by the same leg timer, with one final ceiling. */
 export function aggregateEventRatings(activities: readonly ActivityInterface[]): DataInterface[] {
   return [DataFeeling, DataRPE].flatMap(target => {
-    const { mean } = aggregateEventMeasurement(activities, { mean: target.type, rounded: false, pendingSupport: 'observations', read: () => undefined });
+    const { mean } = aggregateEventMeasurement(activities, { mean: target.type, rounding: 'ceiling', pendingSupport: 'observations', read: () => undefined });
 
-    return mean === null ? [] : [new target(Math.ceil(mean))];
+    return mean === null ? [] : [new target(mean)];
   });
 }
 
@@ -359,7 +360,7 @@ function rateFamily(policy: (typeof RATE_SUMMARY_POLICIES)[number]): Measurement
   const mean = policy.avg!.target.type;
   const group = mean === DataCadenceAvg.type ? cadenceGroup : mean === DataStrokeRateAvg.type ? strokeGroup : undefined;
 
-  return { mean, minimum: policy.min!.target.type, maximum: policy.max!.target.type, rounded: policy.avg?.transform === Math.round,
+  return { mean, minimum: policy.min!.target.type, maximum: policy.max!.target.type, rounding: policy.avg?.transform === Math.round ? 'nearest' : undefined,
     meanEligible: policy.avg?.isValueValid, minimumEligible: policy.min?.isValueValid, maximumEligible: policy.max?.isValueValid,
     acceptRoundedZero: true, pendingSupport: 'mean', group,
     read: (activity, sourceFamily, clock, prepared) => {
@@ -397,7 +398,7 @@ export function aggregateEventRates(activities: readonly ActivityInterface[], su
 function speedFamily(policy: SummaryPolicy): MeasurementFamily {
   const source = policy.sourceTypes[0];
 
-  return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type, rounded: false, pendingSupport: 'mean',
+  return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type, pendingSupport: 'mean',
     meanEligible: validHorizontalSpeed, minimumEligible: validHorizontalSpeed, maximumEligible: validHorizontalSpeed,
     read: (activity, _source, clock) => {
       const stream = measurementStream(activity, source);
@@ -436,7 +437,7 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
     const revision = stream.getRecordingRevision();
     const integral = changed.has(source) ? null : policy.read(activity, family, clock, clock ? undefined : prepared);
 
-    const stored = integral && matchesIntegralMean(integral.integral, value, policy.rounded) ? recordMeanEvidence(activity, family, source, revision, integral, clock?.bounds) :
+    const stored = integral && matchesIntegralMean(integral.integral, value, policy.rounding === 'nearest') ? recordMeanEvidence(activity, family, source, revision, integral, clock?.bounds) :
       storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
         weighting: integral?.weighting ?? (policy.preferCounts ? 'sample-count' : 'measurement-integral'), numerator: null, denominator: null, recordings: [{ type: source, revision }] }, clock?.bounds);
 

@@ -57,11 +57,21 @@ function exactRoundedMean(visit: VisitExactWeights): number {
   return roundedExactRatio(total, weight);
 }
 
-/** Round a ratio of exact decimal terms with Math.round's tie direction. */
-export function roundedExactRatio(total: ExactDecimal, weight: ExactDecimal): number {
+export type IntegralRounding = 'nearest' | 'ceiling';
+
+/** Round a ratio of exact decimal terms with Math.round's tie direction or Math.ceil. */
+export function roundedExactRatio(total: ExactDecimal, weight: ExactDecimal, rounding: IntegralRounding = 'nearest'): number {
   const zero = BigInt(0), one = BigInt(1), two = BigInt(2);
   const scale = Math.max(total.scale, weight.scale);
   const numerator = scaledExactDecimal(total, scale), denominator = scaledExactDecimal(weight, scale);
+
+  if (rounding === 'ceiling') {
+    const quotient = numerator / denominator;
+    const result = numerator > zero && numerator % denominator !== zero ? quotient + one : quotient;
+
+    return result === zero && numerator < zero ? -0 : Number(result);
+  }
+
   const rounded = numerator * two + denominator, divisor = denominator * two;
   const quotient = rounded / divisor;
   const result = rounded < zero && rounded % divisor !== zero ? quotient - one : quotient;

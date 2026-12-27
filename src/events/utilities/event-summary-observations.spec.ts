@@ -8,6 +8,7 @@ import { DataAirPowerMax } from '../../data/data.air-power-max';
 import { DataEffortPaceAvg, DataEffortPaceAvgMinutesPerMile } from '../../data/data.effort-pace-avg';
 import { DataEffortPaceMin } from '../../data/data.effort-pace-min';
 import { DataEffortPaceMax } from '../../data/data.effort-pace-max';
+import { DataFeeling } from '../../data/data.feeling';
 import { DataRPE } from '../../data/data.rpe';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
@@ -145,4 +146,35 @@ it('uses valid leg timers to ceil reported ratings only after combining the term
   second.addStat(new DataTimerTime(9));
   third.addStat(new DataTimerTime(2));
   expect(eventFor([first, second, third]).getStat(DataRPE.type)?.getValue()).toBe(3);
+});
+
+
+it.each([
+  [[1, 5], [10.0003, 10.0003], 3],
+  [[1, 5], [10.0003, 10.000300000000003], 4],
+  [[1, 5], [10.000300000000003, 10.0003], 3],
+  [[1, 4, 5], [2.0006, 1.0002, 1.5005], 3],
+  [[1, 4, 5], [2.0006, 1.000200000000001, 1.5005], 4],
+  [[-5, -1], [10.0003, 10.0003], -3],
+  [[0, 0], [10.0003, 10.000300000000003], 0]
+] as const)('ceilings of reported ratings %j using exact timers %j are %s', (ratings, seconds, expected) => {
+  const activities = ratings.map((rating, index) => {
+    const activity = new Activity(new Date(index * 20000), new Date((index + 1) * 20000), ActivityTypes.Running, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(seconds[index]));
+    activity.addStat(new DataFeeling(rating));
+    activity.addStat(new DataRPE(rating));
+
+    return activity;
+  });
+
+  for (const legs of [activities, [...activities].reverse()]) {
+    const event = eventFor(legs);
+    const restored = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+    for (const candidate of [event, restored]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataFeeling.type)?.getValue()).toBe(expected);
+      expect(candidate.getStat(DataRPE.type)?.getValue()).toBe(expected);
+    }
+  }
 });

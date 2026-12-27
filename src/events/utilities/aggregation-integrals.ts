@@ -1,7 +1,7 @@
 import type { NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
 import { addExact, compareExactDecimals, exactDecimal, millisecondsFromSeconds, scaledExactDecimal, type ExactDecimal } from '../../streams/recording-clock';
 import { requireJSONRecord } from '../../streams/recording-json';
-import { CompensatedSum, exactWeightedTerms, multiplyExact, roundedExactRatio, type VisitExactWeights, type WeightedMean } from './compensated-sum';
+import { CompensatedSum, exactWeightedTerms, multiplyExact, roundedExactRatio, type IntegralRounding, type VisitExactWeights, type WeightedMean } from './compensated-sum';
 
 type ExactIntegral = NonNullable<NativeAggregationEvidence['exact']>;
 
@@ -113,7 +113,7 @@ export function combineIntegrals(contributions: Integral[]): Integral | null {
 }
 
 /** Round the combined rational quotient once, after pooling the actual terms. */
-export function roundedIntegralMean(contributions: readonly Integral[]): number | null {
+export function roundedIntegralMean(contributions: readonly Integral[], rounding: IntegralRounding = 'nearest'): number | null {
   let numerator: ExactDecimal = { coefficient: BigInt(0), scale: 0 }, denominator = numerator;
 
   for (const contribution of contributions) {
@@ -124,7 +124,7 @@ export function roundedIntegralMean(contributions: readonly Integral[]): number 
     denominator = addExact(denominator, terms.denominator);
   }
 
-  return denominator.coefficient > BigInt(0) ? roundedExactRatio(numerator, denominator) : null;
+  return denominator.coefficient > BigInt(0) ? roundedExactRatio(numerator, denominator, rounding) : null;
 }
 
 /** Compare a saved mean with the actual represented integral. */

@@ -443,6 +443,42 @@ it.each([
   }
 });
 
+it.each([{ values: [0, 100, 0] }, { values: [0, 100, 0, 50, 50] }, { values: [0, -100, 0, -50, -50] }])('preserves a retained raw height mean after a sibling extremum switches profile $values', ({ values }) => {
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, streams: { smooth: { altitudeSmooth: false } } });
+
+  const height = () => {
+    const activity = new Activity(new Date(0), new Date(6000), ActivityTypes.Running, new Creator('Synthetic'), options);
+    activity.addStat(new DataTimerTime(6));
+    activity.addStream(Stream.fromSamples('Altitude', values.map((value, index) => ({ time: index * 1000, value }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const first = height(), second = height();
+  const extremum = values[1] < 0 ? DataAltitudeMin.type : DataAltitudeMax.type;
+  const mean = values.reduce((total, value) => total + value, 0) / values.length;
+  const originalExtremum = first.getStat<number>(extremum)?.getValue();
+  first.parseOptions = new ActivityParsingOptions({ generateUnitStreams: false, streams: { smooth: { altitudeSmooth: true, grade: false, gradeSmooth: false } } });
+  first.removeStat(extremum);
+  first.recalculate();
+  const refreshedExtremum = first.getStat<number>(extremum)?.getValue();
+
+  expect(first.getStat(DataAltitudeAvg.type)?.getValue()).toBe(mean);
+  expect(refreshedExtremum).not.toBe(originalExtremum);
+  expect(isGeneratedStat(first, extremum)).toBe(true);
+  const original = eventFor([first, second]), selected = EventImporterJSON.getEventFromJSON(original.toJSON(), selection);
+  const saved = selected.toJSON();
+  const historical = { ...saved, observationOverlaps: saved.observationOverlaps?.map(proof => ({ ...proof, associationFingerprint: undefined })) };
+
+  for (const candidate of [original, selected, EventImporterJSON.getEventFromJSON(saved), EventImporterJSON.getEventFromJSON(saved, selection), EventImporterJSON.getEventFromJSON(historical)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataAltitudeAvg.type)?.getValue()).toBe(mean);
+    expect(candidate.getActivities()[0].getStat(extremum)?.getValue()).toBe(refreshedExtremum);
+    expect(candidate.getActivities()[1].getStat(extremum)?.getValue()).toBe(originalExtremum);
+  }
+});
+
 it('preserves a valid larger coincident multiset when only its originals were omitted', () => {
   const first = leg(0), second = leg(0), third = leg(0);
 

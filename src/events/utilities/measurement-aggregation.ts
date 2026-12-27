@@ -614,10 +614,13 @@ function altitudeFamily(): MeasurementFamily {
   } };
 }
 
-/** Use only the extrema generated for the same eligible observation family.
- * Independent extrema cannot constrain a detached measurement's roundoff. */
-function observationExtrema(activity: ActivityInterface, policy: SummaryPolicy): EventObservationMember['extrema'] {
-  if (!policy.min || !policy.max || policy.min.isValueValid !== policy.avg?.isValueValid || policy.max.isValueValid !== policy.avg?.isValueValid) return;
+/** A detached mean can borrow generated extrema only when the registry and
+ * actual retained recording establish one common source and eligibility. A
+ * family with competing profiles can retain a mean while separately refreshing
+ * an extremum from another profile. Its missing originals cannot prove a range. */
+function observationExtrema(activity: ActivityInterface, policy: SummaryPolicy, recordings?: readonly EvidenceRecordingRevision[]): EventObservationMember['extrema'] {
+  if (policy.sourceTypes.length !== 1 || recordings?.length !== 1 || recordings[0].type !== policy.sourceTypes[0] ||
+    !policy.min || !policy.max || policy.min.isValueValid !== policy.avg?.isValueValid || policy.max.isValueValid !== policy.avg?.isValueValid) return;
   const minimum = measurementField(activity, policy.min.target.type), maximum = measurementField(activity, policy.max.target.type);
 
   if (minimum?.generated && maximum?.generated && minimum.value <= maximum.value) return { minimum: minimum.value, maximum: maximum.value };
@@ -686,7 +689,7 @@ function observationMember(policy: MeasurementFamily, item: CountedMeasurement):
     }
   }
 
-  extrema ??= observationExtrema(activity, policy.observationPolicy ?? ALTITUDE_SUMMARY_POLICY);
+  extrema ??= observationExtrema(activity, policy.observationPolicy ?? ALTITUDE_SUMMARY_POLICY, recordings);
 
   return { activity, integral, owner: activity.getStat(field.source) || undefined, origin, recording: bounds, observedBounds, extrema, basis: hash.digest('observation-basis-v1'),
     support: [...coverage, ...endpoints.map(time => ({ start: time, end: time }))],

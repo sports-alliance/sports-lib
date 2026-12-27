@@ -14,6 +14,7 @@ import { validUnitConversionParent } from '../../../utilities/activity-unit-stre
 import { DataAltitudeSmooth } from '../../../../data/data.altitude-smooth';
 import { DataGradeSmooth } from '../../../../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../../../../data/data.grade-adjusted-speed';
+import { secondsFromMilliseconds } from '../../../../streams/recording-clock';
 import { nativeProjectionLength } from '../../../../streams/stream-internal';
 import { MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONArray, requireJSONIndex, requireJSONRecord, validateClosingDisplayJSON } from '../../../../streams/recording-json';
 
@@ -204,6 +205,16 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
 
         validateAppliedDateWindow(pendingBounds);
       }
+    }
+
+    const scoreDuration = recording.calculationState.pendingScoringDuration;
+
+    if (scoreDuration !== undefined) {
+      requireJSONRecord(scoreDuration);
+
+      if (!stale || !Number.isFinite(scoreDuration.seconds) || scoreDuration.seconds <= 0 ||
+        scoreDuration.nativeMs !== undefined && (!Number.isFinite(scoreDuration.nativeMs) || scoreDuration.nativeMs <= 0 || secondsFromMilliseconds(scoreDuration.nativeMs) !== scoreDuration.seconds) ||
+        scoreDuration.independentlyStale !== undefined && scoreDuration.independentlyStale !== true) throw new RangeError('Invalid native pending scoring duration');
     }
 
     validateNativeTypeList(changed);

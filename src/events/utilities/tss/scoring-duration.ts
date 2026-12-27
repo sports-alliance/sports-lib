@@ -11,7 +11,7 @@ import { TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS } from '../../../duration/timi
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../../activities/active-recording-timeline';
 import { recordingTimeline, type AppliedRecordingWindow } from '../../../activities/activity-recording-timeline';
 import type { RecordingWindow } from '../../../streams/recording-transform';
-import { secondsFromMilliseconds, shiftRecordingTime } from '../../../streams/recording-clock';
+import { compareProducts, secondsFromMilliseconds, shiftRecordingTime } from '../../../streams/recording-clock';
 import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, markGeneratedStat, removeGeneratedStat } from '../../../stats/generated-stat-ownership';
 import { fileActiveDuration } from './tss-evaluation';
 
@@ -312,7 +312,8 @@ function nativeElapsedMilliseconds(activity: ActivityInterface): number {
 }
 
 function resolveScoringTime(activity: ActivityInterface, activeMs?: number, elapsedMs?: number): ScoringDuration {
-  const reconstructed = reconstructedActiveDuration(activity, activeMs);
+  const nativeActiveMs = activeMs ?? (hasResolvedTimingReconstruction(activity) ? activeRecordingDurationMs(activeRecordingSegments(activity)) : undefined);
+  const reconstructed = reconstructedActiveDuration(activity, nativeActiveMs);
   const sourceActive = reconstructed ?? fileActiveDuration.get(activity);
 
   if (sourceActive === null) return { seconds: 0 };
@@ -320,7 +321,7 @@ function resolveScoringTime(activity: ActivityInterface, activeMs?: number, elap
 
   if (independent !== undefined) return { seconds: independent ?? 0 };
 
-  if (reconstructed !== undefined) return { seconds: reconstructed, nativeMs: activeMs };
+  if (reconstructed !== undefined) return { seconds: reconstructed, nativeMs: nativeActiveMs };
 
   if (!Number.isFinite(+activity.startDate) || !Number.isFinite(+activity.endDate) || +activity.endDate < +activity.startDate) return { seconds: 0 };
   const nativeMs = elapsedMs ?? nativeElapsedMilliseconds(activity);
@@ -336,17 +337,15 @@ export function resolvedScoringDuration(activity: ActivityInterface): number {
 
 /** Comparisons additionally retain the native active or elapsed origin. A
  * caller supplying T already established its located native support. */
-export function resolvedScoringTiming(activity: ActivityInterface, activeMs: number): ScoringDuration {
-  return resolveScoringTime(activity, activeMs);
+export function resolvedScoringTiming(activity: ActivityInterface, activeMs?: number, elapsedMs?: number): ScoringDuration {
+  return resolveScoringTime(activity, activeMs, elapsedMs);
 }
 
 
-/** An elapsed-only clock edit can alter scoring time even when the located
- * active sections did not change. Resolve both windows with the same authority. */
-export function elapsedScoringDurationChanged(activity: ActivityInterface, before: RecordingWindow, after: RecordingWindow): boolean {
-  const activeMs = hasResolvedTimingReconstruction(activity) ? activeRecordingDurationMs(activeRecordingSegments(activity)) : undefined;
-  const prior = resolveScoringTime(activity, activeMs, shiftRecordingTime(before.end, -before.start));
-  const current = resolveScoringTime(activity, activeMs, shiftRecordingTime(after.end, -after.start));
+/** Compare the represented scoring duration in the same units used for coverage. */
+export function sameScoringDuration(left: ScoringDuration, right: ScoringDuration): boolean {
+  if (left.seconds !== right.seconds) return false;
 
-  return prior.seconds !== current.seconds || prior.nativeMs !== current.nativeMs;
+  return left.nativeMs === right.nativeMs || compareProducts(left.nativeMs ?? left.seconds, left.nativeMs === undefined ? 1000 : 1,
+    right.nativeMs ?? right.seconds, right.nativeMs === undefined ? 1000 : 1) === 0;
 }

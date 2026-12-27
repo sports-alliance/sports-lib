@@ -59,7 +59,7 @@ import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataTimerTime } from '../data/data.timer-time';
 import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/tss-eligibility';
-import { elapsedScoringDurationChanged, refreshGeneratedElapsedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
+import { refreshGeneratedElapsedTiming, refreshReconstructedTiming, resolvedScoringTiming, sameScoringDuration, TIMING_STAT_TYPES, type ScoringDuration } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, retireCalculationAggregations, storeGeneratedAggregation, storeConfirmedPaceExclusions, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
@@ -128,6 +128,7 @@ interface ActivityState {
   strokeRateUnresolvedInputs?: readonly string[];
   appliedPaceFallbacks?: boolean;
   observedPaceThreshold?: number | null;
+  appliedScoringDuration?: ScoringDuration;
 }
 
 const states = sharedWeakMap<ActivityInterface, ActivityState>('activity-calculation-state');
@@ -528,7 +529,7 @@ export function pendingLapRecordingBounds(activity: ActivityInterface, lap: LapI
 export function hasStaleCalculations(activity: ActivityInterface): boolean {
   const owner = states.get(activity);
 
-  return staleCalculationState(activity, owner) || pendingTimerSupport(activity, owner) !== undefined ||
+  return staleCalculationState(activity, owner) || pendingTimerSupport(activity, owner) !== undefined || hasPendingScoringDuration(activity) ||
     activity.getLaps().some(lap => pendingLapRecordingBounds(activity, lap) !== undefined);
 }
 
@@ -588,7 +589,15 @@ export function trainingStressSummaryEdited(activity: ActivityInterface, type?: 
 
     if (previous === stat) return;
 
-    if (type === DataTrainingStressScore.type && previous) removeGeneratedStat(activity, DataTrainingStressScoreMethod.type);
+    if (type === DataTrainingStressScore.type && previous) {
+      if (!stat || !Object.is(previous.getValue(), stat.getValue())) {
+        const owner = states.get(activity);
+
+        if (owner) owner.appliedScoringDuration = undefined;
+      }
+
+      removeGeneratedStat(activity, DataTrainingStressScoreMethod.type);
+    }
   }
 
   const cached = trainingStressScoreEvaluations.get(activity);
@@ -605,6 +614,48 @@ export function trainingStressSummaryEdited(activity: ActivityInterface, type?: 
 
   journalWeakMap(trainingStressScoreEvaluations, activity);
   trainingStressScoreEvaluations.set(activity, null);
+}
+
+interface ScoreDurationChange { prior: ScoringDuration; current: ScoringDuration }
+
+function calculatedScorePresent(activity: ActivityInterface): boolean {
+  const score = activity.getStat<number>(DataTrainingStressScore.type)?.getValue();
+  const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
+
+  return score !== undefined && Number.isFinite(score) && score >= 0 && importedTrainingStressScore(activity) === undefined &&
+    (isGeneratedStat(activity, DataTrainingStressScore.type) || Object.values(TrainingStressScoreMethod).some(value => value === method));
+}
+
+/** A stored HR score integrates the observations; scoring duration only gates
+ * eligibility. The other calculated methods also depend on its magnitude. */
+function scoreDurationAffectsMethod(activity: ActivityInterface, change: ScoreDurationChange): boolean {
+  if (importedTrainingStressScore(activity) !== undefined) return false;
+  const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
+
+  return method !== TrainingStressScoreMethod.HR || (change.prior.seconds > 0) !== (change.current.seconds > 0);
+}
+
+function pendingScoringDurationChange(activity: ActivityInterface, owner = states.get(activity)): ScoreDurationChange | undefined {
+  const prior = owner?.appliedScoringDuration;
+
+  if (!prior) return;
+  const current = resolvedScoringTiming(activity);
+
+  if (!sameScoringDuration(prior, current)) return { prior, current };
+}
+
+/** Cached alternatives may also depend on a duration which leaves the stored
+ * automatic HR score unchanged. Hold their evaluation until reconciliation. */
+export function hasPendingScoringDuration(activity: ActivityInterface, includeCachedAlternatives = true): boolean {
+  if (importedTrainingStressScore(activity) !== undefined) return false;
+  const change = pendingScoringDurationChange(activity);
+
+  return !!change && (includeCachedAlternatives && trainingStressScoreEvaluations.has(activity) || calculatedScorePresent(activity) && scoreDurationAffectsMethod(activity, change));
+}
+
+/** Only an actual file-only evaluation advances its scoring-duration basis. */
+export function recordScoringEvaluation(activity: ActivityInterface, calculated: boolean): void {
+  state(activity).appliedScoringDuration = calculated ? resolvedScoringTiming(activity) : undefined;
 }
 
 /** Recording and clock edits invalidate calculated evaluations, while an
@@ -958,24 +1009,20 @@ function removeGeneratedTiming(event: EventInterface): void {
 }
 
 /** Both duration and endpoint-only clock changes use the same timing authority. */
-function refreshChangedClockTiming(activity: ActivityInterface, change: RecordingClockChange | undefined, activeChanged: boolean): boolean {
+function refreshChangedClockTiming(activity: ActivityInterface, change: RecordingClockChange | undefined, activeChanged: boolean): void {
   const elapsedChanged = elapsedClockChanged(change);
 
-  if (!activeChanged && !elapsedChanged) return false;
-  const scoreDurationChanged = !activeChanged && !!change && elapsedScoringDurationChanged(activity, change.before, change.after);
+  if (!activeChanged && !elapsedChanged) return;
   const reconstructed = refreshReconstructedTiming(activity);
   const refreshed = reconstructed || elapsedChanged && refreshGeneratedElapsedTiming(activity);
 
-  if (refreshed) {
-    state(activity).stale = true;
+  if (!refreshed) return;
+  state(activity).stale = true;
 
-    for (const event of parents(activity)) {
-      if (reconstructed) removeGeneratedTiming(event);
-      eventStale.set(event, true);
-    }
+  for (const event of parents(activity)) {
+    if (reconstructed) removeGeneratedTiming(event);
+    eventStale.set(event, true);
   }
-
-  return scoreDurationChanged;
 }
 
 /** Calculation and lifecycle callers use the same current dependency decision. */
@@ -1430,8 +1477,8 @@ function invalidateObservedHeartRateEndpoints(activity: ActivityInterface): void
 
 /** A score-duration or rolling-window change leaves unrelated measurement
  * integrals, ordinary summaries and detached movement results intact. */
-function invalidateRollingAndScoreResults(activity: ActivityInterface, change: Pick<TimerSupportChange, 'power' | 'pace'>, scoreDurationChanged = false): void {
-  if (!change.power && !change.pace && !scoreDurationChanged) return;
+function invalidateRollingAndScoreResults(activity: ActivityInterface, change: Pick<TimerSupportChange, 'power' | 'pace'>, scoreDuration?: ScoreDurationChange): void {
+  if (!change.power && !change.pace && !scoreDuration) return;
   const owner = state(activity), events = parents(activity);
 
   const remove = (target: StatsClassInterface, type: string) => {
@@ -1440,7 +1487,7 @@ function invalidateRollingAndScoreResults(activity: ActivityInterface, change: P
 
   const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
-  const affectsScore = scoreDurationChanged && importedTrainingStressScore(activity) === undefined || change.power && method === TrainingStressScoreMethod.POWER ||
+  const affectsScore = !!scoreDuration && scoreDurationAffectsMethod(activity, scoreDuration) || change.power && method === TrainingStressScoreMethod.POWER ||
     change.pace && (method === TrainingStressScoreMethod.PACE || method === TrainingStressScoreMethod.MET);
 
   for (const target of [activity, ...events]) {
@@ -1461,6 +1508,8 @@ function invalidateRollingAndScoreResults(activity: ActivityInterface, change: P
     item.recordings.some(recording => sources.has(canonicalRecordingType(recording.type))));
 
   invalidateTrainingStressEvaluation(activity);
+
+  if (scoreDuration) owner.appliedScoringDuration = !affectsScore && calculatedScorePresent(activity) ? scoreDuration.current : undefined;
   owner.stale = true;
 
   for (const event of events) eventStale.set(event, true);
@@ -1498,10 +1547,10 @@ function invalidatePowerSideEndpoints(activity: ActivityInterface, points: reado
 
 /** Duration invalidation runs first. Dispatch the remaining support changes
  * identically after immediate edits and pending calculation restoration. */
-function invalidateTimerSpecificResults(activity: ActivityInterface, change: TimerSupportChange, changed: ReadonlySet<string> = new Set()): void {
-  const scoreDurationChanged = !change.duration && refreshChangedClockTiming(activity, change.clock, false);
+function invalidateTimerSpecificResults(activity: ActivityInterface, change: TimerSupportChange | undefined, scoreDuration: ScoreDurationChange | undefined, changed: ReadonlySet<string> = new Set()): void {
+  if (!change?.duration) refreshChangedClockTiming(activity, change?.clock, false);
 
-  if (change.endpoints?.length) {
+  if (change?.endpoints?.length) {
     invalidateObservedSummaryEndpoints(activity, change.endpoints, changed);
 
     if (!change.duration) {
@@ -1510,7 +1559,8 @@ function invalidateTimerSpecificResults(activity: ActivityInterface, change: Tim
     }
   }
 
-  if (!change.duration) invalidateRollingAndScoreResults(activity, change, scoreDurationChanged);
+  if (!change?.duration) invalidateRollingAndScoreResults(activity, change ?? { power: false, pace: false }, scoreDuration);
+  else state(activity).appliedScoringDuration = undefined;
 }
 
 /** Recorded and derived HR are independent source authorities. Requalify derived HR only when the raw source is edited. */
@@ -1688,6 +1738,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
 
     if (clone) {
       owner.lastTimerSupport = prior?.lastTimerSupport;
+      owner.appliedScoringDuration = prior?.appliedScoringDuration;
 
       if (owner.lastTimerSupport) restoreAppliedDateWindow(target, owner.lastTimerSupport.bounds);
       owner.initialized = initialized;
@@ -2002,17 +2053,19 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
 
     const currentTimerSupport = timerSupport === undefined ? undefined : appliedTimerClock(activity);
     const timingChange = timerSupportChange(activity, timerSupport, currentTimerSupport);
+    const scoreDuration = pendingScoringDurationChange(activity);
 
-    if (changesTimerSupport(timingChange)) journal.timerSupportChanged = true;
+    if (changesTimerSupport(timingChange) || scoreDuration) journal.timerSupportChanged = true;
 
     if (timingChange?.duration) journal.changes.add(DataTimerTime.type);
 
     if (movementBefore) movementBefore.cleared = journal.clearedStreams;
     invalidate(activity, journal.changes, { clearSharedFill: journal.recordingChanged || occupancyChanged, before: movementBefore, durationKeys: timingChange?.duration, clockChange: timingChange?.clock });
 
-    if (timingChange) {
-      invalidateTimerSpecificResults(activity, timingChange, journal.changes);
-      state(activity).lastTimerSupport = currentTimerSupport;
+    if (timingChange || scoreDuration) {
+      invalidateTimerSpecificResults(activity, timingChange, scoreDuration, journal.changes);
+
+      if (timingChange) state(activity).lastTimerSupport = currentTimerSupport;
     }
 
     journal.changes.clear();
@@ -2187,12 +2240,14 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
 
   const current = appliedTimerClock(activity, support);
   const change = timerSupportChange(activity, owner.lastTimerSupport, current);
+  const scoreDuration = pendingScoringDurationChange(activity, owner);
 
-  if (change) {
+  if (change || scoreDuration) {
     if (currentEdit()) {
-      if (change.duration) invalidate(activity, new Set([DataTimerTime.type]), { durationKeys: change.duration, clockChange: change.clock });
-      invalidateTimerSpecificResults(activity, change);
-      owner.lastTimerSupport = current;
+      if (change?.duration) invalidate(activity, new Set([DataTimerTime.type]), { durationKeys: change.duration, clockChange: change.clock });
+      invalidateTimerSpecificResults(activity, change, scoreDuration);
+
+      if (change) owner.lastTimerSupport = current;
     } else atomicActivityEdit(activity, () => undefined, undefined, false);
   }
 
@@ -2329,6 +2384,8 @@ export interface ActivityCalculationStateJSON {
   /** Former elapsed window and Date association of pending timer or Date edits.
    * Independent invalidation remains stale even if the Date edit is undone. */
   pendingRecordingBounds?: AppliedRecordingWindow & { independentlyStale?: true };
+  /** Applied scoring time of a retained calculated score awaiting a timing edit. */
+  pendingScoringDuration?: { seconds: number; nativeMs?: number; independentlyStale?: true };
   /** Only otherwise eligible shifted windows of a generated normalized power. */
   powerRollingTails?: (RecordingWindow & { scheduledEnd: number })[];
   /** Eligible shifted windows of a generated running-pace score, including known empty support. */
@@ -2367,13 +2424,16 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
 
   if (!owner) return undefined;
 
+  const scoreDuration = pendingScoringDurationChange(activity, owner);
+  const pendingScore = scoreDuration && scoreDuration.prior.seconds > 0 && calculatedScorePresent(activity) && scoreDurationAffectsMethod(activity, scoreDuration) ? scoreDuration.prior : undefined;
+
   // A cache-only timer association need not be persisted in an activity
   // without generated results or other calculation ownership.
   const dormant = !owner.initialized && !owner.stale && !owner.changed.size && !owner.generatedStreams.size && !owner.paceOmittedInputs?.length && owner.strokeRateOmittedInputs === undefined &&
     (owner.lastTimerSupport === undefined || !owner.movement && !owner.summaryOnlySpeed &&
       [...generatedStatOwnership(activity)?.keys() ?? []].every(type => independentMovementConversion(activity, type)));
 
-  if (dormant && (owner.lastTimerSupport === undefined || !calculationEvidence(activity))) return undefined;
+  if (dormant && !pendingScore && (owner.lastTimerSupport === undefined || !calculationEvidence(activity))) return undefined;
 
   const prior = owner.lastTimerSupport;
   const priorDates = prior?.bounds.dateAssociation;
@@ -2385,9 +2445,9 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
 
   const pending = pendingTimerSupport(activity, owner) ?? (pendingRowOrigin ? prior : undefined);
 
-  if (dormant && !pending) return undefined;
+  if (dormant && !pending && !pendingScore) return undefined;
 
-  const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: staleCalculationState(activity, owner) || pending !== undefined,
+  const json: ActivityCalculationStateJSON = { initialized: owner.initialized, stale: staleCalculationState(activity, owner) || pending !== undefined || pendingScore !== undefined,
     changed: Array.from(owner.changed), generatedStreams: Array.from(owner.generatedStreams) };
 
   const ownership = owner.movement && reconcileMovementOwnership(owner.movement, {
@@ -2437,6 +2497,13 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   const movingSource = movingMethod === 'laps' || movingMethod === 'attached-laps' ? movingMethod : ownsMovementSource(ownership, DataMovingTime.type);
 
   if (movingSource) json.movingTimeSource = movingSource;
+
+  if (pendingScore) {
+    const journal = currentEdit();
+    json.pendingScoringDuration = { ...pendingScore };
+
+    if (owner.stale || journal?.activity === activity && journal.changes.size > 0) json.pendingScoringDuration.independentlyStale = true;
+  }
 
   if (pending !== undefined) {
     json.pendingTimerSupport = pending.key;
@@ -2650,6 +2717,41 @@ function historicalGradeAdjustmentSource(activity: ActivityInterface, json: Acti
   return sameGrid(recording(adjusted).getData(), replay.getData()) ? 'terrain' : undefined;
 }
 
+function restoreAppliedScoringDuration(activity: ActivityInterface, json?: ActivityCalculationStateJSON, applied?: AppliedRecordingWindow): void {
+  const pending = json?.pendingScoringDuration;
+
+  if (!calculatedScorePresent(activity)) {
+    if (pending !== undefined) throw new RangeError('Pending scoring duration requires a calculated score');
+
+    return;
+  }
+
+  const current = resolvedScoringTiming(activity);
+
+  if (pending) {
+    const prior: ScoringDuration = { seconds: pending.seconds, ...(pending.nativeMs !== undefined && { nativeMs: pending.nativeMs }) };
+
+    if (sameScoringDuration(prior, current) || !scoreDurationAffectsMethod(activity, { prior, current })) throw new RangeError('Invalid native pending scoring duration');
+
+    if (prior.nativeMs !== undefined) {
+      const bounds = applied ?? recordingTimeline(activity);
+      const elapsedMs = shiftRecordingTime(bounds.end, -bounds.start);
+      const active = json?.pendingTimerSupport !== undefined ? readAppliedTimerSupport(json.pendingTimerSupport).active : activeRecordingSegments(activity);
+
+      if (prior.nativeMs !== elapsedMs && prior.nativeMs !== activeRecordingDurationMs(active)) throw new RangeError('Invalid native pending scoring clock');
+    }
+
+    state(activity).appliedScoringDuration = prior;
+
+    return;
+  }
+
+  // Earlier writers retained the former recording clock but did not record
+  // a prior independent scoring-duration authority which had been replaced.
+  state(activity).appliedScoringDuration = applied && json?.pendingTimerSupport !== undefined ? resolvedScoringTiming(activity,
+    activeRecordingDurationMs(readAppliedTimerSupport(json.pendingTimerSupport).active), shiftRecordingTime(applied.end, -applied.start)) : current;
+}
+
 export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): PowerIntervals | undefined {
   const fieldSources = new Set<string>();
 
@@ -2664,15 +2766,18 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
     if (summaryOnly && streams) recordIndependentMovementSources(activity, streams.filter(stream => stream.role === undefined && !activity.getAllStreams().some(item => item.type === stream.type)).map(stream => stream.type));
 
     if (hasCalculatedState(activity)) recordTimerCalculation(activity, activityTimerSupportKey(activity));
+    restoreAppliedScoringDuration(activity);
 
     return;
   }
 
   const owner = state(activity);
   owner.initialized = json.initialized;
-  // The pending public pace policy is independently detectable, like a
-  // pending timer association. Restoring its old value can resolve that change.
-  const independentlyStale = json.pendingRecordingBounds ? json.pendingRecordingBounds.independentlyStale === true : json.appliedPaceFallbacks === undefined;
+  // Pending timing and public pace policy edits remain independently
+  // reversible unless another change already made the calculation stale.
+
+  const independentlyStale = json.pendingRecordingBounds || json.pendingScoringDuration ?
+    json.pendingRecordingBounds?.independentlyStale === true || json.pendingScoringDuration?.independentlyStale === true : json.appliedPaceFallbacks === undefined;
 
   owner.stale = json.stale && (json.changed.length > 0 || independentlyStale);
   owner.changed = new Set(json.changed);
@@ -2789,6 +2894,7 @@ export function restoreActivityCalculationState(activity: ActivityInterface, jso
 
   owner.movement = reconcileMovementOwnership({ ...owner.movement, sources, counter: counter && { kind: counter.kind === 'geographic' ? 'geographic' : 'counter', retained: counter.retained } }, { families, independent, actualInputs, summaryOnlySpeed: json.summaryOnlySpeed });
   owner.summaryOnlySpeed = json.summaryOnlySpeed;
+  restoreAppliedScoringDuration(activity, json, applied);
   recordRetainedEvidenceSupport(activity);
 
   return power;

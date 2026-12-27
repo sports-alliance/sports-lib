@@ -266,7 +266,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, refreshesGeneratedSummaries, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, omittedStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPaceCalibration, recordPacePolicy, detachedTrainingStressMethod, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, hasPendingScoringDuration, recordScoringEvaluation, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, refreshesGeneratedSummaries, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, omittedStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPaceCalibration, recordPacePolicy, detachedTrainingStressMethod, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { activitySummaryStats, competingRateRecordings, normalizeStrokeRateStats } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile, type StreamSummaryPolicyContext } from './stream-summary-policies';
@@ -1258,11 +1258,14 @@ export class ActivityUtilities {
       const child = activities[0];
 
       const single: DataInterface[] = [];
+      const pendingScore = hasPendingScoringDuration(child, false);
 
       for (const stat of childSummaries.get(child)!.values()) {
         const type = stat.getType();
 
         if (type === DataDurabilityEvidence.type || type === DataThreeDimensionalStrainEvidence.type || !eligibleEventSummaryStat(child, type)) continue;
+
+        if (pendingScore && (type === DataTrainingStressScore.type || type === DataTrainingStressScoreMethod.type)) continue;
         const projected = singleEventSummaryStat(child, stat);
 
         if (projected) single.push(projected);
@@ -1965,7 +1968,10 @@ export class ActivityUtilities {
     const imported = this.importedTrainingStressScoreEvaluations(activity);
 
     if (imported) {
-      if (!calibration) trainingStressScoreEvaluations.set(activity, imported);
+      if (!calibration) {
+        recordScoringEvaluation(activity, false);
+        trainingStressScoreEvaluations.set(activity, imported);
+      }
 
       return { evaluations: imported, paceEvidence: undefined };
     }
@@ -2134,6 +2140,7 @@ export class ActivityUtilities {
 
     if (!calibration) {
       recordPacePolicy(activity);
+      recordScoringEvaluation(activity, true);
       trainingStressScoreEvaluations.set(activity, result);
     }
 
@@ -2168,7 +2175,7 @@ export class ActivityUtilities {
   /** A pending timer change cannot reuse a committed score or normalized
    * power from its previous support. Keep the cache available for an undo. */
   private static pendingTimerEvaluation(activity: ActivityInterface): TrainingStressScoreEvaluations | undefined {
-    return hasPendingTimerSupport(activity) ? this.unavailableTrainingStressScoreEvaluations(activity) : undefined;
+    return hasPendingTimerSupport(activity) || hasPendingScoringDuration(activity) ? this.unavailableTrainingStressScoreEvaluations(activity) : undefined;
   }
 
   /** Read cached parse-time evaluations. Power requires independent file FTP or an explicit override;
@@ -2184,7 +2191,10 @@ export class ActivityUtilities {
       // but can still be paired with the former calculated method before disposal.
       const retainsCalculation = cached?.automatic.provenance === 'calculated' && cached.automatic.score === imported.automatic.score;
 
-      if (!editing && imported !== cached && !retainsCalculation) trainingStressScoreEvaluations.set(activity, imported);
+      if (!editing && imported !== cached && !retainsCalculation) {
+        recordScoringEvaluation(activity, false);
+        trainingStressScoreEvaluations.set(activity, imported);
+      }
 
       return imported;
     }

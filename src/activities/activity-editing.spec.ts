@@ -1045,3 +1045,115 @@ it('keeps the previous evaluation during undo and retires it independently of re
   expect(ActivityUtilities.getTrainingStressScoreEvaluations(selected.clone!()).automatic.score).toBeNull();
   expect(ActivityUtilities.getTrainingStressScoreEvaluations(EventImporterJSON.getActivityFromJSON(selected.toJSON())).automatic.score).toBeNull();
 });
+
+
+it.each(['replacement', 'mutation', 'remove'])('holds actual scoring-duration changes across a %s and a native reopen', mode => {
+  const activity = stoppedScoreActivity(true), initial = ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  const original = activity.toJSON();
+  expect(initial.automatic.score).toBe(2.4);
+  expect(original.recording?.calculationState?.pendingScoringDuration).toBeUndefined();
+
+  if (mode === 'replacement') activity.setTimer(new DataTimerTime(72));
+  else if (mode === 'mutation') activity.getTimer()!.setValue(72);
+  else activity.removeStat(DataTimerTime.type);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBeNull();
+  const pending = activity.toJSON();
+  expect(pending.recording?.calculationState).toMatchObject({ stale: true, pendingScoringDuration: { seconds: 85 } });
+
+  const full = EventImporterJSON.getActivityFromJSON(pending, activity.parseOptions);
+  const selected = EventImporterJSON.getActivityFromJSON(pending, new ActivityParsingOptions({ ...activity.parseOptions, streams: { includeTypes: ['Temperature'] } }));
+
+  for (const candidate of [full, selected]) candidate.parseOptions = new ActivityParsingOptions({ ...candidate.parseOptions, tss: { overrides: { functionalThresholdPower: 250 } } });
+  const clone = selected.clone!();
+
+  for (const candidate of [full, selected, clone]) {
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(candidate).automatic.score).toBeNull();
+    const before = candidate.toJSON();
+    candidate.setTimer(new DataTimerTime(85));
+    expect(candidate.hasStaleCalculations!()).toBe(false);
+    expect(candidate.toJSON().recording?.calculationState?.pendingScoringDuration).toBeUndefined();
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(candidate).automatic.score).toBe(initial.automatic.score);
+    expect(() => candidate.editAndRecalculate!(() => {
+      candidate.getTimer()!.setValue(72);
+      throw new Error('cancel');
+    })).toThrow('cancel');
+    expect(candidate.getTimer()?.getValue()).toBe(85);
+    expect(ActivityUtilities.getTrainingStressScoreEvaluations(candidate).automatic.score).toBe(initial.automatic.score);
+    expect(before.recording?.calculationState?.pendingScoringDuration?.seconds).toBe(85);
+  }
+
+  selected.setTimer(new DataTimerTime(72));
+  selected.removeStream('Temperature');
+  expect(selected.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(selected).automatic.score).toBeNull();
+});
+
+it('separates formerly identical rounded scores and rejects malformed pending duration evidence', () => {
+  const histories = [90, 89.95].map(seconds => {
+    const activity = stoppedScoreActivity(true);
+    activity.setTimer(new DataTimerTime(seconds));
+    activity.recalculate();
+    expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2.5);
+    activity.setTimer(new DataTimerTime(85));
+    activity.setPause(new DataPause(5));
+
+    return JSON.parse(JSON.stringify(activity.toJSON()));
+  });
+
+  expect(histories.map(wire => wire.recording.calculationState.pendingScoringDuration.seconds)).toEqual([90, 89.95]);
+  expect(histories[0].stats).toEqual(histories[1].stats);
+
+  for (const mutation of [
+    (wire: typeof histories[0]) => { wire.recording.calculationState.pendingScoringDuration.seconds = 85; },
+    (wire: typeof histories[0]) => { wire.recording.calculationState.pendingScoringDuration.nativeMs = 70000; },
+    (wire: typeof histories[0]) => { wire.recording.calculationState.pendingScoringDuration = { seconds: 12, nativeMs: 12000 }; },
+    (wire: typeof histories[0]) => { wire.recording.calculationState.stale = false; },
+    (wire: typeof histories[0]) => { wire.recording.generatedStatTypes = wire.recording.generatedStatTypes.filter((type: string) => type !== DataTrainingStressScore.type); }
+  ]) {
+    const invalid = JSON.parse(JSON.stringify(histories[0]));
+    mutation(invalid);
+    expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow();
+  }
+});
+
+it('retains the detached positive-duration HR score but retires other timing-dependent evaluations', () => {
+  const activity = new Activity(new Date(0), new Date(90000), ActivityTypes.Running, new Creator('Synthetic'),
+    new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { lactateThresholdHR: 160, metScore: 10 } } }));
+
+  activity.addStreams([new Stream('Heart Rate', Array(91).fill(152)), new Stream('Temperature', Array(91).fill(13))]);
+  activity.addEvent(new DataStopEvent(85));
+  activity.recalculate();
+  const prior = ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ ...activity.parseOptions, streams: { includeTypes: ['Temperature'] } }));
+  selected.parseOptions = new ActivityParsingOptions({ ...selected.parseOptions, tss: { overrides: { lactateThresholdHR: 160, metScore: 10 } } });
+  selected.setTimer(new DataTimerTime(72));
+  selected.removeStream('Temperature');
+  expect(selected.getStat(DataTrainingStressScore.type)?.getValue()).toBe(prior.automatic.score);
+  selected.recalculate!();
+  const current = ActivityUtilities.getTrainingStressScoreEvaluations(selected);
+  expect(current.automatic.score).toBe(prior.automatic.score);
+  expect(current.automatic.method).toBe(TrainingStressScoreMethod.HR);
+  expect(prior.met.score).toBe(2.5);
+  expect(current.met.score).toBe(2);
+  expect(selected.toJSON().recording?.calculationState?.pendingScoringDuration).toBeUndefined();
+});
+
+
+it('withholds event copies of a calculated score while its duration edit is pending and restores them on undo', () => {
+  const activity = stoppedScoreActivity(true), event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+  event.addActivity(activity);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2.4);
+  activity.setTimer(new DataTimerTime(72));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  expect(event.getStat(DataTrainingStressScoreMethod.type)).toBeUndefined();
+  expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2.4);
+  activity.setTimer(new DataTimerTime(85));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2.4);
+  event.addStat(new DataTrainingStressScore(0));
+  activity.setTimer(new DataTimerTime(70));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
+});

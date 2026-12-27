@@ -46,6 +46,15 @@ it('compares exact signed half-period boundaries before rounding the period coun
   }
 });
 
+it('compares the original operands before rounding fractional elapsed time at a large offset', () => {
+  const start = 4400000032.000192, period = 1.000006;
+
+  for (const [end, forward, backward] of [[4400000033.5002, 1, -1], [4400000033.500201, 2, -1], [4400000033.500202, 2, -2]]) {
+    expect(recordingPeriodCount(start, end, period)).toBe(forward);
+    expect(recordingPeriodCount(end, start, period)).toBe(backward);
+  }
+});
+
 it('retains the exact even median of independently supported fractional periods', () => {
   for (const [period, delta] of [[1800010000, 20000], [1800000002, 4]]) {
     for (const phase of [0, 1, 3456000001]) {

@@ -55,6 +55,15 @@ function exactPeriodCount(numerator: bigint, denominator: bigint): number {
   return numerator < BigInt(0) ? -Number(count) : Number(count);
 }
 
+/** Keep the represented operands on a common scale through subtraction
+ * and classification, before any projection of the elapsed difference. */
+function decimalPeriodCount(start: number, end: number, period: number): number {
+  const from = exactDecimal(start), to = exactDecimal(end), clock = exactDecimal(period);
+  const scale = Math.max(from.scale, to.scale, clock.scale);
+
+  return exactPeriodCount(scaledExactDecimal(to, scale) - scaledExactDecimal(from, scale), scaledExactDecimal(clock, scale));
+}
+
 /** A nearest-period count compares the represented clock to its exact
  * half-period boundary, with ties toward positive infinity. */
 export function periodCount(elapsed: number, period: number): number {
@@ -73,17 +82,19 @@ export function periodCount(elapsed: number, period: number): number {
     return elapsed < 0 ? -count : count;
   }
 
-  const a = exactDecimal(elapsed), b = exactDecimal(period);
-  const scale = Math.max(a.scale, b.scale);
-
-  return exactPeriodCount(scaledExactDecimal(a, scale), scaledExactDecimal(b, scale));
+  return decimalPeriodCount(0, elapsed, period);
 }
 
-/** Classify a step without projecting its fractional elapsed time unless a
- * boundary can actually distinguish ordinary and exact subtraction. */
+/** Resolve uncertain steps using the actual start, end and period operands. */
 export function recordingPeriodCount(start: number, end: number, period: number): number {
-  return unambiguousPeriodCount(end - start, period, Math.abs(start) + Math.abs(end)) ??
-    periodCount(shiftRecordingTime(end, -start), period);
+  const unambiguous = unambiguousPeriodCount(end - start, period, Math.abs(start) + Math.abs(end));
+
+  if (unambiguous !== undefined) return unambiguous;
+
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(period) || period <= 0)
+    return periodCount(shiftRecordingTime(end, -start), period);
+
+  return decimalPeriodCount(start, end, period);
 }
 
 /** Estimate a settled local period from independent times on one side of the
@@ -105,14 +116,14 @@ export function guardedPeriod(times: readonly number[], first: number, last: num
 
   if (!(seed > 0)) return undefined;
   const spans: number[] = [];
-  const singleSteps = adjacent.map(interval => interval > 0 && periodCount(interval, seed) === 1);
+  const singleSteps = adjacent.map((interval, index) => interval > 0 && recordingPeriodCount(times[first + index], times[first + index + 1], seed) === 1);
 
   for (let index = 0; index + 4 <= adjacent.length; index++) {
-    const span = shiftRecordingTime(times[first + index + 4], -times[first + index]);
+    const start = times[first + index], end = times[first + index + 4];
 
-    if (periodCount(span, seed) !== 4) continue;
+    if (recordingPeriodCount(start, end, seed) !== 4) continue;
 
-    if (singleSteps.slice(index, index + 4).every(Boolean)) spans.push(span);
+    if (singleSteps.slice(index, index + 4).every(Boolean)) spans.push(shiftRecordingTime(end, -start));
   }
 
   return spans.length ? { periodMs: median(spans) / 4, intervals: adjacent.length } : undefined;

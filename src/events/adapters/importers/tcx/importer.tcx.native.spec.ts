@@ -19,6 +19,7 @@ import { ActivityUtilities } from '../../../utilities/activity.utilities';
 import { shiftRecordingTime } from '../../../../streams/recording-clock';
 import { powerIntervals } from '../../../utilities/power-intervals';
 import { EventImporterJSON } from '../json/importer.json';
+import { EventImporterGPX } from '../gpx/importer.gpx';
 import { fileHeartRateCalibration } from '../../../utilities/tss/tss-evaluation';
 import { heartRateScoringSamples, heartRateRecording } from '../../../utilities/native-heart-rate';
 import { EventImporterTCX } from './importer.tcx';
@@ -574,6 +575,44 @@ it.each([-1, 0, 1])('retains the exact delivery phase for a TCX power recording 
       if (delta < 0) expect(peak!.end - peak!.start).toBeGreaterThanOrEqual(2000);
       else expect(peak?.end).toBe(15 * period / 1000000);
       expect(ActivityUtilities.calculateMeanMaxPower(candidate, [1, 2, 3]).toJSON().PowerCurve.map(item => item.power)).toEqual([748, delta < 0 ? 748 : 687, 687]);
+    }
+  }
+});
+
+it.each(['TCX', 'GPX'])('keeps an exact long step from extending power support at a distant %s timestamp', async format => {
+  const epoch = Date.UTC(2026, 0, 1, 10, 0, 0), unit = BigInt(1000000000);
+  const period = BigInt('1800000000002'), origin = BigInt(4400000) * unit;
+  const stamp = (ticks: bigint) => new Date(epoch + Number(ticks / unit)).toISOString().replace('Z', String(ticks % unit).padStart(9, '0') + 'Z');
+
+  const rows = Array.from({ length: 42 }, (_, index) => ({
+    ticks: origin + BigInt(index) * period + (index >= 15 ? period / BigInt(2) : BigInt(0)),
+    watts: index === 14 ? 748 : index >= 26 && index <= 29 ? 687 : 100
+  }));
+
+  for (const includeTypes of [undefined, [DataPower.type]]) {
+    let recorded: ActivityInterface;
+
+    if (format === 'TCX') {
+      const points = rows.map(row => `<Trackpoint><Time>${stamp(row.ticks)}</Time>${power(row.watts)}</Trackpoint>`);
+      recorded = await activity([lap('00', track(...points))], includeTypes);
+    } else {
+      const point = (ticks: bigint, watts: number) => `<trkpt lat="1" lon="2"><time>${stamp(ticks)}</time><extensions><power>${watts}</power></extensions></trkpt>`;
+
+      const xml = `<gpx version="1.1" creator="Synthetic" xmlns="http://www.topografix.com/GPX/1/1"><trk><type>Cycling</type>
+        <trkseg>${point(BigInt(0), 100)}</trkseg><trkseg>${rows.map(row => point(row.ticks, row.watts)).join('')}</trkseg></trk></gpx>`;
+
+      const options = new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes } });
+      recorded = (await EventImporterGPX.getFromString(xml, DOMParser, options)).getFirstActivity();
+    }
+
+    for (const candidate of [recorded, EventImporterJSON.getActivityFromJSON(recorded.toJSON())]) {
+      const samples = native(candidate, DataPower.type).getSamples();
+      const peak = powerIntervals(candidate).timing.intervals.find(interval => interval.sample.value === 748);
+
+      expect(samples.find(sample => sample.value === 748)?.time).toBe(Number(`${rows[14].ticks}e-9`));
+      expect(peak?.start).toBe(Number(`${rows[14].ticks}e-9`));
+      expect(peak?.end).toBe(Number(`${rows[14].ticks + period}e-9`));
+      expect(ActivityUtilities.calculateMeanMaxPower(candidate, [1, 2, 3]).toJSON().PowerCurve.map(item => item.power)).toEqual([748, 687, 687]);
     }
   }
 });

@@ -23,7 +23,7 @@ export const TIMING_STAT_TYPES = [DataTimerTime.type, DataDuration.type, DataMov
 export function elapsedTimerPause(activity: ActivityInterface): number | undefined {
   const elapsed = activity.getStat<number>(DataElapsedTime.type)?.getValue(), timer = activity.getStat<number>(DataTimerTime.type)?.getValue();
 
-  return elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) ? shiftRecordingTime(elapsed, -timer) : undefined;
+  return elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) ? Math.max(0, shiftRecordingTime(elapsed, -timer)) : undefined;
 }
 
 /** Independent former-window timing summary retained by legacy cropping. */

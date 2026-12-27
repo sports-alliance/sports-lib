@@ -402,6 +402,48 @@ it.each(['movement', 'elapsed', 'leg', 'event'] as const)('holds only a pause wi
   }
 });
 
+it.each(['generated', 'leg', 'event'] as const)('uses the current independent elapsed and timer pair while a Date edit is held (%s)', owner => {
+  for (const multi of [false, true]) {
+    const activity = movementLeg(0), event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+    activity.addStat(new DataElapsedTime(4));
+    activity.recalculate();
+    event.addActivity(activity);
+
+    if (multi) event.addActivity(movementLeg(8000));
+
+    if (owner === 'leg') activity.addStat(new DataPause(0));
+    else if (owner === 'event') event.addStat(new DataPause(0));
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataPause.type)?.getValue()).toBe(0);
+
+    activity.endDate = new Date(6000);
+    activity.addStat(new DataElapsedTime(6));
+    activity.addStat(new DataTimerTime(3));
+    const expected = owner === 'generated' ? 3 : 0;
+
+    for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()), EventImporterJSON.getEventFromJSON(event.toJSON(), selection)]) {
+      const child = candidate.getActivities()[0], before = child.toJSON();
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataPause.type)?.getValue()).toBe(expected);
+      expect(isGeneratedStat(candidate, DataPause.type)).toBe(owner !== 'event');
+      expect(child.toJSON()).toEqual(before);
+      expect(child.getStat(DataPause.type)?.getValue()).toBe(0);
+    }
+
+    activity.endDate = new Date(4000);
+    activity.addStat(new DataElapsedTime(4));
+    activity.addStat(new DataTimerTime(4));
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataPause.type)?.getValue()).toBe(0);
+    activity.endDate = new Date(6000);
+    activity.addStat(new DataElapsedTime(6));
+    activity.addStat(new DataTimerTime(3));
+    activity.recalculate();
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataPause.type)?.getValue()).toBe(expected);
+  }
+});
+
 it.each([[DataDistance, DataDistanceMiles], [DataGNSSDistance, DataGNSSDistanceMiles]] as const)('refreshes an existing generated %p unit from the authoritative leg or event parent', (Parent, Unit) => {
   for (const owner of ['leg', 'event'] as const) {
     const activity = movementLeg(0), event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);

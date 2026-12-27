@@ -153,25 +153,30 @@ export function heldEventMovementTotal(activity: ActivityInterface, type: string
   const parent = summaryUnitConversion(type)?.source ?? type;
   const terrain = parent === DataAscent.type || parent === DataDescent.type;
 
-  if (parent === DataPause.type) {
-    if (!isGeneratedStat(activity, type)) return false;
-    const support = readPending(activity);
-
-    if (!support.mean) return false;
-
-    if (hasResolvedTimingReconstruction(activity)) return true;
-
-    if (elapsedTimerPause(activity) !== undefined) return support.clock && (isGeneratedStat(activity, DataElapsedTime.type) || isGeneratedStat(activity, DataTimerTime.type));
-
-    return isGeneratedStat(activity, DataMovingTime.type) || support.clock && !!activity.getStat<number>(DataMovingTime.type)?.getValue() && isGeneratedStat(activity, DataDuration.type);
-  }
-
   if (!terrain && parent !== DataDistance.type && parent !== DataGNSSDistance.type && parent !== DataMovingTime.type) return false;
 
   if (!isGeneratedStat(activity, type) || parent !== type && activity.getStat(parent) && !isGeneratedStat(activity, parent)) return false;
   const support = readPending(activity);
 
   return support.mean || terrain && support.points;
+}
+
+/** Read a generated pause on its actual source clock. An independent elapsed
+ * and timer pair stays current through unrelated held movement or Date edits. */
+export function eventPauseSeconds(activity: ActivityInterface, readPending: ReadPendingClock): number | undefined {
+  const stored = activity.getPause()?.getValue();
+
+  if (!isGeneratedStat(activity, DataPause.type)) return stored;
+  const support = readPending(activity);
+
+  if (hasResolvedTimingReconstruction(activity)) return support.mean ? undefined : stored;
+  const source = elapsedTimerPause(activity);
+
+  if (source !== undefined) return support.clock && (isGeneratedStat(activity, DataElapsedTime.type) || isGeneratedStat(activity, DataTimerTime.type)) ? undefined : source;
+
+  if (support.mean && (isGeneratedStat(activity, DataMovingTime.type) || support.clock && !!activity.getStat<number>(DataMovingTime.type)?.getValue() && isGeneratedStat(activity, DataDuration.type))) return;
+
+  return stored;
 }
 
 type PendingEventWindow = ReturnType<typeof pendingEventRecordingWindow>;
@@ -375,7 +380,7 @@ export function eventClockSummary(activities: readonly ActivityInterface[], read
   const invalidDate = dated.length !== activities.length;
 
   const values = dated.map(activity => ({ duration: activity.getDuration()?.getValue(), timer: activity.getStat<number>(DataTimerTime.type)?.getValue(),
-    elapsed: activity.getStat<number>(DataElapsedTime.type)?.getValue(), pause: heldEventMovementTotal(activity, DataPause.type, readPending) ? undefined : activity.getPause()?.getValue(),
+    elapsed: activity.getStat<number>(DataElapsedTime.type)?.getValue(), pause: eventPauseSeconds(activity, readPending),
     moving: heldEventMovementTotal(activity, DataMovingTime.type, readPending) ? undefined : activity.getStat<number>(DataMovingTime.type)?.getValue() }));
 
   const durations = values.map(value => value.duration), moving = values.map(value => value.moving);

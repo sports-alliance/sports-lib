@@ -36,7 +36,7 @@ import { hasNativeRecording } from '../../streams/stream-views';
 import { compatibleActivityMeasurementGroup } from '../../activities/activity.metric-semantics';
 import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
 import { eventAggregationDuration } from './tss/scoring-duration';
-import { hasUncertainTotal, type EventTotalOverlap } from './event-recording-timing';
+import { hasUncertainTotal, type EventTotalSupport } from './event-recording-timing';
 
 export const powerZoneDurationTypes = [DataPowerZoneOneDuration.type, DataPowerZoneTwoDuration.type, DataPowerZoneThreeDuration.type,
   DataPowerZoneFourDuration.type, DataPowerZoneFiveDuration.type, DataPowerZoneSixDuration.type, DataPowerZoneSevenDuration.type];
@@ -271,13 +271,13 @@ function compatibleContributions<Leg extends { group: string }, T>(legs: readonl
 }
 
 /** Each power zone is a separate sport-specific duration contribution. */
-function aggregatePowerZoneDurations(legs: readonly GroupedPowerLeg[], totalOverlaps: readonly EventTotalOverlap[]): ReadonlyMap<string, number | undefined> {
+function aggregatePowerZoneDurations(legs: readonly GroupedPowerLeg[], totalSupport: EventTotalSupport | undefined): ReadonlyMap<string, number | undefined> {
   const eligible = new Set(legs.map(leg => leg.activity));
 
   return new Map(powerZoneDurationTypes.map(type => {
     const contributions = compatibleContributions(legs, ({ activity }) => nonnegativeStat(activity, type));
 
-    if (!contributions?.length || hasUncertainTotal(totalOverlaps, activity => eligible.has(activity) ? nonnegativeStat(activity, type) : undefined)) return [type, undefined];
+    if (!contributions?.length || hasUncertainTotal(totalSupport, activity => eligible.has(activity) ? nonnegativeStat(activity, type) : undefined)) return [type, undefined];
     const exact = contributions.reduce((sum, duration) => addExact(sum, exactDecimal(duration)), exactDecimal(0));
     const seconds = Number(`${exact.coefficient}e${-exact.scale}`);
 
@@ -330,7 +330,7 @@ function aggregateNormalized(contributions: NormalizedContribution[] | null): No
 }
 
 /** Combine compatible activity summaries without recalculating or editing the children. */
-export function aggregateEventPower(activities: readonly ActivityInterface[], totalOverlaps: readonly EventTotalOverlap[] = []) {
+export function aggregateEventPower(activities: readonly ActivityInterface[], totalSupport?: EventTotalSupport) {
   const legs: LegPower[] = [];
   const grouped = groupedPowerLegs(activities);
 
@@ -361,5 +361,5 @@ export function aggregateEventPower(activities: readonly ActivityInterface[], to
     relative: aggregateMean(compatibleContributions(legs, leg => leg.relative?.denominator === 0 ? undefined : leg.relative)),
     normalized: aggregateNormalized(compatibleContributions(legs, leg => leg.normalized)),
     minimum: aggregateExtremum(compatibleContributions(legs, leg => leg.minimum), Math.min),
-    maximum: aggregateExtremum(compatibleContributions(legs, leg => leg.maximum), Math.max), zones: aggregatePowerZoneDurations(grouped, totalOverlaps) };
+    maximum: aggregateExtremum(compatibleContributions(legs, leg => leg.maximum), Math.max), zones: aggregatePowerZoneDurations(grouped, totalSupport) };
 }

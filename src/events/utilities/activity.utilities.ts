@@ -22,7 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { completeNonnegativeTotal, eventClockSummary, hasUncertainTotal, type EventTotalOverlap } from './event-recording-timing';
+import { completeNonnegativeTotal, eventClockSummary, hasUncertainTotal, type EventTotalSupport } from './event-recording-timing';
 import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
@@ -1284,7 +1284,7 @@ export class ActivityUtilities {
       activity => !ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type)
     );
 
-    const { clocks, totalOverlaps } = eventClockSummary(activities);
+    const { clocks, totalSupport } = eventClockSummary(activities);
 
     if (clocks.duration !== undefined) stats.push(new DataDuration(clocks.duration));
 
@@ -1297,10 +1297,12 @@ export class ActivityUtilities {
     // A missing leg distance cannot establish a total for the whole event.
     const distance = completeNonnegativeTotal(activities.map(activity => activity.getDistance()?.getValue()));
 
-    if (distance !== undefined && !hasUncertainTotal(totalOverlaps, activity => activity.getDistance()?.getValue())) stats.push(new DataDistance(distance));
+    if (distance !== undefined && !hasUncertainTotal(totalSupport, activity => activity.getDistance()?.getValue())) stats.push(new DataDistance(distance));
 
     const sumReported = (legs: readonly ActivityInterface[], type: string) => {
-      if (hasUncertainTotal(totalOverlaps, activity => legs.includes(activity) ? activity.getStat<number>(type)?.getValue() : undefined)) return;
+      const eligible = totalSupport ? new Set(legs) : undefined;
+
+      if (hasUncertainTotal(totalSupport, activity => eligible?.has(activity) ? activity.getStat<number>(type)?.getValue() : undefined)) return;
 
       return legs.reduce((sum, activity) => {
         const stat = activity.getStat<number>(type);
@@ -1323,7 +1325,7 @@ export class ActivityUtilities {
 
     if (heartRate.mean !== null) stats.push(new DataHeartRateAvg(heartRate.mean));
 
-    const power = aggregateEventPower(activities, totalOverlaps);
+    const power = aggregateEventPower(activities, totalSupport);
 
     if (power.mean !== null) stats.push(new DataPowerAvg(power.mean));
 
@@ -1459,7 +1461,7 @@ export class ActivityUtilities {
       stats.push(new DataGradeMin(minGrade));
     }
 
-    stats.push(...this.aggregateIntensityZoneStats(activities, power.zones, totalOverlaps));
+    stats.push(...this.aggregateIntensityZoneStats(activities, power.zones, totalSupport));
 
     // Add start and end position
     // This expects the to be sorted
@@ -2371,7 +2373,7 @@ export class ActivityUtilities {
   }
 
   private static aggregateIntensityZoneStats(statClassInstances: StatsClassInterface[], scopedPower?: ReadonlyMap<string, number | undefined>,
-    totalOverlaps: readonly EventTotalOverlap[] = []): DataInterface[] {
+    totalSupport?: EventTotalSupport): DataInterface[] {
     return [
       DataHeartRateZoneOneDuration.type,
       DataHeartRateZoneTwoDuration.type,
@@ -2396,7 +2398,7 @@ export class ActivityUtilities {
         return duration;
       }, null);
 
-      if (isNumber(zoneDuration) && (scopedPower?.has(zone) || !hasUncertainTotal(totalOverlaps, activity => activity.getStat<number>(zone)?.getValue())))
+      if (isNumber(zoneDuration) && (scopedPower?.has(zone) || !hasUncertainTotal(totalSupport, activity => activity.getStat<number>(zone)?.getValue())))
         statsArray.push(DynamicDataLoader.getDataInstanceFromDataType(zone, zoneDuration));
 
       return statsArray;

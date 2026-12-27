@@ -200,3 +200,83 @@ it('moves a leg to its new schedule when its relative support is unchanged', () 
   EventUtilities.reGenerateStatsForEvent(event);
   expect(event.getDistance()?.getValue()).toBe(9);
 });
+
+it.each(['same', 'touching', 'connected'])('combines 512 %s leg schedules without materializing pairs', schedule => {
+  const count = 512;
+
+  const activities = Array.from({ length: count }, (_, index) => {
+    const start = index * (schedule === 'same' ? 0 : schedule === 'touching' ? 1000 : 999);
+    const activity = new Activity(new Date(start), new Date(start + 1000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataEnergy(10));
+    activity.addStat(new DataAscent(index === count - 1 ? 2 : 0));
+
+    return activity;
+  });
+
+  const summary = ActivityUtilities.getSummaryStatsForActivities(activities);
+  const read = (type: string) => summary.find(stat => stat.getType() === type)?.getValue();
+
+  expect(read(DataEnergy.type)).toBe(schedule === 'touching' ? count * 10 : undefined);
+  expect(read(DataAscent.type)).toBe(2);
+  expect(activities.every(activity => activity.getStat(DataEnergy.type)?.getValue() === 10)).toBe(true);
+});
+
+it.each(['absent', 'elapsed', 'active', 'conflicting', 'independent-elapsed-timer'])('uses a located stop with %s scalar timing when generating totals', timing => {
+  const first = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  first.setAllEvents([new DataStopEvent(5)]);
+  first.addStat(new DataEnergy(1));
+  first.addStat(new DataDistance(4));
+
+  if (timing === 'elapsed') first.addStat(new DataDuration(10));
+
+  if (timing === 'active' || timing === 'conflicting' || timing === 'independent-elapsed-timer') first.addStat(new DataTimerTime(timing === 'active' ? 5 : timing === 'conflicting' ? 8 : 10));
+
+  for (const offset of [4999, 5000, 5001, 10000]) {
+    const second = leg(offset, offset + 10000, [5, 2]);
+    const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+    event.addActivities([first.clone(), second]);
+    const separate = offset >= 10000 || offset >= 5000 && timing !== 'conflicting' && timing !== 'independent-elapsed-timer';
+
+    for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON(), selection)]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getDistance()?.getValue()).toBe(separate ? 9 : undefined);
+      expect(candidate.getStat(DataEnergy.type)?.getValue()).toBe(separate ? 3 : undefined);
+    }
+  }
+});
+
+it.each([[[6000, 6000]], [[5999, 6000]], [[6000, 5999]]])('keeps an unaffected stop when another leg changes from prior to current schedule %p', ([prior, current]) => {
+  for (const duration of [undefined, 10, 6]) {
+    const first = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    first.setAllEvents([new DataStopEvent(6)]);
+    first.addStat(new DataEnergy(1));
+
+    if (duration !== undefined) first.addStat(new DataDuration(duration));
+    first.recalculate();
+
+    const second = leg(prior, 12000, [5, 2]);
+    second.recalculate();
+    const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+    event.addActivities([second, first]);
+
+    const inspect = (available: boolean) => {
+      for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON(), selection)]) {
+        EventUtilities.reGenerateStatsForEvent(candidate);
+        expect(candidate.getStat(DataEnergy.type)?.getValue()).toBe(available ? 3 : undefined);
+        expect(candidate.getActivities().map(activity => activity.getStat(DataEnergy.type)?.getValue()).sort()).toEqual([1, 2]);
+      }
+    };
+
+    inspect(prior >= 6000);
+    second.startDate.setTime(current);
+    second.endDate.setTime(11500);
+    inspect(Math.min(prior, current) >= 6000);
+    second.startDate.setTime(prior);
+    second.endDate.setTime(12000);
+    inspect(prior >= 6000);
+    second.startDate.setTime(current);
+    second.endDate.setTime(11500);
+    second.recalculate();
+    inspect(current >= 6000);
+  }
+});

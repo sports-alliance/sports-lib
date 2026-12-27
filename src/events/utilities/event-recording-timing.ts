@@ -11,12 +11,20 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { addExact, adjacentRecordingNumber, compareExactDecimals, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
 import { decimalNumber } from './aggregation-integrals';
-import { elapsedDateStatTypes, hasResolvedTimingReconstruction, timingReconstructionToJSON } from './tss/scoring-duration';
+import { defaultTimerSeconds, elapsedDateStatTypes, hasResolvedTimingReconstruction, timingReconstructionToJSON } from './tss/scoring-duration';
 import { fileActiveDuration } from './tss/tss-evaluation';
 
 interface ExactWindow { start: ExactDecimal; end: ExactDecimal }
 
-export type EventTotalOverlap = readonly [ActivityInterface, ActivityInterface];
+interface EventTotalWindow extends ExactWindow {
+  leg: number;
+}
+
+export interface EventTotalSupport {
+  activities: readonly ActivityInterface[];
+  unplaced: readonly number[];
+  windows: readonly EventTotalWindow[];
+}
 
 interface EventLegClock {
   activity: ActivityInterface;
@@ -43,6 +51,17 @@ function validEventLegDates(activity: ActivityInterface): boolean {
   return Number.isFinite(+activity.startDate) && Number.isFinite(+activity.endDate) && +activity.endDate >= +activity.startDate;
 }
 
+function relativeOffset(epoch: bigint, date: number, origin: number): ExactDecimal {
+  return addExact({ coefficient: BigInt(date) - epoch, scale: 0 }, exactDecimal(origin));
+}
+
+function placeLeg(activity: ActivityInterface, epoch: bigint): EventLegClock {
+  const clock = recordingTimeline(activity);
+  const offset = relativeOffset(epoch, +activity.startDate, clock.originFractionMs);
+
+  return { activity, clock, offset, elapsed: placeWindow(offset, clock) };
+}
+
 /** Put only intersecting positive-length leg windows into components. Integer
  * Date origins are shifted before adding any fractional native offsets. */
 export function overlappingEventLegs(activities: readonly ActivityInterface[]): EventLegClock[][] {
@@ -59,12 +78,8 @@ export function overlappingEventLegs(activities: readonly ActivityInterface[]): 
   if (!possible) return [];
   const epoch = BigInt(+dated[0].startDate);
 
-  const legs = dated.map(activity => {
-    const clock = recordingTimeline(activity);
-    const offset = addExact({ coefficient: BigInt(+activity.startDate) - epoch, scale: 0 }, exactDecimal(clock.originFractionMs));
-
-    return { activity, clock, offset, elapsed: placeWindow(offset, clock) };
-  }).filter(leg => compareExactDecimals(leg.elapsed.start, leg.elapsed.end) < 0)
+  const legs = dated.map(activity => placeLeg(activity, epoch))
+    .filter(leg => compareExactDecimals(leg.elapsed.start, leg.elapsed.end) < 0)
     .sort((left, right) => compareExactDecimals(left.elapsed.start, right.elapsed.start));
 
   const groups: EventLegClock[][] = [];
@@ -87,20 +102,23 @@ export function overlappingEventLegs(activities: readonly ActivityInterface[]): 
   return groups;
 }
 
-/** Merge actual supported intervals once per selected clock. All arithmetic
- * remains on the original decimal clock until the final seconds projection. */
-function unionDuration(windows: ExactWindow[]): ExactDecimal {
+/** All windows are placed on the same exact decimal event clock. */
+function mergeWindows(windows: ExactWindow[]): ExactWindow[] {
   windows.sort((left, right) => compareExactDecimals(left.start, right.start));
-  let total = zero, current: ExactWindow | undefined;
+  const merged: ExactWindow[] = [];
 
   for (const window of windows) {
-    if (!current || compareExactDecimals(window.start, current.end) > 0) {
-      if (current) total = addExact(total, subtract(current.end, current.start));
-      current = { ...window };
-    } else if (compareExactDecimals(window.end, current.end) > 0) current.end = window.end;
+    const current = merged[merged.length - 1];
+
+    if (!current || compareExactDecimals(window.start, current.end) > 0) merged.push({ ...window });
+    else if (compareExactDecimals(window.end, current.end) > 0) current.end = window.end;
   }
 
-  return current ? addExact(total, subtract(current.end, current.start)) : total;
+  return merged;
+}
+
+function unionDuration(windows: ExactWindow[]): ExactDecimal {
+  return mergeWindows(windows).reduce((total, window) => addExact(total, subtract(window.end, window.start)), zero);
 }
 
 const timingTypes = { duration: DataDuration.type, timer: DataTimerTime.type, elapsed: DataElapsedTime.type, pause: DataPause.type, moving: DataMovingTime.type } as const;
@@ -193,84 +211,109 @@ function overlappingClock(legs: readonly PlacedLeg[], field: ClockField): ExactD
     const placed = placedClock(leg, field);
 
     if (!placed) return;
-    windows.push(...placed);
+
+    for (const window of placed) windows.push(window);
   }
 
   return unionDuration(windows);
 }
 
-function supportsOverlap(left: readonly ExactWindow[], right: readonly ExactWindow[]): boolean {
-  return left.some(a => right.some(b => {
-    const start = compareExactDecimals(a.start, b.start) > 0 ? a.start : b.start;
-    const end = compareExactDecimals(a.end, b.end) < 0 ? a.end : b.end;
-
-    return compareExactDecimals(start, end) < 0;
-  }));
-}
-
+/** An established located stop also constrains reported totals without an
+ * active-duration summary. An elapsed duration or missing scalar is not a
+ * contradiction, but an unresolved or inconsistent active clock is. */
 function possibleTotalSupport(leg: PlacedLeg): ExactWindow[] {
-  if (leg.pendingElapsed) return [leg.elapsed];
-  const located = placedClock(leg, leg.values.timer === undefined ? 'duration' : 'timer');
+  const sourceActive = fileActiveDuration.get(leg.activity);
 
-  // A positive scalar with no located support may be independently supplied.
-  return located?.length ? located : [leg.elapsed];
+  if (leg.pendingElapsed || sourceActive === null) return [leg.elapsed];
+  const field = leg.values.timer === undefined ? 'duration' : 'timer';
+  const value = leg.values[field], located = placedClock(leg, field);
+
+  if (located === leg.active && located.length) return located;
+
+  // A generated default Timer from elapsed Duration does not independently
+  // assert active time. The actual located stop still constrains the total.
+  const elapsedFallback = field === 'timer' && isGeneratedStat(leg.activity, DataTimerTime.type) && !leg.reconstructed &&
+    leg.values.duration === leg.elapsedSeconds && value === defaultTimerSeconds(leg.elapsedSeconds);
+
+  if (value !== undefined && !located?.length && !elapsedFallback || leg.pendingActive ||
+    sourceActive !== undefined && !leg.reconstructed && !matchesLocatedDuration(sourceActive, leg.activeSeconds)) return [leg.elapsed];
+
+  return leg.active.length ? leg.active : [leg.elapsed];
 }
 
-function overlappingTotalLegs(groups: readonly PlacedLeg[][]): EventTotalOverlap[] {
-  const overlaps: EventTotalOverlap[] = [];
+/** Reuse the prepared native clocks for the intersecting components. A pending
+ * Date edit can also overlap a formerly disjoint leg, so include its former
+ * window and the other legs' actual current support on the same event clock. */
+function prepareTotalSupport(activities: readonly ActivityInterface[], dated: readonly ActivityInterface[], values: readonly ClockValues[],
+  pending: readonly PendingEventWindow[], placed: readonly PlacedLeg[][]): EventTotalSupport | undefined {
+  const hasPending = pending.some(change => change !== undefined);
 
-  for (const group of groups) {
-    const support = group.map(leg => ({ leg, windows: possibleTotalSupport(leg) }));
+  if (!hasPending && !placed.length && dated.length === activities.length) return;
+  const byActivity = new Map(dated.map((activity, index) => [activity, index]));
+  const prepared = new Map(placed.flatMap(group => group.map(leg => [leg.activity, leg] as const)));
+  const epoch = dated.length ? BigInt(dated.reduce((earliest, activity) => Math.min(earliest, +activity.startDate), Infinity)) : BigInt(0);
+  const unplaced: number[] = [], windows: EventTotalWindow[] = [];
 
-    for (const [index, left] of support.entries()) for (let next = index + 1; next < support.length; next++) {
-      const right = support[next];
+  for (const [index, activity] of activities.entries()) {
+    const datedIndex = byActivity.get(activity);
 
-      if (supportsOverlap(left.windows, right.windows)) overlaps.push([left.leg.activity, right.leg.activity]);
+    if (datedIndex === undefined) {
+      unplaced.push(index);
+      continue;
     }
-  }
 
-  return overlaps;
-}
-
-/** A pending clock's retained summaries may still describe its former window.
- * Do not assume the revised Dates establish separation before reconciliation. */
-function pendingTotalOverlaps(activities: readonly ActivityInterface[], pending: readonly PendingEventWindow[]): EventTotalOverlap[] {
-  if (!pending.some(change => change !== undefined)) return [];
-  const epoch = BigInt(+activities[0].startDate);
-
-  const place = (date: number, origin: number, bounds: RecordingWindow) =>
-    placeWindow(addExact({ coefficient: BigInt(date) - epoch, scale: 0 }, exactDecimal(origin)), bounds);
-
-  const windows = activities.map((activity, index) => {
-    const clock = recordingTimeline(activity), prior = pending[index];
-    const current = place(+activity.startDate, clock.originFractionMs, clock);
-
-    if (!pending[index]) return [current];
+    const prior = pending[datedIndex];
     const dates = prior?.dateAssociation;
 
-    return prior && dates ? [current, place(dates.dateStart, dates.originFractionMs, prior)] : undefined;
-  });
+    if (prior && !dates) {
+      unplaced.push(index);
+      continue;
+    }
 
-  const overlaps: EventTotalOverlap[] = [];
+    let leg = prepared.get(activity);
 
-  for (const [index, left] of activities.entries()) for (let right = index + 1; right < activities.length; right++) {
-    if (!pending[index] && !pending[right]) continue;
-    const a = windows[index], b = windows[right];
+    if (!leg) {
+      if (!hasPending) continue;
+      leg = prepareLeg(placeLeg(activity, epoch), values[datedIndex], pendingAggregationSupport(activity));
+    }
 
-    if (!a || !b || supportsOverlap(a, b)) overlaps.push([left, activities[right]]);
+    const possible = possibleTotalSupport(leg);
+    // The earlier and current windows belong to the same leg. Merge them
+    // before comparing contributions, so a leg never conflicts with itself.
+    const combined = prior && dates ? mergeWindows([...possible, placeWindow(relativeOffset(epoch, dates.dateStart, dates.originFractionMs), prior)]) : possible;
+
+    for (const window of combined) if (compareExactDecimals(window.start, window.end) < 0) windows.push({ ...window, leg: index });
   }
 
-  return overlaps;
+  windows.sort((left, right) => compareExactDecimals(left.start, right.start));
+
+  return { activities, unplaced, windows };
 }
 
-/** A zero or absent contribution cannot be counted twice. Eligibility is
- * supplied by the existing metric family, including sport and terrain rules. */
-export function hasUncertainTotal(overlaps: readonly EventTotalOverlap[], value: (activity: ActivityInterface) => number | undefined): boolean {
-  return overlaps.some(pair => pair.every(activity => {
+/** A zero or absent contribution cannot be counted twice. Scan eligible
+ * contributors over the prepared schedule without materializing pairs. */
+export function hasUncertainTotal(support: EventTotalSupport | undefined, value: (activity: ActivityInterface) => number | undefined): boolean {
+  if (!support) return false;
+
+  const contributors = support.activities.map(activity => {
     const contribution = value(activity);
 
     return contribution !== undefined && contribution !== 0;
-  }));
+  });
+
+  if (contributors.filter(Boolean).length < 2) return false;
+
+  if (support.unplaced.some(index => contributors[index])) return true;
+  let end: ExactDecimal | undefined;
+
+  for (const window of support.windows) {
+    if (!contributors[window.leg]) continue;
+
+    if (end && compareExactDecimals(window.start, end) < 0) return true;
+    end = window.end;
+  }
+
+  return false;
 }
 
 export function completeNonnegativeTotal(values: readonly unknown[]): number | undefined {
@@ -285,11 +328,6 @@ export function completeNonnegativeTotal(values: readonly unknown[]): number | u
 export function eventClockSummary(activities: readonly ActivityInterface[]) {
   const dated = activities.filter(validEventLegDates);
   const invalidDate = dated.length !== activities.length;
-  const totalOverlaps: EventTotalOverlap[] = [];
-
-  if (invalidDate) for (const [index, left] of activities.entries()) for (let right = index + 1; right < activities.length; right++) {
-    if (!validEventLegDates(left) || !validEventLegDates(activities[right])) totalOverlaps.push([left, activities[right]]);
-  }
 
   const values = dated.map(activity => ({ duration: activity.getDuration()?.getValue(), timer: activity.getStat<number>(DataTimerTime.type)?.getValue(),
     elapsed: activity.getStat<number>(DataElapsedTime.type)?.getValue(), pause: activity.getPause()?.getValue(), moving: activity.getStat<number>(DataMovingTime.type)?.getValue() }));
@@ -311,10 +349,8 @@ export function eventClockSummary(activities: readonly ActivityInterface[]) {
   }
 
   const groups = overlappingEventLegs(dated);
-  totalOverlaps.push(...pendingTotalOverlaps(dated, pending));
 
-  if (!groups.length) return { clocks: totals, totalOverlaps };
-
+  if (!groups.length) return { clocks: totals, totalSupport: prepareTotalSupport(activities, dated, values, pending, []) };
   const byActivity = new Map(dated.map((activity, index) => [activity, values[index]]));
   const overlapping = new Set(groups.flatMap(group => group.map(leg => leg.activity)));
 
@@ -323,6 +359,8 @@ export function eventClockSummary(activities: readonly ActivityInterface[]) {
 
     return prepareLeg(leg, child, pendingAggregationSupport(leg.activity));
   }));
+
+  const totalSupport = prepareTotalSupport(activities, dated, values, pending, placed);
 
   for (const field of fields) {
     if (totals[field] === undefined) continue;
@@ -350,7 +388,5 @@ export function eventClockSummary(activities: readonly ActivityInterface[]) {
     totals[field] = valid ? seconds(total) : undefined;
   }
 
-  totalOverlaps.push(...overlappingTotalLegs(placed));
-
-  return { clocks: totals, totalOverlaps };
+  return { clocks: totals, totalSupport };
 }

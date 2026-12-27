@@ -909,7 +909,7 @@ export function retainedMovementOutputs(activity: ActivityInterface, attached?: 
   return new Set(owner?.movement?.sources?.size ? movementSourceDecisions(activity, owner, { attached }).families.flatMap(item => item.retain ? [item.family] : []) : []);
 }
 
-export function retainsMovementOutput(activity: ActivityInterface, type: string, attached?: ReadonlySet<string>): boolean {
+export function retainsMovementOutput(activity: ActivityInterface, type: string, attached?: Pick<ReadonlySet<string>, 'has'>): boolean {
   return retainedMovementOutputs(activity, attached).has(type);
 }
 

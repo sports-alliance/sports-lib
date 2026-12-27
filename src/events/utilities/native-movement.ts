@@ -445,14 +445,22 @@ export function assessCounterBeforeCrop(activity: ActivityInterface): boolean | 
 /** Full original native recordings can verify the assessment independently.
  * A retained crop uses its validated source association because its original
  * pre-crop counter or corroborating positions may no longer be present. */
-export function verifyOriginalCounterAssessment(activity: ActivityInterface, association?: CounterMovementAssociation): void {
-  if (!association || association.retained) return;
-  const { distance, latitude, longitude, lengthDerived } = nativeMovementInputs(activity);
+export function verifyOriginalCounterAssessment(activity: ActivityInterface, association?: CounterMovementAssociation,
+  original?: (type: string) => StreamInterface | undefined): void {
+  if (association?.retained || !association && !original) return;
+  const inputs = nativeMovementInputs(activity);
+  const distance = inputs.distance;
 
-  if (!distance || !latitude || !longitude || lengthDerived || ownsGeographicOutput(activity, DataDistance.type)) return;
+  if (!distance || inputs.lengthDerived || ownsGeographicOutput(activity, DataDistance.type)) return;
+  const latitude = inputs.latitude ?? nativeMovementRecording(original?.(DataLatitudeDegrees.type));
+  const longitude = inputs.longitude ?? nativeMovementRecording(original?.(DataLongitudeDegrees.type));
+
+  if (!latitude || !longitude) return;
   const assessment = assessCounterGeometry(distance, latitude, longitude, recordingTimeline(activity));
 
-  if (assessment.rejected !== (association.kind === 'geographic')) throw new RangeError('Native counter movement assessment does not match the original recording');
+  if (association && assessment.rejected !== (association.kind === 'geographic')) throw new RangeError('Native counter movement assessment does not match the original recording');
+
+  if (!association && assessment.rejected) recordCounterAssessment(activity, true);
 }
 
 /** Derived movement owns the common support of its actual counter or paired
@@ -612,15 +620,20 @@ export function prepareNativeMovement(activity: ActivityInterface) {
     const legacy = (type: string) => streams.has(type) && isGeneratedActivityStream(activity, type) && !nativeMovementRecording(streams.get(type));
 
     for (const type of [DataDistance.type, DataGNSSDistance.type, DataSpeed.type]) if (legacy(type)) {
-      const available = legacyMovementOriginalAvailable(activity, type, inputs);
-      const native = coordinates || type === DataSpeed.type && independentCounter && !!distance;
+      const available = legacyMovementOriginalAvailable(activity, type, inputs, retained.has(DataDistance.type));
+      const native = available && (coordinates || type === DataSpeed.type && independentCounter && !!distance);
 
       if (native && !retained.has(type)) requalify.add(type);
       else if (!available) retained.add(type);
     }
+
+    if (!streams.has(DataSpeed.type) && !retained.has(DataSpeed.type) &&
+      legacyMovementOriginalAvailable(activity, DataSpeed.type, inputs, retained.has(DataDistance.type)) && (coordinates || independentCounter && !!distance)) requalify.add(DataSpeed.type);
   }
 
-  return { inputs, retained, requalify };
+  const speedAvailable = !retained.has(DataSpeed.type) && (streams.has(DataSpeed.type) || requalify.has(DataSpeed.type));
+
+  return { inputs, retained, requalify, speedAvailable };
 }
 
 export function generateNativeMovement(activity: ActivityInterface, captureDistance: boolean, policy: GeographicSmoothing, captureSectionStarts = false,
@@ -639,7 +652,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const refreshGeographic = (type: string) => requalify.has(type) || supportChanged && coordinates && ownsGeographicOutput(activity, type) && !retained.has(type);
   const refreshDistance = refreshGeographic(DataDistance.type), refreshGnss = refreshGeographic(DataGNSSDistance.type);
 
-  captureDistance ||= refreshDistance;
+  captureDistance = (captureDistance || refreshDistance) && !retained.has(DataDistance.type);
   const needSpeed = (!types.has(DataSpeed.type) || refreshSpeed) && !retainSpeed;
   const needDistance = (!types.has(DataDistance.type) || refreshDistance && isGeneratedActivityStream(activity, DataDistance.type)) && !retained.has(DataDistance.type);
   const needGnss = (!types.has(DataGNSSDistance.type) || refreshGnss && isGeneratedActivityStream(activity, DataGNSSDistance.type)) && !retained.has(DataGNSSDistance.type);

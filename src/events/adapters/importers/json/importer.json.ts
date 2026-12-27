@@ -61,6 +61,9 @@ import { validateStrokeRateSources } from '../../../utilities/stream-summary-pol
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { hasNativeRecording, isNativeStream, isRawIBI } from '../../../../streams/stream-views';
 import { DataIBI } from '../../../../data/data.ibi';
+import { DataDistance } from '../../../../data/data.distance';
+import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { IBIStream } from '../../../../streams/ibi-stream';
 import { DeviceJsonInterface } from '../../../../activities/devices/device.json.interface';
 import { DeviceInterface } from '../../../../activities/devices/device.interface';
@@ -570,7 +573,19 @@ export class EventImporterJSON {
         }
       }
 
-      verifyOriginalCounterAssessment(activity, recording.calculationState?.counterMovement);
+      // Earlier complete documents can establish a rejected counter before its
+      // corroborating position measurements disappear from the selected view.
+      const retainCounterProof = !calculation?.counterMovement && selection?.outputAllowSet.has(DataDistance.type) &&
+        ![DataLatitudeDegrees.type, DataLongitudeDegrees.type].every(type => selection.outputAllowSet.has(type)) &&
+        original && [DataLatitudeDegrees.type, DataLongitudeDegrees.type].every(type => original.some(stream => stream.type === type && stream.role === undefined && stream.recording?.kind === 'observations'));
+
+      const originalCounterInput = retainCounterProof ? (type: string) => {
+        const wire = original.find(stream => stream.type === type && stream.role === undefined);
+
+        return wire && this.getNativeRecording(wire);
+      } : undefined;
+
+      verifyOriginalCounterAssessment(activity, calculation?.counterMovement, originalCounterInput);
     }
 
     if (options) {

@@ -1072,7 +1072,8 @@ export class ActivityUtilities {
     const terrainProfiles = [DataAltitude.type, DataAltitudeSmooth.type, DataGrade.type, DataGradeSmooth.type];
 
     const refreshGeneratedSources = refreshesGeneratedSummaries(activity) ? new Set(activity.getAllStreams()
-      .filter(stream => !isGeneratedActivityStream(activity, stream.type) && !terrainProfiles.includes(stream.type)).map(stream => stream.type)) : undefined;
+      .filter(stream => !isGeneratedActivityStream(activity, stream.type) && !terrainProfiles.includes(stream.type)).map(stream => stream.type)) :
+      generatedMovement.requalifiedTypes?.length ? new Set<string>() : undefined;
 
     for (const type of generatedMovement.requalifiedTypes ?? []) refreshGeneratedSources?.add(type);
 
@@ -1084,7 +1085,7 @@ export class ActivityUtilities {
     const speed = nativeSpeedRecording(activity, power?.active ?? heart?.active);
     const distance = generatedMovement.distance ?? (needDistance ? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null);
 
-    if (needDistance && !activity.hasStreamData(DataDistance.type) && distance?.geographic && distance.steps.length)
+    if (needDistance && !generatedMovement.retainedTypes.has(DataDistance.type) && !activity.hasStreamData(DataDistance.type) && distance?.geographic && distance.steps.length)
       recordGeographicCalculation(activity, geographicPolicy, [DataDistance.type]);
     const clock = recordingTimeline(activity);
     const adjustedWithoutRate = generatedMovement.rateSupported === false && isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
@@ -3075,9 +3076,6 @@ export class ActivityUtilities {
     const existing = activity.getAllStreams();
     const timerChanged = movementSupportChanged(activity), explicitRefresh = refreshesGeneratedSummaries(activity);
 
-    const generatedGrades = gradeEnabled && !suppliedGrade && (timerChanged || explicitRefresh) ? existing.filter(stream =>
-      (stream.type === DataGrade.type || stream.type === DataGradeSmooth.type) && isGeneratedActivityStream(activity, stream.type)) : [];
-
     const generatedAltitudeSmooth = isGeneratedActivityStream(activity, DataAltitudeSmooth.type);
     const hasAdjusted = activity.hasStreamData(DataGradeAdjustedSpeed.type);
     const suppliedAdjustment = hasAdjusted && !isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
@@ -3090,6 +3088,12 @@ export class ActivityUtilities {
     // needs its actual speed before a replacement of the earlier terrain grid.
     const terrainAdjustment = adjustmentSource === 'terrain' || adjustmentSource === undefined && !!priorGrade && generatedSmoothGrade;
     const suppliedGradeInput = !!priorGrade && !generatedSmoothGrade;
+    const missingGeneratedGrade = adjustmentSource === 'terrain' && !priorGrade;
+    const reconsiderTerrain = explicitRefresh || missingGeneratedGrade;
+
+    const generatedGrades = gradeEnabled && !suppliedGrade && (timerChanged || reconsiderTerrain) ? existing.filter(stream =>
+      (stream.type === DataGrade.type || stream.type === DataGradeSmooth.type) && isGeneratedActivityStream(activity, stream.type)) : [];
+
     // On unchanged support, newly calculated terrain cannot replace a
     // detached independent grade. Receiving-window reconciliation keeps its
     // established separate support decision.
@@ -3097,12 +3101,12 @@ export class ActivityUtilities {
     const movementPreparation = prepareNativeMovement(activity);
     const retainedMovement = movementPreparation.retained;
 
-    const attachedTerrainAdjustment = terrainAdjustment && !!priorInputs?.some(stream => stream.type === DataSpeed.type);
+    const attachedTerrainAdjustment = terrainAdjustment && movementPreparation.speedAvailable;
     const attachedAdjustmentInputs = !retainedAdjustment || !retainedMovement.has(DataSpeed.type) && (suppliedGradeInput || attachedTerrainAdjustment);
 
     const timerTerrain = timerChanged && generatedGrades.some(hasNativeRecording);
-    const historicalTerrain = explicitRefresh && attachedAdjustmentInputs && generatedGrades.some(stream => !hasNativeRecording(stream));
-    const detachedTerrain = explicitRefresh && retainedMovement.has(DataDistance.type);
+    const historicalTerrain = reconsiderTerrain && attachedAdjustmentInputs && generatedGrades.some(stream => !hasNativeRecording(stream));
+    const detachedTerrain = reconsiderTerrain && retainedMovement.has(DataDistance.type);
     const candidateTerrain = gradeEnabled && !detachedTerrain && (!hasGrade || timerTerrain || historicalTerrain) ? nativeTerrainInputs(activity, generatedAltitudeSmooth) : undefined;
 
     // A generated smoothing grid without its raw measurements cannot recover

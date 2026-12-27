@@ -1533,19 +1533,79 @@ it('keeps the evaluated elapsed duration when a paused endpoint is committed bet
   expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
 });
 
-it('recognizes completion of an attached evaluated pair by an in-place score edit', () => {
+it.each([85, 72])('reads a temporarily matching score without publishing its basis on timer %s', timer => {
   const activity = stoppedScoreActivity(true);
-  activity.parseOptions = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPower: 210 } } });
-  const evaluated = ActivityUtilities.evaluateTrainingStressScore(activity).automatic;
+  const older = activity.getStat<number>(DataTrainingStressScore.type)!.getValue();
+  activity.addStat(new DataTrainingStressScore(older));
   activity.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
   activity.setTimer(new DataTimerTime(72));
-  activity.getStat<number>(DataTrainingStressScore.type)!.setValue(evaluated.score!);
+  const evaluated = ActivityUtilities.evaluateTrainingStressScore(activity).automatic;
+  expect(evaluated.score).not.toBe(older);
+  activity.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
+  activity.setTimer(new DataTimerTime(timer));
+  const score = activity.getStat<number>(DataTrainingStressScore.type)!;
+  score.setValue(evaluated.score!);
+  const before = activity.toJSON();
   const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
   event.addActivity(activity);
   EventUtilities.reGenerateStatsForEvent(event);
-  expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  activity.hasStaleCalculations();
+  ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(timer === 72 ? evaluated.score : undefined);
   const saved = activity.toJSON();
-  expect(saved.recording?.calculationState?.pendingScoreAttachment).toBeUndefined();
-  expect(saved.recording?.calculationState?.pendingScoringDuration?.seconds).toBe(85);
-  expect(() => EventImporterJSON.getActivityFromJSON(saved)).not.toThrow();
+  expect(saved).toEqual(before);
+  expect(saved.recording?.calculationState?.pendingScoreAttachment).toEqual({ field: 'method', score: evaluated.score, method: 'POWER', seconds: 72 });
+  expect(saved.recording?.calculationState?.pendingScoringDuration?.seconds).toBe(timer === 72 ? 85 : undefined);
+  const restored = EventImporterJSON.getActivityFromJSON(saved);
+  const selected = EventImporterJSON.getActivityFromJSON(saved, new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } }));
+
+  for (const candidate of [activity, restored, selected, activity.clone()]) {
+    candidate.getStat<number>(DataTrainingStressScore.type)!.setValue(older);
+    const parent = new Event('Synthetic', candidate.startDate, candidate.endDate, FileType.FIT);
+    parent.addActivity(candidate);
+    EventUtilities.reGenerateStatsForEvent(parent);
+    expect(parent.getStat(DataTrainingStressScore.type)?.getValue()).toBe(timer === 85 ? older : undefined);
+    candidate.setTimer(new DataTimerTime(85));
+    EventUtilities.reGenerateStatsForEvent(parent);
+    expect(parent.getStat(DataTrainingStressScore.type)?.getValue()).toBe(older);
+    candidate.setTimer(new DataTimerTime(72));
+    candidate.addStat(new DataTrainingStressScore(evaluated.score!));
+    EventUtilities.reGenerateStatsForEvent(parent);
+    expect(parent.getStat(DataTrainingStressScore.type)?.getValue()).toBe(evaluated.score);
+    expect(candidate.toJSON().recording?.calculationState?.pendingScoreAttachment).toBeUndefined();
+  }
+});
+
+it.each(['score', 'method'] as const)('retires a reopened partial %s after an actual input edit even while its value is temporarily masked', field => {
+  const activity = stoppedScoreActivity(true);
+  activity.removeStat(DataTrainingStressScore.type);
+  const evaluated = ActivityUtilities.evaluateTrainingStressScore(activity).automatic;
+  const score = () => new DataTrainingStressScore(evaluated.score!);
+  const method = () => new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER);
+  activity.addStat(field === 'score' ? score() : method());
+
+  for (const rollback of [false, true]) {
+    const reopened = EventImporterJSON.getActivityFromJSON(activity.toJSON());
+
+    if (!(reopened instanceof Activity)) throw new Error('Expected native activity');
+    const first = reopened.getStat(field === 'score' ? DataTrainingStressScore.type : DataTrainingStressScoreMethod.type)!;
+    const original = first.getValue();
+    first.setValue(field === 'score' ? 88 : TrainingStressScoreMethod.IMPORTED);
+
+    if (rollback) {
+      expect(() => reopened.editAndRecalculate(() => {
+        reopened.removeStream(DataPower.type);
+        throw new Error('rollback');
+      })).toThrow('rollback');
+    } else reopened.removeStream(DataPower.type);
+    first.setValue(original);
+    reopened.addStat(field === 'score' ? method() : score());
+    const event = new Event('Synthetic', reopened.startDate, reopened.endDate, FileType.FIT);
+    event.addActivity(reopened);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(rollback ? evaluated.score : undefined);
+    const saved = EventImporterJSON.getEventFromJSON(event.toJSON());
+    EventUtilities.reGenerateStatsForEvent(saved);
+    expect(saved.getStat(DataTrainingStressScore.type)?.getValue()).toBe(rollback ? evaluated.score : undefined);
+  }
 });

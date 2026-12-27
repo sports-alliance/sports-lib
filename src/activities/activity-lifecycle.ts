@@ -278,7 +278,7 @@ function prepareEvidence(source: ActivityInterface, transform?: RecordingTransfo
     if (pool) recordedPoolHeartRate.add(target);
     else recordedPoolHeartRate.delete(target);
 
-    if (clone && evaluations) trainingStressScoreEvaluations.set(target, copySerializableMetadata(evaluations));
+    if (clone && evaluations !== undefined) trainingStressScoreEvaluations.set(target, evaluations && copySerializableMetadata(evaluations));
 
     return retainedMoving;
   };

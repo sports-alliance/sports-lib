@@ -395,3 +395,41 @@ describe('explicit swim pace and consumer CSS', () => {
     expect(() => ActivityUtilities.evaluateTrainingStressScoreWithSwimThreshold(walk(), 1)).toThrow();
   });
 });
+
+it('retains initialized bound and detached calibration reads after independent score edits', () => {
+  const activity = walk(ActivityTypes.Swimming);
+  const css = ActivityUtilities.evaluateTrainingStressScoreWithSwimThreshold;
+  const calibrated = ActivityUtilities.evaluateTrainingStressScoreWithCalibration;
+  activity.addStat(new DataSpeedAvg(1));
+  activity.addStat(new DataTimerTime(3600));
+  activity.addStat(new DataTrainingStressScore(0));
+  expect(() => css(activity, 1)).toThrow('Initialize');
+  expect(() => calibrated(activity, { thresholdSwimSpeed: 1 })).toThrow('Initialize');
+  ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+
+  const verify = (score: number) => {
+    const before = activity.toJSON();
+
+    for (const result of [ActivityUtilities.evaluateTrainingStressScoreWithSwimThreshold(activity, 1), css(activity, 1),
+      ActivityUtilities.evaluateTrainingStressScoreWithCalibration(activity, { thresholdSwimSpeed: 1 }), calibrated(activity, { thresholdSwimSpeed: 1 })]) {
+      expect(result.automatic).toMatchObject({ score, method: 'IMPORTED', provenance: 'imported' });
+    }
+
+    expect(activity.toJSON()).toEqual(before);
+  };
+
+  // An equal replacement changes authority by reference but preserves the
+  // fact that ordinary evaluations have already been initialized.
+  for (const score of [0, 5, 0]) {
+    activity.addStat(new DataTrainingStressScore(score));
+    verify(score);
+  }
+
+  const clone = activity.clone();
+  expect(css(clone, 1).automatic).toMatchObject({ score: 0, method: 'IMPORTED' });
+  activity.removeStat(DataTrainingStressScore.type);
+  const before = activity.toJSON();
+  expect(css(activity, 1).automatic).toMatchObject({ score: 100, method: 'SWIM_PACE' });
+  expect(calibrated(activity, { thresholdSwimSpeed: 1 }).automatic).toMatchObject({ score: 100, method: 'SWIM_PACE' });
+  expect(activity.toJSON()).toEqual(before);
+});

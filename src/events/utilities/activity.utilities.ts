@@ -2162,7 +2162,7 @@ export class ActivityUtilities {
   }
 
   /** Independent imported scores can be read without committing any calculation state. */
-  private static importedTrainingStressScoreEvaluations(activity: ActivityInterface, cached?: TrainingStressScoreEvaluations): TrainingStressScoreEvaluations | undefined {
+  private static importedTrainingStressScoreEvaluations(activity: ActivityInterface, cached?: TrainingStressScoreEvaluations | null): TrainingStressScoreEvaluations | undefined {
     const score = importedTrainingStressScore(activity);
 
     if (score === undefined) return undefined;
@@ -2187,8 +2187,8 @@ export class ActivityUtilities {
 
   /** A pending timer change cannot reuse a committed score or normalized
    * power from its previous support. Keep the cache available for an undo. */
-  private static pendingTimerEvaluation(activity: ActivityInterface, cached: TrainingStressScoreEvaluations): TrainingStressScoreEvaluations | undefined {
-    return cached.automatic.provenance !== 'imported' && hasPendingTimerSupport(activity) ? this.unavailableTrainingStressScoreEvaluations(activity) : undefined;
+  private static pendingTimerEvaluation(activity: ActivityInterface): TrainingStressScoreEvaluations | undefined {
+    return hasPendingTimerSupport(activity) ? this.unavailableTrainingStressScoreEvaluations(activity) : undefined;
   }
 
   /** Read cached parse-time evaluations. Power requires independent file FTP or an explicit override;
@@ -2205,7 +2205,7 @@ export class ActivityUtilities {
       return imported;
     }
 
-    const pending = cached && !editing ? utilities.pendingTimerEvaluation(activity, cached) : undefined;
+    const pending = !editing ? utilities.pendingTimerEvaluation(activity) : undefined;
 
     if (pending) return pending;
 
@@ -2240,18 +2240,19 @@ export class ActivityUtilities {
 
     const utilities = this ?? ActivityUtilities;
     const cached = trainingStressScoreEvaluations.get(activity);
-    if (!cached) throw new Error('Initialize Training stress evaluations before applying calibration.');
+
+    if (cached === undefined) throw new Error('Initialize Training stress evaluations before applying calibration.');
     // Most consumers have no saved fallbacks. Reuse their file-only result rather
     // than traversing HR/power samples a second time for the same inputs.
 
     const imported = utilities.importedTrainingStressScoreEvaluations(activity, cached);
 
     if (imported) return imported;
-    const pending = utilities.pendingTimerEvaluation(activity, cached);
+    const pending = utilities.pendingTimerEvaluation(activity);
 
     if (pending) return pending;
 
-    if (cached.automatic.provenance !== 'imported' && !pendingPacePolicy(activity) && Object.values(calibration).every(value => value === undefined)) return cached;
+    if (cached && cached.automatic.provenance !== 'imported' && !pendingPacePolicy(activity) && Object.values(calibration).every(value => value === undefined)) return cached;
 
     return utilities.evaluateTrainingStressScoreFromCurrentInputs(activity, 'read', calibration).evaluations;
   }
@@ -2269,19 +2270,22 @@ export class ActivityUtilities {
       throw new Error('CSS requires a swimming activity and a positive finite speed in metres/second.');
     }
 
+    const utilities = this ?? ActivityUtilities;
     const previous = trainingStressScoreEvaluations.get(activity);
 
-    if (!previous) throw new Error('Initialize Training stress evaluations before applying CSS.');
-    const imported = this.importedTrainingStressScoreEvaluations(activity, previous);
+    if (previous === undefined) throw new Error('Initialize Training stress evaluations before applying CSS.');
+    const imported = utilities.importedTrainingStressScoreEvaluations(activity, previous);
 
     if (imported) return imported;
-    const cached = previous.automatic.provenance === 'imported' ? this.getTrainingStressScoreEvaluations(activity) : previous;
-    const pending = this.pendingTimerEvaluation(activity, cached);
+    const pending = utilities.pendingTimerEvaluation(activity);
 
     if (pending) return pending;
-    const candidate = this.calculateSwimPaceTss(activity, thresholdSwimSpeed);
+    const cached = previous && previous.automatic.provenance !== 'imported' ? previous : utilities.evaluateTrainingStressScoreFromCurrentInputs(activity, 'read', {}).evaluations;
+
+    const candidate = utilities.calculateSwimPaceTss(activity, thresholdSwimSpeed);
+
     const pace: TrainingStressScoreEvaluation | null = candidate.result ? {
-      preference: 'SWIM_PACE', score: this.round(candidate.result.trainingStressScore, this.TRAINING_STRESS_SCORE_DECIMALS),
+      preference: 'SWIM_PACE', score: utilities.round(candidate.result.trainingStressScore, utilities.TRAINING_STRESS_SCORE_DECIMALS),
       method: TrainingStressScoreMethod.SWIM_PACE, estimated: false, provenance: 'calculated', reasons: [],
     } : null;
     const hr = cached.hr.method === TrainingStressScoreMethod.HR ? cached.hr : null;

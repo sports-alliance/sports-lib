@@ -578,8 +578,10 @@ export function trainingStressSummaryEdited(activity: ActivityInterface, type?: 
     if (type === DataTrainingStressScore.type && previous) removeGeneratedStat(activity, DataTrainingStressScoreMethod.type);
   }
 
-  journalWeakMap(trainingStressScoreEvaluations, activity);
-  trainingStressScoreEvaluations.delete(activity);
+  if (trainingStressScoreEvaluations.has(activity)) {
+    journalWeakMap(trainingStressScoreEvaluations, activity);
+    trainingStressScoreEvaluations.set(activity, null);
+  }
 }
 
 /** Explicit withdrawal of the last owned percentage discards its recording

@@ -105,4 +105,6 @@ export const fileFunctionalThresholdPower = sharedWeakMap<ActivityInterface, num
 // retains missing stats, not the private source evidence.
 
 export const fileActiveDuration = sharedWeakMap<ActivityInterface, number | null>('file-active-duration');
-export const trainingStressScoreEvaluations = sharedWeakMap<ActivityInterface, TrainingStressScoreEvaluations>('training-stress-evaluations');
+
+// A null evaluation retains the initialized state after an independent summary edit.
+export const trainingStressScoreEvaluations = sharedWeakMap<ActivityInterface, TrainingStressScoreEvaluations | null>('training-stress-evaluations');

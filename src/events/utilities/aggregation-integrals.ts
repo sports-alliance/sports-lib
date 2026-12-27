@@ -1,5 +1,5 @@
 import type { NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
-import { addExact, compareExactDecimals, exactDecimal, millisecondsFromSeconds, scaledExactDecimal, type ExactDecimal } from '../../streams/recording-clock';
+import { addExact, compareExactDecimals, decimalNumber, exactDecimal, millisecondsFromSeconds, scaledExactDecimal, type ExactDecimal } from '../../streams/recording-clock';
 import { requireJSONRecord } from '../../streams/recording-json';
 import { CompensatedSum, exactWeightedTerms, multiplyExact, roundedExactRatio, type IntegralRounding, type VisitExactWeights, type WeightedMean } from './compensated-sum';
 
@@ -20,9 +20,7 @@ function sameDecimal(left: ExactDecimal, right: ExactDecimal): boolean {
   return compareExactDecimals(left, right) === 0;
 }
 
-export function decimalNumber(value: ExactDecimal): number {
-  return Number(`${value.coefficient}e${-value.scale}`);
-}
+export { decimalNumber } from '../../streams/recording-clock';
 
 /** A decimal witness is necessary only when a numerical projection loses a represented term. */
 export function integralFromExact(numerator: ExactDecimal, denominator: ExactDecimal): Integral | null {

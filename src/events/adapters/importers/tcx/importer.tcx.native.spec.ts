@@ -546,6 +546,38 @@ it.each([0, 1, 1000, 3000, 5000])('keeps power support invariant under a %s ns t
   }
 });
 
+it.each([-1, 0, 1])('retains the exact delivery phase for a TCX power recording (%s ns)', async delta => {
+  const epoch = Date.UTC(2026, 0, 1, 10, 0, 0), period = 1800016000;
+
+  const rows = Array.from({ length: 42 }, (_, index) => ({
+    ticks: index * period + (index < 15 ? 0 : period / 2 + (index === 15 ? 0 : index < 18 ? -1000 : delta)),
+    watts: index === 14 ? 748 : index >= 26 && index <= 29 ? 687 : 100
+  }));
+
+  const points = rows.map(({ ticks, watts }) => {
+    const timestamp = new Date(epoch + Math.floor(ticks / 1000000)).toISOString().replace('Z', String(ticks % 1000000).padStart(6, '0') + 'Z');
+
+    return `<Trackpoint><Time>${timestamp}</Time>${power(watts)}</Trackpoint>`;
+  });
+
+  for (const selection of [undefined, [DataPower.type]]) {
+    const recorded = await activity([lap('00', track(...points))], selection);
+
+    for (const candidate of [recorded, EventImporterJSON.getActivityFromJSON(recorded.toJSON())]) {
+      expect(native(candidate, DataPower.type).getSamples().map(({ time, value }) => [Math.round(time * 1000000), value])).toEqual(rows.map(row => [row.ticks, row.watts]));
+      const timing = powerIntervals(candidate).timing;
+      const peak = timing.intervals.find(interval => interval.sample.value === 748);
+
+      expect(timing.issues.some(issue => issue.kind === 'recovered-delivery')).toBe(delta < 0);
+      expect(peak?.start).toBe(rows[14].ticks / 1000000);
+
+      if (delta < 0) expect(peak!.end - peak!.start).toBeGreaterThanOrEqual(2000);
+      else expect(peak?.end).toBe(15 * period / 1000000);
+      expect(ActivityUtilities.calculateMeanMaxPower(candidate, [1, 2, 3]).toJSON().PowerCurve.map(item => item.power)).toEqual([748, delta < 0 ? 748 : 687, 687]);
+    }
+  }
+});
+
 it.each([false, true])('closes HR track endpoints before the next TCX segment (fractional separation=%s)', async fractional => {
   const start = Date.UTC(2026, 0, 1, 10, 0, 0);
   const at = (second: number, value: number, fraction = '.000Z') => `<Trackpoint><Time>${new Date(start + second * 1000).toISOString().replace('.000Z', fraction)}</Time>${hr(value)}</Trackpoint>`;

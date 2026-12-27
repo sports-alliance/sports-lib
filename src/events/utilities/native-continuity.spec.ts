@@ -1,5 +1,5 @@
 import { Stream } from '../../streams/stream';
-import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, recoveredSupport, repeatedSnapshots } from './native-continuity';
+import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, recordingPeriodCount, recoveredSupport, repeatedSnapshots } from './native-continuity';
 
 function recording(times: readonly number[]) {
   return Stream.fromSamples('Power', times.map((time, index) => ({ time, value: index === 10 ? 900 : 150 })));
@@ -32,9 +32,40 @@ it('compares exact signed half-period boundaries before rounding the period coun
           const elapsed = (ticks * lower + ticks / 2 + difference) / scale;
           const count = lower + Number(difference >= 0);
 
-          expect(periodCount(elapsed, period)).toBe(count === 0 && elapsed < 0 ? -0 : count);
+          const expected = count === 0 && elapsed < 0 ? -0 : count;
+          expect(periodCount(elapsed, period)).toBe(expected);
+
+          for (const phase of [0, 1, 3456000001]) {
+            const start = phase / scale, end = (phase + ticks * lower + ticks / 2 + difference) / scale;
+
+            expect(recordingPeriodCount(start, end, period)).toBe(expected);
+          }
         }
       }
+    }
+  }
+});
+
+it('retains the exact even median of independently supported fractional periods', () => {
+  for (const [period, delta] of [[1800010000, 20000], [1800000002, 4]]) {
+    for (const phase of [0, 1, 3456000001]) {
+      const times = Array.from({ length: 42 }, (_, index) =>
+        (phase + index * period + (index >= 16 ? period / 2 : 0) - (index <= 7 ? index : index < 16 ? 15 - index : 0) * delta) / 1000000);
+
+      expect(initialPeriod(times)?.periodMs).toBe(period / 1000000);
+    }
+  }
+});
+
+it('classifies representative delivery phase at the exact half-period and both immediate sides', () => {
+  const anchor = 11;
+
+  for (const scale of [1000, 1000000]) for (const period of [scale + 2, 100 * scale + 16, 2000 * scale + 46]) {
+    for (const phase of [0, 1, 3456000001]) for (const delta of [-1, 0, 1]) {
+      const times = Array.from({ length: 32 }, (_, index) => (phase + index * period + (index <= anchor ? 0 :
+        index === anchor + 1 ? Math.round(0.6 * period) : index <= anchor + 3 ? Math.round(0.4 * period) : period / 2 + delta)) / scale);
+
+      expect(deliveryBlock(times, anchor, period / scale)).toEqual({ end: anchor + (delta < 0 ? 3 : 1), recovered: delta < 0, missingCount: delta < 0 ? 0 : 1 });
     }
   }
 });

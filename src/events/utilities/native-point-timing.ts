@@ -1,7 +1,7 @@
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { acquisitionProjection, acquisitionTimeAt, explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
-import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, PERIOD_CONTEXT, recoveredSupport, repeatedSnapshots, settledClock } from './native-continuity';
+import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, PERIOD_CONTEXT, recordingPeriodCount, recoveredSupport, repeatedSnapshots, settledClock } from './native-continuity';
 
 /** The timing evidence exposed by calculation diagnostics. */
 export type NativeTimingIssueKind = 'source-conflict' | 'missing' | 'unresolved-timing' | 'recovered-delivery' | 'rate-transition' | 'insufficient-context' |
@@ -161,12 +161,11 @@ function sequenceGaps(points: readonly TimingPoint[], issues: NativeTimingIssue[
 /** A contrary acquisition span limits support without manufacturing a precise
  * location for a missing reading. A doubled or reversed sequence cannot supply
  * independent acquisitions within that span. */
-function unrecoveredStep(point: TimingPoint, next: TimingPoint, period: number, supportedPeriod: number, conflict: boolean,
+function unrecoveredStep(point: TimingPoint, next: TimingPoint, supportedPeriod: number, fullStep: boolean,
   gap: SequenceGap | undefined, visit: PointSupportVisitor): void {
   if (gap?.conflict) return;
-  const elapsed = shiftRecordingTime(next.time, -point.time);
 
-  if (!gap && periodCount(elapsed, period) === 1 && !conflict) {
+  if (!gap && fullStep) {
     pushSupport(visit, point, point.time, next.time, supportedPeriod);
 
     return;
@@ -252,10 +251,10 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
 
   for (let index = 0; index + 1 < points.length;) {
     const point = points[index], next = points[index + 1];
-    const elapsed = shiftRecordingTime(next.time, -point.time);
     const gap = gapAt(index);
     const sourceCount = sourcePositionCount(point, next);
-    const declaredAgrees = declared !== undefined && sourceCount !== undefined && sourceCount > 0 && periodCount(elapsed, declared) === sourceCount;
+    const declaredCount = declared !== undefined && sourceCount !== undefined && sourceCount > 0 ? recordingPeriodCount(point.time, next.time, declared) : undefined;
+    const declaredAgrees = declaredCount !== undefined && declaredCount === sourceCount;
 
     period ??= localPeriod(times, index, periodStart) ?? (declaredAgrees ? declared : undefined);
 
@@ -270,13 +269,13 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
 
     if (conflict && !detailedConflict) issues.push({ kind: 'source-conflict', start: point.time, end: boundary, periodMs: declared, nextPeriodMs: period });
     detailedConflict ||= conflict;
-    const sequencePeriod = declared ?? period;
+    const count = declared === period && declaredCount !== undefined ? declaredCount : recordingPeriodCount(point.time, next.time, period);
 
-    if (sourceCount !== undefined && sourceCount > 0 && periodCount(elapsed, sequencePeriod) !== sourceCount && !detailedConflict)
-      issues.push({ kind: 'source-conflict', start: point.time, end: next.time, periodMs: sequencePeriod });
+    if (sourceCount !== undefined && sourceCount > 0 && (declaredCount ?? count) !== sourceCount && !detailedConflict)
+      issues.push({ kind: 'source-conflict', start: point.time, end: next.time, periodMs: declared ?? period });
 
-    if (periodCount(elapsed, period) === 1) {
-      unrecoveredStep(point, next, period, supportedPeriod, conflict, gap, visit);
+    if (count === 1) {
+      unrecoveredStep(point, next, supportedPeriod, !conflict, gap, visit);
 
       if (gap && !declaredAgrees) terminalContextStart = index + 1;
       index++;
@@ -284,7 +283,7 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
 
       // A regular layout needs no repeated estimate. Adapt a compatible local
       // clock when its accumulated phase differs by an expected period.
-      if (!legacyPeriod && settled >= PERIOD_CONTEXT && periodCount(shiftRecordingTime(times[index], -times[index - PERIOD_CONTEXT]), period) !== PERIOD_CONTEXT) {
+      if (!legacyPeriod && settled >= PERIOD_CONTEXT && recordingPeriodCount(times[index - PERIOD_CONTEXT], times[index], period) !== PERIOD_CONTEXT) {
         period = guardedPeriod(times, index - PERIOD_CONTEXT, index)?.periodMs ?? period;
         settled = 0;
       }
@@ -307,7 +306,7 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
 
     if (transition !== undefined) {
       const shortest = Math.min(supportedPeriod, transition);
-      unrecoveredStep(point, next, period, shortest, true, gap, visit);
+      unrecoveredStep(point, next, shortest, false, gap, visit);
       const end = Math.min(next.time, shiftRecordingTime(point.time, shortest));
       issues.push({ kind: 'rate-transition', start: point.time, end: next.time, periodMs: period, nextPeriodMs: transition });
 
@@ -332,7 +331,13 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
     } else {
       const sourceComplete = point.sample.evidence?.acquisitionPosition !== undefined && points[nextIndex].sample.evidence?.acquisitionPosition !== undefined;
 
-      for (let member = index; member < nextIndex; member++) unrecoveredStep(points[member], points[member + 1], period, supportedPeriod, conflict, gapAt(member), visit);
+      for (let member = index; member < nextIndex; member++) {
+        const memberGap = gapAt(member);
+        const fullStep = !memberGap && !conflict && recordingPeriodCount(times[member], times[member + 1], period) === 1;
+
+        unrecoveredStep(points[member], points[member + 1], supportedPeriod, fullStep, memberGap, visit);
+      }
+
       terminalContextStart = nextIndex;
       const missingCount = !contrary && !sourceComplete && nextIndex === block.end ? block.missingCount : undefined;
 

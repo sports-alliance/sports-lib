@@ -1,6 +1,6 @@
 import type { NativeSample } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { compareProducts, exactDecimal, scaledExactDecimal, shiftRecordingTime } from '../../streams/recording-clock';
+import { addExact, compareProducts, decimalNumber, exactDecimal, scaledExactDecimal, shiftRecordingTime } from '../../streams/recording-clock';
 
 export const PERIOD_CONTEXT = 16;
 export const CLOCK_CONTEXT = 7;
@@ -13,8 +13,15 @@ export interface PeriodEstimate {
 function median(values: number[]): number {
   values.sort((left, right) => left - right);
   const middle = Math.floor(values.length / 2);
+  const high = values[middle];
 
-  return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
+  if (values.length % 2 || values[middle - 1] === high) return high;
+  const low = values[middle - 1], sum = low + high;
+
+  if (!Number.isFinite(low) || !Number.isFinite(high) || Number.isSafeInteger(low) && Number.isSafeInteger(high) && Number.isSafeInteger(sum)) return sum / 2;
+  const exact = addExact(exactDecimal(low), exactDecimal(high));
+
+  return decimalNumber({ coefficient: exact.coefficient * BigInt(5), scale: exact.scale + 1 });
 }
 
 /** Inclusive 1.5-period loss boundary on the represented elapsed clock. */
@@ -27,6 +34,27 @@ export function atLeastGuardedGap(elapsed: number, period: number): boolean {
   return compareProducts(elapsed, 2, period, 3) >= 0;
 }
 
+/** Use ordinary arithmetic only when its conservative binary64 error bound
+ * lies entirely inside one rounding cell. Every uncertain boundary uses
+ * the exact decimal clock; this does not change the half-period boundary. */
+function unambiguousPeriodCount(elapsed: number, period: number, clockMagnitude: number): number | undefined {
+  if (period < 2 ** -1022 || !Number.isFinite(period) || Math.abs(elapsed) < 2 ** -1022 && elapsed !== 0) return;
+  const ratio = elapsed / period, count = Math.round(ratio);
+  // Bound decimal representation, subtraction, projection and division
+  // error together, including cancellation against the recording origin.
+  const roundingError = 8 * Number.EPSILON * (clockMagnitude / period + Math.abs(ratio));
+
+  if (Number.isSafeInteger(count) && Math.abs(ratio - count) + roundingError < 0.5) return count;
+}
+
+function exactPeriodCount(numerator: bigint, denominator: bigint): number {
+  const magnitude = numerator < BigInt(0) ? -numerator : numerator;
+  const remainder = magnitude % denominator, remaining = denominator - remainder;
+  const count = magnitude / denominator + BigInt(Number(remainder > remaining || remainder === remaining && numerator > BigInt(0)));
+
+  return numerator < BigInt(0) ? -Number(count) : Number(count);
+}
+
 /** A nearest-period count compares the represented clock to its exact
  * half-period boundary, with ties toward positive infinity. */
 export function periodCount(elapsed: number, period: number): number {
@@ -34,6 +62,9 @@ export function periodCount(elapsed: number, period: number): number {
 
   if (!Number.isFinite(elapsed) || !Number.isFinite(period) || period <= 0 || magnitude === 0 || magnitude === period)
     return Math.round(elapsed / period);
+  const unambiguous = unambiguousPeriodCount(elapsed, period, magnitude);
+
+  if (unambiguous !== undefined) return unambiguous;
 
   if (Number.isSafeInteger(elapsed) && Number.isSafeInteger(period)) {
     const remainder = magnitude % period, remaining = period - remainder;
@@ -42,13 +73,17 @@ export function periodCount(elapsed: number, period: number): number {
     return elapsed < 0 ? -count : count;
   }
 
-  const a = exactDecimal(magnitude), b = exactDecimal(period);
+  const a = exactDecimal(elapsed), b = exactDecimal(period);
   const scale = Math.max(a.scale, b.scale);
-  const numerator = scaledExactDecimal(a, scale), denominator = scaledExactDecimal(b, scale);
-  const remainder = numerator % denominator, remaining = denominator - remainder;
-  const count = numerator / denominator + BigInt(Number(remainder > remaining || remainder === remaining && elapsed > 0));
 
-  return elapsed < 0 ? -Number(count) : Number(count);
+  return exactPeriodCount(scaledExactDecimal(a, scale), scaledExactDecimal(b, scale));
+}
+
+/** Classify a step without projecting its fractional elapsed time unless a
+ * boundary can actually distinguish ordinary and exact subtraction. */
+export function recordingPeriodCount(start: number, end: number, period: number): number {
+  return unambiguousPeriodCount(end - start, period, Math.abs(start) + Math.abs(end)) ??
+    periodCount(shiftRecordingTime(end, -start), period);
 }
 
 /** Estimate a settled local period from independent times on one side of the
@@ -70,16 +105,17 @@ export function guardedPeriod(times: readonly number[], first: number, last: num
 
   if (!(seed > 0)) return undefined;
   const spans: number[] = [];
+  const singleSteps = adjacent.map(interval => interval > 0 && periodCount(interval, seed) === 1);
 
   for (let index = 0; index + 4 <= adjacent.length; index++) {
     const span = shiftRecordingTime(times[first + index + 4], -times[first + index]);
 
     if (periodCount(span, seed) !== 4) continue;
 
-    if (adjacent.slice(index, index + 4).every(interval => interval > 0 && periodCount(interval, seed) === 1)) spans.push(span / 4);
+    if (singleSteps.slice(index, index + 4).every(Boolean)) spans.push(span);
   }
 
-  return spans.length ? { periodMs: median(spans), intervals: adjacent.length } : undefined;
+  return spans.length ? { periodMs: median(spans) / 4, intervals: adjacent.length } : undefined;
 }
 
 /** Prefer an exact short prefix when a rate boundary would contaminate the
@@ -93,7 +129,7 @@ export function initialPeriod(times: readonly number[]): PeriodEstimate | undefi
 
   while (prefix < limit && shiftRecordingTime(times[prefix + 1], -times[prefix]) === first && first > 0) prefix++;
 
-  if (prefix >= 2 && (prefix === limit || periodCount(shiftRecordingTime(times[prefix + 1], -times[prefix]), first) !== 1))
+  if (prefix >= 2 && (prefix === limit || recordingPeriodCount(times[prefix], times[prefix + 1], first) !== 1))
     return { periodMs: first, intervals: prefix };
 
   return guardedPeriod(times, 0, limit);
@@ -146,10 +182,10 @@ export function environmentalPairWeight(times: readonly number[], index: number,
 export function settledClock(times: readonly number[], anchor: number, direction: -1 | 1, intervals: number, period: number): boolean {
   const boundary = anchor + direction * intervals;
 
-  if (boundary < 0 || boundary >= times.length || periodCount(Math.abs(shiftRecordingTime(times[boundary], -times[anchor])), period) !== intervals) return false;
+  if (boundary < 0 || boundary >= times.length || recordingPeriodCount(times[Math.min(anchor, boundary)], times[Math.max(anchor, boundary)], period) !== intervals) return false;
 
   for (let index = Math.min(boundary, anchor); index < Math.max(boundary, anchor); index++) {
-    if (periodCount(shiftRecordingTime(times[index + 1], -times[index]), period) !== 1) return false;
+    if (recordingPeriodCount(times[index], times[index + 1], period) !== 1) return false;
   }
 
   return true;
@@ -165,17 +201,24 @@ export interface DeliveryBlock {
   nextPeriodMs?: number;
 }
 
-/** Compare representative phase residuals against a shared clock, away from a single noisy endpoint. */
+function doubledMedian(values: bigint[]): bigint {
+  values.sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
+
+  return values[Math.floor(values.length / 2)] + values[Math.floor((values.length - 1) / 2)];
+}
+
+/** Compare representative phase residuals on a common exact clock. Neither
+ * phase multiplication nor an even median may round before classification. */
 function clockDisplacement(times: readonly number[], left: number, right: number, context: number, period: number): number {
-  const before: number[] = [], after: number[] = [];
-  const origin = times[left];
+  const early = times.slice(left - context, left + 1).reverse().map(exactDecimal);
+  const late = times.slice(right, right + context + 1).map(exactDecimal), clock = exactDecimal(period);
+  const displacement = right - left;
+  const scale = [...early, ...late].reduce((maximum, time) => Math.max(maximum, time.scale), clock.scale);
+  const step = scaledExactDecimal(clock, scale);
+  const previous = early.map((time, index) => scaledExactDecimal(time, scale) + BigInt(index) * step);
+  const following = late.map((time, index) => scaledExactDecimal(time, scale) - BigInt(displacement + index) * step);
 
-  for (let offset = 0; offset <= context; offset++) {
-    before.push(shiftRecordingTime(times[left - offset], -origin) + offset * period);
-    after.push(shiftRecordingTime(times[right + offset], -origin) - (right + offset - left) * period);
-  }
-
-  return periodCount(median(after) - median(before), period);
+  return exactPeriodCount(doubledMedian(following) - doubledMedian(previous), step * BigInt(2));
 }
 
 /** A delayed observation must be followed by a catch-up observation and a
@@ -189,36 +232,36 @@ export function hasDeliveryRecoverySpan(start: number, end: number): boolean {
  * clock, independently confirmed on both sides. Long bursts increase the
  * required context without imposing a maximum recoverable delay. */
 export function deliveryBlock(times: readonly number[], start: number, period: number, newPeriodAt?: (index: number) => number | undefined): DeliveryBlock {
-  const beginsWithDelay = periodCount(shiftRecordingTime(times[start + 1], -times[start]), period) > 1;
+  const firstCount = recordingPeriodCount(times[start], times[start + 1], period);
+  const beginsWithDelay = firstCount > 1;
   let context = CLOCK_CONTEXT, precedingSettled = false;
   let lastIrregular = start, following = 0, apparentMissing = 0;
   let displacement: number | undefined, representativeSettled = false;
   let faster: { index: number; periodMs: number } | undefined;
 
   for (let index = start; index + 1 < times.length; index++) {
-    const elapsed = shiftRecordingTime(times[index + 1], -times[index]);
-    const count = periodCount(elapsed, period);
+    const count = index === start ? firstCount : recordingPeriodCount(times[index], times[index + 1], period);
 
     if (newPeriodAt) {
       // Retain a possible compressed delivery only while the original clock
       // can account for its observations. Independent faster context after an
       // advance beyond that clock establishes the new rate without searching
       // through unrelated later loss or transition blocks.
-      if (count !== 1 && (!faster || periodCount(elapsed, faster.periodMs) !== 1)) {
+      if (count !== 1 && (!faster || recordingPeriodCount(times[index], times[index + 1], faster.periodMs) !== 1)) {
         const candidate = newPeriodAt(index);
 
         if (candidate !== undefined && candidate > period) return { end: index, recovered: false, nextPeriodMs: candidate };
         faster = candidate !== undefined ? { index, periodMs: candidate } : undefined;
       }
 
-      if (faster && periodCount(shiftRecordingTime(times[index + 1], -times[start]), period) < index + 1 - start) {
+      if (faster && recordingPeriodCount(times[start], times[index + 1], period) < index + 1 - start) {
         const available = Math.min(8, times.length - index - 2);
 
         if (available >= 4 && settledClock(times, index + 1, 1, available, faster.periodMs))
           return { end: faster.index, recovered: false, nextPeriodMs: faster.periodMs };
       }
 
-      if (count === 1 && faster && periodCount(elapsed, faster.periodMs) !== 1) faster = undefined;
+      if (count === 1 && faster && recordingPeriodCount(times[index], times[index + 1], faster.periodMs) !== 1) faster = undefined;
     }
 
     if (count !== 1) {
@@ -267,9 +310,9 @@ export function deliveryBlock(times: readonly number[], start: number, period: n
       const e = index + 1 - context, q = e - 1;
       const right = e + context;
 
-      if (hasDeliveryRecoverySpan(start, e) && periodCount(shiftRecordingTime(times[q], -times[start]), period) === q - start &&
-        periodCount(shiftRecordingTime(times[e], -times[start]), period) === e - start &&
-        periodCount(shiftRecordingTime(times[right], -times[e]), period) === context) {
+      if (hasDeliveryRecoverySpan(start, e) && recordingPeriodCount(times[start], times[q], period) === q - start &&
+        recordingPeriodCount(times[start], times[e], period) === e - start &&
+        recordingPeriodCount(times[e], times[right], period) === context) {
         if (!representativeSettled) {
           displacement = clockDisplacement(times, start, e, context, period);
           representativeSettled = true;

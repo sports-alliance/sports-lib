@@ -39,6 +39,11 @@ interface DecimalParts { coefficient: string; scale: number }
 
 export interface ExactDecimal { coefficient: bigint; scale: number }
 
+/** Project an exact decimal once into the native Number representation. */
+export function decimalNumber(value: ExactDecimal): number {
+  return Number(`${value.coefficient}e${-value.scale}`);
+}
+
 function decimalParts(value: number): DecimalParts {
   const [mantissa, exponent = '0'] = String(value).split(/[eE]/);
   const decimals = mantissa.split('.')[1]?.length ?? 0;

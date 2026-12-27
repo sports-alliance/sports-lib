@@ -172,8 +172,7 @@ export class EventUtilities {
   }
 
   private static aggregatePowerCurves(activities: ActivityInterface[]): DataPowerCurve | undefined {
-    // Map duration (seconds) -> { maxPower: number, maxWKg: number }
-    const mergedCurve = new Map<number, { maxPower: number; maxWKg: number }>();
+    const mergedCurve = new Map<number, { maxPower: number; maxWKg?: number }>();
 
     const curves = compatibleEventPowerCurves(activities);
 
@@ -181,7 +180,8 @@ export class EventUtilities {
       points.forEach(point => {
         const duration = point.duration.getValue();
         const power = point.power.getValue();
-        const wKg = point.wattsPerKg ? point.wattsPerKg.getValue() : 0;
+        const relative = point.wattsPerKg?.getValue();
+        const wKg = relative !== undefined && Number.isFinite(relative) && relative >= 0 ? relative : undefined;
 
         if (!mergedCurve.has(duration)) {
           mergedCurve.set(duration, { maxPower: power, maxWKg: wKg });
@@ -191,7 +191,7 @@ export class EventUtilities {
           if (power > current.maxPower) current.maxPower = power;
 
           // Peak relative power can come from a different leg with a different body mass.
-          if (wKg > current.maxWKg) current.maxWKg = wKg;
+          if (wKg !== undefined && (current.maxWKg === undefined || wKg > current.maxWKg)) current.maxWKg = wKg;
         }
       });
     });
@@ -207,7 +207,8 @@ export class EventUtilities {
           duration: new DataDuration(duration),
           power: new DataPower(data.maxPower)
         };
-        if (data.maxWKg > 0) {
+
+        if (data.maxWKg !== undefined) {
           point.wattsPerKg = new DataPowerWattsPerKg(data.maxWKg);
         }
         curvePoints.push(point);

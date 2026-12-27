@@ -1,6 +1,5 @@
 import { createActivitySpeedDerivedStat, eventPaceGroup, eventPaceScope, eventPaceScopeMatches, eventPaceStats, hasInvalidSpeedDerivedSource, isHorizontalSpeedSummary, validHorizontalSpeed, type EventPaceScope } from '../../stats/speed-derived-stats';
 import { effortPaceSummaryUnitTypes, summaryUnitConversion, validSummaryUnitSource } from '../../activities/activity-movement-families';
-import { DataPower } from '../../data/data.power';
 import { DataEffortPace } from '../../data/data.effort-pace';
 import { DataFeeling } from '../../data/data.feeling';
 import { DataRPE } from '../../data/data.rpe';
@@ -393,7 +392,7 @@ export function eligibleEventSummaryStat(activity: ActivityInterface, type: stri
   if (eventPaceScope(parent) !== undefined || isEventPowerSummary(parent)) return false;
 
   return !STREAM_SUMMARY_FAMILY_POLICIES.some(policy => (policy.eventObservation === 'sport' ||
-    policy.sourceTypes.some(source => [DataPower.type, DataGradeAdjustedSpeed.type, DataCadence.type, DataStrokeRate.type].includes(source))) &&
+    policy.sourceTypes.some(source => [DataGradeAdjustedSpeed.type, DataCadence.type, DataStrokeRate.type].includes(source))) &&
     [...policy.sourceTypes, ...streamSummaryTargets(policy)].includes(parent));
 }
 

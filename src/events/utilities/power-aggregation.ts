@@ -8,6 +8,16 @@ import { DataPowerMax } from '../../data/data.power-max';
 import { DataPowerCurve, type DataPowerCurvePoint } from '../../data/data.power-curve';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
+import { DataPowerWork } from '../../data/data.power-work';
+import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
+import { DataFTP } from '../../data/data.ftp';
+import { DataCriticalPower } from '../../data/data.critical-power';
+import { DataWPrime } from '../../data/data.w-prime';
+import { DataPowerPedalSmoothnessLeft } from '../../data/data.power-pedal-smoothness-left';
+import { DataPowerPedalSmoothnessRight } from '../../data/data.power-pedal-smoothness-right';
+import { DataPowerTorqueEffectivenessLeft } from '../../data/data.power-torque-effectiveness-left';
+import { DataPowerTorqueEffectivenessRight } from '../../data/data.power-torque-effectiveness-right';
+import { powerBalanceSides } from '../../streams/stream.derivation.registry';
 import { DataWeight } from '../../data/data.weight';
 import { isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import type { RecordingWindow } from '../../streams/recording-transform';
@@ -21,8 +31,15 @@ import { eventAggregationDuration } from './tss/scoring-duration';
 
 const powerNumericSummaries = [DataPowerAvg.type, DataPowerMin.type, DataPowerMax.type, DataPowerNormalized.type, DataPowerWattsPerKg.type];
 
+// Power performance metrics and the paired device summaries are sport-scoped.
+// Training load, energy and zone durations keep their own rules.
+const powerPerformanceSummaries = new Set([DataPower.type, ...powerNumericSummaries, DataPowerCurve.type, DataPowerWork.type,
+  DataPowerIntensityFactor.type, DataFTP.type, DataCriticalPower.type, DataWPrime.type,
+  ...powerBalanceSides.flatMap(side => [side.powerType, side.balanceType]), DataPowerPedalSmoothnessLeft.type,
+  DataPowerPedalSmoothnessRight.type, DataPowerTorqueEffectivenessLeft.type, DataPowerTorqueEffectivenessRight.type]);
+
 export function isEventPowerSummary(type: string): boolean {
-  return powerNumericSummaries.includes(type) || type === DataPowerCurve.type;
+  return powerPerformanceSummaries.has(type);
 }
 
 export function eligibleEventPowerValue(activity: ActivityInterface, type: string): boolean {

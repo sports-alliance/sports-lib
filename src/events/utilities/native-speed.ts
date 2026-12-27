@@ -13,6 +13,7 @@ import { validHorizontalSpeed } from '../../stats/speed-derived-stats';
 import { CompensatedSum } from './compensated-sum';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
+import type { LapInterface } from '../../laps/lap.interface';
 import { DataSpeed } from '../../data/data.speed';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { hasNativeRecording, isNativeStream } from '../../streams/stream-views';
@@ -52,11 +53,27 @@ export function supportedActivityMovingTime(activity: ActivityInterface, timer: 
 
   if (lapSummary) return Number.isFinite(lapSummary.seconds) && lapSummary.seconds <= timer ? lapSummary : null;
   const recording = speed === undefined ? nativeSpeedRecording(activity) : speed;
+
+  // Activity generation fills eligible missing lap summaries before resolving
+  // the activity total. Predict that same complete aggregate in an event read.
+  if (speed === undefined && recording && activity.getLaps().length) {
+    const projected = lapMovingSummary(activity, timer, (lap, bounds) => nativeLapMovingSeconds(activity, recording, lap, bounds));
+
+    if (projected) return projected;
+  }
+
   const threshold = ActivityTypesMoving.getSpeedThreshold(activity.type);
   const source = recording ? undefined : activity.getAllStreams().find(stream => stream.type === DataSpeed.type);
   const seconds = recording ? nativeMovingSeconds(recording, threshold) : source ? movingSeconds(activity, source, threshold) : null;
 
   return seconds !== null && Number.isFinite(seconds) && seconds <= timer ? { seconds, independent: false } : null;
+}
+
+/** The existing eligibility of a missing native lap movement field. */
+export function nativeLapMovingSeconds(activity: ActivityInterface, speed: NativeSpeedRecording, lap: LapInterface, bounds: RecordingWindow): number | null {
+  if (+lap.startDate < +activity.startDate || lap.timingValidity?.timerTime !== undefined) return null;
+
+  return nativeMovingSeconds(speed, ActivityTypesMoving.getSpeedThreshold(activity.type), { start: bounds.start, end: Math.min(bounds.end, speed.bounds.end) });
 }
 
 /** Supported moving time from the same native horizontal-speed intervals. */

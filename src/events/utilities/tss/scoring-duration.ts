@@ -48,7 +48,6 @@ export function generatedActivityPause(activity: ActivityInterface, pending?: { 
 
   const storedMoving = activity.getStat<number>(DataMovingTime.type)?.getValue();
 
-  if (pending?.mean && isGeneratedStat(activity, DataMovingTime.type)) return;
   const moving = readMoving ? readMoving(storedMoving) : storedMoving;
 
   if (moving === null || pending?.clock && !!moving && isGeneratedStat(activity, DataDuration.type)) return;

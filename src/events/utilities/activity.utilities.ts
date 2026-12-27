@@ -25,7 +25,7 @@ import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStroke
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import { completeNonnegativeTotal, eventClockSummary, eventPauseSeconds, hasUncertainTotal, heldEventMovementTotal, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
 import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence } from './measurement-aggregation';
-import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
+import { hydrateSummaryOnlySpeed, nativeLapMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
 import { defaultTimerSeconds, generatedActivityPause, hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming, type ScoringDuration } from './tss/scoring-duration';
@@ -244,8 +244,7 @@ import {
   type ActivityTypeGroup,
   ActivityTypeGroups,
   ActivityTypes,
-  ActivityTypesHelper,
-  ActivityTypesMoving
+  ActivityTypesHelper
 } from '../../activities/activity.types';
 import { type ActivityParsingTssOverridesOptions, type GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { DataMovingTime } from '../../data/data.moving-time';
@@ -1114,8 +1113,8 @@ export class ActivityUtilities {
 
       // A rejected source timer leaves the lap active duration unresolved.
       // Its bounded containment window cannot establish a moving duration.
-      if (!lap.getStat(DataMovingTime.type) && speed && lap.timingValidity?.timerTime === undefined) {
-        const moving = nativeMovingSeconds(speed, ActivityTypesMoving.getSpeedThreshold(activity.type), nativeRange);
+      if (!lap.getStat(DataMovingTime.type) && speed) {
+        const moving = nativeLapMovingSeconds(activity, speed, lap, nativeRange);
 
         if (moving !== null) lap.addStat(new DataMovingTime(moving));
       }

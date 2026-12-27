@@ -2,8 +2,8 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { recordingTimeline, type ActivityRecordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation } from '../../activities/activity-calculation-evidence';
-import { pendingAggregationSupport, pendingEventRecordingWindow, retainsMovementOutput } from '../../activities/activity-editing';
-import { isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { attachedLapMovingDecision, pendingAggregationSupport, pendingEventRecordingWindow, retainsMovementOutput } from '../../activities/activity-editing';
+import { generatedStatOwnership, isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { summaryUnitConversion } from '../../activities/activity-movement-families';
 import { DataDistance } from '../../data/data.distance';
 import { DataGNSSDistance } from '../../data/data.gnss-distance';
@@ -175,10 +175,22 @@ export function heldEventMovementTotal(activity: ActivityInterface, type: string
  * an eligible original speed or complete lap aggregate. A detached recording
  * cannot be replaced with a stationary assumption. */
 function pauseMovingTime(activity: ActivityInterface, support: PendingClock, stored?: number): number | null | undefined {
-  const timer = activity.getTimer() ? movingTimeLimit(activity) : defaultTimerSeconds(activity.getDuration()?.getValue() ?? NaN);
+  const generated = isGeneratedStat(activity, DataMovingTime.type);
 
-  if (stored !== undefined && (!isGeneratedStat(activity, DataMovingTime.type) || stored <= timer)) return stored;
-  const hasLaps = activity.getLaps().length > 0, laps = hasLaps ? lapMovingSummary(activity, timer) : null;
+  if (stored !== undefined && !generated) return stored;
+  const duration = activity.getDuration()?.getValue(), timerStat = activity.getTimer();
+  const timer = timerStat ? movingTimeLimit(activity) : duration !== undefined && Number.isFinite(duration) && duration >= 0 ? defaultTimerSeconds(duration) : undefined;
+  const validTimer = timer !== undefined && Number.isFinite(timer) && timer >= 0 && !(support.clock && isGeneratedStat(activity, timerStat ? DataTimerTime.type : DataDuration.type));
+  const hasLaps = activity.getLaps().length > 0, method = generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method;
+  const attached = validTimer && generated && (hasLaps || method === 'attached-laps') ? attachedLapMovingDecision(activity, timer) : undefined;
+
+  if (attached?.moving) return attached.moving.seconds;
+
+  if (stored !== undefined && validTimer && stored <= timer && !attached?.formerlyAttached) {
+    return support.mean && method !== 'laps' ? null : stored;
+  }
+
+  const laps = attached ? attached.summary : validTimer && hasLaps ? lapMovingSummary(activity, timer) : null;
 
   if (laps?.independent) return laps.seconds;
   const hasSpeed = activity.getAllStreams().some(stream => stream.type === DataSpeed.type);
@@ -186,7 +198,9 @@ function pauseMovingTime(activity: ActivityInterface, support: PendingClock, sto
   const detachedSpeed = !hasSpeed && (retainsMovementOutput(activity, DataSpeed.type) || isGeneratedStat(activity, DataSpeedAvg.type) &&
     currentGeneratedAggregation(activity, DataSpeedAvg.type, aggregationEvidenceEntries(calculationEvidence(activity)))?.weighting === 'measurement-integral');
 
-  if (support.mean && (hasSpeed || detachedSpeed || hasLaps)) return null;
+  const needsSupport = stored !== undefined || hasSpeed || detachedSpeed || hasLaps;
+
+  if (!validTimer || support.mean) return needsSupport ? null : undefined;
 
   if (!hasSpeed && !hasLaps) return detachedSpeed ? null : undefined;
   const resolved = supportedActivityMovingTime(activity, timer, undefined, laps);

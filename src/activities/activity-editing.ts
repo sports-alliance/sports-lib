@@ -33,7 +33,7 @@ import { DataGradeSmooth } from '../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DataPause } from '../data/data.pause';
-import { currentLapMovingSummary, type LapMovingSummary } from '../events/utilities/lap-moving-time';
+import { currentLapMovingSummary, lapMovingSummary, type LapMovingSummary } from '../events/utilities/lap-moving-time';
 import { DataSpeed } from '../data/data.speed';
 import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
@@ -1249,28 +1249,39 @@ export function recordGradeAdjustmentSource(activity: ActivityInterface, source:
   state(activity).gradeAdjustmentSource = source;
 }
 
-/** Refresh the current attached aggregate, or retire the generated value
- * when its former complete independent lap source disappears. */
-export function refreshAttachedLapMovingTime(activity: ActivityInterface): LapMovingSummary | null | undefined {
+/** Decide whether the generated movement still belongs to the current
+ * independent lap aggregate. Reads and activity regeneration share this basis. */
+export function attachedLapMovingDecision(activity: ActivityInterface, timer?: number) {
   const owner = states.get(activity);
   const method = generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method;
 
-  if (!owner || !isGeneratedStat(activity, DataMovingTime.type) || owner.movement?.sources?.has(DataMovingTime.type) || method === 'laps') return undefined;
-  const summary = currentLapMovingSummary(activity);
+  if (!owner || !isGeneratedStat(activity, DataMovingTime.type) || owner.movement?.sources?.has(DataMovingTime.type) || method === 'laps') return;
+  const summary = timer === undefined ? currentLapMovingSummary(activity) : lapMovingSummary(activity, timer);
   const moving = independentLapMoving(activity, owner, summary);
+
+  return { summary, moving, formerlyAttached: method === 'attached-laps' };
+}
+
+/** Refresh the current attached aggregate, or retire the generated value
+ * when its former complete independent lap source disappears. */
+export function refreshAttachedLapMovingTime(activity: ActivityInterface): LapMovingSummary | null | undefined {
+  const decision = attachedLapMovingDecision(activity);
+
+  if (!decision) return;
+  const { summary, moving, formerlyAttached } = decision;
 
   if (moving) {
     const stat = activity.getStat(DataMovingTime.type)!;
 
     if (stat.getValue() === moving.seconds) {
-      if (method !== 'attached-laps') markGeneratedStat(activity, DataMovingTime.type, stat, 'attached-laps');
+      if (!formerlyAttached) markGeneratedStat(activity, DataMovingTime.type, stat, 'attached-laps');
 
       return summary;
     }
 
     addGeneratedStat(activity, new DataMovingTime(moving.seconds), 'attached-laps');
   } else {
-    if (method !== 'attached-laps') return summary;
+    if (!formerlyAttached) return summary;
     removeGeneratedStat(activity, DataMovingTime.type);
   }
 

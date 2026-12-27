@@ -586,6 +586,93 @@ it('recovers complete lap movement after withdrawal and preserves the original s
   expect(activity.getStat(DataPause.type)?.getValue()).toBe(2.5);
 });
 
+const movingCases = ['generated', 'withdrawn', 'generated zero', 'supplied', 'supplied zero'] as const;
+const ordinaryPauses = [2, 2, 0, 2.5, 0];
+
+it.each([
+  { name: 'both clocks withdrawn', edit: (a: Activity) => { a.removeStat(DataTimerTime.type); a.removeStat(DataDuration.type); }, expected: [undefined, undefined, undefined, undefined, 0], applied: ordinaryPauses },
+  { name: 'timer withdrawn', edit: (a: Activity) => a.removeStat(DataTimerTime.type), expected: ordinaryPauses, applied: ordinaryPauses },
+  { name: 'duration withdrawn', edit: (a: Activity) => a.removeStat(DataDuration.type), expected: [undefined, undefined, 0, undefined, 0], applied: ordinaryPauses },
+  { name: 'timer zero', edit: (a: Activity) => a.addStat(new DataTimerTime(0)), expected: [0, 0, 0, 2.5, 0], applied: [0, 0, 0, 2.5, 0] },
+  { name: 'elapsed pair', edit: (a: Activity) => a.addStat(new DataElapsedTime(5)), expected: [1, 1, 1, 1, 1], applied: [1, 1, 1, 1, 1] },
+  { name: 'elapsed without timer', edit: (a: Activity) => { a.addStat(new DataElapsedTime(5)); a.removeStat(DataTimerTime.type); }, expected: [undefined, undefined, undefined, undefined, undefined], applied: [1, 1, 1, 1, 1] }
+])('resolves generated pause only with its current clock basis ($name)', ({ edit, expected, applied }) => {
+  for (const [index, moving] of movingCases.entries()) {
+    const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataDuration(4));
+    activity.addStat(new DataTimerTime(4));
+    activity.addStream(Stream.fromSamples('Speed', (moving === 'generated zero' ? [0, 0, 0, 0] : [5, 5, 0, 0]).map((value, time) => ({ time: time * 1000, value, evidence: { interval: { direction: 'starting', durationMs: 1000 } } }))));
+
+    if (moving === 'supplied' || moving === 'supplied zero') activity.addStat(new DataMovingTime(moving === 'supplied' ? 1.5 : 0));
+    activity.recalculate();
+    const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+    event.addActivity(activity);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataPause.type)?.getValue()).toBe(ordinaryPauses[index]);
+
+    if (moving === 'withdrawn') activity.removeStat(DataMovingTime.type);
+    const before = event.toJSON();
+    expect(() => activity.editAndRecalculate(() => {
+      edit(activity);
+      throw new Error('Cancel clock edit');
+    })).toThrow('Cancel clock edit');
+    expect(event.toJSON()).toEqual(before);
+    edit(activity);
+    const retained = new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } });
+
+    for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()), EventImporterJSON.getEventFromJSON(event.toJSON(), retained)]) {
+      const child = candidate.getActivities()[0], prior = child.toJSON();
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataPause.type)?.getValue()).toBe(expected[index]);
+      expect(ActivityUtilities.getSummaryStatsForActivities(candidate.getActivities()).find(stat => stat.getType() === DataPause.type)?.getValue()).toBe(expected[index]);
+      expect(child.toJSON()).toEqual(prior);
+      child.recalculate!();
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataPause.type)?.getValue()).toBe(applied[index]);
+    }
+  }
+});
+
+it.each([
+  { action: 'zero', update: (lap: Lap) => lap.addStat(new DataMovingTime(0)), expected: 3.25 },
+  { action: 'replace', update: (lap: Lap) => lap.addStat(new DataMovingTime(1.25)), expected: 2 },
+  { action: 'withdraw', update: (lap: Lap) => lap.removeStat(DataMovingTime.type), expected: 1.25 },
+  { action: 'shorten', update: (lap: Lap) => lap.endDate.setTime(1700), expected: 2 }
+])('reads the current attached lap aggregate after $action without reusing stale moving time', ({ update, expected }) => {
+  for (const retainMoving of [false, true]) {
+    const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataDuration(4));
+    activity.addStat(new DataTimerTime(4));
+    activity.addStream(Stream.fromSamples('Speed', [5, 5, 0, 0].map((value, time) => ({ time: time * 1000, value, evidence: { interval: { direction: 'starting', durationMs: 1000 } } }))));
+    const first = new Lap(new Date(0), new Date(2000), 1, LapTypes.Manual), second = new Lap(new Date(2000), new Date(4000), 2, LapTypes.Manual);
+
+    for (const lap of [first, second]) {
+      lap.addStat(new DataMovingTime(0.75));
+      activity.addLap(lap);
+    }
+
+    activity.recalculate();
+    const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+    event.addActivity(activity);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataPause.type)?.getValue()).toBe(2.5);
+
+    if (!retainMoving) activity.removeStat(DataMovingTime.type);
+    update(first);
+    const retained = new ActivityParsingOptions({ streams: { includeTypes: ['Speed'] } });
+
+    for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()), EventImporterJSON.getEventFromJSON(event.toJSON(), retained)]) {
+      const child = candidate.getActivities()[0], before = child.toJSON();
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataPause.type)?.getValue()).toBe(expected);
+      expect(ActivityUtilities.getSummaryStatsForActivities(candidate.getActivities()).find(stat => stat.getType() === DataPause.type)?.getValue()).toBe(expected);
+      expect(child.toJSON()).toEqual(before);
+      child.recalculate!();
+      expect(candidate.getStat(DataPause.type)?.getValue()).toBe(expected);
+    }
+  }
+});
+
 it.each([[DataDistance, DataDistanceMiles], [DataGNSSDistance, DataGNSSDistanceMiles]] as const)('refreshes an existing generated %p unit from the authoritative leg or event parent', (Parent, Unit) => {
   for (const owner of ['leg', 'event'] as const) {
     const activity = movementLeg(0), event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);

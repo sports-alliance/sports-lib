@@ -4,9 +4,11 @@ import { ActivityParsingOptions } from '../../activities/activity-parsing-option
 import { Creator } from '../../creators/creator';
 import { DataAscent } from '../../data/data.ascent';
 import { DataDescent } from '../../data/data.descent';
-import { DataDistance } from '../../data/data.distance';
+import { DataDistance, DataDistanceMiles } from '../../data/data.distance';
 import { DataDuration } from '../../data/data.duration';
 import { DataEnergy } from '../../data/data.energy';
+import { DataMovingTime } from '../../data/data.moving-time';
+import { DataStartEvent } from '../../data/data.start-event';
 import { DataHeartRateZoneThreeDuration } from '../../data/data.heart-rate-zone-three-duration';
 import { DataPowerZoneOneDuration } from '../../data/data.power-zone-one-duration';
 import { DataPowerZoneTwoDuration } from '../../data/data.power-zone-two-duration';
@@ -279,4 +281,108 @@ it.each([[[6000, 6000]], [[5999, 6000]], [[6000, 5999]]])('keeps an unaffected s
     second.recalculate();
     inspect(current >= 6000);
   }
+});
+
+const movementTotals = [DataDistance, DataAscent, DataDescent, DataMovingTime];
+
+function movementLeg(start: number, direction = 1) {
+  const activity = new Activity(new Date(start), new Date(start + 4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  activity.addStat(new DataTimerTime(4));
+  activity.addStat(new DataDuration(4));
+  activity.addStat(new DataEnergy(10));
+  activity.addStream(Stream.fromSamples('Distance', Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: index * 3 }))));
+  activity.addStream(Stream.fromSamples('Altitude', Array.from({ length: 5 }, (_, index) => ({ time: index * 1000, value: 100 + index * 3 * direction }))));
+  activity.setAllEvents([new DataStopEvent(4)]);
+  activity.recalculate();
+
+  return activity;
+}
+
+it.each([1, 2])('withholds generated movement totals while a child timer edit is held (%s legs)', count => {
+  for (const direction of [-1, 1]) {
+    const first = movementLeg(0, direction), second = count === 2 ? movementLeg(5000, direction) : undefined;
+    const event = new Event('Synthetic', first.startDate, second?.endDate ?? first.endDate, FileType.FIT);
+    event.addActivities(second ? [second, first] : [first]);
+    EventUtilities.reGenerateStatsForEvent(event);
+    const original = movementTotals.map(Stat => event.getStat(Stat.type)?.getValue());
+    const childValues = movementTotals.map(Stat => first.getStat(Stat.type)?.getValue());
+
+    expect(movementTotals.every(Stat => isGeneratedStat(first, Stat.type))).toBe(true);
+    first.getAllEvents()[0].setValue(2);
+
+    for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()),
+      EventImporterJSON.getEventFromJSON(EventImporterJSON.getEventFromJSON(event.toJSON(), selection).toJSON(), selection)]) {
+      const child = candidate.getActivities().find(activity => +activity.startDate === 0)!;
+
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(movementTotals.map(Stat => candidate.getStat(Stat.type))).toEqual(movementTotals.map(() => undefined));
+      expect(movementTotals.map(Stat => child.getStat(Stat.type)?.getValue())).toEqual(childValues);
+      expect(movementTotals.every(Stat => isGeneratedStat(child, Stat.type))).toBe(true);
+      expect(candidate.getStat(DataEnergy.type)?.getValue()).toBe(count * 10);
+    }
+
+    first.getAllEvents()[0].setValue(4);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(movementTotals.map(Stat => event.getStat(Stat.type)?.getValue())).toEqual(original);
+
+    expect(() => first.editAndRecalculate(() => {
+      first.setAllEvents([new DataStopEvent(2)]);
+      throw new Error('cancel');
+    })).toThrow('cancel');
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(movementTotals.map(Stat => event.getStat(Stat.type)?.getValue())).toEqual(original);
+
+    first.getAllEvents()[0].setValue(2);
+    first.recalculate();
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getDistance()?.getValue()).toBe(second ? 18 : 6);
+    expect(event.getStat(DataMovingTime.type)?.getValue()).toBe(second ? 6 : 2);
+  }
+});
+
+it('preserves independent movement totals and owned units during a held timer edit', () => {
+  const activity = movementLeg(0);
+  addGeneratedStat(activity, new DataDistanceMiles(12 / 1609.344));
+  const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+  event.addActivity(activity);
+  event.addStat(new DataAscent(0));
+  EventUtilities.reGenerateStatsForEvent(event);
+  activity.getAllEvents()[0].setValue(2);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getDistance()).toBeUndefined();
+  expect(event.getStat(DataDistanceMiles.type)).toBeUndefined();
+  expect(event.getStat(DataAscent.type)?.getValue()).toBe(0);
+  expect(isGeneratedStat(event, DataAscent.type)).toBe(false);
+
+  for (const Stat of movementTotals) activity.addStat(new Stat(activity.getStat<number>(Stat.type)!.getValue()));
+  const supplied = new DataDistanceMiles(0);
+  activity.addStat(supplied);
+  EventUtilities.reGenerateStatsForEvent(event);
+
+  expect(movementTotals.map(Stat => event.getStat(Stat.type)?.getValue())).toEqual([12, 0, 0, 4]);
+  expect(event.getStat(DataDistanceMiles.type)?.getValue()).toBe(0);
+  expect(activity.getStat(DataDistanceMiles.type)).toBe(supplied);
+});
+
+it('withholds generated distance when a held stop moves the same active duration to another part of the recording', () => {
+  const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  activity.addStat(new DataTimerTime(2));
+  activity.addStat(new DataDuration(4));
+  activity.addStream(Stream.fromSamples('Distance', [0, 1, 3, 7, 12].map((value, index) => ({ time: index * 1000, value }))));
+  activity.setAllEvents([new DataStopEvent(0), new DataStartEvent(2)]);
+  activity.recalculate();
+  const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+  event.addActivity(activity);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getDistance()?.getValue()).toBe(9);
+
+  activity.getAllEvents()[0].setValue(2);
+  activity.getAllEvents()[1].setValue(4);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getDistance()).toBeUndefined();
+  expect(activity.getDistance()?.getValue()).toBe(9);
+
+  activity.recalculate();
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getDistance()?.getValue()).toBe(3);
 });

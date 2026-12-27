@@ -22,7 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { completeNonnegativeTotal, eventClockSummary, hasUncertainTotal, type EventTotalSupport } from './event-recording-timing';
+import { completeNonnegativeTotal, eventClockSummary, hasUncertainTotal, heldEventMovementTotal, type EventTotalSupport } from './event-recording-timing';
 import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
@@ -260,7 +260,7 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, hasPendingScoringEvaluation, hasPendingStoredScore, recordScoringEvaluation, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, isEditingRecalculation, refreshesGeneratedSummaries, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, gradeSummarySourceForCalculation, recordGradeSummarySource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, omittedStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPaceCalibration, recordPacePolicy, detachedTrainingStressMethod, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, hasPendingScoringEvaluation, hasPendingStoredScore, recordScoringEvaluation, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, pendingAggregationSupport, isEditingRecalculation, refreshesGeneratedSummaries, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, gradeSummarySourceForCalculation, recordGradeSummarySource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, omittedStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPaceCalibration, recordPacePolicy, detachedTrainingStressMethod, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { activitySummaryStats, competingRateRecordings, normalizeStrokeRateStats } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile, type StreamSummaryPolicyContext } from './stream-summary-policies';
@@ -1244,6 +1244,18 @@ export class ActivityUtilities {
   public static getSummaryStatsForActivities(activities: ActivityInterface[]): DataInterface[] {
     const stats: DataInterface[] = [];
     const childSummaries = new Map(activities.map(activity => [activity, activitySummaryStats(activity, activity.type)]));
+    const pending = new Map<ActivityInterface, ReturnType<typeof pendingAggregationSupport>>();
+
+    const readPending = (activity: ActivityInterface) => {
+      let support = pending.get(activity);
+
+      if (!support) {
+        support = pendingAggregationSupport(activity);
+        pending.set(activity, support);
+      }
+
+      return support;
+    };
 
     if (activities.length === 1) {
       const child = activities[0];
@@ -1254,7 +1266,8 @@ export class ActivityUtilities {
       for (const stat of childSummaries.get(child)!.values()) {
         const type = stat.getType();
 
-        if (type === DataDurabilityEvidence.type || type === DataThreeDimensionalStrainEvidence.type || !eligibleEventSummaryStat(child, type)) continue;
+        if (type === DataDurabilityEvidence.type || type === DataThreeDimensionalStrainEvidence.type || !eligibleEventSummaryStat(child, type) ||
+          heldEventMovementTotal(child, type, readPending)) continue;
 
         if (pendingScore && (type === DataTrainingStressScore.type || type === DataTrainingStressScoreMethod.type)) continue;
         const projected = singleEventSummaryStat(child, stat);
@@ -1284,7 +1297,7 @@ export class ActivityUtilities {
       activity => !ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type)
     );
 
-    const { clocks, totalSupport } = eventClockSummary(activities);
+    const { clocks, totalSupport } = eventClockSummary(activities, readPending);
 
     if (clocks.duration !== undefined) stats.push(new DataDuration(clocks.duration));
 
@@ -1295,11 +1308,13 @@ export class ActivityUtilities {
     if (clocks.pause !== undefined) stats.push(new DataPause(clocks.pause));
 
     // A missing leg distance cannot establish a total for the whole event.
-    const distance = completeNonnegativeTotal(activities.map(activity => activity.getDistance()?.getValue()));
+    const distance = completeNonnegativeTotal(activities.map(activity =>
+      heldEventMovementTotal(activity, DataDistance.type, readPending) ? undefined : activity.getDistance()?.getValue()));
 
     if (distance !== undefined && !hasUncertainTotal(totalSupport, activity => activity.getDistance()?.getValue())) stats.push(new DataDistance(distance));
 
     const sumReported = (legs: readonly ActivityInterface[], type: string) => {
+      if (legs.some(activity => heldEventMovementTotal(activity, type, readPending))) return;
       const eligible = totalSupport ? new Set(legs) : undefined;
 
       if (hasUncertainTotal(totalSupport, activity => eligible?.has(activity) ? activity.getStat<number>(type)?.getValue() : undefined)) return;

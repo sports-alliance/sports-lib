@@ -3,6 +3,11 @@ import { activeRecordingDurationMs, activeRecordingSegments } from '../../activi
 import { recordingTimeline, type ActivityRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { pendingAggregationSupport, pendingEventRecordingWindow } from '../../activities/activity-editing';
 import { isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { summaryUnitConversion } from '../../activities/activity-movement-families';
+import { DataDistance } from '../../data/data.distance';
+import { DataGNSSDistance } from '../../data/data.gnss-distance';
+import { DataAscent } from '../../data/data.ascent';
+import { DataDescent } from '../../data/data.descent';
 import { DataDuration } from '../../data/data.duration';
 import { DataElapsedTime } from '../../data/data.elapsed-time';
 import { DataMovingTime } from '../../data/data.moving-time';
@@ -129,6 +134,23 @@ type ClockValues = Record<ClockField, number | undefined>;
 
 type PendingClock = ReturnType<typeof pendingAggregationSupport>;
 
+type ReadPendingClock = (activity: ActivityInterface) => PendingClock;
+
+/** A held calculation cannot supply a generated movement total on a changed
+ * recording schedule. Independently supplied parent values retain their own
+ * authority, including when a generated distance unit follows them. */
+export function heldEventMovementTotal(activity: ActivityInterface, type: string, readPending: ReadPendingClock): boolean {
+  const parent = summaryUnitConversion(type)?.source ?? type;
+  const terrain = parent === DataAscent.type || parent === DataDescent.type;
+
+  if (!terrain && parent !== DataDistance.type && parent !== DataGNSSDistance.type && parent !== DataMovingTime.type) return false;
+
+  if (!isGeneratedStat(activity, type) || parent !== type && activity.getStat(parent) && !isGeneratedStat(activity, parent)) return false;
+  const support = readPending(activity);
+
+  return support.mean || terrain && support.points;
+}
+
 type PendingEventWindow = ReturnType<typeof pendingEventRecordingWindow>;
 
 interface PlacedLeg extends EventLegClock {
@@ -245,7 +267,7 @@ function possibleTotalSupport(leg: PlacedLeg): ExactWindow[] {
  * Date edit can also overlap a formerly disjoint leg, so include its former
  * window and the other legs' actual current support on the same event clock. */
 function prepareTotalSupport(activities: readonly ActivityInterface[], dated: readonly ActivityInterface[], values: readonly ClockValues[],
-  pending: readonly PendingEventWindow[], placed: readonly PlacedLeg[][]): EventTotalSupport | undefined {
+  pending: readonly PendingEventWindow[], placed: readonly PlacedLeg[][], readPending: ReadPendingClock): EventTotalSupport | undefined {
   const hasPending = pending.some(change => change !== undefined);
 
   if (!hasPending && !placed.length && dated.length === activities.length) return;
@@ -274,7 +296,7 @@ function prepareTotalSupport(activities: readonly ActivityInterface[], dated: re
 
     if (!leg) {
       if (!hasPending) continue;
-      leg = prepareLeg(placeLeg(activity, epoch), values[datedIndex], pendingAggregationSupport(activity));
+      leg = prepareLeg(placeLeg(activity, epoch), values[datedIndex], readPending(activity));
     }
 
     const possible = possibleTotalSupport(leg);
@@ -325,12 +347,13 @@ export function completeNonnegativeTotal(values: readonly unknown[]): number | u
 
 /** Retain the established independent scalar totals for disjoint legs. For an
  * intersecting component each field must have its own located contribution. */
-export function eventClockSummary(activities: readonly ActivityInterface[]) {
+export function eventClockSummary(activities: readonly ActivityInterface[], readPending: ReadPendingClock = pendingAggregationSupport) {
   const dated = activities.filter(validEventLegDates);
   const invalidDate = dated.length !== activities.length;
 
   const values = dated.map(activity => ({ duration: activity.getDuration()?.getValue(), timer: activity.getStat<number>(DataTimerTime.type)?.getValue(),
-    elapsed: activity.getStat<number>(DataElapsedTime.type)?.getValue(), pause: activity.getPause()?.getValue(), moving: activity.getStat<number>(DataMovingTime.type)?.getValue() }));
+    elapsed: activity.getStat<number>(DataElapsedTime.type)?.getValue(), pause: activity.getPause()?.getValue(),
+    moving: heldEventMovementTotal(activity, DataMovingTime.type, readPending) ? undefined : activity.getStat<number>(DataMovingTime.type)?.getValue() }));
 
   const durations = values.map(value => value.duration), moving = values.map(value => value.moving);
 
@@ -350,17 +373,17 @@ export function eventClockSummary(activities: readonly ActivityInterface[]) {
 
   const groups = overlappingEventLegs(dated);
 
-  if (!groups.length) return { clocks: totals, totalSupport: prepareTotalSupport(activities, dated, values, pending, []) };
+  if (!groups.length) return { clocks: totals, totalSupport: prepareTotalSupport(activities, dated, values, pending, [], readPending) };
   const byActivity = new Map(dated.map((activity, index) => [activity, values[index]]));
   const overlapping = new Set(groups.flatMap(group => group.map(leg => leg.activity)));
 
   const placed = groups.map(group => group.map(leg => {
     const child = byActivity.get(leg.activity)!;
 
-    return prepareLeg(leg, child, pendingAggregationSupport(leg.activity));
+    return prepareLeg(leg, child, readPending(leg.activity));
   }));
 
-  const totalSupport = prepareTotalSupport(activities, dated, values, pending, placed);
+  const totalSupport = prepareTotalSupport(activities, dated, values, pending, placed, readPending);
 
   for (const field of fields) {
     if (totals[field] === undefined) continue;

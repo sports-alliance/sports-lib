@@ -412,3 +412,41 @@ it('retains a detached grade-dependent pace score through an HR edit until HR ac
   selected.recalculate();
   expect(selected.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(TrainingStressScoreMethod.HR);
 });
+
+
+it.each(['direct', 'clone', 'abort', 'unrelated'])('observes calibration after successfully retaining a detached pace score (%s)', stage => {
+  const options = (threshold: number) => new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: threshold } } });
+  const source = new Activity(new Date(0), new Date(90000), ActivityTypes.Running, new Creator('Synthetic'), options(4));
+  const rows = (value: number) => Array.from({ length: 91 }, (_, index) => ({ time: index * 1000, value }));
+  source.addStreams([Stream.fromSamples('Speed', rows(3)), Stream.fromSamples('Grade Smooth', rows(9)), Stream.fromSamples('Temperature', rows(20))]);
+  source.recalculate();
+  const original = source.getStat(DataTrainingStressScore.type)?.getValue();
+  const selected = EventImporterJSON.getActivityFromJSON(source.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Speed', 'Temperature'] } }));
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  expect(source.getStat(DataTrainingStressScoreMethod.type)?.getValue()).toBe(TrainingStressScoreMethod.PACE);
+  selected.parseOptions = options(4);
+  selected.recalculate();
+  expect(selected.getStat(DataTrainingStressScore.type)?.getValue()).toBe(original);
+
+  const result = stage === 'clone' ? selected.clone() : selected;
+
+  if (stage === 'abort') {
+    const before = result.toJSON();
+
+    expect(() => result.editAndRecalculate(() => {
+      result.replaceStreamData('Temperature', Array(91).fill(21));
+      throw new Error('abort');
+    })).toThrow('abort');
+    expect(result.toJSON()).toEqual(before);
+  }
+
+  if (stage === 'unrelated') result.editAndRecalculate(() => result.replaceStreamData('Temperature', Array(91).fill(21)));
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(result).automatic.score).toBe(original);
+  expect(JSON.stringify(result.toJSON())).not.toContain('functionalThresholdPace');
+  result.parseOptions = options(5);
+  result.recalculate();
+  expect(result.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  expect(result.getStat(DataTrainingStressScoreMethod.type)).toBeUndefined();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(result).automatic.score).toBeNull();
+});

@@ -2839,7 +2839,11 @@ export class ActivityUtilities {
     const { evaluations, paceEvidence, retainedScore } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'generate', undefined, power, heart, nativeSwimAverage, support);
     const result = evaluations.automatic;
 
-    if (retainedScore) return;
+    if (retainedScore) {
+      if (result.method === TrainingStressScoreMethod.PACE) recordPaceCalibration(activity);
+
+      return;
+    }
     // A failed recalculation must remove a previous calculated result, including its method.
     if (result.score === null || result.method === null) {
       activity.removeStat(DataTrainingStressScore.type);

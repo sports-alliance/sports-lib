@@ -37,73 +37,33 @@ const sourceSpecificNames = new Set(
   ].map(normalize)
 );
 
+function providerMapping(source: ActivityTypeSource, type: `${ActivityTypes}`, names: readonly string[] = [type], fitSport?: string, fitSubSport?: string): ProviderActivityTypeMapping {
+  // SAFETY: the template-literal parameter accepts only declared ActivityTypes string-enum values.
+  const mapping: ProviderActivityTypeMapping = { source, names, type: type as ActivityTypes };
+
+  if (fitSport !== undefined) mapping.fitSport = fitSport;
+
+  if (fitSubSport !== undefined) mapping.fitSubSport = fitSubSport;
+
+  return mapping;
+}
+
 // Polar FIT parents follow its AccessLink appendix. An unlisted profile exports GENERIC.
 // Other providers list compatible broad parents, not assumed device export codes.
 // Omitted FIT parent/subsport fields mean the existing generic context, shared once below.
 // Keep this independent of FIT numeric enums: decoding remains owned by fit-file-parser.
 const mappings: readonly ProviderActivityTypeMapping[] = [
-  {
-    source: 'garmin',
-    names: ['Trail Run'],
-    type: 'Trail Running' as ActivityTypes,
-    fitSport: 'running',
-    fitSubSport: 'trail'
-  },
-  {
-    source: 'garmin',
-    names: ['Mixed Session'],
-    type: 'Multisport' as ActivityTypes,
-    fitSport: 'multisport'
-  },
-  {
-    source: 'garmin',
-    names: ['Expedition'],
-    type: 'Expedition' as ActivityTypes
-  },
-  {
-    source: 'garmin',
-    names: ['Backcountry Snowboard'],
-    type: 'Backcountry Snowboarding' as ActivityTypes,
-    fitSport: 'snowboarding',
-    fitSubSport: 'backcountry'
-  },
-  {
-    source: 'garmin',
-    names: ['Ski'],
-    type: 'Alpine Skiing' as ActivityTypes,
-    fitSport: 'alpine_skiing'
-  },
-  {
-    source: 'garmin',
-    names: ['Snowmobile'],
-    type: 'Snowmobiling' as ActivityTypes,
-    fitSport: 'snowmobiling'
-  },
-  { source: 'garmin', names: ['Sail'], type: 'Sailing' as ActivityTypes, fitSport: 'sailing' },
-  {
-    source: 'garmin',
-    names: ['Snorkel'],
-    type: 'Snorkeling' as ActivityTypes,
-    fitSport: 'diving'
-  },
-  {
-    source: 'garmin',
-    names: ['SUP'],
-    type: 'Stand Up Paddling' as ActivityTypes,
-    fitSport: 'stand_up_paddleboarding'
-  },
-  {
-    source: 'garmin',
-    names: ['Soccer/Football'],
-    type: 'Soccer' as ActivityTypes,
-    fitSport: 'soccer'
-  },
-  {
-    source: 'garmin',
-    names: ['Motorcycle'],
-    type: 'Motorcycling' as ActivityTypes,
-    fitSport: 'motorcycling'
-  },
+  providerMapping('garmin', 'Trail Running', ['Trail Run'], 'running', 'trail'),
+  providerMapping('garmin', 'Multisport', ['Mixed Session'], 'multisport'),
+  providerMapping('garmin', 'Expedition'),
+  providerMapping('garmin', 'Backcountry Snowboarding', ['Backcountry Snowboard'], 'snowboarding', 'backcountry'),
+  providerMapping('garmin', 'Alpine Skiing', ['Ski'], 'alpine_skiing'),
+  providerMapping('garmin', 'Snowmobiling', ['Snowmobile'], 'snowmobiling'),
+  providerMapping('garmin', 'Sailing', ['Sail'], 'sailing'),
+  providerMapping('garmin', 'Snorkeling', ['Snorkel'], 'diving'),
+  providerMapping('garmin', 'Stand Up Paddling', ['SUP'], 'stand_up_paddleboarding'),
+  providerMapping('garmin', 'Soccer', ['Soccer/Football'], 'soccer'),
+  providerMapping('garmin', 'Motorcycling', ['Motorcycle'], 'motorcycling'),
   {
     source: 'garmin',
     names: ['Breathwork', 'Ex. respiration'],
@@ -111,326 +71,77 @@ const mappings: readonly ProviderActivityTypeMapping[] = [
     fitSubSport: 'breathing',
     additionalFitContexts: [{ sport: 'training', subSport: 'breathing' }]
   },
-  {
-    source: 'garmin',
-    names: ['Track Me'],
-    type: 'Generic' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['Australian football'],
-    type: 'Australian Football' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['Korfball'],
-    type: 'Korfball' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['Netball'],
-    type: 'Netball' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['AGILITY', 'Dog agility'],
-    type: 'Dog Agility' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['AQUATICS', 'Aqua fitness'],
-    type: 'Aqua Fitness' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['BALLET_DANCING', 'Ballet'],
-    type: 'Ballet Dancing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['BALLROOM_DANCING', 'Ballroom'],
-    type: 'Ballroom Dancing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['BEACH_TENNIS', 'Beach tennis'],
-    type: 'Beach Tennis' as ActivityTypes,
-    fitSport: 'tennis'
-  },
-  {
-    source: 'polar',
-    names: ['BEACH_VOLLEYBALL', 'Beach volley'],
-    type: 'Beach Volleyball' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['BIATHLON', 'Biathlon'],
-    type: 'Biathlon' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['BODY_AND_MIND', 'Body&Mind'],
-    type: 'Mind-Body Training' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['BOOTCAMP', 'Bootcamp'],
-    type: 'Bootcamp' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['CALISTHENICS', 'Calisthenics'],
-    type: 'Calisthenics' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['CORE', 'Core'],
-    type: 'Core Training' as ActivityTypes,
-    fitSport: 'training'
-  },
-  {
-    source: 'polar',
-    names: ['CROSS_COUNTRY_RUNNING', 'Cross-country running'],
-    type: 'Crosscountry Running' as ActivityTypes,
-    fitSport: 'running',
-    fitSubSport: 'backcountry'
-  },
-  {
-    source: 'polar',
-    names: ['CROSS-COUNTRY_SKIING', 'Skiing'],
-    type: 'Crosscountry Skiing' as ActivityTypes,
-    fitSport: 'cross_country_skiing'
-  },
-  {
-    source: 'polar',
-    names: ['CROSS_TRAINER', 'Cross-trainer'],
-    type: 'Crosstrainer' as ActivityTypes,
-    fitSport: 'training',
-    fitSubSport: 'indoor_running'
-  },
+  providerMapping('garmin', 'Generic', ['Track Me']),
+  providerMapping('polar', 'Australian Football', ['Australian football']),
+  providerMapping('polar', 'Korfball'),
+  providerMapping('polar', 'Netball'),
+  providerMapping('polar', 'Dog Agility', ['AGILITY', 'Dog agility']),
+  providerMapping('polar', 'Aqua Fitness', ['AQUATICS', 'Aqua fitness']),
+  providerMapping('polar', 'Ballet Dancing', ['BALLET_DANCING', 'Ballet']),
+  providerMapping('polar', 'Ballroom Dancing', ['BALLROOM_DANCING', 'Ballroom']),
+  providerMapping('polar', 'Beach Tennis', ['BEACH_TENNIS', 'Beach tennis'], 'tennis'),
+  providerMapping('polar', 'Beach Volleyball', ['BEACH_VOLLEYBALL', 'Beach volley']),
+  providerMapping('polar', 'Biathlon', ['BIATHLON', 'Biathlon']),
+  providerMapping('polar', 'Mind-Body Training', ['BODY_AND_MIND', 'Body&Mind']),
+  providerMapping('polar', 'Bootcamp', ['BOOTCAMP', 'Bootcamp']),
+  providerMapping('polar', 'Calisthenics', ['CALISTHENICS', 'Calisthenics']),
+  providerMapping('polar', 'Core Training', ['CORE', 'Core'], 'training'),
+  providerMapping(
+    'polar',
+    'Crosscountry Running',
+    ['CROSS_COUNTRY_RUNNING', 'Cross-country running'],
+    'running',
+    'backcountry'
+  ),
+  providerMapping('polar', 'Crosscountry Skiing', ['CROSS-COUNTRY_SKIING', 'Skiing'], 'cross_country_skiing'),
+  providerMapping('polar', 'Crosstrainer', ['CROSS_TRAINER', 'Cross-trainer'], 'training', 'indoor_running'),
   {
     source: 'polar',
     names: ['STRETCHING', 'Stretching'],
     type: 'Stretching' as ActivityTypes,
     fitSubSport: 'flexibility_training'
   },
-  {
-    source: 'polar',
-    names: ['CURLING', 'Curling'],
-    type: 'Curling' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['DUATHLON_CYCLING', 'Cycling', '(Duathlon) Cycling'],
-    type: 'Cycling' as ActivityTypes,
-    fitSport: 'cycling'
-  },
-  {
-    source: 'polar',
-    names: ['DUATHLON_RUNNING', 'Running', '(Duathlon) Running'],
-    type: 'Running' as ActivityTypes,
-    fitSport: 'running'
-  },
-  {
-    source: 'polar',
-    names: ['E_BIKE', 'Electric biking'],
-    type: 'E-Biking' as ActivityTypes,
-    fitSport: 'e_biking'
-  },
-  {
-    source: 'polar',
-    names: ['ESPORTS', 'Esports'],
-    type: 'Video Gaming' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['FINNISH_BASEBALL', 'Finnish baseball'],
-    type: 'Finnish Baseball' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['FITNESS_BOXING', 'Fitness boxing'],
-    type: 'Fitness Boxing' as ActivityTypes,
-    fitSport: 'boxing'
-  },
-  {
-    source: 'polar',
-    names: ['FITNESS_DANCING', 'Fitness dancing'],
-    type: 'Fitness Dancing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['FITNESS_MARTIAL_ARTS', 'Fitness martial arts'],
-    type: 'Fitness Martial Arts' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['FITNESS_RACING', 'Fitness Racing'],
-    type: 'Fitness Racing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['FITNESS_STEP', 'Step workout'],
-    type: 'Step Training' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['FREE_MULTISPORT', 'Multisport'],
-    type: 'Multisport' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['FUNCTIONAL_TRAINING', 'Functional training'],
-    type: 'Functional Training' as ActivityTypes,
-    fitSport: 'training'
-  },
-  {
-    source: 'polar',
-    names: ['FUTSAL', 'Futsal'],
-    type: 'Futsal' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['GRAVEL', 'Gravel cycling'],
-    type: 'Gravel Cycling' as ActivityTypes,
-    fitSport: 'cycling',
-    fitSubSport: 'gravel_cycling'
-  },
-  {
-    source: 'polar',
-    names: ['GROUP_EXERCISE', 'Group exercise'],
-    type: 'Indoor Training' as ActivityTypes,
-    fitSport: 'training'
-  },
-  {
-    source: 'polar',
-    names: ['GYMNASTICK', 'Gymnastics'],
-    type: 'Gymnastics' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['HIIT', 'High-intensity interval training'],
-    type: 'HIIT' as ActivityTypes,
-    fitSport: 'training'
-  },
-  {
-    source: 'polar',
-    names: ['JAZZ_DANCING', 'Jazz'],
-    type: 'Jazz Dancing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['JOGGING', 'Jogging'],
-    type: 'Running' as ActivityTypes,
-    fitSport: 'running'
-  },
-  {
-    source: 'polar',
-    names: ['JUDO_MARTIAL_ARTS', 'Judo'],
-    type: 'Judo' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['JUMP_ROPE', 'Rope skipping'],
-    type: 'Jump Rope' as ActivityTypes,
-    fitSport: 'jump_rope'
-  },
-  {
-    source: 'polar',
-    names: ['KICKBIKE', 'Kickbiking'],
-    type: 'Kickbiking' as ActivityTypes,
-    fitSport: 'cycling'
-  },
-  {
-    source: 'polar',
-    names: ['KICKBOXING_MARTIAL_ARTS', 'Kickboxing'],
-    type: 'Kickboxing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LATIN_DANCING', 'Latin'],
-    type: 'Latin Dancing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_BARRE', 'LES MILLS BARRE'],
-    type: 'LES MILLS BARRE' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_BODYATTACK', 'LES MILLS BODYATTACK'],
-    type: 'LES MILLS BODYATTACK' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_BODYBALANCE', 'LES MILLS BODYBALANCE'],
-    type: 'LES MILLS BODYBALANCE' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_BODYCOMBAT', 'LES MILLS BODYCOMBAT'],
-    type: 'LES MILLS BODYCOMBAT' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_BODYJAM', 'LES MILLS BODYJAM'],
-    type: 'LES MILLS BODYJAM' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_BODYPUMP', 'LES MILLS BODYPUMP'],
-    type: 'LES MILLS BODYPUMP' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_BODYSTEP', 'LES MILLS BODYSTEP'],
-    type: 'LES MILLS BODYSTEP' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_CXWORKS', 'LES MILLS CXWORX', 'LES MILLS CORE'],
-    type: 'LES MILLS CORE' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_GRIT_ATHLETIC', 'LES MILLS GRIT Athletic'],
-    type: 'LES MILLS GRIT Athletic' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_GRIT_CARDIO', 'LES MILLS GRIT Cardio'],
-    type: 'LES MILLS GRIT Cardio' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_GRIT_STRENGTH', 'LES MILLS GRIT Strength'],
-    type: 'LES MILLS GRIT Strength' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_RPM', 'LES MILLS RPM'],
-    type: 'LES MILLS RPM' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_SHBAM', "LES MILLS SH'BAM"],
-    type: "LES MILLS SH'BAM" as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_SPRINT', 'LES MILLS SPRINT'],
-    type: 'LES MILLS SPRINT' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_TONE', 'LES MILLS TONE'],
-    type: 'LES MILLS TONE' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['LES_MILLS_TRIP', 'LES MILLS TRIP', 'LES MILLS THE TRIP'],
-    type: 'LES MILLS THE TRIP' as ActivityTypes
-  },
+  providerMapping('polar', 'Curling', ['CURLING', 'Curling']),
+  providerMapping('polar', 'Cycling', ['DUATHLON_CYCLING', 'Cycling', '(Duathlon) Cycling'], 'cycling'),
+  providerMapping('polar', 'Running', ['DUATHLON_RUNNING', 'Running', '(Duathlon) Running'], 'running'),
+  providerMapping('polar', 'E-Biking', ['E_BIKE', 'Electric biking'], 'e_biking'),
+  providerMapping('polar', 'Video Gaming', ['ESPORTS', 'Esports']),
+  providerMapping('polar', 'Finnish Baseball', ['FINNISH_BASEBALL', 'Finnish baseball']),
+  providerMapping('polar', 'Fitness Boxing', ['FITNESS_BOXING', 'Fitness boxing'], 'boxing'),
+  providerMapping('polar', 'Fitness Dancing', ['FITNESS_DANCING', 'Fitness dancing']),
+  providerMapping('polar', 'Fitness Martial Arts', ['FITNESS_MARTIAL_ARTS', 'Fitness martial arts']),
+  providerMapping('polar', 'Fitness Racing', ['FITNESS_RACING', 'Fitness Racing']),
+  providerMapping('polar', 'Step Training', ['FITNESS_STEP', 'Step workout']),
+  providerMapping('polar', 'Multisport', ['FREE_MULTISPORT', 'Multisport']),
+  providerMapping('polar', 'Functional Training', ['FUNCTIONAL_TRAINING', 'Functional training'], 'training'),
+  providerMapping('polar', 'Futsal', ['FUTSAL', 'Futsal']),
+  providerMapping('polar', 'Gravel Cycling', ['GRAVEL', 'Gravel cycling'], 'cycling', 'gravel_cycling'),
+  providerMapping('polar', 'Indoor Training', ['GROUP_EXERCISE', 'Group exercise'], 'training'),
+  providerMapping('polar', 'Gymnastics', ['GYMNASTICK', 'Gymnastics']),
+  providerMapping('polar', 'HIIT', ['HIIT', 'High-intensity interval training'], 'training'),
+  providerMapping('polar', 'Jazz Dancing', ['JAZZ_DANCING', 'Jazz']),
+  providerMapping('polar', 'Running', ['JOGGING', 'Jogging'], 'running'),
+  providerMapping('polar', 'Judo', ['JUDO_MARTIAL_ARTS', 'Judo']),
+  providerMapping('polar', 'Jump Rope', ['JUMP_ROPE', 'Rope skipping'], 'jump_rope'),
+  providerMapping('polar', 'Kickbiking', ['KICKBIKE', 'Kickbiking'], 'cycling'),
+  providerMapping('polar', 'Kickboxing', ['KICKBOXING_MARTIAL_ARTS', 'Kickboxing']),
+  providerMapping('polar', 'Latin Dancing', ['LATIN_DANCING', 'Latin']),
+  providerMapping('polar', 'LES MILLS BARRE', ['LES_MILLS_BARRE', 'LES MILLS BARRE']),
+  providerMapping('polar', 'LES MILLS BODYATTACK', ['LES_MILLS_BODYATTACK', 'LES MILLS BODYATTACK']),
+  providerMapping('polar', 'LES MILLS BODYBALANCE', ['LES_MILLS_BODYBALANCE', 'LES MILLS BODYBALANCE']),
+  providerMapping('polar', 'LES MILLS BODYCOMBAT', ['LES_MILLS_BODYCOMBAT', 'LES MILLS BODYCOMBAT']),
+  providerMapping('polar', 'LES MILLS BODYJAM', ['LES_MILLS_BODYJAM', 'LES MILLS BODYJAM']),
+  providerMapping('polar', 'LES MILLS BODYPUMP', ['LES_MILLS_BODYPUMP', 'LES MILLS BODYPUMP']),
+  providerMapping('polar', 'LES MILLS BODYSTEP', ['LES_MILLS_BODYSTEP', 'LES MILLS BODYSTEP']),
+  providerMapping('polar', 'LES MILLS CORE', ['LES_MILLS_CXWORKS', 'LES MILLS CXWORX', 'LES MILLS CORE']),
+  providerMapping('polar', 'LES MILLS GRIT Athletic', ['LES_MILLS_GRIT_ATHLETIC', 'LES MILLS GRIT Athletic']),
+  providerMapping('polar', 'LES MILLS GRIT Cardio', ['LES_MILLS_GRIT_CARDIO', 'LES MILLS GRIT Cardio']),
+  providerMapping('polar', 'LES MILLS GRIT Strength', ['LES_MILLS_GRIT_STRENGTH', 'LES MILLS GRIT Strength']),
+  providerMapping('polar', 'LES MILLS RPM', ['LES_MILLS_RPM', 'LES MILLS RPM']),
+  providerMapping('polar', "LES MILLS SH'BAM", ['LES_MILLS_SHBAM', "LES MILLS SH'BAM"]),
+  providerMapping('polar', 'LES MILLS SPRINT', ['LES_MILLS_SPRINT', 'LES MILLS SPRINT']),
+  providerMapping('polar', 'LES MILLS TONE', ['LES_MILLS_TONE', 'LES MILLS TONE']),
+  providerMapping('polar', 'LES MILLS THE TRIP', ['LES_MILLS_TRIP', 'LES MILLS TRIP', 'LES MILLS THE TRIP']),
   {
     source: 'polar',
     names: ['MOBILITY_DYNAMIC', 'Mobility (dynamic)'],
@@ -443,430 +154,157 @@ const mappings: readonly ProviderActivityTypeMapping[] = [
     type: 'Static Mobility' as ActivityTypes,
     fitSubSport: 'flexibility_training'
   },
-  {
-    source: 'polar',
-    names: ['MODERN_DANCING', 'Modern'],
-    type: 'Modern Dancing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['MOTORSPORTS_CAR_RACING', 'Car racing'],
-    type: 'Car Racing' as ActivityTypes,
-    fitSport: 'driving'
-  },
-  {
-    source: 'polar',
-    names: ['MOTORSPORTS_ENDURO', 'Enduro'],
-    type: 'Motorcycle Enduro' as ActivityTypes,
-    fitSport: 'motorcycling'
-  },
-  {
-    source: 'polar',
-    names: ['MOTORSPORTS_HARD_ENDURO', 'Hard Enduro'],
-    type: 'Hard Enduro' as ActivityTypes,
-    fitSport: 'motorcycling'
-  },
-  {
-    source: 'polar',
-    names: ['MOTORSPORTS_MOTOCROSS', 'Motocorss'],
-    type: 'Motocross' as ActivityTypes,
-    fitSport: 'motorcycling'
-  },
-  {
-    source: 'polar',
-    names: ['MOTORSPORTS_ROADRACING', 'Road racing'],
-    type: 'Car Racing' as ActivityTypes,
-    fitSport: 'driving'
-  },
-  {
-    source: 'polar',
-    names: ['MOTORSPORTS_SNOCROSS', 'Snocross'],
-    type: 'Snocross' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['OBSTACLE_COURSE_RACING', 'Obstacle course racing'],
-    type: 'Obstacle Racing' as ActivityTypes,
-    fitSport: 'running',
-    fitSubSport: 'obstacle'
-  },
-  {
-    source: 'polar',
-    names: ['OFFROADDUATHLON', 'Off-road duathlon'],
-    type: 'Offroad Duathlon' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['OFFROADDUATHLON_CYCLING', 'Mountain biking', '(Off-road duathlon) Mountain biking'],
-    type: 'Mountain Biking' as ActivityTypes,
-    fitSport: 'cycling',
-    fitSubSport: 'backcountry'
-  },
-  {
-    source: 'polar',
-    names: ['OFFROADDUATHLON_RUNNING', 'Trail running', '(Off-road duathlon) Trail running'],
-    type: 'Trail Running' as ActivityTypes,
-    fitSport: 'running',
-    fitSubSport: 'backcountry'
-  },
-  {
-    source: 'polar',
-    names: ['OFFROADTRIATHLON', 'Off-road triathlon'],
-    type: 'Offroad Triathlon' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['OFFROADTRIATHLON_CYCLING', 'Mountain biking', '(Off-road triathlon) Mountain biking'],
-    type: 'Mountain Biking' as ActivityTypes,
-    fitSport: 'cycling',
-    fitSubSport: 'backcountry'
-  },
-  {
-    source: 'polar',
-    names: ['OFFROADTRIATHLON_RUNNING', 'Trail running', '(Off-road triathlon) Trail running'],
-    type: 'Trail Running' as ActivityTypes,
-    fitSport: 'running',
-    fitSubSport: 'backcountry'
-  },
-  {
-    source: 'polar',
-    names: ['OFFROADTRIATHLON_SWIMMING', 'Open water swimming', '(Off-road triathlon) Open water swimming'],
-    type: 'Open Water Swimming' as ActivityTypes,
-    fitSport: 'swimming',
-    fitSubSport: 'backcountry'
-  },
-  {
-    source: 'polar',
-    names: ['ORIENTEERING_MTB', 'Mountain bike orienteering'],
-    type: 'Mountain Bike Orienteering' as ActivityTypes,
-    fitSport: 'cycling',
-    fitSubSport: 'backcountry'
-  },
-  {
-    source: 'polar',
-    names: ['ORIENTEERING_SKI', 'Ski orienteering'],
-    type: 'Ski Orienteering' as ActivityTypes,
-    fitSport: 'cross_country_skiing',
-    fitSubSport: 'backcountry'
-  },
-  {
-    source: 'polar',
-    names: ['OTHER_INDOOR', 'Other indoor'],
-    type: 'Indoor Training' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['OTHER_OUTDOOR', 'Other outdoor'],
-    type: 'Other' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['PADEL', 'Padel racing'],
-    type: 'Padel' as ActivityTypes,
-    fitSport: 'racket',
-    fitSubSport: 'padel'
-  },
-  {
-    source: 'polar',
-    names: ['PARASPORTS_HAND_CYCLING', 'Handcycling'],
-    type: 'Hand Cycle' as ActivityTypes,
-    fitSport: 'cycling',
-    fitSubSport: 'hand_cycling'
-  },
-  {
-    source: 'polar',
-    names: ['PARASPORTS_SLED_HOCKEY', 'Sled hockey'],
-    type: 'Sled Hockey' as ActivityTypes,
-    fitSport: 'hockey'
-  },
-  {
-    source: 'polar',
-    names: ['PARASPORTS_WATER_SKIING', 'Adaptive water skiing'],
-    type: 'Adaptive Water Skiing' as ActivityTypes,
-    fitSport: 'water_skiing'
-  },
-  {
-    source: 'polar',
-    names: ['PARASPORTS_WHEELCHAIR', 'Wheelchair racing'],
-    type: 'Wheelchair Racing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['PARASPORTS_WHEELCHAIR_BASKETBALL', 'Wheelchair basketball'],
-    type: 'Wheelchair Basketball' as ActivityTypes,
-    fitSport: 'basketball'
-  },
-  {
-    source: 'polar',
-    names: ['PARASPORTS_WHEELCHAIR_TENNIS', 'Wheelchair tennis'],
-    type: 'Wheelchair Tennis' as ActivityTypes,
-    fitSport: 'tennis'
-  },
-  {
-    source: 'polar',
-    names: ['POOL_SWIMMING', 'Pool swimming'],
-    type: 'Swimming' as ActivityTypes,
-    fitSport: 'swimming'
-  },
-  {
-    source: 'polar',
-    names: ['RIDING', 'Riding'],
-    type: 'Horseback Riding' as ActivityTypes,
-    fitSport: 'horseback_riding'
-  },
-  {
-    source: 'polar',
-    names: ['RINGETTE', 'Ringette'],
-    type: 'Ringette' as ActivityTypes,
-    fitSport: 'ice_skating'
-  },
-  {
-    source: 'polar',
-    names: ['ROAD_BIKING', 'Road cycling'],
-    type: 'Road Cycling' as ActivityTypes,
-    fitSport: 'cycling',
-    fitSubSport: 'road'
-  },
-  {
-    source: 'polar',
-    names: ['ROAD_RUNNING', 'Road running'],
-    type: 'Road Running' as ActivityTypes,
-    fitSport: 'running',
-    fitSubSport: 'street'
-  },
-  {
-    source: 'polar',
-    names: ['ROLLER_BLADING', 'Roller skating'],
-    type: 'Inline Skating' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['ROLLER_SKIING_CLASSIC', 'Classic roller skiing'],
-    type: 'Classic Roller Skiing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['ROLLER_SKIING_FREESTYLE', 'Freestyle roller skiing'],
-    type: 'Skate Roller Skiing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['SHOW_DANCING', 'Show'],
-    type: 'Show Dancing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['SHOOTING_SPORT_INDOOR', 'Shooting (indoor)', 'Shooting sport (indoor)'],
-    type: 'Indoor Shooting' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['SHOOTING_SPORT_OUTDOOR', 'Shooting (outdoor)', 'Shooting sport (outdoor)'],
-    type: 'Shooting' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['SKATEBOARDING', 'Skateboarding'],
-    type: 'Skateboarding' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['SKIERG', 'Ski machine'],
-    type: 'Indoor Skiing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['SNOWSHOE_TREKKING', 'Snowshoe trekking'],
-    type: 'Snowshoeing' as ActivityTypes,
-    fitSport: 'snowshoeing'
-  },
+  providerMapping('polar', 'Modern Dancing', ['MODERN_DANCING', 'Modern']),
+  providerMapping('polar', 'Car Racing', ['MOTORSPORTS_CAR_RACING', 'Car racing'], 'driving'),
+  providerMapping('polar', 'Motorcycle Enduro', ['MOTORSPORTS_ENDURO', 'Enduro'], 'motorcycling'),
+  providerMapping('polar', 'Hard Enduro', ['MOTORSPORTS_HARD_ENDURO', 'Hard Enduro'], 'motorcycling'),
+  providerMapping('polar', 'Motocross', ['MOTORSPORTS_MOTOCROSS', 'Motocorss'], 'motorcycling'),
+  providerMapping('polar', 'Car Racing', ['MOTORSPORTS_ROADRACING', 'Road racing'], 'driving'),
+  providerMapping('polar', 'Snocross', ['MOTORSPORTS_SNOCROSS', 'Snocross']),
+  providerMapping(
+    'polar',
+    'Obstacle Racing',
+    ['OBSTACLE_COURSE_RACING', 'Obstacle course racing'],
+    'running',
+    'obstacle'
+  ),
+  providerMapping('polar', 'Offroad Duathlon', ['OFFROADDUATHLON', 'Off-road duathlon']),
+  providerMapping(
+    'polar',
+    'Mountain Biking',
+    ['OFFROADDUATHLON_CYCLING', 'Mountain biking', '(Off-road duathlon) Mountain biking'],
+    'cycling',
+    'backcountry'
+  ),
+  providerMapping(
+    'polar',
+    'Trail Running',
+    ['OFFROADDUATHLON_RUNNING', 'Trail running', '(Off-road duathlon) Trail running'],
+    'running',
+    'backcountry'
+  ),
+  providerMapping('polar', 'Offroad Triathlon', ['OFFROADTRIATHLON', 'Off-road triathlon']),
+  providerMapping(
+    'polar',
+    'Mountain Biking',
+    ['OFFROADTRIATHLON_CYCLING', 'Mountain biking', '(Off-road triathlon) Mountain biking'],
+    'cycling',
+    'backcountry'
+  ),
+  providerMapping(
+    'polar',
+    'Trail Running',
+    ['OFFROADTRIATHLON_RUNNING', 'Trail running', '(Off-road triathlon) Trail running'],
+    'running',
+    'backcountry'
+  ),
+  providerMapping(
+    'polar',
+    'Open Water Swimming',
+    ['OFFROADTRIATHLON_SWIMMING', 'Open water swimming', '(Off-road triathlon) Open water swimming'],
+    'swimming',
+    'backcountry'
+  ),
+  providerMapping(
+    'polar',
+    'Mountain Bike Orienteering',
+    ['ORIENTEERING_MTB', 'Mountain bike orienteering'],
+    'cycling',
+    'backcountry'
+  ),
+  providerMapping(
+    'polar',
+    'Ski Orienteering',
+    ['ORIENTEERING_SKI', 'Ski orienteering'],
+    'cross_country_skiing',
+    'backcountry'
+  ),
+  providerMapping('polar', 'Indoor Training', ['OTHER_INDOOR', 'Other indoor']),
+  providerMapping('polar', 'Other', ['OTHER_OUTDOOR', 'Other outdoor']),
+  providerMapping('polar', 'Padel', ['PADEL', 'Padel racing'], 'racket', 'padel'),
+  providerMapping('polar', 'Hand Cycle', ['PARASPORTS_HAND_CYCLING', 'Handcycling'], 'cycling', 'hand_cycling'),
+  providerMapping('polar', 'Sled Hockey', ['PARASPORTS_SLED_HOCKEY', 'Sled hockey'], 'hockey'),
+  providerMapping(
+    'polar',
+    'Adaptive Water Skiing',
+    ['PARASPORTS_WATER_SKIING', 'Adaptive water skiing'],
+    'water_skiing'
+  ),
+  providerMapping('polar', 'Wheelchair Racing', ['PARASPORTS_WHEELCHAIR', 'Wheelchair racing']),
+  providerMapping(
+    'polar',
+    'Wheelchair Basketball',
+    ['PARASPORTS_WHEELCHAIR_BASKETBALL', 'Wheelchair basketball'],
+    'basketball'
+  ),
+  providerMapping('polar', 'Wheelchair Tennis', ['PARASPORTS_WHEELCHAIR_TENNIS', 'Wheelchair tennis'], 'tennis'),
+  providerMapping('polar', 'Swimming', ['POOL_SWIMMING', 'Pool swimming'], 'swimming'),
+  providerMapping('polar', 'Horseback Riding', ['RIDING', 'Riding'], 'horseback_riding'),
+  providerMapping('polar', 'Ringette', ['RINGETTE', 'Ringette'], 'ice_skating'),
+  providerMapping('polar', 'Road Cycling', ['ROAD_BIKING', 'Road cycling'], 'cycling', 'road'),
+  providerMapping('polar', 'Road Running', ['ROAD_RUNNING', 'Road running'], 'running', 'street'),
+  providerMapping('polar', 'Inline Skating', ['ROLLER_BLADING', 'Roller skating']),
+  providerMapping('polar', 'Classic Roller Skiing', ['ROLLER_SKIING_CLASSIC', 'Classic roller skiing']),
+  providerMapping('polar', 'Skate Roller Skiing', ['ROLLER_SKIING_FREESTYLE', 'Freestyle roller skiing']),
+  providerMapping('polar', 'Show Dancing', ['SHOW_DANCING', 'Show']),
+  providerMapping(
+    'polar',
+    'Indoor Shooting',
+    ['SHOOTING_SPORT_INDOOR', 'Shooting (indoor)', 'Shooting sport (indoor)']
+  ),
+  providerMapping('polar', 'Shooting', ['SHOOTING_SPORT_OUTDOOR', 'Shooting (outdoor)', 'Shooting sport (outdoor)']),
+  providerMapping('polar', 'Skateboarding', ['SKATEBOARDING', 'Skateboarding']),
+  providerMapping('polar', 'Indoor Skiing', ['SKIERG', 'Ski machine']),
+  providerMapping('polar', 'Snowshoeing', ['SNOWSHOE_TREKKING', 'Snowshoe trekking'], 'snowshoeing'),
   {
     source: 'polar',
     names: ['SPINNING', 'Spinning'],
     type: 'Indoor Cycling' as ActivityTypes,
     fitSubSport: 'indoor_cycling'
   },
-  {
-    source: 'polar',
-    names: ['SUP'],
-    type: 'Stand Up Paddling' as ActivityTypes,
-    fitSport: 'stand_up_paddleboarding'
-  },
-  {
-    source: 'polar',
-    names: ['STAIR_WORKOUT', 'Stair workout'],
-    type: 'Floor Climbing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['STREET_DANCING', 'Street'],
-    type: 'Street Dancing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['TAEKWONDO_MARTIAL_ARTS', 'Taekwondo'],
-    type: 'Taekwondo' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['TRACK_AND_FIELD_RUNNING', 'Track&field running'],
-    type: 'Track Running' as ActivityTypes,
-    fitSport: 'running',
-    fitSubSport: 'track'
-  },
-  {
-    source: 'polar',
-    names: ['TREADMILL_RUNNING', 'Treadmill running'],
-    type: 'Treadmill' as ActivityTypes,
-    fitSport: 'running',
-    fitSubSport: 'treadmill'
-  },
-  {
-    source: 'polar',
-    names: ['TRIATHLON_CYCLING', 'Cycling', '(Triathlon) Cycling'],
-    type: 'Cycling' as ActivityTypes,
-    fitSport: 'cycling'
-  },
-  {
-    source: 'polar',
-    names: ['TRIATHLON_RUNNING', 'Running', '(Triathlon) Running'],
-    type: 'Running' as ActivityTypes,
-    fitSport: 'running'
-  },
-  {
-    source: 'polar',
-    names: ['TRIATHLON_SWIMMING', 'Open water swimming', '(Triathlon) Open water swimming'],
-    type: 'Open Water Swimming' as ActivityTypes,
-    fitSport: 'swimming'
-  },
-  {
-    source: 'polar',
-    names: ['TROTTING', 'Trotting'],
-    type: 'Trotting' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['ULTIMATE', 'Ultimate'],
-    type: 'Ultimate Disc' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['ULTRARUNNING_RUNNING', 'Ultra running'],
-    type: 'Ultra Running' as ActivityTypes,
-    fitSport: 'running'
-  },
-  {
-    source: 'polar',
-    names: ['VERTICALSPORTS_WALLCLIMBING', 'Climbing (indoor)'],
-    type: 'Indoor Climbing' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['VERTICALSPORTS_OUTCLIMBING', 'Climbing (outdoor)'],
-    type: 'Rock Climbing' as ActivityTypes,
-    fitSport: 'rock_climbing'
-  },
-  {
-    source: 'polar',
-    names: ['WATER_EXERCISE', 'Water sports'],
-    type: 'Water Sport' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['WATER_RUNNING', 'Water running'],
-    type: 'Water Running' as ActivityTypes
-  },
-  {
-    source: 'polar',
-    names: ['WATERSPORTS_CANOEING', 'Canoeing'],
-    type: 'Canoeing' as ActivityTypes,
-    fitSport: 'kayaking'
-  },
-  {
-    source: 'polar',
-    names: ['WATERSPORTS_KAYAKING', 'Kayaking'],
-    type: 'Kayaking' as ActivityTypes,
-    fitSport: 'kayaking'
-  },
-  {
-    source: 'polar',
-    names: ['WATERSPORTS_KITESURFING', 'Kitesurfing'],
-    type: 'Kitesurfing' as ActivityTypes,
-    fitSport: 'kitesurfing'
-  },
-  {
-    source: 'polar',
-    names: ['WATERSPORTS_SAILING', 'Sailing'],
-    type: 'Sailing' as ActivityTypes,
-    fitSport: 'sailing'
-  },
-  {
-    source: 'polar',
-    names: ['WATERSPORTS_SURFING', 'Surfing'],
-    type: 'Surfing' as ActivityTypes,
-    fitSport: 'surfing'
-  },
-  {
-    source: 'polar',
-    names: ['WATERSPORTS_WAKEBOARDING', 'Wakeboarding'],
-    type: 'Wakeboarding' as ActivityTypes,
-    fitSport: 'wakeboarding'
-  },
-  {
-    source: 'polar',
-    names: ['WATERSPORTS_WATERSKI', 'Water skiing'],
-    type: 'Water Skiing' as ActivityTypes,
-    fitSport: 'water_skiing'
-  },
-  {
-    source: 'polar',
-    names: ['WATERSPORTS_WINDSURFING', 'Windsurfing'],
-    type: 'Windsurfing' as ActivityTypes,
-    fitSport: 'windsurfing'
-  },
-  {
-    source: 'polar',
-    names: ['XC_SKIING_CLASSIC', 'Classic XC skiing'],
-    type: 'Classic Crosscountry Skiing' as ActivityTypes,
-    fitSport: 'cross_country_skiing'
-  },
-  {
-    source: 'polar',
-    names: ['XC_SKIING_FREESTYLE', 'Freestyle XC skiing'],
-    type: 'Skate Skiing' as ActivityTypes,
-    fitSport: 'cross_country_skiing'
-  },
-  {
-    source: 'strava',
-    names: ['HighIntensityIntervalTraining'],
-    type: 'HIIT' as ActivityTypes
-  },
-  {
-    source: 'strava',
-    names: ['MountainBikeRide'],
-    type: 'Mountain Biking' as ActivityTypes
-  },
-  {
-    source: 'strava',
-    names: ['PhysicalTherapy'],
-    type: 'Physical Therapy' as ActivityTypes
-  },
-  { source: 'strava', names: ['Sail'], type: 'Sailing' as ActivityTypes, fitSport: 'sailing' },
-  {
-    source: 'strava',
-    names: ['Skateboard'],
-    type: 'Skateboarding' as ActivityTypes
-  },
-  {
-    source: 'strava',
-    names: ['TrailRun'],
-    type: 'Trail Running' as ActivityTypes
-  },
-  {
-    source: 'strava',
-    names: ['VirtualRow'],
-    type: 'Virtual Rowing' as ActivityTypes
-  }
+  providerMapping('polar', 'Stand Up Paddling', ['SUP'], 'stand_up_paddleboarding'),
+  providerMapping('polar', 'Floor Climbing', ['STAIR_WORKOUT', 'Stair workout']),
+  providerMapping('polar', 'Street Dancing', ['STREET_DANCING', 'Street']),
+  providerMapping('polar', 'Taekwondo', ['TAEKWONDO_MARTIAL_ARTS', 'Taekwondo']),
+  providerMapping('polar', 'Track Running', ['TRACK_AND_FIELD_RUNNING', 'Track&field running'], 'running', 'track'),
+  providerMapping('polar', 'Treadmill', ['TREADMILL_RUNNING', 'Treadmill running'], 'running', 'treadmill'),
+  providerMapping('polar', 'Cycling', ['TRIATHLON_CYCLING', 'Cycling', '(Triathlon) Cycling'], 'cycling'),
+  providerMapping('polar', 'Running', ['TRIATHLON_RUNNING', 'Running', '(Triathlon) Running'], 'running'),
+  providerMapping(
+    'polar',
+    'Open Water Swimming',
+    ['TRIATHLON_SWIMMING', 'Open water swimming', '(Triathlon) Open water swimming'],
+    'swimming'
+  ),
+  providerMapping('polar', 'Trotting', ['TROTTING', 'Trotting']),
+  providerMapping('polar', 'Ultimate Disc', ['ULTIMATE', 'Ultimate']),
+  providerMapping('polar', 'Ultra Running', ['ULTRARUNNING_RUNNING', 'Ultra running'], 'running'),
+  providerMapping('polar', 'Indoor Climbing', ['VERTICALSPORTS_WALLCLIMBING', 'Climbing (indoor)']),
+  providerMapping('polar', 'Rock Climbing', ['VERTICALSPORTS_OUTCLIMBING', 'Climbing (outdoor)'], 'rock_climbing'),
+  providerMapping('polar', 'Water Sport', ['WATER_EXERCISE', 'Water sports']),
+  providerMapping('polar', 'Water Running', ['WATER_RUNNING', 'Water running']),
+  providerMapping('polar', 'Canoeing', ['WATERSPORTS_CANOEING', 'Canoeing'], 'kayaking'),
+  providerMapping('polar', 'Kayaking', ['WATERSPORTS_KAYAKING', 'Kayaking'], 'kayaking'),
+  providerMapping('polar', 'Kitesurfing', ['WATERSPORTS_KITESURFING', 'Kitesurfing'], 'kitesurfing'),
+  providerMapping('polar', 'Sailing', ['WATERSPORTS_SAILING', 'Sailing'], 'sailing'),
+  providerMapping('polar', 'Surfing', ['WATERSPORTS_SURFING', 'Surfing'], 'surfing'),
+  providerMapping('polar', 'Wakeboarding', ['WATERSPORTS_WAKEBOARDING', 'Wakeboarding'], 'wakeboarding'),
+  providerMapping('polar', 'Water Skiing', ['WATERSPORTS_WATERSKI', 'Water skiing'], 'water_skiing'),
+  providerMapping('polar', 'Windsurfing', ['WATERSPORTS_WINDSURFING', 'Windsurfing'], 'windsurfing'),
+  providerMapping(
+    'polar',
+    'Classic Crosscountry Skiing',
+    ['XC_SKIING_CLASSIC', 'Classic XC skiing'],
+    'cross_country_skiing'
+  ),
+  providerMapping('polar', 'Skate Skiing', ['XC_SKIING_FREESTYLE', 'Freestyle XC skiing'], 'cross_country_skiing'),
+  providerMapping('strava', 'HIIT', ['HighIntensityIntervalTraining']),
+  providerMapping('strava', 'Mountain Biking', ['MountainBikeRide']),
+  providerMapping('strava', 'Physical Therapy', ['PhysicalTherapy']),
+  providerMapping('strava', 'Sailing', ['Sail'], 'sailing'),
+  providerMapping('strava', 'Skateboarding', ['Skateboard']),
+  providerMapping('strava', 'Trail Running', ['TrailRun']),
+  providerMapping('strava', 'Virtual Rowing', ['VirtualRow']),
 ];
 
 const bySource = new Map<ActivityTypeSource, Map<string, ProviderActivityTypeMapping[]>>();

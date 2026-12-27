@@ -1507,9 +1507,14 @@ function invalidateRollingAndScoreResults(activity: ActivityInterface, change: P
   if (sources.size) retireCalculationAggregations(activity, item => item.weighting === 'rolling-window-fourth-power' &&
     item.recordings.some(recording => sources.has(canonicalRecordingType(recording.type))));
 
-  invalidateTrainingStressEvaluation(activity);
+  const retainedScore = scoreDuration && calculatedScorePresent(activity);
+  const pendingScore = retainedScore && affectsScore;
 
-  if (scoreDuration) owner.appliedScoringDuration = !affectsScore && calculatedScorePresent(activity) ? scoreDuration.current : undefined;
+  // A reattached calculated pair can survive generated-stat retirement. Its
+  // former duration still governs the stored result until reconciliation.
+  if (!pendingScore || change.power || change.pace) invalidateTrainingStressEvaluation(activity);
+
+  if (scoreDuration && !pendingScore) owner.appliedScoringDuration = retainedScore ? scoreDuration.current : undefined;
   owner.stale = true;
 
   for (const event of events) eventStale.set(event, true);
@@ -1560,7 +1565,19 @@ function invalidateTimerSpecificResults(activity: ActivityInterface, change: Tim
   }
 
   if (!change?.duration) invalidateRollingAndScoreResults(activity, change ?? { power: false, pace: false }, scoreDuration);
-  else state(activity).appliedScoringDuration = undefined;
+  else if (!calculatedScorePresent(activity)) state(activity).appliedScoringDuration = undefined;
+
+  // Once the recording clock itself is committed, only the previous scoring
+  // time is still needed for a surviving calculated pair. Do not retain an
+  // association with a native window which no longer exists.
+  const owner = state(activity), prior = owner.appliedScoringDuration;
+
+  if (prior?.nativeMs !== undefined && (change?.clock || change?.duration)) {
+    const bounds = recordingTimeline(activity);
+
+    if (prior.nativeMs !== shiftRecordingTime(bounds.end, -bounds.start) && prior.nativeMs !== activeRecordingDurationMs(activeRecordingSegments(activity)))
+      owner.appliedScoringDuration = { seconds: prior.seconds };
+  }
 }
 
 /** Recorded and derived HR are independent source authorities. Requalify derived HR only when the raw source is edited. */

@@ -17,7 +17,7 @@ import { DataCadence } from '../../data/data.cadence';
 import { DataStrokeRate } from '../../data/data.stroke-rate';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, externalAggregationEvidence, hasAggregationEvidenceCapacity, altitudeMeanSourceAssociation, storeAltitudeMeanSourceAssociation, type AltitudeMeanSourceAssociation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, unknownAltitudeMeanEvidence, type NativeAggregationEvidence, type EvidenceRecordingRevision } from '../../activities/activity-calculation-evidence';
+import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, calculatedAltitudeEvidence, generatedAltitudeEvidence, hasAggregationEvidenceCapacity, reserveSelectionEvidence, altitudeMeanSourceAssociation, storeAltitudeMeanSourceAssociation, type AltitudeMeanSourceAssociation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, unknownAltitudeMeanEvidence, type NativeAggregationEvidence, type EvidenceRecordingRevision } from '../../activities/activity-calculation-evidence';
 import { pendingAggregationSupport, pendingRecordingChanges, gradeSummarySourceForCalculation, currentAltitudeSummarySource, isGeneratedActivityStream } from '../../activities/activity-editing';
 import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
@@ -559,8 +559,8 @@ export function restoreHistoricalAltitudeMeanEvidence(activity: ActivityInterfac
   if (association !== undefined) storeAltitudeMeanSourceAssociation(activity, association);
 
   if (!isGeneratedStat(activity, family) || value === undefined || !Number.isFinite(value) ||
-    existing?.some(item => item.family === family && !externalAggregationEvidence(item))) return;
-  const external = existing?.some(item => item.family === family && item.provenance === 'calculated');
+    existing?.some(generatedAltitudeEvidence)) return;
+  const external = existing?.some(calculatedAltitudeEvidence);
   const applied = historicalMeanClock(activity), proof = historicalAltitudeEvidence(activity, value, declaredSource, applied, external);
 
   if (association && association.altitudeProfile !== 'unresolved' && proof.validity !== 'valid') throw new RangeError('Native altitude mean source does not match the original recording support');
@@ -628,7 +628,10 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
     };
 
     if (retained.has(source)) recoverable.push(retainProof);
-    else retainProof();
+    else {
+      reserveSelectionEvidence(activity, retained);
+      retainProof();
+    }
   }
 
   // First reserve the required contributions of all omitted recordings.

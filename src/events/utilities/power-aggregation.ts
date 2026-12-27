@@ -1,5 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
+import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, reserveSelectionEvidence, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
 import { pendingAggregationSupport, pendingRecordingChanges } from '../../activities/activity-editing';
 import { DataPower } from '../../data/data.power';
 import { DataPowerAvg } from '../../data/data.power-avg';
@@ -124,6 +124,8 @@ export function retainHistoricalPowerEvidence(activity: ActivityInterface, retai
 
     const evidence = value !== undefined && value === actual && !changed.has(DataPower.type) ? nativeEvidence(family, weighting,
       { numerator: rolling?.fourthSum ?? power.integral, denominator: rolling?.windowCount ?? power.coveredDurationMs }, rolling?.representedSupport ?? power.support, power) : undefined;
+
+    reserveSelectionEvidence(activity, retained);
 
     const stored = storeGeneratedAggregation(activity, family, evidence ?? { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
       weighting, numerator: null, denominator: null, recordings: [{ type: DataPower.type, revision: power.recordingRevision }] }, prior?.bounds);

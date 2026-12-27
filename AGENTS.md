@@ -12,6 +12,7 @@ Always-on rules:
 - Pick the dominant intent; do not create unprefixed commit subjects.
 - Every new agent-created Git commit must be signed. Use the existing configured signer (`git commit -S`), or an already authorized GitHub-native signed publication after running the applicable checks. Verify the signature, parent and reviewed tree, and verify GitHub reports the commit as Verified after an authorized push. If signing is unavailable, preserve the work and resolve the blocker privately. Never fall back to unsigned commits, use `--no-gpg-sign`, disable signing, alter signing credentials or rewrite history without separate owner authorization.
 - Respect repo-specific guidance in `.agent/README.md` and any referenced workflows or skills under `.agent/`.
+- Link issue-related PRs using ordinary references for partial or staged work. On a PR targeting the default branch `main`, use `Closes #123` for each fully completed linked issue whose acceptance checks passed and whose agreed delivery milestone is the merge. Leave issues awaiting publication, downstream validation, or other work open with an ordinary reference. Verify native closure after the authorized merge; direct issue-state changes require owner authorization.
 - When mentioning a pull request number in a reply to the user, always include the pull request's title alongside the number.
 - Before committing JavaScript, TypeScript or lint-tooling changes, run `npm run lint:anti-slop`.
   Fix new findings without weakening rules, assertions or public contracts. Keep formatting-only changes separate.

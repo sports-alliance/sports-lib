@@ -1,6 +1,6 @@
 import type { NativeSample } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { compareProducts, shiftRecordingTime } from '../../streams/recording-clock';
+import { compareProducts, exactDecimal, scaledExactDecimal, shiftRecordingTime } from '../../streams/recording-clock';
 
 export const PERIOD_CONTEXT = 16;
 export const CLOCK_CONTEXT = 7;
@@ -27,9 +27,28 @@ export function atLeastGuardedGap(elapsed: number, period: number): boolean {
   return compareProducts(elapsed, 2, period, 3) >= 0;
 }
 
-/** A nearest-period count is a clock test, independently of any fixed jitter percentage. */
+/** A nearest-period count compares the represented clock to its exact
+ * half-period boundary, with ties toward positive infinity. */
 export function periodCount(elapsed: number, period: number): number {
-  return Math.round(elapsed / period);
+  const magnitude = Math.abs(elapsed);
+
+  if (!Number.isFinite(elapsed) || !Number.isFinite(period) || period <= 0 || magnitude === 0 || magnitude === period)
+    return Math.round(elapsed / period);
+
+  if (Number.isSafeInteger(elapsed) && Number.isSafeInteger(period)) {
+    const remainder = magnitude % period, remaining = period - remainder;
+    const count = (magnitude - remainder) / period + Number(remainder > remaining || remainder === remaining && elapsed > 0);
+
+    return elapsed < 0 ? -count : count;
+  }
+
+  const a = exactDecimal(magnitude), b = exactDecimal(period);
+  const scale = Math.max(a.scale, b.scale);
+  const numerator = scaledExactDecimal(a, scale), denominator = scaledExactDecimal(b, scale);
+  const remainder = numerator % denominator, remaining = denominator - remainder;
+  const count = numerator / denominator + BigInt(Number(remainder > remaining || remainder === remaining && elapsed > 0));
+
+  return elapsed < 0 ? -Number(count) : Number(count);
 }
 
 /** Estimate a settled local period from independent times on one side of the

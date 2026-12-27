@@ -1,5 +1,5 @@
 import { Stream } from '../../streams/stream';
-import { deliveryBlock, guardedPeriod, initialPeriod, recoveredSupport, repeatedSnapshots } from './native-continuity';
+import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, recoveredSupport, repeatedSnapshots } from './native-continuity';
 
 function recording(times: readonly number[]) {
   return Stream.fromSamples('Power', times.map((time, index) => ({ time, value: index === 10 ? 900 : 150 })));
@@ -20,6 +20,23 @@ it('seeds from adjacent medians and excludes four-step spans that include probab
   expect(guardedPeriod([0.003, 1000.003, 2000.004], 0, 2)).toBeUndefined();
   expect(guardedPeriod([0, 250], 0, 1)).toBeUndefined();
   expect(initialPeriod([0, 250, 500, 750, 1750, 2750, 3750])?.periodMs).toBe(250);
+});
+
+it('compares exact signed half-period boundaries before rounding the period count', () => {
+  for (const scale of [1000, 1000000]) {
+    for (const ticks of [1000 * scale, 2000 * scale + 16, 3000 * scale + 46]) {
+      const period = ticks / scale;
+
+      for (const lower of [-5, -2, -1, 0, 1, 2, 15]) {
+        for (const difference of [-1, 0, 1]) {
+          const elapsed = (ticks * lower + ticks / 2 + difference) / scale;
+          const count = lower + Number(difference >= 0);
+
+          expect(periodCount(elapsed, period)).toBe(count === 0 && elapsed < 0 ? -0 : count);
+        }
+      }
+    }
+  }
 });
 
 it.each([1000, 250, 100, 10])('reconciles an independently settled missing period at %s ms', period => {

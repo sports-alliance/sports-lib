@@ -16,6 +16,9 @@ import { DataSpeed } from '../../../../data/data.speed';
 import { DataStrokeRate } from '../../../../data/data.stroke-rate';
 import { hasNativeRecording, isInternalStream } from '../../../../streams/stream-views';
 import { ActivityUtilities } from '../../../utilities/activity.utilities';
+import { shiftRecordingTime } from '../../../../streams/recording-clock';
+import { powerIntervals } from '../../../utilities/power-intervals';
+import { EventImporterJSON } from '../json/importer.json';
 import { fileHeartRateCalibration } from '../../../utilities/tss/tss-evaluation';
 import { heartRateScoringSamples, heartRateRecording } from '../../../utilities/native-heart-rate';
 import { EventImporterTCX } from './importer.tcx';
@@ -510,6 +513,36 @@ it('retains the synthetic independent sparse TCX peak across exact one-, two- an
     const curve = ActivityUtilities.calculateMeanMaxPower(recorded, [1, 2, 3]).toJSON().PowerCurve;
 
     expect(curve.map(item => item.power)).toEqual([748, 734, 687]);
+  }
+});
+
+it.each([0, 1, 1000, 3000, 5000])('keeps power support invariant under a %s ns timestamp phase shift', async nanos => {
+  const epoch = Date.UTC(2026, 0, 1, 10, 0, 0);
+
+  for (const offset of [0, 91000]) {
+    let milliseconds = offset;
+
+    const points = Array.from({ length: 42 }, (_, index) => {
+      if (index) milliseconds += index === 15 || index === 16 ? 3000 : 2000;
+      const timestamp = new Date(epoch + milliseconds).toISOString().replace('Z', String(nanos).padStart(6, '0') + 'Z');
+
+      return `<Trackpoint><Time>${timestamp}</Time>${power(index === 15 ? 748 : index >= 26 && index <= 29 ? 687 : 100)}</Trackpoint>`;
+    });
+
+    for (const selection of [undefined, [DataPower.type]]) {
+      const recorded = await activity([lap('00', track(...points))], selection);
+      const samples = native(recorded, DataPower.type).getSamples();
+
+      for (const candidate of [recorded, EventImporterJSON.getActivityFromJSON(recorded.toJSON())]) {
+        expect(native(candidate, DataPower.type).getSamples()).toEqual(samples);
+        const timing = powerIntervals(candidate).timing;
+        const peak = timing.intervals.filter(interval => interval.sample.value === 748);
+
+        expect(peak).toHaveLength(1);
+        expect(shiftRecordingTime(peak[0].end, -peak[0].start)).toBe(2000);
+        expect(ActivityUtilities.calculateMeanMaxPower(candidate, [1, 2, 3]).toJSON().PowerCurve.map(item => item.power)).toEqual([748, 748, 687]);
+      }
+    }
   }
 });
 

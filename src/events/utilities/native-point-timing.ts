@@ -164,7 +164,7 @@ function sequenceGaps(points: readonly TimingPoint[], issues: NativeTimingIssue[
 function unrecoveredStep(point: TimingPoint, next: TimingPoint, period: number, supportedPeriod: number, conflict: boolean,
   gap: SequenceGap | undefined, visit: PointSupportVisitor): void {
   if (gap?.conflict) return;
-  const elapsed = next.time - point.time;
+  const elapsed = shiftRecordingTime(next.time, -point.time);
 
   if (!gap && periodCount(elapsed, period) === 1 && !conflict) {
     pushSupport(visit, point, point.time, next.time, supportedPeriod);
@@ -252,7 +252,7 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
 
   for (let index = 0; index + 1 < points.length;) {
     const point = points[index], next = points[index + 1];
-    const elapsed = next.time - point.time;
+    const elapsed = shiftRecordingTime(next.time, -point.time);
     const gap = gapAt(index);
     const sourceCount = sourcePositionCount(point, next);
     const declaredAgrees = declared !== undefined && sourceCount !== undefined && sourceCount > 0 && periodCount(elapsed, declared) === sourceCount;
@@ -284,7 +284,7 @@ export function pointRunSupport(points: readonly TimingPoint[], boundary: number
 
       // A regular layout needs no repeated estimate. Adapt a compatible local
       // clock when its accumulated phase differs by an expected period.
-      if (!legacyPeriod && settled >= PERIOD_CONTEXT && periodCount(times[index] - times[index - PERIOD_CONTEXT], period) !== PERIOD_CONTEXT) {
+      if (!legacyPeriod && settled >= PERIOD_CONTEXT && periodCount(shiftRecordingTime(times[index], -times[index - PERIOD_CONTEXT]), period) !== PERIOD_CONTEXT) {
         period = guardedPeriod(times, index - PERIOD_CONTEXT, index)?.periodMs ?? period;
         settled = 0;
       }

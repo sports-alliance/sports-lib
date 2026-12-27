@@ -64,6 +64,7 @@ starting or ending intervals use their recorded support, including retained crop
 and activity-leg overlap. The original observation and its evidence remain independent of these calculation bounds.
 
 The shared timing detector estimates periods from guarded four-interval spans and checks the surrounding recording clock.
+Elapsed offsets and nearest-period decisions preserve the actual fractional recording clock, including exact half-period boundaries.
 It reconciles neighbouring irregularities together. When independent settled observations confirm recovered delivery,
 calculation support is distributed equally across the actual original observations through the following settled timestamp.
 Complete source-payload repetition is retained as diagnostic evidence, with the original measurements still available.

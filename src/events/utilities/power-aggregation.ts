@@ -8,6 +8,13 @@ import { DataPowerMax } from '../../data/data.power-max';
 import { DataPowerCurve, type DataPowerCurvePoint } from '../../data/data.power-curve';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
+import { DataPowerZoneOneDuration } from '../../data/data.power-zone-one-duration';
+import { DataPowerZoneTwoDuration } from '../../data/data.power-zone-two-duration';
+import { DataPowerZoneThreeDuration } from '../../data/data.power-zone-three-duration';
+import { DataPowerZoneFourDuration } from '../../data/data.power-zone-four-duration';
+import { DataPowerZoneFiveDuration } from '../../data/data.power-zone-five-duration';
+import { DataPowerZoneSixDuration } from '../../data/data.power-zone-six-duration';
+import { DataPowerZoneSevenDuration } from '../../data/data.power-zone-seven-duration';
 import { DataPowerWork } from '../../data/data.power-work';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataFTP } from '../../data/data.ftp';
@@ -20,6 +27,7 @@ import { DataPowerTorqueEffectivenessRight } from '../../data/data.power-torque-
 import { powerBalanceSides } from '../../streams/stream.derivation.registry';
 import { DataWeight } from '../../data/data.weight';
 import { isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
+import { addExact, exactDecimal } from '../../streams/recording-clock';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { combineIntegrals, durationEstimate, type Integral } from './aggregation-integrals';
 import { normalizeIntervals, type RollingNormalization } from './normalized-intervals';
@@ -29,11 +37,14 @@ import { compatibleActivityMeasurementGroup } from '../../activities/activity.me
 import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
 import { eventAggregationDuration } from './tss/scoring-duration';
 
+export const powerZoneDurationTypes = [DataPowerZoneOneDuration.type, DataPowerZoneTwoDuration.type, DataPowerZoneThreeDuration.type,
+  DataPowerZoneFourDuration.type, DataPowerZoneFiveDuration.type, DataPowerZoneSixDuration.type, DataPowerZoneSevenDuration.type];
+
 const powerNumericSummaries = [DataPowerAvg.type, DataPowerMin.type, DataPowerMax.type, DataPowerNormalized.type, DataPowerWattsPerKg.type];
 
 // Power performance metrics and the paired device summaries are sport-scoped.
-// Training load, energy and zone durations keep their own rules.
-const powerPerformanceSummaries = new Set([DataPower.type, ...powerNumericSummaries, DataPowerCurve.type, DataPowerWork.type,
+// General training load and energy retain their established rules.
+const powerPerformanceSummaries = new Set([DataPower.type, ...powerNumericSummaries, ...powerZoneDurationTypes, DataPowerCurve.type, DataPowerWork.type,
   DataPowerIntensityFactor.type, DataFTP.type, DataCriticalPower.type, DataWPrime.type,
   ...powerBalanceSides.flatMap(side => [side.powerType, side.balanceType]), DataPowerPedalSmoothnessLeft.type,
   DataPowerPedalSmoothnessRight.type, DataPowerTorqueEffectivenessLeft.type, DataPowerTorqueEffectivenessRight.type]);
@@ -43,7 +54,7 @@ export function isEventPowerSummary(type: string): boolean {
 }
 
 export function eligibleEventPowerValue(activity: ActivityInterface, type: string): boolean {
-  return !powerNumericSummaries.includes(type) || nonnegativeStat(activity, type) !== undefined;
+  return !(powerNumericSummaries.includes(type) || powerZoneDurationTypes.includes(type)) || nonnegativeStat(activity, type) !== undefined;
 }
 
 function nonnegativeStat(activity: ActivityInterface, type: string): number | undefined {
@@ -256,6 +267,19 @@ function compatibleContributions<Leg extends { group: string }, T>(legs: readonl
   return groups.size > 1 ? null : contributions;
 }
 
+/** Each power zone is a separate sport-specific duration contribution. */
+function aggregatePowerZoneDurations(legs: readonly GroupedPowerLeg[]): ReadonlyMap<string, number | undefined> {
+  return new Map(powerZoneDurationTypes.map(type => {
+    const contributions = compatibleContributions(legs, ({ activity }) => nonnegativeStat(activity, type));
+
+    if (!contributions?.length) return [type, undefined];
+    const exact = contributions.reduce((sum, duration) => addExact(sum, exactDecimal(duration)), exactDecimal(0));
+    const seconds = Number(`${exact.coefficient}e${-exact.scale}`);
+
+    return [type, Number.isFinite(seconds) ? seconds : undefined];
+  }));
+}
+
 /** A reported power summary establishes the leg's power family even when no
  * curve can be recovered. An absent power family contributes neither. */
 export function compatibleEventPowerCurves(activities: readonly ActivityInterface[]): DataPowerCurvePoint[][] | null {
@@ -303,8 +327,9 @@ function aggregateNormalized(contributions: NormalizedContribution[] | null): No
 /** Combine compatible activity summaries without recalculating or editing the children. */
 export function aggregateEventPower(activities: readonly ActivityInterface[]) {
   const legs: LegPower[] = [];
+  const grouped = groupedPowerLegs(activities);
 
-  for (const { activity, group } of groupedPowerLegs(activities)) {
+  for (const { activity, group } of grouped) {
     const generated = powerNumericSummaries.some(type => isGeneratedStat(activity, type));
     const pending = generated ? pendingAggregationSupport(activity) : { mean: false, normalized: false };
     const proofs = generated ? aggregationEvidenceEntries(calculationEvidence(activity)) : undefined;
@@ -331,5 +356,5 @@ export function aggregateEventPower(activities: readonly ActivityInterface[]) {
     relative: aggregateMean(compatibleContributions(legs, leg => leg.relative?.denominator === 0 ? undefined : leg.relative)),
     normalized: aggregateNormalized(compatibleContributions(legs, leg => leg.normalized)),
     minimum: aggregateExtremum(compatibleContributions(legs, leg => leg.minimum), Math.min),
-    maximum: aggregateExtremum(compatibleContributions(legs, leg => leg.maximum), Math.max) };
+    maximum: aggregateExtremum(compatibleContributions(legs, leg => leg.maximum), Math.max), zones: aggregatePowerZoneDurations(grouped) };
 }

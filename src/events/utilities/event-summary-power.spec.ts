@@ -18,6 +18,16 @@ import { DataWPrime } from '../../data/data.w-prime';
 import { DataPowerPedalSmoothnessLeft } from '../../data/data.power-pedal-smoothness-left';
 import { DataPowerTorqueEffectivenessRight } from '../../data/data.power-torque-effectiveness-right';
 import { DataPowerZoneOneDuration } from '../../data/data.power-zone-one-duration';
+import { DataPowerZoneTwoDuration } from '../../data/data.power-zone-two-duration';
+import { DataPowerZoneThreeDuration } from '../../data/data.power-zone-three-duration';
+import { DataPowerZoneFourDuration } from '../../data/data.power-zone-four-duration';
+import { DataPowerZoneFiveDuration } from '../../data/data.power-zone-five-duration';
+import { DataPowerZoneSixDuration } from '../../data/data.power-zone-six-duration';
+import { DataPowerZoneSevenDuration } from '../../data/data.power-zone-seven-duration';
+import { DataHeartRateZoneThreeDuration } from '../../data/data.heart-rate-zone-three-duration';
+import { DataSpeedZoneThreeDuration } from '../../data/data.speed-zone-three-duration';
+import { Lap } from '../../laps/lap';
+import { LapTypes } from '../../laps/lap.types';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
 import { DataEnergy } from '../../data/data.energy';
 import { DataPowerMin } from '../../data/data.power-min';
@@ -932,8 +942,9 @@ it.each([ActivityTypes.Transition, ActivityTypes.Cycling])('scopes actual power 
 
     for (const { type } of performance) expect(candidate.getStat(type)?.getValue()).toBe(sport === ActivityTypes.Transition ? undefined : source.getStat(type)?.getValue());
 
-    for (const { type } of [DataDistance, DataDuration, DataPowerZoneOneDuration, DataTrainingStressScore, DataEnergy])
+    for (const { type } of [DataDistance, DataDuration, DataTrainingStressScore, DataEnergy])
       expect(candidate.getStat(type)?.getValue()).toBe(source.getStat(type)?.getValue());
+    expect(candidate.getStat(DataPowerZoneOneDuration.type)?.getValue()).toBe(sport === ActivityTypes.Transition ? undefined : 4);
     candidate.addStat(new DataPowerWork(0));
     candidate.addStat(new DataPowerBalanceRight(55));
     EventUtilities.reGenerateStatsForEvent(candidate);
@@ -971,4 +982,98 @@ it.each([
     expect(candidate.powerCurve?.getValue()[0].power.getValue()).toBe(350);
     expect(candidate.powerCurve?.getValue()[0].wattsPerKg?.getValue()).toBe(expected);
   }
+});
+
+
+it('sums only compatible zone contributors and distinguishes zero, missing and independent event authority', () => {
+  const sports = [ActivityTypes.Cycling, ActivityTypes.Transition, ActivityTypes.Running, ActivityTypes.MountainBiking];
+
+  const zones = [DataPowerZoneOneDuration, DataPowerZoneTwoDuration, DataPowerZoneThreeDuration, DataPowerZoneFourDuration,
+    DataPowerZoneFiveDuration, DataPowerZoneSixDuration, DataPowerZoneSevenDuration];
+
+  const values = [[0, 5, 600, undefined, undefined, 10, 10], [50, 50, 120, 50, 50, 50, 50],
+    [undefined, 0, 300, undefined, 15, -4, undefined], [undefined, undefined, undefined, undefined, undefined, undefined, 20]];
+
+  const legs = sports.map((sport, index) => {
+    const activity = new Activity(new Date(index * 900000), new Date((index + 1) * 900000), sport, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(900));
+    activity.addStat(new DataDuration(900));
+    activity.addStat(new DataHeartRateZoneThreeDuration(12 + index));
+    activity.addStat(new DataSpeedZoneThreeDuration(21 - index));
+
+    for (const [j, Zone] of zones.entries()) {
+      const seconds = values[index][j];
+
+      if (seconds !== undefined) activity.addStat(new Zone(seconds));
+    }
+
+    return activity;
+  });
+
+  const event = new Event('Synthetic', legs[0].startDate, legs[3].endDate, FileType.FIT);
+  event.addActivities([legs[2], legs[0], legs[3], legs[1]]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const expected = [0, undefined, undefined, undefined, 15, 10, 30];
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } }));
+
+  for (const candidate of [event, selected]) {
+    const before = candidate.getActivities().map(activity => activity.toJSON());
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(zones.map(Zone => candidate.getStat(Zone.type)?.getValue())).toEqual(expected);
+    expect(candidate.getStat(DataHeartRateZoneThreeDuration.type)?.getValue()).toBe(54);
+    expect(candidate.getStat(DataSpeedZoneThreeDuration.type)?.getValue()).toBe(78);
+    candidate.addStat(new DataPowerZoneThreeDuration(0));
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataPowerZoneThreeDuration.type)?.getValue()).toBe(0);
+    expect(isGeneratedStat(candidate, DataPowerZoneThreeDuration.type)).toBe(false);
+    expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
+  }
+
+  event.removeStat(DataPowerZoneThreeDuration.type);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const before = event.toJSON();
+  expect(() => legs[2].editAndRecalculate(() => {
+    legs[2].type = ActivityTypes.MountainBiking;
+    legs[2].addStat(new DataPowerZoneThreeDuration(100));
+    throw new Error('cancel zone edit');
+  })).toThrow('cancel zone edit');
+  expect(event.toJSON()).toEqual(before);
+  legs[2].type = ActivityTypes.MountainBiking;
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataPowerZoneThreeDuration.type)?.getValue()).toBe(900);
+  expect(event.getStat(DataPowerZoneTwoDuration.type)?.getValue()).toBe(5);
+  expect(event.getStat(DataPowerZoneFourDuration.type)).toBeUndefined();
+  const generic = ActivityUtilities.getIntensityZonesStatsAggregated(legs);
+  expect(generic.find(stat => stat.getType() === DataPowerZoneThreeDuration.type)?.getValue()).toBe(1020);
+});
+
+it('keeps the generic intensity-zone sum available for arbitrary stat containers', () => {
+  const first = new Lap(new Date(0), new Date(5000), 1, LapTypes.Manual), second = new Lap(new Date(5000), new Date(10000), 2, LapTypes.Manual);
+  first.addStat(new DataPowerZoneOneDuration(0));
+  second.addStat(new DataPowerZoneOneDuration(0));
+  first.addStat(new DataPowerZoneThreeDuration(3));
+  second.addStat(new DataPowerZoneThreeDuration(5));
+  const aggregate = ActivityUtilities.getIntensityZonesStatsAggregated;
+  const result = aggregate([first, second]);
+
+  expect(result.find(stat => stat.getType() === DataPowerZoneOneDuration.type)?.getValue()).toBe(0);
+  expect(result.find(stat => stat.getType() === DataPowerZoneThreeDuration.type)?.getValue()).toBe(8);
+});
+
+
+it('sums fractional compatible power zones identically in all six contributor orders', () => {
+  const legs = [0.1, 0.2, 0.3].map(seconds => {
+    const activity = new Activity(new Date(0), new Date(1000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataPowerZoneThreeDuration(seconds));
+
+    return activity;
+  });
+
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    const result = ActivityUtilities.getSummaryStatsForActivities(order.map(index => legs[index]));
+
+    expect(result.find(stat => stat.getType() === DataPowerZoneThreeDuration.type)?.getValue()).toBe(0.6);
+  }
+
+  expect(ActivityUtilities.getIntensityZonesStatsAggregated(legs).find(stat => stat.getType() === DataPowerZoneThreeDuration.type)?.getValue()).toBe(0.1 + 0.2 + 0.3);
 });

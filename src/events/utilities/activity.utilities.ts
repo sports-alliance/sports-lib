@@ -11,7 +11,7 @@ import { activitySensorFillGrid } from '../../activities/activity-time-grid';
 import { measurementValues, measurementPositions, measurementSamplesByDuration, withOwnedBoundaryStreams } from '../../activities/activity-stream-data';
 import { fillTCXRecordingSegments, tcxSegmentOwners } from './tcx-recording-support';
 import { powerIntervals, powerCoverageWithin, powerExtremaWithin, type PowerIntervals } from './power-intervals';
-import { aggregateEventPower, derivedPowerWattsPerKg, refreshRelativePowerSummary, recordPowerMeanEvidence, recordNormalizedPowerEvidence } from './power-aggregation';
+import { aggregateEventPower, powerZoneDurationTypes, derivedPowerWattsPerKg, refreshRelativePowerSummary, recordPowerMeanEvidence, recordNormalizedPowerEvidence } from './power-aggregation';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import { DataEvent } from '../../data/data.event';
 import { DataStartEvent } from '../../data/data.start-event';
@@ -175,13 +175,6 @@ import { DataHeartRateZoneTwoDuration } from '../../data/data.heart-rate-zone-tw
 import { DataHeartRateZoneThreeDuration } from '../../data/data.heart-rate-zone-three-duration';
 import { DataHeartRateZoneFourDuration } from '../../data/data.heart-rate-zone-four-duration';
 import { DataHeartRateZoneFiveDuration } from '../../data/data.heart-rate-zone-five-duration';
-import { DataPowerZoneOneDuration } from '../../data/data.power-zone-one-duration';
-import { DataPowerZoneTwoDuration } from '../../data/data.power-zone-two-duration';
-import { DataPowerZoneThreeDuration } from '../../data/data.power-zone-three-duration';
-import { DataPowerZoneFourDuration } from '../../data/data.power-zone-four-duration';
-import { DataPowerZoneFiveDuration } from '../../data/data.power-zone-five-duration';
-import { DataPowerZoneSixDuration } from '../../data/data.power-zone-six-duration';
-import { DataPowerZoneSevenDuration } from '../../data/data.power-zone-seven-duration';
 import { DataSpeedZoneOneDuration } from '../../data/data.speed-zone-one-duration';
 import { DataSpeedZoneTwoDuration } from '../../data/data.speed-zone-two-duration';
 import { DataSpeedZoneThreeDuration } from '../../data/data.speed-zone-three-duration';
@@ -1523,7 +1516,7 @@ export class ActivityUtilities {
       stats.push(new DataGradeMin(minGrade));
     }
 
-    stats.push(...this.getIntensityZonesStatsAggregated(activities));
+    stats.push(...this.aggregateIntensityZoneStats(activities, power.zones));
 
     // Add start and end position
     // This expects the to be sorted
@@ -2430,37 +2423,36 @@ export class ActivityUtilities {
   }
 
   public static getIntensityZonesStatsAggregated(statClassInstances: StatsClassInterface[]): DataInterface[] {
+    return ActivityUtilities.aggregateIntensityZoneStats(statClassInstances);
+  }
+
+  private static aggregateIntensityZoneStats(statClassInstances: StatsClassInterface[], scopedPower?: ReadonlyMap<string, number | undefined>): DataInterface[] {
     return [
       DataHeartRateZoneOneDuration.type,
       DataHeartRateZoneTwoDuration.type,
       DataHeartRateZoneThreeDuration.type,
       DataHeartRateZoneFourDuration.type,
       DataHeartRateZoneFiveDuration.type,
-      DataPowerZoneOneDuration.type,
-      DataPowerZoneTwoDuration.type,
-      DataPowerZoneThreeDuration.type,
-      DataPowerZoneFourDuration.type,
-      DataPowerZoneFiveDuration.type,
-      DataPowerZoneSixDuration.type,
-      DataPowerZoneSevenDuration.type,
+      ...powerZoneDurationTypes,
       DataSpeedZoneOneDuration.type,
       DataSpeedZoneTwoDuration.type,
       DataSpeedZoneThreeDuration.type,
       DataSpeedZoneFourDuration.type,
       DataSpeedZoneFiveDuration.type
     ].reduce((statsArray: DataInterface[], zone) => {
-      const zoneDuration = statClassInstances.reduce((duration: number | null, statClassInstance) => {
-        const durationStat = <DataDuration>statClassInstance.getStat(zone);
+      const zoneDuration = scopedPower?.has(zone) ? scopedPower.get(zone) : statClassInstances.reduce((duration: number | null, statClassInstance) => {
+        const durationStat = statClassInstance.getStat<number>(zone);
+
         if (durationStat) {
           duration = duration || 0;
           duration += durationStat.getValue();
         }
+
         return duration;
       }, null);
 
-      if (isNumber(zoneDuration)) {
-        statsArray.push(DynamicDataLoader.getDataInstanceFromDataType(zone, <number>zoneDuration));
-      }
+      if (isNumber(zoneDuration)) statsArray.push(DynamicDataLoader.getDataInstanceFromDataType(zone, zoneDuration));
+
       return statsArray;
     }, []);
   }

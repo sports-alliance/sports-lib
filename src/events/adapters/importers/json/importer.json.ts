@@ -80,13 +80,36 @@ import { DataActivityTypes } from '../../../../data/data.activity-types';
 import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import { hydrateMissingSpeedDerivedStats } from '../../../../stats/speed-derived-stats';
-import { retainHistoricalMeanEvidence, restoreHistoricalAltitudeMeanEvidence } from '../../../utilities/measurement-aggregation';
+import { captureEventObservationMembers, restoreEventObservationEvidence, retainHistoricalMeanEvidence, restoreHistoricalAltitudeMeanEvidence } from '../../../utilities/measurement-aggregation';
+import type { EventObservationMember } from '../../../utilities/event-observation-overlap';
 import { retainHistoricalPowerEvidence } from '../../../utilities/power-aggregation';
 import type { PowerIntervals } from '../../../utilities/power-intervals';
 import { DataCadence } from '../../../../data/data.cadence';
 import { DataStrokeRateAvg } from '../../../../data/data.stroke-rate-avg';
 
 interface NativeStreamHydration { revisions: Map<string, number>; context?: StreamJSONInterface['sourceContext'] }
+
+/** Date bounds identify candidate components before any activity is pruned.
+ * Exact native placement and eligibility are resolved after activity hydration. */
+function observationSelectionCandidates(activities: readonly ActivityJSONInterface[]): ReadonlySet<ActivityJSONInterface> {
+  const dates = (activity: ActivityJSONInterface) => activity.recording?.calculationState?.pendingRecordingBounds?.dateAssociation;
+  const start = (activity: ActivityJSONInterface) => dates(activity)?.dateStart ?? activity.startDate;
+  const finish = (activity: ActivityJSONInterface) => dates(activity)?.dateEnd ?? activity.endDate;
+  const sorted = activities.slice().sort((a, b) => start(a) - start(b));
+  const candidates = new Set<ActivityJSONInterface>();
+  let latest: ActivityJSONInterface | undefined;
+
+  for (const activity of sorted) {
+    if (latest && start(activity) <= finish(latest)) {
+      candidates.add(latest);
+      candidates.add(activity);
+    }
+
+    if (!latest || finish(latest) < finish(activity)) latest = activity;
+  }
+
+  return candidates;
+}
 
 export class EventImporterJSON {
   /**
@@ -98,7 +121,7 @@ export class EventImporterJSON {
     const native = nativeJSONVersion(json.schemaVersion);
 
     if (native) validateNativeEventJSON(json);
-    else if (json.activities?.some(activity => activity.schemaVersion !== undefined || activity.recording !== undefined)) throw new RangeError('Mixed native and historical JSON envelopes');
+    else if (json.observationOverlaps !== undefined || json.activities?.some(activity => activity.schemaVersion !== undefined || activity.recording !== undefined)) throw new RangeError('Mixed native and historical JSON envelopes');
 
     const summaryOnly = !json.activities?.length;
 
@@ -116,9 +139,19 @@ export class EventImporterJSON {
 
     if (native) restoreNativeNonFiniteStats(event, json);
     this.restoreCurve(event, json.powerCurve, native, json.powerCurveShared);
-    (json.activities || []).forEach(activityJSON => {
-      event.addActivity(this.getActivityFromJSON(activityJSON, options));
+    const candidates = native && options && getStreamSelectionFromOptions(options) ? observationSelectionCandidates(json.activities ?? []) : undefined;
+    const captured = new Map<ActivityInterface, ReadonlyMap<string, EventObservationMember>>();
+
+    const hydrated = (json.activities || []).map(activityJSON => {
+      const capture = candidates?.has(activityJSON) && this.getActivityFromJSON === EventImporterJSON.getActivityFromJSON;
+      const activity = capture ? this.readActivityFromJSON(activityJSON, options, original => captured.set(original, captureEventObservationMembers(original))) : this.getActivityFromJSON(activityJSON, options);
+
+      event.addActivity(activity);
+
+      return activity;
     });
+
+    if (native) restoreEventObservationEvidence(event, hydrated, captured, json.observationOverlaps);
     const activities = event.getActivities();
     const activityTypes = activities.map(activity => activity.type);
 
@@ -335,6 +368,10 @@ export class EventImporterJSON {
    * invalid or unrecognized sport names become Unknown Sport.
    */
   static getActivityFromJSON(json: ActivityJSONInterface, options?: ActivityParsingOptions): ActivityInterface {
+    return this.readActivityFromJSON(json, options);
+  }
+
+  private static readActivityFromJSON(json: ActivityJSONInterface, options?: ActivityParsingOptions, capture?: (activity: ActivityInterface) => void): ActivityInterface {
     const native = nativeJSONVersion(json.schemaVersion);
 
     if (native) validateNativeActivityJSON(json);
@@ -615,6 +652,7 @@ export class EventImporterJSON {
           restoreHistoricalAltitudeMeanEvidence(activity, recording.calculationState?.altitudeSummarySource, selection.outputAllowSet, recording.calculationState?.altitudeMeanSource);
           retainRecoverable();
           retainUnitConversionParents(activity, selection.outputAllowSet);
+          capture?.(activity);
         }
 
         pruneActivityStreamsBySelection(activity, selection, Array.isArray(json.streams) ? json.streams : undefined, selectionRateTimings);

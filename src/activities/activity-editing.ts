@@ -158,6 +158,8 @@ function parents(activity: ActivityInterface): readonly EventInterface[] {
   return eventParents.get(activity) ?? [];
 }
 
+export { parents as activityEventParents };
+
 export function setEventMembership(activity: ActivityInterface, event: EventInterface, attached: boolean): void {
   journalWeakMap(eventParents, activity);
   const previous = parents(activity).filter(current => current !== event);

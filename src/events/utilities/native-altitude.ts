@@ -190,7 +190,7 @@ export function replayAltitudeProfile(activity: ActivityInterface, source: Altit
 }
 
 /** Clip selected height observations on the original clock. */
-export function altitudeSummaryWithin(profile: NativeAltitudeProfile, bounds: RecordingWindow, range = bounds) {
+export function altitudeSummaryWithin(profile: NativeAltitudeProfile, bounds: RecordingWindow, range = bounds, visit?: (time: number, value: number) => void) {
   const observations = profile.observations;
   let count = 0, sum = 0, minimum = Infinity, maximum = -Infinity;
 
@@ -200,6 +200,7 @@ export function altitudeSummaryWithin(profile: NativeAltitudeProfile, bounds: Re
     if (time > range.end || time === range.end && range.end !== bounds.end) break;
     sum += value;
     count++;
+    visit?.(time, value);
     minimum = Math.min(minimum, value);
     maximum = Math.max(maximum, value);
   }

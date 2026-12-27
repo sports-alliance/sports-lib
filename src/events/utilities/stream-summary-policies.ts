@@ -906,7 +906,8 @@ export function nativeSummaryTimings(activity: ActivityInterface, options: { act
 
 /** Each eligible original observation contributes once, at its own clock
  * position. Tied observations retain their individual measured values. */
-export function nativeObservationSummary(policy: StreamSummaryFamilyPolicy, timing: NativeMeasurementTiming, bounds: RecordingWindow, range: RecordingWindow): NativeStreamSummary {
+export function nativeObservationSummary(policy: StreamSummaryFamilyPolicy, timing: NativeMeasurementTiming, bounds: RecordingWindow, range: RecordingWindow,
+  visit?: (time: number, value: number) => void): NativeStreamSummary {
   let minimum = Infinity, maximum = -Infinity, sum = 0, count = 0;
   const points = timing.observations;
 
@@ -925,6 +926,7 @@ export function nativeObservationSummary(policy: StreamSummaryFamilyPolicy, timi
     if (policy.avg && (!policy.avg.isValueValid || policy.avg.isValueValid(value))) {
       sum += value;
       count++;
+      visit?.(point.time, value);
     }
   }
 
@@ -936,10 +938,10 @@ export function nativeObservationSummary(policy: StreamSummaryFamilyPolicy, timi
 
 /** Reproduce an observation integral on the same applied clock used by the summary. */
 export function nativeObservationAggregation(activity: ActivityInterface, policy: StreamSummaryFamilyPolicy, stream: StreamInterface,
-  active?: readonly RecordingWindow[], endpoints?: ReadonlySet<number>, bounds: RecordingWindow = recordingTimeline(activity)): NativeMeanIntegral | null {
+  active?: readonly RecordingWindow[], endpoints?: ReadonlySet<number>, bounds: RecordingWindow = recordingTimeline(activity), visit?: (time: number, value: number) => void): NativeMeanIntegral | null {
   const timing = nativeMeasurementTiming(activity, measurementSource(stream), active, undefined, 'observations', false, endpoints, bounds);
 
-  return nativeObservationSummary(policy, timing, bounds, bounds).aggregation ?? null;
+  return nativeObservationSummary(policy, timing, bounds, bounds, visit).aggregation ?? null;
 }
 
 /** Apply the registry's aggregate eligibility to the resolved support. A

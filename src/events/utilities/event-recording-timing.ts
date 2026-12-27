@@ -1,6 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
-import { recordingTimeline, type ActivityRecordingTimeline } from '../../activities/activity-recording-timeline';
+import { recordingTimeline, type ActivityRecordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
 import { pendingAggregationSupport, pendingEventRecordingWindow } from '../../activities/activity-editing';
 import { isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { summaryUnitConversion } from '../../activities/activity-movement-families';
@@ -60,45 +60,56 @@ function relativeOffset(epoch: bigint, date: number, origin: number): ExactDecim
   return addExact({ coefficient: BigInt(date) - epoch, scale: 0 }, exactDecimal(origin));
 }
 
-function placeLeg(activity: ActivityInterface, epoch: bigint): EventLegClock {
-  const clock = recordingTimeline(activity);
-  const offset = relativeOffset(epoch, +activity.startDate, clock.originFractionMs);
+function placeLeg(activity: ActivityInterface, epoch: bigint, applied?: AppliedRecordingWindow): EventLegClock {
+  const current = recordingTimeline(activity), dates = applied?.dateAssociation;
+  const clock = applied ? { start: applied.start, end: applied.end, originFractionMs: dates?.originFractionMs ?? current.originFractionMs } : current;
+  const offset = relativeOffset(epoch, dates?.dateStart ?? +activity.startDate, clock.originFractionMs);
 
   return { activity, clock, offset, elapsed: placeWindow(offset, clock) };
 }
 
-/** Put only intersecting positive-length leg windows into components. Integer
- * Date origins are shifted before adding any fractional native offsets. */
-export function overlappingEventLegs(activities: readonly ActivityInterface[]): EventLegClock[][] {
-  const dated = activities.filter(validEventLegDates)
-    .sort((left, right) => +left.startDate - +right.startDate);
+/** Put intersecting leg windows into components. Observation positions may
+ * coincide at touching endpoints even though interval durations do not. */
+export function overlappingEventLegs(activities: readonly ActivityInterface[], includeTouching = false, applied = false): EventLegClock[][] {
+  const windows = applied ? new Map(activities.map(activity => [activity, pendingEventRecordingWindow(activity)])) : undefined;
+  const start = (activity: ActivityInterface) => windows?.get(activity)?.dateAssociation?.dateStart ?? +activity.startDate;
+  const finish = (activity: ActivityInterface) => windows?.get(activity)?.dateAssociation?.dateEnd ?? +activity.endDate;
+
+  const dated = activities.filter(activity => Number.isFinite(start(activity)) && Number.isFinite(finish(activity)) && finish(activity) >= start(activity))
+    .sort((left, right) => start(left) - start(right));
 
   let latestEnd = -Infinity, possible = false;
 
   for (const activity of dated) {
-    if (+activity.startDate <= latestEnd) possible = true;
-    latestEnd = Math.max(latestEnd, +activity.endDate);
+    if (start(activity) <= latestEnd) possible = true;
+    latestEnd = Math.max(latestEnd, finish(activity));
   }
 
   if (!possible) return [];
-  const epoch = BigInt(+dated[0].startDate);
+  const epoch = BigInt(start(dated[0]));
 
-  const legs = dated.map(activity => placeLeg(activity, epoch))
-    .filter(leg => compareExactDecimals(leg.elapsed.start, leg.elapsed.end) < 0)
+  const legs = dated.map(activity => placeLeg(activity, epoch, windows?.get(activity)))
+    .filter(leg => {
+      const direction = compareExactDecimals(leg.elapsed.start, leg.elapsed.end);
+
+      return direction < 0 || includeTouching && direction === 0;
+    })
     .sort((left, right) => compareExactDecimals(left.elapsed.start, right.elapsed.start));
 
   const groups: EventLegClock[][] = [];
   let group: EventLegClock[] = [], end: ExactDecimal | undefined;
 
   for (const leg of legs) {
-    if (!end || compareExactDecimals(leg.elapsed.start, end) >= 0) {
+    const position = end ? compareExactDecimals(leg.elapsed.start, end) : 1;
+
+    if (position > 0 || !includeTouching && position === 0) {
       if (group.length > 1) groups.push(group);
       group = [leg];
       end = leg.elapsed.end;
     } else {
       group.push(leg);
 
-      if (compareExactDecimals(leg.elapsed.end, end) > 0) end = leg.elapsed.end;
+      if (compareExactDecimals(leg.elapsed.end, end!) > 0) end = leg.elapsed.end;
     }
   }
 

@@ -95,7 +95,7 @@ it('keeps a selected count through same-point timer changes and unrelated transf
   const incoming = EventImporterJSON.getActivityFromJSON(donor.toJSON(), selection);
 
   if (!(first instanceof Activity) || !(incoming instanceof Activity)) throw new Error('Expected native activities');
-  const second = measured(10000, [30, 30, 30]);
+  const second = measured(10001, [30, 30, 30]);
   const event = eventFor([first, second]);
 
   first.setAllEvents([new DataStopEvent(5), new DataStartEvent(5)]);
@@ -113,6 +113,171 @@ it('keeps a selected count through same-point timer changes and unrelated transf
   const save = first.toJSON();
   expect(() => first.editAndRecalculate(() => first.setAllEvents([new DataStopEvent(1), new DataStartEvent(2)]))).toThrow('original Air Power recording');
   expect(first.toJSON()).toEqual(save);
+});
+
+it('distinguishes known coincident endpoints from independently omitted observation positions', () => {
+  const original = (time: number) => {
+    const activity = leg(0);
+
+    activity.addStream(Stream.fromSamples('Air Power', [{ time, value: 10 }]));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const right = measured(10000, [30, 30, 30]);
+  const before = original(0), touching = original(10000);
+  const left = EventImporterJSON.getActivityFromJSON(before.toJSON(), selection);
+  const detachedTouching = EventImporterJSON.getActivityFromJSON(touching.toJSON(), selection);
+  expect(left.toJSON()).toEqual(detachedTouching.toJSON());
+
+  for (const [source, expected] of [[before, 25], [touching, undefined]] as const) {
+    const full = new Event('Synthetic', new Date(0), new Date(20000), FileType.FIT);
+
+    full.addActivities([source, right]);
+    const narrowed = EventImporterJSON.getEventFromJSON(full.toJSON(), selection);
+
+    for (const candidate of [full, narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection)]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataAirPowerAvg.type)?.getValue()).toBe(expected);
+    }
+  }
+
+  const detached = new Event('Synthetic', new Date(0), new Date(20000), FileType.FIT);
+
+  detached.addActivities([left, right]);
+  EventUtilities.reGenerateStatsForEvent(detached);
+  expect(detached.getStat(DataAirPowerAvg.type)).toBeUndefined();
+
+  const later = leg(10000);
+
+  later.addStream(Stream.fromSamples('Air Power', [1, 1000, 2000].map(time => ({ time, value: 30 }))));
+  later.recalculate();
+  detached.removeActivity(right);
+  detached.addActivity(later);
+
+  for (const candidate of [detached, EventImporterJSON.getEventFromJSON(detached.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataAirPowerAvg.type)?.getValue()).toBe(25);
+  }
+});
+
+it('keeps independently selected counts when located stops establish disjoint observation support', () => {
+  const first = measured(0, [10, 10, 10]), second = leg(2000);
+
+  first.setAllEvents([new DataStopEvent(4)]);
+  first.recalculate();
+  second.addStream(Stream.fromSamples('Air Power', [{ time: 5000, value: 30 }, { time: 6000, value: 30 }, { time: 7000, value: 30 }]));
+  second.setAllEvents([new DataStopEvent(0), new DataStartEvent(4)]);
+  second.recalculate();
+  const event = new Event('Synthetic', new Date(0), new Date(12000), FileType.FIT);
+
+  event.addActivities([first, second].map(activity => EventImporterJSON.getActivityFromJSON(activity.toJSON(), selection)));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataAirPowerAvg.type)?.getValue()).toBe(20);
+  const restored = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  EventUtilities.reGenerateStatsForEvent(restored);
+  expect(restored.getStat(DataAirPowerAvg.type)?.getValue()).toBe(20);
+});
+
+it('retains the overlapping component when another overlapping Date window has disjoint active observations', () => {
+  const first = measured(0, [10, 10]), second = leg(0), third = leg(0);
+
+  second.addStream(Stream.fromSamples('Air Power', [{ time: 0, value: 10 }, { time: 2000, value: 30 }]));
+  third.addStream(Stream.fromSamples('Air Power', [{ time: 7000, value: 50 }]));
+  first.setAllEvents([new DataStopEvent(4)]);
+  second.setAllEvents([new DataStopEvent(4)]);
+  third.setAllEvents([new DataStopEvent(0), new DataStartEvent(6)]);
+
+  for (const activity of [first, second, third]) activity.recalculate();
+  const event = eventFor([first, second, third]);
+
+  expect(event.getStat(DataAirPowerAvg.type)?.getValue()).toBe(25);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  expect(selected.toJSON().observationOverlaps?.[0].members).toHaveLength(2);
+  selected.removeActivity(selected.getActivities()[2]);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getStat(DataAirPowerAvg.type)?.getValue()).toBe(50 / 3);
+  const restored = EventImporterJSON.getEventFromJSON(selected.toJSON(), selection);
+
+  EventUtilities.reGenerateStatsForEvent(restored);
+  expect(restored.getStat(DataAirPowerAvg.type)?.getValue()).toBe(50 / 3);
+});
+
+it('retains within-leg multiplicity and validates compact selected overlap evidence against the actual contributors', () => {
+  const first = leg(0), second = leg(1000);
+
+  first.addStream(Stream.fromSamples('Air Power', [{ time: 5000, value: 3 }, { time: 5000, value: 3 }, { time: 6000, value: 9 }]));
+  second.addStream(Stream.fromSamples('Air Power', [{ time: 4000, value: 3 }, { time: 6000, value: 7 }]));
+  first.setAllEvents([new DataStopEvent(10)]);
+  first.recalculate();
+  second.recalculate();
+  const event = eventFor([first, second]);
+
+  expect(event.getStat(DataAirPowerAvg.type)?.getValue()).toBe(22 / 4);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const json = selected.toJSON();
+
+  expect(json.observationOverlaps).toHaveLength(1);
+  expect(json.observationOverlaps![0].result).toEqual({ numerator: 22, denominator: 4 });
+  const reopened = EventImporterJSON.getEventFromJSON(json, selection);
+
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataAirPowerAvg.type)?.getValue()).toBe(22 / 4);
+  const retainedFirst = reopened.getActivities()[0];
+
+  if (!(retainedFirst instanceof Activity)) throw new Error('Expected native activity');
+  retainedFirst.setAllEvents([new DataStopEvent(5), new DataStartEvent(5)]);
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataAirPowerAvg.type)?.getValue()).toBe(22 / 4);
+  retainedFirst.recalculate();
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataAirPowerAvg.type)?.getValue()).toBe(22 / 4);
+
+  for (const change of ['timer', 'date'] as const) {
+    const pending = EventImporterJSON.getEventFromJSON(json), activity = pending.getActivities()[0];
+
+    if (change === 'timer') activity.getAllEvents()[0].setValue(4);
+    else activity.endDate = new Date(4000);
+    EventUtilities.reGenerateStatsForEvent(pending);
+    expect(pending.getStat(DataAirPowerAvg.type)).toBeUndefined();
+    const pendingJSON = pending.toJSON();
+
+    expect(pendingJSON.observationOverlaps).toHaveLength(1);
+    const restored = EventImporterJSON.getEventFromJSON(pendingJSON), child = restored.getActivities()[0];
+
+    EventUtilities.reGenerateStatsForEvent(restored);
+    expect(restored.getStat(DataAirPowerAvg.type)).toBeUndefined();
+
+    if (change === 'timer') child.getAllEvents()[0].setValue(10);
+    else child.endDate = new Date(10000);
+    EventUtilities.reGenerateStatsForEvent(restored);
+    expect(restored.getStat(DataAirPowerAvg.type)?.getValue()).toBe(22 / 4);
+  }
+
+  const tampered = selected.toJSON();
+
+  tampered.observationOverlaps![0].result = { numerator: 22, denominator: 5 };
+  expect(() => EventImporterJSON.getEventFromJSON(tampered)).toThrow('Invalid native observation overlap evidence');
+
+  const reordered = selected.toJSON();
+
+  reordered.activities.reverse();
+  expect(() => EventImporterJSON.getEventFromJSON(reordered)).toThrow('Invalid native observation overlap association');
+
+  const replacement = EventImporterJSON.getActivityFromJSON(second.toJSON(), selection);
+  const old = selected.getActivities()[1];
+
+  selected.removeActivity(old);
+  selected.addActivity(replacement);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getStat(DataAirPowerAvg.type)).toBeUndefined();
+  selected.removeActivity(replacement);
+  selected.addActivity(old);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getStat(DataAirPowerAvg.type)?.getValue()).toBe(22 / 4);
 });
 
 it('keeps body-specific effort pace and Air Power separate across sports and transitions', () => {

@@ -20,6 +20,8 @@ import { DataPowerCurve, type DataPowerCurvePoint } from '../data/data.power-cur
 import type { DataInterface } from '../data/data.interface';
 import { setEventMembership, hasStaleEventCalculations, isActivityEditPending } from '../activities/activity-editing';
 import { membershipSnapshot, EditJournal } from '../streams/recording-edits';
+import { eventObservationEvidenceToJSON } from './utilities/measurement-aggregation';
+import { hasRetainedObservationOverlaps } from './utilities/event-observation-overlap';
 
 export class Event extends DurationClassAbstract implements EventInterface {
   public name: string;
@@ -215,13 +217,16 @@ export class Event extends DurationClassAbstract implements EventInterface {
       }, [])
     };
 
-    if (options?.format === 'legacy' && options.onWarning && (generatedStatTypes(this).length || isGeneratedEventPowerCurve(this) || this.hasStaleCalculations())) options.onWarning({ loss: 'calculation-evidence' });
+    if (options?.format === 'legacy' && options.onWarning && (generatedStatTypes(this).length || isGeneratedEventPowerCurve(this) || hasRetainedObservationOverlaps(this) || this.hasStaleCalculations())) options.onWarning({ loss: 'calculation-evidence' });
 
     if (options?.format !== 'legacy') {
       json.schemaVersion = NATIVE_JSON_VERSION;
       Object.assign(json, nativeStatMetadata(this, stats));
 
       if (this.hasStaleCalculations()) json.staleCalculations = true;
+      const observationOverlaps = eventObservationEvidenceToJSON(this);
+
+      if (observationOverlaps) json.observationOverlaps = observationOverlaps;
 
       if (this.powerCurve && this.powerCurve === this.getStat<DataPowerCurvePoint[]>(DataPowerCurve.type)) json.powerCurveShared = true;
       else if (isGeneratedEventPowerCurve(this)) json.powerCurveGenerated = true;

@@ -332,7 +332,8 @@ export type { EventInterface } from '../src/events/event.interface';
 
 export type { EventJSONOptions, LegacyJSONLoss, LegacyJSONWarning } from '../src/events/event-json-options';
 
-export type { EventJSONInterface } from '../src/events/event.json.interface';
+export type { EventJSONInterface, EventObservationOverlapJSON } from '../src/events/event.json.interface';
+
 export { FileType } from '../src/events/adapters/file-type.enum';
 
 /**

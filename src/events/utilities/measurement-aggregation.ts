@@ -11,15 +11,15 @@ import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
 import { DynamicDataLoader } from '../../data/data.store';
 import type { DataInterface } from '../../data/data.interface';
 import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
-import { activitySummaryStatSource, compatibleActivityMeasurementGroup } from '../../activities/activity.metric-semantics';
+import { activitySummaryStats, activitySummaryStatSource, compatibleActivityMeasurementGroup } from '../../activities/activity.metric-semantics';
 import { DataCadenceAvg } from '../../data/data.cadence-avg';
 import { DataCadence } from '../../data/data.cadence';
 import { DataStrokeRate } from '../../data/data.stroke-rate';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, calculatedAltitudeEvidence, generatedAltitudeEvidence, hasAggregationEvidenceCapacity, reserveSelectionEvidence, altitudeMeanSourceAssociation, storeAltitudeMeanSourceAssociation, type AltitudeMeanSourceAssociation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, unknownAltitudeMeanEvidence, type NativeAggregationEvidence, type EvidenceRecordingRevision } from '../../activities/activity-calculation-evidence';
-import { pendingAggregationSupport, pendingRecordingChanges, gradeSummarySourceForCalculation, currentAltitudeSummarySource, isGeneratedActivityStream } from '../../activities/activity-editing';
-import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
+import { pendingAggregationSupport, pendingEventRecordingWindow, pendingRecordingChanges, gradeSummarySourceForCalculation, currentAltitudeSummarySource, isGeneratedActivityStream } from '../../activities/activity-editing';
+import { activeRecordingSegments, activityTimerSupportKey, continuousCoverage, readAppliedTimerSupport, recordingSupportKey, retainedTimerEndpoints } from '../../activities/active-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
@@ -37,6 +37,12 @@ import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSum
 import { ALTITUDE_SUMMARY_POLICY, ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVATION_SUMMARY_POLICIES, GRADE_SUMMARY_POLICY, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, STREAM_SUMMARY_FAMILY_POLICIES, nativeObservationAggregation, streamSummaryTargets } from './stream-summary-policies';
 
 import { altitudeSummarySourceInputs, altitudeSummaryWithin, replayAltitudeProfile, type NativeAltitudeProfile, type AltitudeSummarySource, type AltitudeMeanProfile } from './native-altitude';
+import { CapacityFingerprint } from './capacity-fingerprint';
+import { observationComponents, observationFingerprint, hasRetainedObservationOverlaps, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember } from './event-observation-overlap';
+import type { EventInterface } from '../event.interface';
+import type { EventObservationOverlapJSON } from '../event.json.interface';
+import { activeObservation } from './native-measurement-support';
+import { overlappingEventLegs } from './event-recording-timing';
 
 interface MeanRecordingClock {
   active: readonly RecordingWindow[];
@@ -58,6 +64,7 @@ interface MeasurementFamily {
   preferCounts?: boolean;
   group?: (activity: ActivityInterface) => string | undefined;
   recording?: (activity: ActivityInterface) => string | undefined;
+  observationPolicy?: SummaryPolicy;
   read: (activity: ActivityInterface, sourceFamily: string, clock?: MeanRecordingClock, prepared?: Map<string, NativeMeasurementTiming>) => NativeMeanIntegral | null | undefined;
 }
 
@@ -162,16 +169,24 @@ interface MeasurementContribution {
   weighting: NativeAggregationEvidence['weighting'];
 }
 
+interface CountedMeasurement {
+  activity: ActivityInterface;
+  field: MeasurementField;
+  integral: Integral;
+  clock?: MeanRecordingClock;
+  priorTimer?: string;
+}
+
 /** A native count fallback never acquires the leg timer's duration. A complete
  * historical recording can prove its contribution independently of saved evidence. */
-function contribution(activity: ActivityInterface, policy: MeasurementFamily, field: MeasurementField, pending: boolean): MeasurementContribution | null | undefined {
+function contribution(activity: ActivityInterface, policy: MeasurementFamily, field: MeasurementField, pending: boolean, applied?: MeanRecordingClock): MeasurementContribution | null | undefined {
   const { source: family, value, generated } = field;
   const eligible = !policy.meanEligible || policy.meanEligible(value);
 
   if (!eligible && !(generated && value === 0 && policy.acceptRoundedZero)) return;
-  const estimate = eventAggregationEstimate(activity);
+  const estimate = applied ? undefined : eventAggregationEstimate(activity);
 
-  if (estimate === null || pending && generated) return null;
+  if (estimate === null || pending && generated && !applied) return null;
 
   if (generated && !generatedStatOwnership(activity)?.get(family)?.method) {
     const proof = currentGeneratedAggregation(activity, family, aggregationEvidenceEntries(calculationEvidence(activity)));
@@ -185,13 +200,14 @@ function contribution(activity: ActivityInterface, policy: MeasurementFamily, fi
     }
 
     if (!proof) {
-      const historical = policy.read(activity, family);
+      if (applied && policy.observationPolicy && pendingRecordingChanges(activity).has(policy.observationPolicy.sourceTypes[0])) return null;
+      const historical = policy.read(activity, family, applied);
 
       if (historical !== undefined) return historical && matchesIntegralMean(historical.integral, value, policy.rounding === 'nearest') ? historical : null;
     }
   }
 
-  if (!eligible) return;
+  if (!eligible || applied) return;
   const integral = durationEstimate(value, estimate?.seconds, policy.rounding !== undefined);
 
   return integral && estimate ? { integral, weighting: estimate.weighting } : null;
@@ -205,7 +221,7 @@ interface MeasurementSummary {
 
 interface MeasurementAccumulator {
   measured: Integral[];
-  counted: Integral[];
+  counted: CountedMeasurement[];
   meanGroups: Set<string>;
   minimumGroups: Set<string>;
   maximumGroups: Set<string>;
@@ -257,18 +273,24 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
       if (item === null) result.unresolved = true;
       else if (item && item.integral.denominator > 0) {
         if (group !== undefined) result.meanGroups.add(group);
-        (item.weighting === 'sample-count' ? result.counted : result.measured).push(item.integral);
+
+        if (item.weighting === 'sample-count') result.counted.push({ activity, field: avg!, integral: item.integral });
+        else result.measured.push(item.integral);
       }
     }
   }
 
   return results.map(result => {
-    const contributions = (policy.preferCounts && result.counted.length > 0) || result.measured.length === 0 ? result.counted : result.measured;
     let mean: number | null = null;
 
     if (!result.unresolved && result.meanGroups.size <= 1) {
-      if (policy.rounding) mean = roundedIntegralMean(contributions, policy.rounding);
-      else {
+      const useCounts = policy.preferCounts && result.counted.length > 0 || !result.measured.length;
+
+      const contributions = useCounts ? policy.preferCounts ? reconcileObservationContributions(result.counted, policy.mean, item => observationMember(policy, item)) :
+        result.counted.map(item => item.integral) : result.measured;
+
+      if (contributions && policy.rounding) mean = roundedIntegralMean(contributions, policy.rounding);
+      else if (contributions) {
         const integral = combineIntegrals(contributions);
 
         if (integral) mean = integral.numerator / integral.denominator;
@@ -343,6 +365,7 @@ function observationFamily(policy: SummaryPolicy): MeasurementFamily {
 
   return { mean: policy.avg!.target.type, minimum: policy.min!.target.type, maximum: policy.max!.target.type,
     pendingSupport: 'points', preferCounts: true, infiniteMaximum: source === DataEffortPace.type, group: policy.eventObservation === 'sport' ? observationSportGroup : undefined,
+    observationPolicy: policy,
     read: (activity, _source, clock) => {
       const stream = measurementStream(activity, source, true);
 
@@ -504,7 +527,7 @@ function historicalAltitudeProfile(activity: ActivityInterface, clock?: MeanReco
  * profile of a regenerated sibling to it. An unavailable association retains
  * any known originals but does not claim their contribution. */
 function historicalAltitudeEvidence(activity: ActivityInterface, value: number, declaredSource?: AltitudeSummarySource,
-  applied?: MeanRecordingClock, external = false): NativeAggregationEvidence {
+  applied?: MeanRecordingClock, external = false, visit?: (time: number, value: number) => void): NativeAggregationEvidence {
   const retained = altitudeMeanSourceAssociation(activity);
 
   if (retained?.altitudeProfile === 'unresolved') return unknownAltitudeMeanEvidence(retained.recordings);
@@ -531,7 +554,7 @@ function historicalAltitudeEvidence(activity: ActivityInterface, value: number, 
 
   if (!profile?.recordings) return unknownAltitudeMeanEvidence();
   const changed = pendingRecordingChanges(activity);
-  const integral = profile.recordings.some(recording => changed.has(recording.type)) ? null : altitudeSummaryWithin(profile, bounds).aggregation;
+  const integral = profile.recordings.some(recording => changed.has(recording.type)) ? null : altitudeSummaryWithin(profile, bounds, bounds, visit).aggregation;
   const source = profile.summarySource;
 
   if (!retained && source && source !== 'supplied-smooth') {
@@ -587,6 +610,125 @@ function altitudeFamily(): MeasurementFamily {
   } };
 }
 
+/** Recover the same eligible observations that established an owned count. A
+ * detached altitude profile has no substitute in another attached height stream. */
+function observationMember(policy: MeasurementFamily, item: CountedMeasurement): EventObservationMember {
+  const { activity, field, integral, clock } = item, current = recordingTimeline(activity);
+  const bounds = clock?.bounds ?? current, date = clock ? pendingEventRecordingWindow(activity)?.dateAssociation : undefined;
+  const proof = currentGeneratedAggregation(activity, field.source, aggregationEvidenceEntries(calculationEvidence(activity)));
+  const points: { time: number; value: number }[] = [];
+  const visit = (time: number, value: number) => points.push({ time, value });
+  let recordings = proof?.recordings, profile = proof?.altitudeProfile;
+  let reproduced: NativeMeanIntegral | null | undefined;
+
+  if (policy.observationPolicy) {
+    const stream = measurementStream(activity, policy.observationPolicy.sourceTypes[0], true);
+
+    if (stream) {
+      recordings ??= [{ type: stream.type, revision: stream.getRecordingRevision() }];
+      reproduced = nativeObservationAggregation(activity, policy.observationPolicy, stream, clock?.active, clock?.endpoints, bounds, visit);
+    }
+  } else if (policy.mean === DataAltitudeAvg.type) {
+    if (proof?.validity === 'valid' && profile && profile !== 'unresolved') {
+      const source = profile === 'raw' ? undefined : profile;
+      const selected = replayAltitudeProfile(activity, source, source !== undefined && source !== 'supplied-smooth', clock, recordings?.[0]?.type);
+
+      if (selected?.summarySource === source && selected?.recordings?.length === recordings?.length && selected?.recordings?.every(recording => recordings?.some(expected => expected.type === recording.type && expected.revision === recording.revision)))
+        reproduced = altitudeSummaryWithin(selected, bounds, bounds, visit).aggregation;
+    } else {
+      const historical = historicalAltitudeEvidence(activity, field.value, currentAltitudeSummarySource(activity), clock, false, visit);
+
+      if (historical.validity === 'valid') {
+        recordings = historical.recordings;
+        profile = historical.altitudeProfile;
+        reproduced = { weighting: 'sample-count', integral: { numerator: historical.numerator!, denominator: historical.denominator! } };
+      }
+    }
+  }
+
+  const revisionKey = recordings?.map(recording => [recording.type, recording.revision]).sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+  const hash = new CapacityFingerprint();
+  const sections = clock?.active ?? activeRecordingSegments(activity);
+  const coverage = continuousCoverage(sections);
+  const endpoints = [...(clock?.endpoints ?? retainedTimerEndpoints(activity))].filter(time => !activeObservation(time, coverage, time)).sort((a, b) => a - b);
+  const clockSupport = profile && profile !== 'raw' && profile !== 'supplied-smooth' ? item.priorTimer ?? activityTimerSupportKey(activity) : [recordingSupportKey(coverage), endpoints];
+
+  hash.add('basis', JSON.stringify([field.source, field.value, activity.getID(), activity.type, date?.dateStart ?? +activity.startDate, date?.dateEnd ?? +activity.endDate,
+    date?.originFractionMs ?? current.originFractionMs, bounds.start, bounds.end, clockSupport, revisionKey, profile, integral.numerator, integral.denominator]));
+
+  const known = recordings?.length && reproduced && sameIntegral(reproduced.integral, integral);
+
+  return { activity, integral, owner: activity.getStat(field.source) || undefined, basis: hash.digest('observation-basis-v1'),
+    support: [...coverage, ...endpoints.map(time => ({ start: time, end: time }))],
+    ...(known && { points, fingerprint: observationFingerprint(points) }) };
+}
+
+function observationFamilies(): MeasurementFamily[] {
+  return [...EVENT_OBSERVATION_SUMMARY_POLICIES.map(observationFamily), altitudeFamily()];
+}
+
+function countedMeasurement(activity: ActivityInterface, policy: MeasurementFamily, summaries: ChildSummaryViews, pending: ReturnType<typeof pendingAggregationSupport>, clock?: MeanRecordingClock): CountedMeasurement | undefined {
+  if (policy.group && policy.group(activity) === undefined || policy.mean === DataAltitudeAvg.type && ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type)) return;
+  const field = measurementField(activity, policy.mean, summaries);
+  // Persistence retains a still-owned prior count while a held clock edit
+  // prevents the current event from publishing it. Actual source edits retire
+  // the existing evidence through the normal activity calculation lifecycle.
+  const item = field && contribution(activity, policy, field, pending[policy.pendingSupport], clock);
+
+  return field && item?.weighting === 'sample-count' && item.integral.denominator > 0 ? { activity, field, integral: item.integral, clock, priorTimer: clock ? pending.priorTimer : undefined } : undefined;
+}
+
+/** Read candidate source evidence before native selection removes it. No
+ * per-observation information is persisted on the activity or event. */
+export function captureEventObservationMembers(activity: ActivityInterface): ReadonlyMap<string, EventObservationMember> {
+  const summaries = new Map([[activity, activitySummaryStats(activity, activity.type)]]), pending = pendingAggregationSupport(activity);
+  const clock = historicalMeanClock(activity, pending);
+  const members = new Map<string, EventObservationMember>();
+
+  for (const policy of observationFamilies()) {
+    const counted = countedMeasurement(activity, policy, summaries, pending, clock);
+
+    if (counted) members.set(policy.mean, observationMember(policy, counted));
+  }
+
+  return members;
+}
+
+function eventObservationComponents(activities: readonly ActivityInterface[]): EventObservationComponent[] {
+  const candidates = overlappingEventLegs(activities, true, true).flatMap(group => group.map(leg => leg.activity));
+  const summaries = new Map(candidates.map(activity => [activity, activitySummaryStats(activity, activity.type)]));
+  const pending = new Map(candidates.map(activity => [activity, pendingAggregationSupport(activity)]));
+  const clocks = new Map(candidates.map(activity => [activity, historicalMeanClock(activity, pending.get(activity)!)]));
+
+  return observationFamilies().flatMap(policy => {
+    const groups = new Map<string | undefined, CountedMeasurement[]>();
+
+    for (const activity of candidates) {
+      const counted = countedMeasurement(activity, policy, summaries, pending.get(activity)!, clocks.get(activity));
+
+      if (!counted) continue;
+      const group = policy.group?.(activity), items = groups.get(group) ?? [];
+
+      items.push(counted);
+      groups.set(group, items);
+    }
+
+    return [...groups.values()].flatMap(items => observationComponents(items, policy.mean, item => observationMember(policy, item), true));
+  });
+}
+
+export function restoreEventObservationEvidence(event: EventInterface, activities: readonly ActivityInterface[], captured: ReadonlyMap<ActivityInterface, ReadonlyMap<string, EventObservationMember>>, input?: readonly EventObservationOverlapJSON[]): void {
+  if (input === undefined && !captured.size) return;
+  restoreObservationOverlaps(event, activities, eventObservationComponents(activities), captured, input);
+}
+
+export function eventObservationEvidenceToJSON(event: EventInterface): EventObservationOverlapJSON[] | undefined {
+  if (!hasRetainedObservationOverlaps(event)) return;
+  const activities = event.getActivities();
+
+  return serializeObservationOverlaps(event, activities, eventObservationComponents(activities));
+}
+
 export function aggregateEventAltitude(activities: readonly ActivityInterface[], summaries: ChildSummaryViews): number | null {
   return aggregateEventMeasurement(activities, altitudeFamily(), summaries).mean;
 }
@@ -640,8 +782,7 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
   };
 }
 
-function historicalMeanClock(activity: ActivityInterface): MeanRecordingClock | undefined {
-  const pending = pendingAggregationSupport(activity);
+function historicalMeanClock(activity: ActivityInterface, pending = pendingAggregationSupport(activity)): MeanRecordingClock | undefined {
   const prior = pending.priorTimer !== undefined && pending.priorBounds ? readAppliedTimerSupport(pending.priorTimer) : undefined;
 
   return prior && pending.priorBounds ? { active: prior.active, endpoints: new Set(prior.endpoints), bounds: pending.priorBounds } : undefined;

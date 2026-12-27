@@ -4,12 +4,24 @@ import { Privacy } from '../privacy/privacy.class.interface';
 import { ActivityJSONInterface } from '../activities/activity.json.interface';
 import { FileType } from './adapters/file-type.enum';
 
+/** Compact evidence for one native event observation-count mean. Contributor
+ * indices refer to the activities of the enclosing native event. A fingerprint
+ * is present when the actual eligible readings contributed to reconciliation. */
+export interface EventObservationOverlapJSON {
+  family: string;
+  members: { activity: number; basis: string; fingerprint?: string }[];
+  /** Null represents a confirmed unresolved conflict. */
+  result: { numerator: number; denominator: number } | null;
+}
+
 export interface EventJSONInterface extends NativeStatMetadata {
   schemaVersion?: 1;
   staleCalculations?: true;
   powerCurveShared?: true;
   /** Separate property mirrored from the contributing activity curve. */
   powerCurveGenerated?: true;
+  /** Reconciled observation components whose original measurements were omitted. */
+  observationOverlaps?: EventObservationOverlapJSON[];
   id?: string;
   name: string;
   srcFileType: FileType;

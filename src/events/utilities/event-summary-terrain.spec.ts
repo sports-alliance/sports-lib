@@ -302,6 +302,32 @@ it.each([false, true])('pools actual height-profile observations without countin
   expect(isGeneratedStat(event, DataAltitudeAvg.type)).toBe(false);
 });
 
+it.each([5, 6])('reconciles coincident eligible altitude profiles before omitting heights (shared value %s)', shared => {
+  const first = leg(0), second = leg(0);
+
+  first.parseOptions.streams.smooth.altitudeSmooth = true;
+  first.addStream(Stream.fromSamples('Altitude', [{ time: 100.125, value: 5 }, { time: 200.25, value: 100 }, { time: 300.375, value: 100 }]));
+  second.parseOptions.streams.smooth.altitudeSmooth = false;
+  second.addStreams([
+    Stream.fromSamples('Altitude', [{ time: 100.125, value: 80 }, { time: 1500.5, value: 80 }]),
+    Stream.fromSamples('Altitude Smooth', [{ time: 100.125, value: shared }, { time: 1500.5, value: 9 }])
+  ]);
+  first.recalculate();
+  second.recalculate();
+  expect(altitudeProof(first)).toMatchObject({ numerator: 5, denominator: 1, altitudeProfile: 'generated-smooth' });
+  expect(altitudeProof(second)).toMatchObject({ numerator: shared + 9, denominator: 2, altitudeProfile: 'supplied-smooth' });
+  const event = eventFor([first, second]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const rawSelection = EventImporterJSON.getEventFromJSON(event.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Altitude'] } }));
+  const expected = shared === 5 ? 7 : undefined;
+
+  for (const candidate of [event, selected, rawSelection, EventImporterJSON.getEventFromJSON(rawSelection.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataAltitudeAvg.type)?.getValue()).toBe(expected);
+    expect(candidate.getActivities().map(activity => activity.getStat(DataAltitudeAvg.type)?.getValue())).toEqual([5, (shared + 9) / 2]);
+  }
+});
+
 it('retains the actual counter section boundaries in altitude count evidence', () => {
   const activity = leg(0);
   activity.addStreams([

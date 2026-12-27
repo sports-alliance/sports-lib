@@ -339,8 +339,10 @@ as stale. When `UTC` is supplied separately, `sourceClockTimeMs` retains its act
 assuming that it describes every sensor’s acquisition clock. Heart-rate and speed omissions are determined from the
 original unfiltered packet rows within uninterrupted timer sections. Repeated shared packet fields and locally
 established missing clock positions distinguish omitted measurements from independent staggered sensor updates.
-Packet membership uses the same combined field presence at an exact timestamp whether or not a target field is present.
-A recurring companion field remains evidence of a shared packet even when additional fields have their own slower clock.
+Packet membership uses the same combined eligible fields at an exact timestamp whether or not a target field is present.
+Only valid original companion readings can establish recurring shared packet opportunities. Invalid and null companion
+fields do not establish another sensor’s acquisition clock, and a recurring valid field remains evidence of a shared
+packet even when additional fields have their own slower clock.
 Original observations and source identities remain separate. Explicit invalid and missing-only target readings interrupt
 period inference. Sparse or otherwise unresolved schedules retain conservative omission evidence, and the resulting
 omission evidence survives native JSON and stream selection.

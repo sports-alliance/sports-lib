@@ -317,6 +317,7 @@ export function addSuuntoNativeStreams(
   const precision = records[0]?.timing.precisionMs;
   const commonPrecision = records.every(record => record.timing.precisionMs === precision) ? precision : undefined;
   const include = (type: string) => !allowed || allowed.has(type);
+  const capturePackets = include(DataHeartRate.type) || include(DataSpeed.type);
   const overrideHR = derivedHR.length > 0;
 
   for (let ordinal = 0; ordinal < records.length + terminal.length; ordinal++) {
@@ -344,12 +345,15 @@ export function addSuuntoNativeStreams(
 
     const gpsRaw = coordinatePair(sample, 'GPSLatitude', 'GPSLongitude', Number, false, quality?.fix);
     const positionEvidence = quality ? { ...evidence, coordinateQuality: quality } : evidence;
+    const packetFields: string[] | undefined = capturePackets && !displayOnly ? [] : undefined;
     let eligible = false, heartRateEligible = false;
 
     for (const [index, type] of [DataLatitudeDegrees.type, DataLongitudeDegrees.type].entries()) {
       const field = index === 0 ? 'Latitude' : 'Longitude';
       const coordinate = coordinates?.[index];
       eligible ||= coordinate?.validity === 'valid';
+
+      if (coordinate?.validity === 'valid') packetFields?.push(field);
 
       if (!include(type)) continue;
 
@@ -396,6 +400,8 @@ export function addSuuntoNativeStreams(
       if (type === DataHeartRate.type) heartRateEligible ||= reading.validity === 'valid' || reading.value === 0;
       else eligible ||= reading.validity === 'valid';
 
+      if (reading.validity === 'valid') packetFields?.push(field);
+
       if (!include(type)) continue;
 
       if (displayOnly) {
@@ -405,8 +411,10 @@ export function addSuuntoNativeStreams(
 
     const selectedEligible = eligible || !overrideHR && heartRateEligible;
 
-    if (!displayOnly && (include(DataHeartRate.type) || include(DataSpeed.type)))
-      measurementRows.push({ time, sample, eligible: eligible || heartRateEligible });
+    // Companion membership comes from the same decoded, eligible readings
+    // before projection. A target null/invalid still has a supplied position.
+    if (packetFields && (packetFields.length || present(sample, 'HR') || present(sample, 'Speed')))
+      measurementRows.push({ time, fields: packetFields });
 
     if (displayOnly) {
       terminalEligible ||= selectedEligible;
@@ -419,7 +427,7 @@ export function addSuuntoNativeStreams(
     }
   }
 
-  const packetSections = suuntoPacketSections(measurementRows, mappings, pauses);
+  const packetSections = suuntoPacketSections(measurementRows, pauses);
   const terminalTime = terminal[0]?.timing;
   const terminalIndex = terminalTime ? Math.round((terminalTime.timestamp - start + terminalTime.fraction) / 1000) : -1;
 

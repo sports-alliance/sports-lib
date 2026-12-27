@@ -53,7 +53,8 @@ function measurement(activity: ActivityInterface, type: string) {
   const timing = streamMeasurementTiming(activity, stream);
 
   return { samples: stream.getSamples().map(({ time, value, validity }) => [time, value, validity]),
-    represented: timing.intervals.reduce((duration, interval) => duration + interval.end - interval.start, 0) };
+    represented: timing.intervals.reduce((duration, interval) => duration + interval.end - interval.start, 0),
+    omissions: stream.getNativeTimingEvidence()?.omittedMeasurements?.flatMap(group => group.times) ?? [] };
 }
 
 function scores(activity: ActivityInterface) {
@@ -106,17 +107,9 @@ it.each([['Speed', 'Speed'], ['HR', 'Heart Rate']])('preserves %s omissions and 
     return deviceLog(rows);
   }
 
-  function omissions(activity: ActivityInterface) {
-    const stream = activity.getStream(type);
-
-    if (!isNativeStream(stream)) throw new Error('Expected native measurement');
-
-    return stream.getNativeTimingEvidence()?.omittedMeasurements?.flatMap(group => group.times);
-  }
-
   const original = (await EventImporterSuuntoJSON.getFromJSONString(packets('together'), options())).getFirstActivity();
-  const expected = { measurement: measurement(original, type), scores: scores(original), omissions: omissions(original) };
-  expect(expected.omissions).toEqual(Array.from({ length: 60 }, (_, index) => (index * 2 + 1) * 1000));
+  const expected = { measurement: measurement(original, type), scores: scores(original) };
+  expect(expected.measurement.omissions).toEqual(Array.from({ length: 60 }, (_, index) => (index * 2 + 1) * 1000));
 
   for (const layout of ['split', 'slow-companion'] as const) {
     for (const selected of [false, true]) {
@@ -125,7 +118,48 @@ it.each([['Speed', 'Speed'], ['HR', 'Heart Rate']])('preserves %s omissions and 
 
       for (const candidate of [activity, reopened]) {
         expect(measurement(candidate, type)).toEqual(expected.measurement);
-        expect(omissions(candidate)).toEqual(expected.omissions);
+        expect(scores(candidate)).toEqual(expected.scores);
+      }
+    }
+  }
+});
+
+it.each([['Speed', 'Speed'], ['HR', 'Heart Rate']])('keeps %s support and scores when unrelated invalid companions are added', async (field, type) => {
+  function packets(layout: 'original' | 'attached' | 'split', temperature: number | string | null = null) {
+    const rows: SuuntoJSONRecord[] = [];
+
+    const put = (timestamp: number, fields: SuuntoJSONRecord) => {
+      const packet: SuuntoJSONRecord = { TimeISO8601: time(timestamp), ...fields };
+
+      if (layout === 'attached') packet.Temperature = temperature;
+      rows.push(packet);
+
+      if (layout === 'split') rows.push({ TimeISO8601: time(timestamp), Temperature: temperature });
+    };
+
+    for (let index = 0; index < 120; index++) {
+      const elapsed = index * 1000, offset = field === 'Speed' ? 200 : index % 2 === 0 ? 100 : 350;
+      const cadence: SuuntoJSONRecord = { Cadence: 1.55 };
+
+      if (field === 'Speed') cadence.Speed = 3;
+      put(elapsed, cadence);
+      put(elapsed + offset, { HR: index % 2 === 0 ? 1.5 : 3.2, EHPE: 4 });
+    }
+
+    return deviceLog(rows);
+  }
+
+  const original = (await EventImporterSuuntoJSON.getFromJSONString(packets('original'), options())).getFirstActivity();
+  const expected = { measurement: measurement(original, type), scores: scores(original) };
+  expect(expected.measurement.omissions).toEqual([]);
+
+  for (const temperature of [null, 'bad', 0]) for (const layout of ['attached', 'split'] as const) {
+    for (const selected of [false, true]) {
+      const activity = (await EventImporterSuuntoJSON.getFromJSONString(packets(layout, temperature), options(selected))).getFirstActivity();
+      const reopened = EventImporterJSON.getActivityFromJSON(activity.toJSON(), options(true));
+
+      for (const candidate of [activity, reopened]) {
+        expect(measurement(candidate, type)).toEqual(expected.measurement);
         expect(scores(candidate)).toEqual(expected.scores);
       }
     }

@@ -2,18 +2,15 @@ import { compareProducts, shiftRecordingTime } from '../../../../streams/recordi
 import type { NativeTimingEvidence } from '../../../../streams/native-stream';
 import { adjacentPeriod, atLeastGuardedGap, initialPeriod, periodCount } from '../../../utilities/native-continuity';
 import { omittedMeasurements } from '../omitted-measurement-times';
-import type { SuuntoJSONRecord } from './suunto-source-values';
 
 export interface SuuntoPacketRow {
   time: number;
-  sample: SuuntoJSONRecord;
-  eligible: boolean;
+  fields: readonly string[];
 }
 
 interface SuuntoPacket {
   time: number;
   fields: Set<string>;
-  eligible: boolean;
 }
 
 interface PacketRecording {
@@ -22,9 +19,9 @@ interface PacketRecording {
   invalid: readonly boolean[];
 }
 
-/** Group only the source fields at an exact timestamp for packet membership.
+/** Group only eligible source fields at an exact timestamp for packet membership.
  * Actual timer interruptions prevent one section from assigning the clock of another. */
-export function suuntoPacketSections(rows: SuuntoPacketRow[], measurements: ReadonlyMap<string, unknown>, breaks?: NativeTimingEvidence['discontinuities']): SuuntoPacket[][] {
+export function suuntoPacketSections(rows: SuuntoPacketRow[], breaks?: NativeTimingEvidence['discontinuities']): SuuntoPacket[][] {
   rows.sort((a, b) => a.time - b.time);
   const boundaries = [...new Set(breaks?.flatMap(range => [range.start, range.end]))].sort((a, b) => a - b);
   const sections: SuuntoPacket[][] = [];
@@ -38,19 +35,14 @@ export function suuntoPacketSections(rows: SuuntoPacketRow[], measurements: Read
       while (boundary < boundaries.length && row.time >= boundaries[boundary]) boundary++;
     }
 
-    const fields = Object.keys(row.sample).filter(field => measurements.has(field));
-
-    if (!fields.length) continue;
     let packet = section[section.length - 1];
 
     if (packet?.time !== row.time) {
-      packet = { time: row.time, fields: new Set(), eligible: false };
+      packet = { time: row.time, fields: new Set() };
       section.push(packet);
     }
 
-    packet.eligible ||= row.eligible;
-
-    for (const field of fields) packet.fields.add(field);
+    for (const field of row.fields) packet.fields.add(field);
   }
 
   if (section.length) sections.push(section);
@@ -78,14 +70,14 @@ function expectedPosition(time: number, anchor: number, period: number | undefin
 
 /** Resolve omitted fields from actual source packets and independent local
  * clock context, keeping inconclusive sparse contexts conservative. */
-function collectOmissions(section: readonly SuuntoPacket[], target: string, omitted: number[]): void {
-  const supplied = section.filter(packet => packet.fields.has(target));
+function collectOmissions(section: readonly SuuntoPacket[], target: string, observed: ReadonlySet<number>, omitted: number[]): void {
+  const supplied = section.filter(packet => observed.has(packet.time));
   const times = supplied.map(packet => packet.time);
   let next = 0, priorIndex: number | undefined;
   let beforePeriod: number | undefined, afterPeriod: number | undefined;
 
   for (const packet of section) {
-    if (!packet.eligible || packet.fields.has(target)) continue;
+    if (!packet.fields.size || observed.has(packet.time)) continue;
 
     while (next < times.length && times[next] < packet.time) next++;
     const previous = next - 1;
@@ -131,7 +123,7 @@ function collectOmissions(section: readonly SuuntoPacket[], target: string, omit
 /** Explicit invalid readings and missing-only positions interrupt cadence
  * inference, while complementary missing fields cannot erase a valid reading. */
 export function suuntoPacketOmissions(sections: readonly SuuntoPacket[][], target: string, recording: PacketRecording): NativeTimingEvidence['omittedMeasurements'] {
-  const valid = new Set<number>(), invalid = new Set<number>(), omitted: number[] = [];
+  const observed = new Set(recording.times), valid = new Set<number>(), invalid = new Set<number>(), omitted: number[] = [];
 
   for (const [index, time] of recording.times.entries()) {
     if (recording.invalid[index]) invalid.add(time);
@@ -144,13 +136,13 @@ export function suuntoPacketOmissions(sections: readonly SuuntoPacket[][], targe
     for (let index = 0; index < section.length; index++) {
       const packet = section[index];
 
-      if (!packet.fields.has(target) || valid.has(packet.time) && !invalid.has(packet.time)) continue;
+      if (!observed.has(packet.time) || valid.has(packet.time) && !invalid.has(packet.time)) continue;
 
-      collectOmissions(section.slice(first, index), target, omitted);
+      collectOmissions(section.slice(first, index), target, observed, omitted);
       first = index + 1;
     }
 
-    collectOmissions(first === 0 ? section : section.slice(first), target, omitted);
+    collectOmissions(first === 0 ? section : section.slice(first), target, observed, omitted);
   }
 
   return omittedMeasurements(omitted, recording.times);

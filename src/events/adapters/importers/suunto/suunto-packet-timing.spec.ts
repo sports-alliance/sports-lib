@@ -1,20 +1,26 @@
-import { suuntoPacketOmissions, suuntoPacketSections, type SuuntoPacketRow } from './suunto-packet-timing';
+import { suuntoPacketOmissions, suuntoPacketSections } from './suunto-packet-timing';
 import type { SuuntoJSONRecord } from './suunto-source-values';
 
-const measurements = new Map(['Speed', 'HR', 'Cadence', 'Power', 'Temperature'].map(field => [field, true]));
-const row = (time: number, sample: SuuntoJSONRecord, eligible = true): SuuntoPacketRow => ({ time, sample, eligible });
+const row = (time: number, sample: SuuntoJSONRecord) => ({ time, sample });
 
-function omissions(rows: SuuntoPacketRow[], target: string, breaks?: { start: number; end: number }[]) {
+function validField(field: string, value: number): boolean {
+  return Number.isFinite(value) && (field === 'HR' || field === 'Temperature' ? value > 0 : value >= 0);
+}
+
+function omissions(rows: ReturnType<typeof row>[], target: string, breaks?: { start: number; end: number }[]) {
   const observations = rows.filter(packet => Object.prototype.hasOwnProperty.call(packet.sample, target));
   const values = observations.map(packet => packet.sample[target] === null ? null : Number(packet.sample[target]));
 
   const recording = {
     times: observations.map(packet => packet.time),
     values,
-    invalid: values.map(value => value !== null && (value < 0 || target === 'HR' && value === 0))
+    invalid: values.map(value => value !== null && !validField(target, value))
   };
 
-  return suuntoPacketOmissions(suuntoPacketSections(rows, measurements, breaks), target, recording)?.[0].times ?? [];
+  const packets = rows.map(packet => ({ time: packet.time,
+    fields: Object.keys(packet.sample).filter(field => packet.sample[field] !== null && validField(field, Number(packet.sample[field]))) }));
+
+  return suuntoPacketOmissions(suuntoPacketSections(packets, breaks), target, recording)?.[0].times ?? [];
 }
 
 it('keeps locally aligned missing packet rows and recognizes explicit missing fields as supplied positions', () => {
@@ -91,5 +97,17 @@ it.each(['Speed', 'HR'])('does not infer %s cadence across invalid or missing ta
     const reversedTime = packets.map(packet => ({ ...packet, time: 8000 - packet.time }));
 
     expect(omissions(reversedTime, target)).toEqual(valid ? [] : [1000]);
+  }
+});
+
+it.each(['Speed', 'HR'])('does not use empty or invalid companion fields to join independent %s clocks', target => {
+  for (const value of [null, 'bad', 0]) {
+    const packets = Array.from({ length: 24 }, (_, index) => {
+      const time = index * 1000, offset = index % 2 === 0 ? 100 : 350;
+
+      return [row(time, { Cadence: 1.5, Temperature: value }), row(time + offset, { [target]: 3, Temperature: value })];
+    }).flat();
+
+    expect(omissions(packets, target)).toEqual([]);
   }
 });

@@ -29,6 +29,7 @@ import { DataMovingTime } from '../data/data.moving-time';
 import { DataPause } from '../data/data.pause';
 import { setReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
+import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataDistance } from '../data/data.distance';
@@ -963,4 +964,84 @@ it('keeps elapsed time and active time distinct on a changed recording clock', (
   expect(paused.getTimer()?.getValue()).toBe(0);
   expect(paused.getDuration()?.getValue()).toBe(0);
   expect(paused.getPause()?.getValue()).toBe(15.125);
+});
+
+
+function stoppedScoreActivity(suppliedTimer = false) {
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPower: 250 } } });
+  const activity = new Activity(new Date(0), new Date(90000), ActivityTypes.Cycling, new Creator('Synthetic'), options);
+  activity.addStreams([new Stream(DataPower.type, Array(91).fill(250)), new Stream('Temperature', Array(91).fill(13))]);
+  activity.addEvent(new DataStopEvent(85));
+
+  if (suppliedTimer) activity.setTimer(new DataTimerTime(85));
+  activity.recalculate();
+
+  return activity;
+}
+
+it.each(['remove', 'replace'])('retires elapsed-dependent score after committing a paused endpoint change (%s)', action => {
+  const activity = stoppedScoreActivity();
+  const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+  event.addActivity(activity);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const normalized = activity.getStat(DataPowerNormalized.type);
+  const evaluate = () => ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic;
+
+  expect(evaluate().score).toBe(2.5);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(2.5);
+  activity.endDate.setTime(86000);
+  expect(evaluate().score).toBeNull();
+
+  if (action === 'remove') activity.removeStream('Temperature');
+  else activity.getStream('Temperature').setData(Array(91).fill(14));
+  expect(evaluate().score).toBeNull();
+  expect(activity.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  expect(activity.getStat(DataPowerNormalized.type)).toBe(normalized);
+  activity.recalculate();
+  expect(evaluate().score).toBe(2.4);
+});
+
+it('keeps elapsed-only retirement separate from supplied timer authority and imported zero', () => {
+  const supplied = stoppedScoreActivity(true), own = stoppedScoreActivity();
+  own.addStat(new DataTrainingStressScore(0));
+  const event = new Event('Synthetic', own.startDate, own.endDate, FileType.FIT);
+  event.addActivity(own);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const eventScore = event.getStat(DataTrainingStressScore.type);
+
+  expect(eventScore?.getValue()).toBe(0);
+
+  for (const activity of [supplied, own]) {
+    activity.endDate.setTime(86000);
+    activity.removeStream('Temperature');
+    const evaluation = ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic;
+
+    expect(evaluation.score).toBe(activity === own ? 0 : 2.4);
+    expect(evaluation.method).toBe(activity === own ? TrainingStressScoreMethod.IMPORTED : TrainingStressScoreMethod.POWER);
+    activity.recalculate();
+    expect(activity.getStat(DataTrainingStressScore.type)?.getValue()).toBe(evaluation.score);
+  }
+
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
+});
+
+it('keeps the previous evaluation during undo and retires it independently of reattachment and selection', () => {
+  const activity = stoppedScoreActivity(), previous = ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  expect(() => activity.editAndRecalculate(() => {
+    activity.endDate.setTime(86000);
+    activity.removeStream('Temperature');
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toBe(previous);
+  activity.addStat(new DataTrainingStressScore(previous.automatic.score!));
+  ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  activity.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
+  const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } }));
+
+  selected.endDate.setTime(86000);
+  selected.removeStream('Temperature');
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(selected).automatic.score).toBeNull();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(selected.clone!()).automatic.score).toBeNull();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(EventImporterJSON.getActivityFromJSON(selected.toJSON())).automatic.score).toBeNull();
 });

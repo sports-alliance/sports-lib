@@ -59,7 +59,7 @@ import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
 import { DataTimerTime } from '../data/data.timer-time';
 import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/tss-eligibility';
-import { refreshGeneratedElapsedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
+import { elapsedScoringDurationChanged, refreshGeneratedElapsedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, retireCalculationAggregations, storeGeneratedAggregation, storeConfirmedPaceExclusions, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
@@ -958,20 +958,24 @@ function removeGeneratedTiming(event: EventInterface): void {
 }
 
 /** Both duration and endpoint-only clock changes use the same timing authority. */
-function refreshChangedClockTiming(activity: ActivityInterface, change: RecordingClockChange | undefined, activeChanged: boolean): void {
+function refreshChangedClockTiming(activity: ActivityInterface, change: RecordingClockChange | undefined, activeChanged: boolean): boolean {
   const elapsedChanged = elapsedClockChanged(change);
 
-  if (!activeChanged && !elapsedChanged) return;
+  if (!activeChanged && !elapsedChanged) return false;
+  const scoreDurationChanged = !activeChanged && !!change && elapsedScoringDurationChanged(activity, change.before, change.after);
   const reconstructed = refreshReconstructedTiming(activity);
   const refreshed = reconstructed || elapsedChanged && refreshGeneratedElapsedTiming(activity);
 
-  if (!refreshed) return;
-  state(activity).stale = true;
+  if (refreshed) {
+    state(activity).stale = true;
 
-  for (const event of parents(activity)) {
-    if (reconstructed) removeGeneratedTiming(event);
-    eventStale.set(event, true);
+    for (const event of parents(activity)) {
+      if (reconstructed) removeGeneratedTiming(event);
+      eventStale.set(event, true);
+    }
   }
+
+  return scoreDurationChanged;
 }
 
 /** Calculation and lifecycle callers use the same current dependency decision. */
@@ -1424,10 +1428,10 @@ function invalidateObservedHeartRateEndpoints(activity: ActivityInterface): void
   for (const event of events) eventStale.set(event, true);
 }
 
-/** A stop that only changes rolling-window eligibility must not retire
- * measurement integrals, ordinary summaries or detached movement results. */
-function invalidateRollingResults(activity: ActivityInterface, change: Pick<TimerSupportChange, 'power' | 'pace'>): void {
-  if (!change.power && !change.pace) return;
+/** A score-duration or rolling-window change leaves unrelated measurement
+ * integrals, ordinary summaries and detached movement results intact. */
+function invalidateRollingAndScoreResults(activity: ActivityInterface, change: Pick<TimerSupportChange, 'power' | 'pace'>, scoreDurationChanged = false): void {
+  if (!change.power && !change.pace && !scoreDurationChanged) return;
   const owner = state(activity), events = parents(activity);
 
   const remove = (target: StatsClassInterface, type: string) => {
@@ -1436,7 +1440,7 @@ function invalidateRollingResults(activity: ActivityInterface, change: Pick<Time
 
   const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
-  const affectsScore = change.power && method === TrainingStressScoreMethod.POWER ||
+  const affectsScore = scoreDurationChanged && importedTrainingStressScore(activity) === undefined || change.power && method === TrainingStressScoreMethod.POWER ||
     change.pace && (method === TrainingStressScoreMethod.PACE || method === TrainingStressScoreMethod.MET);
 
   for (const target of [activity, ...events]) {
@@ -1453,7 +1457,7 @@ function invalidateRollingResults(activity: ActivityInterface, change: Pick<Time
 
   const sources = new Set([...(change.power ? [DataPower.type] : []), ...(change.pace ? [DataSpeed.type] : [])]);
 
-  retireCalculationAggregations(activity, item => item.weighting === 'rolling-window-fourth-power' &&
+  if (sources.size) retireCalculationAggregations(activity, item => item.weighting === 'rolling-window-fourth-power' &&
     item.recordings.some(recording => sources.has(canonicalRecordingType(recording.type))));
 
   invalidateTrainingStressEvaluation(activity);
@@ -1495,7 +1499,7 @@ function invalidatePowerSideEndpoints(activity: ActivityInterface, points: reado
 /** Duration invalidation runs first. Dispatch the remaining support changes
  * identically after immediate edits and pending calculation restoration. */
 function invalidateTimerSpecificResults(activity: ActivityInterface, change: TimerSupportChange, changed: ReadonlySet<string> = new Set()): void {
-  if (!change.duration) refreshChangedClockTiming(activity, change.clock, false);
+  const scoreDurationChanged = !change.duration && refreshChangedClockTiming(activity, change.clock, false);
 
   if (change.endpoints?.length) {
     invalidateObservedSummaryEndpoints(activity, change.endpoints, changed);
@@ -1506,7 +1510,7 @@ function invalidateTimerSpecificResults(activity: ActivityInterface, change: Tim
     }
   }
 
-  if (!change.duration) invalidateRollingResults(activity, change);
+  if (!change.duration) invalidateRollingAndScoreResults(activity, change, scoreDurationChanged);
 }
 
 /** Recorded and derived HR are independent source authorities. Requalify derived HR only when the raw source is edited. */
@@ -2218,7 +2222,7 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
   prepareChangedLapSummaries(activity, owner);
 
   if (pendingPacePolicy(activity, owner)) {
-    if (ownsPacePolicyScore(activity)) invalidateRollingResults(activity, { power: false, pace: true });
+    if (ownsPacePolicyScore(activity)) invalidateRollingAndScoreResults(activity, { power: false, pace: true });
     else invalidateTrainingStressEvaluation(activity);
 
     owner.appliedPaceFallbacks = undefined;

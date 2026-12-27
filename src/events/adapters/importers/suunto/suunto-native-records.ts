@@ -405,7 +405,7 @@ export function addSuuntoNativeStreams(
 
     const selectedEligible = eligible || !overrideHR && heartRateEligible;
 
-    if (!displayOnly && (include(DataHeartRate.type) || include(DataSpeed.type)) && (eligible || heartRateEligible || present(sample, 'HR') || present(sample, 'Speed')))
+    if (!displayOnly && (include(DataHeartRate.type) || include(DataSpeed.type)))
       measurementRows.push({ time, sample, eligible: eligible || heartRateEligible });
 
     if (displayOnly) {
@@ -419,7 +419,7 @@ export function addSuuntoNativeStreams(
     }
   }
 
-  const packetSections = suuntoPacketSections(measurementRows, pauses);
+  const packetSections = suuntoPacketSections(measurementRows, mappings, pauses);
   const terminalTime = terminal[0]?.timing;
   const terminalIndex = terminalTime ? Math.round((terminalTime.timestamp - start + terminalTime.fraction) / 1000) : -1;
 
@@ -434,7 +434,7 @@ export function addSuuntoNativeStreams(
       sourceId: recording?.sourceId ?? `suunto:${sampleField}`,
       timestampPrecisionMs: commonPrecision,
       discontinuities: pauses,
-      omittedMeasurements: (dataType === DataHeartRate.type || dataType === DataSpeed.type) && recording?.hasValid ? suuntoPacketOmissions(packetSections, sampleField, recording.times, mappings) : undefined
+      omittedMeasurements: (dataType === DataHeartRate.type || dataType === DataSpeed.type) && recording?.hasValid ? suuntoPacketOmissions(packetSections, sampleField, recording) : undefined
     };
 
     const type = dataType === DataCadence.type && ActivityTypesHelper.usesStrokeRate(activity.type) ? DataStrokeRate.type : dataType;

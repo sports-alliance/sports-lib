@@ -5,9 +5,16 @@ const measurements = new Map(['Speed', 'HR', 'Cadence', 'Power', 'Temperature'].
 const row = (time: number, sample: SuuntoJSONRecord, eligible = true): SuuntoPacketRow => ({ time, sample, eligible });
 
 function omissions(rows: SuuntoPacketRow[], target: string, breaks?: { start: number; end: number }[]) {
-  const observations = rows.flatMap(packet => Object.prototype.hasOwnProperty.call(packet.sample, target) ? [packet.time] : []);
+  const observations = rows.filter(packet => Object.prototype.hasOwnProperty.call(packet.sample, target));
+  const values = observations.map(packet => packet.sample[target] === null ? null : Number(packet.sample[target]));
 
-  return suuntoPacketOmissions(suuntoPacketSections(rows, breaks), target, observations, measurements)?.[0].times ?? [];
+  const recording = {
+    times: observations.map(packet => packet.time),
+    values,
+    invalid: values.map(value => value !== null && (value < 0 || target === 'HR' && value === 0))
+  };
+
+  return suuntoPacketOmissions(suuntoPacketSections(rows, measurements, breaks), target, recording)?.[0].times ?? [];
 }
 
 it('keeps locally aligned missing packet rows and recognizes explicit missing fields as supplied positions', () => {
@@ -53,4 +60,36 @@ it('uses each uninterrupted clock independently and retains truly sparse ambigui
   packets.push(row(12000, { Speed: 3 }), row(13000, { Temperature: 290 }));
   expect(omissions(packets, 'HR', [{ start: 4000, end: 10000 }])).toEqual([]);
   expect(omissions([row(0, { HR: 2 }), row(1000, { Power: 100 }), row(4000, { HR: 2 })], 'HR')).toEqual([1000]);
+});
+
+it.each(['Speed', 'HR'])('treats split, recurring and additional same-time companion fields alike for %s', target => {
+  for (const extra of ['none', 'all', 'target-only']) {
+    const packets = Array.from({ length: 12 }, (_, index) => {
+      const time = index * 1000;
+      const fields = [row(time, { Power: 100 })];
+
+      if (index % 2 === 0) fields.push(row(time, { [target]: 2 }));
+
+      if (extra === 'all' || extra === 'target-only' && index % 2 === 0) fields.push(row(time, { Temperature: 290 }));
+
+      return fields;
+    }).flat();
+
+    expect(omissions(packets, target)).toEqual([1000, 3000, 5000, 7000, 9000, 11000]);
+    expect(omissions(packets.slice().reverse(), target)).toEqual([1000, 3000, 5000, 7000, 9000, 11000]);
+  }
+});
+
+it.each(['Speed', 'HR'])('does not infer %s cadence across invalid or missing target evidence', target => {
+  for (const border of [-1, null, 0, 2]) {
+    const packets = [row(0, { [target]: 2 }), row(2000, { [target]: 2 }), row(4000, { [target]: border }),
+      row(6000, { [target]: 2 }), row(7000, { Temperature: 290 }), row(8000, { [target]: 2 })];
+
+    const valid = border === 2 || border === 0 && target === 'Speed';
+
+    expect(omissions(packets, target)).toEqual(valid ? [] : [7000]);
+    const reversedTime = packets.map(packet => ({ ...packet, time: 8000 - packet.time }));
+
+    expect(omissions(reversedTime, target)).toEqual(valid ? [] : [1000]);
+  }
 });

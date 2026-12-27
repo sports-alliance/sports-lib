@@ -339,9 +339,11 @@ as stale. When `UTC` is supplied separately, `sourceClockTimeMs` retains its act
 assuming that it describes every sensor’s acquisition clock. Heart-rate and speed omissions are determined from the
 original unfiltered packet rows within uninterrupted timer sections. Repeated shared packet fields and locally
 established missing clock positions distinguish omitted measurements from independent staggered sensor updates.
-Same-time complementary measurements retain their supplied positions. Sparse or otherwise unresolved schedules
-retain conservative omission evidence, and explicitly absent, null and invalid measurements retain their existing
-distinct source roles. The resulting omission evidence survives native JSON and stream selection.
+Packet membership uses the same combined field presence at an exact timestamp whether or not a target field is present.
+A recurring companion field remains evidence of a shared packet even when additional fields have their own slower clock.
+Original observations and source identities remain separate. Explicit invalid and missing-only target readings interrupt
+period inference. Sparse or otherwise unresolved schedules retain conservative omission evidence, and the resulting
+omission evidence survives native JSON and stream selection.
 
 The primary latitude and longitude pair is converted from radians to degrees atomically. Stationary zero coordinates
 are valid. Independently supplied `GPSLatitude` and `GPSLongitude` fields retain their original numerical values via

@@ -13,8 +13,16 @@ const time = (ms: number) => new Date(epoch + ms).toISOString();
 const options = (selected = false) => new ActivityParsingOptions({ generateUnitStreams: false,
   streams: { includeTypes: selected ? ['Speed', 'Heart Rate', 'Cadence'] : undefined } });
 
+function deviceLog(rows: SuuntoJSONRecord[]) {
+  return JSON.stringify({ DeviceLog: { Device: { Name: 'Synthetic', Info: { HW: '1', SW: '1' } },
+    Header: { DateTime: time(0), Duration: 120, SpeedZones: { Zone5LowerLimit: 3 } },
+    Windows: [{ Window: { Type: 'Activity', ActivityId: 3, Duration: 120, Speed: [{ Avg: 3 }] } }],
+    Samples: [{ TimeISO8601: time(0), Events: [{ Activity: { ActivityType: 3 } }] }, ...rows,
+      { TimeISO8601: time(120000), Events: [{ Lap: { Type: 'Stop' } }] }] } });
+}
+
 function source(sensor: 'speed' | 'hr' | 'both', varying: boolean) {
-  const rows: SuuntoJSONRecord[] = [{ TimeISO8601: time(0), Events: [{ Activity: { ActivityType: 3 } }] }];
+  const rows: SuuntoJSONRecord[] = [];
 
   for (let index = 0; index < 120; index++) {
     const elapsed = index * 1000;
@@ -34,11 +42,8 @@ function source(sensor: 'speed' | 'hr' | 'both', varying: boolean) {
   }
 
   rows.sort((a, b) => String(a.TimeISO8601).localeCompare(String(b.TimeISO8601)));
-  rows.push({ TimeISO8601: time(120000), Events: [{ Lap: { Type: 'Stop' } }] });
 
-  return JSON.stringify({ DeviceLog: { Device: { Name: 'Synthetic', Info: { HW: '1', SW: '1' } },
-    Header: { DateTime: time(0), Duration: 120, SpeedZones: { Zone5LowerLimit: 3 } },
-    Windows: [{ Window: { Type: 'Activity', ActivityId: 3, Duration: 120, Speed: [{ Avg: 3 }] } }], Samples: rows } });
+  return deviceLog(rows);
 }
 
 function measurement(activity: ActivityInterface, type: string) {
@@ -78,6 +83,51 @@ it.each([false, true])('preserves independent Suunto sensor support with stagger
       expect(scores(candidate)).toEqual(expected);
       candidate.recalculate!();
       expect(scores(candidate)).toEqual(expected);
+    }
+  }
+});
+
+it.each([['Speed', 'Speed'], ['HR', 'Heart Rate']])('preserves %s omissions and scores across complementary packet layouts', async (field, type) => {
+  function packets(layout: 'together' | 'split' | 'slow-companion') {
+    const rows: SuuntoJSONRecord[] = [];
+
+    for (let index = 0; index < 120; index++) {
+      const timestamp = time(index * 1000), power = { Power: 100 }, temperature = { Temperature: 290 };
+      const target = index % 2 === 0 ? { [field]: field === 'Speed' ? 3 : index % 4 ? 1.5 : 3.2 } : {};
+
+      if (layout === 'together') rows.push({ TimeISO8601: timestamp, ...power, ...target, ...temperature });
+      else {
+        rows.push({ TimeISO8601: timestamp, ...power, ...target });
+
+        if (layout === 'split' || index % 2 === 0) rows.push({ TimeISO8601: timestamp, ...temperature });
+      }
+    }
+
+    return deviceLog(rows);
+  }
+
+  function omissions(activity: ActivityInterface) {
+    const stream = activity.getStream(type);
+
+    if (!isNativeStream(stream)) throw new Error('Expected native measurement');
+
+    return stream.getNativeTimingEvidence()?.omittedMeasurements?.flatMap(group => group.times);
+  }
+
+  const original = (await EventImporterSuuntoJSON.getFromJSONString(packets('together'), options())).getFirstActivity();
+  const expected = { measurement: measurement(original, type), scores: scores(original), omissions: omissions(original) };
+  expect(expected.omissions).toEqual(Array.from({ length: 60 }, (_, index) => (index * 2 + 1) * 1000));
+
+  for (const layout of ['split', 'slow-companion'] as const) {
+    for (const selected of [false, true]) {
+      const activity = (await EventImporterSuuntoJSON.getFromJSONString(packets(layout), options(selected))).getFirstActivity();
+      const reopened = EventImporterJSON.getActivityFromJSON(activity.toJSON(), options(true));
+
+      for (const candidate of [activity, reopened]) {
+        expect(measurement(candidate, type)).toEqual(expected.measurement);
+        expect(omissions(candidate)).toEqual(expected.omissions);
+        expect(scores(candidate)).toEqual(expected.scores);
+      }
     }
   }
 });

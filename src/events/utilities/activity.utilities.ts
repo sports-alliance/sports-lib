@@ -350,7 +350,14 @@ interface TssCandidate {
   paceEvidence?: { windows: readonly RollingTailWindow[]; inputs: readonly string[] };
 }
 
+// Assigned once when ActivityUtilities is initialized. Event context is passed directly by each call.
+let summarizeEvent: (event: EventInterface) => DataInterface[];
+
 export class ActivityUtilities {
+  static {
+    summarizeEvent = event => ActivityUtilities.summarizeActivities(event.getActivities(), event);
+  }
+
   /** Original import evidence for a metric without an independent usable stream, or for a suppressed alias. */
   public static getImportedSourceEvidence(activity: ActivityInterface, type: string): Readonly<{ samples: readonly NativeSample[]; timing: NativeTimingEvidence | undefined }> | undefined {
     return importedSourceEvidence(activity, type);
@@ -1242,8 +1249,11 @@ export class ActivityUtilities {
    * Horizontal speed uses supported measurement integrals or valid summary estimates; eligible pace fields
    * derive from the corresponding sport-scoped speed, with stationary zero retained.
    */
-  public static getSummaryStatsForActivities(activities: ActivityInterface[]): DataInterface[];
-  public static getSummaryStatsForActivities(activities: ActivityInterface[], event: EventInterface | undefined = undefined): DataInterface[] {
+  public static getSummaryStatsForActivities(activities: ActivityInterface[]): DataInterface[] {
+    return ActivityUtilities.summarizeActivities.call(this, activities);
+  }
+
+  private static summarizeActivities(activities: ActivityInterface[], event?: EventInterface): DataInterface[] {
     const stats: DataInterface[] = [];
     const childSummaries = new Map(activities.map(activity => [activity, activitySummaryStats(activity, activity.type)]));
     const pending = new Map<ActivityInterface, ReturnType<typeof pendingAggregationSupport>>();
@@ -3719,7 +3729,5 @@ export class ActivityUtilities {
 
 /** Event regeneration resolves retained observation evidence in its own event. */
 export function getEventSummaryStats(event: EventInterface): DataInterface[] {
-  const summarize: (activities: ActivityInterface[], owner?: EventInterface) => DataInterface[] = ActivityUtilities.getSummaryStatsForActivities;
-
-  return summarize.call(ActivityUtilities, event.getActivities(), event);
+  return summarizeEvent(event);
 }

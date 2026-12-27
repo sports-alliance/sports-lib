@@ -411,9 +411,19 @@ function proofSubset(component: EventObservationComponent, proof: StoredOverlap,
 
 function ownedComponents(component: EventObservationComponent, event?: EventInterface): OwnedComponent[] {
   const activities = component.members.map(member => member.activity);
-  const events = event ? [event] : [...new Set(activities.flatMap(activity => activityEventParents(activity)))];
 
-  return matchingComponents(component, events.flatMap(owner => retainedProofs(owner, activities, component.family)));
+  if (event) return matchingComponents(component, retainedProofs(event, activities, component.family));
+  const parents = new Map<EventInterface, ActivityInterface[]>();
+
+  for (const activity of activities) for (const owner of activityEventParents(activity)) {
+    if (!retained.has(owner)) continue;
+    const members = parents.get(owner) ?? [];
+
+    members.push(activity);
+    parents.set(owner, members);
+  }
+
+  return matchingComponents(component, [...parents].flatMap(([owner, members]) => retainedProofs(owner, members, component.family)));
 }
 
 function matchingComponents(component: EventObservationComponent, proofs: Iterable<StoredOverlap>): OwnedComponent[] {
@@ -431,7 +441,6 @@ function matchingComponents(component: EventObservationComponent, proofs: Iterab
 
   return result;
 }
-
 
 /** Counted observations alone require this reconciliation. Disjoint fields and
  * independent timer estimates retain their existing accumulation rules. */

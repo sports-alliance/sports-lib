@@ -25,6 +25,7 @@ import { FileType } from '../adapters/file-type.enum';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { Event } from '../event';
 import { EventUtilities } from './event.utilities';
+import { ActivityUtilities } from './activity.utilities';
 
 const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } });
 
@@ -243,6 +244,18 @@ it.each([7000.000001, 1000])('preserves selected overlap evidence while another 
   const contrary = { ...narrowedJSON, activities: [...narrowedJSON.activities.slice(0, 2), third.toJSON()], observationOverlaps: narrowedJSON.observationOverlaps!.map(proof => ({ ...proof, members: proof.members.map(member => member.bounds ? { ...member, bounds: { start: 2000, end: 2000 } } : member) })) };
 
   expect(() => EventImporterJSON.getEventFromJSON(contrary)).toThrow('Invalid native observation overlap association');
+});
+
+it('accepts the public activity summary method as an array callback with omitted originals', () => {
+  const first = measured(0, [1, 3]), second = leg(0);
+
+  second.addStream(Stream.fromSamples('Air Power', [{ time: 0, value: 1 }, { time: 2000, value: 5 }]));
+  second.recalculate();
+  const selected = EventImporterJSON.getEventFromJSON(eventFor([first, second]).toJSON(), selection);
+  const activities = selected.getActivities();
+  const summaries = [activities, activities].map(ActivityUtilities.getSummaryStatsForActivities, ActivityUtilities);
+
+  expect(summaries.map(stats => stats.find(stat => stat.getType() === DataAirPowerAvg.type)?.getValue())).toEqual([3, 3]);
 });
 
 it('adopts retained contributor evidence into another event independently of the original parent', () => {

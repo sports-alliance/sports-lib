@@ -433,3 +433,37 @@ it('retains initialized bound and detached calibration reads after independent s
   expect(calibrated(activity, { thresholdSwimSpeed: 1 }).automatic).toMatchObject({ score: 100, method: 'SWIM_PACE' });
   expect(activity.toJSON()).toEqual(before);
 });
+
+it.each([0, 5])('keeps initialized imported calibration at %s after a score replacement and recording edit', score => {
+  const activity = walk(ActivityTypes.Swimming);
+  addConstantStream(activity, DataHeartRate.type, 152);
+  activity.addStat(new DataTrainingStressScore(0));
+  ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  activity.addStat(new DataTrainingStressScore(score));
+  const clone = activity.clone();
+  activity.clearStreams();
+  clone.replaceStreamData(DataHeartRate.type, Array(3601).fill(151));
+
+  for (const result of [activity, clone]) {
+    const before = result.toJSON();
+    const css = ActivityUtilities.evaluateTrainingStressScoreWithSwimThreshold;
+    const calibrated = ActivityUtilities.evaluateTrainingStressScoreWithCalibration;
+    expect(css(result, 1).automatic).toMatchObject({ score, method: 'IMPORTED', provenance: 'imported' });
+    expect(calibrated(result, { thresholdSwimSpeed: 1 }).automatic).toMatchObject({ score, method: 'IMPORTED', provenance: 'imported' });
+    expect(result.toJSON()).toEqual(before);
+  }
+});
+
+it('does not revive a former calculated evaluation after a recording edit under an independent score', () => {
+  const activity = walk(ActivityTypes.Cycling);
+  activity.parseOptions = new ActivityParsingOptions({ tss: { overrides: { functionalThresholdPower: 250 } } });
+  addConstantStream(activity, DataPower.type, 0);
+  activity.recalculate();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: 'POWER', score: 0 });
+  activity.addStat(new DataTrainingStressScore(0));
+  activity.replaceStreamData(DataPower.type, Array(3601).fill(300));
+  activity.addStat(new DataTrainingStressScoreMethod('POWER'));
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBeNull();
+  activity.recalculate();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: 'POWER', score: 144 });
+});

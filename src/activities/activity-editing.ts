@@ -565,8 +565,9 @@ export function recordPowerBalanceSelectionOmission(activity: ActivityInterface,
   if (bounds) state(activity).powerBalanceOmittedInput = { type: other, ...bounds };
 }
 
-/** A consumer score edit retires a stale owned label and the former evaluation.
- * Generation itself writes the pair after evaluating and must keep that cache. */
+/** A consumer score edit retires a stale owned label. Retain the former
+ * calculated evaluation only while its exact score can still be paired with
+ * the same method. Actual independent authority is resolved at read time. */
 export function trainingStressSummaryEdited(activity: ActivityInterface, type?: string, stat?: DataInterface<unknown>): void {
   if (type !== undefined && type !== DataTrainingStressScore.type && type !== DataTrainingStressScoreMethod.type || isGeneratingStats(activity)) return;
 
@@ -578,10 +579,31 @@ export function trainingStressSummaryEdited(activity: ActivityInterface, type?: 
     if (type === DataTrainingStressScore.type && previous) removeGeneratedStat(activity, DataTrainingStressScoreMethod.type);
   }
 
-  if (trainingStressScoreEvaluations.has(activity)) {
-    journalWeakMap(trainingStressScoreEvaluations, activity);
-    trainingStressScoreEvaluations.set(activity, null);
+  const cached = trainingStressScoreEvaluations.get(activity);
+
+  if (!cached) return;
+
+  if (stat && cached.automatic.provenance === 'calculated') {
+    const score = type === DataTrainingStressScore.type ? stat.getValue() : activity.getStat(DataTrainingStressScore.type)?.getValue();
+    const method = type === DataTrainingStressScoreMethod.type ? stat.getValue() : activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
+
+    if (score === cached.automatic.score && (method === cached.automatic.method ||
+      type === DataTrainingStressScore.type && (method === undefined || method === TrainingStressScoreMethod.IMPORTED))) return;
   }
+
+  journalWeakMap(trainingStressScoreEvaluations, activity);
+  trainingStressScoreEvaluations.set(activity, null);
+}
+
+/** Recording and clock edits invalidate calculated evaluations, while an
+ * independent imported score can still be resolved without those inputs. */
+function invalidateTrainingStressEvaluation(activity: ActivityInterface): void {
+  const cached = trainingStressScoreEvaluations.get(activity);
+
+  if (cached === undefined) return;
+
+  if (importedTrainingStressScore(activity) === undefined) trainingStressScoreEvaluations.delete(activity);
+  else if (cached && cached.automatic.provenance !== 'imported') trainingStressScoreEvaluations.set(activity, null);
 }
 
 /** Explicit withdrawal of the last owned percentage discards its recording
@@ -1307,7 +1329,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
     if (owner.gradeAdjustmentSource && !hasRecordingDerivedAdjustment(activity, owner)) owner.gradeAdjustmentSource = undefined;
 
-    if (affected.types.has(DataTrainingStressScore.type) && trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
+    if (affected.types.has(DataTrainingStressScore.type)) invalidateTrainingStressEvaluation(activity);
     owner.stale = true;
 
     for (const event of parents(activity)) {
@@ -1367,7 +1389,7 @@ function invalidateObservedHeartRateEndpoints(activity: ActivityInterface): void
     if (removeGeneratedStat(target, type) && target === activity) owner.changed.add(type);
   }
 
-  if (trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
+  invalidateTrainingStressEvaluation(activity);
   owner.stale = true;
 
   for (const event of events) eventStale.set(event, true);
@@ -1405,7 +1427,7 @@ function invalidateRollingResults(activity: ActivityInterface, change: Pick<Time
   retireCalculationAggregations(activity, item => item.weighting === 'rolling-window-fourth-power' &&
     item.recordings.some(recording => sources.has(canonicalRecordingType(recording.type))));
 
-  if (trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
+  invalidateTrainingStressEvaluation(activity);
   owner.stale = true;
 
   for (const event of events) eventStale.set(event, true);
@@ -1736,7 +1758,7 @@ export function atomicMembershipEdit<T>(
       const cached = disposal ? trainingStressScoreEvaluations.get(activity) : undefined;
       const result = atomicActivityEdit(activity, perform, undefined, false);
 
-      if (cached) trainingStressScoreEvaluations.set(activity, cached);
+      if (cached && (cached.automatic.provenance === 'imported' || importedTrainingStressScore(activity) === undefined)) trainingStressScoreEvaluations.set(activity, cached);
 
       return result;
     }
@@ -2001,7 +2023,7 @@ export function confirmPaceExclusions(activity: ActivityInterface, ranges: reado
       removeGeneratedStat(target, DataTrainingStressScoreMethod.type);
     }
 
-    if (trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
+    invalidateTrainingStressEvaluation(activity);
 
     for (const event of parents(activity)) eventStale.set(event, true);
   };
@@ -2160,7 +2182,7 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
 
   if (pendingPacePolicy(activity, owner)) {
     if (ownsPacePolicyScore(activity)) invalidateRollingResults(activity, { power: false, pace: true });
-    else if (trainingStressScoreEvaluations.get(activity)?.automatic.provenance !== 'imported') trainingStressScoreEvaluations.delete(activity);
+    else invalidateTrainingStressEvaluation(activity);
 
     owner.appliedPaceFallbacks = undefined;
   }

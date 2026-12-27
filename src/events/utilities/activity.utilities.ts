@@ -23,7 +23,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { completeNonnegativeTotal, eventClockSummary, eventPauseSeconds, hasUncertainTotal, heldEventMovementTotal, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
+import { completeNonnegativeTotal, eventClockSummary, eventMovementTiming, hasUncertainTotal, heldEventMovementTotal, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
 import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeLapMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
@@ -1271,6 +1271,7 @@ export class ActivityUtilities {
       const child = activities[0];
 
       const single: DataInterface[] = [];
+      const timing = eventMovementTiming(child, readPending);
       const pendingScore = hasPendingStoredScore(child);
 
       for (const stat of childSummaries.get(child)!.values()) {
@@ -1282,9 +1283,16 @@ export class ActivityUtilities {
         if (pendingScore && (type === DataTrainingStressScore.type || type === DataTrainingStressScoreMethod.type)) continue;
 
         if (type === DataPause.type) {
-          const pause = eventPauseSeconds(child, readPending);
+          const pause = timing.pause;
 
           if (pause !== undefined) single.push(pause === stat.getValue() ? stat : new DataPause(pause));
+          continue;
+        }
+
+        if (type === DataMovingTime.type) {
+          const moving = timing.moving;
+
+          if (moving !== undefined) single.push(moving === stat.getValue() ? stat : new DataMovingTime(moving));
           continue;
         }
 

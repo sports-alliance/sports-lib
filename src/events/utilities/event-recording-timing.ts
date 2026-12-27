@@ -2,7 +2,7 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { recordingTimeline, type ActivityRecordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation } from '../../activities/activity-calculation-evidence';
-import { attachedLapMovingDecision, pendingAggregationSupport, pendingEventRecordingWindow, retainsMovementOutput } from '../../activities/activity-editing';
+import { attachedLapMovingDecision, pendingAggregationSupport, pendingEventRecordingWindow, pendingLapRecordingBounds, retainsMovementOutput } from '../../activities/activity-editing';
 import { generatedStatOwnership, isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { summaryUnitConversion } from '../../activities/activity-movement-families';
 import { DataDistance } from '../../data/data.distance';
@@ -184,16 +184,22 @@ function pauseMovingTime(activity: ActivityInterface, support: PendingClock, sto
   const hasLaps = activity.getLaps().length > 0, method = generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method;
   const attached = validTimer && generated && (hasLaps || method === 'attached-laps') ? attachedLapMovingDecision(activity, timer) : undefined;
 
-  if (attached?.moving) return attached.moving.seconds;
+  const pendingLaps = (attached !== undefined || stored === undefined) && hasLaps && activity.getLaps().some(lap => isGeneratedStat(lap, DataMovingTime.type) && !!pendingLapRecordingBounds(activity, lap));
 
-  if (stored !== undefined && validTimer && stored <= timer && !attached?.formerlyAttached) {
+  if (attached?.summary) return attached.summary.independent || !support.mean && !pendingLaps ? attached.summary.seconds : null;
+
+  if (pendingLaps) return null;
+
+  const lapSpeedAvailable = attached && hasLaps ? activity.getAllStreams().some(stream => stream.type === DataSpeed.type) : undefined;
+
+  if (stored !== undefined && validTimer && stored <= timer && !attached?.formerlyAttached && !lapSpeedAvailable) {
     return support.mean && method !== 'laps' ? null : stored;
   }
 
   const laps = attached ? attached.summary : validTimer && hasLaps ? lapMovingSummary(activity, timer) : null;
 
   if (laps?.independent) return laps.seconds;
-  const hasSpeed = activity.getAllStreams().some(stream => stream.type === DataSpeed.type);
+  const hasSpeed = lapSpeedAvailable ?? activity.getAllStreams().some(stream => stream.type === DataSpeed.type);
 
   const detachedSpeed = !hasSpeed && (retainsMovementOutput(activity, DataSpeed.type) || isGeneratedStat(activity, DataSpeedAvg.type) &&
     currentGeneratedAggregation(activity, DataSpeedAvg.type, aggregationEvidenceEntries(calculationEvidence(activity)))?.weighting === 'measurement-integral');
@@ -208,16 +214,21 @@ function pauseMovingTime(activity: ActivityInterface, support: PendingClock, sto
   return resolved ? resolved.seconds : detachedSpeed ? null : undefined;
 }
 
-/** Read a generated pause on its actual source clock. An independent elapsed
- * and timer pair stays current through unrelated held movement or Date edits. */
-export function eventPauseSeconds(activity: ActivityInterface, readPending: ReadPendingClock): number | undefined {
-  const stored = activity.getPause()?.getValue();
+/** Resolve both dependent clock fields from the same read-only current
+ * movement basis, when a generated pause or complete lap aggregate needs it. */
+export function eventMovementTiming(activity: ActivityInterface, readPending: ReadPendingClock) {
+  const storedPause = activity.getPause()?.getValue(), storedMoving = activity.getStat<number>(DataMovingTime.type)?.getValue();
+  let resolved: { value: number | null | undefined } | undefined;
+  const readMoving = () => (resolved ??= { value: pauseMovingTime(activity, readPending(activity), storedMoving) }).value;
+  const pause = isGeneratedStat(activity, DataPause.type) ? generatedActivityPause(activity, readPending(activity), undefined, readMoving) : storedPause;
+  let moving = storedMoving;
 
-  if (!isGeneratedStat(activity, DataPause.type)) return stored;
+  if (isGeneratedStat(activity, DataMovingTime.type)) {
+    if (readPending(activity).mean) moving = undefined;
+    else if (activity.getLaps().length) moving = readMoving() ?? undefined;
+  }
 
-  const support = readPending(activity);
-
-  return generatedActivityPause(activity, support, undefined, moving => pauseMovingTime(activity, support, moving));
+  return { pause, moving };
 }
 
 type PendingEventWindow = ReturnType<typeof pendingEventRecordingWindow>;
@@ -421,8 +432,7 @@ export function eventClockSummary(activities: readonly ActivityInterface[], read
   const invalidDate = dated.length !== activities.length;
 
   const values = dated.map(activity => ({ duration: activity.getDuration()?.getValue(), timer: activity.getStat<number>(DataTimerTime.type)?.getValue(),
-    elapsed: activity.getStat<number>(DataElapsedTime.type)?.getValue(), pause: eventPauseSeconds(activity, readPending),
-    moving: heldEventMovementTotal(activity, DataMovingTime.type, readPending) ? undefined : activity.getStat<number>(DataMovingTime.type)?.getValue() }));
+    elapsed: activity.getStat<number>(DataElapsedTime.type)?.getValue(), ...eventMovementTiming(activity, readPending) }));
 
   const durations = values.map(value => value.duration), moving = values.map(value => value.moving);
 

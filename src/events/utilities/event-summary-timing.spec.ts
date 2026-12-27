@@ -6,13 +6,20 @@ import { DataDistance } from '../../data/data.distance';
 import { DataDuration } from '../../data/data.duration';
 import { DataElapsedTime } from '../../data/data.elapsed-time';
 import { DataTimerTime } from '../../data/data.timer-time';
+import { DataPause } from '../../data/data.pause';
+import { DataMovingTime } from '../../data/data.moving-time';
+import { DataStartEvent } from '../../data/data.start-event';
+import { DataStopEvent } from '../../data/data.stop-event';
+import { DataRecoveryTime } from '../../data/data.recovery-time';
+import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
+import { ActivityUtilities } from './activity.utilities';
 import { Event } from '../event';
 import type { EventInterface } from '../event.interface';
 import { FileType } from '../adapters/file-type.enum';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { EventUtilities } from './event.utilities';
 import { Stream } from '../../streams/stream';
-import { isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { addGeneratedStat, isGeneratedStat } from '../../stats/generated-stat-ownership';
 
 function workout() {
   const event = new Event('Synthetic multisport', new Date(0), new Date(100000), FileType.FIT);
@@ -150,4 +157,137 @@ describe('complete event distance summaries', () => {
     expect(restored.getDistance()?.getValue()).toBe(42);
     expect(restored.getActivities().map(activity => activity.toJSON())).toEqual(before);
   });
+});
+
+
+const clockFields = [DataTimerTime.type, DataDuration.type, DataElapsedTime.type, DataPause.type, DataMovingTime.type];
+
+function clockLeg(start: number, end: number, values: readonly number[]) {
+  const activity = new Activity(new Date(start), new Date(end), ActivityTypes.Cycling, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  const [timer, duration, elapsed, pause, moving] = values;
+  [new DataTimerTime(timer), new DataDuration(duration), new DataElapsedTime(elapsed), new DataPause(pause), new DataMovingTime(moving), new DataDistance(0)].forEach(stat => activity.addStat(stat));
+
+  return activity;
+}
+
+function clockValues(target: Activity | EventInterface) {
+  return clockFields.map(type => target.getStat(type)?.getValue());
+}
+
+it('unions the actual active and paused support and keeps the independent event clock authoritative', () => {
+  const event = new Event('Synthetic', new Date(0), new Date(12000), FileType.FIT);
+  const left = clockLeg(0, 12000, [8, 8, 12, 4, 8]), right = clockLeg(0, 12000, [8, 8, 12, 4, 8]);
+  left.setAllEvents([new DataStopEvent(2), new DataStartEvent(6)]);
+  right.setAllEvents([new DataStopEvent(4), new DataStartEvent(8)]);
+  event.addActivities([right, left]);
+  const owned = new DataTimerTime(0);
+  event.addStat(owned);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([0, 10, 12, 2, 10]);
+  expect(event.getTimer()).toBe(owned);
+  event.removeStat(DataTimerTime.type);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([10, 10, 12, 2, 10]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } }));
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON())]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(clockValues(candidate)).toEqual([10, 10, 12, 2, 10]);
+    expect(candidate.getActivities().map(activity => clockFields.map(type => activity.getStat(type)?.getValue()))).toEqual([[8, 8, 12, 4, 8], [8, 8, 12, 4, 8]]);
+  }
+
+  const before = event.toJSON();
+  expect(() => right.editAndRecalculate(() => {
+    right.setAllEvents([new DataStopEvent(2), new DataStartEvent(6)]);
+    throw new Error('cancel');
+  })).toThrow('cancel');
+  expect(event.toJSON()).toEqual(before);
+  right.editAndRecalculate(() => right.setAllEvents([new DataStopEvent(2), new DataStartEvent(6)]));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([8, 8, 12, 4, 8]);
+  event.removeActivity(right);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([8, 8, 12, 4, 8]);
+  event.addActivity(right);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([8, 8, 12, 4, 8]);
+});
+
+it('places each clock independently and retains disjoint reported contributions', () => {
+  const first = clockLeg(0, 12000, [8, 12, 12, 4, 3]), second = clockLeg(6000, 18000, [12, 12, 12, 0, 12]);
+  const event = new Event('Synthetic', new Date(0), new Date(18000), FileType.FIT);
+  event.addActivities([first, second]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([undefined, 18, 18, undefined, undefined]);
+  first.setTimer(new DataTimerTime(0));
+  first.setMovingTime(new DataMovingTime(0));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([12, 18, 18, undefined, 12]);
+  // Earlier legacy scalar values can contribute from a genuinely disjoint leg.
+  const other = clockLeg(30000, 40000, [3, 5, 10, 2, 1]);
+  event.addActivity(other);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([15, 23, 28, undefined, 13]);
+  expect(+event.endDate).toBe(40000);
+  expect(clockValues(first)).toEqual([0, 12, 12, 4, 0]);
+});
+
+it('covers every nested activity without changing which leg supplies recovery', () => {
+  const first = clockLeg(0, 28000, [28, 28, 28, 0, 28]), last = clockLeg(7000, 16000, [9, 9, 9, 0, 9]);
+  first.addStat(new DataRecoveryTime(30));
+  last.addStat(new DataRecoveryTime(7));
+  const event = new Event('Synthetic', new Date(7000), new Date(16000), FileType.FIT);
+  event.addActivities([last, first]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(+event.startDate).toBe(0);
+  expect(+event.endDate).toBe(28000);
+  expect(clockValues(event)).toEqual([28, 28, 28, 0, 28]);
+  expect(event.getLastActivity()).toBe(last);
+  expect(event.getStat(DataRecoveryTime.type)?.getValue()).toBe(7);
+});
+
+it.each([-1, 0, 1])('preserves fractional leg boundaries across a %s ns gap at a large Date origin', gap => {
+  const firstEnd = 20000000002, pieces = [[125001, firstEnd], [firstEnd + gap, 40000455999]];
+  const epoch = Date.UTC(2020, 0, 1, 23, 59, 50);
+  const event = new Event('Synthetic', new Date(epoch), new Date(epoch + 40000), FileType.FIT);
+  const duration = pieces.reduce((sum, [a, b]) => sum + b - a, 0) + Math.min(gap, 0);
+
+  for (const [a, b] of pieces.reverse()) {
+    const elapsed = (b - a) / 1e9;
+    const activity = clockLeg(epoch + Math.floor(a / 1e6), epoch + Math.floor(b / 1e6), [elapsed, elapsed, elapsed, 0, elapsed]);
+    setRecordingTimeline(activity, { originFractionMs: a % 1e6 / 1e6, start: 0, end: (b - a) / 1e6 });
+    event.addActivity(activity);
+  }
+
+  EventUtilities.reGenerateStatsForEvent(event);
+  const direct = ActivityUtilities.getSummaryStatsForActivities(event.getActivities());
+  const reopened = EventImporterJSON.getEventFromJSON(event.toJSON());
+  EventUtilities.reGenerateStatsForEvent(reopened);
+
+  for (const type of [DataTimerTime.type, DataDuration.type, DataElapsedTime.type, DataMovingTime.type]) {
+    expect(event.getStat(type)?.getValue()).toBeCloseTo(duration / 1e9, 12);
+    expect(reopened.getStat(type)?.getValue()).toBeCloseTo(duration / 1e9, 12);
+    expect(direct.find(stat => stat.getType() === type)?.getValue()).toBeCloseTo(duration / 1e9, 12);
+  }
+});
+
+it('does not place a retained generated clock on a pending changed activity window', () => {
+  const first = clockLeg(0, 10000, [10, 10, 10, 0, 10]);
+  const second = clockLeg(5000, 15000, [10, 10, 10, 0, 10]);
+
+  for (const stat of [new DataTimerTime(10), new DataDuration(10), new DataElapsedTime(10), new DataPause(0), new DataMovingTime(10)]) addGeneratedStat(first, stat);
+  first.recalculate();
+  const event = new Event('Synthetic', new Date(0), new Date(15000), FileType.FIT);
+  event.addActivities([first, second]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([15, 15, 15, 0, 15]);
+  const independent = new DataPause(0);
+  event.addStat(independent);
+  first.endDate.setTime(8000);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([undefined, undefined, undefined, 0, undefined]);
+  expect(event.getPause()).toBe(independent);
+  first.endDate.setTime(10000);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(clockValues(event)).toEqual([15, 15, 15, 0, 15]);
 });

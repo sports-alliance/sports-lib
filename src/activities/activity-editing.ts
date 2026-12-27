@@ -511,7 +511,7 @@ export function pendingAggregationSupport(activity: ActivityInterface) {
   const observations = !!(change?.clock || change?.duration || endpointsChanged);
   const points = !!(change?.clock || endpointsChanged || change?.duration && changedRecordingSupport(...change.duration).observationsChanged(recordingTimeline(activity), true));
 
-  return { mean: !!(change?.clock || change?.duration), normalized: !!(change?.clock || change?.duration || change?.power), heartRate: !!(change?.clock || change?.duration || change?.endpoints?.length), observations, points,
+  return { clock: !!change?.clock, mean: !!(change?.clock || change?.duration), normalized: !!(change?.clock || change?.duration || change?.power), heartRate: !!(change?.clock || change?.duration || change?.endpoints?.length), observations, points,
     priorTimer: change ? prior?.key : undefined, priorBounds: change ? prior?.bounds : undefined };
 }
 

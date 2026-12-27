@@ -20,7 +20,7 @@ function sameDecimal(left: ExactDecimal, right: ExactDecimal): boolean {
   return compareExactDecimals(left, right) === 0;
 }
 
-function decimalNumber(value: ExactDecimal): number {
+export function decimalNumber(value: ExactDecimal): number {
   return Number(`${value.coefficient}e${-value.scale}`);
 }
 

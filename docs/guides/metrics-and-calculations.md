@@ -239,11 +239,17 @@ review Help and the safe numeric projection. No package publication, production 
 
 ## Regenerated multisport timing
 
-`EventUtilities.reGenerateStatsForEvent` independently sums `Timer time` and `Elapsed time` when every leg supplies a
-finite nonnegative value for that clock. Zero is valid. A missing or invalid child value leaves a generated parent clock
-unavailable; wall-clock dates and other clocks are not substitutes. A generated multisport distance likewise requires an
-eligible finite nonnegative distance from every contributing leg. A supplied total retains its existing authority. Child
-timing and rests are unchanged.
+`EventUtilities.reGenerateStatsForEvent` combines each child clock independently. Disjoint recordings contribute their
+existing scalar totals. Intersecting recordings contribute the union of their located elapsed or active intervals, using
+precise relative native timestamps. A timer or moving total that agrees with the complete located active duration contributes
+those intervals, and a genuine empty contribution adds zero. Duration uses its established elapsed or active support. A
+known reconstructed or elapsed-derived generated clock uses its native associated boundaries, including fractional offsets.
+Pause time within an intersecting component measures its elapsed union minus its active union. A missing, contradictory or
+unlocated member makes the corresponding generated combined field unavailable. A neighboring representable scalar can
+agree with located timer duration without rounding the original interval boundaries. Literal gaps between disjoint activity
+windows do not become pause time. Event bounds cover the earliest start and latest end of all legs. A generated multisport
+distance likewise requires an eligible finite nonnegative distance from every contributing leg. Independently supplied event
+clocks and totals, including zero, retain authority.
 
 Event regeneration refreshes library-generated summaries and fills missing eligible siblings independently. Independently
 supplied event summaries, including zero and same-valued caller replacements, retain their authority. The same rule applies
@@ -1613,7 +1619,7 @@ SWOLF uses `Average Stroke Rate`; the naming change does not alter the calculati
 - Single-activity event: owns independent copies of activity statistics. Editing a held event statistic does not modify the activity, and editing a held activity statistic does not change event ownership. In-place edits to the event’s activity-type or device-name lists retain independent authority on later regeneration.
   - Single-child ordinary pace and its mile units remain eligible regardless of the recommended display type, except for transition legs. Grade-adjusted pace follows the activity conversion. Swimming pace requires swimming evidence, and generated units follow the authoritative event parent. Negative or nonfinite speed summaries remain stored when supplied, but cannot provide calculated pace or speed units. A withdrawn speed cannot participate in refreshed grade-adjusted pace. Event-only regeneration projects current child speed summaries into generated pace and unit fields without changing the child, while detached summaries and independent child or event pace fields retain their authority.
 - Multi-activity event:
-  - Sums duration, pause, distance, ascent, descent, energy; generated distance requires complete nonnegative leg totals.
+  - Combines each supported timing clock over intersecting leg intervals and sums disjoint contributions. Distance, ascent, descent and energy use their existing aggregation rules; generated distance requires complete nonnegative leg totals.
   - Sums HR and speed zone durations as before. For each of the seven power-zone durations, eligible non-transition legs must belong to one compatible sport family, with reported zero counted as a contribution and missing values left absent. For example, 600 seconds of cycling, 120 seconds of transition and 300 seconds of running in Zone 3 leave the combined generated power Zone 3 unavailable. Cycling and compatible mountain-biking contributions sum using their exact decimal durations before one numerical projection, excluding transitions. Independent event-level zone values retain their authority, including zero. Generic zone summation of arbitrary stat containers keeps its existing behavior.
   - Combines native power averages and rolling normalized power using retained measurement evidence.
   - Combines general heart rate across sport legs and transitions using unrounded guarded midpoint integrals and their actual supported duration. Valid reported summaries use an active timer estimate, or an elapsed-duration estimate when the timer is genuinely absent. If every eligible contribution consists of isolated native observations, their duplicate-resolved sums and counts are combined instead. Isolated observations supply extrema but no time weight when timed contributions exist. The mean is rounded to a whole bpm once, after combining all eligible contributions. An invalid or conflicting timer prevents a generated mean. Native calculation evidence retains these terms through stream selection, including exact decimal terms where the numeric projection loses precision. Independent child and event summaries retain authority over their own fields.

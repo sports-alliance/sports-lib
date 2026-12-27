@@ -22,6 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
+import { completeNonnegativeTotal, eventClockSummary } from './event-recording-timing';
 import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
@@ -1232,15 +1233,8 @@ export class ActivityUtilities {
     return movement;
   }
 
-  private static completeNonnegativeTotal(values: readonly unknown[]): number | undefined {
-    if (!values.length || !values.every((value): value is number => Number.isFinite(value) && Number(value) >= 0))
-      return undefined;
-    const total = values.reduce((sum, value) => sum + value, 0);
-
-    return Number.isFinite(total) ? total : undefined;
-  }
-
   /** Aggregates child summaries; distance and timer/elapsed/moving totals require finite nonnegative values on every leg.
+   * Intersecting leg clocks use established native interval unions, with independent eligibility per field.
    * Compatible non-overlapping native power and W/kg use supported measurement integrals; reported leg means
    * use valid timer estimates. Contradictory timing prevents a power mean. Native normalized power combines valid rolling-window evidence. Reported-only and mixed
    * normalized power use one value per leg. Absent watts do not contribute zeros.
@@ -1290,35 +1284,22 @@ export class ActivityUtilities {
       activity => !ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type)
     );
 
-    let duration = 0;
     let ascent = 0;
     let descent = 0;
     let energy = 0;
-    let pauseTime = 0;
 
-    // Sum Duration
-    const durations = activities.map(activity => activity.getDuration()?.getValue());
-    if (durations.every((value): value is number => typeof value === 'number' && Number.isFinite(value))) {
-      duration = durations.reduce((sum, value) => sum + value, 0);
-      stats.push(new DataDuration(duration));
-    }
+    const clocks = eventClockSummary(activities);
 
-    // Keep independent clocks independent: never substitute elapsed time or dates for a missing timer.
-    for (const TimeData of [DataTimerTime, DataElapsedTime]) {
-      const total = this.completeNonnegativeTotal(activities.map(activity => activity.getStat(TimeData.type)?.getValue()));
+    if (clocks.duration !== undefined) stats.push(new DataDuration(clocks.duration));
 
-      if (total !== undefined) stats.push(new TimeData(total));
-    }
+    if (clocks.timer !== undefined) stats.push(new DataTimerTime(clocks.timer));
 
-    // Sum pause time
-    const pauses = activities.map(activity => activity.getPause()?.getValue());
-    if (pauses.every((value): value is number => typeof value === 'number' && Number.isFinite(value))) {
-      pauseTime = pauses.reduce((sum, value) => sum + value, 0);
-      stats.push(new DataPause(pauseTime));
-    }
+    if (clocks.elapsed !== undefined) stats.push(new DataElapsedTime(clocks.elapsed));
+
+    if (clocks.pause !== undefined) stats.push(new DataPause(clocks.pause));
 
     // A missing leg distance cannot establish a total for the whole event.
-    const distance = this.completeNonnegativeTotal(activities.map(activity => activity.getDistance()?.getValue()));
+    const distance = completeNonnegativeTotal(activities.map(activity => activity.getDistance()?.getValue()));
 
     if (distance !== undefined) stats.push(new DataDistance(distance));
 
@@ -1394,12 +1375,7 @@ export class ActivityUtilities {
       stats.push(new DataVO2Max(maxVO2Max));
     }
 
-    // A partial sum is not a whole-workout moving time. Explicit stationary zero is valid.
-    const movingTimes = activities.map(activity => activity.getStat(DataMovingTime.type)?.getValue());
-    if (activities.length > 0 && movingTimes.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0) &&
-      activities.every(activity => Number.isFinite(activity.getDuration()?.getValue()))) {
-      stats.push(new DataMovingTime((movingTimes as number[]).reduce((sum, value) => sum + value, 0)));
-    }
+    if (clocks.moving !== undefined) stats.push(new DataMovingTime(clocks.moving));
 
     // Sum Total Grit
     let totalGrit = 0;

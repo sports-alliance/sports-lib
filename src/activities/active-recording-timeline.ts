@@ -10,8 +10,8 @@ import { activeObservation, clipMeasurementWindow } from '../events/utilities/na
 
 /** Active recording intervals on the native millisecond clock. Only located,
  * leg-owned timer events establish pauses; stream gaps and timer totals do not. */
-export function activeRecordingSegments(activity: ActivityInterface): RecordingWindow[] {
-  return timerSegments(activity.getAllEvents(), recordingTimeline(activity), false);
+export function activeRecordingSegments(activity: ActivityInterface, bounds: RecordingWindow = recordingTimeline(activity)): RecordingWindow[] {
+  return timerSegments(activity.getAllEvents(), bounds, false);
 }
 
 /** Located activity stops and retained source stops share one elapsed clock.

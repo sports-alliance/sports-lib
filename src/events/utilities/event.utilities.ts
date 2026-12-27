@@ -69,8 +69,8 @@ export class EventUtilities {
    * Regeneration model:
    * - Single-activity event: owns independent copies of current summary-eligible activity stats.
    * - Multi-activity event: recomputes event summary stats from activity stats, copies a positive recovery estimate
-   *   from the chronologically final activity, and aggregates power curves. Timer/elapsed totals are independently
-   *   available only when every activity supplies a finite nonnegative value for that clock.
+   *   from the chronologically final activity, and aggregates power curves. Intersecting leg clocks use the union
+   *   of their established native intervals. Each generated clock requires its own eligible child values.
    * - The resulting event summary is canonicalized for its contributing activity types. In particular, an
    *   all-Diving-group event omits terrain ascent/descent, altitude, and grade summaries; mixed events aggregate
    *   those summaries only from their non-diving activities.
@@ -96,7 +96,9 @@ export class EventUtilities {
     const activityTypes = activities.map(activity => activity.type);
     normalizeActivityMetricSemanticsForStats(event, activityTypes);
     event.startDate = event.getFirstActivity().startDate;
-    event.endDate = event.isMerge ? new Date(Math.max(...activities.map(activity => +activity.endDate))) : event.getLastActivity().endDate;
+    const terminal = activities.reduce((latest, activity) => activity.endDate > latest ? activity.endDate : latest, activities[0].endDate);
+
+    event.endDate = event.isMerge ? new Date(+terminal) : terminal;
 
     const refreshed = new Set<string>();
 

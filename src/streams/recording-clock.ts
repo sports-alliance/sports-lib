@@ -226,9 +226,8 @@ export function rawRebasedIntervalBounds(sample: Pick<NativeSample, 'time' | 'ev
   return { start: replayRecordingShifts(source.start, rebase.shifts), end: replayRecordingShifts(source.end, rebase.shifts) };
 }
 
-/** The next binary64 position in the requested direction, used only to
- * enclose an already established exact calculated support bound. */
-function adjacentRecordingNumber(value: number, increasing: boolean): number {
+/** The next binary64 position in the requested direction. */
+export function adjacentRecordingNumber(value: number, increasing: boolean): number {
   if (value === 0) return increasing ? Number.MIN_VALUE : -Number.MIN_VALUE;
   const number = new Float64Array([value]), bits = new BigUint64Array(number.buffer);
 

@@ -26,6 +26,34 @@ export function elapsedTimerPause(activity: ActivityInterface): number | undefin
   return elapsed !== undefined && timer !== undefined && Number.isFinite(elapsed) && Number.isFinite(timer) ? Math.max(0, shiftRecordingTime(elapsed, -timer)) : undefined;
 }
 
+/** Resolve a generated pause from its current source. A held reconstruction
+ * retains its applied value only while the located clock remains current. */
+export function generatedActivityPause(activity: ActivityInterface, pending?: { clock: boolean; mean: boolean }, reconstructed?: number): number | undefined {
+  if (reconstructed !== undefined) {
+    const clock = recordingTimeline(activity);
+    const elapsed = secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start));
+
+    return Math.max(0, shiftRecordingTime(elapsed, -reconstructed));
+  }
+
+  if (pending && hasResolvedTimingReconstruction(activity)) return pending.mean ? undefined : activity.getPause()?.getValue();
+  const source = elapsedTimerPause(activity);
+
+  if (source !== undefined) return pending?.clock && (isGeneratedStat(activity, DataElapsedTime.type) || isGeneratedStat(activity, DataTimerTime.type)) ? undefined : source;
+
+  // Regeneration will establish the missing timer before it decides the
+  // elapsed/timer pause. Until then the applied pause and movement fallback
+  // cannot settle that pair.
+  if (pending && !activity.getStat(DataTimerTime.type) && Number.isFinite(activity.getStat<number>(DataElapsedTime.type)?.getValue())) return;
+
+  const moving = activity.getStat<number>(DataMovingTime.type)?.getValue();
+
+  if (pending?.mean && (isGeneratedStat(activity, DataMovingTime.type) || pending.clock && !!moving && isGeneratedStat(activity, DataDuration.type))) return;
+  const duration = activity.getDuration()?.getValue();
+
+  return !moving ? 0 : duration === undefined ? undefined : Math.round(Math.max(duration - moving, 0) * 100) / 100;
+}
+
 /** Independent former-window timing summary retained by legacy cropping. */
 export interface LegacyTimingValue { readonly type: string; readonly value: number }
 

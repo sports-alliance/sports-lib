@@ -444,6 +444,62 @@ it.each(['generated', 'leg', 'event'] as const)('uses the current independent el
   }
 });
 
+it.each(['duration', 'moving', 'elapsed', 'timer'] as const)('refreshes a generated fallback pause when %s changes', change => {
+  for (const multi of [false, true]) {
+    for (const moving of [0, 1.5, 2.127]) {
+      const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+      activity.addStat(new DataTimerTime(4));
+      activity.addStat(new DataDuration(4));
+      activity.addStat(new DataMovingTime(change === 'moving' ? 1 : moving));
+      activity.addStream(Stream.fromSamples('Temperature', [{ time: 0, value: 15 }]));
+      const pair = change === 'elapsed' || change === 'timer';
+
+      if (pair) activity.addStat(new DataElapsedTime(5));
+      activity.recalculate();
+      const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+      event.addActivities(multi ? [movementLeg(8000), activity] : [activity]);
+      EventUtilities.reGenerateStatsForEvent(event);
+      const initial = pair ? 1 : change === 'moving' ? 3 : moving === 0 ? 0 : moving === 1.5 ? 2.5 : 1.87;
+      expect(event.getStat(DataPause.type)?.getValue()).toBe(initial);
+
+      if (change === 'moving') activity.addStat(new DataMovingTime(moving));
+      else {
+        activity.endDate = new Date(6000);
+        activity.addStat(new DataDuration(6));
+      }
+
+      if (change === 'elapsed') activity.removeStat(DataElapsedTime.type);
+
+      if (change === 'timer') {
+        activity.addStat(new DataElapsedTime(6));
+        activity.removeStat(DataTimerTime.type);
+      }
+
+      const fallback = moving === 0 ? 0 : moving === 1.5 ? (change === 'moving' ? 2.5 : 4.5) : change === 'moving' ? 1.87 : 3.87;
+
+      for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()), EventImporterJSON.getEventFromJSON(event.toJSON(), selection)]) {
+        const child = candidate.getActivities()[0], before = child.toJSON();
+        EventUtilities.reGenerateStatsForEvent(candidate);
+        expect(candidate.getStat(DataPause.type)?.getValue()).toBe(change === 'timer' ? undefined : fallback);
+        expect(child.toJSON()).toEqual(before);
+      }
+
+      activity.recalculate();
+      EventUtilities.reGenerateStatsForEvent(event);
+      const applied = change === 'timer' ? 0 : fallback;
+      expect(activity.getStat(DataPause.type)?.getValue()).toBe(applied);
+      expect(event.getStat(DataPause.type)?.getValue()).toBe(applied);
+      activity.addStat(new DataPause(0));
+      activity.addStat(new DataDuration(3));
+      activity.recalculate();
+      EventUtilities.reGenerateStatsForEvent(event);
+      expect(activity.getStat(DataPause.type)?.getValue()).toBe(0);
+      expect(isGeneratedStat(activity, DataPause.type)).toBe(false);
+      expect(event.getStat(DataPause.type)?.getValue()).toBe(0);
+    }
+  }
+});
+
 it.each([[DataDistance, DataDistanceMiles], [DataGNSSDistance, DataGNSSDistanceMiles]] as const)('refreshes an existing generated %p unit from the authoritative leg or event parent', (Parent, Unit) => {
   for (const owner of ['leg', 'event'] as const) {
     const activity = movementLeg(0), event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);

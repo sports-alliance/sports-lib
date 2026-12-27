@@ -16,7 +16,7 @@ import { DataTimerTime } from '../../data/data.timer-time';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { addExact, adjacentRecordingNumber, compareExactDecimals, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
 import { decimalNumber } from './aggregation-integrals';
-import { defaultTimerSeconds, elapsedDateStatTypes, elapsedTimerPause, hasResolvedTimingReconstruction, timingReconstructionToJSON } from './tss/scoring-duration';
+import { defaultTimerSeconds, elapsedDateStatTypes, generatedActivityPause, hasResolvedTimingReconstruction, timingReconstructionToJSON } from './tss/scoring-duration';
 import { fileActiveDuration } from './tss/tss-evaluation';
 
 interface ExactWindow { start: ExactDecimal; end: ExactDecimal }
@@ -167,16 +167,8 @@ export function eventPauseSeconds(activity: ActivityInterface, readPending: Read
   const stored = activity.getPause()?.getValue();
 
   if (!isGeneratedStat(activity, DataPause.type)) return stored;
-  const support = readPending(activity);
 
-  if (hasResolvedTimingReconstruction(activity)) return support.mean ? undefined : stored;
-  const source = elapsedTimerPause(activity);
-
-  if (source !== undefined) return support.clock && (isGeneratedStat(activity, DataElapsedTime.type) || isGeneratedStat(activity, DataTimerTime.type)) ? undefined : source;
-
-  if (support.mean && (isGeneratedStat(activity, DataMovingTime.type) || support.clock && !!activity.getStat<number>(DataMovingTime.type)?.getValue() && isGeneratedStat(activity, DataDuration.type))) return;
-
-  return stored;
+  return generatedActivityPause(activity, readPending(activity));
 }
 
 type PendingEventWindow = ReturnType<typeof pendingEventRecordingWindow>;

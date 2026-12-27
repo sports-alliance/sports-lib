@@ -28,7 +28,7 @@ import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude,
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
-import { defaultTimerSeconds, elapsedTimerPause, hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming, type ScoringDuration } from './tss/scoring-duration';
+import { defaultTimerSeconds, generatedActivityPause, hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming, type ScoringDuration } from './tss/scoring-duration';
 import { completeScoringCoverage, meetsCoverageRequirement } from './tss/coverage-comparison';
 import { activeRecordingDurationMs, activeRecordingSegments, inheritedTimerStops } from '../../activities/active-recording-timeline';
 import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
@@ -3697,7 +3697,6 @@ export class ActivityUtilities {
     }
 
     // Preserve recorded moving time; use complete nonoverlapping source laps or observed speed intervals.
-    const previousMoving = activity.getStat<number>(DataMovingTime.type)?.getValue();
     const timerTime = movingTimeLimit(activity);
     const refreshedLaps = refreshAttachedLapMovingTime(activity);
     const retainedMoving = activity.getStat<number>(DataMovingTime.type)?.getValue();
@@ -3720,18 +3719,7 @@ export class ActivityUtilities {
       }
     }
 
-    // Generated pause time continues to follow the current independent clock.
-    const sourcePause = elapsedTimerPause(activity);
-    const clock = recordingTimeline(activity);
-    const reconstructedPause = reconstructed === undefined ? undefined : shiftRecordingTime(secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start)), -reconstructed);
-    const exactPause = reconstructedPause ?? sourcePause;
-    const moving = activity.getStat<number>(DataMovingTime.type)?.getValue();
-
-    if (exactPause !== undefined) this.refreshGeneratedPause(activity, Math.max(exactPause, 0));
-    else if (!activity.getStat(DataPause.type) || previousMoving !== moving) {
-      const pause = moving ? durationStat.getValue() - moving : 0;
-      this.refreshGeneratedPause(activity, this.round(Math.max(pause, 0), 2));
-    }
+    this.refreshGeneratedPause(activity, generatedActivityPause(activity, undefined, reconstructed));
   }
 }
 

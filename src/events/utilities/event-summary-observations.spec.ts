@@ -3,6 +3,9 @@ import { ActivityParsingOptions } from '../../activities/activity-parsing-option
 import { ActivityTypes } from '../../activities/activity.types';
 import { Creator } from '../../creators/creator';
 import { DataAirPowerAvg } from '../../data/data.air-power-avg';
+import { DataAltitudeAvg } from '../../data/data.altitude-avg';
+import { DataAltitudeMin } from '../../data/data.altitude-min';
+import { DataAltitudeMax } from '../../data/data.altitude-max';
 import { DataAirPowerMin } from '../../data/data.air-power-min';
 import { DataAirPowerMax } from '../../data/data.air-power-max';
 import { DataEffortPaceAvg, DataEffortPaceAvgMinutesPerMile } from '../../data/data.effort-pace-avg';
@@ -283,6 +286,80 @@ it.each([1, 2])('validates retained overlap against available original duplicate
   }
 });
 
+const tinyHeight = 2 ** -1020;
+
+it.each([
+  { name: 'one detached decimal', readings: [0.1, 0.2, 0.3], omitted: [0.3], offset: 3000, total: 0.9, edit: 1 },
+  { name: 'one detached integer', readings: [1, 2, 3], omitted: [4], offset: 0, total: 10, edit: 1 },
+  { name: 'rounded detached sum', readings: [0.1, 0.2, 0.3], omitted: [0.2, 0.4], offset: 3000, total: 1.2, edit: 5 },
+  { name: 'signed values', readings: [0.1, 0.2, 0.3], omitted: [-0.1, -0.3], offset: 0, total: 0.2, edit: 5 },
+  { name: 'small values', readings: [tinyHeight, 2 * tinyHeight, 3 * tinyHeight], omitted: [2 * tinyHeight, 4 * tinyHeight], offset: 3000, total: 12 * tinyHeight, edit: 1 },
+  { name: 'cancellation', readings: [0.1, 0.2, 0.3], omitted: [1e16, 0.4, -1e16], offset: 3000, total: 1, edit: 1e6 },
+  { name: 'independent extrema', readings: [0.1, 0.2, 0.3], omitted: [1e16, 0.4, -1e16], offset: 3000, total: 1, edit: undefined }
+])('preserves and validates the actual maximum possible union with $name', ({ name, readings: [a, b, c], omitted, offset, total, edit }) => {
+  const options = new ActivityParsingOptions({ streams: { smooth: { altitudeSmooth: false } } });
+
+  const height = (start: number, type: string, points: { time: number; value: number }[]) => {
+    const activity = new Activity(new Date(start), new Date(start + 6000), ActivityTypes.Running, new Creator('Synthetic'), options);
+    activity.addStat(new DataTimerTime(6));
+    activity.addStream(Stream.fromSamples(type, points));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const first = height(0, 'Altitude', [{ time: 500, value: a }, { time: 1100, value: b }]);
+  const second = height(0, 'Altitude', [{ time: 500, value: a }, { time: 2200, value: c }]);
+  const third = height(offset, 'Altitude Smooth', omitted.map((value, index) => ({ time: 3400 - offset + index * 610, value })));
+  const independent = name === 'independent extrema';
+
+  if (independent) {
+    third.addStat(new DataAltitudeMin(0));
+    third.addStat(new DataAltitudeMax(0));
+  }
+
+  const denominator = 3 + omitted.length, mean = total / denominator;
+  const original = eventFor([first, second, third]);
+  const selected = EventImporterJSON.getEventFromJSON(original.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Altitude'] } }));
+  const json = selected.toJSON();
+
+  expect(original.getStat(DataAltitudeAvg.type)?.getValue()).toBe(mean);
+  expect(json.observationOverlaps?.find(proof => proof.family === DataAltitudeAvg.type)?.result).toEqual({ numerator: total, denominator });
+
+  for (const event of [selected, EventImporterJSON.getEventFromJSON(json), EventImporterJSON.getEventFromJSON(json, selection)]) {
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataAltitudeAvg.type)?.getValue()).toBe(mean);
+    expect(EventImporterJSON.getEventFromJSON(event.toJSON()).getStat(DataAltitudeAvg.type)?.getValue()).toBe(mean);
+
+    if (independent) for (const type of [DataAltitudeMin.type, DataAltitudeMax.type]) {
+      const child = event.getActivities().find(activity => +activity.startDate === offset)!;
+      expect(child.getStat(type)?.getValue()).toBe(0);
+      expect(isGeneratedStat(child, type)).toBe(false);
+    }
+  }
+
+  if (edit !== undefined) {
+    const impossible = { ...json, observationOverlaps: json.observationOverlaps!.map(proof => ({ ...proof, result: { numerator: total + edit, denominator } })) };
+
+    expect(() => EventImporterJSON.getEventFromJSON(impossible)).toThrow('Invalid native observation overlap evidence');
+  }
+
+  if (name === 'cancellation') {
+    const child = selected.getActivities().find(activity => +activity.startDate === offset)!;
+    child.getStat<number>(DataAltitudeMin.type)!.setValue(0);
+    child.removeStat(DataAltitudeMax.type);
+    const reopened = EventImporterJSON.getEventFromJSON(selected.toJSON());
+
+    EventUtilities.reGenerateStatsForEvent(reopened);
+    expect(reopened.getStat(DataAltitudeAvg.type)?.getValue()).toBe(mean);
+    const edited = reopened.getActivities().find(activity => +activity.startDate === offset)!;
+
+    expect(edited.getStat(DataAltitudeMin.type)?.getValue()).toBe(0);
+    expect(isGeneratedStat(edited, DataAltitudeMin.type)).toBe(false);
+    expect(edited.getStat(DataAltitudeMax.type)).toBeUndefined();
+  }
+});
+
 it('preserves a valid larger coincident multiset when only its originals were omitted', () => {
   const first = leg(0), second = leg(0), third = leg(0);
 
@@ -333,19 +410,29 @@ it('rejects a complete reduction of distinct aligned multisets and reads legitim
   expect(unequal.observationOverlaps?.[0].result).toEqual({ numerator: 16, denominator: 4 });
   expect(() => EventImporterJSON.getEventFromJSON(reduced)).toThrow('Invalid native observation overlap evidence');
 
-  const identical = make([1, 3], [1, 3]);
-  const selected = EventImporterJSON.getEventFromJSON(identical.event.toJSON(), selection).toJSON();
+  const historical = (recording: ReturnType<typeof make>) => {
+    const selected = EventImporterJSON.getEventFromJSON(recording.event.toJSON(), selection).toJSON();
 
-  const legacy = { ...selected, observationOverlaps: selected.observationOverlaps!.map(item => ({ ...item, reconciledFingerprint: undefined, members: item.members.map(member => {
-    const hash = new CapacityFingerprint();
+    return { ...selected, observationOverlaps: selected.observationOverlaps!.map(item => ({ ...item, reconciledFingerprint: undefined, members: item.members.map(member => {
+      const hash = new CapacityFingerprint();
 
-    for (const point of identical.points[member.activity]) {
-      hash.add('time', point.time);
-      hash.add('value', point.value);
-    }
+      for (const point of recording.points[member.activity]) {
+        hash.add('time', point.time);
+        hash.add('value', point.value);
+      }
 
-    return { ...member, fingerprint: hash.digest('observations-v1') };
-  }) })) };
+      return { ...member, fingerprint: hash.digest('observations-v1') };
+    }) })) };
+  };
+
+  const legacy = historical(make([1, 3], [1, 3]));
+  const legacyDistinct = historical(make([1, 3], [1, 5], 1000));
+
+  for (const numerator of [4, 6]) {
+    const tampered = { ...legacyDistinct, observationOverlaps: legacyDistinct.observationOverlaps.map(proof => ({ ...proof, result: { numerator, denominator: 2 } })) };
+
+    expect(() => EventImporterJSON.getEventFromJSON(tampered)).toThrow('Invalid native observation overlap evidence');
+  }
 
   const restored = EventImporterJSON.getEventFromJSON(legacy, selection);
 

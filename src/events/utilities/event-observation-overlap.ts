@@ -1,7 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { activityEventParents } from '../../activities/activity-editing';
 import { journalWeakMap, sharedWeakMap } from '../../streams/recording-edits';
-import { addExact, compareExactDecimals, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
+import { addExact, adjacentRecordingNumber, compareExactDecimals, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
 import { requireJSONArray, requireJSONIndex, requireJSONRecord } from '../../streams/recording-json';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import type { EventInterface } from '../event.interface';
@@ -23,6 +23,7 @@ export interface EventObservationMember {
   legacyFingerprint?: string;
   points?: readonly { time: number; value: number }[];
   observedBounds?: RecordingWindow;
+  magnitude?: number;
 }
 
 interface ObservationAssociation {
@@ -224,7 +225,49 @@ interface ObservationResolution {
   result: Integral | null | undefined;
   minimum: number;
   maximum: number;
+  maximumResult?: Integral | null;
+  maximumError: number;
   fingerprint?: string;
+}
+
+/** Outward rounding keeps the calculation of an error bound conservative. */
+function outward(value: number, increasing = true): number {
+  return Number.isFinite(value) ? adjacentRecordingNumber(value, increasing) : value;
+}
+
+/** The binary64 summation bound gamma(n) times the absolute sum also
+ * conservatively bounds Neumaier's compensated sum for finite inputs. */
+function sumError(count: number, absoluteSum: number): number {
+  if (count < 2 || absoluteSum === 0) return 0;
+  const roundoff = count * (Number.EPSILON / 2);
+
+  if (!Number.isFinite(absoluteSum) || roundoff >= 0.25) return Infinity;
+
+  return outward(outward(outward(roundoff * absoluteSum) + count * Number.MIN_VALUE) / (1 - roundoff));
+}
+
+/** A complete reconciliation adds individual observations. With omitted
+ * groups only their already rounded sums remain. Bound their projection,
+ * regrouping and the final original sum separately. If no generated bound
+ * exists for a detached group's magnitudes, its roundoff is unknowable. */
+function regroupingError(count: number, magnitude: number, integers: boolean, missing: readonly EventObservationMember[]): number {
+  let maximum = magnitude;
+
+  for (const member of missing) {
+    const singleton = member.integral.denominator === 1;
+    const bound = singleton ? Math.abs(member.integral.numerator) : member.magnitude;
+
+    if (bound === undefined) return Infinity;
+    maximum = Math.max(maximum, bound);
+    integers &&= singleton && Number.isSafeInteger(member.integral.numerator);
+  }
+
+  if (maximum === 0 || integers && Number.isSafeInteger(count * maximum)) return 0;
+  const absoluteSum = outward(count * maximum);
+  const projectionError = sumError(count, absoluteSum);
+  const groupingError = sumError(missing.length + 1, outward(absoluteSum + projectionError));
+
+  return outward(outward(2 * projectionError) + groupingError);
 }
 
 function reconcile(component: EventObservationComponent, fingerprint = false): ObservationResolution {
@@ -258,7 +301,7 @@ function reconcile(component: EventObservationComponent, fingerprint = false): O
   const hash = fingerprint && !missing.length ? new CapacityFingerprint() : undefined;
   const offset = component.offsets[0];
   const epoch = hash && addExact(component.members[0].origin, { coefficient: -offset.coefficient, scale: offset.scale });
-  let count = 0, requiredWitnesses = 0, confirmedConflict = false;
+  let count = 0, requiredWitnesses = 0, confirmedConflict = false, magnitude = 0, integers = true;
 
   for (let first = 0; first < placed.length;) {
     const time = placed[first].time, byLeg = new Map<number, number[]>();
@@ -280,6 +323,12 @@ function reconcile(component: EventObservationComponent, fingerprint = false): O
 
       for (const value of largest) {
         sum.add(value);
+
+        if (missing.length) {
+          magnitude = Math.max(magnitude, Math.abs(value));
+          integers &&= Number.isSafeInteger(value);
+        }
+
         hash?.add('time', position);
         hash?.add('value', value);
       }
@@ -298,10 +347,10 @@ function reconcile(component: EventObservationComponent, fingerprint = false): O
     first = end;
   }
 
-  const missingIntegrals = component.members.flatMap(member => member.points ? [] : [member.integral]);
+  const omitted = component.members.filter(member => !member.points), missingIntegrals = omitted.map(member => member.integral);
   const minimum = component.members.reduce((largest, member) => Math.max(largest, member.integral.denominator), count);
   const maximum = missingIntegrals.reduce((total, item) => total + item.denominator, count - requiredWitnesses);
-  let maximumResult: Integral | null | undefined;
+  let maximumResult: Integral | null | undefined, maximumError = 0;
 
   if (!requiredWitnesses) {
     if (count === placed.length) maximumResult = combineIntegrals(component.members.map(member => member.integral));
@@ -310,11 +359,24 @@ function reconcile(component: EventObservationComponent, fingerprint = false): O
       const reconciled = covering?.integral ?? (count && Number.isFinite(sum.value) ? { numerator: sum.value, denominator: count } : null);
 
       maximumResult = reconciled && combineIntegrals([reconciled, ...missingIntegrals]);
+
+      if (omitted.length) maximumError = regroupingError(maximum, magnitude, integers, omitted);
     }
   }
 
-  return { result: confirmedConflict ? null : ambiguous ? undefined : maximumResult, minimum, maximum,
+  return { result: confirmedConflict ? null : ambiguous ? undefined : maximumResult, minimum, maximum, maximumResult, maximumError,
     ...(hash && maximumResult && { fingerprint: hash.digest('observations-v2') }) };
+}
+
+function agreesWithMaximum(resolution: ObservationResolution, result: Integral): boolean {
+  const { maximumResult, maximumError } = resolution;
+
+  if (!maximumResult || result.denominator !== resolution.maximum) return false;
+
+  if (maximumError === 0) return sameIntegral(maximumResult, result);
+  const lower = outward(maximumResult.numerator - maximumError, false), upper = outward(maximumResult.numerator + maximumError);
+
+  return result.numerator >= lower && result.numerator <= upper;
 }
 
 function matching(component: EventObservationComponent, proof: StoredOverlap): boolean {
@@ -379,7 +441,8 @@ export function reconcileObservationContributions<T extends { activity: Activity
   const result: Integral[] = [];
 
   for (const component of components) {
-    const live = reconcile(component).result, integral = live === undefined ? component.proof?.result : live;
+    const resolution = reconcile(component), live = resolution.result, saved = component.proof?.result;
+    const integral = live === undefined || live && saved && agreesWithMaximum(resolution, saved) ? saved : live;
 
     if (!integral) return null;
 
@@ -520,16 +583,18 @@ function validateOverlapResult(component: EventObservationComponent, proof: Stor
     requireJSONRecord(result);
     const count = result.denominator;
     const covering = component.members.filter(member => member.integral.denominator === count);
-    const total = component.members.reduce((sum, member) => sum + member.integral.denominator, 0);
-    const combined = count === total ? combineIntegrals(component.members.map(member => member.integral)) : undefined;
 
+    // One or two observations have an order-independent original sum. For
+    // longer covering multisets aligned fingerprints establish identity even
+    // when different original summation orders changed the last bit.
     if (!Number.isFinite(result.numerator) || !Number.isSafeInteger(count) || count < resolution.minimum || count > resolution.maximum || result.exact !== undefined ||
-      count === total && (!combined || !sameIntegral(combined, result)) ||
-      covering.length && (!covering.some(member => sameIntegral(member.integral, result)) || !coveringFingerprintsAgree(component, proof, count)))
+      count === resolution.maximum && resolution.maximumResult !== undefined && !agreesWithMaximum(resolution, result) ||
+      covering.length && (!covering.some(member => sameIntegral(member.integral, result)) ||
+        count <= 2 && covering.some(member => !sameIntegral(member.integral, result)) || !coveringFingerprintsAgree(component, proof, count)))
       throw new RangeError('Invalid native observation overlap evidence');
   }
 
-  if (live !== undefined && (live === null || result === null ? live !== result : !sameIntegral(live, result))) throw new RangeError('Invalid native observation overlap evidence');
+  if (live !== undefined && (live === null || result === null ? live !== result : !agreesWithMaximum(resolution, result))) throw new RangeError('Invalid native observation overlap evidence');
 }
 
 /** Validate incoming associations against the actual contributor objects and

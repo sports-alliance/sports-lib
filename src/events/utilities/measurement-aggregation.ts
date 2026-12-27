@@ -614,6 +614,15 @@ function altitudeFamily(): MeasurementFamily {
   } };
 }
 
+/** Use only the extrema generated for the same eligible observation family.
+ * Independent extrema cannot constrain a detached measurement's roundoff. */
+function observationMagnitude(activity: ActivityInterface, policy: SummaryPolicy): number | undefined {
+  if (!policy.min || !policy.max || policy.min.isValueValid !== policy.avg?.isValueValid || policy.max.isValueValid !== policy.avg?.isValueValid) return;
+  const minimum = measurementField(activity, policy.min.target.type), maximum = measurementField(activity, policy.max.target.type);
+
+  if (minimum?.generated && maximum?.generated && minimum.value <= maximum.value) return Math.max(Math.abs(minimum.value), Math.abs(maximum.value));
+}
+
 /** Recover the same eligible observations that established an owned count. A
  * detached altitude profile has no substitute in another attached height stream. */
 function observationMember(policy: MeasurementFamily, item: CountedMeasurement): EventObservationMember {
@@ -674,7 +683,9 @@ function observationMember(policy: MeasurementFamily, item: CountedMeasurement):
     }
   }
 
-  return { activity, integral, owner: activity.getStat(field.source) || undefined, origin, recording: bounds, observedBounds, basis: hash.digest('observation-basis-v1'),
+  const magnitude = !known && integral.denominator > 1 ? observationMagnitude(activity, policy.observationPolicy ?? ALTITUDE_SUMMARY_POLICY) : undefined;
+
+  return { activity, integral, owner: activity.getStat(field.source) || undefined, origin, recording: bounds, observedBounds, magnitude, basis: hash.digest('observation-basis-v1'),
     support: [...coverage, ...endpoints.map(time => ({ start: time, end: time }))],
     ...(known && { points, ...observationFingerprints(points, origin) }) };
 }

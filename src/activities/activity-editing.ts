@@ -62,7 +62,7 @@ import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/
 import { refreshGeneratedElapsedTiming, refreshReconstructedTiming, resolvedScoringTiming, sameScoringDuration, TIMING_STAT_TYPES, type ScoringDuration } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod, type TrainingStressScoreMethodType } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
-import { calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, retireCalculationAggregations, storeGeneratedAggregation, storeConfirmedPaceExclusions, gradeMeanRecording, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { hasUnresolvedAltitudeSource, calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, retireCalculationAggregations, storeGeneratedAggregation, storeConfirmedPaceExclusions, gradeMeanRecording, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
@@ -806,8 +806,17 @@ export function requirePendingPowerBalanceInputs(activity: ActivityInterface): v
 /** Reproducing an altitude profile requires its retained summary source. */
 export function unavailableAltitudeSummarySource(activity: ActivityInterface): string | undefined {
   const source = states.get(activity)?.altitudeSummarySource;
+  const attached = new Set(activity.getAllStreams().map(stream => stream.type));
 
-  return source && missingAltitudeSummarySource(source, new Set(activity.getAllStreams().map(stream => stream.type)));
+  return missingAltitudeSummarySource(source, attached) ?? (unresolvedAltitudeProfile(activity, attached) ? DataAltitudeSmooth.type : undefined);
+}
+
+function unresolvedAltitudeProfile(activity: ActivityInterface, attached: ReadonlySet<string>): boolean {
+  return hasUnresolvedAltitudeSource(activity) && (!attached.has(DataAltitudeSmooth.type) || isGeneratedActivityStream(activity, DataAltitudeSmooth.type));
+}
+
+export function currentAltitudeSummarySource(activity: ActivityInterface): AltitudeSummarySource | undefined {
+  return states.get(activity)?.altitudeSummarySource;
 }
 
 export function recordAltitudeSummarySource(activity: ActivityInterface, source?: AltitudeSummarySource): void {
@@ -1351,7 +1360,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const omittedRates = cleared ? [] : priorOmittedRates.filter(type => !attached.has(type));
   const summaryChanges = cleared && priorOmittedRates.length ? new Set([...sourceChanges, ...priorOmittedRates]) : sourceChanges;
   const gradeSource = currentGradeSummarySource(activity);
-  const detachedSummaries = detachedNativeSummaries(activity, attached, summaryChanges, owner.altitudeSummarySource, balance.source, strokeMeanSource, undefined, gradeSource);
+  const unresolvedAltitude = unresolvedAltitudeProfile(activity, attached) && !(sourceChanges.has(DataAltitude.type) && !attached.has(DataAltitude.type));
+  const detachedSummaries = detachedNativeSummaries(activity, attached, summaryChanges, owner.altitudeSummarySource, balance.source, strokeMeanSource, undefined, gradeSource, unresolvedAltitude);
 
   if (gradeSummarySourceChanged(gradeSource, attached, sourceChanges)) owner.gradeSummarySource = undefined;
 
@@ -1413,6 +1423,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
         if (support && !boundaryChanged && !(isOrdinaryObservationSummarySource(source) ? support.observationsChanged(bounds, includesEnd) :
           support.sections.some(section => section.start < bounds.end && section.end > bounds.start))) continue;
 
+        if (unresolvedAltitude && source === DataAltitudeSmooth.type && attached.has(DataAltitude.type)) continue;
+
         if (source === DataGrade.type || source === DataGradeSmooth.type) {
           const retainedGrade = attached.has(DataGrade.type) || attached.has(DataGradeSmooth.type);
 
@@ -1434,6 +1446,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
   if ((!timingChanged || altitudeInputEdited) && owner.altitudeSummarySource) {
     for (const fields of detachedSummaries.values()) for (const [type, source] of fields) {
+      if (unresolvedAltitude && source === DataAltitudeSmooth.type && attached.has(DataAltitude.type)) continue;
+
       if (altitudeSummaryTargets.includes(type) && affected.types.has(type)) throw new RangeError(`Changing altitude support requires the original ${source} recording`);
     }
   }
@@ -1542,8 +1556,19 @@ function invalidateObservedSummaryEndpoints(activity: ActivityInterface, points:
   const dependencies = nativePointSummaryDependencies(activity, points, changed, prior?.altitudeSummarySource, prior?.generatedStreams.has(DataAltitudeSmooth.type), balance.source, active);
   const available = new Set(activity.getAllStreams().map(stream => stream.type));
 
-  for (const fields of dependencies.values()) for (const source of fields.values()) {
-    if (!available.has(source)) throw new RangeError(`Changing native summary support requires the original ${nativeSummarySourceName(source)} recording`);
+  const unresolvedAltitude = unresolvedAltitudeProfile(activity, available) && available.has(DataAltitude.type) && !missingAltitudeSummarySource(prior?.altitudeSummarySource, available);
+
+  for (const [target, fields] of dependencies) {
+    for (const [type, source] of fields) {
+      if (unresolvedAltitude && altitudeSummaryTargets.includes(type)) {
+        fields.delete(type);
+        continue;
+      }
+
+      if (!available.has(source)) throw new RangeError(`Changing native summary support requires the original ${nativeSummarySourceName(source)} recording`);
+    }
+
+    if (!fields.size) dependencies.delete(target);
   }
 
   if (!dependencies.size) return;
@@ -2343,7 +2368,7 @@ function prepareChangedLapSummaries(activity: ActivityInterface, owner: Activity
   if (!changedRows.length) return;
   const changes = new Set([DataTimerTime.type]), affected = affectedStreamAndStatTypes(changes);
   const attached = new Set(activity.getAllStreams().map(stream => stream.type));
-  const detached = detachedNativeSummaries(activity, attached, changes, owner.altitudeSummarySource, owner.powerBalanceSource, strokeMeanRecording(activity), changedRows, currentGradeSummarySource(activity));
+  const detached = detachedNativeSummaries(activity, attached, changes, owner.altitudeSummarySource, owner.powerBalanceSource, strokeMeanRecording(activity), changedRows, currentGradeSummarySource(activity), unresolvedAltitudeProfile(activity, attached));
   const movement = movementSourceDecisions(activity, owner, { attached }).families;
 
   const invalidateRows = () => {
@@ -2537,7 +2562,7 @@ export interface ActivityCalculationStateJSON {
   /** Preferred recording of retained generated grade fields when the mean proof cannot carry it. */
   gradeSummarySource?: string | null;
   /** Independent smooth heights or original path used for generated altitude summaries. */
-  altitudeSummarySource?: 'counter' | 'coordinates' | 'supplied-smooth';
+  altitudeSummarySource?: 'counter' | 'coordinates' | 'supplied-smooth' | 'generated-smooth';
   /** Original percentage recording used for the retained generated balance summaries. */
   powerBalanceSource?: string;
   /** Competing original percentage recording omitted by selection. */
@@ -2805,14 +2830,19 @@ function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalc
  * already detached historical recording cannot recover a missing association. */
 function historicalAltitudeSummarySource(activity: ActivityInterface, json: ActivityCalculationStateJSON,
   streams?: readonly StreamJSONInterface[]): AltitudeSummarySource | undefined {
-  if (json.stale || !streams || !hasGeneratedAltitudeSummary(activity)) return undefined;
+  if (!streams || !hasGeneratedAltitudeSummary(activity)) return undefined;
+  const inputs = [DataAltitude.type, DataAltitudeSmooth.type, ...altitudeSummarySourceInputs('counter'), ...altitudeSummarySourceInputs('coordinates')];
+
+  if (json.stale && (json.changed.some(type => inputs.includes(type)) || !json.changed.length && !json.pendingTimerSupport)) return undefined;
   const types = new Set(streams.flatMap(stream => stream.role === undefined ? [stream.type] : []));
 
   if (!types.has(DataAltitudeSmooth.type)) return undefined;
 
   if (!json.generatedStreams.includes(DataAltitudeSmooth.type)) return 'supplied-smooth';
 
-  if (!types.has(DataAltitude.type)) return undefined;
+  const scope = activity.parseOptions.streams.includeTypes;
+
+  if (!types.has(DataAltitude.type) || scope?.length && inputs.some(type => !scope.includes(type))) return undefined;
   const counter = types.has(DataDistance.type), coordinates = types.has(DataLatitudeDegrees.type) && types.has(DataLongitudeDegrees.type);
 
   if (counter && !coordinates) return 'counter';

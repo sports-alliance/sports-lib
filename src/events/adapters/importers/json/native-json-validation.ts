@@ -228,7 +228,7 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
     if (gradeSummarySource !== undefined && gradeSummarySource !== null && gradeSummarySource !== DataGrade.type && gradeSummarySource !== DataGradeSmooth.type)
       throw new RangeError('Invalid native grade summary source');
 
-    if (altitudeSummarySource !== undefined && altitudeSummarySource !== 'counter' && altitudeSummarySource !== 'coordinates' && altitudeSummarySource !== 'supplied-smooth') throw new RangeError('Invalid native altitude summary source');
+    if (altitudeSummarySource !== undefined && altitudeSummarySource !== 'counter' && altitudeSummarySource !== 'coordinates' && altitudeSummarySource !== 'supplied-smooth' && altitudeSummarySource !== 'generated-smooth') throw new RangeError('Invalid native altitude summary source');
 
     if (powerBalanceSource !== undefined && !powerBalanceSummaryTypes.includes(powerBalanceSource)) throw new RangeError('Invalid native power balance source');
 

@@ -61,6 +61,9 @@ import { EVENT_OBSERVATION_SUMMARY_POLICIES, validateStrokeRateSources } from '.
 import { DataHeartRate } from '../../../../data/data.heart-rate';
 import { hasNativeRecording, isNativeStream, isRawIBI } from '../../../../streams/stream-views';
 import { DataIBI } from '../../../../data/data.ibi';
+import { DataAltitudeAvg } from '../../../../data/data.altitude-avg';
+import { DataAltitudeSmooth } from '../../../../data/data.altitude-smooth';
+import { altitudeSummarySourceInputs } from '../../../utilities/native-altitude';
 import { DataDistance } from '../../../../data/data.distance';
 import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
@@ -77,7 +80,7 @@ import { DataActivityTypes } from '../../../../data/data.activity-types';
 import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import { hydrateMissingSpeedDerivedStats } from '../../../../stats/speed-derived-stats';
-import { retainHistoricalMeanEvidence } from '../../../utilities/measurement-aggregation';
+import { retainHistoricalMeanEvidence, restoreHistoricalAltitudeMeanEvidence } from '../../../utilities/measurement-aggregation';
 import { retainHistoricalPowerEvidence } from '../../../utilities/power-aggregation';
 import type { PowerIntervals } from '../../../utilities/power-intervals';
 import { DataCadence } from '../../../../data/data.cadence';
@@ -532,7 +535,8 @@ export class EventImporterJSON {
 
       if (sourceContext?.calculationEvidence !== undefined) {
         storeCalculationEvidence(activity, sourceContext.calculationEvidence, { priorTimer: recording?.calculationState?.pendingTimerSupport,
-          priorBounds: recording?.calculationState?.pendingRecordingBounds, powerRollingTails: recording?.calculationState?.powerRollingTails, preparedRateTimings });
+          priorBounds: recording?.calculationState?.pendingRecordingBounds, powerRollingTails: recording?.calculationState?.powerRollingTails, preparedRateTimings,
+          generatedAltitudeSmooth: recording?.calculationState?.generatedStreams.includes(DataAltitudeSmooth.type) });
         validateDeclaredEvidenceRevisions(sourceContext.calculationEvidence, revisions);
       }
 
@@ -553,6 +557,7 @@ export class EventImporterJSON {
 
       if (recording.unitConversionParents?.length) restoreUnitConversionParents(activity, recording.unitConversionParents, original ?? [], calculation);
       restoredPower = restoreActivityCalculationState(activity, calculation, original, !!selection || !activity.getAllStreams().length);
+      restoreHistoricalAltitudeMeanEvidence(activity, calculation?.altitudeSummarySource);
 
       if (recording.elapsedDateStatTypes !== undefined) restoreElapsedDateTiming(activity, recording.elapsedDateStatTypes, appliedAggregationBounds(activity));
 
@@ -678,6 +683,16 @@ export class EventImporterJSON {
 
       for (const family of recording.generatedStatTypes) {
         if (existing.has(family)) continue;
+
+        if (family === DataAltitudeAvg.type) {
+          const role = recording.calculationState?.altitudeSummarySource;
+
+          const candidates = role ? altitudeSummarySourceInputs(role) : recording.calculationState?.generatedStreams.includes(DataAltitudeSmooth.type) ?
+            [...altitudeSummarySourceInputs('counter'), ...altitudeSummarySourceInputs('coordinates')] : [];
+
+          for (const source of [...nativeAggregationSources(family), ...candidates]) proofSources.add(source);
+          continue;
+        }
 
         for (const source of nativeAggregationSources(family)) if (!selection.outputAllowSet.has(source)) historicalSources.add(source);
 

@@ -41,7 +41,7 @@ const proof = (activity: Activity, field: string) => activity.getCalculationEvid
 const eventMean = (first: Activity, second: Activity, field: string) => ActivityUtilities.getSummaryStatsForActivities([first, second]).find(stat => stat.getType() === field)?.getValue();
 
 it.each([
-  ['Grade', -6, 9], ['Grade Smooth', -6, 9], ['Air Power', 20, 32], ['Temperature', 3, 6], ['Heart Rate', 100, 140], ['Cadence', 70, 80], ['Speed', 4, 6], ['Power', 100, 200]
+  ['Grade', -6, 9], ['Grade Smooth', -6, 9], ['Altitude', -6, 9], ['Air Power', 20, 32], ['Temperature', 3, 6], ['Heart Rate', 100, 140], ['Cadence', 70, 80], ['Speed', 4, 6], ['Power', 100, 200]
 ] as const)('retains the receiver’s own %s evidence and replaces it only with actual incoming measurements', (type, value, replacement) => {
   const field = `Average ${type.replace(' Smooth', '')}`;
   const receiver = open(recording(0, type, value, 3), selected), donor = open(recording(0, type, replacement, 6), selected);

@@ -5,6 +5,9 @@ import { DataFeeling } from '../../data/data.feeling';
 import { DataRPE } from '../../data/data.rpe';
 import { DataSpeed } from '../../data/data.speed';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
+import { DataAltitude } from '../../data/data.altitude';
+import { DataAltitudeAvg } from '../../data/data.altitude-avg';
+import { DataAltitudeSmooth } from '../../data/data.altitude-smooth';
 import { DynamicDataLoader } from '../../data/data.store';
 import type { DataInterface } from '../../data/data.interface';
 import { ActivityTypes, ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
@@ -14,8 +17,8 @@ import { DataCadence } from '../../data/data.cadence';
 import { DataStrokeRate } from '../../data/data.stroke-rate';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
-import { pendingAggregationSupport, pendingRecordingChanges, currentGradeSummarySource } from '../../activities/activity-editing';
+import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, type NativeAggregationEvidence, type EvidenceRecordingRevision } from '../../activities/activity-calculation-evidence';
+import { pendingAggregationSupport, pendingRecordingChanges, currentGradeSummarySource, currentAltitudeSummarySource, isGeneratedActivityStream } from '../../activities/activity-editing';
 import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { DataHeartRate } from '../../data/data.heart-rate';
@@ -24,16 +27,17 @@ import { DataHeartRateMin } from '../../data/data.heart-rate-min';
 import { DataHeartRateMax } from '../../data/data.heart-rate-max';
 import { generatedStatOwnership, isGeneratedStat } from '../../stats/generated-stat-ownership';
 import type { IntegralRounding } from './compensated-sum';
-import { combineIntegrals, durationEstimate, matchesIntegralMean, roundedIntegralMean, type Integral, type NativeMeanIntegral } from './aggregation-integrals';
+import { combineIntegrals, durationEstimate, matchesIntegralMean, roundedIntegralMean, sameIntegral, type Integral, type NativeMeanIntegral } from './aggregation-integrals';
 import { heartRateRecording, heartRateSummary, nativeHeartRateStream, type HeartRateRecording } from './native-heart-rate';
 import { eligibleEventPowerValue, isEventPowerSummary } from './power-aggregation';
 import { eventAggregationEstimate } from './tss/scoring-duration';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { isNativeStream, hasNativeRecording } from '../../streams/stream-views';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
-import { ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVATION_SUMMARY_POLICIES, GRADE_SUMMARY_POLICY, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, STREAM_SUMMARY_FAMILY_POLICIES, nativeObservationAggregation, streamSummaryTargets } from './stream-summary-policies';
+import { ALTITUDE_SUMMARY_POLICY, ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVATION_SUMMARY_POLICIES, GRADE_SUMMARY_POLICY, NATIVE_MEAN_SUMMARY_POLICIES, RATE_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, STREAM_SUMMARY_FAMILY_POLICIES, nativeObservationAggregation, streamSummaryTargets } from './stream-summary-policies';
 
 import { historicalGradeSummaryRecording } from './native-terrain-overlap';
+import { altitudeSummarySourceInputs, altitudeSummaryWithin, replayAltitudeProfile, type NativeAltitudeProfile, type AltitudeSummarySource, type AltitudeMeanProfile } from './native-altitude';
 
 interface MeanRecordingClock {
   active: readonly RecordingWindow[];
@@ -59,20 +63,21 @@ interface MeasurementFamily {
 }
 
 /** Own the same unrounded terms that generated the activity's mean. */
-function recordMeanEvidence(activity: ActivityInterface, family: string, source: string, revision: number | undefined, aggregation?: NativeMeanIntegral, bounds?: RecordingWindow): boolean {
+function recordMeanEvidence(activity: ActivityInterface, family: string, recordings: readonly EvidenceRecordingRevision[] | undefined, aggregation?: NativeMeanIntegral, bounds?: RecordingWindow, altitudeProfile?: AltitudeMeanProfile): boolean {
   if (!isGeneratedStat(activity, family)) {
     return storeGeneratedAggregation(activity, family);
   }
 
-  if (!aggregation || revision === undefined) return false;
+  if (!aggregation || !recordings?.length) return false;
   const { integral, weighting } = aggregation;
 
   return storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'valid',
-    weighting, ...integral, recordings: [{ type: source, revision }] }, bounds);
+    weighting, ...integral, recordings, ...(altitudeProfile !== undefined && { altitudeProfile }) }, bounds);
 }
 
 export function recordHeartRateMeanEvidence(activity: ActivityInterface, recording: HeartRateRecording | null, aggregation?: NativeMeanIntegral): void {
-  recordMeanEvidence(activity, DataHeartRateAvg.type, DataHeartRate.type, recording?.recordingRevision, aggregation);
+  const revision = recording?.recordingRevision;
+  recordMeanEvidence(activity, DataHeartRateAvg.type, revision !== undefined ? [{ type: DataHeartRate.type, revision }] : undefined, aggregation);
 }
 
 function measurementStream(activity: ActivityInterface, type: string, allowGrid = false) {
@@ -83,6 +88,7 @@ function measurementStream(activity: ActivityInterface, type: string, allowGrid 
 
 export function recordNativeMeanEvidence(activity: ActivityInterface, summaries: ReadonlyMap<string, { aggregation?: NativeMeanIntegral }>, gradeGenerated = false): void {
   for (const policy of NATIVE_MEAN_SUMMARY_POLICIES) {
+    if (policy === ALTITUDE_SUMMARY_POLICY) continue;
     const source = policy.sourceTypes.find(type => summaries.has(type)) ?? policy.sourceTypes[0], stat = policy.avg!.target.type;
 
     if (!isGeneratedStat(activity, stat) || generatedStatOwnership(activity)?.get(stat)?.method) {
@@ -113,8 +119,14 @@ export function recordNativeMeanEvidence(activity: ActivityInterface, summaries:
     if (!aggregation || value === undefined || !matchesIntegralMean(aggregation.integral, value, policy.avg?.transform === Math.round)) continue;
     const stream = measurementStream(activity, source, policy.eventObservation !== undefined);
 
-    recordMeanEvidence(activity, stat, source, stream?.getRecordingRevision(), aggregation);
+    recordMeanEvidence(activity, stat, stream ? [{ type: source, revision: stream.getRecordingRevision() }] : undefined, aggregation);
   }
+}
+
+/** Capture the actual observed heights, without preparing the profile again. */
+export function recordAltitudeMeanEvidence(activity: ActivityInterface, altitude: NativeAltitudeProfile | undefined, aggregation: NativeMeanIntegral | undefined, generated: boolean): void {
+  if (!isGeneratedStat(activity, DataAltitudeAvg.type)) storeGeneratedAggregation(activity, DataAltitudeAvg.type);
+  else if (generated && !recordMeanEvidence(activity, DataAltitudeAvg.type, altitude?.recordings, aggregation, undefined, altitude?.summarySource ?? 'raw')) storeGeneratedAggregation(activity, DataAltitudeAvg.type);
 }
 
 interface MeasurementField {
@@ -163,15 +175,17 @@ function contribution(activity: ActivityInterface, policy: MeasurementFamily, fi
 
     if (proof === null) return null;
 
-    if (proof) {
+    if (proof?.validity === 'valid' && (family !== DataAltitudeAvg.type || proof.altitudeProfile !== undefined)) {
       const integral = { numerator: proof.numerator!, denominator: proof.denominator!, exact: proof.exact };
 
       return matchesIntegralMean(integral, value, policy.rounding === 'nearest') ? { integral, weighting: proof.weighting } : null;
     }
 
-    const historical = policy.read(activity, family);
+    if (!proof) {
+      const historical = policy.read(activity, family);
 
-    if (historical !== undefined) return historical && matchesIntegralMean(historical.integral, value, policy.rounding === 'nearest') ? historical : null;
+      if (historical !== undefined) return historical && matchesIntegralMean(historical.integral, value, policy.rounding === 'nearest') ? historical : null;
+    }
   }
 
   if (!eligible) return;
@@ -454,6 +468,101 @@ export function aggregateEventGrade(activities: readonly ActivityInterface[], su
   return aggregateEventMeasurement(activities, gradeFamily(), summaries).mean;
 }
 
+/** Older altitude means can retain an independent scalar even when their
+ * actual generated profile is unprovable. A durable unavailable association
+ * prevents a later selection or save from promoting that uncertainty to a count. */
+function retainUnknownAltitudeMean(activity: ActivityInterface, recordings: readonly EvidenceRecordingRevision[] = []): void {
+  const family = DataAltitudeAvg.type;
+
+  const stored = storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
+    weighting: 'sample-count', numerator: null, denominator: null, recordings, altitudeProfile: 'unresolved' });
+
+  if (!stored) throw new RangeError('Native aggregation evidence limit prevents preserving unresolved altitude support');
+}
+
+/** Reopen a known earlier profile from its original recorded heights and path.
+ * An already narrowed raw-only save cannot establish the absent preferred source. */
+function historicalAltitudeProfile(activity: ActivityInterface, clock?: MeanRecordingClock): NativeAltitudeProfile | undefined {
+  const known = currentAltitudeSummarySource(activity);
+  const streams = activity.getAllStreams(), smooth = streams.find(stream => stream.type === DataAltitudeSmooth.type);
+  const scope = activity.parseOptions?.streams?.includeTypes;
+  const generatedSmooth = known ? known !== 'supplied-smooth' : !!smooth && isGeneratedActivityStream(activity, DataAltitudeSmooth.type);
+
+  if (!known && (generatedSmooth || scope?.length && !smooth && !scope.includes(DataAltitudeSmooth.type))) return;
+  const source = known ?? (smooth ? 'supplied-smooth' : undefined);
+  const profile = replayAltitudeProfile(activity, source, generatedSmooth, clock);
+
+  return profile?.summarySource === source ? profile : undefined;
+}
+
+/** Capture the earlier profile before selection. The old path association can
+ * have been inferred by an earlier reader; it cannot resolve a raw/filtered
+ * mean with two equally compatible but differently weighted histories. */
+export function restoreHistoricalAltitudeMeanEvidence(activity: ActivityInterface, declaredSource?: AltitudeSummarySource): void {
+  const family = DataAltitudeAvg.type, value = activity.getStat<number>(family)?.getValue();
+  const existing = aggregationEvidenceEntries(calculationEvidence(activity));
+
+  if (!isGeneratedStat(activity, family) || value === undefined || !Number.isFinite(value) ||
+    existing?.some(item => item.family === family && item.provenance === 'calculated')) return;
+  const smooth = activity.getAllStreams().find(stream => stream.type === DataAltitudeSmooth.type);
+
+  if (declaredSource === undefined && smooth && isGeneratedActivityStream(activity, smooth.type)) {
+    const pathTypes = [...altitudeSummarySourceInputs('counter'), ...altitudeSummarySourceInputs('coordinates')];
+    const scope = activity.parseOptions?.streams?.includeTypes, source = currentAltitudeSummarySource(activity);
+    const candidates = [DataAltitude.type, ...(source ? altitudeSummarySourceInputs(source) : [])];
+
+    const complete = (!scope?.length || [DataAltitude.type, DataAltitudeSmooth.type, ...pathTypes].every(type => scope.includes(type))) &&
+      (source !== undefined || !activity.getAllStreams().some(stream => pathTypes.includes(stream.type)));
+
+    const recordings = complete ? candidates.flatMap(type => {
+      const stream = measurementStream(activity, type, true);
+
+      return stream ? [{ type, revision: stream.getRecordingRevision() }] : [];
+    }) : [];
+
+    retainUnknownAltitudeMean(activity, recordings.length === candidates.length ? recordings : []);
+
+    return;
+  }
+
+  const applied = historicalMeanClock(activity), bounds = applied?.bounds ?? recordingTimeline(activity);
+  const profile = historicalAltitudeProfile(activity, applied);
+
+  if (!profile?.recordings) {
+    retainUnknownAltitudeMean(activity);
+
+    return;
+  }
+
+  const changed = pendingRecordingChanges(activity);
+  const integral = profile.recordings.some(recording => changed.has(recording.type)) ? null : altitudeSummaryWithin(profile, bounds).aggregation;
+
+  if (declaredSource === 'counter' || declaredSource === 'coordinates') {
+    const raw = replayAltitudeProfile(activity, undefined, false, applied, DataAltitude.type);
+    const alternate = raw && altitudeSummaryWithin(raw, bounds).aggregation;
+
+    if (!alternate || matchesIntegralMean(alternate.integral, value, false) && (!integral || !sameIntegral(alternate.integral, integral.integral))) {
+      retainUnknownAltitudeMean(activity, alternate ? profile.recordings : []);
+
+      return;
+    }
+  }
+
+  retainMeanEvidence(activity, family, value, profile.recordings, integral, false, 'sample-count', applied?.bounds, profile.summarySource ?? 'raw');
+}
+
+function altitudeFamily(): MeasurementFamily {
+  return { mean: DataAltitudeAvg.type, pendingSupport: 'points', preferCounts: true, read: (activity, _source, clock) => {
+    const profile = historicalAltitudeProfile(activity, clock);
+
+    return profile ? altitudeSummaryWithin(profile, clock?.bounds ?? recordingTimeline(activity)).aggregation ?? null : undefined;
+  } };
+}
+
+export function aggregateEventAltitude(activities: readonly ActivityInterface[], summaries: ChildSummaryViews): number | null {
+  return aggregateEventMeasurement(activities, altitudeFamily(), summaries).mean;
+}
+
 /** Admit a historical generated mean only while its actual source and applied
  * clock are available. An unresolved comparison is itself retained evidence,
  * so selection cannot change a previously unprovable mean into an estimate. */
@@ -461,8 +570,14 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
   const existing = aggregationEvidenceEntries(calculationEvidence(activity)), changed = pendingRecordingChanges(activity);
   let clock: MeanRecordingClock | null | undefined;
 
-  const families = [heartRateFamily(), ...NATIVE_MEAN_SUMMARY_POLICIES.map(policy => ENVIRONMENTAL_SUMMARY_POLICIES.includes(policy) ? environmentalFamily(policy) :
+  const families = [heartRateFamily(), ...NATIVE_MEAN_SUMMARY_POLICIES.filter(policy => policy !== ALTITUDE_SUMMARY_POLICY).map(policy => ENVIRONMENTAL_SUMMARY_POLICIES.includes(policy) ? environmentalFamily(policy) :
     SPEED_SUMMARY_POLICIES.includes(policy) ? speedFamily(policy) : policy.eventObservation ? observationFamily(policy) : policy === GRADE_SUMMARY_POLICY ? gradeFamily() : rateFamily(policy))];
+
+  const historicalClock = () => {
+    if (clock === undefined) clock = historicalMeanClock(activity) ?? null;
+
+    return clock ?? undefined;
+  };
 
   for (const policy of families) {
     const family = policy.mean;
@@ -476,21 +591,28 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
 
     if (!stream || value === undefined || !Number.isFinite(value)) continue;
 
-    if (clock === undefined) {
-      const pending = pendingAggregationSupport(activity);
-      const prior = pending.priorTimer !== undefined && pending.priorBounds ? readAppliedTimerSupport(pending.priorTimer) : undefined;
-      clock = prior && pending.priorBounds ? { active: prior.active, endpoints: new Set(prior.endpoints), bounds: pending.priorBounds } : null;
-    }
+    const applied = historicalClock(), recordings = [{ type: source, revision: stream.getRecordingRevision() }];
+    const integral = changed.has(source) ? null : policy.read(activity, family, applied, applied ? undefined : prepared);
 
-    const revision = stream.getRecordingRevision();
-    const integral = changed.has(source) ? null : policy.read(activity, family, clock ?? undefined, clock ? undefined : prepared);
-
-    const stored = integral && matchesIntegralMean(integral.integral, value, policy.rounding === 'nearest') ? recordMeanEvidence(activity, family, source, revision, integral, clock?.bounds) :
-      storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
-        weighting: integral?.weighting ?? (policy.preferCounts ? 'sample-count' : 'measurement-integral'), numerator: null, denominator: null, recordings: [{ type: source, revision }] }, clock?.bounds);
-
-    if (!stored) throw new RangeError('Native aggregation evidence limit prevents preserving selected measurement support');
+    retainMeanEvidence(activity, family, value, recordings, integral, policy.rounding === 'nearest', policy.preferCounts ? 'sample-count' : 'measurement-integral', applied?.bounds);
   }
+
+}
+
+function historicalMeanClock(activity: ActivityInterface): MeanRecordingClock | undefined {
+  const pending = pendingAggregationSupport(activity);
+  const prior = pending.priorTimer !== undefined && pending.priorBounds ? readAppliedTimerSupport(pending.priorTimer) : undefined;
+
+  return prior && pending.priorBounds ? { active: prior.active, endpoints: new Set(prior.endpoints), bounds: pending.priorBounds } : undefined;
+}
+
+function retainMeanEvidence(activity: ActivityInterface, family: string, value: number, recordings: readonly EvidenceRecordingRevision[],
+  integral: NativeMeanIntegral | null | undefined, rounded: boolean, fallbackWeighting: NativeMeanIntegral['weighting'], bounds?: RecordingWindow, altitudeProfile?: AltitudeMeanProfile): void {
+  const stored = integral && matchesIntegralMean(integral.integral, value, rounded) ? recordMeanEvidence(activity, family, recordings, integral, bounds, altitudeProfile) :
+    storeGeneratedAggregation(activity, family, { family, evidenceVersion: 1, calculationVersion: 1, provenance: 'calculated', validity: 'unavailable',
+      weighting: integral?.weighting ?? fallbackWeighting, numerator: null, denominator: null, recordings, ...(altitudeProfile !== undefined && { altitudeProfile: 'unresolved' }) }, bounds);
+
+  if (!stored) throw new RangeError('Native aggregation evidence limit prevents preserving selected measurement support');
 }
 
 /** Resolve eligible single-leg pace and units from current parents while

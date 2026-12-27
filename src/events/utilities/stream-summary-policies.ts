@@ -355,7 +355,8 @@ const nativeSummaryFamilies = summaryFamilies.filter(policy => policy.nativeWeig
 
 export const EVENT_OBSERVATION_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.eventObservation !== undefined);
 export const GRADE_SUMMARY_POLICY = STREAM_SUMMARY_FAMILY_POLICIES.find(policy => policy.sourceTypes.includes(DataGrade.type))!;
-export const NATIVE_MEAN_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting === 'midpoint' || policy.nativeWeighting === 'forward' || policy.eventObservation !== undefined || policy === GRADE_SUMMARY_POLICY);
+export const ALTITUDE_SUMMARY_POLICY = STREAM_SUMMARY_FAMILY_POLICIES.find(policy => policy.sourceTypes.includes(DataAltitude.type))!;
+export const NATIVE_MEAN_SUMMARY_POLICIES = STREAM_SUMMARY_FAMILY_POLICIES.filter(policy => policy.nativeWeighting === 'midpoint' || policy.nativeWeighting === 'forward' || policy.eventObservation !== undefined || policy === GRADE_SUMMARY_POLICY || policy === ALTITUDE_SUMMARY_POLICY);
 export const ENVIRONMENTAL_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'midpoint');
 export const RATE_SUMMARY_POLICIES = nativeSummaryFamilies.filter(policy => policy.nativeWeighting === 'forward');
 
@@ -364,17 +365,15 @@ export function streamSummaryTargets(policy: StreamSummaryFamilyPolicy, includeA
     ...(includeActivity ? policy.additionalActivityStats ?? [] : []).map(field => field.type)];
 }
 
-const altitudePolicy = STREAM_SUMMARY_FAMILY_POLICIES.find(policy => policy.sourceTypes.includes(DataAltitude.type))!;
-
 /** Altitude profile results depend on the actual section boundaries when the library filters the heights. */
-export const altitudeSummaryTargets = streamSummaryTargets(altitudePolicy);
-const lapAltitudeSummaryTargets = streamSummaryTargets(altitudePolicy, false);
+export const altitudeSummaryTargets = streamSummaryTargets(ALTITUDE_SUMMARY_POLICY);
+const lapAltitudeSummaryTargets = streamSummaryTargets(ALTITUDE_SUMMARY_POLICY, false);
 
 
 /** Ordinary point summaries depend on observation membership, without the
  * neighboring measurements needed by filtered or duration-weighted families. */
 export function isOrdinaryObservationSummarySource(type: string): boolean {
-  return powerBalanceSummaryTypes.includes(type) || nativeSummaryFamilies.some(policy => policy !== altitudePolicy && policy.nativeWeighting === 'observations' && policy.sourceTypes.includes(type));
+  return powerBalanceSummaryTypes.includes(type) || nativeSummaryFamilies.some(policy => policy !== ALTITUDE_SUMMARY_POLICY && policy.nativeWeighting === 'observations' && policy.sourceTypes.includes(type));
 }
 
 const gradeSummaryTargets = streamSummaryTargets(GRADE_SUMMARY_POLICY);
@@ -442,7 +441,7 @@ function addSummaryDependencies(dependencies: NativeSummaryDependencies, target:
 /** Resolve retained sensor-derived summaries with omitted sources. Independent
  * and cycle/lap-derived estimates have their own authority. */
 export function detachedNativeSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource, balanceSource?: string,
-  strokeMeanSource?: string, rows?: readonly LapInterface[], gradeMeanSource?: string | null) {
+  strokeMeanSource?: string, rows?: readonly LapInterface[], gradeMeanSource?: string | null, unresolvedAltitude = false) {
   const targets = rows ?? [activity, ...activity.getLaps()];
   const retained: NativeSummaryDependencies = new Map();
 
@@ -452,11 +451,11 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
     const sources = policy.sourceTypes.includes(DataStrokeRate.type) && ActivityTypesHelper.usesStrokeRate(activity.type) ?
       [...policy.sourceTypes, DataCadence.type] : policy.sourceTypes;
 
-    const omittedAltitude = policy === altitudePolicy ? missingAltitudeSummarySource(altitudeSource, attached) : undefined;
+    const omittedAltitude = policy === ALTITUDE_SUMMARY_POLICY ? missingAltitudeSummarySource(altitudeSource, attached) ?? (unresolvedAltitude ? DataAltitudeSmooth.type : undefined) : undefined;
 
     if (!omittedAltitude && sources.some(type => attached.has(type) || changed.has(type))) continue;
 
-    const sourceType = omittedAltitude ?? (policy === altitudePolicy ? DataAltitude.type : policy.sourceTypes[0]);
+    const sourceType = omittedAltitude ?? (policy === ALTITUDE_SUMMARY_POLICY ? DataAltitude.type : policy.sourceTypes[0]);
 
     for (const target of targets) addSummaryDependencies(retained, target, streamSummaryTargets(policy, target === activity), sourceType);
   }
@@ -847,19 +846,19 @@ export function nativePointSummaryDependencies(activity: ActivityInterface, poin
   const omittedAltitude = missingAltitudeSummarySource(altitudeSource, new Set(streams.keys()));
 
   for (const policy of nativeSummaryFamilies) {
-    const sources = policy === altitudePolicy && altitudeSource === 'supplied-smooth' ? [DataAltitudeSmooth.type] : policy.sourceTypes;
+    const sources = policy === ALTITUDE_SUMMARY_POLICY && altitudeSource === 'supplied-smooth' ? [DataAltitudeSmooth.type] : policy.sourceTypes;
 
     if (policy.nativeWeighting === 'forward' || sources.some(type => changed.has(type))) continue;
 
-    const sourceType = policy === altitudePolicy && generatedSmooth && streams.has(DataAltitude.type) ? DataAltitude.type :
-      sources.find(type => streams.has(type)) ?? (policy === altitudePolicy && altitudeSource !== 'supplied-smooth' ? DataAltitude.type : sources[0]);
+    const sourceType = policy === ALTITUDE_SUMMARY_POLICY && generatedSmooth && streams.has(DataAltitude.type) ? DataAltitude.type :
+      sources.find(type => streams.has(type)) ?? (policy === ALTITUDE_SUMMARY_POLICY && altitudeSource !== 'supplied-smooth' ? DataAltitude.type : sources[0]);
 
-    const requiredSource = policy === altitudePolicy && omittedAltitude ? omittedAltitude : sourceType;
+    const requiredSource = policy === ALTITUDE_SUMMARY_POLICY && omittedAltitude ? omittedAltitude : sourceType;
     const stream = streams.get(sourceType);
     let affected = affectedPoints;
 
     if (stream) {
-      const endpoint = retainedObservationDependency(measurementSource(stream, policy !== altitudePolicy || !generatedSmooth), active, clock, affectedPoints,
+      const endpoint = retainedObservationDependency(measurementSource(stream, policy !== ALTITUDE_SUMMARY_POLICY || !generatedSmooth), active, clock, affectedPoints,
         policy.nativeWeighting === 'observations');
 
       if (endpoint === undefined) continue;
@@ -896,7 +895,7 @@ export function nativeSummaryTimings(activity: ActivityInterface, options: { act
 
   for (const policy of nativeSummaryFamilies) {
     // Altitude has its own prepared observation profile, including library smoothing.
-    if (policy === altitudePolicy) continue;
+    if (policy === ALTITUDE_SUMMARY_POLICY) continue;
     const stream = streams.find(item => policy.sourceTypes.includes(item.type));
 
     if (stream) timings.set(stream.type, streamMeasurementTiming(activity, stream, active, policy.nativeWeighting));

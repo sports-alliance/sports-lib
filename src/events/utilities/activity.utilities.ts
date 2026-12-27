@@ -22,7 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
+import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
@@ -1295,7 +1295,6 @@ export class ActivityUtilities {
     let descent = 0;
     let energy = 0;
     let pauseTime = 0;
-    let averageAltitude = 0;
 
     // Sum Duration
     const durations = activities.map(activity => activity.getDuration()?.getValue());
@@ -1379,18 +1378,9 @@ export class ActivityUtilities {
 
     if (averageGrade !== null) stats.push(new DataGradeAvg(averageGrade));
 
-    // Avg Avg Altitude
-    terrainSummaryActivities.forEach(activity => {
-      const activityAvgAltitude = activity.getStat(DataAltitudeAvg.type);
-      if (activityAvgAltitude) {
-        averageAltitude = averageAltitude
-          ? (averageAltitude + <number>activityAvgAltitude.getValue()) / 2
-          : <number>activityAvgAltitude.getValue();
-      }
-    });
-    if (averageAltitude) {
-      stats.push(new DataAltitudeAvg(averageAltitude));
-    }
+    const averageAltitude = aggregateEventAltitude(terrainSummaryActivities, childSummaries);
+
+    if (averageAltitude !== null) stats.push(new DataAltitudeAvg(averageAltitude));
 
     // Max VO2 Max
     let maxVO2Max = 0;
@@ -3177,7 +3167,7 @@ export class ActivityUtilities {
       storeGeneratedAggregation(activity, DataStrokeRateAvg.type);
     }
 
-    const previousGrade = activity.getStat(DataGradeAvg.type);
+    const previousGrade = activity.getStat(DataGradeAvg.type), previousAltitude = activity.getStat(DataAltitudeAvg.type);
 
     addMissingStreamSummaryStats({
       activityType: activity.type,
@@ -3213,6 +3203,7 @@ export class ActivityUtilities {
 
     if (speedSummary) native.set(DataSpeed.type, speedSummary);
     recordNativeMeanEvidence(activity, native, previousGrade !== activity.getStat(DataGradeAvg.type));
+    recordAltitudeMeanEvidence(activity, altitude, altitude && native.get(altitude.type)?.aggregation, previousAltitude !== activity.getStat(DataAltitudeAvg.type));
     normalizeStrokeRateSummaries(activity);
 
     // Missing native distance is derived from original endpoints. A supplied zero remains authoritative.

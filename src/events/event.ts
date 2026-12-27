@@ -21,7 +21,7 @@ import type { DataInterface } from '../data/data.interface';
 import { setEventMembership, hasStaleEventCalculations, isActivityEditPending } from '../activities/activity-editing';
 import { membershipSnapshot, EditJournal } from '../streams/recording-edits';
 import { eventObservationEvidenceToJSON } from './utilities/measurement-aggregation';
-import { hasRetainedObservationOverlaps } from './utilities/event-observation-overlap';
+import { adoptObservationOverlaps, hasRetainedObservationOverlaps } from './utilities/event-observation-overlap';
 
 export class Event extends DurationClassAbstract implements EventInterface {
   public name: string;
@@ -57,6 +57,7 @@ export class Event extends DurationClassAbstract implements EventInterface {
   addActivity(activity: ActivityInterface) {
     this.activities.push(activity);
     setEventMembership(activity, this, true);
+    adoptObservationOverlaps(this, activity);
   }
 
   addActivities(activities: ActivityInterface[]): void {

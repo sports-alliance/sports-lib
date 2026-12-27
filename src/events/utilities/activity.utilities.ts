@@ -1,3 +1,4 @@
+import type { EventInterface } from '../event.interface';
 import { compatibilityGridLength } from '../../activities/activity-recording-timeline';
 import { cropActivity } from '../../activities/activity-lifecycle';
 import { recordingDateRange, recordingRowBounds, recordingTimeline } from '../../activities/activity-recording-timeline';
@@ -1241,7 +1242,8 @@ export class ActivityUtilities {
    * Horizontal speed uses supported measurement integrals or valid summary estimates; eligible pace fields
    * derive from the corresponding sport-scoped speed, with stationary zero retained.
    */
-  public static getSummaryStatsForActivities(activities: ActivityInterface[]): DataInterface[] {
+  public static getSummaryStatsForActivities(activities: ActivityInterface[]): DataInterface[];
+  public static getSummaryStatsForActivities(activities: ActivityInterface[], event: EventInterface | undefined = undefined): DataInterface[] {
     const stats: DataInterface[] = [];
     const childSummaries = new Map(activities.map(activity => [activity, activitySummaryStats(activity, activity.type)]));
     const pending = new Map<ActivityInterface, ReturnType<typeof pendingAggregationSupport>>();
@@ -1354,14 +1356,14 @@ export class ActivityUtilities {
     stats.push(...aggregateEventSpeed(activities, childSummaries));
 
     stats.push(...aggregateEventEnvironment(activities));
-    stats.push(...aggregateEventObservations(activities, childSummaries));
+    stats.push(...aggregateEventObservations(activities, childSummaries, event));
     stats.push(...aggregateEventRatings(activities));
 
     const averageGrade = aggregateEventGrade(terrainSummaryActivities, childSummaries);
 
     if (averageGrade !== null) stats.push(new DataGradeAvg(averageGrade));
 
-    const averageAltitude = aggregateEventAltitude(terrainSummaryActivities, childSummaries);
+    const averageAltitude = aggregateEventAltitude(terrainSummaryActivities, childSummaries, event);
 
     if (averageAltitude !== null) stats.push(new DataAltitudeAvg(averageAltitude));
 
@@ -3713,4 +3715,11 @@ export class ActivityUtilities {
       this.refreshGeneratedPause(activity, this.round(Math.max(pause, 0), 2));
     }
   }
+}
+
+/** Event regeneration resolves retained observation evidence in its own event. */
+export function getEventSummaryStats(event: EventInterface): DataInterface[] {
+  const summarize: (activities: ActivityInterface[], owner?: EventInterface) => DataInterface[] = ActivityUtilities.getSummaryStatsForActivities;
+
+  return summarize.call(ActivityUtilities, event.getActivities(), event);
 }

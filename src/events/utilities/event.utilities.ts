@@ -17,7 +17,7 @@ import type { DataInterface } from '../../data/data.interface';
 import { generatedStatTypes, isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { copyStat } from '../../stats/stat-copy';
 import { isGeneratedEventPowerCurve, isPowerCurveStat, setGeneratedEventPowerCurve } from '../event-power-curve';
-import { ActivityUtilities } from './activity.utilities';
+import { ActivityUtilities, getEventSummaryStats } from './activity.utilities';
 import { DataPowerCurve, DataPowerCurvePoint } from '../../data/data.power-curve';
 import { DataDuration } from '../../data/data.duration';
 import { DataPower } from '../../data/data.power';
@@ -119,7 +119,7 @@ export class EventUtilities {
 
     addSummary(new DataActivityTypes(activityTypes));
     addSummary(new DataDeviceNames(activities.map(activity => activity.creator.name)));
-    ActivityUtilities.getSummaryStatsForActivities(activities).forEach(stat => addSummary(stat, single));
+    getEventSummaryStats(event).forEach(stat => addSummary(stat, single));
     independentEventSpeedPaces(event, activityTypes, refreshed).forEach(stat => {
       const type = stat.getType();
 

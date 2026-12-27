@@ -1,3 +1,4 @@
+import { requireJSONArray } from '../../streams/recording-json';
 import { createActivitySpeedDerivedStat, eventPaceGroup, eventPaceScope, eventPaceScopeMatches, eventPaceStats, hasInvalidSpeedDerivedSource, isHorizontalSpeedSummary, validHorizontalSpeed, type EventPaceScope } from '../../stats/speed-derived-stats';
 import { effortPaceSummaryUnitTypes, summaryUnitConversion, validSummaryUnitSource } from '../../activities/activity-movement-families';
 import { DataEffortPace } from '../../data/data.effort-pace';
@@ -40,7 +41,7 @@ import { ALTITUDE_SUMMARY_POLICY, ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVAT
 
 import { altitudeSummarySourceInputs, altitudeSummaryWithin, replayAltitudeProfile, type NativeAltitudeProfile, type AltitudeSummarySource, type AltitudeMeanProfile } from './native-altitude';
 import { CapacityFingerprint } from './capacity-fingerprint';
-import { observationComponents, observationFingerprints, hasRetainedObservationOverlaps, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember } from './event-observation-overlap';
+import { observationComponents, observationFingerprints, hasRetainedObservationOverlaps, retainedObservationActivities, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember } from './event-observation-overlap';
 import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { activeObservation } from './native-measurement-support';
@@ -238,7 +239,7 @@ interface MeasurementAccumulator {
 /** Each leg's evidence is read once, even when general speed and an eligible
  * sport-specific pace use the same contribution. */
 function aggregateEventMeasurements(activities: readonly ActivityInterface[], policy: MeasurementFamily, groups: readonly MeasurementFamily['group'][],
-  summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport): MeasurementSummary[] {
+  summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport, event?: EventInterface): MeasurementSummary[] {
   const results: MeasurementAccumulator[] = groups.map(() => ({ measured: [], counted: [], meanGroups: new Set<string>(), minimumGroups: new Set<string>(), maximumGroups: new Set<string>(),
     minimum: Infinity, maximum: -Infinity, unresolved: false, unresolvedMinimum: false, unresolvedMaximum: false }));
 
@@ -289,7 +290,7 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
     if (!result.unresolved && result.meanGroups.size <= 1) {
       const useCounts = policy.preferCounts && result.counted.length > 0 || !result.measured.length;
 
-      const contributions = useCounts ? policy.preferCounts ? reconcileObservationContributions(result.counted, policy.mean, item => observationMember(policy, item)) :
+      const contributions = useCounts ? policy.preferCounts ? reconcileObservationContributions(result.counted, policy.mean, item => observationMember(policy, item), event) :
         result.counted.map(item => item.integral) : result.measured;
 
       if (contributions && policy.rounding) mean = roundedIntegralMean(contributions, policy.rounding);
@@ -306,8 +307,8 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
   });
 }
 
-function aggregateEventMeasurement(activities: readonly ActivityInterface[], policy: MeasurementFamily, summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport): MeasurementSummary {
-  return aggregateEventMeasurements(activities, policy, [policy.group], summaries, prepared)[0];
+function aggregateEventMeasurement(activities: readonly ActivityInterface[], policy: MeasurementFamily, summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport, event?: EventInterface): MeasurementSummary {
+  return aggregateEventMeasurements(activities, policy, [policy.group], summaries, prepared, event)[0];
 }
 
 type SummaryPolicy = (typeof RATE_SUMMARY_POLICIES)[number];
@@ -376,11 +377,11 @@ function observationFamily(policy: SummaryPolicy): MeasurementFamily {
     } };
 }
 
-export function aggregateEventObservations(activities: readonly ActivityInterface[], summaries: ChildSummaryViews): DataInterface[] {
+export function aggregateEventObservations(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface): DataInterface[] {
   const prepared: PreparedAggregationSupport = new Map();
 
   return EVENT_OBSERVATION_SUMMARY_POLICIES.flatMap(policy => materializeMeasurementStats(policy,
-    aggregateEventMeasurement(activities, observationFamily(policy), summaries, prepared)));
+    aggregateEventMeasurement(activities, observationFamily(policy), summaries, prepared, event)));
 }
 
 /** Reported ratings are estimated by the same leg timer, with one final ceiling. */
@@ -662,7 +663,18 @@ function observationMember(policy: MeasurementFamily, item: CountedMeasurement):
   const known = recordings?.length && reproduced && sameIntegral(reproduced.integral, integral);
   const origin = addExact(exactDecimal(date?.dateStart ?? +activity.startDate), exactDecimal(date?.originFractionMs ?? current.originFractionMs));
 
-  return { activity, integral, owner: activity.getStat(field.source) || undefined, origin, basis: hash.digest('observation-basis-v1'),
+  let observedBounds: { start: number; end: number } | undefined;
+
+  if (known && points.length) {
+    observedBounds = { start: points[0].time, end: points[0].time };
+
+    for (const point of points) {
+      observedBounds.start = Math.min(observedBounds.start, point.time);
+      observedBounds.end = Math.max(observedBounds.end, point.time);
+    }
+  }
+
+  return { activity, integral, owner: activity.getStat(field.source) || undefined, origin, recording: bounds, observedBounds, basis: hash.digest('observation-basis-v1'),
     support: [...coverage, ...endpoints.map(time => ({ start: time, end: time }))],
     ...(known && { points, ...observationFingerprints(points, origin) }) };
 }
@@ -698,8 +710,9 @@ export function captureEventObservationMembers(activity: ActivityInterface): Rea
   return members;
 }
 
-function eventObservationComponents(activities: readonly ActivityInterface[]): EventObservationComponent[] {
-  const candidates = overlappingEventLegs(activities, true, true).flatMap(group => group.map(leg => leg.activity));
+function eventObservationComponents(activities: readonly ActivityInterface[], retained: ReadonlySet<ActivityInterface>): EventObservationComponent[] {
+  const overlapping = overlappingEventLegs(activities, true, true).flatMap(group => group.map(leg => leg.activity));
+  const candidates = [...new Set([...overlapping, ...activities.filter(activity => retained.has(activity))])];
   const summaries = new Map(candidates.map(activity => [activity, activitySummaryStats(activity, activity.type)]));
   const pending = new Map(candidates.map(activity => [activity, pendingAggregationSupport(activity)]));
   const clocks = new Map(candidates.map(activity => [activity, historicalMeanClock(activity, pending.get(activity)!)]));
@@ -717,24 +730,39 @@ function eventObservationComponents(activities: readonly ActivityInterface[]): E
       groups.set(group, items);
     }
 
-    return [...groups.values()].flatMap(items => observationComponents(items, policy.mean, item => observationMember(policy, item), true));
+    return [...groups.values()].flatMap(items => observationComponents(items, policy.mean, item => observationMember(policy, item), true, undefined, true));
   });
 }
 
 export function restoreEventObservationEvidence(event: EventInterface, activities: readonly ActivityInterface[], captured: ReadonlyMap<ActivityInterface, ReadonlyMap<string, EventObservationMember>>, input?: readonly EventObservationOverlapJSON[]): void {
   if (input === undefined && !captured.size) return;
-  restoreObservationOverlaps(event, activities, eventObservationComponents(activities), captured, input);
+  // Only valid indices can identify additional candidates; admission below validates
+  // the complete wire association before it can establish any evidence.
+  const referenced = new Set<ActivityInterface>();
+
+  if (input !== undefined) {
+    requireJSONArray(input, activities.length * observationFamilies().length);
+
+    for (const proof of input) {
+      if (!Array.isArray(proof?.members) || proof.members.length !== 1) continue;
+      const member = proof.members[0];
+
+      if (Number.isSafeInteger(member?.activity) && activities[member.activity]) referenced.add(activities[member.activity]);
+    }
+  }
+
+  restoreObservationOverlaps(event, activities, eventObservationComponents(activities, referenced), captured, input);
 }
 
 export function eventObservationEvidenceToJSON(event: EventInterface): EventObservationOverlapJSON[] | undefined {
   if (!hasRetainedObservationOverlaps(event)) return;
   const activities = event.getActivities();
 
-  return serializeObservationOverlaps(event, activities, eventObservationComponents(activities));
+  return serializeObservationOverlaps(event, activities, eventObservationComponents(activities, retainedObservationActivities(event)));
 }
 
-export function aggregateEventAltitude(activities: readonly ActivityInterface[], summaries: ChildSummaryViews): number | null {
-  return aggregateEventMeasurement(activities, altitudeFamily(), summaries).mean;
+export function aggregateEventAltitude(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface): number | null {
+  return aggregateEventMeasurement(activities, altitudeFamily(), summaries, undefined, event).mean;
 }
 
 /** Admit a historical generated mean only while its actual source and applied

@@ -207,6 +207,59 @@ it('retains the overlapping component when another overlapping Date window has d
   expect(restored.getStat(DataAirPowerAvg.type)?.getValue()).toBe(50 / 3);
 });
 
+it.each([7000.000001, 1000])('preserves selected overlap evidence while another leg has an observation at %s ms', time => {
+  const first = leg(0), second = leg(1000), third = leg(4000);
+
+  first.addStream(Stream.fromSamples('Air Power', [{ time: 1500, value: 1 }, { time: 2000, value: 3 }]));
+  second.addStream(Stream.fromSamples('Air Power', [{ time: 500, value: 1 }, { time: 3000, value: 5 }]));
+  third.addStream(Stream.fromSamples('Air Power', [{ time, value: 14 }]));
+
+  for (const activity of [first, second, third]) activity.recalculate();
+  const selected = EventImporterJSON.getEventFromJSON(eventFor([first, second]).toJSON(), selection);
+  const expected = time > 7000 ? 23 / 4 : undefined;
+
+  selected.addActivity(third);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getStat(DataAirPowerAvg.type)?.getValue()).toBe(expected);
+  const full = EventImporterJSON.getEventFromJSON(selected.toJSON());
+  const narrowed = EventImporterJSON.getEventFromJSON(selected.toJSON(), selection);
+  const narrowedJSON = narrowed.toJSON();
+
+  expect(narrowedJSON.observationOverlaps).toHaveLength(2);
+  expect(narrowedJSON.observationOverlaps?.find(proof => proof.members.length === 1)?.members[0].bounds).toEqual({ start: time, end: time });
+
+  for (const candidate of [selected, full, narrowed, EventImporterJSON.getEventFromJSON(narrowedJSON, selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataAirPowerAvg.type)?.getValue()).toBe(expected);
+    expect(candidate.getActivities()[2].getStat(DataAirPowerAvg.type)?.getValue()).toBe(14);
+    candidate.removeActivity(candidate.getActivities()[2]);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataAirPowerAvg.type)?.getValue()).toBe(3);
+  }
+
+  const contrary = { ...narrowedJSON, activities: [...narrowedJSON.activities.slice(0, 2), third.toJSON()], observationOverlaps: narrowedJSON.observationOverlaps!.map(proof => ({ ...proof, members: proof.members.map(member => member.bounds ? { ...member, bounds: { start: 2000, end: 2000 } } : member) })) };
+
+  expect(() => EventImporterJSON.getEventFromJSON(contrary)).toThrow('Invalid native observation overlap association');
+});
+
+it('adopts retained contributor evidence into another event independently of the original parent', () => {
+  const first = measured(0, [1, 3]), second = leg(0);
+
+  second.addStream(Stream.fromSamples('Air Power', [{ time: 0, value: 1 }, { time: 2000, value: 5 }]));
+  second.recalculate();
+  const selected = EventImporterJSON.getEventFromJSON(eventFor([first, second]).toJSON(), selection);
+  const adopted = new Event('Synthetic', new Date(0), new Date(10000), FileType.FIT);
+
+  adopted.addActivities([...selected.getActivities()].reverse());
+  selected.clearActivities();
+
+  for (const event of [adopted, EventImporterJSON.getEventFromJSON(adopted.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataAirPowerAvg.type)?.getValue()).toBe(3);
+    expect(event.toJSON().observationOverlaps).toHaveLength(1);
+  }
+});
+
 it.each([1, 2])('validates retained overlap against available original duplicate and conflict evidence (%s)', shared => {
   const first = leg(0), second = leg(0), third = leg(0);
 

@@ -723,16 +723,20 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
     const receiverEvidence = !clone ? calculationEvidence(target) : undefined;
     const existing = receiverEvidence?.powerCapacityWitness;
     const retainedWitness = existing?.exactSupport ? existing : undefined;
-    const observationProof = (item: NativeAggregationEvidence) => item.provenance === 'calculated' && !!nativeMeanPolicy(item.family)?.eventObservation;
+    const transferring = !clone && source !== target;
+    const measurementProof = (item: NativeAggregationEvidence) => item.provenance === 'calculated' && nativeAggregationSource(item.family) !== undefined;
 
-    const retainedObservations = !clone && source !== target ? aggregationEvidenceEntries(receiverEvidence)?.filter(item => observationProof(item) && ownedNativeAggregation(item) &&
-      !target.hasStreamData(item.recordings[0].type) && matchesGeneratedField(target, item)) ?? [] : [];
+    // The donor's generated summaries are not transferred. Retain the
+    // receiver's own proof only while its generated field and omitted source
+    // association survive the replacement of the recordings.
+    const retainedMeasurements = transferring ? aggregationEvidenceEntries(receiverEvidence)?.filter(item => ownedNativeAggregation(item) &&
+      item.recordings.every(recording => !target.hasStreamData(recording.type)) && matchesGeneratedField(target, item)) ?? [] : [];
 
     if (clone && association) replaceCapacityCurve(target, association);
     else if (!clone && !retainedWitness && !nativePowerCapacityCurve(target)) replaceCapacityCurve(target);
 
     if (!prior) {
-      replace(target, { calculationEvidence: admittedEvidence(retainedObservations.length ? retainedObservations : undefined, retainedWitness) });
+      replace(target, { calculationEvidence: admittedEvidence(retainedMeasurements.length ? retainedMeasurements : undefined, retainedWitness) });
 
       return;
     }
@@ -751,18 +755,12 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
     const entries = aggregationEvidenceEntries(evidence);
     let aggregations = entries, witness = evidence?.powerCapacityWitness;
 
-    // A transfer copies recordings without the donor's generated speed or rate stats.
-    // The receiver may normalize a retained cadence recording as stroke rate.
-    const calculatedSpeedOrRate = (item: NativeAggregationEvidence) => item.provenance === 'calculated' && (item.family === DataCadenceAvg.type || item.family === DataStrokeRateAvg.type ||
-      SPEED_SUMMARY_POLICIES.some(policy => policy.avg?.target.type === item.family));
+    if (transferring) {
+      if (aggregations?.some(measurementProof)) aggregations = Object.freeze(aggregations.filter(item => !measurementProof(item)));
 
-    if (!clone && source !== target) {
-      if (aggregations?.some(item => calculatedSpeedOrRate(item) || observationProof(item)))
-        aggregations = Object.freeze(aggregations.filter(item => !calculatedSpeedOrRate(item) && !observationProof(item)));
-
-      if (retainedObservations.length) {
-        if ((aggregations?.length ?? 0) + retainedObservations.length > 1024) throw new RangeError('Native aggregation evidence limit prevents preserving selected measurement support');
-        aggregations = Object.freeze([...(aggregations ?? []), ...retainedObservations]);
+      if (retainedMeasurements.length) {
+        if ((aggregations?.length ?? 0) + retainedMeasurements.length > 1024) throw new RangeError('Native aggregation evidence limit prevents preserving selected measurement support');
+        aggregations = Object.freeze([...(aggregations ?? []), ...retainedMeasurements]);
       }
     }
 

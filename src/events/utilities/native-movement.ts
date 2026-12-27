@@ -323,13 +323,20 @@ export function nativeTerrainDistanceRecording(activity: ActivityInterface, acti
 }
 
 /** Retain ordered credible cumulative intervals for missing activity/lap totals. */
-export function nativeDistanceRecording(activity: ActivityInterface, active: readonly RecordingWindow[] = activeRecordingSegments(activity), speed?: NativeSpeedRecording | null): NativeDistanceRecording | null {
+interface OriginalCounterDistance {
+  bounds: RecordingWindow;
+  visitStep: (left: Endpoint, right: Endpoint) => void;
+}
+
+export function nativeDistanceRecording(activity: ActivityInterface, active: readonly RecordingWindow[] = activeRecordingSegments(activity), speed?: NativeSpeedRecording | null, originalCounter?: OriginalCounterDistance): NativeDistanceRecording | null {
   const inputs = nativeMovementInputs(activity);
   const { distance, gnss, latitude, longitude, lengthDerived } = inputs;
 
   if (!distance && retainsMovementOutput(activity, DataDistance.type)) return null;
-  const bounds = recordingTimeline(activity);
+  const bounds = originalCounter?.bounds ?? recordingTimeline(activity);
   const { retainedDistance } = nativeMovementSources(activity, inputs);
+
+  if (originalCounter && (retainedDistance !== 'counter' || lengthDerived || isGeneratedActivityStream(activity, DataDistance.type) || ownsGeographicOutput(activity, DataDistance.type))) return null;
 
   if (retainedDistance === 'gnss' && gnss) {
     const { steps, sourceInterval } = cumulativeSteps(gnss, active, { range: bounds });
@@ -355,7 +362,7 @@ export function nativeDistanceRecording(activity: ActivityInterface, active: rea
   }
 
   if (retainedDistance !== 'counter' || !distance) return null;
-  const { steps, sourceInterval } = cumulativeSteps(distance, lengthDerived ? [bounds] : active, { lengthOnly: lengthDerived, range: bounds });
+  const { steps, sourceInterval } = cumulativeSteps(distance, lengthDerived ? [bounds] : active, { lengthOnly: lengthDerived, range: bounds, visitStep: originalCounter?.visitStep });
 
   return { steps, bounds, geographic: ownsGeographicOutput(activity, DataDistance.type), lengthDerived, sourceInterval };
 }

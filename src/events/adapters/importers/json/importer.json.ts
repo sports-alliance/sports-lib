@@ -498,7 +498,7 @@ export class EventImporterJSON {
 
     withCalculationPreparation(activity, () => {
       if (native) {
-        const restored = this.restoreNativeActivityStreams(activity, json.streams, selection, recording, rateProofSources);
+        const restored = this.restoreNativeActivityStreams(activity, json.streams, selection, recording, rateProofSources, capture !== undefined);
         nativeMembers = Array.from(restored.revisions.keys());
         revisions = restored.revisions;
         sourceContext = restored.context;
@@ -674,7 +674,7 @@ export class EventImporterJSON {
   }
 
   private static restoreNativeActivityStreams(activity: ActivityInterface, input: ActivityJSONInterface['streams'], selection: StreamSelection | null, recording: ActivityJSONInterface['recording'],
-    rateProofSources: ReadonlySet<string>): NativeStreamHydration {
+    rateProofSources: ReadonlySet<string>, captureOverlap: boolean): NativeStreamHydration {
     if (input === undefined) return { revisions: new Map() };
 
     if (!Array.isArray(input)) throw new TypeError('Native activity streams must be an array');
@@ -723,6 +723,8 @@ export class EventImporterJSON {
       const existing = new Set(aggregations?.filter(item => item && !externalAggregationEvidence(item)).map(item => item.family));
 
       for (const family of recording.generatedStatTypes) {
+        if (family === DataDistance.type && captureOverlap && !recording.calculationState?.generatedStreams.includes(DataDistance.type) && recording.calculationState?.counterMovement?.kind !== 'geographic') historicalSources.add(DataDistance.type);
+
         if (existing.has(family)) continue;
 
         if (family === DataAltitudeAvg.type) {

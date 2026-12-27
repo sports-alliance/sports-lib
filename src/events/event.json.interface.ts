@@ -5,13 +5,13 @@ import { Privacy } from '../privacy/privacy.class.interface';
 import { ActivityJSONInterface } from '../activities/activity.json.interface';
 import { FileType } from './adapters/file-type.enum';
 
-/** Compact evidence for one native event measurement mean. Contributor
+/** Compact evidence for one native event measurement or located total. Contributor
  * indices refer to the activities of the enclosing native event. A fingerprint
  * is present when the actual eligible readings contributed to reconciliation. */
 export interface EventObservationOverlapJSON {
   family: string;
   /** Omitted for historical observation-count proofs. */
-  weighting?: 'measurement-integral';
+  weighting?: 'measurement-integral' | 'increment-total';
   /** Retained contributor observation bounds use that contributor’s local clock. */
   members: { activity: number; basis: string; fingerprint?: string; bounds?: { start: number; end: number } }[];
   /** Fingerprint of the aligned reconciled multiset, when all originals are available. */

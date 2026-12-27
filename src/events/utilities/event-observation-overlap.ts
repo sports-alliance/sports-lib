@@ -10,7 +10,7 @@ import { copyEventExactIntegral, requireRetainableIntervalTerms, sameIntegral, t
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { groupOverlappingLegs, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
 
-import { hasOriginalSupport, possibleWindows, relatedOverlapFamilies, subset, type ObservationAssociation, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
+import { hasOriginalSupport, possibleWindows, relatedOverlapFamilies, subset, type ObservationAssociation, type EventObservationComponent, type EventObservationMember, type StoredOverlap, type OverlapWeighting } from './event-measurement-overlap-support';
 import { agreesWithMaximum, reconcile, validObservedBounds, validateOverlapResult } from './event-observation-reconciliation';
 import { reconcileIntervals, validIntervalBounds, validateIntervalResult } from './event-interval-reconciliation';
 
@@ -57,7 +57,7 @@ function indexComponents<T extends { family: string; members: readonly { activit
 }
 
 export function observationComponents<T extends { activity: ActivityInterface }>(items: readonly T[], family: string,
-  read: (item: T) => EventObservationMember, applied = false, event?: EventInterface, includeSingles = false, weighting?: 'measurement-integral', placement?: MeasurementOverlapPlacement): EventObservationComponent[] {
+  read: (item: T) => EventObservationMember, applied = false, event?: EventInterface, includeSingles = false, weighting?: OverlapWeighting, placement?: MeasurementOverlapPlacement): EventObservationComponent[] {
   const byActivity = new Map(items.map(item => [item.activity, item]));
   const grouped = new Set<ActivityInterface>();
 
@@ -196,7 +196,7 @@ function ownedComponents(component: EventObservationComponent, event?: EventInte
 }
 
 /** Bounds belong to the actual contributor and can survive a smaller group. */
-function boundedMemberProofs(family: string, members: readonly StoredOverlap['members'][number][], weighting?: 'measurement-integral'): StoredOverlap[] {
+function boundedMemberProofs(family: string, members: readonly StoredOverlap['members'][number][], weighting?: OverlapWeighting): StoredOverlap[] {
   return members.flatMap(member => {
     if (!member.bounds || !member.individual) return [];
     const singleton: StoredOverlap = { family, weighting, members: [member], result: member.individual };
@@ -235,7 +235,7 @@ function matchingComponents(component: EventObservationComponent, proofs: Iterab
 /** Reconcile only the overlapping eligible contributors for this field.
  * Disjoint contributions retain their original unrounded terms. */
 export function reconcileObservationContributions<T extends { activity: ActivityInterface; integral: Integral }>(items: readonly T[], family: string,
-  read: (item: T) => EventObservationMember, event?: EventInterface, weighting?: 'measurement-integral', placement?: MeasurementOverlapPlacement): Integral[] | null {
+  read: (item: T) => EventObservationMember, event?: EventInterface, weighting?: OverlapWeighting, placement?: MeasurementOverlapPlacement): Integral[] | null {
   const components = observationComponents(items, family, read, false, event, false, weighting, placement), grouped = new Set<ActivityInterface>();
   const result: Integral[] = [];
 
@@ -245,7 +245,7 @@ export function reconcileObservationContributions<T extends { activity: Activity
     if (weighting) {
       const resolution = reconcileIntervals(component), saved = component.proof?.result;
       integral = resolution.result === null ? null : component.members.some(member => !member.intervals) && saved !== undefined ? saved : resolution.result;
-      independent = resolution.result !== undefined && !resolution.duplicate;
+      independent = weighting !== 'increment-total' && resolution.result !== undefined && !resolution.duplicate;
     } else {
       const resolution = reconcile(component), live = resolution.result, saved = component.proof?.result;
       integral = live === undefined || live && saved && agreesWithMaximum(resolution, saved) !== false ? saved : live;
@@ -395,7 +395,7 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
       requireJSONArray(wire.members, activities.length);
       const weighting = wire.weighting;
 
-      if (weighting !== undefined && weighting !== 'measurement-integral' || weighting && (!wire.associationFingerprint || wire.reconciledFingerprint !== undefined))
+      if (weighting !== undefined && weighting !== 'measurement-integral' && weighting !== 'increment-total' || weighting && (!wire.associationFingerprint || wire.reconciledFingerprint !== undefined))
         throw new RangeError('Invalid native interval overlap evidence');
       const fingerprintPattern = weighting ? /^intervals-v1:[0-9a-f]{16}$/ : /^observations-v[12]:[0-9a-f]{16}$/;
 

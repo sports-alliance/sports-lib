@@ -6,6 +6,9 @@ import { DataPaceAvg } from '../../data/data.pace-avg';
 import { DataSwimPaceAvg } from '../../data/data.swim-pace-avg';
 import type { Integral } from './aggregation-integrals';
 import type { ExactWindow } from './event-recording-timing';
+import type { EventObservationOverlapJSON } from '../event.json.interface';
+
+export type OverlapWeighting = EventObservationOverlapJSON['weighting'];
 
 /** Shared contributor coordinates and compact proof associations. Numerical
  * reconciliation is independent of event membership and native selection. */
@@ -23,6 +26,8 @@ export interface EventMeasurementPair {
 export interface EventMeasurementInterval extends RecordingWindow {
   value: number;
   pair?: EventMeasurementPair;
+  /** Whole observed cumulative increment, never apportioned by duration. */
+  increment?: ExactDecimal;
 }
 
 export interface EventObservationMember {
@@ -52,7 +57,7 @@ export interface ObservationAssociation {
 
 export interface StoredOverlap {
   family: string;
-  weighting?: 'measurement-integral';
+  weighting?: OverlapWeighting;
   members: (ObservationAssociation & { activity: ActivityInterface; owner?: object })[];
   reconciledFingerprint?: string;
   associationFingerprint?: string;
@@ -61,7 +66,7 @@ export interface StoredOverlap {
 
 export interface EventObservationComponent {
   family: string;
-  weighting?: 'measurement-integral';
+  weighting?: OverlapWeighting;
   members: EventObservationMember[];
   offsets: ExactDecimal[];
   windows: { start: ExactDecimal; end: ExactDecimal }[];

@@ -24,7 +24,7 @@ import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } fro
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import { completeNonnegativeTotal, eventClockSummary, eventMovementTiming, hasUncertainTotal, heldEventMovementTotal, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
-import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence } from './measurement-aggregation';
+import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence, reconcileEventDistance } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeLapMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
@@ -1333,11 +1333,16 @@ export class ActivityUtilities {
 
     if (clocks.pause !== undefined) stats.push(new DataPause(clocks.pause));
 
+    const measurementPlacement = { groups: overlappingEventLegs(activities, true), reportedWindows: totalSupport?.reportedWindows, priorReported: totalSupport?.priorReported,
+      unplaced: totalSupport?.unplaced.length ? new Set(totalSupport.unplaced.map(index => activities[index])) : undefined };
+
     // A missing leg distance cannot establish a total for the whole event.
-    const distance = completeNonnegativeTotal(activities.map(activity =>
+    let distance = completeNonnegativeTotal(activities.map(activity =>
       heldEventMovementTotal(activity, DataDistance.type, readPending) ? undefined : activity.getDistance()?.getValue()));
 
-    if (distance !== undefined && !hasUncertainTotal(totalSupport, activity => activity.getDistance()?.getValue())) stats.push(new DataDistance(distance));
+    if (distance !== undefined && hasUncertainTotal(totalSupport, activity => activity.getDistance()?.getValue())) distance = reconcileEventDistance(activities, event, measurementPlacement);
+
+    if (distance !== undefined) stats.push(new DataDistance(distance));
 
     const sumReported = (legs: readonly ActivityInterface[], type: string) => {
       if (legs.some(activity => heldEventMovementTotal(activity, type, readPending))) return;
@@ -1361,9 +1366,6 @@ export class ActivityUtilities {
     const energy = sumReported(activities, DataEnergy.type);
 
     if (energy !== undefined) stats.push(new DataEnergy(energy));
-
-    const measurementPlacement = { groups: overlappingEventLegs(activities, true), reportedWindows: totalSupport?.reportedWindows, priorReported: totalSupport?.priorReported,
-      unplaced: totalSupport?.unplaced.length ? new Set(totalSupport.unplaced.map(index => activities[index])) : undefined };
 
     const heartRate = aggregateEventHeartRate(activities, event, measurementPlacement);
 

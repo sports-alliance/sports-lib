@@ -21,7 +21,7 @@ import { DataStrokeRate } from '../../data/data.stroke-rate';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, calculatedAltitudeEvidence, generatedAltitudeEvidence, hasAggregationEvidenceCapacity, reserveSelectionEvidence, altitudeMeanSourceAssociation, storeAltitudeMeanSourceAssociation, type AltitudeMeanSourceAssociation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, unknownAltitudeMeanEvidence, type NativeAggregationEvidence, type EvidenceRecordingRevision } from '../../activities/activity-calculation-evidence';
-import { pendingAggregationSupport, pendingEventRecordingWindow, pendingRecordingChanges, gradeSummarySourceForCalculation, currentAltitudeSummarySource, isGeneratedActivityStream } from '../../activities/activity-editing';
+import { pendingAggregationSupport, pendingEventRecordingWindow, pendingRecordingChanges, gradeSummarySourceForCalculation, currentAltitudeSummarySource, isGeneratedActivityStream, counterMovementSource, ownsGeographicOutput } from '../../activities/activity-editing';
 import { activeRecordingSegments, activityTimerSupportKey, continuousCoverage, readAppliedTimerSupport, recordingSupportKey, retainedTimerEndpoints } from '../../activities/active-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { DataHeartRate } from '../../data/data.heart-rate';
@@ -46,8 +46,11 @@ import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { activeObservation } from './native-measurement-support';
 import { overlappingEventLegs, possibleReportedMeasurementSupport, type ExactWindow } from './event-recording-timing';
-import { addExact, exactDecimal } from '../../streams/recording-clock';
+import { addExact, exactDecimal, exactRecordingDifference } from '../../streams/recording-clock';
 import { intervalFingerprint } from './event-interval-reconciliation';
+import { nativeDistanceRecording } from './native-movement';
+import { nativeDistanceWithin } from './native-movement-intervals';
+import { nativeMovementStream } from './native-movement-clock';
 import { exactPositionKey, horizontalOverlapFamilies, type EventMeasurementInterval } from './event-measurement-overlap-support';
 
 interface MeanRecordingClock {
@@ -793,6 +796,76 @@ function intervalMember(policy: MeasurementFamily, item: WeightedMeasurement, re
     ...(known && { intervals: readings, fingerprint: intervalFingerprint(readings, origin) }) };
 }
 
+interface DistanceContribution { activity: ActivityInterface; integral: Integral }
+
+function distanceContribution(activity: ActivityInterface): DistanceContribution | undefined {
+  const value = activity.getDistance()?.getValue();
+
+  return value !== undefined && Number.isFinite(value) && value > 0 ? { activity, integral: { numerator: value, denominator: 1 } } : undefined;
+}
+
+/** A generated distance may own original whole counter increments. Scalar
+ * reports and derived geographic paths cannot establish matching increments. */
+function distanceMember(item: DistanceContribution, clock?: MeanRecordingClock, reportedWindows?: readonly RecordingWindow[], priorReported?: readonly ExactWindow[]): EventObservationMember {
+  const { activity, integral } = item, generated = isGeneratedStat(activity, DataDistance.type) && !generatedStatOwnership(activity)?.get(DataDistance.type)?.method;
+  const { current, bounds, date, coverage, origin } = overlapRecordingPlacement(activity, clock);
+  const source = generated ? nativeMovementStream(activity, DataDistance.type) : undefined;
+  const assessment = counterMovementSource(activity), geographic = ownsGeographicOutput(activity, DataDistance.type) || assessment === 'geographic';
+  const counterOwned = generated && !geographic && assessment !== undefined;
+  const readings: EventMeasurementInterval[] = [];
+  let eligible = true;
+
+  const recording = source && !geographic ? nativeDistanceRecording(activity, clock?.active, undefined, { bounds, visitStep: (left, right) => {
+    if (left.sample.value === null || right.sample.value === null || right.sample.value === left.sample.value) return;
+
+    if (left.sample.evidence?.cropBoundary || right.sample.evidence?.cropBoundary || left.sample.origin === 'calculated' || right.sample.origin === 'calculated') {
+      eligible = false;
+
+      return;
+    }
+
+    const increment = exactRecordingDifference(left.sample.evidence?.sourceValue ?? left.sample.value, right.sample.evidence?.sourceValue ?? right.sample.value);
+    const value = right.sample.value - left.sample.value;
+
+    if (increment.coefficient <= BigInt(0) || !(value > 0) || !Number.isFinite(value) || left.time < bounds.start || right.time > bounds.end) eligible = false;
+    else readings.push({ start: left.time, end: right.time, value, increment });
+  } }) : undefined;
+
+  const known = eligible && readings.length > 0 && recording?.sourceInterval && nativeDistanceWithin(recording) === integral.numerator;
+  const support = counterOwned ? coverage : reportedWindows ?? possibleReportedMeasurementSupport(activity, current, coverage);
+  const hash = new CapacityFingerprint();
+  hash.add('basis', JSON.stringify([DataDistance.type, integral.numerator, generated, geographic, counterOwned, activity.getID(), activity.type,
+    date?.dateStart ?? +activity.startDate, date?.dateEnd ?? +activity.endDate, date?.originFractionMs ?? current.originFractionMs,
+    bounds.start, bounds.end, recordingSupportKey(support), !!source && !known]));
+
+  if (!counterOwned && priorReported) hash.add('prior-reported', JSON.stringify(priorReported.map(window => [exactPositionKey(window.start), exactPositionKey(window.end)])));
+
+  return { activity, integral, owner: activity.getDistance(), origin, recording: bounds, support, basis: hash.digest('observation-basis-v1'),
+    ...(!counterOwned && priorReported && { reportedSupport: priorReported }),
+    ...(known && { intervals: readings, observedBounds: { start: readings[0].start, end: readings[readings.length - 1].end }, fingerprint: intervalFingerprint(readings, origin, source?.getRecordingRevision()) }) };
+}
+
+/** Only an intersecting positive contribution needs original distance
+ * preparation. The ordinary disjoint sum remains unchanged. */
+export function reconcileEventDistance(activities: readonly ActivityInterface[], event: EventInterface | undefined, placement: MeasurementOverlapPlacement): number | undefined {
+  const items = activities.flatMap(activity => {
+    const item = distanceContribution(activity);
+
+    return item ? [item] : [];
+  });
+
+  if (items.some(item => placement.unplaced?.has(item.activity))) return;
+  const prior = placement.priorReported;
+  const placed = prior && items.some(item => prior.windows.has(item.activity)) ? { ...placement, groups: prior.groups } : placement;
+  const terms = reconcileObservationContributions(items, DataDistance.type, item => distanceMember(item, undefined, placement.reportedWindows?.get(item.activity), prior?.windows.get(item.activity)), event, 'increment-total', placed);
+
+  if (terms) {
+    const total = terms.reduce((sum, term) => sum + term.numerator, 0);
+
+    if (Number.isFinite(total)) return total;
+  }
+}
+
 function overlapFamilies(): MeasurementFamily[] {
   const speeds = SPEED_SUMMARY_POLICIES.map(speedFamily), horizontal = speeds.find(policy => policy.mean === horizontalOverlapFamilies[0])!;
 
@@ -818,6 +891,9 @@ export function captureEventObservationMembers(activity: ActivityInterface): Rea
   const summaries = new Map([[activity, activitySummaryStats(activity, activity.type)]]), pending = pendingAggregationSupport(activity);
   const clock = historicalMeanClock(activity, pending);
   const members = new Map<string, EventObservationMember>();
+  const distance = distanceContribution(activity);
+
+  if (distance) members.set(DataDistance.type, distanceMember(distance, clock));
 
   for (const policy of overlapFamilies()) {
     const counted = overlapMeasurement(activity, policy, summaries, pending, clock);
@@ -856,7 +932,28 @@ function eventObservationComponents(activities: readonly ActivityInterface[], re
     return member;
   };
 
-  return overlapFamilies().flatMap(policy => {
+  const distances = candidates.flatMap(activity => {
+    const item = distanceContribution(activity);
+
+    return item ? [item] : [];
+  });
+
+  const distanceComponents = observationComponents(distances, DataDistance.type, item => distanceMember(item, clocks.get(item.activity)), true, undefined, true, 'increment-total', placement);
+
+  if (pendingDates.size) {
+    const peers = new Set(distances.flatMap(({ activity }) => pendingDates.has(activity) && !isGeneratedStat(activity, DataDistance.type) ? [appliedGroups?.get(activity), presentGroups?.get(activity)] : []));
+
+    peers.delete(undefined);
+
+    for (const component of distanceComponents) {
+      if (component.members.length !== 1) continue;
+      const activity = component.members[0].activity;
+
+      if (peers.has(appliedGroups?.get(activity)) || peers.has(presentGroups?.get(activity))) component.retainSingleton = true;
+    }
+  }
+
+  return distanceComponents.concat(overlapFamilies().flatMap(policy => {
     const groups = new Map<string, WeightedMeasurement[]>();
     const pendingReported = new Map<string | undefined, Set<ReturnType<typeof overlappingEventLegs>[number]>>();
 
@@ -897,7 +994,7 @@ function eventObservationComponents(activities: readonly ActivityInterface[], re
 
       return components;
     });
-  });
+  }));
 }
 
 export function restoreEventObservationEvidence(event: EventInterface, activities: readonly ActivityInterface[], captured: ReadonlyMap<ActivityInterface, ReadonlyMap<string, EventObservationMember>>, input?: readonly EventObservationOverlapJSON[]): void {
@@ -907,7 +1004,7 @@ export function restoreEventObservationEvidence(event: EventInterface, activitie
   const referenced = new Set<ActivityInterface>();
 
   if (input !== undefined) {
-    requireJSONArray(input, activities.length * overlapFamilies().length);
+    requireJSONArray(input, activities.length * (overlapFamilies().length + 1));
 
     for (const proof of input) {
       if (!Array.isArray(proof?.members) || proof.members.length !== 1) continue;

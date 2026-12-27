@@ -4,6 +4,7 @@ import { ActivityTypes } from '../../activities/activity.types';
 import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
 import { DataCadenceAvg } from '../../data/data.cadence-avg';
+import { DataDistance } from '../../data/data.distance';
 import { DataDuration } from '../../data/data.duration';
 import { DataEnergy } from '../../data/data.energy';
 import { DataGradeAvg } from '../../data/data.grade-avg';
@@ -625,4 +626,136 @@ it('holds and restores a detached forward component on its original clock', () =
   child.endDate = new Date(4000);
   EventUtilities.reGenerateStatsForEvent(reopened);
   expect(reopened.getStat(DataSpeedAvg.type)?.getValue()).toBe(3);
+});
+
+function distanceLeg(start: number, readings: readonly (readonly [number, number])[], supplied?: number, fraction = 0) {
+  const activity = new Activity(new Date(start), new Date(start + 4000), ActivityTypes.Cycling, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+
+  if (fraction) setRecordingTimeline(activity, { start: 0, end: 4000, originFractionMs: fraction });
+  activity.addStat(new DataTimerTime(4));
+  activity.addStat(new DataDuration(4));
+  activity.addStat(new DataEnergy(10));
+
+  if (supplied !== undefined) activity.addStat(new DataDistance(supplied));
+  activity.addStream(Stream.fromSamples(DataDistance.type, readings.map(([time, value]) => ({ time, value }))));
+  activity.recalculate();
+
+  return activity;
+}
+
+const omitDistance = new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } });
+const wholeIncrements = [[0, 0], [1000, 2], [2000, 4], [3000, 6], [4000, 8]] as const;
+
+it.each([
+  { offset: 0, fraction: 0, other: wholeIncrements, expected: 8 },
+  { offset: 2000, fraction: 0, other: [[0, 20], [1000, 22], [2000, 24], [3000, 26], [4000, 28]], expected: 12 },
+  { offset: 2000, fraction: 0.000001, other: wholeIncrements, expected: undefined },
+  { offset: 500, fraction: 0, other: wholeIncrements, expected: undefined },
+  { offset: 0, fraction: 0, other: [[0, 0], [1000, 1], [2000, 4], [3000, 6], [4000, 8]], expected: undefined },
+  { offset: 0, fraction: 0, other: [[0, 0], [2000, 4], [4000, 8]], expected: undefined },
+  { offset: 0, fraction: 0, other: [[0, 0], [4000, 0]], expected: 8 }
+] as const)('combines only complete compatible whole increments (%p)', ({ offset, fraction, other, expected }) => {
+  for (const reverse of [false, true]) {
+    const activities = [distanceLeg(0, wholeIncrements), distanceLeg(offset, other, undefined, fraction)];
+    const event = eventFor(reverse ? activities.reverse() : activities);
+    const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+    const originals = selected.getActivities().map(activity => activity.toJSON());
+
+    for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON()), EventImporterJSON.getEventFromJSON(selected.toJSON(), omitDistance)]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataDistance.type)?.getValue()).toBe(expected);
+      expect(candidate.getStat(DataEnergy.type)).toBeUndefined();
+      expect(ActivityUtilities.getSummaryStatsForActivities(candidate.getActivities()).find(stat => stat.getType() === DataDistance.type)?.getValue()).toBe(expected);
+    }
+
+    expect(selected.getActivities().map(activity => activity.toJSON())).toEqual(originals);
+  }
+});
+
+it('keeps projected distance from matching exact fractional counter origins and rejects detached alteration', () => {
+  const legs = [distanceLeg(0, [[0, 0.1], [1000, 0.3]]), distanceLeg(0, [[0, 20.1], [1000, 20.3]])];
+  const expected = Math.max(...legs.map(activity => activity.getDistance()!.getValue()));
+  const event = eventFor(legs);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+  const saved = selected.toJSON();
+  const proof = saved.observationOverlaps?.find(item => item.family === DataDistance.type);
+  expect(proof?.weighting).toBe('increment-total');
+  expect(proof?.result?.numerator).toBe(expected);
+  event.clearActivities();
+
+  for (const candidate of [selected, EventImporterJSON.getEventFromJSON(saved, omitDistance)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataDistance.type)?.getValue()).toBe(expected);
+    const original = candidate.toJSON(), tampered = candidate.toJSON();
+    const result = tampered.observationOverlaps?.find(item => item.family === DataDistance.type)?.result;
+
+    if (!result) throw new Error('Expected retained distance');
+    result.numerator = 100;
+    expect(() => EventImporterJSON.getEventFromJSON(tampered)).toThrow();
+    expect(candidate.toJSON()).toEqual(original);
+    const removed = candidate.getActivities()[0];
+    candidate.removeActivity(removed);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getDistance()?.getValue()).toBe(candidate.getActivities()[0].getDistance()?.getValue());
+    candidate.addActivity(removed);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getDistance()?.getValue()).toBe(expected);
+    removed.addStat(new DataDistance(removed.getDistance()!.getValue()));
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getDistance()).toBeUndefined();
+    candidate.addStat(new DataDistance(0));
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getDistance()?.getValue()).toBe(0);
+  }
+});
+
+it('does not count zero displacement as an overlapping positive increment', () => {
+  const first = distanceLeg(0, [[0, 0], [1000, 2], [2000, 4], [3000, 4], [4000, 4]]);
+  const second = distanceLeg(0, [[0, 0], [1000, 0], [2000, 0], [3000, 2], [4000, 4]]);
+  const event = eventFor([first, second]);
+  expect(event.getDistance()?.getValue()).toBe(8);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getDistance()?.getValue()).toBe(8);
+  const reported = distanceLeg(0, wholeIncrements, 8);
+  const mixed = eventFor([first, reported]);
+  expect(mixed.getDistance()).toBeUndefined();
+});
+
+it('retains the established increment component through an undone held clock edit', () => {
+  const event = eventFor([distanceLeg(0, wholeIncrements), distanceLeg(2000, wholeIncrements)]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+  const first = selected.getActivities()[0];
+  first.endDate = new Date(3000);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getDistance()).toBeUndefined();
+  const reopened = EventImporterJSON.getEventFromJSON(selected.toJSON(), omitDistance);
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getDistance()).toBeUndefined();
+  reopened.getActivities()[0].endDate = new Date(4000);
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getDistance()?.getValue()).toBe(12);
+  const before = reopened.toJSON();
+  expect(() => reopened.getActivities()[0].editAndRecalculate!(() => {
+    reopened.getActivities()[0].endDate = new Date(3000);
+    throw new Error('Abort distance edit');
+  })).toThrow('Abort distance edit');
+  expect(reopened.toJSON()).toEqual(before);
+});
+
+it('retains a disjoint reported contribution between measured positive counter steps', () => {
+  const measured = distanceLeg(0, [[0, 0], [1000, 2], [3000, 2], [4000, 4]]);
+  const report = new Activity(new Date(1000), new Date(3000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  report.addStat(new DataDistance(5));
+  report.addStat(new DataTimerTime(2));
+  report.addStat(new DataDuration(2));
+  const event = eventFor([measured, report]);
+  expect(event.getDistance()?.getValue()).toBe(9);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+  const reopened = EventImporterJSON.getEventFromJSON(selected.toJSON(), omitDistance);
+
+  for (const candidate of [selected, reopened]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getDistance()?.getValue()).toBe(9);
+  }
 });

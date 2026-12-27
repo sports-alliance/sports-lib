@@ -2,13 +2,20 @@ import { addExact, adjacentRecordingNumber, compareExactDecimals, exactDecimal, 
 import { greatestCommonDivisor } from '../../streams/exact-rational';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { combineExactTerms, exactTerms, integralFromTerms, sameIntegral, type Integral, type IntegralTerms } from './aggregation-integrals';
-import { multiplyExact } from './compensated-sum';
+import { CompensatedSum, multiplyExact } from './compensated-sum';
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { boundedMeasurementWindows, exactPositionKey, possibleWindows, validMeasurementBounds, type EventMeasurementInterval, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
 
 /** A nonconstant symmetric pair owns its original aligned endpoints. A
  * constant pair can agree with a held value on subdivided support. */
 function intervalModel(interval: EventMeasurementInterval, origin: ExactDecimal) {
+  if (interval.increment) {
+    const start = addExact(origin, exactDecimal(interval.start)), end = addExact(origin, exactDecimal(interval.end));
+    const key = JSON.stringify([exactPositionKey(start), exactPositionKey(end), exactPositionKey(interval.increment)]);
+
+    return { key, value: interval.value, exactValue: interval.increment, incrementEnd: end, ratio: undefined };
+  }
+
   const pair = interval.pair;
   let ratio: { numerator: bigint; denominator: bigint } | undefined, exactValue: ExactDecimal | undefined;
 
@@ -35,17 +42,21 @@ function intervalModel(interval: EventMeasurementInterval, origin: ExactDecimal)
   const weighting = ratio ? `${ratio.numerator}/${ratio.denominator}` : 1;
   const key = endpoints || weighting !== 1 ? JSON.stringify([interval.value, weighting, endpoints]) : interval.value;
 
-  return { key, value: interval.value, exactValue, ratio };
+  return { key, value: interval.value, exactValue, ratio, incrementEnd: undefined };
 }
 
 /** Fingerprint actual eligible interval placement, independent of sample IDs. */
-export function intervalFingerprint(intervals: readonly EventMeasurementInterval[], origin: ExactDecimal): string {
+export function intervalFingerprint(intervals: readonly EventMeasurementInterval[], origin: ExactDecimal, revision?: number): string {
   const hash = new CapacityFingerprint();
+
+  if (revision !== undefined) hash.add('revision', revision);
 
   for (const interval of intervals) {
     hash.add('start', exactPositionKey(addExact(origin, exactDecimal(interval.start))));
     hash.add('end', exactPositionKey(addExact(origin, exactDecimal(interval.end))));
     hash.add('value', interval.value);
+
+    if (interval.increment) hash.add('increment', exactPositionKey(interval.increment));
 
     if (interval.pair) {
       const { key } = intervalModel(interval, origin);
@@ -100,6 +111,7 @@ export function reconcileIntervals(component: EventObservationComponent, proof =
   let rational: Map<number | string, { model: IntervalModel; duration: ExactDecimal }> | undefined;
   let unknown = 0, duplicate = false, ambiguous = false, previous = boundaries[0]?.time;
   let total = exactDecimal(0), weight = total;
+  const increments = component.weighting === 'increment-total' ? new CompensatedSum() : undefined;
 
   for (const boundary of boundaries) {
     if (previous && compareExactDecimals(previous, boundary.time) < 0) {
@@ -113,7 +125,9 @@ export function reconcileIntervals(component: EventObservationComponent, proof =
 
         duplicate ||= count > 1;
 
-        if (model.ratio) {
+        if (model.incrementEnd) {
+          if (compareExactDecimals(boundary.time, model.incrementEnd) === 0) increments?.add(model.value);
+        } else if (model.ratio) {
           rational ??= new Map();
           const previous = rational.get(model.key);
 
@@ -130,9 +144,13 @@ export function reconcileIntervals(component: EventObservationComponent, proof =
     if (!boundary.model) unknown += delta;
     else {
       const { model } = boundary;
-      const count = (active.get(model.key)?.count ?? 0) + delta;
+      const existing = active.get(model.key), count = (existing?.count ?? 0) + delta;
+      // Equivalent exact counter increments can project slightly differently
+      // at different numeric origins. Retain the greater original projection
+      // to avoid reducing either contributor's established distance.
+      const representative = model.incrementEnd && existing && existing.model.value > model.value ? existing.model : model;
 
-      if (count) active.set(model.key, { model, count });
+      if (count) active.set(model.key, { model: representative, count });
       else active.delete(model.key);
     }
 
@@ -140,6 +158,15 @@ export function reconcileIntervals(component: EventObservationComponent, proof =
   }
 
   if (ambiguous) return { result: undefined, duplicate };
+
+  if (increments) {
+    const combined = duplicate ? increments : new CompensatedSum();
+
+    for (const integral of duplicate ? missing : component.members.map(member => member.integral)) combined.add(integral.numerator);
+    const numerator = combined.value;
+
+    return { result: Number.isFinite(numerator) ? { numerator, denominator: 1 } : null, duplicate };
+  }
 
   const terms: IntegralTerms[] = [];
 
@@ -167,19 +194,35 @@ export function validateIntervalResult(component: EventObservationComponent, pro
 
   if (result !== null) {
     if (!Number.isFinite(result.numerator) || !Number.isFinite(result.denominator) || result.denominator <= 0) throw new RangeError('Invalid native interval overlap evidence');
-    // An omitted integral may contain a projected rather than an exact
-    // duration. Bound each projection outward before comparing union limits.
-    const durationBound = (integral: Integral, upper: boolean) => integral.exact ? exactTerms(integral).denominator : exactDecimal(adjacentRecordingNumber(integral.denominator, upper));
-    let maximum = exactDecimal(0);
-    const lower = durationBound(result, false), upper = durationBound(result, true), divisor = result.exact?.divisor ? BigInt(result.exact.divisor) : BigInt(1);
-    const onResultScale = (value: ExactDecimal): ExactDecimal => ({ coefficient: value.coefficient * divisor, scale: value.scale });
 
-    for (const member of component.members) {
-      if (compareExactDecimals(upper, onResultScale(durationBound(member.integral, false))) < 0) throw new RangeError('Invalid native interval overlap evidence');
-      maximum = addExact(maximum, durationBound(member.integral, true));
+    if (component.weighting === 'increment-total') {
+      if (result.denominator !== 1 || result.numerator < 0 || result.exact !== undefined) throw new RangeError('Invalid native increment overlap evidence');
+      let maximum: ExactDecimal | undefined = exactDecimal(0);
+      const lower = exactDecimal(adjacentRecordingNumber(result.numerator, false));
+
+      for (const member of component.members) {
+        const distance = member.integral.numerator, upper = adjacentRecordingNumber(distance, true);
+
+        if (result.numerator < adjacentRecordingNumber(distance, false)) throw new RangeError('Invalid native increment overlap evidence');
+        maximum = maximum && Number.isFinite(upper) ? addExact(maximum, exactDecimal(upper)) : undefined;
+      }
+
+      if (maximum && compareExactDecimals(lower, maximum) > 0) throw new RangeError('Invalid native increment overlap evidence');
+    } else {
+      // An omitted integral may contain a projected rather than an exact
+      // duration. Bound each projection outward before comparing union limits.
+      const durationBound = (integral: Integral, upper: boolean) => integral.exact ? exactTerms(integral).denominator : exactDecimal(adjacentRecordingNumber(integral.denominator, upper));
+      let maximum = exactDecimal(0);
+      const lower = durationBound(result, false), upper = durationBound(result, true), divisor = result.exact?.divisor ? BigInt(result.exact.divisor) : BigInt(1);
+      const onResultScale = (value: ExactDecimal): ExactDecimal => ({ coefficient: value.coefficient * divisor, scale: value.scale });
+
+      for (const member of component.members) {
+        if (compareExactDecimals(upper, onResultScale(durationBound(member.integral, false))) < 0) throw new RangeError('Invalid native interval overlap evidence');
+        maximum = addExact(maximum, durationBound(member.integral, true));
+      }
+
+      if (compareExactDecimals(lower, onResultScale(maximum)) > 0) throw new RangeError('Invalid native interval overlap evidence');
     }
-
-    if (compareExactDecimals(lower, onResultScale(maximum)) > 0) throw new RangeError('Invalid native interval overlap evidence');
   }
 
   const conflictDisagrees = live !== undefined && (live === null || result === null) && live !== result;

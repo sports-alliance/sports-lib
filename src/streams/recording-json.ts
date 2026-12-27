@@ -6,6 +6,7 @@ export { MAX_JSON_STREAM_VALUES } from './recording-clock';
 
 /** Native JSON has a schema version independent of the package version. */
 export const NATIVE_JSON_VERSION = 1 as const;
+export const MAX_NATIVE_AGGREGATIONS = 1024;
 
 export interface NativeSampleJSONOverride {
   index: number;

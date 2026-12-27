@@ -62,7 +62,7 @@ import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/
 import { hasResolvedTimingReconstruction, refreshGeneratedElapsedTiming, refreshReconstructedTiming, resolvedScoringTiming, sameScoringDuration, TIMING_STAT_TYPES, type ScoringDuration } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod, type TrainingStressScoreMethodType } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
-import { hasUnresolvedAltitudeSource, calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, retireCalculationAggregations, storeGeneratedAggregation, storeConfirmedPaceExclusions, gradeMeanRecording, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { hasUnresolvedAltitudeSource, altitudeMeanSourceAssociation, type NativeAggregationEvidence, type EvidenceRecordingRevision, calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, retireCalculationAggregations, storeGeneratedAggregation, storeConfirmedPaceExclusions, gradeMeanRecording, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
@@ -2613,6 +2613,8 @@ export interface ActivityCalculationStateJSON {
   gradeSummarySource?: string | null;
   /** Independent smooth heights or original path used for generated altitude summaries. */
   altitudeSummarySource?: 'counter' | 'coordinates' | 'supplied-smooth' | 'generated-smooth';
+  /** Height mean source association when numerical evidence cannot be retained. */
+  altitudeMeanSource?: { readonly altitudeProfile: NonNullable<NativeAggregationEvidence['altitudeProfile']>; readonly recordings: readonly EvidenceRecordingRevision[] };
   /** Original percentage recording used for the retained generated balance summaries. */
   powerBalanceSource?: string;
   /** Competing original percentage recording omitted by selection. */
@@ -2688,6 +2690,9 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   if (owner.altitudeSummarySource && (owner.stale || owner.generatedStreams.has(DataAltitudeSmooth.type) || hasGeneratedAltitudeSummary(activity)))
     json.altitudeSummarySource = owner.altitudeSummarySource;
 
+  const altitudeMeanSource = altitudeMeanSourceAssociation(activity);
+
+  if (altitudeMeanSource) json.altitudeMeanSource = { altitudeProfile: altitudeMeanSource.altitudeProfile, recordings: altitudeMeanSource.recordings.map(recording => ({ ...recording })) };
   const balanceSource = currentPowerBalanceSource(activity);
 
   if (balanceSource) {

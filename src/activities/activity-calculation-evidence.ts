@@ -2,7 +2,7 @@ import { compareExactDecimals, exactDecimal, MAX_JSON_STREAM_VALUES, shiftRecord
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
 import { appliedDateWindow, copyAppliedDateWindow, recordingTimeline, validateAppliedDateWindow, type AppliedRecordingWindow } from './activity-recording-timeline';
-import { appliedAggregationBounds } from './activity-editing';
+import { appliedAggregationBounds, type ActivityCalculationStateJSON } from './activity-editing';
 import { activeRecordingDurationMs, activeRecordingSegments, appliedRecordingWindow, continuousCoverage, locatedTimerStops, readAppliedTimerSupport, retainedTimerEndpoints } from './active-recording-timeline';
 import { normalizeIntervals, representedRollingWindowCount, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { powerIntervals } from '../events/utilities/power-intervals';
@@ -10,7 +10,7 @@ import { heartRateActivePrefix, heartRateRecording, heartRateSummary } from '../
 import { copyExactIntegral, exactTerms, matchesIntegralMean, sameIntegral } from '../events/utilities/aggregation-integrals';
 import { hasNativeRecording, isNativeStream } from '../streams/stream-views';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
-import { requireJSONArray, requireJSONRecord } from '../streams/recording-json';
+import { MAX_NATIVE_AGGREGATIONS, requireJSONArray, requireJSONRecord } from '../streams/recording-json';
 import { journalWeakMap, sharedWeakMap } from '../streams/recording-edits';
 import { DataPower } from '../data/data.power';
 import { DataPowerAvg } from '../data/data.power-avg';
@@ -68,6 +68,9 @@ export interface NativeAggregationEvidence {
   readonly support?: readonly Readonly<RecordingWindow>[];
 }
 
+/** Source authority retained without storing any numerical aggregation terms. */
+export type AltitudeMeanSourceAssociation = NonNullable<ActivityCalculationStateJSON['altitudeMeanSource']>;
+
 /** Persisted calculation inputs. O11 witnesses retain the original contributors and exact calculation support. */
 export interface ActivityCalculationEvidence {
   readonly aggregations?: readonly NativeAggregationEvidence[];
@@ -88,6 +91,7 @@ interface ActivityInstructions {
   readonly confirmedPaceExclusions?: readonly ConfirmedPaceExclusion[];
   readonly confirmedPaceExclusionWindow?: AppliedRecordingWindow;
   readonly calculationEvidence?: ActivityCalculationEvidence;
+  readonly altitudeMeanSource?: AltitudeMeanSourceAssociation;
 }
 
 const instructions = sharedWeakMap<ActivityInterface, ActivityInstructions>('native-calculation-instructions');
@@ -96,7 +100,7 @@ const emptyRanges: readonly ConfirmedPaceExclusion[] = Object.freeze([]);
 function replace(activity: ActivityInterface, value: ActivityInstructions): void {
   journalWeakMap(instructions, activity);
 
-  if (value.confirmedPaceExclusions?.length || value.calculationEvidence) instructions.set(activity, Object.freeze(value));
+  if (value.confirmedPaceExclusions?.length || value.calculationEvidence || value.altitudeMeanSource) instructions.set(activity, Object.freeze(value));
   else instructions.delete(activity);
 }
 
@@ -229,8 +233,51 @@ function unresolvedAltitudeMean(item: NativeAggregationEvidence): boolean {
 /** A historical height summary can remain owned without knowing whether the
  * original preferred height recording is still available. */
 export function hasUnresolvedAltitudeSource(activity: ActivityInterface): boolean {
-  return isGeneratedStat(activity, DataAltitudeAvg.type) && !!aggregationEvidenceEntries(instructions.get(activity)?.calculationEvidence)?.some(item =>
-    unresolvedAltitudeMean(item) && !item.recordings.length);
+  if (!isGeneratedStat(activity, DataAltitudeAvg.type)) return false;
+  const evidence = instructions.get(activity)?.calculationEvidence;
+  const proof = aggregationEvidenceEntries(evidence)?.find(item => item.family === DataAltitudeAvg.type && !externalAggregationEvidence(item));
+
+  if (proof) return unresolvedAltitudeMean(proof) && !proof.recordings.length;
+  const retained = altitudeMeanSourceAssociation(activity);
+
+  return retained?.altitudeProfile === 'unresolved' && !retained.recordings.length;
+}
+
+/** Only a surviving generated mean can carry a source-only association. */
+export function altitudeMeanSourceAssociation(activity: ActivityInterface): AltitudeMeanSourceAssociation | undefined {
+  const source = instructions.get(activity)?.altitudeMeanSource;
+
+  return source && isGeneratedStat(activity, DataAltitudeAvg.type) ? source : undefined;
+}
+
+export function storeAltitudeMeanSourceAssociation(activity: ActivityInterface, source?: AltitudeMeanSourceAssociation): void {
+  const prior = instructions.get(activity);
+
+  if (!source && !prior?.altitudeMeanSource) return;
+  let association: AltitudeMeanSourceAssociation | undefined;
+
+  if (source) {
+    requireJSONRecord(source);
+    const recordings = copyRecordingRevisions(activity, source.recordings, 3);
+    const profile = source.altitudeProfile;
+
+    const valid = isGeneratedStat(activity, DataAltitudeAvg.type) && Number.isFinite(activity.getStat(DataAltitudeAvg.type)?.getValue()) &&
+      (profile === 'unresolved' ? !recordings.length || nativeMeanRecordings(DataAltitudeAvg.type, recordings) :
+      nativeMeanRecordings(DataAltitudeAvg.type, recordings) && validAltitudeMeanProfile(profile, recordings) && recordings.every(recording => activity.getAllStreams().some(stream => stream.type === recording.type)));
+
+    if (!valid || aggregationEvidenceEntries(prior?.calculationEvidence)?.some(item => item.family === DataAltitudeAvg.type && !externalAggregationEvidence(item)))
+      throw new RangeError('Invalid native altitude mean source association');
+    association = Object.freeze({ altitudeProfile: profile, recordings });
+  }
+
+  replace(activity, { ...prior, altitudeMeanSource: association });
+}
+
+/** Optional historical evidence must fit alongside every admitted item. */
+export function hasAggregationEvidenceCapacity(activity: ActivityInterface): boolean {
+  const evidence = instructions.get(activity)?.calculationEvidence;
+
+  return (evidence?.aggregations?.length ?? 0) + (evidence?.generatedAggregations?.length ?? 0) < MAX_NATIVE_AGGREGATIONS;
 }
 
 function validAltitudeMeanProfile(profile: NativeAggregationEvidence['altitudeProfile'], recordings: readonly EvidenceRecordingRevision[]): boolean {
@@ -346,6 +393,12 @@ export function currentGeneratedAggregation(activity: ActivityInterface, family:
     (family === DataAltitudeAvg.type ? proofs?.find(item => item.family === family && item.provenance === 'calculated') : undefined);
 
   if (!proof) return;
+
+  if (family === DataAltitudeAvg.type && externalAggregationEvidence(proof)) {
+    const source = altitudeMeanSourceAssociation(activity);
+
+    if (source && source.altitudeProfile !== 'unresolved') return;
+  }
 
   if (unresolvedAltitudeMean(proof) || family === DataAltitudeAvg.type && proof.altitudeProfile === undefined) return proof;
 
@@ -507,6 +560,21 @@ function validateNativeAggregations(activity: ActivityInterface, aggregations: r
     throw new RangeError('Native heart-rate aggregation does not match the original recording support');
 }
 
+function copyRecordingRevisions(activity: ActivityInterface, recordings: readonly EvidenceRecordingRevision[], maximum = 1024): readonly EvidenceRecordingRevision[] {
+  requireJSONArray(recordings, maximum);
+  const types = new Set<string>();
+
+  return Object.freeze(Array.from(recordings, source => {
+    requireRecordingRevision(activity, source);
+    const type = canonicalRecordingType(source.type);
+
+    if (types.has(type)) throw new RangeError('Duplicate calculation recording association');
+    types.add(type);
+
+    return Object.freeze({ type, revision: source.revision });
+  }));
+}
+
 function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvidence, bounds: RecordingWindow = recordingTimeline(activity)): NativeAggregationEvidence {
   requireJSONRecord(item);
   const { evidenceVersion, calculationVersion, family, provenance, validity, weighting, numerator, denominator, altitudeProfile } = item;
@@ -518,19 +586,7 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
     ['sample-count', 'rolling-window-fourth-power'].includes(weighting) && denominator !== null && !Number.isSafeInteger(denominator) ||
     weighting === 'rolling-window-fourth-power' && numerator !== null && numerator < 0 ||
     provenance !== 'calculated' && ['sample-count', 'rolling-window-fourth-power'].includes(weighting)) throw new RangeError('Invalid native aggregation evidence');
-  requireJSONArray(item.recordings, 1024);
-  const types = new Set<string>();
-
-  const recordings = Object.freeze(Array.from(item.recordings, source => {
-    requireRecordingRevision(activity, source);
-
-    const type = canonicalRecordingType(source.type);
-
-    if (types.has(type)) throw new RangeError('Duplicate calculation recording association');
-    types.add(type);
-
-    return Object.freeze({ type, revision: source.revision });
-  }));
+  const recordings = copyRecordingRevisions(activity, item.recordings);
 
   const support = item.support === undefined ? undefined : copyRanges(item.support, bounds);
 
@@ -679,10 +735,19 @@ function retainClearedAltitudeMean(activity: ActivityInterface, entries?: readon
   const previous = previousEntries?.find(item => item.family === DataAltitudeAvg.type && !externalAggregationEvidence(item)) ??
     previousEntries?.find(item => item.family === DataAltitudeAvg.type && item.provenance === 'calculated');
 
-  if (!previous) return entries;
+  const source = altitudeMeanSourceAssociation(activity);
 
-  if ((entries?.length ?? 0) >= 1024) throw new RangeError('Native aggregation evidence limit prevents preserving unresolved altitude support');
-  const unresolved = unresolvedAltitudeMean(previous) ? previous : unknownAltitudeMeanEvidence(previous.altitudeProfile === undefined ? [] : previous.recordings);
+  if (source && source.altitudeProfile !== 'unresolved' || !previous && !source) return entries;
+
+  if ((entries?.length ?? 0) >= MAX_NATIVE_AGGREGATIONS) {
+    const external = entries?.some(item => item.family === DataAltitudeAvg.type && item.provenance === 'calculated' && externalAggregationEvidence(item));
+
+    if (external || !previous) return entries;
+    throw new RangeError('Native aggregation evidence limit prevents preserving unresolved altitude support');
+  }
+
+  const recordings = previous ? previous.altitudeProfile === undefined ? [] : previous.recordings : source?.recordings;
+  const unresolved = previous && unresolvedAltitudeMean(previous) ? previous : unknownAltitudeMeanEvidence(recordings);
 
   return [...entries ?? [], unresolved];
 }
@@ -698,9 +763,9 @@ export function storeCalculationEvidence(activity: ActivityInterface, input?: Ac
   const families = new Map<string, boolean>(), current = recordingTimeline(activity);
   const bounds = verify?.priorTimer === undefined ? current : appliedRecordingWindow(verify.priorTimer, current, verify.priorBounds);
 
-  if (input.aggregations !== undefined) requireJSONArray(input.aggregations, 1024);
+  if (input.aggregations !== undefined) requireJSONArray(input.aggregations, MAX_NATIVE_AGGREGATIONS);
 
-  if (input.generatedAggregations !== undefined) requireJSONArray(input.generatedAggregations, 1024 - (input.aggregations?.length ?? 0));
+  if (input.generatedAggregations !== undefined) requireJSONArray(input.generatedAggregations, MAX_NATIVE_AGGREGATIONS - (input.aggregations?.length ?? 0));
 
   const aggregations = input.aggregations === undefined ? undefined : Array.from(input.aggregations, item => {
     const copy = copyAggregation(activity, item, bounds);
@@ -747,7 +812,11 @@ function admittedEvidence(entries: readonly NativeAggregationEvidence[] | undefi
 
 /** Install only proofs already admitted or calculated by the library. */
 function installAdmittedEvidence(activity: ActivityInterface, aggregations: readonly NativeAggregationEvidence[] | undefined, witness?: NativePowerCapacityWitness): void {
-  replace(activity, { ...instructions.get(activity), calculationEvidence: admittedEvidence(aggregations, witness) });
+  const prior = instructions.get(activity);
+  const source = altitudeMeanSourceAssociation(activity);
+  const retained = source && !aggregations?.some(item => item.family === DataAltitudeAvg.type && !externalAggregationEvidence(item)) ? source : undefined;
+
+  replace(activity, { ...prior, calculationEvidence: admittedEvidence(aggregations, witness), altitudeMeanSource: retained });
 }
 
 /** Retire affected, previously admitted proof without revalidating its applied clock. */
@@ -771,7 +840,7 @@ export function storeGeneratedAggregation(activity: ActivityInterface, family: s
   const previous = aggregationEvidenceEntries(evidence) ?? [];
   const existing = previous.find(item => item.family === family && !externalAggregationEvidence(item));
 
-  if (!existing && (!value || previous.length >= 1024)) return false;
+  if (!existing && (!value || previous.length >= MAX_NATIVE_AGGREGATIONS)) return false;
   const aggregations = previous.filter(item => item !== existing);
 
   if (value) {
@@ -804,7 +873,11 @@ export function storeGeneratedPowerCapacity(activity: ActivityInterface, timing:
 export function invalidateCalculationEvidence(activity: ActivityInterface, affectedTypes: ReadonlySet<string>, timingChanged: boolean, retainedStrokeMean = false,
   retainedSummaries?: ReadonlyMap<string, string>): void {
   if (timingChanged || affectedTypes.has(DataPower.type)) replaceCapacityCurve(activity);
+  const source = altitudeMeanSourceAssociation(activity);
   const evidence = instructions.get(activity)?.calculationEvidence;
+
+  if (source?.recordings.some(recording => affectedTypes.has(recording.type)))
+    storeAltitudeMeanSourceAssociation(activity, retainedSummaries?.has(DataAltitudeAvg.type) ? { altitudeProfile: 'unresolved', recordings: [] } : undefined);
 
   if (!evidence) return;
 
@@ -815,6 +888,9 @@ export function invalidateCalculationEvidence(activity: ActivityInterface, affec
 
     if (nativeCalculatedFamily(item) && (policy?.eventObservation || policy === GRADE_SUMMARY_POLICY || policy === ALTITUDE_SUMMARY_POLICY) &&
       retainedSummaries?.has(item.family) && (policy === ALTITUDE_SUMMARY_POLICY || retainedSummaries.get(item.family) === item.recordings[0]?.type)) return true;
+
+    if (item.provenance === 'calculated' && externalAggregationEvidence(item) && !item.recordings.length)
+      return !timingChanged && !affectedTypes.has(item.family);
 
     if (item.provenance === 'calculated' && item.family === DataStrokeRateAvg.type) {
       if (retainedStrokeMean && !timingChanged) return true;
@@ -830,7 +906,8 @@ export function invalidateCalculationEvidence(activity: ActivityInterface, affec
 
   // Surviving immutable proofs still describe their applied clock, which can
   // differ from the pending public Dates. They have already passed admission.
-  installAdmittedEvidence(activity, aggregations, witness);
+  const retainedAltitude = altitudeMeanSourceAssociation(activity)?.altitudeProfile === 'unresolved';
+  installAdmittedEvidence(activity, retainedAltitude ? retainClearedAltitudeMean(activity, aggregations) : aggregations, witness);
 }
 
 /** Capture the immutable inputs before replacing a target recording. Crops and shifts require new calculation evidence. */
@@ -845,17 +922,22 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
     const retainedWitness = existing?.exactSupport ? existing : undefined;
     const transferring = !clone && source !== target;
 
+    const altitudeMeanSource = transferring ? altitudeMeanSourceAssociation(target) : prior?.altitudeMeanSource;
+
+    let retainedAltitude = altitudeMeanSource && isGeneratedStat(target, DataAltitudeAvg.type) &&
+      (!transform || altitudeMeanSource.altitudeProfile === 'unresolved') ? altitudeMeanSource : undefined;
+
     // The donor's generated summaries are not transferred. Retain the
     // receiver's own proof only while its generated field and omitted source
     // association survive the replacement of the recordings.
-    const retainedMeasurements = transferring ? aggregationEvidenceEntries(receiverEvidence)?.filter(item => ownedNativeAggregation(item) &&
+    let retainedMeasurements = transferring ? aggregationEvidenceEntries(receiverEvidence)?.filter(item => ownedNativeAggregation(item) &&
       item.recordings.every(recording => !target.hasStreamData(recording.type)) && matchesGeneratedField(target, item)) ?? [] : [];
 
     if (clone && association) replaceCapacityCurve(target, association);
     else if (!clone && !retainedWitness && !nativePowerCapacityCurve(target)) replaceCapacityCurve(target);
 
     if (!prior) {
-      replace(target, { calculationEvidence: admittedEvidence(retainedMeasurements.length ? retainedMeasurements : undefined, retainedWitness) });
+      replace(target, { calculationEvidence: admittedEvidence(retainedMeasurements.length ? retainedMeasurements : undefined, retainedWitness), altitudeMeanSource: retainedAltitude });
 
       return;
     }
@@ -878,7 +960,18 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
       if (aggregations?.some(nativeCalculatedFamily)) aggregations = Object.freeze(aggregations.filter(item => !nativeCalculatedFamily(item)));
 
       if (retainedMeasurements.length) {
-        if ((aggregations?.length ?? 0) + retainedMeasurements.length > 1024) throw new RangeError('Native aggregation evidence limit prevents preserving selected measurement support');
+        const available = MAX_NATIVE_AGGREGATIONS - (aggregations?.length ?? 0);
+
+        if (retainedMeasurements.length > available) {
+          const unresolved = retainedMeasurements.find(unresolvedAltitudeMean);
+
+          if (unresolved) {
+            retainedAltitude = Object.freeze({ altitudeProfile: 'unresolved', recordings: unresolved.recordings });
+            retainedMeasurements = retainedMeasurements.filter(item => item !== unresolved);
+          }
+        }
+
+        if (retainedMeasurements.length > available) throw new RangeError('Native aggregation evidence limit prevents preserving selected measurement support');
         aggregations = Object.freeze([...(aggregations ?? []), ...retainedMeasurements]);
       }
     }
@@ -893,6 +986,6 @@ export function prepareCalculationInstructions(source: ActivityInterface, transf
     const exclusions = transform ? copyRanges(shifted, targetClock) : ranges;
     const window = transform ? targetClock : prior.confirmedPaceExclusionWindow;
 
-    replace(target, { confirmedPaceExclusions: exclusions, confirmedPaceExclusionWindow: exclusions.length ? window : undefined, calculationEvidence: retained });
+    replace(target, { confirmedPaceExclusions: exclusions, confirmedPaceExclusionWindow: exclusions.length ? window : undefined, calculationEvidence: retained, altitudeMeanSource: retainedAltitude });
   };
 }

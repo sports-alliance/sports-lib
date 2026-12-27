@@ -557,7 +557,7 @@ export class EventImporterJSON {
 
       if (recording.unitConversionParents?.length) restoreUnitConversionParents(activity, recording.unitConversionParents, original ?? [], calculation);
       restoredPower = restoreActivityCalculationState(activity, calculation, original, !!selection || !activity.getAllStreams().length);
-      restoreHistoricalAltitudeMeanEvidence(activity, calculation?.altitudeSummarySource);
+      restoreHistoricalAltitudeMeanEvidence(activity, calculation?.altitudeSummarySource, selection?.outputAllowSet, calculation?.altitudeMeanSource);
 
       if (recording.elapsedDateStatTypes !== undefined) restoreElapsedDateTiming(activity, recording.elapsedDateStatTypes, appliedAggregationBounds(activity));
 
@@ -691,6 +691,8 @@ export class EventImporterJSON {
             [...altitudeSummarySourceInputs('counter'), ...altitudeSummarySourceInputs('coordinates')] : [];
 
           for (const source of [...nativeAggregationSources(family), ...candidates]) proofSources.add(source);
+
+          for (const source of recording.calculationState?.altitudeMeanSource?.recordings ?? []) proofSources.add(source.type);
           continue;
         }
 

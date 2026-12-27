@@ -18,7 +18,7 @@ import { DataGradeSmooth } from '../../../../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../../../../data/data.grade-adjusted-speed';
 import { secondsFromMilliseconds } from '../../../../streams/recording-clock';
 import { nativeProjectionLength } from '../../../../streams/stream-internal';
-import { MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONArray, requireJSONIndex, requireJSONRecord, validateClosingDisplayJSON } from '../../../../streams/recording-json';
+import { MAX_JSON_STREAM_VALUES, MAX_NATIVE_AGGREGATIONS, NATIVE_JSON_VERSION, requireJSONArray, requireJSONIndex, requireJSONRecord, validateClosingDisplayJSON } from '../../../../streams/recording-json';
 
 function validPendingScoringTime(duration: { seconds: number; nativeMs?: number }): boolean {
   const { seconds, nativeMs } = duration;
@@ -149,7 +149,7 @@ function nativeStreamValueCount(stream: StreamJSONInterface): number {
   const evidence = stream.sourceContext?.calculationEvidence;
   const aggregations = evidence?.aggregations ?? [], companions = evidence?.generatedAggregations ?? [];
 
-  if (aggregations.length + companions.length > 1024) throw new RangeError('Native aggregation evidence limit');
+  if (aggregations.length + companions.length > MAX_NATIVE_AGGREGATIONS) throw new RangeError('Native aggregation evidence limit');
 
   for (const entries of [aggregations, companions]) for (const aggregation of entries) {
     requireJSONRecord(aggregation);
@@ -243,6 +243,14 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
       throw new RangeError('Invalid native grade summary source');
 
     if (altitudeSummarySource !== undefined && altitudeSummarySource !== 'counter' && altitudeSummarySource !== 'coordinates' && altitudeSummarySource !== 'supplied-smooth' && altitudeSummarySource !== 'generated-smooth') throw new RangeError('Invalid native altitude summary source');
+    const altitudeMeanSource = recording.calculationState.altitudeMeanSource;
+
+    if (altitudeMeanSource !== undefined) {
+      requireJSONRecord(altitudeMeanSource);
+      requireJSONArray(altitudeMeanSource.recordings, 3);
+
+      for (const source of altitudeMeanSource.recordings) requireJSONRecord(source);
+    }
 
     if (powerBalanceSource !== undefined && !powerBalanceSummaryTypes.includes(powerBalanceSource)) throw new RangeError('Invalid native power balance source');
 

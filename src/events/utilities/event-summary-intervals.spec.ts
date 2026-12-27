@@ -206,6 +206,50 @@ it.each([0, 0.000001, 0.000002])('distinguishes touching and one-nanosecond over
   }
 });
 
+it.each([DataSpeedAvg, DataCadenceAvg])('keeps exact retained interval evidence independent of exported JSON (%p)', Field => {
+  const first = leg(0, 4000, [2.123456789, 4, -4, 80.123456789], false, 4000, 0.000001);
+  const second = leg(2000, 4000, [2.123456789, 4, -4, 80.123456789], false, 4000, 0.000002);
+  const selected = EventImporterJSON.getEventFromJSON(eventFor([first, second]).toJSON(), selection);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  const input = selected.toJSON(), reopened = EventImporterJSON.getEventFromJSON(input);
+  const nested = EventImporterJSON.getEventFromJSON(reopened.toJSON(), selection);
+  const expected = selected.getStat(Field.type)?.getValue();
+
+  const tamper = (wire: ReturnType<Event['toJSON']>) => {
+    const proof = wire.observationOverlaps?.find(item => item.family === Field.type);
+
+    if (!proof?.result?.exact) throw new Error('Expected exact interval evidence');
+    Object.assign(proof.result.exact, { numerator: '1' });
+  };
+
+  tamper(input);
+  expect(() => EventImporterJSON.getEventFromJSON(input)).toThrow();
+
+  for (const candidate of [selected, reopened, nested]) {
+    const before = candidate.toJSON();
+    const output = candidate.toJSON();
+    tamper(output);
+    expect(() => EventImporterJSON.getEventFromJSON(output)).toThrow();
+    expect(candidate.toJSON()).toEqual(before);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(Field.type)?.getValue()).toBe(expected);
+    expect(ActivityUtilities.getSummaryStatsForActivities(candidate.getActivities()).find(stat => stat.getType() === Field.type)?.getValue()).toBe(expected);
+    const child = candidate.getActivities()[0];
+
+    const rollbackOutput = candidate.toJSON();
+    expect(() => child.editAndRecalculate!(() => {
+      child.endDate = new Date(+child.endDate - 1000);
+      tamper(rollbackOutput);
+      throw new Error('Abort evidence edit');
+    })).toThrow('Abort evidence edit');
+    expect(() => EventImporterJSON.getEventFromJSON(rollbackOutput)).toThrow();
+    expect(candidate.toJSON()).toEqual(before);
+    const copy = EventImporterJSON.getEventFromJSON(candidate.toJSON(), selection);
+    EventUtilities.reGenerateStatsForEvent(copy);
+    expect(copy.getStat(Field.type)?.getValue()).toBe(expected);
+  }
+});
+
 it('holds and restores a detached forward component on its original clock', () => {
   const event = eventFor([leg(0, 4000, [2, 4, -4, 80]), leg(2000, 4000, [2, 4, -4, 80]), leg(6000, 2000, [6, 8, 8, 104])]);
   const partial = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);

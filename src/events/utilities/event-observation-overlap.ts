@@ -507,7 +507,7 @@ export function serializeObservationOverlaps(event: EventInterface, activities: 
   }
 
   const result = [...candidates].flatMap(([component, proofs]) => matchingComponents(component, proofs).flatMap(({ proof, indices: members }) => members.some(index => !hasOriginalSupport(component.members[index])) ?
-    [{ family: proof.family, ...(proof.weighting && { weighting: proof.weighting }), result: proof.result && { ...proof.result }, associationFingerprint: proof.associationFingerprint, ...(proof.reconciledFingerprint && { reconciledFingerprint: proof.reconciledFingerprint }),
+    [{ family: proof.family, ...(proof.weighting && { weighting: proof.weighting }), result: proof.result && { ...proof.result, ...(proof.result.exact && { exact: { ...proof.result.exact } }) }, associationFingerprint: proof.associationFingerprint, ...(proof.reconciledFingerprint && { reconciledFingerprint: proof.reconciledFingerprint }),
       members: proof.members.map(member => ({ basis: member.basis, ...(member.fingerprint && { fingerprint: member.fingerprint }), ...(member.bounds && { bounds: { ...member.bounds } }), activity: indices.get(member.activity)! })) }] : []));
 
   return result.length ? result : undefined;

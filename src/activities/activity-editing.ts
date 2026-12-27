@@ -1351,9 +1351,9 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
   const omittedRates = cleared ? [] : priorOmittedRates.filter(type => !attached.has(type));
   const summaryChanges = cleared && priorOmittedRates.length ? new Set([...sourceChanges, ...priorOmittedRates]) : sourceChanges;
   const gradeSource = currentGradeSummarySource(activity);
-  const detachedSummaries = detachedNativeSummaries(activity, attached, summaryChanges, owner.altitudeSummarySource, balance.source, strokeMeanSource, undefined, gradeSource ?? undefined);
+  const detachedSummaries = detachedNativeSummaries(activity, attached, summaryChanges, owner.altitudeSummarySource, balance.source, strokeMeanSource, undefined, gradeSource);
 
-  if (gradeSummarySourceChanged(gradeSource ?? undefined, attached, sourceChanges)) owner.gradeSummarySource = undefined;
+  if (gradeSummarySourceChanged(gradeSource, attached, sourceChanges)) owner.gradeSummarySource = undefined;
 
   if (omittedRates.length) {
     requireCompetingStrokeRateSource(activity, omittedRates, sourceChanges, detachedSummaries, clock && (target => {
@@ -1410,9 +1410,24 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
       const boundaryChanged = clockChange?.points.some(time => time >= bounds.start && (time < bounds.end || includesEnd && time === bounds.end));
 
       for (const source of new Set(fields.values())) {
-        if (!support || boundaryChanged || (isOrdinaryObservationSummarySource(source) ? support.observationsChanged(bounds, includesEnd) :
-          support.sections.some(section => section.start < bounds.end && section.end > bounds.start)))
-          throw new RangeError(`Changing native summary support requires the original ${nativeSummarySourceName(source)} recording`);
+        if (support && !boundaryChanged && !(isOrdinaryObservationSummarySource(source) ? support.observationsChanged(bounds, includesEnd) :
+          support.sections.some(section => section.start < bounds.end && section.end > bounds.start))) continue;
+
+        if (source === DataGrade.type || source === DataGradeSmooth.type) {
+          const retainedGrade = attached.has(DataGrade.type) || attached.has(DataGradeSmooth.type);
+
+          // Historical grade with an unresolved origin cannot be refreshed from
+          // the remaining alternative. With all grade omitted, continue to
+          // retire only the rows whose support changed.
+          if (gradeSource === null && retainedGrade) continue;
+
+          if (!retainedGrade) {
+            for (const [type, fieldSource] of fields) if (fieldSource === source) fields.delete(type);
+            continue;
+          }
+        }
+
+        throw new RangeError(`Changing native summary support requires the original ${nativeSummarySourceName(source)} recording`);
       }
     }
   }
@@ -2328,7 +2343,7 @@ function prepareChangedLapSummaries(activity: ActivityInterface, owner: Activity
   if (!changedRows.length) return;
   const changes = new Set([DataTimerTime.type]), affected = affectedStreamAndStatTypes(changes);
   const attached = new Set(activity.getAllStreams().map(stream => stream.type));
-  const detached = detachedNativeSummaries(activity, attached, changes, owner.altitudeSummarySource, owner.powerBalanceSource, strokeMeanRecording(activity), changedRows, currentGradeSummarySource(activity) ?? undefined);
+  const detached = detachedNativeSummaries(activity, attached, changes, owner.altitudeSummarySource, owner.powerBalanceSource, strokeMeanRecording(activity), changedRows, currentGradeSummarySource(activity));
   const movement = movementSourceDecisions(activity, owner, { attached }).families;
 
   const invalidateRows = () => {

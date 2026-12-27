@@ -383,10 +383,13 @@ export function hasGeneratedGradeSummary(activity: ActivityInterface): boolean {
   return [activity, ...activity.getLaps()].some(target => gradeSummaryTargets.some(type => isGeneratedStat(target, type)));
 }
 
-export function gradeSummarySourceChanged(source: string | undefined, attached: ReadonlySet<string>, changed: ReadonlySet<string>): boolean {
+export function gradeSummarySourceChanged(source: string | null | undefined, attached: ReadonlySet<string>, changed: ReadonlySet<string>): boolean {
   const preferred = GRADE_SUMMARY_POLICY.sourceTypes[0];
 
-  return !!source && (changed.has(source) || source !== preferred && changed.has(preferred) && attached.has(preferred));
+  if (source === undefined) return false;
+  const withdrewUnresolvedRaw = source === null && changed.has(DataGrade.type) && !attached.has(DataGrade.type);
+
+  return withdrewUnresolvedRaw || source !== null && changed.has(source) || source !== preferred && changed.has(preferred) && attached.has(preferred);
 }
 
 export function hasGeneratedAltitudeSummary(activity: ActivityInterface): boolean {
@@ -439,7 +442,7 @@ function addSummaryDependencies(dependencies: NativeSummaryDependencies, target:
 /** Resolve retained sensor-derived summaries with omitted sources. Independent
  * and cycle/lap-derived estimates have their own authority. */
 export function detachedNativeSummaries(activity: ActivityInterface, attached: ReadonlySet<string>, changed: ReadonlySet<string>, altitudeSource?: AltitudeSummarySource, balanceSource?: string,
-  strokeMeanSource?: string, rows?: readonly LapInterface[], gradeMeanSource?: string) {
+  strokeMeanSource?: string, rows?: readonly LapInterface[], gradeMeanSource?: string | null) {
   const targets = rows ?? [activity, ...activity.getLaps()];
   const retained: NativeSummaryDependencies = new Map();
 
@@ -458,11 +461,12 @@ export function detachedNativeSummaries(activity: ActivityInterface, attached: R
     for (const target of targets) addSummaryDependencies(retained, target, streamSummaryTargets(policy, target === activity), sourceType);
   }
 
-  // Retiring an absent grade has always been supported. A retained competing
-  // recording cannot silently replace the proven selected source.
-  if (gradeMeanSource && !attached.has(gradeMeanSource) && !gradeSummarySourceChanged(gradeMeanSource, attached, changed) &&
-    GRADE_SUMMARY_POLICY.sourceTypes.some(type => attached.has(type))) {
-    for (const target of targets) addSummaryDependencies(retained, target, gradeSummaryTargets, gradeMeanSource);
+  // A retained alternative cannot silently replace an omitted or unknown
+  // grade source. Each row keeps its own support when the original is absent.
+  if (gradeMeanSource !== undefined && (gradeMeanSource === null || !attached.has(gradeMeanSource)) && !gradeSummarySourceChanged(gradeMeanSource, attached, changed)) {
+    const source = gradeMeanSource ?? DataGrade.type;
+
+    for (const target of targets) addSummaryDependencies(retained, target, gradeSummaryTargets, source);
   }
 
   const balanceInputs = balanceSource ? [balanceSource] : powerBalanceSummaryTypes;

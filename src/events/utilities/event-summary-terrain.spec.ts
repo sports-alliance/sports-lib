@@ -2,6 +2,8 @@ import { Activity } from '../../activities/activity';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
 import { Creator } from '../../creators/creator';
+import { Lap } from '../../laps/lap';
+import { LapTypes } from '../../laps/lap.types';
 import { DataGradeAvg } from '../../data/data.grade-avg';
 import { DataGradeMax } from '../../data/data.grade-max';
 import { DataGradeMin } from '../../data/data.grade-min';
@@ -173,11 +175,29 @@ it('retains the independent zero mean and generated grade siblings on their shar
   delete smoothSaved.recording!.calculationState!.gradeSummarySource;
   expect(rawSaved).toEqual(smoothSaved);
   const unknown = EventImporterJSON.getActivityFromJSON(rawSaved);
+
+  if (!(unknown instanceof Activity)) throw new Error('Expected native activity');
   unknown.parseOptions = new ActivityParsingOptions();
   unknown.recalculate!();
   expect(unknown.toJSON().recording?.calculationState?.gradeSummarySource).toBeNull();
   expect(unknown.getStat(DataGradeMin.type)?.getValue()).toBe(-6);
   expect(unknown.getStat(DataGradeAvg.type)?.getValue()).toBe(0);
+
+  unknown.editAndRecalculate(() => unknown.replaceStreamData('Grade', [4, 4]));
+  unknown.editAndRecalculate(() => unknown.setAllEvents([new DataStopEvent(0.5), new DataStartEvent(1)]));
+  const reopenedUnknown = EventImporterJSON.getActivityFromJSON(unknown.toJSON(), chosen);
+
+  if (!(reopenedUnknown instanceof Activity)) throw new Error('Expected native activity');
+  expect(reopenedUnknown.getStat(DataGradeMin.type)?.getValue()).toBe(-6);
+  expect(reopenedUnknown.getStat(DataGradeAvg.type)?.getValue()).toBe(0);
+  expect(gradeProof(reopenedUnknown)).toBeUndefined();
+  const disposed = reopenedUnknown.clone();
+  disposed.editAndRecalculate(() => disposed.removeStream('Grade'));
+  expect(disposed.getStat(DataGradeMin.type)).toBeUndefined();
+  expect(disposed.getStat(DataGradeAvg.type)?.getValue()).toBe(0);
+  reopenedUnknown.editAndRecalculate(() => reopenedUnknown.addStream(grade(-3, 2000, 'Grade Smooth')));
+  expect(reopenedUnknown.getStat(DataGradeMax.type)?.getValue()).toBe(-3);
+  expect(reopenedUnknown.getStat(DataGradeAvg.type)?.getValue()).toBe(0);
 
   for (const [candidate, expected] of [[raw, 4], [smooth, -6]] as const) {
     candidate.editAndRecalculate(() => candidate.replaceStreamData('Grade', [4, 4]));
@@ -207,4 +227,37 @@ it('retains the independent zero mean and generated grade siblings on their shar
   const conflicting = JSON.parse(JSON.stringify(complete.toJSON()));
   conflicting.recording.calculationState.gradeSummarySource = 'Grade';
   expect(() => EventImporterJSON.getActivityFromJSON(conflicting, chosen)).toThrow('Invalid native grade summary source');
+});
+
+
+it.each([false, true])('preserves the generated grade of an unaffected lap after all grade sources are omitted (independent activity mean %s)', supplied => {
+  const activity = leg(0);
+  const lap = new Lap(new Date(550), new Date(1500), 1, LapTypes.Manual);
+  activity.addLap(lap);
+  activity.addStreams([grade(24, 3000), grade(-6, 2000, 'Grade Smooth')]);
+  activity.setAllEvents([new DataStopEvent(3), new DataStartEvent(4)]);
+  activity.recalculate();
+
+  if (supplied) activity.addStat(new DataGradeAvg(0));
+  const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), selection);
+
+  if (!(selected instanceof Activity)) throw new Error('Expected native activity');
+  const row = selected.getLaps()[0];
+  const fields = [DataGradeAvg.type, DataGradeMin.type, DataGradeMax.type];
+  const before = fields.map(type => row.getStat(type));
+  selected.editAndRecalculate(() => selected.setAllEvents([new DataStopEvent(3), new DataStartEvent(4), new DataStopEvent(8), new DataStartEvent(9)]));
+
+  for (const [index, type] of fields.entries()) {
+    expect(row.getStat(type)).toBe(before[index]);
+    expect(isGeneratedStat(row, type)).toBe(true);
+  }
+
+  const reopened = EventImporterJSON.getActivityFromJSON(selected.toJSON());
+
+  for (const type of fields) {
+    expect(reopened.getLaps()[0].getStat(type)?.getValue()).toBe(-6);
+    expect(isGeneratedStat(reopened.getLaps()[0], type)).toBe(true);
+  }
+
+  if (supplied) expect(reopened.getStat(DataGradeAvg.type)?.getValue()).toBe(0);
 });

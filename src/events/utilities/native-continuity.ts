@@ -1,6 +1,6 @@
 import type { NativeSample } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { addExact, compareProducts, decimalNumber, exactDecimal, scaledExactDecimal, shiftRecordingTime } from '../../streams/recording-clock';
+import { addExact, compareExactDecimals, compareProducts, decimalNumber, exactDecimal, exactRecordingDifference, recordingTimeDifference, scaledExactDecimal, shiftRecordingTime, type ExactDecimal } from '../../streams/recording-clock';
 
 export const PERIOD_CONTEXT = 16;
 export const CLOCK_CONTEXT = 7;
@@ -10,18 +10,40 @@ export interface PeriodEstimate {
   intervals: number;
 }
 
-function median(values: number[]): number {
-  values.sort((left, right) => left - right);
+interface PeriodSpan {
+  value: number;
+  exact?: ExactDecimal;
+}
+
+export function recordingPeriodSpan(start: number, end: number): PeriodSpan {
+  const difference = end - start;
+
+  if (!Number.isFinite(difference) || Number.isSafeInteger(start) && Number.isSafeInteger(end) && Number.isSafeInteger(difference)) return { value: difference };
+  const exact = exactRecordingDifference(start, end);
+
+  return { value: decimalNumber(exact), exact };
+}
+
+function exactSpan(span: PeriodSpan): ExactDecimal {
+  return span.exact ?? exactDecimal(span.value);
+}
+
+export function samePeriodSpan(left: PeriodSpan, right: PeriodSpan): boolean {
+  return left.value === right.value && (!left.exact && !right.exact || compareExactDecimals(exactSpan(left), exactSpan(right)) === 0);
+}
+
+function medianPeriod(values: PeriodSpan[], steps: 1 | 4): number {
+  values.sort((left, right) => left.value === right.value && (left.exact || right.exact) ? compareExactDecimals(exactSpan(left), exactSpan(right)) : left.value - right.value);
   const middle = Math.floor(values.length / 2);
   const high = values[middle];
+  const low = values[middle - 1], odd = values.length % 2 !== 0;
+  const sum = odd ? high.value : low.value + high.value;
 
-  if (values.length % 2 || values[middle - 1] === high) return high;
-  const low = values[middle - 1], sum = low + high;
+  if (!Number.isFinite(high.value) || !odd && !Number.isFinite(low.value) || !high.exact && (odd || !low.exact) && Number.isSafeInteger(sum)) return sum / (odd ? steps : 2 * steps);
+  const exact = odd ? exactSpan(high) : addExact(exactSpan(low), exactSpan(high));
+  const shifts = (odd ? 0 : 1) + (steps === 4 ? 2 : 0);
 
-  if (!Number.isFinite(low) || !Number.isFinite(high) || Number.isSafeInteger(low) && Number.isSafeInteger(high) && Number.isSafeInteger(sum)) return sum / 2;
-  const exact = addExact(exactDecimal(low), exactDecimal(high));
-
-  return decimalNumber({ coefficient: exact.coefficient * BigInt(5), scale: exact.scale + 1 });
+  return decimalNumber({ coefficient: exact.coefficient * BigInt(5 ** shifts), scale: exact.scale + shifts });
 }
 
 /** Inclusive 1.5-period loss boundary on the represented elapsed clock. */
@@ -57,11 +79,11 @@ function exactPeriodCount(numerator: bigint, denominator: bigint): number {
 
 /** Keep the represented operands on a common scale through subtraction
  * and classification, before any projection of the elapsed difference. */
-function decimalPeriodCount(start: number, end: number, period: number): number {
-  const from = exactDecimal(start), to = exactDecimal(end), clock = exactDecimal(period);
-  const scale = Math.max(from.scale, to.scale, clock.scale);
+function decimalPeriodCount(start: number, end: number, numerator: number, denominator = 1): number {
+  const elapsed = exactRecordingDifference(start, end), clock = exactDecimal(numerator);
+  const scale = Math.max(elapsed.scale, clock.scale);
 
-  return exactPeriodCount(scaledExactDecimal(to, scale) - scaledExactDecimal(from, scale), scaledExactDecimal(clock, scale));
+  return exactPeriodCount(scaledExactDecimal(elapsed, scale) * BigInt(denominator), scaledExactDecimal(clock, scale));
 }
 
 /** A nearest-period count compares the represented clock to its exact
@@ -86,47 +108,48 @@ export function periodCount(elapsed: number, period: number): number {
 }
 
 /** Resolve uncertain steps using the actual start, end and period operands. */
-export function recordingPeriodCount(start: number, end: number, period: number): number {
+export function recordingPeriodCount(start: number, end: number, numerator: number, denominator = 1): number {
+  const period = numerator / denominator;
   const unambiguous = unambiguousPeriodCount(end - start, period, Math.abs(start) + Math.abs(end));
 
   if (unambiguous !== undefined) return unambiguous;
 
-  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(period) || period <= 0)
-    return periodCount(shiftRecordingTime(end, -start), period);
+  if (!Number.isFinite(start) || !Number.isFinite(end) || !Number.isFinite(period) || period <= 0 || !Number.isSafeInteger(denominator) || denominator <= 0)
+    return periodCount(recordingTimeDifference(start, end), period);
 
-  return decimalPeriodCount(start, end, period);
+  return decimalPeriodCount(start, end, numerator, denominator);
 }
 
 /** Estimate a settled local period from independent times on one side of the
  * investigated interval. Four-step spans exclude probable losses and delivery bursts. */
 export function guardedPeriod(times: readonly number[], first: number, last: number): PeriodEstimate | undefined {
-  const adjacent: number[] = [];
+  const adjacent: PeriodSpan[] = [];
 
-  for (let index = first; index < last; index++) adjacent.push(shiftRecordingTime(times[index + 1], -times[index]));
+  for (let index = first; index < last; index++) adjacent.push(recordingPeriodSpan(times[index], times[index + 1]));
 
   if (adjacent.length < 2) return undefined;
 
   if (adjacent.length < 4) {
     const period = adjacent[0];
 
-    return period > 0 && adjacent.every(interval => interval === period) ? { periodMs: period, intervals: adjacent.length } : undefined;
+    return period.value > 0 && adjacent.every(interval => samePeriodSpan(interval, period)) ? { periodMs: period.value, intervals: adjacent.length } : undefined;
   }
 
-  const seed = median(adjacent.slice());
+  const seed = medianPeriod(adjacent.slice(), 1);
 
   if (!(seed > 0)) return undefined;
-  const spans: number[] = [];
-  const singleSteps = adjacent.map((interval, index) => interval > 0 && recordingPeriodCount(times[first + index], times[first + index + 1], seed) === 1);
+  const spans: PeriodSpan[] = [];
+  const singleSteps = adjacent.map((interval, index) => interval.value > 0 && recordingPeriodCount(times[first + index], times[first + index + 1], seed) === 1);
 
   for (let index = 0; index + 4 <= adjacent.length; index++) {
     const start = times[first + index], end = times[first + index + 4];
 
     if (recordingPeriodCount(start, end, seed) !== 4) continue;
 
-    if (singleSteps.slice(index, index + 4).every(Boolean)) spans.push(shiftRecordingTime(end, -start));
+    if (singleSteps.slice(index, index + 4).every(Boolean)) spans.push(recordingPeriodSpan(start, end));
   }
 
-  return spans.length ? { periodMs: median(spans) / 4, intervals: adjacent.length } : undefined;
+  return spans.length ? { periodMs: medianPeriod(spans, 4), intervals: adjacent.length } : undefined;
 }
 
 /** Prefer an exact short prefix when a rate boundary would contaminate the
@@ -135,13 +158,13 @@ export function initialPeriod(times: readonly number[]): PeriodEstimate | undefi
   const limit = Math.min(times.length - 1, PERIOD_CONTEXT);
 
   if (limit < 2) return undefined;
-  const first = shiftRecordingTime(times[1], -times[0]);
+  const first = recordingPeriodSpan(times[0], times[1]);
   let prefix = 0;
 
-  while (prefix < limit && shiftRecordingTime(times[prefix + 1], -times[prefix]) === first && first > 0) prefix++;
+  while (prefix < limit && samePeriodSpan(recordingPeriodSpan(times[prefix], times[prefix + 1]), first) && first.value > 0) prefix++;
 
-  if (prefix >= 2 && (prefix === limit || recordingPeriodCount(times[prefix], times[prefix + 1], first) !== 1))
-    return { periodMs: first, intervals: prefix };
+  if (prefix >= 2 && (prefix === limit || recordingPeriodCount(times[prefix], times[prefix + 1], first.value) !== 1))
+    return { periodMs: first.value, intervals: prefix };
 
   return guardedPeriod(times, 0, limit);
 }
@@ -161,23 +184,23 @@ export function adjacentPeriod(times: readonly number[], anchor: number, directi
  * independent cadence establishes a loss. A guarded pair has one period of
  * weight, distributed proportionally across its actual endpoints. */
 export function environmentalPairWeight(times: readonly number[], index: number, verifiedNumerator?: number, verifiedDenominator = 1): number {
-  const elapsed = shiftRecordingTime(times[index], -times[index - 1]);
+  const elapsed = recordingTimeDifference(times[index - 1], times[index]);
 
   if (verifiedNumerator !== undefined) {
     const period = verifiedNumerator / verifiedDenominator;
-    const guarded = verifiedDenominator === 1 ? atLeastGuardedGap(elapsed, period) : compareProducts(elapsed, verifiedDenominator * 2, verifiedNumerator, 3) >= 0;
+    const guarded = recordingPeriodCount(times[index - 1], times[index], verifiedNumerator, verifiedDenominator) > 1;
 
     return guarded ? period : elapsed;
   }
 
-  const before = index > 1 ? shiftRecordingTime(times[index - 1], -times[index - 2]) : undefined;
-  const after = index + 1 < times.length ? shiftRecordingTime(times[index + 1], -times[index]) : undefined;
+  const before = index > 1 ? recordingTimeDifference(times[index - 2], times[index - 1]) : undefined;
+  const after = index + 1 < times.length ? recordingTimeDifference(times[index], times[index + 1]) : undefined;
 
   if (before === elapsed && after === elapsed) return elapsed;
   const left = adjacentPeriod(times, index - 1, -1), right = adjacentPeriod(times, index, 1);
-  const fits = (period: number, width: number | undefined) => width !== undefined && width >= period / 2 && !atLeastGuardedGap(width, period);
-  const leftMatches = left !== undefined && fits(left, elapsed) && fits(left, before);
-  const rightMatches = right !== undefined && fits(right, elapsed) && fits(right, after);
+  const fits = (period: number, pair: number) => pair > 0 && pair < times.length && recordingPeriodCount(times[pair - 1], times[pair], period) === 1;
+  const leftMatches = left !== undefined && fits(left, index) && fits(left, index - 1);
+  const rightMatches = right !== undefined && fits(right, index) && fits(right, index + 1);
   const fallback = before === elapsed || after === elapsed ? elapsed : 1000;
   let period = Math.min(left ?? Infinity, right ?? Infinity);
 
@@ -185,7 +208,7 @@ export function environmentalPairWeight(times: readonly number[], index: number,
   else if (rightMatches) period = right;
   else if (!Number.isFinite(period)) period = fallback;
 
-  return atLeastGuardedGap(elapsed, period) ? period : elapsed;
+  return recordingPeriodCount(times[index - 1], times[index], period) > 1 ? period : elapsed;
 }
 
 /** Confirm a settled clock from distinct observations, including the total

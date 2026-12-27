@@ -1,7 +1,7 @@
 import type { NativeSample, NativeTimingEvidence } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { acquisitionProjection, acquisitionTimeAt, explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
-import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, PERIOD_CONTEXT, recordingPeriodCount, recoveredSupport, repeatedSnapshots, settledClock } from './native-continuity';
+import { acquisitionProjection, acquisitionTimeAt, explicitMeasurementBounds, recordingTimeDifference, shiftRecordingTime } from '../../streams/recording-clock';
+import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, PERIOD_CONTEXT, recordingPeriodCount, recordingPeriodSpan, recoveredSupport, repeatedSnapshots, samePeriodSpan, settledClock } from './native-continuity';
 
 /** The timing evidence exposed by calculation diagnostics. */
 export type NativeTimingIssueKind = 'source-conflict' | 'missing' | 'unresolved-timing' | 'recovered-delivery' | 'rate-transition' | 'insufficient-context' |
@@ -145,7 +145,7 @@ function sequenceGaps(points: readonly TimingPoint[], issues: NativeTimingIssue[
     if (first >= 0 && position - previous !== index - first) {
       const count = position - previous, missing = count - (index - first);
       const start = points[first].time, end = points[index].time;
-      const periodMs = count > 0 ? shiftRecordingTime(end, -start) / count : 0;
+      const periodMs = count > 0 ? recordingTimeDifference(start, end) / count : 0;
 
       gaps.push({ first, last: index, periodMs, conflict: missing < 0 });
       issues.push(missing > 0 ? { kind: 'missing', start, end, missingCount: missing } : { kind: 'source-conflict', start, end });
@@ -217,12 +217,12 @@ function terminalPeriod(times: readonly number[], contextStart: number, rateStar
   const first = Math.max(rateStart, last - PERIOD_CONTEXT);
 
   if (last - first < 2) return undefined;
-  const recent = shiftRecordingTime(times[last], -times[last - 1]);
+  const recent = recordingPeriodSpan(times[last - 1], times[last]);
   let matching = 1;
 
-  while (last - matching > first && shiftRecordingTime(times[last - matching], -times[last - matching - 1]) === recent) matching++;
+  while (last - matching > first && samePeriodSpan(recordingPeriodSpan(times[last - matching - 1], times[last - matching]), recent)) matching++;
 
-  if (matching >= 2 && recent > 0 && previous !== undefined && periodCount(previous, recent) > 1) return recent;
+  if (matching >= 2 && recent.value > 0 && previous !== undefined && periodCount(previous, recent.value) > 1) return recent.value;
 
   return guardedPeriod(times, Math.max(contextStart, first), last)?.periodMs;
 }

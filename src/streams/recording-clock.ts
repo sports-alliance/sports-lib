@@ -65,6 +65,22 @@ export function addExact(left: ExactDecimal, right: ExactDecimal): ExactDecimal 
   return { coefficient, scale };
 }
 
+/** A measured span subtracts the represented endpoints before any projection.
+ * Lifecycle shifts keep their separate representable-residual behavior. */
+export function exactRecordingDifference(start: number, end: number): ExactDecimal {
+  const from = exactDecimal(start), to = exactDecimal(end);
+
+  return addExact(to, { coefficient: -from.coefficient, scale: from.scale });
+}
+
+export function recordingTimeDifference(start: number, end: number): number {
+  const ordinary = end - start;
+
+  if (!Number.isFinite(ordinary) || start === end || start === 0 || end === 0 || Number.isSafeInteger(start) && Number.isSafeInteger(end)) return ordinary;
+
+  return decimalSum(end, -start);
+}
+
 function decimalSum(time: number, shift: number): number {
   const left = decimalParts(time), right = decimalParts(shift);
   const scale = Math.max(left.scale, right.scale);

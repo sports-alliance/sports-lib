@@ -64,7 +64,7 @@ starting or ending intervals use their recorded support, including retained crop
 and activity-leg overlap. The original observation and its evidence remain independent of these calculation bounds.
 
 The shared timing detector estimates periods from guarded four-interval spans and checks the surrounding recording clock.
-Elapsed offsets, even period medians and representative delivery phase preserve the actual fractional recording clock, including exact half-period boundaries. An uncertain step compares its original start, end and period on one exact decimal scale before projecting any elapsed offset.
+Elapsed offsets, even period medians and representative delivery phase preserve the actual fractional recording clock, including exact half-period boundaries. Period estimation uses the represented recording endpoints through span comparison and median calculation, projecting only the resulting period. An uncertain step compares its original start, end and period on one exact decimal scale before projecting any elapsed offset. Environmental interval guards also classify verified rational periods from those original endpoints.
 It reconciles neighbouring irregularities together. When independent settled observations confirm recovered delivery,
 calculation support is distributed equally across the actual original observations through the following settled timestamp.
 Complete source-payload repetition is retained as diagnostic evidence, with the original measurements still available.

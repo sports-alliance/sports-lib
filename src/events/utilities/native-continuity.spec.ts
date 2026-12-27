@@ -1,5 +1,5 @@
 import { Stream } from '../../streams/stream';
-import { deliveryBlock, guardedPeriod, initialPeriod, periodCount, recordingPeriodCount, recoveredSupport, repeatedSnapshots } from './native-continuity';
+import { adjacentPeriod, deliveryBlock, environmentalPairWeight, guardedPeriod, initialPeriod, periodCount, recordingPeriodCount, recoveredSupport, repeatedSnapshots } from './native-continuity';
 
 function recording(times: readonly number[]) {
   return Stream.fromSamples('Power', times.map((time, index) => ({ time, value: index === 10 ? 900 : 150 })));
@@ -53,6 +53,35 @@ it('compares the original operands before rounding fractional elapsed time at a 
     expect(recordingPeriodCount(start, end, period)).toBe(forward);
     expect(recordingPeriodCount(end, start, period)).toBe(backward);
   }
+});
+
+it('estimates the actual decimal period from settled endpoints and guards both sides of the half-period gap', () => {
+  const times = [4399999.999999995, 4401800.000000001, 4403600.000000007, 4405400.000000013, 4407200.000000019];
+  const period = 1800.000000006, start = times[4];
+
+  expect(guardedPeriod(times, 0, 4)?.periodMs).toBe(period);
+  expect(initialPeriod(times.slice(0, 3))?.periodMs).toBe(period);
+  expect(adjacentPeriod(times, 4, -1)).toBe(period);
+  expect(adjacentPeriod(times, 0, 1)).toBe(period);
+
+  for (const [end, weight, forward, backward] of [[4409900.000000027, 2700.000000008, 1, -1], [4409900.000000028, period, 2, -1], [4409900.000000029, period, 2, -2]]) {
+    expect(recordingPeriodCount(start, end, period)).toBe(forward);
+    expect(recordingPeriodCount(end, start, period)).toBe(backward);
+    expect(environmentalPairWeight([...times, end], 5)).toBe(weight);
+    expect(environmentalPairWeight([...times, end], 5, period)).toBe(weight);
+    const numerator = 5400.000000018;
+
+    expect(recordingPeriodCount(start, end, numerator, 3)).toBe(forward);
+    expect(environmentalPairWeight([...times, end], 5, numerator, 3)).toBe(forward === 1 ? weight : numerator / 3);
+  }
+});
+
+it('projects an even median only after combining the original fractional spans', () => {
+  const times = [1.53e-10, 100000.00000000097, 200000.0000000018, 300000.0000000027, 400000.0000000035, 500000.0000000043];
+  const period = 100000.00000000083;
+
+  expect(guardedPeriod(times, 0, 5)?.periodMs).toBe(period);
+  expect(guardedPeriod(times.slice().reverse().map(time => -time), 0, 5)?.periodMs).toBe(period);
 });
 
 it('retains the exact even median of independently supported fractional periods', () => {

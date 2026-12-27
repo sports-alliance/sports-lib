@@ -6,7 +6,7 @@ import { requireJSONArray, requireJSONIndex, requireJSONRecord } from '../../str
 import type { RecordingWindow } from '../../streams/recording-transform';
 import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
-import { copyExactIntegral, sameIntegral, type Integral } from './aggregation-integrals';
+import { copyEventExactIntegral, requireRetainableIntervalTerms, sameIntegral, type Integral } from './aggregation-integrals';
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { groupOverlappingLegs, overlappingEventLegs } from './event-recording-timing';
 
@@ -377,6 +377,7 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
   const admitted: ComponentIndex<StoredOverlap> = new Map();
 
   const remember = (proof: StoredOverlap) => {
+    if (proof.weighting) requireRetainableIntervalTerms(proof.result);
     proofs.push(proof);
     indexComponent(admitted, proof);
   };
@@ -423,7 +424,7 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
       if (proof.result !== null) {
         requireJSONRecord(proof.result);
 
-        if (weighting && proof.result.exact !== undefined) proof.result = { ...proof.result, exact: copyExactIntegral(proof.result.exact, proof.result.numerator, proof.result.denominator) };
+        if (weighting && proof.result.exact !== undefined) proof.result = { ...proof.result, exact: copyEventExactIntegral(proof.result.exact, proof.result.numerator, proof.result.denominator) };
       }
 
       if (wire.associationFingerprint !== undefined && (String(wire.associationFingerprint) !== wire.associationFingerprint ||

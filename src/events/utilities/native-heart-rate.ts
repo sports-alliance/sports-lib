@@ -8,7 +8,7 @@ import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { recordedPoolHeartRate } from '../../streams/recorded-pool-heart-rate';
 import type { SampleEvidence, SampleId, SampleOrigin, SampleValidity } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { addExact, exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
+import { addExact, exactDecimal, exactRecordingDifference, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, recordingGapInteriors, inRecordingGapInterior, legacyClosingValue } from './native-measurement-support';
 import { atLeastGuardedGap, guardedPeriod, PERIOD_CONTEXT } from './native-continuity';
@@ -16,6 +16,7 @@ import { acquisitionPoint } from './native-point-timing';
 import { nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementInterval } from './native-measurement-timing';
 import { multiplyExact, WeightedMean, type AddExactWeight, type VisitExactWeights } from './compensated-sum';
 import { captureWeightedIntegral, roundedIntegralMean } from './aggregation-integrals';
+import type { EventMeasurementInterval, EventMeasurementPair } from './event-measurement-overlap-support';
 
 interface HeartRatePoint {
   time: number;
@@ -259,11 +260,41 @@ function addExactPairWeight(add: AddExactWeight, point: HeartRatePoint, previous
   else add(midpoint, multiplyExact(exactDecimal(point.pairWeight!), overlap), addExact(exactDecimal(point.activeTime), exactDecimal(-point.pairStart!)));
 }
 
+/** Restore the actual wall-clock pieces of the established compressed HR
+ * pair. A located pause provides no measured weight. */
+function visitHeartRatePair(heart: HeartRateRecording, point: HeartRatePoint, previous: HeartRatePoint, range: RecordingWindow, visit: (interval: EventMeasurementInterval) => void): void {
+  const active = heart.active, pieces: RecordingWindow[] = [];
+  const elapsed = shiftRecordingTime(point.activeTime, -point.pairStart!), guarded = point.pairWeight !== elapsed;
+  let duration = exactDecimal(0);
+
+  for (let index = firstOverlappingSegment(active, previous.time); index < active.length && active[index].start < point.time; index++) {
+    const start = Math.max(previous.time, active[index].start), end = Math.min(point.time, active[index].end);
+
+    if (end <= start) continue;
+    pieces.push({ start, end });
+
+    if (guarded) duration = addExact(duration, exactRecordingDifference(start, end));
+  }
+
+  if (!pieces.length) return;
+  const one = exactDecimal(1);
+
+  const pair: EventMeasurementPair = { start: previous.time, end: point.time, left: previous.value!, right: point.value!,
+    weight: guarded ? exactDecimal(point.pairWeight!) : one, span: guarded ? duration : one, exactMidpoint: true };
+
+  for (const piece of pieces) {
+    const start = Math.max(piece.start, range.start), end = Math.min(piece.end, range.end);
+
+    if (end > start) visit({ start, end, value: point.pairMean!, pair });
+  }
+}
+
 /** Lap summaries clip the established symmetric pair weights on the active
  * clock and retain half-open original extrema, including the terminal point. */
-export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds, roundAverage = false, retainIntegral = false) {
+export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds, roundAverage = false, retainIntegral = false,
+  visitInterval?: (interval: EventMeasurementInterval) => void, visitObservation?: (time: number, value: number) => void) {
   if (heart.lengthIntervals) {
-    const summary = nativeIntervalSummary(heart.lengthIntervals, range, undefined, roundAverage, retainIntegral);
+    const summary = nativeIntervalSummary(heart.lengthIntervals, range, undefined, roundAverage, retainIntegral, visitInterval);
 
     return { ...summary, aggregation: summary.integral ? { integral: summary.integral, weighting: 'measurement-integral' as const } : undefined };
   }
@@ -305,6 +336,8 @@ export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds
 
     weighted.add(point.pairMean!, weight);
 
+    if (visitInterval) visitHeartRatePair(heart, point, previous, range, visitInterval);
+
     if (retainIntegral) originalIntegers &&= Number.isSafeInteger(previous.value) && Number.isSafeInteger(point.value) && Number.isSafeInteger(left) && Number.isSafeInteger(right) &&
       Number.isSafeInteger(weight) && (point.pairWeight === elapsed || left === point.pairStart && right === point.activeTime);
   });
@@ -315,6 +348,8 @@ export function heartRateSummary(heart: HeartRateRecording, range = heart.bounds
   }
 
   const average = weighted.value, fallback = average === null;
+
+  if (fallback && visitObservation) visit(point => visitObservation(point.time, point.value!), () => undefined);
   const replayObserved: VisitExactWeights = add => visit(point => add(exactDecimal(point.value!), exactDecimal(1)), () => undefined);
   const replayPairs: VisitExactWeights = add => visit(() => undefined, (point, previous, left, right) => addExactPairWeight(add, point, previous, left, right));
   let integral: ReturnType<typeof captureWeightedIntegral> | undefined;

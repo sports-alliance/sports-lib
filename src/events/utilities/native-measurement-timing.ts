@@ -8,7 +8,7 @@ import { isOriginalSampleOrigin, type NativeSample, type NativeTimingEvidence } 
 import type { NativeStreamInterface } from '../../streams/stream.interface';
 import type { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { addExact, exactDecimal, shiftRecordingTime } from '../../streams/recording-clock';
+import { addExact, exactDecimal, exactRecordingDifference, recordingTimeDifference, shiftRecordingTime } from '../../streams/recording-clock';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
@@ -368,10 +368,12 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
           if (end <= left.time || duration <= 0) continue;
           const weight = environmentalPairWeight(times, index, verifiedNumerator, verifiedDenominator);
           const weightScale = weight / duration;
+          const span = capturePairs ? exactRecordingDifference(left.time, right.time) : undefined;
 
           candidates.push({ sample: right.sample, start: left.time, end, periodMs: weight, segment: segmentIndex,
             explicit: false, run: -1, summaryPair: { value: (left.sample.value! + right.sample.value!) / 2, weightScale,
-              ...(capturePairs && { original: { start: left.time, end: right.time, left: left.sample.value!, right: right.sample.value!, weightScale } }) } });
+              ...(span && { original: { start: left.time, end: right.time, left: left.sample.value!, right: right.sample.value!,
+                weight: weight === recordingTimeDifference(left.time, right.time) ? span : exactDecimal(weight), span } }) } });
         }
       } else pointRunSupport(points, limit, timing, legacyPeriod, issues, (sample, start, end, periodMs) => {
         const right = Math.min(end, limit);

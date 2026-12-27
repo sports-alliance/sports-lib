@@ -19,7 +19,7 @@ export interface EventObservationOverlapJSON {
   /** Consistency fingerprint of the original reconciled result and contributor associations. */
   associationFingerprint?: string;
   /** Null represents a confirmed unresolved conflict. */
-  result: { numerator: number; denominator: number; exact?: NativeAggregationEvidence['exact'] } | null;
+  result: { numerator: number; denominator: number; exact?: NonNullable<NativeAggregationEvidence['exact']> & { divisor?: string } } | null;
 }
 
 export interface EventJSONInterface extends NativeStatMetadata {

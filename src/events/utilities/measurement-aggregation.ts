@@ -30,7 +30,7 @@ import { DataHeartRateMin } from '../../data/data.heart-rate-min';
 import { DataHeartRateMax } from '../../data/data.heart-rate-max';
 import { generatedStatOwnership, isGeneratedStat } from '../../stats/generated-stat-ownership';
 import type { IntegralRounding } from './compensated-sum';
-import { combineIntegrals, durationEstimate, matchesIntegralMean, roundedIntegralMean, sameIntegral, type Integral, type NativeMeanIntegral } from './aggregation-integrals';
+import { durationEstimate, matchesIntegralMean, roundedIntegralMean, sameIntegral, unroundedIntegralMean, type Integral, type NativeMeanIntegral } from './aggregation-integrals';
 import { heartRateRecording, heartRateSummary, nativeHeartRateStream, type HeartRateRecording } from './native-heart-rate';
 import { eligibleEventPowerValue, isEventPowerSummary } from './power-aggregation';
 import { eventAggregationEstimate } from './tss/scoring-duration';
@@ -337,11 +337,7 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
       } else contributions = result.measured.map(item => item.integral);
 
       if (contributions && policy.rounding) mean = roundedIntegralMean(contributions, policy.rounding);
-      else if (contributions) {
-        const integral = combineIntegrals(contributions);
-
-        if (integral) mean = integral.numerator / integral.denominator;
-      }
+      else if (contributions) mean = unroundedIntegralMean(contributions);
     }
 
     return { mean,
@@ -371,18 +367,19 @@ function materializeMeasurementStats(policy: SummaryPolicy, summary: Measurement
 function heartRateFamily(): MeasurementFamily {
   return {
     mean: DataHeartRateAvg.type, minimum: DataHeartRateMin.type, maximum: DataHeartRateMax.type, rounding: 'nearest', acceptRoundedZero: true, pendingSupport: 'heartRate',
+    intervalSupport: true, pairedSupport: true,
     meanEligible: value => value > 0, minimumEligible: value => value > 0, maximumEligible: value => value > 0,
-    read: (activity, _source, clock) => {
+    read: (activity, _source, clock, _prepared, visitInterval, visitObservation) => {
       if (!nativeHeartRateStream(activity)) return;
       const recording = heartRateRecording(activity, true, clock?.active, clock?.endpoints, clock?.bounds);
 
-      return recording && heartRateSummary(recording, recording.bounds, true, true).aggregation || null;
+      return recording && heartRateSummary(recording, recording.bounds, true, true, visitInterval, visitObservation).aggregation || null;
     }
   };
 }
 
-export function aggregateEventHeartRate(activities: readonly ActivityInterface[]) {
-  return aggregateEventMeasurement(activities, heartRateFamily());
+export function aggregateEventHeartRate(activities: readonly ActivityInterface[], event?: EventInterface, placement?: MeasurementOverlapPlacement) {
+  return aggregateEventMeasurement(activities, heartRateFamily(), undefined, undefined, event, placement);
 }
 
 function environmentalFamily(policy: (typeof ENVIRONMENTAL_SUMMARY_POLICIES)[number]): MeasurementFamily {
@@ -789,7 +786,7 @@ function intervalMember(policy: MeasurementFamily, item: WeightedMeasurement): E
 function overlapFamilies(): MeasurementFamily[] {
   const speeds = SPEED_SUMMARY_POLICIES.map(speedFamily), horizontal = speeds.find(policy => policy.mean === horizontalOverlapFamilies[0])!;
 
-  return [...EVENT_OBSERVATION_SUMMARY_POLICIES.map(observationFamily), altitudeFamily(), ...ENVIRONMENTAL_SUMMARY_POLICIES.map(environmentalFamily), ...RATE_SUMMARY_POLICIES.map(rateFamily), ...speeds, gradeFamily(),
+  return [...EVENT_OBSERVATION_SUMMARY_POLICIES.map(observationFamily), altitudeFamily(), heartRateFamily(), ...ENVIRONMENTAL_SUMMARY_POLICIES.map(environmentalFamily), ...RATE_SUMMARY_POLICIES.map(rateFamily), ...speeds, gradeFamily(),
     { ...horizontal, overlapFamily: horizontalOverlapFamilies[1], group: activity => eventPaceGroup(activity.type, 'ground') },
     { ...horizontal, overlapFamily: horizontalOverlapFamilies[2], group: activity => eventPaceGroup(activity.type, 'swimming') }];
 }

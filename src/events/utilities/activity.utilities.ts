@@ -1362,7 +1362,8 @@ export class ActivityUtilities {
 
     if (energy !== undefined) stats.push(new DataEnergy(energy));
 
-    const heartRate = aggregateEventHeartRate(activities);
+    const measurementPlacement = overlappingEventLegs(activities, true);
+    const heartRate = aggregateEventHeartRate(activities, event, measurementPlacement);
 
     if (heartRate.mean !== null) stats.push(new DataHeartRateAvg(heartRate.mean));
 
@@ -1375,7 +1376,6 @@ export class ActivityUtilities {
     if (power.normalized) stats.push(new DataPowerNormalized(power.normalized.value));
 
 
-    const measurementPlacement = overlappingEventLegs(activities, true);
     stats.push(...aggregateEventRates(activities, childSummaries, event, measurementPlacement));
 
     stats.push(...aggregateEventSpeed(activities, childSummaries, event, measurementPlacement));

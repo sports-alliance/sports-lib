@@ -7,10 +7,12 @@ import { DataCadenceAvg } from '../../data/data.cadence-avg';
 import { DataDuration } from '../../data/data.duration';
 import { DataGradeAvg } from '../../data/data.grade-avg';
 import { DataGradeAdjustedSpeedAvg } from '../../data/data.grade-adjusted-speed-avg';
+import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
 import { DataPaceAvg } from '../../data/data.pace-avg';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataSwimPaceAvg } from '../../data/data.swim-pace-avg';
 import { DataTemperatureAvg } from '../../data/data.temperature-avg';
+import { DataAbsolutePressureAvg } from '../../data/data.absolute-pressure-avg';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataVerticalSpeedAvg } from '../../data/data.vertical-speed-avg';
 import { DataStartEvent } from '../../data/data.start-event';
@@ -128,6 +130,134 @@ it('retains the guarded environmental pair weight with a separate contribution',
   for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
     EventUtilities.reGenerateStatsForEvent(candidate);
     expect(candidate.getStat(DataTemperatureAvg.type)?.getValue()).toBe(51.8);
+  }
+});
+
+it('reopens exact guarded environmental weights without re-expanding the rounded scale', () => {
+  const temperatureLeg = () => {
+    const activity = new Activity(new Date(0), new Date(1536), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(1.536));
+    activity.addStat(new DataDuration(1.536));
+    activity.addStream(Stream.fromSamples('Temperature', [{ time: 0, value: 0 }, { time: 1536, value: 0 }]));
+    activity.addStream(Stream.fromSamples('Absolute Pressure', [{ time: 0, value: 100 }, { time: 1536, value: 100 }]));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const event = eventFor([temperatureLeg(), temperatureLeg()]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const saved = selected.toJSON();
+
+  for (const Field of [DataTemperatureAvg, DataAbsolutePressureAvg]) {
+    const proof = saved.observationOverlaps?.find(item => item.family === Field.type);
+
+    expect(proof?.result?.denominator).toBe(1000);
+    expect(proof?.result?.exact?.divisor).toBeUndefined();
+  }
+
+  const reopened = EventImporterJSON.getEventFromJSON(saved, selection);
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataTemperatureAvg.type)?.getValue()).toBe(0);
+  expect(reopened.getStat(DataAbsolutePressureAvg.type)?.getValue()).toBe(100);
+});
+
+function heartLeg(start: number, times: number[], values: number[]) {
+  const end = times[times.length - 1];
+  const activity = new Activity(new Date(start), new Date(start + end), ActivityTypes.Cycling, new Creator('Synthetic'));
+  activity.addStat(new DataTimerTime(end / 1000));
+  activity.addStat(new DataDuration(end / 1000));
+  activity.addStream(Stream.fromSamples('Heart Rate', times.map((time, index) => ({ time, value: values[index] }))));
+  activity.recalculate();
+
+  return activity;
+}
+
+it.each([false, true])('distinguishes agreeing raw HR pairs from equal midpoints (conflict %s)', conflict => {
+  const first = heartLeg(0, [0, 1000, 2000, 3000, 4000], [100, 110, 120, 130, 140]);
+  const second = heartLeg(2000, [0, 1000, 2000, 3000, 4000], conflict ? [140, 110, 160, 100, 110] : [120, 130, 140, 110, 110]);
+  const third = heartLeg(8000, [0, 1000, 2000], [200, 200, 200]);
+  const expected = conflict ? undefined : 139;
+  const event = eventFor([third, second, first]), selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getActivities().map(activity => activity.getStat(DataHeartRateAvg.type)?.getValue())).toEqual([120, 124, 200]);
+    expect(candidate.getStat(DataHeartRateAvg.type)?.getValue()).toBe(expected);
+    expect(ActivityUtilities.getSummaryStatsForActivities(candidate.getActivities()).find(stat => stat.getType() === DataHeartRateAvg.type)?.getValue()).toBe(expected);
+  }
+});
+
+it.each([false, true])('reconciles point-only HR after eligible interval fallback (conflict %s)', conflict => {
+  const point = (time: number, value: number) => {
+    const activity = new Activity(new Date(0), new Date(2000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(2));
+    activity.addStat(new DataDuration(2));
+    activity.addStream(Stream.fromSamples('Heart Rate', [{ time, value }]));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const event = eventFor([point(500, 120), point(500, conflict ? 140 : 120), point(1500, 200)]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataHeartRateAvg.type)?.getValue()).toBe(conflict ? undefined : 160);
+  }
+});
+
+it('keeps actual HR support gaps between stopped and resumed recording intervals', () => {
+  const paused = () => {
+    const activity = new Activity(new Date(0), new Date(8000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(4));
+    activity.addStat(new DataDuration(8));
+    activity.setAllEvents([new DataStopEvent(2), new DataStartEvent(6)]);
+    activity.addStream(Stream.fromSamples('Heart Rate', [0, 1000, 2000, 6000, 7000, 8000].map(time => ({ time, value: 120 }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const event = eventFor([paused(), paused(), heartLeg(2000, [0, 1000, 2000, 3000, 4000], [200, 200, 200, 200, 200])]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataHeartRateAvg.type)?.getValue()).toBe(160);
+  }
+});
+
+it.each([[9999, 128], [10000, 128], [10001, 127]] as const)('combines exact proportional HR support at offset %s before rounding', (offset, expected) => {
+  const first = heartLeg(0, [0, 2000, 4000, 6000, 8000, 11000], [120, 120, 120, 120, 120, 120]);
+  const second = heartLeg(offset, [0, 3000, 5000, 7000, 9000, 11000], [120, 120, 120, 120, 120, 120]);
+  const disjoint = heartLeg(24000, [0, 1000, 2000], [200, 200, 200]);
+  const event = eventFor([second, disjoint, first]), selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const saved = selected.toJSON();
+  const proof = saved.observationOverlaps?.find(item => item.family === DataHeartRateAvg.type && item.members.length === 2);
+
+  expect(proof?.result).toBeDefined();
+  expect(proof?.result?.exact?.divisor).toBe(offset === 10001 ? undefined : '3');
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(saved, selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataHeartRateAvg.type)?.getValue()).toBe(expected);
+    expect(ActivityUtilities.getSummaryStatsForActivities(candidate.getActivities()).find(stat => stat.getType() === DataHeartRateAvg.type)?.getValue()).toBe(expected);
+  }
+
+  selected.removeActivity(selected.getActivities()[2]);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getStat(DataHeartRateAvg.type)?.getValue()).toBe(120);
+  const restored = EventImporterJSON.getEventFromJSON(selected.toJSON(), selection);
+  restored.addActivity(disjoint);
+  EventUtilities.reGenerateStatsForEvent(restored);
+  expect(restored.getStat(DataHeartRateAvg.type)?.getValue()).toBe(expected);
+
+  if (offset !== 10001) {
+    if (!proof?.result?.exact) throw new Error('Expected exact proportional support');
+    proof.result.exact.divisor = '3'.repeat(961);
+    expect(() => EventImporterJSON.getEventFromJSON(saved)).toThrow('Invalid native exact aggregation terms');
   }
 });
 

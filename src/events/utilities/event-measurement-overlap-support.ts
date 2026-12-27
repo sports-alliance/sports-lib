@@ -13,7 +13,10 @@ export interface EventMeasurementPair {
   end: number;
   left: number;
   right: number;
-  weightScale: number;
+  weight: ExactDecimal;
+  span: ExactDecimal;
+  /** HR's integer rounding uses the exact midpoint of the original readings. */
+  exactMidpoint?: true;
 }
 
 export interface EventMeasurementInterval extends RecordingWindow {

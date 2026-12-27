@@ -24,3 +24,16 @@ export function exactRatioAsNumber(numerator: bigint, denominator: bigint): numb
 
   return Number(significand) * 2 ** -shift;
 }
+
+/** Reduce positive rational denominators without multiplying common factors. */
+export function greatestCommonDivisor(left: bigint, right: bigint): bigint {
+  let a = left < BigInt(0) ? -left : left, b = right < BigInt(0) ? -right : right;
+
+  while (b !== BigInt(0)) {
+    const remainder = a % b;
+    a = b;
+    b = remainder;
+  }
+
+  return a;
+}

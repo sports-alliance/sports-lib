@@ -305,6 +305,10 @@ an explicit `none` fix remain identifiable as invalid evidence. Horizontal and v
 satellite count and the supplied fix quality are retained when available. Named accuracy extensions support metres with
 an omitted unit or an explicit `m` unit. Dilution of precision remains distinct from accuracy in metres.
 
+Multi-segment GPX retains separately owned elapsed, duration and timer summaries from the public millisecond Date bounds.
+Native JSON preserves that origin for each still-generated field, including pending Date edits, without asserting located active time.
+An independently replaced or withdrawn field loses its previous association. Previously saved unmarked summaries retain their values on opening and use the ordinary timing fallback on later edits.
+
 Each original recording preserves its source extension path. Valid zero power, cadence and speed observations remain
 available, while an explicit invalid scalar creates an invalid observation and an omitted field supplies no observation.
 A recorded HR zero remains a visible compatibility dropout marker and invalid for native HR coverage. Eligible direct,

@@ -11,7 +11,7 @@ import { measurementGrid } from './activity-stream-data';
 import { copySerializableMetadata, activityEventFromJSON, creatorFromJSON, intensityZonesFromJSON } from './activity-metadata';
 import { prepareImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { prepareSourceEvidence } from '../events/utilities/imported-source-evidence';
-import { currentFileActiveDuration, independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
+import { currentFileActiveDuration, elapsedDateSeconds, independentCropDuration, timingReconstructionToJSON, restoreTimingReconstruction, setReconstructedTiming, refreshReconstructedTiming, TIMING_STAT_TYPES } from '../events/utilities/tss/scoring-duration';
 import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration, trainingStressScoreEvaluations } from '../events/utilities/tss/tss-evaluation';
 import { activeRecordingDurationMs, activeRecordingSegments, explicitSourcePauses, locatedTimerStops, recordingSupportKey } from './active-recording-timeline';
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
@@ -201,7 +201,9 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
     target.removeStat(type);
     const generated = !stat || isGeneratedStat(source, type);
     let value = stat?.toJSON()[type];
-    let method = generatedStatOwnership(source)?.get(type)?.method;
+    let method = generated ? generatedStatOwnership(source)?.get(type)?.method : undefined;
+
+    if (method === 'elapsed-date') value = elapsedDateSeconds(target);
 
     if (type === DataMovingTime.type && movingSource?.kind === 'laps') {
       value = movingSource.seconds;

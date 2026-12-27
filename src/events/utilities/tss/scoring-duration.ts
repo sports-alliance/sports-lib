@@ -9,11 +9,13 @@ import { DataPause } from '../../../data/data.pause';
 import { DataTimerTime } from '../../../data/data.timer-time';
 import { TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS } from '../../../duration/timing-validity';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../../activities/active-recording-timeline';
-import { recordingTimeline } from '../../../activities/activity-recording-timeline';
+import { recordingTimeline, type AppliedRecordingWindow } from '../../../activities/activity-recording-timeline';
 import type { RecordingWindow } from '../../../streams/recording-transform';
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../../streams/recording-clock';
-import { addGeneratedStat, isGeneratedStat, removeGeneratedStat } from '../../../stats/generated-stat-ownership';
+import { addGeneratedStat, generatedStatOwnership, isGeneratedStat, markGeneratedStat, removeGeneratedStat } from '../../../stats/generated-stat-ownership';
 import { fileActiveDuration } from './tss-evaluation';
+
+const elapsedClockStatTypes = [DataElapsedTime.type, DataDuration.type, DataTimerTime.type];
 
 export const TIMING_STAT_TYPES = [DataTimerTime.type, DataDuration.type, DataMovingTime.type, DataElapsedTime.type, DataPause.type] as const;
 
@@ -103,9 +105,39 @@ export function restoreTimingReconstruction(activity: ActivityInterface, input?:
   reconstruction.set(activity, retained);
 }
 
+/** Direct elapsed summaries use the public millisecond Date bounds. They
+ * establish no located active timer support. */
+export function elapsedDateSeconds(activity: Pick<ActivityInterface, 'startDate' | 'endDate'>): number {
+  return (+activity.endDate - +activity.startDate) / 1000;
+}
+
+export function elapsedDateStatTypes(activity: ActivityInterface): string[] {
+  const ownership = generatedStatOwnership(activity);
+
+  return elapsedClockStatTypes.filter(type => ownership?.get(type)?.method === 'elapsed-date' && isGeneratedStat(activity, type));
+}
+
+export function restoreElapsedDateTiming(activity: ActivityInterface, types: readonly string[], applied: AppliedRecordingWindow): void {
+  requireJSONArray(types, elapsedClockStatTypes.length);
+  const dates = applied.dateAssociation;
+
+  if (!types.length || !dates || hasTimingReconstruction(activity) || new Set(types).size !== types.length)
+    throw new RangeError('Invalid native elapsed Date timing');
+  const elapsed = (dates.dateEnd - dates.dateStart) / 1000;
+
+  for (const type of types) {
+    const stat = activity.getStat<number>(type);
+
+    if (!elapsedClockStatTypes.includes(type) || !stat || !isGeneratedStat(activity, type) || stat.getValue() !== elapsed)
+      throw new RangeError('Invalid native elapsed Date summary');
+    markGeneratedStat(activity, type, stat, 'elapsed-date');
+  }
+}
+
 /** Assign the retained clock's duration independently of the public
  * compatibility fields, which are kept untouched for legacy crops. */
 export function setReconstructedTiming(activity: ActivityInterface, active: number | null, legacy = false): void {
+  for (const type of elapsedDateStatTypes(activity)) markGeneratedStat(activity, type, activity.getStat(type)!);
   journalWeakMap(fileActiveDuration, activity);
   fileActiveDuration.set(activity, active);
 
@@ -246,18 +278,20 @@ export function defaultTimerSeconds(duration: number): number {
  * from it. Explicit file timing and historical reconstruction retain authority. */
 export function refreshGeneratedElapsedTiming(activity: ActivityInterface): boolean {
   if (hasTimingReconstruction(activity) || fileActiveDuration.get(activity) === null) return false;
-  const owned = [DataElapsedTime.type, DataDuration.type, DataTimerTime.type].filter(type => isGeneratedStat(activity, type));
+  const owned = elapsedClockStatTypes.filter(type => isGeneratedStat(activity, type));
 
   if (!owned.length) return false;
   const clock = recordingTimeline(activity);
   const elapsed = secondsFromMilliseconds(shiftRecordingTime(clock.end, -clock.start));
-  const duration = owned.includes(DataDuration.type) ? elapsed : activity.getDuration()?.getValue() ?? elapsed;
-  const timer = defaultTimerSeconds(duration);
+  const dateOwned = elapsedDateStatTypes(activity), dateElapsed = elapsedDateSeconds(activity);
+  const derivedDuration = dateOwned.includes(DataDuration.type) ? dateElapsed : elapsed;
+  const duration = owned.includes(DataDuration.type) ? derivedDuration : activity.getDuration()?.getValue() ?? elapsed;
+  const timer = dateOwned.includes(DataTimerTime.type) ? dateElapsed : defaultTimerSeconds(duration);
   let changed = false;
 
-  for (const stat of [new DataElapsedTime(elapsed), new DataDuration(duration), new DataTimerTime(timer)]) {
+  for (const stat of [new DataElapsedTime(dateOwned.includes(DataElapsedTime.type) ? dateElapsed : elapsed), new DataDuration(duration), new DataTimerTime(timer)]) {
     if (!owned.includes(stat.getType()) || Object.is(activity.getStat(stat.getType())?.getValue(), stat.getValue())) continue;
-    addGeneratedStat(activity, stat);
+    addGeneratedStat(activity, stat, dateOwned.includes(stat.getType()) ? 'elapsed-date' : undefined);
     changed = true;
   }
 

@@ -395,13 +395,17 @@ export function detachedTrainingStressMethod(activity: ActivityInterface, moveme
 }
 
 interface RecordingClockChange {
-  before: RecordingWindow;
-  after: RecordingWindow;
+  before: AppliedRecordingWindow;
+  after: AppliedRecordingWindow;
   points: readonly number[];
 }
 
 function elapsedClockChanged(change?: RecordingClockChange): boolean {
-  return change !== undefined && shiftRecordingTime(change.before.end, -change.before.start) !== shiftRecordingTime(change.after.end, -change.after.start);
+  if (!change) return false;
+  const before = change.before.dateAssociation, after = change.after.dateAssociation;
+
+  return shiftRecordingTime(change.before.end, -change.before.start) !== shiftRecordingTime(change.after.end, -change.after.start) ||
+    !!(before && after && before.dateEnd - before.dateStart !== after.dateEnd - after.dateStart);
 }
 
 interface TimerSupportChange {

@@ -1,14 +1,14 @@
 import { competingRateRecordings, competingStrokeRateInputs } from '../../../../activities/activity.metric-semantics';
 import type { NativeMeasurementTiming } from '../../../utilities/native-measurement-timing';
 import { restoreGeographicCounterPauses, verifyOriginalCounterAssessment } from '../../../utilities/native-movement';
-import { restoreTimingReconstruction } from '../../../utilities/tss/scoring-duration';
+import { restoreElapsedDateTiming, restoreTimingReconstruction } from '../../../utilities/tss/scoring-duration';
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage } from '../../../utilities/native-power-balance';
 import { powerBalanceSummaryTypes } from '../../../../streams/stream.derivation.registry';
 import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeOmittedStrokeRateFields, nativeOmittedStrokeRateSupport, nativeStrokeRateSources, restoreNativeStrokeRateSources } from '../../../../stats/native-stat-metadata';
 import { aggregationEvidenceEntries, generatedAggregationRecordings, nativeAggregationSource, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
-import { hasGeneratedLapSupport, isGeneratedActivityStream, recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
+import { appliedAggregationBounds, hasGeneratedLapSupport, isGeneratedActivityStream, recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
 import { setRecordingTimeline, restoreRowRecordingBounds, recordAppliedRowBounds, restorePendingRowRecordingBounds, restoreAppliedDateWindow } from '../../../../activities/activity-recording-timeline';
 import { appliedRecordingWindow } from '../../../../activities/active-recording-timeline';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
@@ -553,6 +553,8 @@ export class EventImporterJSON {
 
       if (recording.unitConversionParents?.length) restoreUnitConversionParents(activity, recording.unitConversionParents, original ?? [], calculation);
       restoredPower = restoreActivityCalculationState(activity, calculation, original, !!selection || !activity.getAllStreams().length);
+
+      if (recording.elapsedDateStatTypes !== undefined) restoreElapsedDateTiming(activity, recording.elapsedDateStatTypes, appliedAggregationBounds(activity));
 
       if (calculation && !calculation.pendingTimerSupport &&
         !calculation.changed.some(type => powerBalanceSummaryTypes.includes(type))) {

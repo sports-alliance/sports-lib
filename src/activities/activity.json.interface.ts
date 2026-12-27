@@ -36,6 +36,8 @@ export interface ActivityRecordingJSON extends NativeStatMetadata {
   fileActiveDuration?: number | null;
   /** Current reconstructed clock or independent former-window timing summaries. */
   timingReconstruction?: TimingReconstructionJSON;
+  /** Owned elapsed summaries derived directly from the applied millisecond Dates. */
+  elapsedDateStatTypes?: string[];
   recordedPoolHeartRate?: true;
   preparedDisplay?: true;
 }

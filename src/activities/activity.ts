@@ -14,7 +14,7 @@ import { NATIVE_JSON_VERSION } from '../streams/recording-json';
 import type { EventJSONOptions } from '../events/event-json-options';
 import { importedSourceEvidenceToJSON } from '../events/utilities/imported-source-evidence';
 import { importedFillClockLength, importedFillTimesToJSON } from '../events/utilities/imported-sensor-fill-times';
-import { currentFileActiveDuration, timingReconstructionToJSON } from '../events/utilities/tss/scoring-duration';
+import { currentFileActiveDuration, elapsedDateStatTypes, timingReconstructionToJSON } from '../events/utilities/tss/scoring-duration';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
 import { ActivityInterface } from './activity.interface';
 import { LapInterface } from '../laps/lap.interface';
@@ -778,6 +778,9 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
       const timingReconstruction = timingReconstructionToJSON(this);
 
       if (timingReconstruction !== undefined) activityJSON.recording.timingReconstruction = timingReconstruction;
+      const elapsedDateTypes = elapsedDateStatTypes(this);
+
+      if (elapsedDateTypes.length) activityJSON.recording.elapsedDateStatTypes = elapsedDateTypes;
 
       if (recordedPoolHeartRate.has(this)) activityJSON.recording.recordedPoolHeartRate = true;
 

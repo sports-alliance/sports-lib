@@ -59,9 +59,11 @@ export class EventImporterGPX {
       // bounds for later lifecycle operations while keeping legacy summaries.
       if (!source.multipleSegments)
         setReconstructedTiming(activity, secondsFromMilliseconds(shiftRecordingTime(shiftRecordingTime(source.last - source.first, source.lastFraction), -source.firstFraction)));
-      addGeneratedStat(activity, new DataElapsedTime(elapsedTime));
-      addGeneratedStat(activity, new DataDuration(elapsedTime));
-      addGeneratedStat(activity, new DataTimerTime(elapsedTime));
+      const method = source.multipleSegments ? 'elapsed-date' : undefined;
+
+      addGeneratedStat(activity, new DataElapsedTime(elapsedTime), method);
+      addGeneratedStat(activity, new DataDuration(elapsedTime), method);
+      addGeneratedStat(activity, new DataTimerTime(elapsedTime), method);
       activities.push(activity);
     }
 

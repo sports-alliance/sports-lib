@@ -11,6 +11,7 @@ import { ActivityParsingOptions } from '../../../../activities/activity-parsing-
 import { validRollingTailWindow } from '../../../utilities/normalized-intervals';
 import { runningPaceInputTypes } from '../../../utilities/native-running-pace';
 import { validUnitConversionParent } from '../../../utilities/activity-unit-streams';
+import { TrainingStressScoreMethod } from '../../../../data/data.training-stress-score-method';
 import { DataAltitudeSmooth } from '../../../../data/data.altitude-smooth';
 import { DataGrade } from '../../../../data/data.grade';
 import { DataGradeSmooth } from '../../../../data/data.grade-smooth';
@@ -18,6 +19,12 @@ import { DataGradeAdjustedSpeed } from '../../../../data/data.grade-adjusted-spe
 import { secondsFromMilliseconds } from '../../../../streams/recording-clock';
 import { nativeProjectionLength } from '../../../../streams/stream-internal';
 import { MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONArray, requireJSONIndex, requireJSONRecord, validateClosingDisplayJSON } from '../../../../streams/recording-json';
+
+function validPendingScoringTime(duration: { seconds: number; nativeMs?: number }): boolean {
+  const { seconds, nativeMs } = duration;
+
+  return Number.isFinite(seconds) && seconds > 0 && (nativeMs === undefined || Number.isFinite(nativeMs) && nativeMs > 0 && secondsFromMilliseconds(nativeMs) === seconds);
+}
 
 const MAX_EVENT_RECORDING_VALUES = 30_000_000;
 
@@ -208,14 +215,21 @@ export function validateNativeActivityJSON(json: ActivityJSONInterface): number 
       }
     }
 
-    const scoreDuration = recording.calculationState.pendingScoringDuration;
+    const scoreDuration = recording.calculationState.pendingScoringDuration, attachment = recording.calculationState.pendingScoreAttachment;
 
     if (scoreDuration !== undefined) {
       requireJSONRecord(scoreDuration);
 
-      if (!Number.isFinite(scoreDuration.seconds) || scoreDuration.seconds <= 0 ||
-        scoreDuration.nativeMs !== undefined && (!Number.isFinite(scoreDuration.nativeMs) || scoreDuration.nativeMs <= 0 || secondsFromMilliseconds(scoreDuration.nativeMs) !== scoreDuration.seconds) ||
+      if (!validPendingScoringTime(scoreDuration) ||
         scoreDuration.independentlyStale !== undefined && scoreDuration.independentlyStale !== true) throw new RangeError('Invalid native pending scoring duration');
+    }
+
+    if (attachment !== undefined) {
+      requireJSONRecord(attachment);
+
+      if (attachment.field !== 'score' && attachment.field !== 'method' || !Number.isFinite(attachment.score) || attachment.score < 0 ||
+        !Object.values(TrainingStressScoreMethod).includes(attachment.method) || attachment.method === TrainingStressScoreMethod.IMPORTED ||
+        !validPendingScoringTime(attachment)) throw new RangeError('Invalid native pending score attachment');
     }
 
     validateNativeTypeList(changed);

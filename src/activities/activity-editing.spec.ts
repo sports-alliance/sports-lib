@@ -1390,3 +1390,162 @@ it.each([false, true])('retains the unresolved calculation duration through a sa
   activity.addStat(new DataTrainingStressScore(0));
   expect(activity.toJSON().recording?.calculationState?.pendingScoringDuration).toBeUndefined();
 });
+
+it.each(['score', 'method'] as const)('retains a fresh partial %s through selection, timer undo, and rollback', field => {
+  const activity = stoppedScoreActivity(true);
+  activity.removeStat(DataTrainingStressScore.type);
+  const evaluated = ActivityUtilities.evaluateTrainingStressScore(activity).automatic;
+  const score = () => new DataTrainingStressScore(evaluated.score!);
+  const method = () => new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER);
+  activity.addStat(field === 'score' ? score() : method());
+  const associated = activity.toJSON().recording?.calculationState?.pendingScoreAttachment;
+  expect(associated).toEqual({ field, score: evaluated.score, method: 'POWER', seconds: 85 });
+  expect(() => activity.editAndRecalculate(() => {
+    activity.setTimer(new DataTimerTime(72));
+    activity.removeStream(DataPower.type);
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(activity.toJSON().recording?.calculationState?.pendingScoreAttachment).toEqual(associated);
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } });
+  const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), options);
+
+  for (const candidate of [activity, activity.clone(), selected]) {
+    candidate.setTimer(new DataTimerTime(72));
+    candidate.removeStream('Temperature');
+    const reopened = EventImporterJSON.getActivityFromJSON(candidate.toJSON(), options);
+    const event = new Event('Synthetic', reopened.startDate, reopened.endDate, FileType.FIT);
+    event.addActivity(reopened);
+    reopened.addStat(field === 'score' ? method() : score());
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+    expect(reopened.toJSON().recording?.calculationState?.pendingScoreAttachment).toBeUndefined();
+    expect(reopened.toJSON().recording?.calculationState?.pendingScoringDuration?.seconds).toBe(85);
+    reopened.setTimer(new DataTimerTime(85));
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(evaluated.score);
+  }
+});
+
+it('retains a newly evaluated score independently of the earlier published pair', () => {
+  const activity = stoppedScoreActivity(true);
+  const earlier = activity.getStat(DataTrainingStressScore.type)?.getValue();
+  activity.parseOptions = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPower: 210 } } });
+  const evaluated = ActivityUtilities.evaluateTrainingStressScore(activity).automatic;
+  expect(evaluated.score).not.toBe(earlier);
+  activity.addStat(new DataTrainingStressScore(evaluated.score!));
+  const document = activity.toJSON();
+  expect(document.recording?.calculationState?.pendingScoreAttachment).toEqual({ field: 'score', score: evaluated.score, method: 'POWER', seconds: 85 });
+  const reopened = EventImporterJSON.getActivityFromJSON(document);
+  reopened.setTimer(new DataTimerTime(89));
+  reopened.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
+  const event = new Event('Synthetic', reopened.startDate, reopened.endDate, FileType.FIT);
+  event.addActivity(reopened);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  reopened.addStat(new DataTrainingStressScore(0));
+  reopened.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.IMPORTED));
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(0);
+  expect(reopened.toJSON().recording?.calculationState?.pendingScoreAttachment).toBeUndefined();
+});
+
+it.each(['score', 'method'] as const)('retires a fresh partial %s when a scoring input is withdrawn', field => {
+  const activity = stoppedScoreActivity(true);
+  activity.removeStat(DataTrainingStressScore.type);
+  activity.parseOptions = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPower: 210 } } });
+  const evaluated = ActivityUtilities.evaluateTrainingStressScore(activity).automatic;
+  const score = () => new DataTrainingStressScore(evaluated.score!);
+  const method = () => new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER);
+  activity.addStat(field === 'score' ? score() : method());
+  activity.removeStream(DataPower.type);
+  const document = activity.toJSON();
+  expect(document.recording?.calculationState?.pendingScoreAttachment).toBeUndefined();
+  const reopened = EventImporterJSON.getActivityFromJSON(document);
+  reopened.addStat(field === 'score' ? method() : score());
+  const event = new Event('Synthetic', reopened.startDate, reopened.endDate, FileType.FIT);
+  event.addActivity(reopened);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+});
+
+it('preserves the distinguishing evaluated counterpart of two otherwise identical method-only saves', () => {
+  const make = (threshold: number) => {
+    const activity = new Activity(new Date(0), new Date(90000), ActivityTypes.Running, new Creator('Synthetic'),
+      new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: 4 } } }));
+
+    activity.addStreams([new Stream('Speed', Array(91).fill(4)), new Stream('Temperature', Array(91).fill(13))]);
+    activity.setTimer(new DataTimerTime(85));
+    activity.addEvent(new DataStopEvent(85));
+    activity.recalculate();
+    activity.removeStat(DataTrainingStressScore.type);
+    activity.parseOptions = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: threshold } } });
+    const value = ActivityUtilities.evaluateTrainingStressScore(activity).automatic.score!;
+    activity.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.PACE));
+
+    return { document: activity.toJSON(), value };
+  };
+
+  const low = make(4), high = make(3.5);
+  expect(low.value).not.toBe(high.value);
+
+  const withoutAttachment = ({ document }: typeof low) => {
+    const copy = JSON.parse(JSON.stringify(document));
+    delete copy.recording.calculationState.pendingScoreAttachment;
+
+    return copy;
+  };
+
+  expect(withoutAttachment(low)).toEqual(withoutAttachment(high));
+
+  for (const { document, value } of [low, high]) {
+    const reopened = EventImporterJSON.getActivityFromJSON(document);
+    reopened.setTimer(new DataTimerTime(72));
+    reopened.addStat(new DataTrainingStressScore(value));
+    const event = new Event('Synthetic', reopened.startDate, reopened.endDate, FileType.FIT);
+    event.addActivity(reopened);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+    const malformed = JSON.parse(JSON.stringify(document));
+    malformed.recording.calculationState.pendingScoreAttachment.field = 'score';
+    expect(() => EventImporterJSON.getActivityFromJSON(malformed)).toThrow('Invalid native pending score attachment');
+    malformed.recording.calculationState.pendingScoreAttachment.field = 'method';
+    malformed.recording.calculationState.pendingScoreAttachment.method = 'IMPORTED';
+    expect(() => EventImporterJSON.getActivityFromJSON(malformed)).toThrow('Invalid native pending score attachment');
+  }
+});
+
+it('keeps the evaluated elapsed duration when a paused endpoint is committed between field writes', () => {
+  const activity = stoppedScoreActivity();
+  activity.removeStat(DataTrainingStressScore.type);
+  const evaluated = ActivityUtilities.evaluateTrainingStressScore(activity).automatic;
+  activity.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
+  expect(activity.toJSON().recording?.calculationState?.pendingScoreAttachment).toMatchObject({ seconds: 90, nativeMs: 90000 });
+  activity.endDate.setTime(86000);
+  activity.removeStream('Temperature');
+  const document = activity.toJSON();
+  expect(document.recording?.calculationState?.pendingScoreAttachment?.seconds).toBe(90);
+  expect(document.recording?.calculationState?.pendingScoreAttachment?.nativeMs).toBeUndefined();
+  const reopened = EventImporterJSON.getActivityFromJSON(document);
+  reopened.addStat(new DataTrainingStressScore(evaluated.score!));
+  const event = new Event('Synthetic', reopened.startDate, reopened.endDate, FileType.FIT);
+  event.addActivity(reopened);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+});
+
+it('recognizes completion of an attached evaluated pair by an in-place score edit', () => {
+  const activity = stoppedScoreActivity(true);
+  activity.parseOptions = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPower: 210 } } });
+  const evaluated = ActivityUtilities.evaluateTrainingStressScore(activity).automatic;
+  activity.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
+  activity.setTimer(new DataTimerTime(72));
+  activity.getStat<number>(DataTrainingStressScore.type)!.setValue(evaluated.score!);
+  const event = new Event('Synthetic', activity.startDate, activity.endDate, FileType.FIT);
+  event.addActivity(activity);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataTrainingStressScore.type)).toBeUndefined();
+  const saved = activity.toJSON();
+  expect(saved.recording?.calculationState?.pendingScoreAttachment).toBeUndefined();
+  expect(saved.recording?.calculationState?.pendingScoringDuration?.seconds).toBe(85);
+  expect(() => EventImporterJSON.getActivityFromJSON(saved)).not.toThrow();
+});

@@ -1,5 +1,5 @@
 import { createActivitySpeedDerivedStat, eventPaceGroup, eventPaceScope, eventPaceScopeMatches, eventPaceStats, hasInvalidSpeedDerivedSource, isHorizontalSpeedSummary, validHorizontalSpeed, type EventPaceScope } from '../../stats/speed-derived-stats';
-import { movementSummaryConversion } from '../../activities/activity-movement-families';
+import { effortPaceSummaryUnitTypes, summaryUnitConversion } from '../../activities/activity-movement-families';
 import { DataEffortPace } from '../../data/data.effort-pace';
 import { DataFeeling } from '../../data/data.feeling';
 import { DataRPE } from '../../data/data.rpe';
@@ -447,13 +447,23 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
 
 /** Resolve eligible single-leg pace and units from current parents while
  * preserving independent and genuinely detached summaries. */
-export function singleEventSpeedStat(activity: ActivityInterface, stat: DataInterface): DataInterface | undefined {
+export function singleEventSummaryStat(activity: ActivityInterface, stat: DataInterface): DataInterface | undefined {
   const type = stat.getType();
 
   if (isHorizontalSpeedSummary(type) && !validHorizontalSpeed(activity.getStat<number>(type)?.getValue())) return;
 
   if (!isGeneratedStat(activity, type)) return stat;
-  const conversion = movementSummaryConversion(type), parent = conversion?.source ?? type;
+  const conversion = summaryUnitConversion(type), parent = conversion?.source ?? type;
+
+  if (conversion && effortPaceSummaryUnitTypes.includes(type)) {
+    const source = activity.getStat<number>(parent)?.getValue();
+
+    if (source === undefined || !Number.isFinite(source) && source !== Infinity) return;
+    const value = conversion.convert(source);
+
+    return Object.is(value, stat.getValue()) ? stat : DynamicDataLoader.getDataInstanceFromDataType(type, value);
+  }
+
   const scope = eventPaceScope(parent), speed = isHorizontalSpeedSummary(parent);
 
   if (scope === undefined && !speed) return stat;

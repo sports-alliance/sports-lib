@@ -6,14 +6,16 @@ import { DataAirPowerAvg } from '../../data/data.air-power-avg';
 import { DataAirPowerMin } from '../../data/data.air-power-min';
 import { DataAirPowerMax } from '../../data/data.air-power-max';
 import { DataEffortPaceAvg, DataEffortPaceAvgMinutesPerMile } from '../../data/data.effort-pace-avg';
-import { DataEffortPaceMin } from '../../data/data.effort-pace-min';
-import { DataEffortPaceMax } from '../../data/data.effort-pace-max';
+import { DataEffortPaceMin, DataEffortPaceMinMinutesPerMile } from '../../data/data.effort-pace-min';
+import { DataEffortPaceMax, DataEffortPaceMaxMinutesPerMile } from '../../data/data.effort-pace-max';
 import { DataFeeling } from '../../data/data.feeling';
 import { DataRPE } from '../../data/data.rpe';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataTimerTime } from '../../data/data.timer-time';
-import { isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { addGeneratedStat, isGeneratedStat } from '../../stats/generated-stat-ownership';
+import { Lap } from '../../laps/lap';
+import { LapTypes } from '../../laps/lap.types';
 import { Stream } from '../../streams/stream';
 import { FileType } from '../adapters/file-type.enum';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
@@ -177,4 +179,54 @@ it.each([
       expect(candidate.getStat(DataRPE.type)?.getValue()).toBe(expected);
     }
   }
+});
+
+
+it.each([
+  [DataEffortPaceAvg, DataEffortPaceAvgMinutesPerMile],
+  [DataEffortPaceMin, DataEffortPaceMinMinutesPerMile],
+  [DataEffortPaceMax, DataEffortPaceMaxMinutesPerMile]
+] as const)('refreshes and retires only owned effort-pace units for %s', (Base, Unit) => {
+  const activity = leg(0);
+  activity.addStat(new Base(200));
+  activity.recalculate();
+  expect(isGeneratedStat(activity, Unit.type)).toBe(true);
+  const row = new Lap(new Date(0), new Date(10000), 1, LapTypes.Manual);
+  row.addStat(new Base(200));
+  addGeneratedStat(row, new Unit(200 * 1.60934));
+  activity.addLap(row);
+  const event = eventFor([activity]);
+
+  for (const value of [320, 0, Infinity]) {
+    activity.addStat(new Base(value));
+    row.addStat(new Base(value));
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(Unit.type)?.getValue()).toBe(value * 1.60934);
+    activity.recalculate();
+    expect(activity.getStat(Unit.type)?.getValue()).toBe(value * 1.60934);
+    expect(row.getStat(Unit.type)?.getValue()).toBe(value * 1.60934);
+  }
+
+  activity.addStat(new Unit(410));
+  activity.removeStat(Base.type);
+  row.removeStat(Base.type);
+  expect(row.getStat(Unit.type)).toBeUndefined();
+  activity.recalculate();
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(activity.getStat(Unit.type)?.getValue()).toBe(410);
+  expect(isGeneratedStat(activity, Unit.type)).toBe(false);
+  expect(event.getStat(Unit.type)?.getValue()).toBe(410);
+
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const child = selected.getActivities()[0];
+  child.removeStat(Unit.type);
+  child.addStat(new Base(200));
+
+  if (!(child instanceof Activity)) throw new Error('Expected native activity');
+  child.recalculate();
+  expect(child.getStat(Unit.type)?.getValue()).toBe(200 * 1.60934);
+  child.removeStat(Base.type);
+  expect(child.getStat(Unit.type)).toBeUndefined();
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getStat(Unit.type)).toBeUndefined();
 });

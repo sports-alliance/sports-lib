@@ -22,7 +22,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
-import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSpeedStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
+import { aggregateEventEnvironment, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
@@ -128,9 +128,9 @@ import { DataPaceMaxMinutesPerMile } from '../../data/data.pace-max';
 import { DataPace } from '../../data/data.pace';
 import { DataPaceMinMinutesPerMile } from '../../data/data.pace-min';
 import { DataPaceAvgMinutesPerMile } from '../../data/data.pace-avg';
-import { DataEffortPaceAvg, DataEffortPaceAvgMinutesPerMile } from '../../data/data.effort-pace-avg';
-import { DataEffortPaceMin, DataEffortPaceMinMinutesPerMile } from '../../data/data.effort-pace-min';
-import { DataEffortPaceMax, DataEffortPaceMaxMinutesPerMile } from '../../data/data.effort-pace-max';
+import { DataEffortPaceAvgMinutesPerMile } from '../../data/data.effort-pace-avg';
+import { DataEffortPaceMinMinutesPerMile } from '../../data/data.effort-pace-min';
+import { DataEffortPaceMaxMinutesPerMile } from '../../data/data.effort-pace-max';
 import { DataBatteryCharge } from '../../data/data.battery-charge';
 import { DataBatteryConsumption } from '../../data/data.battery-consumption';
 import { DataBatteryLifeEstimation } from '../../data/data.battery-life-estimation';
@@ -139,7 +139,6 @@ import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { Stream } from '../../streams/stream';
 import { recordedGrid, unfilledGrid, filteredGrid, cloneRecording, isNativeStream, isInternalStream, isRawIBI, nativeIBI, hasNativeRecording, writeLegacyGrid, legacyIntervalSupport } from '../../streams/stream-views';
 import {
-  convertPaceToPaceInMinutesPerMile,
   convertSpeedToSpeedInFeetPerHour,
   convertSpeedToSpeedInFeetPerMinute,
   convertSpeedToSpeedInFeetPerSecond,
@@ -256,7 +255,7 @@ import {
 import { type ActivityParsingTssOverridesOptions, type GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { DataMovingTime } from '../../data/data.moving-time';
 import { StatsClassInterface } from '../../stats/stats.class.interface';
-import { hydrateMovementSummaryUnits, lapStrokeRateFallback, retireGeneratedSummaryDependents } from '../../activities/activity-movement-families';
+import { hydrateSummaryUnits, lapStrokeRateFallback, retireGeneratedSummaryDependents } from '../../activities/activity-movement-families';
 import { createEventSpeedDerivedStat, hydrateMissingSpeedDerivedStats, SPEED_DERIVED_STAT_TYPES } from '../../stats/speed-derived-stats';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataElapsedTime } from '../../data/data.elapsed-time';
@@ -1043,7 +1042,7 @@ export class ActivityUtilities {
       // unchanged for laps that start locally but have a later source end.
       if (lapStart < activityStart) {
         hydrateMissingSpeedDerivedStats(lap, true);
-        hydrateMovementSummaryUnits(lap);
+        hydrateSummaryUnits(lap);
 
         return;
       }
@@ -1119,7 +1118,7 @@ export class ActivityUtilities {
       }
 
       hydrateMissingSpeedDerivedStats(lap, true);
-      hydrateMovementSummaryUnits(lap);
+      hydrateSummaryUnits(lap);
 
       if (activity.type === ActivityTypes.Swimming || activity.type === ActivityTypes.OpenWaterSwimming) {
         const distance = lap.getStat<number>(DataDistance.type)?.getValue();
@@ -1264,7 +1263,7 @@ export class ActivityUtilities {
         const type = stat.getType();
 
         if (type === DataDurabilityEvidence.type || type === DataThreeDimensionalStrainEvidence.type || !eligibleEventSummaryStat(child, type)) continue;
-        const projected = singleEventSpeedStat(child, stat);
+        const projected = singleEventSummaryStat(child, stat);
 
         if (projected) single.push(projected);
       }
@@ -3403,45 +3402,19 @@ export class ActivityUtilities {
     if (previous?.getValue() === distance) return;
     target.addStat(new DataDistance(distance));
 
-    if (previous) hydrateMovementSummaryUnits(target, Object.keys(DynamicDataLoader.dataTypeUnitGroups[DataDistance.type]).filter(type => !!target.getStat(type)));
+    if (previous) hydrateSummaryUnits(target, Object.keys(DynamicDataLoader.dataTypeUnitGroups[DataDistance.type]).filter(type => !!target.getStat(type)));
   }
 
   // @todo move to factory
   private static generateMissingUnitStatsForActivity(activity: ActivityInterface, speed: NativeSpeedRecording | null) {
     // Keep the existing summary insertion order while using registered conversions.
-    hydrateMovementSummaryUnits(activity, [
+    hydrateSummaryUnits(activity, [
       DataPaceMaxMinutesPerMile.type,
       DataPaceMinMinutesPerMile.type,
       DataPaceAvgMinutesPerMile.type,
-    ]);
-
-    // Effort Pace
-    if (!activity.getStat(DataEffortPaceMaxMinutesPerMile.type)) {
-      const effortPaceMax = activity.getStat(DataEffortPaceMax.type);
-      if (effortPaceMax) {
-        activity.addStat(
-          new DataEffortPaceMaxMinutesPerMile(convertPaceToPaceInMinutesPerMile(<number>effortPaceMax.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataEffortPaceMinMinutesPerMile.type)) {
-      const effortPaceMin = activity.getStat(DataEffortPaceMin.type);
-      if (effortPaceMin) {
-        activity.addStat(
-          new DataEffortPaceMinMinutesPerMile(convertPaceToPaceInMinutesPerMile(<number>effortPaceMin.getValue()))
-        );
-      }
-    }
-    if (!activity.getStat(DataEffortPaceAvgMinutesPerMile.type)) {
-      const effortPaceAvg = activity.getStat(DataEffortPaceAvg.type);
-      if (effortPaceAvg) {
-        activity.addStat(
-          new DataEffortPaceAvgMinutesPerMile(convertPaceToPaceInMinutesPerMile(<number>effortPaceAvg.getValue()))
-        );
-      }
-    }
-
-    hydrateMovementSummaryUnits(activity, [
+      DataEffortPaceMaxMinutesPerMile.type,
+      DataEffortPaceMinMinutesPerMile.type,
+      DataEffortPaceAvgMinutesPerMile.type,
       DataGradeAdjustedPaceMaxMinutesPerMile.type,
       DataGradeAdjustedPaceMinMinutesPerMile.type,
       DataGradeAdjustedPaceAvgMinutesPerMile.type,

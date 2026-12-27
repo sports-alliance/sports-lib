@@ -11,6 +11,9 @@ import { DataStrokeRate } from '../data/data.stroke-rate';
 import { DataCadence } from '../data/data.cadence';
 import { DataSWOLF25m } from '../data/data.swolf-25m';
 import { DataSWOLF50m } from '../data/data.swolf-50m';
+import { DataEffortPaceAvg } from '../data/data.effort-pace-avg';
+import { DataEffortPaceMin } from '../data/data.effort-pace-min';
+import { DataEffortPaceMax } from '../data/data.effort-pace-max';
 import { DataPowerAvg } from '../data/data.power-avg';
 import { DataPowerWattsPerKg } from '../data/data.power-watts-per-kg';
 import { DataWeight } from '../data/data.weight';
@@ -68,6 +71,17 @@ for (const family of movementFamilies) {
   for (const type of summaries) movementSummaryFamily.set(type, family);
 }
 
+// Effort pace has summary units but no horizontal-speed source dependency.
+const effortPaceSummaryBases = [DataEffortPaceAvg.type, DataEffortPaceMin.type, DataEffortPaceMax.type];
+
+export const effortPaceSummaryUnitTypes = effortPaceSummaryBases.flatMap(source => {
+  const units = Object.entries(DynamicDataLoader.dataTypeUnitGroups[source]);
+
+  for (const [type, convert] of units) summaryConversions.set(type, { source, convert });
+
+  return units.map(([type]) => type);
+});
+
 export function movementSummaryFields(family: string): readonly string[] {
   return family === DataMovingTime.type ? [DataMovingTime.type] : summaryFieldsByFamily.get(family) ?? [];
 }
@@ -84,17 +98,17 @@ export function movementFamilyOfSummary(type: string): string | undefined {
   return movementSummaryFamily.get(type);
 }
 
-export function movementSummaryConversion(type: string) {
+export function summaryUnitConversion(type: string) {
   return summaryConversions.get(type);
 }
 
 /** Refresh unit summaries from their actual current parent. Laps retain their
  * existing set of units; activity generation also fills missing conversions. */
-export function hydrateMovementSummaryUnits(target: StatsClassInterface, requested?: readonly string[]): void {
+export function hydrateSummaryUnits(target: StatsClassInterface, requested?: readonly string[]): void {
   for (const type of requested ?? generatedStatOwnership(target)?.keys() ?? []) {
-    const rule = movementSummaryConversion(type);
+    const rule = summaryUnitConversion(type);
 
-    if (!rule || !requested && movementSummaryFamily.get(type) !== DataSpeed.type) continue;
+    if (!rule || !requested && movementSummaryFamily.get(type) !== DataSpeed.type && !effortPaceSummaryUnitTypes.includes(type)) continue;
     const current = target.getStat(type);
 
     if (current ? !isGeneratedStat(target, type) : !requested) continue;
@@ -103,7 +117,7 @@ export function hydrateMovementSummaryUnits(target: StatsClassInterface, request
     const source = target.getStat<number>(rule.source);
 
     if (!source) {
-      if (hasInvalidSpeedDerivedSource(target, rule.source)) removeGeneratedStat(target, type);
+      if (effortPaceSummaryUnitTypes.includes(type) || hasInvalidSpeedDerivedSource(target, rule.source)) removeGeneratedStat(target, type);
 
       continue;
     }
@@ -128,11 +142,13 @@ export function lapStrokeRateFallback(target: StatsClassInterface) {
 /** Remove generated descendants of a withdrawn summary parent. Independent
  * children keep their own authority, including values equal to the conversion. */
 export function retireGeneratedSummaryDependents(target: StatsClassInterface, sourceType: string, swolfRateType = DataStrokeRateAvg.type): void {
-  if (movementSummaryFamily.get(sourceType) === DataSpeed.type) {
-    const changed = new Set([sourceType, ...retireSpeedDerivedStats(target, sourceType)]);
+  const speed = movementSummaryFamily.get(sourceType) === DataSpeed.type;
+
+  if (speed || effortPaceSummaryBases.includes(sourceType)) {
+    const changed = new Set([sourceType, ...(speed ? retireSpeedDerivedStats(target, sourceType) : [])]);
 
     for (const type of generatedStatOwnership(target)?.keys() ?? []) {
-      const unit = movementSummaryConversion(type);
+      const unit = summaryUnitConversion(type);
 
       if (unit && changed.has(unit.source)) removeGeneratedStat(target, type);
     }

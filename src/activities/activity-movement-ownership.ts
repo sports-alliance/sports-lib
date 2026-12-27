@@ -10,7 +10,7 @@ import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataSpeed } from '../data/data.speed';
 import { DataGradeSmooth } from '../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
-import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementFamilyOfSummary, movementFamilyOfStream, movementSummaryConversion } from './activity-movement-families';
+import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementFamilyOfSummary, movementFamilyOfStream, summaryUnitConversion } from './activity-movement-families';
 import { DataMovingTime } from '../data/data.moving-time';
 import { generatedStatOwnership, isGeneratedStat } from '../stats/generated-stat-ownership';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
@@ -48,7 +48,7 @@ type GeneratedOutput = DataInterface<unknown> | StreamInterface;
 /** Only recording-dependent results require the original measured source. A
  * value reproducible from an independent summary can be regenerated alone. */
 export function independentMovementConversion(target: StatsClassInterface, type: string): boolean {
-  const unit = movementSummaryConversion(type);
+  const unit = summaryUnitConversion(type);
 
   if (!unit) return isIndependentSpeedDerivedStat(target, type);
   const value = target.getStat<number>(unit.source)?.getValue();

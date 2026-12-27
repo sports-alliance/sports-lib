@@ -501,6 +501,16 @@ export function hasPendingTimerSupport(activity: ActivityInterface): boolean {
   return pendingTimerSupport(activity, states.get(activity)) !== undefined;
 }
 
+/** The event schedule needs the prior elapsed window without resolving
+ * measurement or rolling-window changes on an otherwise disjoint leg. */
+export function pendingEventRecordingWindow(activity: ActivityInterface) {
+  const priorBounds = states.get(activity)?.lastTimerSupport?.bounds;
+
+  if (!priorBounds) return;
+
+  if (!sameAppliedWindow(priorBounds, appliedDateWindow(activity))) return priorBounds;
+}
+
 /** A held timer edit can change measured duration, rolling windows or retained HR endpoints. */
 export function pendingAggregationSupport(activity: ActivityInterface) {
   const prior = states.get(activity)?.lastTimerSupport;

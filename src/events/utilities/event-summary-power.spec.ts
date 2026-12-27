@@ -1062,8 +1062,8 @@ it('keeps the generic intensity-zone sum available for arbitrary stat containers
 
 
 it('sums fractional compatible power zones identically in all six contributor orders', () => {
-  const legs = [0.1, 0.2, 0.3].map(seconds => {
-    const activity = new Activity(new Date(0), new Date(1000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  const legs = [0.1, 0.2, 0.3].map((seconds, index) => {
+    const activity = new Activity(new Date(index * 1000), new Date((index + 1) * 1000), ActivityTypes.Cycling, new Creator('Synthetic'));
     activity.addStat(new DataPowerZoneThreeDuration(seconds));
 
     return activity;

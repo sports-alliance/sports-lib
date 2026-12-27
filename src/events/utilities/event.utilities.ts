@@ -85,6 +85,7 @@ export class EventUtilities {
    * Distance behavior:
    * - Generated event distance requires a complete finite nonnegative total from the activities.
    * - Missing activity distance requires a distance-producing recording. Reported zeroes retain their authority.
+   * - Potentially duplicated scalar contributions leave the corresponding generated distance, energy, climb or zone total unavailable.
    */
   public static reGenerateStatsForEvent(event: EventInterface) {
     return trackEventGeneration(event, () => this.regenerateEventStats(event));

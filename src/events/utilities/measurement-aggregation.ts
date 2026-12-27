@@ -40,11 +40,12 @@ import { ALTITUDE_SUMMARY_POLICY, ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVAT
 
 import { altitudeSummarySourceInputs, altitudeSummaryWithin, replayAltitudeProfile, type NativeAltitudeProfile, type AltitudeSummarySource, type AltitudeMeanProfile } from './native-altitude';
 import { CapacityFingerprint } from './capacity-fingerprint';
-import { observationComponents, observationFingerprint, hasRetainedObservationOverlaps, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember } from './event-observation-overlap';
+import { observationComponents, observationFingerprints, hasRetainedObservationOverlaps, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember } from './event-observation-overlap';
 import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { activeObservation } from './native-measurement-support';
 import { overlappingEventLegs } from './event-recording-timing';
+import { addExact, exactDecimal } from '../../streams/recording-clock';
 
 interface MeanRecordingClock {
   active: readonly RecordingWindow[];
@@ -659,10 +660,11 @@ function observationMember(policy: MeasurementFamily, item: CountedMeasurement):
     date?.originFractionMs ?? current.originFractionMs, bounds.start, bounds.end, clockSupport, revisionKey, profile, integral.numerator, integral.denominator]));
 
   const known = recordings?.length && reproduced && sameIntegral(reproduced.integral, integral);
+  const origin = addExact(exactDecimal(date?.dateStart ?? +activity.startDate), exactDecimal(date?.originFractionMs ?? current.originFractionMs));
 
-  return { activity, integral, owner: activity.getStat(field.source) || undefined, basis: hash.digest('observation-basis-v1'),
+  return { activity, integral, owner: activity.getStat(field.source) || undefined, origin, basis: hash.digest('observation-basis-v1'),
     support: [...coverage, ...endpoints.map(time => ({ start: time, end: time }))],
-    ...(known && { points, fingerprint: observationFingerprint(points) }) };
+    ...(known && { points, ...observationFingerprints(points, origin) }) };
 }
 
 function observationFamilies(): MeasurementFamily[] {

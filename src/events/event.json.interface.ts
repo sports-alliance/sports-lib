@@ -10,6 +10,8 @@ import { FileType } from './adapters/file-type.enum';
 export interface EventObservationOverlapJSON {
   family: string;
   members: { activity: number; basis: string; fingerprint?: string }[];
+  /** Fingerprint of the aligned reconciled multiset, when all originals are available. */
+  reconciledFingerprint?: string;
   /** Null represents a confirmed unresolved conflict. */
   result: { numerator: number; denominator: number } | null;
 }

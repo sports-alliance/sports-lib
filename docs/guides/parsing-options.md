@@ -79,7 +79,7 @@ const evaluations = ActivityUtilities.getTrainingStressScoreEvaluations(event.ge
 ```
 
 Read the cached evaluations while retaining the parsed Activity instance. They survive stream disposal on that instance,
-but are not serialized into ordinary activity JSON. Use `evaluateTrainingStressScore` only for an explicit recalculation.
+but are not serialized into ordinary activity JSON. The getter returns a currently supplied imported score without replacing an earlier calculated evaluation. Actual score writes and calculation-input changes determine whether that evaluation remains usable. Use `evaluateTrainingStressScore` only for an explicit recalculation.
 For complete method comparisons, omit `streams.includeTypes`: a restrictive allowlist can prevent calculation inputs
 from being imported, so evaluations reflect only the inputs that were loaded.
 

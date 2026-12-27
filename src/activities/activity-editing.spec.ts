@@ -1609,3 +1609,93 @@ it.each(['score', 'method'] as const)('retires a reopened partial %s after an ac
     expect(saved.getStat(DataTrainingStressScore.type)?.getValue()).toBe(rollback ? evaluated.score : undefined);
   }
 });
+
+
+it.each([
+  [TrainingStressScoreMethod.POWER, false], [TrainingStressScoreMethod.POWER, true],
+  [TrainingStressScoreMethod.PACE, false], [TrainingStressScoreMethod.PACE, true]
+] as const)('views a temporary imported %s score without replacing a fresh evaluation (timer changed between writes %s)', (method, timerChanged) => {
+  const pace = method === TrainingStressScoreMethod.PACE;
+
+  const activity = new Activity(new Date(0), new Date(90000), pace ? ActivityTypes.Running : ActivityTypes.Cycling, new Creator('Synthetic'),
+    new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPower: 250, functionalThresholdPace: 4 } } }));
+
+  activity.addStreams([new Stream(pace ? DataSpeed.type : DataPower.type, Array(91).fill(pace ? 4 : 250)), new Stream('Temperature', Array(91).fill(13))]);
+  activity.addEvent(new DataStopEvent(85));
+  activity.setTimer(new DataTimerTime(85));
+  activity.recalculate();
+  const previous = ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic;
+
+  expect(previous).toMatchObject({ method, score: 2.4, provenance: 'calculated' });
+  activity.addStat(new DataTrainingStressScore(previous.score!));
+  activity.addStat(new DataTrainingStressScoreMethod(method));
+  activity.setTimer(new DataTimerTime(72));
+  const fresh = ActivityUtilities.evaluateTrainingStressScore(activity);
+  expect(fresh.automatic).toMatchObject({ method, score: 2 });
+  const label = activity.getStat(DataTrainingStressScoreMethod.type)!;
+  label.setValue(TrainingStressScoreMethod.IMPORTED);
+  const temporary = activity.toJSON();
+
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: TrainingStressScoreMethod.IMPORTED, score: previous.score, provenance: 'imported' });
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBe(previous.score);
+  expect(activity.toJSON()).toEqual(temporary);
+  label.setValue(method);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toBe(fresh);
+  activity.addStat(new DataTrainingStressScore(fresh.automatic.score!));
+
+  if (timerChanged) activity.setTimer(new DataTimerTime(74));
+  activity.addStat(new DataTrainingStressScoreMethod(method));
+  const selected = EventImporterJSON.getActivityFromJSON(activity.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } }));
+
+  for (const candidate of [activity, activity.clone(), EventImporterJSON.getActivityFromJSON(activity.toJSON()), selected]) {
+    const event = new Event('Synthetic', candidate.startDate, candidate.endDate, FileType.FIT);
+    event.addActivity(candidate);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(DataTrainingStressScore.type)?.getValue()).toBe(timerChanged ? undefined : fresh.automatic.score);
+  }
+});
+
+it.each([false, true])('preserves true zero and legacy disposal after a temporary imported getter (%s reattached)', reattached => {
+  const activity = stoppedScoreActivity(true);
+  activity.editAndRecalculate(() => activity.getStream(DataPower.type).setData(Array(91).fill(0)));
+  const prior = ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+
+  expect(prior.automatic).toMatchObject({ method: TrainingStressScoreMethod.POWER, score: 0 });
+
+  if (reattached) {
+    activity.addStat(new DataTrainingStressScore(0));
+    activity.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
+  }
+
+  const temporary = activity.getStat(reattached ? DataTrainingStressScoreMethod.type : DataTrainingStressScore.type)!;
+  const original = temporary.getValue();
+  temporary.setValue(reattached ? TrainingStressScoreMethod.IMPORTED : 88);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: TrainingStressScoreMethod.IMPORTED, score: reattached ? 0 : 88 });
+  temporary.setValue(original);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toBe(prior);
+  expect(() => activity.editAndRecalculate(() => {
+    activity.removeStream(DataPower.type);
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toBe(prior);
+  activity.removeStream('Temperature');
+  activity.removeStream(DataPower.type);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic).toMatchObject({ method: TrainingStressScoreMethod.POWER, score: 0 });
+  activity.recalculate();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.method).not.toBe(TrainingStressScoreMethod.POWER);
+});
+
+it('retires the prior calculated evaluation when an actual input changes during an imported-score view', () => {
+  const activity = stoppedScoreActivity(true);
+  const prior = ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  activity.addStat(new DataTrainingStressScore(prior.automatic.score!));
+  activity.addStat(new DataTrainingStressScoreMethod(TrainingStressScoreMethod.POWER));
+  const label = activity.getStat(DataTrainingStressScoreMethod.type)!;
+  label.setValue(TrainingStressScoreMethod.IMPORTED);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.provenance).toBe('imported');
+  activity.getStream(DataPower.type).setData(Array(91).fill(300));
+  label.setValue(TrainingStressScoreMethod.POWER);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBeNull();
+  activity.recalculate();
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity).automatic.score).toBeGreaterThan(prior.automatic.score!);
+});

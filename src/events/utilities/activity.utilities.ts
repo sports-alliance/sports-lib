@@ -2168,11 +2168,9 @@ export class ActivityUtilities {
     const imported = utilities.importedTrainingStressScoreEvaluations(activity, cached);
 
     if (imported) {
-      // An equal independently supplied score is authoritative for this read,
-      // but can still be paired with the former calculated method before disposal.
-      const retainsCalculation = cached?.automatic.provenance === 'calculated' && cached.automatic.score === imported.automatic.score;
-
-      if (!editing && imported !== cached && !retainsCalculation) {
+      // Current imported authority supplies this view without retiring a prior
+      // evaluation. Actual summary and input edits govern its lifetime.
+      if (!editing && imported !== cached && (!cached || cached.automatic.provenance === 'imported')) {
         recordScoringEvaluation(activity);
         trainingStressScoreEvaluations.set(activity, imported);
       }

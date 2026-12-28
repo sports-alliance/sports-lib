@@ -12,7 +12,7 @@ import type { StreamInterface } from '../../streams/stream.interface';
 import { Stream } from '../../streams/stream';
 import { compatibilityCell, projectIntervalSupport } from '../../streams/stream-internal';
 import { calculatedMeasurementInterval } from '../../streams/recording-clock';
-import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
+import { hasNativeRecording, isInternalStream, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { GradeCalculator } from './grade-calculator/grade-calculator';
 import { nativeClosingObservation, nativeMeasurementTiming, visitMeasurementOverlap, type NativeMeasurementInterval, type NativeMeasurementTiming, type NativeTimingInspection } from './native-measurement-timing';
 
@@ -41,11 +41,50 @@ function adjustedSpeedValue(speed: number, grade?: NativeMeasurementInterval): n
   return validHorizontalSpeed(value) ? value : undefined;
 }
 
+interface NativeAdjustmentInput {
+  readonly stream: Stream;
+  readonly revision: number;
+  readonly timing: NativeMeasurementTiming;
+}
+
+/** Forward native speed and smooth-grade support owned by one adjustment calculation. */
+export interface NativeAdjustmentPreparation {
+  readonly activity: ActivityInterface;
+  readonly active: readonly RecordingWindow[];
+  readonly speed?: NativeAdjustmentInput;
+  readonly grade?: NativeAdjustmentInput;
+}
+
+/** Adjustment and summary inputs use uninspected forward timing, with horizontal-speed eligibility for speed. */
+export function reuseNativeAdjustmentTiming(preparation: NativeAdjustmentPreparation | undefined, input: 'speed' | 'grade',
+  activity: ActivityInterface, stream: StreamInterface, active?: readonly RecordingWindow[]): NativeMeasurementTiming | undefined {
+  if (!preparation || preparation.activity !== activity || stream.type !== (input === 'speed' ? DataSpeed.type : DataGradeSmooth.type)) return undefined;
+  const prepared = preparation[input];
+
+  if (!prepared || prepared.stream !== stream || !prepared.stream.hasNativeObservations() || prepared.revision !== prepared.stream.getRecordingRevision() ||
+    prepared.timing.sourceTiming !== prepared.stream.getNativeTimingEvidence()) return undefined;
+  const windows = active ?? activeRecordingSegments(activity);
+
+  return windows.length === preparation.active.length && windows.every((window, index) =>
+    Object.is(window.start, preparation.active[index].start) && Object.is(window.end, preparation.active[index].end)) ? prepared.timing : undefined;
+}
+
 /** Grade-adjusted display speed uses the existing speed estimator, distinct
  * from graded running cost in training stress. Every native piece has support. */
 export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed: StreamInterface, grade: StreamInterface) {
   const active = activeRecordingSegments(activity);
-  const rates = streamMeasurementTiming(activity, speed, active), grades = streamMeasurementTiming(activity, grade, active);
+
+  const prepare = (stream: StreamInterface, type: string) => {
+    const native = stream.type === type && isInternalStream(stream) && stream.hasNativeObservations() ? stream : undefined;
+    const revision = native?.getRecordingRevision();
+    const timing = streamMeasurementTiming(activity, stream, active);
+    const prepared: NativeAdjustmentInput | undefined = native && revision !== undefined ? { stream: native, revision, timing } : undefined;
+
+    return { timing, prepared };
+  };
+
+  const speedInput = prepare(speed, DataSpeed.type), gradeInput = prepare(grade, DataGradeSmooth.type);
+  const rates = speedInput.timing, grades = gradeInput.timing;
   const samples: NativeSample[] = [], discontinuities: NativeRecordingBreak[] = [];
   const bounds = recordingTimeline(activity), length = compatibilityGridLength(activity.startDate, activity.endDate);
   const projectionEnd = Math.max(bounds.end + 1, +activity.endDate - +activity.startDate + 1);
@@ -88,7 +127,10 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
 
   if (closingDisplay) stream.setClosingDisplayPoints(closingDisplay);
 
-  return { stream, supported: samples.length > 0 };
+  const preparation: NativeAdjustmentPreparation | undefined = speedInput.prepared || gradeInput.prepared ?
+    { activity, active, speed: speedInput.prepared, grade: gradeInput.prepared } : undefined;
+
+  return { stream, supported: samples.length > 0, preparation };
 }
 
 /** The activity and lap grade summary use the same preferred recording. */
@@ -107,16 +149,21 @@ export function historicalGradeSummaryRecording<T extends { type: string }>(acti
   return grade;
 }
 
+export interface NativeTerrainTimingOptions {
+  active?: readonly RecordingWindow[];
+  adjustedActive?: readonly RecordingWindow[];
+  adjustmentPreparation?: NativeAdjustmentPreparation;
+}
+
 /** Resolve native terrain summaries once from the same interval ownership as
  * their generation. Each lap then clips these intervals to its exact bounds. */
-export function nativeTerrainTimings(activity: ActivityInterface, { active, adjustedActive }: {
-  active?: readonly RecordingWindow[]; adjustedActive?: readonly RecordingWindow[];
-} = {}): Map<string, NativeMeasurementTiming> {
+export function nativeTerrainTimings(activity: ActivityInterface, { active, adjustedActive, adjustmentPreparation }: NativeTerrainTimingOptions = {}): Map<string, NativeMeasurementTiming> {
   const streams = activity.getAllStreams(), timings = new Map<string, NativeMeasurementTiming>();
   const grade = gradeSummaryRecording(streams);
   const adjusted = streams.find(stream => stream.type === DataGradeAdjustedSpeed.type);
 
-  if (grade && hasNativeRecording(grade)) timings.set(grade.type, streamMeasurementTiming(activity, grade, active));
+  if (grade && hasNativeRecording(grade)) timings.set(grade.type,
+    reuseNativeAdjustmentTiming(adjustmentPreparation, 'grade', activity, grade, active) ?? streamMeasurementTiming(activity, grade, active));
 
   if (adjusted && hasNativeRecording(adjusted)) timings.set(adjusted.type, streamMeasurementTiming(activity, adjusted, adjustedActive ?? active));
 

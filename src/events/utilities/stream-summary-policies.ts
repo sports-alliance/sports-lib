@@ -136,7 +136,7 @@ import { appliedRowRecordingBounds, recordingRowBounds, recordingTimeline, type 
 import type { RecordingWindow, RecordingTransform } from '../../streams/recording-transform';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 import { hasNativeRecording } from '../../streams/stream-views';
-import { measurementSource, nativeTerrainTimings, streamMeasurementTiming } from './native-terrain-overlap';
+import { measurementSource, nativeTerrainTimings, streamMeasurementTiming, type NativeTerrainTimingOptions } from './native-terrain-overlap';
 import { activeObservation, firstObservationAtOrAfter, clipMeasurementWindow } from './native-measurement-support';
 import { missingAltitudeSummarySource, type AltitudeSummarySource } from './native-altitude';
 import type { NativeMeanIntegral } from './aggregation-integrals';
@@ -888,7 +888,7 @@ export function nativePointSummaryDependencies(activity: ActivityInterface, poin
 }
 
 /** Prepare original native summary and terrain timings once for the activity and laps. */
-export function nativeSummaryTimings(activity: ActivityInterface, options: { active?: readonly RecordingWindow[]; adjustedActive?: readonly RecordingWindow[] } = {}) {
+export function nativeSummaryTimings(activity: ActivityInterface, options: NativeTerrainTimingOptions = {}) {
   const active = options.active ?? activeRecordingSegments(activity);
   const timings = nativeTerrainTimings(activity, { ...options, active });
   const streams = activity.getAllStreams();

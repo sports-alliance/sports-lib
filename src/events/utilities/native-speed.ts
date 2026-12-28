@@ -21,6 +21,7 @@ import { firstOverlappingSegment } from './native-measurement-support';
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import { activeRecordingDurationMs } from '../../activities/active-recording-timeline';
 import { nativeExtremaWithin, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
+import { reuseNativeAdjustmentTiming, type NativeAdjustmentPreparation } from './native-terrain-overlap';
 
 export interface NativeSpeedRecording {
   timing: NativeMeasurementTiming;
@@ -29,9 +30,10 @@ export interface NativeSpeedRecording {
 
 /** Recorded horizontal speed uses shared native point support. Calculated
  * movement and pool lengths preserve their explicit interval ownership. */
-export function nativeSpeedRecording(activity: ActivityInterface, active?: readonly RecordingWindow[], stream = activity.getAllStreams().find(item => item.type === DataSpeed.type)): NativeSpeedRecording | null {
+export function nativeSpeedRecording(activity: ActivityInterface, active?: readonly RecordingWindow[], stream = activity.getAllStreams().find(item => item.type === DataSpeed.type),
+  adjustmentPreparation?: NativeAdjustmentPreparation): NativeSpeedRecording | null {
   if (!stream || !isNativeStream(stream) || !hasNativeRecording(stream)) return null;
-  const timing = nativeMeasurementTiming(activity, stream, active, validHorizontalSpeed);
+  const timing = reuseNativeAdjustmentTiming(adjustmentPreparation, 'speed', activity, stream, active) ?? nativeMeasurementTiming(activity, stream, active, validHorizontalSpeed);
 
   return { timing, bounds: recordingTimeline(activity) };
 }

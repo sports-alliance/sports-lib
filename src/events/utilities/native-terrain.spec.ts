@@ -1,7 +1,8 @@
 import { Activity } from '../../activities/activity';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
-import { recordingTimeline, setRowBoundsOnClock } from '../../activities/activity-recording-timeline';
+import { recordingTimeline, setRecordingTimeline, setRowBoundsOnClock } from '../../activities/activity-recording-timeline';
+import { activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { Lap } from '../../laps/lap';
 import { LapTypes } from '../../laps/lap.types';
 import { Creator } from '../../creators/creator';
@@ -20,6 +21,9 @@ import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { validateNativeActivityJSON } from '../adapters/importers/json/native-json-validation';
 import { ActivityUtilities } from './activity.utilities';
 import { smoothTerrainAltitude } from './distance-intervals';
+import * as measurementTiming from './native-measurement-timing';
+import { nativeSpeedRecording } from './native-speed';
+import { nativeAdjustedSpeedFromGrade, nativeTerrainTimings } from './native-terrain-overlap';
 
 const make = (seconds: number, altitudeSmooth = false) => new Activity(new Date(0), new Date(seconds * 1000),
   ActivityTypes.Running, new Creator('Test'), new ActivityParsingOptions({ generateUnitStreams: false,
@@ -625,7 +629,16 @@ it.each(['starting', 'ending'] as const)('calculates native adjusted-speed inter
   setRowBoundsOnClock(0, recordingTimeline(activity), lap, { start: 0, end: 1280.125 });
   activity.addLap(lap);
   const original = [speed.getSamples(), smooth.getSamples()];
-  generate(activity);
+  const preparations = jest.spyOn(measurementTiming, 'nativeMeasurementTiming');
+
+  try {
+    generate(activity);
+    expect(preparations.mock.calls.filter(([owner, stream]) => owner === activity && stream === speed)).toHaveLength(1);
+    expect(preparations.mock.calls.filter(([owner, stream]) => owner === activity && stream === smooth)).toHaveLength(1);
+  } finally {
+    preparations.mockRestore();
+  }
+
   const expected = [[0, 4, 750.25], [750.25, 5.88, 249.75], [1000, 0, 500], [1500, 2.94, 500.125], [2000.125, 1.8, 999.875]];
   const mean = expected.reduce((sum, [, value, duration]) => sum + value * duration, 0) / 3000;
   const lapMean = (4 * 750.25 + 5.88 * 249.75) / 1280.125;
@@ -638,6 +651,105 @@ it.each(['starting', 'ending'] as const)('calculates native adjusted-speed inter
     expect(result.getLaps()[0].getStat('Maximum Grade Adjusted Speed')?.getValue()).toBe(5.88);
     expect([samples(result, 'Speed'), samples(result, 'Grade Smooth')]).toEqual(original);
   }
+});
+
+it('reuses exact native adjustment support only on the same ordered active windows', () => {
+  const activity = make(8);
+  setRecordingTimeline(activity, { originFractionMs: 0, start: 0.375, end: 8000.375 });
+  activity.setAllEvents([new DataStopEvent(2.000125), new DataStartEvent(2.000125), new DataStopEvent(4.00025), new DataStartEvent(5.000375)]);
+
+  const speed = Stream.fromSamples('Speed', [
+    { time: 0.375, value: 3, evidence: { interval: { direction: 'starting', durationMs: 1000 } } },
+    { time: 1000.375, value: 4, evidence: { interval: { direction: 'starting', durationMs: 999.75 } } }, { time: 1000.375, value: null },
+    { time: 2000.125, value: 0 }, { time: 3000.375, value: 6 }, { time: 4000.25, value: 7 },
+    { time: 5000.375, value: 2 }, { time: 6000.375, value: 3 }, { time: 8000.375, value: 9 }
+  ], { discontinuities: [{ start: 3000.375, end: 3500.125 }] });
+
+  const smooth = Stream.fromSamples('Grade Smooth', [
+    { time: 0.375, value: 0, evidence: { interval: { direction: 'starting', durationMs: 2000 } } },
+    { time: 2000.375, value: 5, evidence: { interval: { direction: 'starting', durationMs: 2000 } } },
+    { time: 5000.375, value: -5, evidence: { interval: { direction: 'starting', durationMs: 3000 } } }
+  ]);
+
+  activity.addStreams([speed, smooth]);
+  const adjustment = nativeAdjustedSpeedFromGrade(activity, speed, smooth), prepared = adjustment.preparation;
+
+  if (!prepared?.speed || !prepared.grade) throw new Error('Expected native adjustment input support');
+  expect(adjustment.supported).toBe(true);
+  activity.addStream(adjustment.stream);
+  const active = activeRecordingSegments(activity);
+  expect(active).toEqual([{ start: 0.375, end: 2000.125 }, { start: 2000.125, end: 4000.25 }, { start: 5000.375, end: 8000.375 }]);
+  expect(active).not.toBe(prepared.active);
+  const rate = nativeSpeedRecording(activity, active, speed, prepared);
+  const terrain = nativeTerrainTimings(activity, { active, adjustmentPreparation: prepared });
+  expect(rate?.timing).toBe(prepared.speed.timing);
+  expect(rate).toEqual(nativeSpeedRecording(activity, active, speed));
+  expect(terrain.get(smooth.type)).toBe(prepared.grade.timing);
+  expect(terrain).toEqual(nativeTerrainTimings(activity, { active }));
+  const suspended = nativeTerrainTimings(activity, { active, adjustedActive: [], adjustmentPreparation: prepared });
+  expect(suspended.get(smooth.type)).toBe(prepared.grade.timing);
+  expect(suspended.get(adjustment.stream.type)?.intervals).toEqual([]);
+
+  const joined = [{ start: active[0].start, end: active[1].end }, active[2]];
+  const shifted = [active[0], { ...active[1], start: active[1].start + 0.125 }, active[2]];
+
+  for (const changed of [joined, shifted]) {
+    const newRate = nativeSpeedRecording(activity, changed, speed, prepared);
+    const newTerrain = nativeTerrainTimings(activity, { active: changed, adjustmentPreparation: prepared });
+    expect(newRate?.timing).not.toBe(prepared.speed.timing);
+    expect(newRate).toEqual(nativeSpeedRecording(activity, changed, speed));
+    expect(newTerrain.get(smooth.type)).not.toBe(prepared.grade.timing);
+    expect(newTerrain).toEqual(nativeTerrainTimings(activity, { active: changed }));
+  }
+});
+
+it('independently prepares edited, replaced, legacy and differently owned adjustment inputs', () => {
+  const activity = make(6), rows = counter(6).map(({ time }) => ({ time, value: 3 }));
+  const speed = Stream.fromSamples('Speed', rows), smooth = Stream.fromSamples('Grade Smooth', rows);
+  activity.addStreams([speed, smooth]);
+  const prepared = nativeAdjustedSpeedFromGrade(activity, speed, smooth).preparation;
+
+  if (!prepared?.speed || !prepared.grade) throw new Error('Expected native adjustment input support');
+  const active = activeRecordingSegments(activity);
+  const signedStart = [{ ...active[0], start: -0 }];
+  expect(nativeSpeedRecording(activity, signedStart, speed, prepared)?.timing).not.toBe(prepared.speed.timing);
+  expect(nativeSpeedRecording(make(6), active, speed, prepared)?.timing).not.toBe(prepared.speed.timing);
+
+  smooth.updateSample(1, -7);
+  const edited = nativeTerrainTimings(activity, { active, adjustmentPreparation: prepared });
+  expect(edited.get(smooth.type)).not.toBe(prepared.grade.timing);
+  expect(edited).toEqual(nativeTerrainTimings(activity, { active }));
+
+  const replacement = Stream.fromSamples('Speed', rows.map(row => ({ ...row, value: 5 })));
+  expect(replacement.getRecordingRevision()).toBe(prepared.speed.revision);
+  activity.removeStream(speed);
+  activity.addStream(replacement);
+  const replaced = nativeSpeedRecording(activity, active, undefined, prepared);
+  expect(replaced?.timing).not.toBe(prepared.speed.timing);
+  expect(replaced).toEqual(nativeSpeedRecording(activity, active));
+  expect(nativeAdjustedSpeedFromGrade(activity, new Stream('Speed', [3, 3]), smooth).preparation?.speed).toBeUndefined();
+  expect(nativeAdjustedSpeedFromGrade(activity, replacement, Stream.fromSamples('Grade', rows)).preparation?.grade).toBeUndefined();
+});
+
+it('retains the original native adjustment timing when abnormal speed correction only reshapes display', () => {
+  const activity = make(6), rows = counter(6).map(({ time }, index) => ({ time, value: index % 2 ? 20 : 1 }));
+  const speed = Stream.fromSamples('Speed', rows, { sourceId: 'gpx:speed' });
+  const smooth = Stream.fromSamples('Grade Smooth', rows.map(row => ({ ...row, value: 0 })));
+  activity.parseOptions!.streams.fixAbnormal.speed = true;
+  activity.addStreams([speed, smooth, Stream.fromSamples('Latitude', rows.map(row => ({ ...row, value: 1 }))),
+    Stream.fromSamples('Longitude', rows.map(row => ({ ...row, value: 1 })))]);
+  const prepared = nativeAdjustedSpeedFromGrade(activity, speed, smooth).preparation;
+
+  if (!prepared?.speed) throw new Error('Expected native speed support');
+  const display = speed.getData(), observations = speed.getSamples();
+  ActivityUtilities.fixAbnormalStreamData(activity);
+  expect(activity.getStream(speed.type)).toBe(speed);
+  expect(speed.getData()).not.toEqual(display);
+  expect(speed.getSamples()).toEqual(observations);
+  expect(speed.getRecordingRevision()).toBe(prepared.speed.revision);
+  const corrected = nativeSpeedRecording(activity, undefined, undefined, prepared);
+  expect(corrected?.timing).toBe(prepared.speed.timing);
+  expect(corrected).toEqual(nativeSpeedRecording(activity));
 });
 
 it('retains historic adjusted intervals when available speed and rebuilt grade only touch', () => {

@@ -274,7 +274,7 @@ import { nativeRunningPaceCandidate, nativeRunningPaceThreshold } from './native
 import type { ScoringCalibrationAvailability, ScoringDiagnosticPreparation, ScoringEvaluationSource } from './activity-scoring-diagnostics';
 import type { ActivityRecordingJSON } from '../../activities/activity.json.interface';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
-import { gradeSummaryRecording, historicalGradeSummaryRecording, nativeAdjustedSpeedFromGrade } from './native-terrain-overlap';
+import { gradeSummaryRecording, historicalGradeSummaryRecording, nativeAdjustedSpeedFromGrade, type NativeAdjustmentPreparation } from './native-terrain-overlap';
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage, powerBalanceTiming, powerSideStream } from './native-power-balance';
 import { DataPowerIntensityFactor } from '../../data/data.power-intensity-factor';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
@@ -345,6 +345,10 @@ const SPEED_STREAM_STD_DEV_THRESHOLD_MAP = new Map<ActivityTypeGroup, number>([
   [ActivityTypeGroups.MountainBikingGroup, 27 / 3.6], // kph to m/s
   [ActivityTypeGroups.SwimmingGroup, 5 / 3.6] // kph to m/s
 ]);
+
+interface NativeStreamGeneration extends NativeMovementGeneration {
+  readonly adjustmentPreparation?: NativeAdjustmentPreparation;
+}
 
 interface TssCandidate {
   result: TssCalculationResult | null;
@@ -1028,15 +1032,16 @@ export class ActivityUtilities {
     const needsHeartRateMean = (target: StatsClassInterface) => !target.getStat(DataHeartRateAvg.type) || refreshHeartRate && isGeneratedStat(target, DataHeartRateAvg.type);
     const needHeartRateAverage = needsHeartRateMean(activity) || activity.getLaps().some(needsHeartRateMean);
     const heart = heartRateRecording(activity, needHeartRateAverage, power?.active);
-    const speed = nativeSpeedRecording(activity, power?.active ?? heart?.active);
-    const distance = generatedMovement.distance ?? (needDistance ? nativeDistanceRecording(activity, power?.active ?? heart?.active, speed) : null);
+    const active = power?.active ?? heart?.active;
+    const speed = nativeSpeedRecording(activity, active, undefined, generatedMovement.adjustmentPreparation);
+    const distance = generatedMovement.distance ?? (needDistance ? nativeDistanceRecording(activity, active, speed) : null);
 
     if (needDistance && !generatedMovement.retainedTypes.has(DataDistance.type) && !activity.hasStreamData(DataDistance.type) && distance?.geographic && distance.steps.length)
       recordGeographicCalculation(activity, geographicPolicy, [DataDistance.type]);
     const clock = recordingTimeline(activity);
     const adjustedWithoutRate = generatedMovement.rateSupported === false && isGeneratedActivityStream(activity, DataGradeAdjustedSpeed.type);
-    const timings = nativeSummaryTimings(activity, { active: power?.active ?? heart?.active, adjustedActive: adjustedWithoutRate ? [] : undefined });
-    const altitude = needAltitude ? nativeAltitudeProfile(activity, generatedSmoothAltitude, generatedMovement.distance, power?.active ?? heart?.active) : undefined;
+    const timings = nativeSummaryTimings(activity, { active, adjustedActive: adjustedWithoutRate ? [] : undefined, adjustmentPreparation: generatedMovement.adjustmentPreparation });
+    const altitude = needAltitude ? nativeAltitudeProfile(activity, generatedSmoothAltitude, generatedMovement.distance, active) : undefined;
     const nativeMeanSources = new Set(activity.getAllStreams().filter(hasNativeRecording).map(stream => stream.type));
     const activityNative = nativeSummaries(timings, clock, activity, clock, { nativeMeanSources, refreshGeneratedSources });
     const competingRates = hasCompetingStrokeRateInputs(activity) || competingRateRecordings(activity);
@@ -1252,7 +1257,7 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false, geographicPolicy = prepareGeographicCalculation(activity),
-    captureAltitudeSections = false): NativeMovementGeneration {
+    captureAltitudeSections = false): NativeStreamGeneration {
     const pendingUnits = pendingUnitConversions(activity);
     // Compute missing streams and share the selected displacement calculation.
     const movement = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy, captureAltitudeSections);
@@ -2727,7 +2732,7 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false, geographicPolicy: GeographicSmoothing = prepareGeographicCalculation(activity),
-    captureAltitudeSections = false): NativeMovementGeneration {
+    captureAltitudeSections = false): NativeStreamGeneration {
     const gradeEnabled = terrainGradeEnabled(activity), hasGrade = activity.hasStreamData(DataGrade.type);
     const suppliedGrade = hasGrade && !isGeneratedActivityStream(activity, DataGrade.type);
     const generatedSmoothGrade = isGeneratedActivityStream(activity, DataGradeSmooth.type);
@@ -2875,6 +2880,7 @@ export class ActivityUtilities {
 
     // Get a grade adjusted speed (applies to running and cycling-like activity groups)
     const detachedLegacyRate = explicitRefresh && retainedMovement.has(DataSpeed.type) && !movementPreparation.inputs.speed;
+    let adjustmentPreparation: NativeAdjustmentPreparation | undefined;
 
     if (gradeAdjustedSpeedEligible(activity) && !suppliedAdjustment && !detachedSuppliedGrade && !detachedLegacyRate &&
       this.canGenerateDerivedStream(activity, DataGradeAdjustedSpeed.type)) {
@@ -2897,6 +2903,8 @@ export class ActivityUtilities {
       if (!retainedAdjustment || refresh) {
         const candidate = hasNativeRecording(speed) || hasNativeRecording(grade) ? nativeAdjustedSpeedFromGrade(activity, speed, grade) : undefined;
         const adjusted = candidate?.stream ?? adjustedSpeedFromGrade(speed, grade);
+
+        adjustmentPreparation = candidate?.preparation;
 
         const supported = candidate?.supported ?? recordedGrid(adjusted).some(Number.isFinite);
 
@@ -2954,7 +2962,7 @@ export class ActivityUtilities {
       activity.addStream(rightStanceBalanceTimeStream);
     }
 
-    return requalifiedTypes ? { ...movement, requalifiedTypes } : movement;
+    return requalifiedTypes || adjustmentPreparation ? { ...movement, requalifiedTypes, adjustmentPreparation } : movement;
   }
 
   /**

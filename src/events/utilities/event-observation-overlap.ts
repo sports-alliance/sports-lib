@@ -178,27 +178,30 @@ function proofSubset(component: EventObservationComponent, proof: StoredOverlap,
   return matching(subset(component, selected), proof, equivalent) ? { proof, indices: selected } : undefined;
 }
 
+/** Select actual member associations before projecting a related scope. */
+function scopedProofs(activities: readonly ActivityInterface[], indexes: readonly ReadonlyMap<ActivityInterface, RelatedProofMember>[], family: string): StoredOverlap[] {
+  const candidates = new Map<StoredOverlap, RelatedProofMember[]>();
+
+  for (const activity of activities) for (const index of indexes) {
+    const association = index.get(activity);
+
+    if (!association) continue;
+    const members = candidates.get(association.proof) ?? [];
+
+    members.push(association);
+    candidates.set(association.proof, members);
+  }
+
+  // A direct proof keeps its complete membership for validation. A related
+  // proof supplies only the scope's actual attached members, in proof order.
+  return [...candidates].map(([proof, associations]) => proof.family === family || associations.length === proof.members.length ? proof : { ...proof,
+    members: associations.sort((a, b) => a.order - b.order).map(association => association.member), partial: true });
+}
+
 function ownedComponents(component: EventObservationComponent, event?: EventInterface, related?: ReadonlyMap<ActivityInterface, RelatedProofMember>): OwnedComponent[] {
   const activities = component.members.map(member => member.activity), proofs = retainedProofs(activities, event, component.family);
 
-  if (related?.size) {
-    const candidates = new Map<StoredOverlap, RelatedProofMember[]>();
-
-    for (const activity of activities) {
-      const association = related.get(activity);
-
-      if (!association) continue;
-      const members = candidates.get(association.proof) ?? [];
-
-      members.push(association);
-      candidates.set(association.proof, members);
-    }
-
-    // Only the scope's actual attached members participate. Preserve the
-    // captured association order without rescanning the larger general proof.
-    for (const [proof, associations] of candidates) proofs.push(associations.length === proof.members.length ? proof : { ...proof,
-      members: associations.sort((a, b) => a.order - b.order).map(association => association.member), partial: true });
-  }
+  if (related?.size) proofs.push(...scopedProofs(activities, [related], component.family));
 
   return matchingComponents(component, proofs);
 }
@@ -588,14 +591,18 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
   const index = indexComponents(components);
   const positions = new Map(components.map(component => [component, new Map(component.members.map((member, index) => [member.activity, index]))]));
 
-  const admitted: ComponentIndex<StoredOverlap> = new Map();
+  const admitted: ComponentIndex<RelatedProofMember> = new Map();
 
   const remember = (proof: StoredOverlap) => {
     if (proof.weighting) requireRetainableIntervalTerms(proof.result);
 
     for (const member of proof.members) if (member.gaps) requireJSONArray(member.gaps, MAX_JSON_STREAM_VALUES);
     proofs.add(proof);
-    indexComponent(admitted, proof);
+    const members = admitted.get(proof.family) ?? new Map<ActivityInterface, RelatedProofMember>();
+
+    if (proof.result && relatedOverlapFamilies(proof.family).length > 1) proof.completeContributionCount ??= distinctCompleteContributions(proof.weighting, proof.members);
+    proof.members.forEach((member, order) => members.set(member.activity, { proof, member, order }));
+    admitted.set(proof.family, members);
   };
 
   if (input !== undefined) {
@@ -670,7 +677,7 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
       else validateOverlapResult(available, proof);
 
       for (const family of relatedOverlapFamilies(proof.family)) {
-        const previous = admitted.get(family)?.get(members[0].activity);
+        const previous = admitted.get(family)?.get(members[0].activity)?.proof;
 
         if (previous && family !== proof.family && matching(available, previous, true) && (previous.result === null || proof.result === null ? previous.result !== proof.result : !sameIntegral(previous.result, proof.result)))
           throw new RangeError('Conflicting native speed overlap evidence');
@@ -700,15 +707,17 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
       });
     }
 
-    const candidates = new Set<StoredOverlap>(), families = relatedOverlapFamilies(component.family);
+    const indexes = relatedOverlapFamilies(component.family).flatMap(family => {
+      const index = admitted.get(family);
 
-    for (const member of available.members) for (const family of families) {
-      const proof = admitted.get(family)?.get(member.activity);
+      return index ? [index] : [];
+    });
 
-      if (proof) candidates.add(proof);
-    }
+    const missing = new Set(available.members.filter(member => !hasOriginalSupport(member)).map(member => member.activity));
 
-    for (const proof of candidates) if (proof.family !== component.family && !proof.members.every(item => current.has(item.activity))) candidates.delete(proof);
+    // Complete original scope support can still establish a fresh integral.
+    const candidates = scopedProofs(available.members.map(member => member.activity), indexes, component.family)
+      .filter(proof => !proof.partial || proof.members.some(member => missing.has(member.activity)));
 
     const established = matchingComponents(available, candidates);
 

@@ -1472,6 +1472,39 @@ it.each([ActivityTypes.Running, ActivityTypes.Swimming])('keeps a supported pace
   }
 });
 
+it.each([ActivityTypes.Running, ActivityTypes.Swimming])('keeps a copied scoped effort through re-selection of a broader conflict (%s)', sport => {
+  const other = sport === ActivityTypes.Running ? ActivityTypes.Swimming : ActivityTypes.Running;
+  const Pace = sport === ActivityTypes.Running ? DataPaceAvg : DataSwimPaceAvg;
+  const OtherPace = sport === ActivityTypes.Running ? DataSwimPaceAvg : DataPaceAvg;
+
+  const measured = (type: ActivityTypes, id: number, value: number, step: number) => {
+    const activity = new Activity(new Date(0), new Date(4000), type, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(4));
+    activity.addStat(new DataEnergy(id));
+    activity.addStream(Stream.fromSamples('Speed', Array.from({ length: 4000 / step }, (_, index) => ({ time: index * step, value,
+      evidence: { interval: { direction: 'starting' as const, durationMs: step } } }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  for (const copyValue of [4, 6]) {
+    const source = eventFor([measured(sport, 1, 4, 1000), measured(other, 2, 2, 1000), measured(other, 3, 6, 500)]);
+    const retained = EventImporterJSON.getEventFromJSON(source.toJSON(), selection);
+    retained.addActivity(measured(sport, 4, copyValue, 500));
+    const reopened = EventImporterJSON.getEventFromJSON(retained.toJSON(), selection);
+    const expected = copyValue === 4 ? sport === ActivityTypes.Running ? 250 : 25 : undefined;
+
+    for (const candidate of [retained, reopened, EventImporterJSON.getEventFromJSON(reopened.toJSON(), selection), EventImporterJSON.getEventFromJSON(retained.toJSON())]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataSpeedAvg.type)).toBeUndefined();
+      expect(candidate.getStat(OtherPace.type)).toBeUndefined();
+      expect(candidate.getStat(Pace.type)?.getValue()).toBe(expected);
+      expect(getCalculationDiagnostics(candidate, { aggregation: true }).aggregation?.fields.find(field => field.field === Pace.type)?.calculatedValue).toBe(expected ?? null);
+    }
+  }
+});
+
 it.each([ActivityTypes.Cycling, ActivityTypes.Running])('prepares unavailable general speed evidence only for an applicable pace scope (%s)', sport => {
   const measured = (type: ActivityTypes, start: number) => {
     const activity = new Activity(new Date(start), new Date(start + 4000), type, new Creator('Synthetic'));

@@ -15,6 +15,8 @@ import { invalidObservationEvidence, invalidIntervalEvidence, hasOriginalSupport
 import { agreesWithMaximum, reconcile, validObservedBounds, validateOverlapResult } from './event-observation-reconciliation';
 import { completeIntervalProjection, incrementFingerprintContent, matchesHistoricalIncrementFingerprint, projectIncrementTotal, reconcileIntervals, validIntervalBounds, validateIntervalResult } from './event-interval-reconciliation';
 
+type RelatedProofMember = { proof: StoredOverlap; member: StoredOverlap['members'][number]; order: number };
+
 export interface MeasurementOverlapPlacement {
   groups: ReturnType<typeof overlappingEventLegs>;
   reportedWindows?: ReadonlyMap<ActivityInterface, readonly RecordingWindow[]>;
@@ -22,7 +24,7 @@ export interface MeasurementOverlapPlacement {
   unplaced?: ReadonlySet<ActivityInterface>;
   inspection?: EventAggregationInspection;
   /** Request-local validated general speed associations for actual pace members. */
-  relatedProofs?: Map<ActivityInterface, StoredOverlap>;
+  relatedProofs?: Map<ActivityInterface, RelatedProofMember>;
 }
 
 /** Reported contributions on a held Date edit use both possible windows. */
@@ -38,16 +40,19 @@ function estimatedOverlapPlacement<T extends { activity: ActivityInterface }>(it
  * independently placeable peers using the very same overlap resolution. */
 export function reconcilePlaceableContributions<T extends { activity: ActivityInterface }>(items: readonly T[], estimated: (item: T) => boolean,
   placement: MeasurementOverlapPlacement | undefined, reconcile: (available: readonly T[], placed?: MeasurementOverlapPlacement) => Integral[] | null,
-  onUnplaced?: () => void): Integral[] | null {
+  onUnplaced?: () => void, prepareBlocked?: (available: readonly T[], placed?: MeasurementOverlapPlacement) => void): Integral[] | null {
   const placed = estimatedOverlapPlacement(items, estimated, placement);
 
   if (placed !== null) return reconcile(items, placed);
 
-  if (placement?.inspection) {
-    onUnplaced?.();
-    const available = items.filter(item => !estimated(item) || !placement.unplaced?.has(item.activity));
+  if (placement?.inspection || prepareBlocked) {
+    const available = items.filter(item => !estimated(item) || !placement?.unplaced?.has(item.activity));
+    const located = estimatedOverlapPlacement(available, estimated, placement) ?? undefined;
 
-    reconcile(available, estimatedOverlapPlacement(available, estimated, placement) ?? undefined);
+    if (placement?.inspection) {
+      onUnplaced?.();
+      reconcile(available, located);
+    } else prepareBlocked?.(available, located);
   }
 
   return null;
@@ -104,13 +109,15 @@ export function observationComponents<T extends { activity: ActivityInterface }>
 
     const related = placement?.relatedProofs, general = related && relatedOverlapFamilies(family)[0] === family;
     const established = includeSingles ? [] : ownedComponents(component, event, general ? undefined : related);
-    const supported = supportComponents(component, established, includeSingles, undefined, established.length > 0 || !includeSingles && weighting !== undefined);
 
-    if (related && general) for (const { proof } of supported) {
-      if (proof?.result) for (const member of proof.members) related.set(member.activity, proof);
+    if (related && general) for (const { proof } of established) {
+      if (!proof.result) continue;
+      const indexed = { ...proof, completeContributionCount: proof.completeContributionCount ?? distinctCompleteContributions(proof.weighting, proof.members) };
+
+      proof.members.forEach((member, order) => related.set(member.activity, { proof: indexed, member, order }));
     }
 
-    return supported;
+    return supportComponents(component, established, includeSingles, undefined, established.length > 0 || !includeSingles && weighting !== undefined);
   });
 
   if (includeSingles) for (const item of items) {
@@ -171,22 +178,26 @@ function proofSubset(component: EventObservationComponent, proof: StoredOverlap,
   return matching(subset(component, selected), proof, equivalent) ? { proof, indices: selected } : undefined;
 }
 
-function ownedComponents(component: EventObservationComponent, event?: EventInterface, related?: ReadonlyMap<ActivityInterface, StoredOverlap>): OwnedComponent[] {
+function ownedComponents(component: EventObservationComponent, event?: EventInterface, related?: ReadonlyMap<ActivityInterface, RelatedProofMember>): OwnedComponent[] {
   const activities = component.members.map(member => member.activity), proofs = retainedProofs(activities, event, component.family);
 
   if (related?.size) {
-    const eligible = new Set(activities), candidates = new Set(activities.map(activity => related.get(activity)));
+    const candidates = new Map<StoredOverlap, RelatedProofMember[]>();
 
-    for (const proof of candidates) {
-      if (!proof) continue;
-      const members = proof.members.filter(member => eligible.has(member.activity));
+    for (const activity of activities) {
+      const association = related.get(activity);
 
-      // The scope may reuse a general union only if its own attached members
-      // still represent every complete contribution. Reduced identical groups
-      // use the same validated individual associations as ordinary selection.
-      proofs.push(members.length === proof.members.length ? proof : { ...proof, members, partial: true,
-        completeContributionCount: proof.completeContributionCount ?? distinctCompleteContributions(proof.weighting, proof.members) });
+      if (!association) continue;
+      const members = candidates.get(association.proof) ?? [];
+
+      members.push(association);
+      candidates.set(association.proof, members);
     }
+
+    // Only the scope's actual attached members participate. Preserve the
+    // captured association order without rescanning the larger general proof.
+    for (const [proof, associations] of candidates) proofs.push(associations.length === proof.members.length ? proof : { ...proof,
+      members: associations.sort((a, b) => a.order - b.order).map(association => association.member), partial: true });
   }
 
   return matchingComponents(component, proofs);
@@ -449,10 +460,15 @@ export function reconcileObservationComponent(component: EventObservationCompone
   return terms;
 }
 
-export function hasRetainedObservationOverlaps(event: EventInterface): boolean {
+export function hasRetainedObservationMembers(activities: readonly ActivityInterface[], event?: EventInterface): boolean {
+  if (!event) return activities.some(activity => activityEventParents(activity).some(parent => retained.get(parent)?.has(activity)));
   const membership = retained.get(event);
 
-  return !!membership && event.getActivities().some(activity => membership.has(activity));
+  return !!membership && activities.some(activity => membership.has(activity));
+}
+
+export function hasRetainedObservationOverlaps(event: EventInterface): boolean {
+  return retained.has(event) && hasRetainedObservationMembers(event.getActivities(), event);
 }
 
 /** The shared proof identity is independent of its parent event. Collect

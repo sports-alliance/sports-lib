@@ -41,7 +41,7 @@ import { ALTITUDE_SUMMARY_POLICY, ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVAT
 
 import { altitudeSummarySourceInputs, altitudeSummaryWithin, replayAltitudeProfile, type NativeAltitudeProfile, type AltitudeSummarySource, type AltitudeMeanProfile } from './native-altitude';
 import { CapacityFingerprint } from './capacity-fingerprint';
-import { reconcilePlaceableContributions, observationComponents, observationFingerprints, hasRetainedObservationOverlaps, retainedObservationActivities, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember, type MeasurementOverlapPlacement } from './event-observation-overlap';
+import { reconcilePlaceableContributions, observationComponents, observationFingerprints, hasRetainedObservationOverlaps, hasRetainedObservationMembers, retainedObservationActivities, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember, type MeasurementOverlapPlacement } from './event-observation-overlap';
 import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { activeObservation } from './native-measurement-support';
@@ -326,7 +326,7 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
   const scopePlacement: MeasurementOverlapPlacement | undefined = groups.length > 1 && placement ? { ...placement, relatedProofs: new Map() } : placement;
   const unplacedFamilies = placement?.inspection ? new Set<string>() : undefined;
 
-  const intervalTerms = (items: readonly WeightedMeasurement[], family: string) => {
+  const intervalTerms = (items: readonly WeightedMeasurement[], family: string, prepareOnly = false) => {
     const previous = groups.length > 1 ? reconciledIntervals.find(entry => entry.items.length === items.length && entry.items.every((item, index) => item.activity === items[index].activity)) : undefined;
 
     if (previous) {
@@ -339,11 +339,19 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
 
     const estimated = (item: WeightedMeasurement) => item.weighting !== 'measurement-integral';
 
-    const terms = reconcilePlaceableContributions(items, estimated, scopePlacement,
-      (available, placed) => reconcileObservationContributions(available, family, readInterval, event, 'measurement-integral', placed),
-      unplacedFamilies && (() => { unplacedFamilies.add(family); }));
+    const prepare = scopePlacement?.relatedProofs && family === horizontalOverlapFamilies[0] ? (available: readonly WeightedMeasurement[], placed?: MeasurementOverlapPlacement) => {
+      if (hasRetainedObservationMembers(available.map(item => item.activity), event)) observationComponents(available, family, readInterval, false, event, false, 'measurement-integral', placed);
+    } : undefined;
 
-    if (groups.length > 1) reconciledIntervals.push({ items, terms, family });
+    const terms = reconcilePlaceableContributions(items, estimated, scopePlacement,
+      (available, placed) => {
+        if (!prepareOnly) return reconcileObservationContributions(available, family, readInterval, event, 'measurement-integral', placed);
+        prepare?.(available, placed);
+
+        return null;
+      }, unplacedFamilies && (() => { unplacedFamilies.add(family); }), prepare);
+
+    if (!prepareOnly && groups.length > 1) reconciledIntervals.push({ items, terms, family });
 
     return terms;
   };
@@ -352,6 +360,8 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
     let mean: number | null = null, contributions: Integral[] | null = null;
     const useCounts = policy.preferCounts && result.counted.length > 0 || !result.measured.length;
     const family = familyKeys?.[index] ?? policy.mean;
+
+    if (result.unresolved && !placement?.inspection && scopePlacement?.relatedProofs && family === horizontalOverlapFamilies[0]) intervalTerms(result.measured, family, true);
 
     if ((!result.unresolved || placement?.inspection) && result.meanGroups.size <= 1) {
       if (useCounts) {

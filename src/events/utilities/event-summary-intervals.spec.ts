@@ -1375,3 +1375,42 @@ it.each([false, true])('does not use a historical interval fingerprint to attach
   EventUtilities.reGenerateStatsForEvent(reopened);
   expect(reopened.getStat(DataTemperatureAvg.type)).toBeUndefined();
 });
+
+it.each([ActivityTypes.Running, ActivityTypes.Swimming])('keeps a supported pace independently of an unavailable general speed (%s)', sport => {
+  const other = sport === ActivityTypes.Running ? ActivityTypes.Swimming : ActivityTypes.Running;
+  const Pace = sport === ActivityTypes.Running ? DataPaceAvg : DataSwimPaceAvg;
+
+  const measured = (type: ActivityTypes, id: number, start: number, step: number, value: number) => {
+    const activity = new Activity(new Date(start), new Date(start + 4000), type, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(4));
+    activity.addStat(new DataEnergy(id));
+    activity.addStream(Stream.fromSamples('Speed', Array.from({ length: 4000 / step }, (_, index) => ({ time: index * step, value,
+      evidence: { interval: { direction: 'starting' as const, durationMs: step } } }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  for (const pending of [false, true]) {
+    const source = eventFor([measured(sport, 1, 0, 1000, 4), measured(sport, 2, 1000, 1000, 4), measured(other, 3, 0, 500, 4)]);
+    const retained = EventImporterJSON.getEventFromJSON(source.toJSON(), selection);
+    retained.removeActivity(retained.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 1)!);
+    retained.addActivity(measured(sport, 1, 0, 500, 4));
+    const unrelated = measured(ActivityTypes.Cycling, 4, pending ? 10000 : 0, 1000, 7);
+    retained.addActivity(unrelated);
+
+    if (pending) unrelated.endDate = new Date(13000);
+    const expected = sport === ActivityTypes.Running ? 250 : 25;
+    const before = retained.getActivities().map(activity => activity.toJSON());
+    const preview = getCalculationDiagnostics(retained, { aggregation: true }).aggregation;
+    expect(preview?.fields.find(field => field.field === Pace.type)?.calculatedValue).toBe(expected);
+    expect(ActivityUtilities.getSummaryStatsForActivities(retained.getActivities()).find(stat => stat.getType() === Pace.type)?.getValue()).toBe(expected);
+    EventUtilities.reGenerateStatsForEvent(retained);
+    expect(retained.getStat(DataSpeedAvg.type)).toBeUndefined();
+    expect(retained.getStat(Pace.type)?.getValue()).toBe(expected);
+    expect(retained.getActivities().map(activity => activity.toJSON())).toEqual(before);
+    const reopened = EventImporterJSON.getEventFromJSON(retained.toJSON(), selection);
+    EventUtilities.reGenerateStatsForEvent(reopened);
+    expect(reopened.getStat(Pace.type)?.getValue()).toBe(expected);
+  }
+});

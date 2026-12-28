@@ -41,11 +41,11 @@ import { ALTITUDE_SUMMARY_POLICY, ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVAT
 
 import { altitudeSummarySourceInputs, altitudeSummaryWithin, replayAltitudeProfile, type NativeAltitudeProfile, type AltitudeSummarySource, type AltitudeMeanProfile } from './native-altitude';
 import { CapacityFingerprint } from './capacity-fingerprint';
-import { reconcilePlaceableContributions, observationComponents, observationFingerprints, hasRetainedObservationOverlaps, hasRetainedObservationMembers, retainedObservationActivities, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember, type MeasurementOverlapPlacement } from './event-observation-overlap';
+import { reconcilePlaceableContributions, observationComponents, observationFingerprints, hasRetainedObservationMembers, retainedObservationMembership, pendingReportedOverlapPeers, retainPendingOverlapSingletons, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember, type MeasurementOverlapPlacement } from './event-observation-overlap';
 import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { activeObservation } from './native-measurement-support';
-import { groupOverlappingLegs, overlappingEventLegs, pendingEventLegGroups, possibleReportedMeasurementSupport, type ExactWindow } from './event-recording-timing';
+import { overlappingEventLegs, pendingEventLegGroups, possibleReportedMeasurementSupport, type ExactWindow } from './event-recording-timing';
 import { addExact, decimalNumber, exactDecimal, exactRecordingDifference } from '../../streams/recording-clock';
 import { measurementIntervalFingerprints, locatedIntervalMember } from './event-interval-reconciliation';
 import { nativeDistanceRecording } from './native-movement';
@@ -953,7 +953,7 @@ function overlapMeasurement(activity: ActivityInterface, policy: MeasurementFami
 export function captureEventObservationMembers(activity: ActivityInterface, families: ReadonlySet<string>): ReadonlyMap<string, EventObservationMember> {
   const summaries = new Map([[activity, activitySummaryStats(activity, activity.type)]]), pending = pendingAggregationSupport(activity);
   const clock = historicalMeanClock(activity, pending);
-  const members = new Map<string, EventObservationMember>(capturePowerOverlapMembers(activity, families));
+  const members = new Map<string, EventObservationMember>(capturePowerOverlapMembers(activity, families, pending));
   const distance = families.has(DataDistance.type) ? distanceContribution(activity) : undefined;
 
   if (distance) members.set(DataDistance.type, distanceMember(distance, clock));
@@ -975,30 +975,12 @@ function eventObservationComponents(activities: readonly ActivityInterface[], re
   const pendingGroups = pendingDates.size ? pendingEventLegGroups(activities) : [];
   const overlapping = [...placement.groups, ...pendingGroups].flatMap(group => group.map(leg => leg.activity));
   const candidates = [...new Set([...overlapping, ...activities.filter(activity => retained.has(activity))])];
+
+  if (!candidates.length) return [];
   const summaries = new Map(candidates.map(activity => [activity, activitySummaryStats(activity, activity.type)]));
   const pending = new Map(candidates.map(activity => [activity, pendingAggregationSupport(activity)]));
   const clocks = new Map(candidates.map(activity => [activity, historicalMeanClock(activity, pending.get(activity)!)]));
   const horizontal = new Map<ActivityInterface, EventObservationMember>();
-
-  const reportedPeers = (reported: ReadonlySet<ActivityInterface> | undefined, eligible: readonly { activity: ActivityInterface }[]) => {
-    const peers = new Set<ActivityInterface>();
-
-    if (!reported?.size) return peers;
-    const contributors = new Set([...eligible.map(item => item.activity), ...reported]);
-
-    for (const group of pendingGroups) for (const related of groupOverlappingLegs(group.filter(leg => contributors.has(leg.activity)), true)) {
-      if (related.some(({ activity }) => reported.has(activity))) for (const { activity } of related) peers.add(activity);
-    }
-
-    return peers;
-  };
-
-  const retainPeers = (components: EventObservationComponent[], reported: ReadonlySet<ActivityInterface> | undefined, eligible: readonly { activity: ActivityInterface }[]) => {
-    const peers = reportedPeers(reported, eligible);
-
-    for (const component of components) if (component.weighting && component.members.length === 1 && peers.has(component.members[0].activity))
-      component.retainSingleton = true;
-  };
 
   const readMember = (policy: MeasurementFamily, item: WeightedMeasurement) => {
     if (item.weighting === 'sample-count') return observationMember(policy, item);
@@ -1020,18 +1002,21 @@ function eventObservationComponents(activities: readonly ActivityInterface[], re
     return item ? [item] : [];
   });
 
-  const distanceComponents = observationComponents(distances, DataDistance.type, item => distanceMember(item, clocks.get(item.activity)), true, undefined, true, 'increment-total', placement);
+  const distanceComponents = distances.length ? observationComponents(distances, DataDistance.type, item => distanceMember(item, clocks.get(item.activity)), true, undefined, true, 'increment-total', placement) : [];
 
-  if (pendingGroups.length) retainPeers(distanceComponents, new Set(distances.flatMap(({ activity }) => pendingDates.has(activity) && !isGeneratedStat(activity, DataDistance.type) ? [activity] : [])), distances);
+  if (pendingGroups.length && distanceComponents.some(component => component.members.length === 1)) {
+    const reported = new Set(distances.flatMap(({ activity }) => pendingDates.has(activity) && !isGeneratedStat(activity, DataDistance.type) ? [activity] : []));
+    retainPendingOverlapSingletons(distanceComponents, pendingReportedOverlapPeers(pendingGroups, reported, distances));
+  }
 
-  return distanceComponents.concat(powerOverlapComponents(candidates, placement, pendingDates, retained, reportedPeers), overlapFamilies().flatMap(policy => {
+  return distanceComponents.concat(powerOverlapComponents(candidates, placement, pendingDates, retained, pending, pendingGroups), overlapFamilies().flatMap(policy => {
     const groups = new Map<string, WeightedMeasurement[]>();
-    const pendingReported = new Map<string | undefined, Set<ActivityInterface>>();
+    const pendingReported = pendingGroups.length && policy.intervalSupport ? new Map<string | undefined, Set<ActivityInterface>>() : undefined;
 
     for (const activity of candidates) {
       const counted = overlapMeasurement(activity, policy, summaries, pending.get(activity)!, clocks.get(activity));
 
-      if (pendingDates.has(activity) && policy.intervalSupport) {
+      if (pendingReported && pendingDates.has(activity)) {
         const reported = overlapMeasurement(activity, policy, summaries, pending.get(activity)!);
 
         if (reported && reported.weighting !== 'measurement-integral' && reported.weighting !== 'sample-count') {
@@ -1053,7 +1038,10 @@ function eventObservationComponents(activities: readonly ActivityInterface[], re
       const components = observationComponents(items, policy.overlapFamily ?? policy.mean, item => readMember(policy, item), true, undefined, true,
         items[0].weighting !== 'sample-count' ? 'measurement-integral' : undefined, placement);
 
-      retainPeers(components, pendingReported.get(policy.group?.(items[0].activity)), items);
+      const reported = pendingReported?.get(policy.group?.(items[0].activity));
+
+      if (reported?.size && components.some(component => component.weighting && component.members.length === 1))
+        retainPendingOverlapSingletons(components, pendingReportedOverlapPeers(pendingGroups, reported, items));
 
       return components;
     });
@@ -1083,10 +1071,12 @@ export function restoreEventObservationEvidence(event: EventInterface, activitie
 }
 
 export function eventObservationEvidenceToJSON(event: EventInterface): EventObservationOverlapJSON[] | undefined {
-  if (!hasRetainedObservationOverlaps(event)) return;
-  const activities = event.getActivities();
+  const membership = retainedObservationMembership(event);
 
-  return serializeObservationOverlaps(event, activities, eventObservationComponents(activities, retainedObservationActivities(event)));
+  if (!membership) return;
+  const { activities, contributors } = membership;
+
+  return serializeObservationOverlaps(event, activities, eventObservationComponents(activities, contributors));
 }
 
 export function aggregateEventAltitude(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement): number | null {

@@ -6,6 +6,7 @@ import { ActivityTypes } from '../activities/activity.types';
 import { FileType } from './adapters/file-type.enum';
 import { Privacy } from '../privacy/privacy.class.interface';
 import { EventJSONInterface } from './event.json.interface';
+import type { LegacyJSONWarning } from './event-json-options';
 import { DataActivityTypes } from '../data/data.activity-types';
 import { DataDeviceNames } from '../data/data.device-names';
 
@@ -69,6 +70,53 @@ describe('Event', () => {
       endDate: d2.getTime()
     } satisfies EventJSONInterface);
     expect(event.toJSON()).toMatchObject({ schemaVersion: 1, id: '123' });
+  });
+
+  it('preserves legacy callback order and checks current staleness after child serialization', () => {
+    const first = new Activity(new Date(0), new Date(10), ActivityTypes.Running, new Creator('Test'));
+    const second = new Activity(new Date(0), new Date(10), ActivityTypes.Running, new Creator('Test'));
+    const added = new Activity(new Date(0), new Date(10), ActivityTypes.Running, new Creator('Test'));
+    first.name = 'first';
+    second.name = 'second';
+    added.name = 'added';
+    event.addActivities([first, second]);
+    const firstSerialize = first.toJSON.bind(first), secondSerialize = second.toJSON.bind(second);
+
+    const firstOverride = jest.spyOn(first, 'toJSON').mockImplementationOnce(options => {
+      options?.onWarning?.({ loss: 'timing' });
+
+      return firstSerialize(options);
+    });
+
+    const secondOverride = jest.spyOn(second, 'toJSON').mockImplementationOnce(options => {
+      options?.onWarning?.({ loss: 'sample-identity' });
+
+      return secondSerialize(options);
+    });
+
+    const stale = jest.spyOn(event, 'hasStaleCalculations').mockImplementation(() => {
+      expect(event.getActivities()).toEqual([first, second, added]);
+
+      return true;
+    });
+
+    const warnings: LegacyJSONWarning[] = [];
+
+    try {
+      const wire = event.toJSON({ format: 'legacy', onWarning: warning => {
+        warnings.push(warning);
+
+        if (warning.activityIndex === 0) event.addActivity(added);
+      } });
+
+      expect(wire.activities.map(activity => activity.name)).toEqual(['first', 'second']);
+      expect(warnings).toEqual([{ loss: 'timing', activityIndex: 0 }, { loss: 'sample-identity', activityIndex: 1 }, { loss: 'calculation-evidence' }]);
+      expect(stale).toHaveBeenCalledTimes(1);
+    } finally {
+      firstOverride.mockRestore();
+      secondOverride.mockRestore();
+      stale.mockRestore();
+    }
   });
 
   it('should normalize single activity type aliases when formatting type string', () => {

@@ -43,7 +43,7 @@ import { exactPositionKey, overlapRecordingPlacement, type EventMeasurementInter
 import { completeIntervalProjection, intervalFingerprint, locatedIntervalMember } from './event-interval-reconciliation';
 import type { MeasurementContribution } from './measurement-aggregation';
 import type { EventAggregationInspection, EventAggregationReason } from './event-aggregation-inspection';
-import { reconcilePlaceableContributions, observationComponents, reconcileObservationComponent, reconcileObservationContributions, type MeasurementOverlapPlacement } from './event-observation-overlap';
+import { reconcilePlaceableContributions, observationComponents, pendingReportedOverlapPeers, retainPendingOverlapSingletons, reconcileObservationComponent, reconcileObservationContributions, type MeasurementOverlapPlacement } from './event-observation-overlap';
 
 export const powerZoneDurationTypes = [DataPowerZoneOneDuration.type, DataPowerZoneTwoDuration.type, DataPowerZoneThreeDuration.type,
   DataPowerZoneFourDuration.type, DataPowerZoneFiveDuration.type, DataPowerZoneSixDuration.type, DataPowerZoneSevenDuration.type];
@@ -265,7 +265,7 @@ export interface LegPower extends GroupedPowerLeg {
 }
 
 interface PreparedPowerAggregation {
-  proofs: readonly NativeAggregationEvidence[];
+  proofs?: readonly NativeAggregationEvidence[];
   pending: ReturnType<typeof pendingAggregationSupport>;
 }
 
@@ -417,12 +417,12 @@ function powerOverlapMember(item: PowerOverlapItem, placement?: MeasurementOverl
     ...(prior && { reportedSupport: prior }), ...(intervals?.length && { intervals, ...(normalized && { rolling: windows, fingerprint }) }) }, hash);
 }
 
-export function capturePowerOverlapMembers(activity: ActivityInterface, families: ReadonlySet<string>): [string, EventObservationMember][] {
+export function capturePowerOverlapMembers(activity: ActivityInterface, families: ReadonlySet<string>, pending: ReturnType<typeof pendingAggregationSupport>): [string, EventObservationMember][] {
   if (!powerOverlapFamilies.some(family => families.has(family))) return [];
   const grouped = groupedPowerLegs([activity]);
 
   if (!grouped.length) return [];
-  const leg = preparePowerLeg(grouped[0], true);
+  const leg = preparePowerLeg(grouped[0], true, { pending });
 
   return powerOverlapPolicies.flatMap(policy => {
     const item = families.has(policy.family) ? powerOverlapItem(leg, policy) : undefined;
@@ -432,8 +432,9 @@ export function capturePowerOverlapMembers(activity: ActivityInterface, families
 }
 
 export function powerOverlapComponents(activities: readonly ActivityInterface[], placement: MeasurementOverlapPlacement, pendingDates: ReadonlySet<ActivityInterface>,
-  retained: ReadonlySet<ActivityInterface>, reportedPeers: (reported: ReadonlySet<ActivityInterface>, eligible: readonly PowerOverlapItem[]) => ReadonlySet<ActivityInterface>): EventObservationComponent[] {
-  const legs = groupedPowerLegs(activities).map(leg => preparePowerLeg(leg, true));
+  retained: ReadonlySet<ActivityInterface>, pending: ReadonlyMap<ActivityInterface, ReturnType<typeof pendingAggregationSupport>>,
+  pendingGroups: MeasurementOverlapPlacement['groups']): EventObservationComponent[] {
+  const legs = groupedPowerLegs(activities).map(leg => preparePowerLeg(leg, true, { pending: pending.get(leg.activity)! }));
 
   return powerOverlapPolicies.flatMap(policy => {
     const groups = new Map<string, PowerOverlapItem[]>();
@@ -448,12 +449,13 @@ export function powerOverlapComponents(activities: readonly ActivityInterface[],
     }
 
     return [...groups.values()].flatMap(items => {
-      const peers = reportedPeers(new Set(items.flatMap(item => !item.measured && pendingDates.has(item.activity) ? [item.activity] : [])), items);
+      const peers = pendingGroups.length ? pendingReportedOverlapPeers(pendingGroups,
+        new Set(items.flatMap(item => !item.measured && pendingDates.has(item.activity) ? [item.activity] : [])), items) : undefined;
 
       const components = observationComponents(items, policy.family, item => powerOverlapMember(item), true, undefined, true, policy.weighting, placement,
-        activity => retained.has(activity) || peers.has(activity));
+        activity => retained.has(activity) || !!peers?.has(activity));
 
-      for (const component of components) if (component.members.length === 1 && peers.has(component.members[0].activity)) component.retainSingleton = true;
+      retainPendingOverlapSingletons(components, peers);
 
       return components;
     });

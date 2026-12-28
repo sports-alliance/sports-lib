@@ -402,6 +402,69 @@ it('adopts retained contributor evidence into another event independently of the
   }
 });
 
+it('keeps retained proof indices aligned after tied reordering and membership changes', () => {
+  const first = measured(0, [1, 3]), second = leg(0);
+  first.setID('first');
+  second.setID('second');
+  second.addStream(Stream.fromSamples('Air Power', [{ time: 0, value: 1 }, { time: 2000, value: 5 }]));
+  second.recalculate();
+  const selected = EventImporterJSON.getEventFromJSON(eventFor([first, second]).toJSON(), selection);
+  const held = selected.getActivities();
+  const original = selected.toJSON();
+  const originalProof = original.observationOverlaps?.find(proof => proof.family === DataAirPowerAvg.type);
+  expect(originalProof?.members).toHaveLength(2);
+  const byID = new Map(originalProof?.members.map(member => [original.activities[member.activity].id, member.fingerprint]));
+
+  function expectOrderedProof(wire: ReturnType<Event['toJSON']>, order: string[]) {
+    expect(wire.activities.map(activity => activity.id)).toEqual(order);
+    const proof = wire.observationOverlaps?.find(candidate => candidate.family === DataAirPowerAvg.type);
+    expect(proof?.members).toHaveLength(2);
+    expect(proof?.members.map(member => byID.get(wire.activities[member.activity]?.id))).toEqual(proof?.members.map(member => member.fingerprint));
+    const restored = EventImporterJSON.getEventFromJSON(wire, selection);
+    EventUtilities.reGenerateStatsForEvent(restored);
+    expect(restored.getStat(DataAirPowerAvg.type)?.getValue()).toBe(3);
+  }
+
+  held.reverse();
+  expectOrderedProof(selected.toJSON(), ['second', 'first']);
+  expect(selected.getActivities()).toBe(held);
+  const read = selected.getActivities.bind(selected);
+  const ordered = jest.spyOn(selected, 'getActivities').mockImplementation(() => [...read()].reverse());
+
+  try { expectOrderedProof(selected.toJSON(), ['first', 'second']); }
+  finally { ordered.mockRestore(); }
+
+  let reads = 0;
+  const alternating = jest.spyOn(selected, 'getActivities').mockImplementation(() => ++reads % 2 ? [...read()] : [...read()].reverse());
+  const stale = jest.spyOn(selected, 'hasStaleCalculations').mockReturnValue(false);
+
+  try {
+    const wire = selected.toJSON();
+    expectOrderedProof(wire, ['second', 'first']);
+    expect(alternating).toHaveBeenCalledTimes(4);
+  } finally {
+    alternating.mockRestore();
+    stale.mockRestore();
+  }
+
+  const added = leg(20000), last = held[1], serialize = last.toJSON.bind(last);
+  added.setID('added');
+
+  const override = jest.spyOn(last, 'toJSON').mockImplementationOnce(options => {
+    const payload = serialize(options);
+    selected.addActivity(added);
+
+    return payload;
+  });
+
+  try {
+    expectOrderedProof(selected.toJSON(), ['second', 'first']);
+    expectOrderedProof(selected.toJSON(), ['second', 'first', 'added']);
+    selected.removeActivity(added);
+    expectOrderedProof(selected.toJSON(), ['second', 'first']);
+  } finally { override.mockRestore(); }
+});
+
 it.each([1, 2])('validates retained overlap against available original duplicate and conflict evidence (%s)', shared => {
   const first = leg(0), second = leg(0), third = leg(0);
 

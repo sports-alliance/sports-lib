@@ -130,6 +130,35 @@ export function observationComponents<T extends { activity: ActivityInterface }>
   return components;
 }
 
+/** Repartition only the pending clock groups that can contain a reported peer. */
+export function pendingReportedOverlapPeers(groups: ReturnType<typeof groupOverlappingLegs>, reported: ReadonlySet<ActivityInterface> | undefined,
+  eligible: readonly { activity: ActivityInterface }[]): ReadonlySet<ActivityInterface> | undefined {
+  if (!groups.length || !reported?.size || !eligible.length) return;
+  const contributors = new Set([...eligible.map(item => item.activity), ...reported]);
+  let peers: Set<ActivityInterface> | undefined;
+
+  for (const group of groups) {
+    if (!group.some(leg => reported.has(leg.activity))) continue;
+
+    for (const related of groupOverlappingLegs(group.filter(leg => contributors.has(leg.activity)), true)) {
+      if (!related.some(leg => reported.has(leg.activity))) continue;
+      peers ??= new Set();
+
+      for (const { activity } of related) peers.add(activity);
+    }
+  }
+
+  return peers;
+}
+
+/** An interval singleton can retain its original support alongside a pending report. */
+export function retainPendingOverlapSingletons(components: readonly EventObservationComponent[], peers?: ReadonlySet<ActivityInterface>): void {
+  if (!peers?.size) return;
+
+  for (const component of components) if (component.weighting && component.members.length === 1 && peers.has(component.members[0].activity))
+    component.retainSingleton = true;
+}
+
 /** Bind the retained value and the contributor evidence at capture. Ordering
  * the associations canonically preserves the same proof across event order. */
 function associationFingerprint(proof: StoredOverlap): string {
@@ -512,10 +541,15 @@ function retainedProofs(activities: readonly ActivityInterface[], event?: EventI
   return complete.concat(individual);
 }
 
-export function retainedObservationActivities(event: EventInterface): ReadonlySet<ActivityInterface> {
+/** Resolve admission, wire indices and retained contributors in their original
+ * order after child serialization. Public event getters can return a new order. */
+export function retainedObservationMembership(event: EventInterface) {
+  if (!hasRetainedObservationOverlaps(event)) return;
+  const activities = event.getActivities();
   const membership = retained.get(event);
+  const contributors = new Set(event.getActivities().filter(activity => membership?.has(activity)));
 
-  return new Set(event.getActivities().filter(activity => membership?.has(activity)));
+  return { activities, contributors };
 }
 
 function membershipForWrite(event: EventInterface): RetainedMembership {

@@ -12,9 +12,9 @@ import { DataEnergy } from '../../data/data.energy';
 import { DataGradeAvg } from '../../data/data.grade-avg';
 import { DataGradeAdjustedSpeedAvg } from '../../data/data.grade-adjusted-speed-avg';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
-import { DataPaceAvg } from '../../data/data.pace-avg';
+import { DataPaceAvg, DataPaceAvgMinutesPerMile } from '../../data/data.pace-avg';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
-import { DataSwimPaceAvg } from '../../data/data.swim-pace-avg';
+import { DataSwimPaceAvg, DataSwimPaceAvgMinutesPer100Yard } from '../../data/data.swim-pace-avg';
 import { DataTemperatureAvg } from '../../data/data.temperature-avg';
 import { DataAbsolutePressureAvg } from '../../data/data.absolute-pressure-avg';
 import { DataTimerTime } from '../../data/data.timer-time';
@@ -1317,4 +1317,61 @@ it.each([DataTemperatureAvg, DataAbsolutePressureAvg])('retains complete fractio
       expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
     }
   }
+});
+
+it.each([ActivityTypes.Running, ActivityTypes.Swimming])('keeps the appropriate scoped pace on fresh original reattachment (%s)', sport => {
+  const other = sport === ActivityTypes.Running ? ActivityTypes.Swimming : ActivityTypes.Running;
+
+  const measured = (type: ActivityTypes, id: number, start: number, step: number, value = 4) => {
+    const activity = new Activity(new Date(start), new Date(start + 4000), type, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(4));
+    activity.addStat(new DataEnergy(id));
+    activity.addStream(Stream.fromSamples('Speed', Array.from({ length: 4000 / step }, (_, index) => ({ time: index * step, value,
+      evidence: { interval: { direction: 'starting' as const, durationMs: step } } }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const source = eventFor([measured(sport, 1, 0, 1000), measured(other, 2, 0, 500), measured(sport, 3, 1000, 1000), measured(other, 4, 0, 1000)]);
+  const retained = EventImporterJSON.getEventFromJSON(source.toJSON(), selection);
+  retained.removeActivity(retained.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 1)!);
+  retained.addActivity(measured(sport, 1, 0, 1000));
+  const fields = [DataSpeedAvg, DataPaceAvg, DataSwimPaceAvg, DataPaceAvgMinutesPerMile, DataSwimPaceAvgMinutesPer100Yard];
+  const expected = fields.map(Field => source.getStat(Field.type)?.getValue());
+
+  for (const candidate of [retained, EventImporterJSON.getEventFromJSON(retained.toJSON()), EventImporterJSON.getEventFromJSON(retained.toJSON(), selection)]) {
+    const before = candidate.getActivities().map(activity => activity.toJSON());
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(fields.map(Field => candidate.getStat(Field.type)?.getValue())).toEqual(expected);
+    expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
+  }
+
+  const conflict = eventFor([measured(sport, 1, 0, 1000), measured(sport, 2, 1000, 1000), measured(other, 3, 0, 1000, 2)]);
+  const narrowed = EventImporterJSON.getEventFromJSON(conflict.toJSON(), selection), wire = narrowed.toJSON(), original = measured(sport, 4, 0, 500);
+  const joint = EventImporterJSON.getEventFromJSON({ ...wire, activities: [...wire.activities, original.toJSON()] }, selection);
+  EventUtilities.reGenerateStatsForEvent(joint);
+  expect(joint.getStat(DataSpeedAvg.type)).toBeUndefined();
+  expect(joint.getStat(sport === ActivityTypes.Running ? DataPaceAvg.type : DataSwimPaceAvg.type)?.getValue()).toBe(sport === ActivityTypes.Running ? 250 : 25);
+});
+
+it.each([false, true])('does not use a historical interval fingerprint to attach a different structural boundary (%s)', initialBreak => {
+  const measurement = (start: number, broken: boolean, value: number) => {
+    const activity = new Activity(new Date(start), new Date(start + 4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(4));
+    activity.addStream(Stream.fromSamples('Temperature', [0, 2000].map((time, index) => ({ time, value: index ? 3 : value,
+      evidence: { interval: { direction: 'starting' as const, durationMs: 2000 }, ...(index && broken && { discontinuityBefore: true }) } }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const source = eventFor([measurement(0, initialBreak, 1), measurement(2000, false, 3)]);
+  const selected = EventImporterJSON.getEventFromJSON(source.toJSON(), selection);
+  selected.addActivity(measurement(0, !initialBreak, 1));
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getStat(DataTemperatureAvg.type)).toBeUndefined();
+  const reopened = EventImporterJSON.getEventFromJSON(selected.toJSON(), selection);
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataTemperatureAvg.type)).toBeUndefined();
 });

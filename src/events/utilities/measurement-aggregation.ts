@@ -323,6 +323,7 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
   // General speed and a matching pace scope can have precisely the same
   // contributor list. Reuse its resolved terms instead of sweeping it again.
   const reconciledIntervals: { items: readonly WeightedMeasurement[]; terms: Integral[] | null; family: string }[] = [];
+  const scopePlacement: MeasurementOverlapPlacement | undefined = groups.length > 1 && placement ? { ...placement, relatedProofs: new Map() } : placement;
   const unplacedFamilies = placement?.inspection ? new Set<string>() : undefined;
 
   const intervalTerms = (items: readonly WeightedMeasurement[], family: string) => {
@@ -336,7 +337,7 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
 
     const estimated = (item: WeightedMeasurement) => item.weighting !== 'measurement-integral';
 
-    const terms = reconcilePlaceableContributions(items, estimated, placement,
+    const terms = reconcilePlaceableContributions(items, estimated, scopePlacement,
       (available, placed) => reconcileObservationContributions(available, family, readInterval, event, 'measurement-integral', placed),
       unplacedFamilies && (() => { unplacedFamilies.add(family); }));
 

@@ -21,6 +21,8 @@ export interface MeasurementOverlapPlacement {
   priorReported?: EventTotalSupport['priorReported'];
   unplaced?: ReadonlySet<ActivityInterface>;
   inspection?: EventAggregationInspection;
+  /** Request-local validated general speed associations for actual pace members. */
+  relatedProofs?: Map<ActivityInterface, StoredOverlap>;
 }
 
 /** Reported contributions on a held Date edit use both possible windows. */
@@ -100,9 +102,15 @@ export function observationComponents<T extends { activity: ActivityInterface }>
 
     for (const leg of group) grouped.add(leg.activity);
 
-    const established = includeSingles ? [] : ownedComponents(component, event);
+    const related = placement?.relatedProofs, general = related && relatedOverlapFamilies(family)[0] === family;
+    const established = includeSingles ? [] : ownedComponents(component, event, general ? undefined : related);
+    const supported = supportComponents(component, established, includeSingles, undefined, established.length > 0 || !includeSingles && weighting !== undefined);
 
-    return supportComponents(component, established, includeSingles, undefined, established.length > 0 || !includeSingles && weighting !== undefined);
+    if (related && general) for (const { proof } of supported) {
+      if (proof?.result) for (const member of proof.members) related.set(member.activity, proof);
+    }
+
+    return supported;
   });
 
   if (includeSingles) for (const item of items) {
@@ -163,10 +171,25 @@ function proofSubset(component: EventObservationComponent, proof: StoredOverlap,
   return matching(subset(component, selected), proof, equivalent) ? { proof, indices: selected } : undefined;
 }
 
-function ownedComponents(component: EventObservationComponent, event?: EventInterface): OwnedComponent[] {
-  const activities = component.members.map(member => member.activity);
+function ownedComponents(component: EventObservationComponent, event?: EventInterface, related?: ReadonlyMap<ActivityInterface, StoredOverlap>): OwnedComponent[] {
+  const activities = component.members.map(member => member.activity), proofs = retainedProofs(activities, event, component.family);
 
-  return matchingComponents(component, retainedProofs(activities, event, component.family));
+  if (related?.size) {
+    const eligible = new Set(activities), candidates = new Set(activities.map(activity => related.get(activity)));
+
+    for (const proof of candidates) {
+      if (!proof) continue;
+      const members = proof.members.filter(member => eligible.has(member.activity));
+
+      // The scope may reuse a general union only if its own attached members
+      // still represent every complete contribution. Reduced identical groups
+      // use the same validated individual associations as ordinary selection.
+      proofs.push(members.length === proof.members.length ? proof : { ...proof, members, partial: true,
+        completeContributionCount: proof.completeContributionCount ?? distinctCompleteContributions(proof.weighting, proof.members) });
+    }
+  }
+
+  return matchingComponents(component, proofs);
 }
 
 /** Bounds belong to the actual contributor and can survive a smaller group. */
@@ -286,13 +309,10 @@ function extendCompleteProofs(component: EventObservationComponent, groups: Matc
   component.members.forEach((member, index) => {
     if (claimed.has(index) || !member.intervals || !member.observedBounds || !member.fingerprint) return;
 
-    for (const fingerprint of new Set([member.fingerprint, member.legacyFingerprint])) {
-      if (!fingerprint) continue;
-      const indices = originals.get(fingerprint) ?? [];
+    const indices = originals.get(member.fingerprint) ?? [];
 
-      indices.push(index);
-      originals.set(fingerprint, indices);
-    }
+    indices.push(index);
+    originals.set(member.fingerprint, indices);
   });
 
   for (const group of groups) {
@@ -329,8 +349,9 @@ function extendCompleteProofs(component: EventObservationComponent, groups: Matc
 }
 
 function matchingComponents(component: EventObservationComponent, proofs: Iterable<StoredOverlap>): MatchedComponent[] {
-  const claimed = new Set<number>(), result: MatchedComponent[] = [], fallback: StoredOverlap[] = [];
+  const claimed = new Set<number>(), result: MatchedComponent[] = [], fallback: StoredOverlap[] = [], singletons: OwnedComponent[] = [];
   const indices = new Map(component.members.map((member, index) => [member.activity, index]));
+  const related = relatedOverlapFamilies(component.family).length > 1;
 
   const accept = (owned: OwnedComponent | undefined) => {
     if (!owned || owned.indices.some(index => claimed.has(index))) return;
@@ -339,7 +360,11 @@ function matchingComponents(component: EventObservationComponent, proofs: Iterab
     for (const index of owned.indices) claimed.add(index);
   };
 
-  const related = relatedOverlapFamilies(component.family).length > 1;
+  const consider = (owned: OwnedComponent | undefined) => {
+    if (owned && related && owned.indices.length === 1) singletons.push(owned);
+    else accept(owned);
+  };
+
   const ordered = related ? [...proofs].sort((a, b) => b.members.length - a.members.length || Number(b.family === component.family) - Number(a.family === component.family)) : proofs;
 
   for (const proof of ordered) {
@@ -351,11 +376,17 @@ function matchingComponents(component: EventObservationComponent, proofs: Iterab
 
       if (proof.weighting) fallback.push(...reducedIntervalProofs(proof, singles.filter(single => proofSubset(component, single, indices, true))));
       fallback.push(...singles);
-    } else accept(owned);
+    } else consider(owned);
   }
 
-  for (const proof of fallback) accept(proofSubset(component, proof, indices, true));
+  for (const proof of fallback) consider(proofSubset(component, proof, indices, true));
+
+  // A bounded singleton must not prevent a more complete related proof from
+  // using an original that genuinely matches its represented measurements.
+  for (const singleton of singletons) if (!hasOriginalSupport(component.members[singleton.indices[0]])) accept(singleton);
   extendCompleteProofs(component, result, claimed);
+
+  for (const singleton of singletons) accept(singleton);
 
   return result;
 }
@@ -536,7 +567,7 @@ function availableComponent(component: EventObservationComponent, captured: Read
  * any still available observations before accepting detached evidence. */
 export function restoreObservationOverlaps(event: EventInterface, activities: readonly ActivityInterface[], components: readonly EventObservationComponent[],
   captured: ReadonlyMap<ActivityInterface, ReadonlyMap<string, EventObservationMember>>, input?: readonly EventObservationOverlapJSON[]): void {
-  const proofs: StoredOverlap[] = [];
+  const proofs = new Set<StoredOverlap>();
   const seen = new Map<string, Set<ActivityInterface>>();
   const index = indexComponents(components);
   const positions = new Map(components.map(component => [component, new Map(component.members.map((member, index) => [member.activity, index]))]));
@@ -547,7 +578,7 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
     if (proof.weighting) requireRetainableIntervalTerms(proof.result);
 
     for (const member of proof.members) if (member.gaps) requireJSONArray(member.gaps, MAX_JSON_STREAM_VALUES);
-    proofs.push(proof);
+    proofs.add(proof);
     indexComponent(admitted, proof);
   };
 
@@ -667,9 +698,8 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
 
     for (const { proof, extensionOf } of established) {
       if (!extensionOf || !proof.members.some(member => !hasOriginalSupport(current.get(member.activity)!))) continue;
-      const previous = proof.family === component.family ? proofs.indexOf(extensionOf) : -1;
 
-      if (previous !== -1) proofs.splice(previous, 1);
+      if (proof.family === component.family) proofs.delete(extensionOf);
       remember({ ...proof, family: component.family, members: proof.members.map(member => ({ ...member, owner: current.get(member.activity)?.owner })) });
     }
 
@@ -721,7 +751,7 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
     }
   }
 
-  retainProofs(event, proofs);
+  retainProofs(event, [...proofs]);
 }
 
 export function serializeObservationOverlaps(event: EventInterface, activities: readonly ActivityInterface[], components: readonly EventObservationComponent[]): EventObservationOverlapJSON[] | undefined {

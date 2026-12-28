@@ -53,6 +53,7 @@ function decimalParts(value: number): DecimalParts {
 
 /** Internal decimal arithmetic shared by lifecycle shifts and RR batch ordering. */
 export function exactDecimal(value: number): ExactDecimal {
+  if (Number.isSafeInteger(value)) return { coefficient: BigInt(value), scale: 0 };
   const { coefficient, scale } = decimalParts(value);
 
   return { coefficient: BigInt(coefficient), scale };
@@ -60,14 +61,18 @@ export function exactDecimal(value: number): ExactDecimal {
 
 export function addExact(left: ExactDecimal, right: ExactDecimal): ExactDecimal {
   const scale = Math.max(left.scale, right.scale);
-  const coefficient = left.coefficient * BigInt(`1${'0'.repeat(scale - left.scale)}`) + right.coefficient * BigInt(`1${'0'.repeat(scale - right.scale)}`);
 
-  return { coefficient, scale };
+  if (left.scale === right.scale) return { coefficient: left.coefficient + right.coefficient, scale };
+
+  return { coefficient: scaledExactDecimal(left, scale) + scaledExactDecimal(right, scale), scale };
 }
 
 /** A measured span subtracts the represented endpoints before any projection.
  * Lifecycle shifts keep their separate representable-residual behavior. */
 export function exactRecordingDifference(start: number, end: number): ExactDecimal {
+  const difference = end - start;
+
+  if (Number.isSafeInteger(start) && Number.isSafeInteger(end) && Number.isSafeInteger(difference)) return { coefficient: BigInt(difference), scale: 0 };
   const from = exactDecimal(start), to = exactDecimal(end);
 
   return addExact(to, { coefficient: -from.coefficient, scale: from.scale });

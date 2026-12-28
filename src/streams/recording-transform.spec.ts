@@ -1,6 +1,6 @@
 import { Stream } from './stream';
 import { IBIStream } from './ibi-stream';
-import { acquisitionProjection, calculatedMeasurementInterval, explicitMeasurementBounds, shiftRecordingTime } from './recording-clock';
+import { acquisitionProjection, addExact, calculatedMeasurementInterval, exactDecimal, exactRecordingDifference, explicitMeasurementBounds, shiftRecordingTime } from './recording-clock';
 import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
 import { transformRecording } from './recording-transform';
 import { isNativeStream } from './stream-views';
@@ -179,6 +179,32 @@ it('rebases adjacent representable times in either direction on the same numeric
   expect(negative.map(time => shiftRecordingTime(shiftRecordingTime(time, 0.1), 0.2))).toEqual(negative.map(time => -1000 + (time + 1000.3)));
   expect(shiftRecordingTime(12_000_000.123, -11_999_000.3)).toBe(999.823);
   expect(shiftRecordingTime(2000, -1000)).toBe(1000);
+});
+
+it('retains represented exact decimal operands for safe integers, signed zero and unsafe numbers', () => {
+  const examples = [
+    [0, '0', 0], [-0, '0', 0],
+    [Number.MAX_SAFE_INTEGER, '9007199254740991', 0], [Number.MIN_SAFE_INTEGER, '-9007199254740991', 0],
+    [1_000_000_000_000_000_100, '1000000000000000100', 0], [1e21, '1', -21], [-1.25e-7, '-125', 9]
+  ] as const;
+
+  for (const [value, coefficient, scale] of examples) expect(exactDecimal(value)).toEqual({ coefficient: BigInt(coefficient), scale });
+});
+
+it('retains exact decimal scales through equal and unequal scale addition', () => {
+  expect(addExact({ coefficient: BigInt(123), scale: 250 }, { coefficient: BigInt(-123), scale: 250 })).toEqual({ coefficient: BigInt(0), scale: 250 });
+  expect(addExact({ coefficient: BigInt(123), scale: -7 }, { coefficient: BigInt(456), scale: -7 })).toEqual({ coefficient: BigInt(579), scale: -7 });
+  expect(addExact({ coefficient: BigInt(1), scale: -3 }, { coefficient: BigInt(125), scale: 2 })).toEqual({ coefficient: BigInt(100125), scale: 2 });
+  expect(addExact({ coefficient: BigInt(125), scale: 2 }, { coefficient: BigInt(1), scale: -3 })).toEqual({ coefficient: BigInt(100125), scale: 2 });
+  expect(Object.is(addExact({ coefficient: BigInt(0), scale: -0 }, { coefficient: BigInt(0), scale: 0 }).scale, 0)).toBe(true);
+});
+
+it('retains exact recording spans for safe and unsafe integer arithmetic and fractional boundaries', () => {
+  expect(exactRecordingDifference(-100, 150)).toEqual({ coefficient: BigInt(250), scale: 0 });
+  expect(exactRecordingDifference(0, -0)).toEqual({ coefficient: BigInt(0), scale: 0 });
+  expect(exactRecordingDifference(-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER - 1)).toEqual({ coefficient: BigInt('18014398509481981'), scale: 0 });
+  expect(exactRecordingDifference(1_000_000_000_000_000_100, 1_000_000_000_000_000_000)).toEqual({ coefficient: BigInt(-100), scale: 0 });
+  expect(exactRecordingDifference(12_000_000.123, 12_000_001.234)).toEqual({ coefficient: BigInt(1111), scale: 3 });
 });
 
 it.each([0.9999999999999999, 1000.2999999999998, 1000.3000000000001, -1000.3000000000001])('preserves exact cancellation and symmetry for a represented decimal offset (%s)', time => {

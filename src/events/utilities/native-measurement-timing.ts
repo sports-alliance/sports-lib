@@ -624,7 +624,7 @@ export function nativeIntervalSummary(intervals: readonly NativeMeasurementInter
     if (retainIntegral) originalIntegers &&= Number.isSafeInteger(value) && Number.isSafeInteger(start) && Number.isSafeInteger(end);
   });
 
-  const replay: VisitExactWeights = add => visit((value, start, end) => add(exactDecimal(value), addExact(exactDecimal(end), exactDecimal(-start))));
+  const replay: VisitExactWeights = add => visit((value, start, end) => add(exactDecimal(value), exactRecordingDifference(start, end)));
   const integral = retainIntegral ? captureWeightedIntegral(weighted, replay, originalIntegers) : undefined;
   let roundedAverage: number | null | undefined;
 
@@ -741,7 +741,7 @@ export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, boun
     if (integral && average !== null && weighting === 'measurement-integral' && integral.denominator > timing.activeDurationMs) {
       let weight = exactDecimal(0);
       visit((_value, start, end, scale) => {
-        weight = addExact(weight, multiplyExact(addExact(exactDecimal(end), exactDecimal(-start)), exactDecimal(scale)));
+        weight = addExact(weight, multiplyExact(exactRecordingDifference(start, end), exactDecimal(scale)));
       });
       const duration = Number(`${weight.coefficient}e${-weight.scale}`);
 

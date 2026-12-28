@@ -252,12 +252,12 @@ export function heartRateRecording(activity: ActivityInterface, summaryWeights =
 function addExactPairWeight(add: AddExactWeight, point: HeartRatePoint, previous: HeartRatePoint, left: number, right: number): void {
   const sum = addExact(exactDecimal(previous.value!), exactDecimal(point.value!));
   const midpoint = { coefficient: sum.coefficient * BigInt(5), scale: sum.scale + 1 };
-  const overlap = addExact(exactDecimal(right), exactDecimal(-left));
+  const overlap = exactRecordingDifference(left, right);
   const elapsed = shiftRecordingTime(point.activeTime, -point.pairStart!);
 
   if (point.pairWeight === elapsed) add(midpoint, overlap);
   else if (left === point.pairStart && right === point.activeTime) add(midpoint, exactDecimal(point.pairWeight!));
-  else add(midpoint, multiplyExact(exactDecimal(point.pairWeight!), overlap), addExact(exactDecimal(point.activeTime), exactDecimal(-point.pairStart!)));
+  else add(midpoint, multiplyExact(exactDecimal(point.pairWeight!), overlap), exactRecordingDifference(point.pairStart!, point.activeTime));
 }
 
 /** Restore the actual wall-clock pieces of the established compressed HR

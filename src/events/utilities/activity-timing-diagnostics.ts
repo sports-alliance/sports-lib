@@ -28,6 +28,7 @@ import { resolvedScoringTiming } from './tss/scoring-duration';
 import type { NativeTimingIssue, NativeTimingIssueKind } from './native-point-timing';
 import { diagnosticMeasurementContributions } from './measurement-aggregation';
 import { diagnosticPowerContributions } from './power-aggregation';
+import type { ScoringDiagnosticPreparation } from './activity-scoring-diagnostics';
 
 /** Diagnostic ranges are activity-relative elapsed milliseconds. */
 export interface DiagnosticTimingRange {
@@ -224,9 +225,11 @@ interface PreparedCoverage {
 }
 
 function measuredCoverage(activity: ActivityInterface, stream: StreamInterface, active: readonly RecordingWindow[], bounds: RecordingWindow,
-  activeMs: number, scoringMs: number, shared?: ReadonlyMap<string, NativeMeasurementTiming>): PreparedCoverage {
+  activeMs: number, scoringMs: number, shared?: ReadonlyMap<string, NativeMeasurementTiming>, prepared?: ScoringDiagnosticPreparation): PreparedCoverage {
   if (stream.type === DataPower.type) {
-    const power = powerIntervals(activity, stream, undefined, { captureBreaks: true });
+    const power = powerIntervals(activity, stream, undefined, { captureBreaks: true, readOnly: true });
+
+    if (prepared) prepared.power = power;
     const normalized = normalizeIntervals(power.timing.intervals, power.timerStops);
     const base = Math.max(activeMs, scoringMs);
 
@@ -239,8 +242,10 @@ function measuredCoverage(activity: ActivityInterface, stream: StreamInterface, 
   const policy = STREAM_SUMMARY_FAMILY_POLICIES.find(item => item.sourceTypes.includes(stream.type));
   const mode = policy?.nativeWeighting ?? (policy?.avg ? 'forward' : 'observations');
 
-  const timing = mode === 'forward' ? shared?.get(stream.type) ?? streamMeasurementTiming(activity, stream, active, mode, { captureBreaks: true }) :
-    streamMeasurementTiming(activity, stream, active, mode, { captureBreaks: true });
+  const timing = mode === 'forward' ? shared?.get(stream.type) ?? streamMeasurementTiming(activity, stream, active, mode, { captureBreaks: true, readOnly: true }) :
+    streamMeasurementTiming(activity, stream, active, mode, { captureBreaks: true, readOnly: true });
+
+  if (prepared && stream.type === DataSpeed.type && mode === 'forward') prepared.speedTiming = timing;
 
   if (mode === 'observations') {
     const count = timing.observations.filter(point => eligibleSummaryObservation(timing, point, bounds, policy?.avg?.isValueValid)).length;
@@ -270,12 +275,12 @@ function measuredCoverage(activity: ActivityInterface, stream: StreamInterface, 
 }
 
 function streamDiagnostics(activity: ActivityInterface, stream: StreamInterface, active: readonly RecordingWindow[], bounds: RecordingWindow,
-  activeMs: number, scoringMs: number, shared?: ReadonlyMap<string, NativeMeasurementTiming>, paceRolling?: DiagnosticRollingTiming): StreamTimingDiagnostics {
+  activeMs: number, scoringMs: number, shared?: ReadonlyMap<string, NativeMeasurementTiming>, paceRolling?: DiagnosticRollingTiming, prepared?: ScoringDiagnosticPreparation): StreamTimingDiagnostics {
   // A structural legacy provider cannot prove that inspecting its display
   // will preserve its original recording or its fill witness.
   if (!isNativeStream(stream)) return emptyStream(stream.type, 'unavailable');
 
-  const { timing, coverage } = measuredCoverage(activity, stream, active, bounds, activeMs, scoringMs, shared);
+  const { timing, coverage } = measuredCoverage(activity, stream, active, bounds, activeMs, scoringMs, shared, prepared);
   const { supportedDurationMs, coverageDenominatorMs, eligibleDenominator } = coverage;
   let rolling = coverage.rolling;
 
@@ -283,7 +288,7 @@ function streamDiagnostics(activity: ActivityInterface, stream: StreamInterface,
     rolling = paceRolling;
 
     if (!rolling && !isActivityEditPending(activity) && activity.getAllStreams().every(isNativeStream)) {
-      const evaluate = prepareNativeRunningPaceCandidate(activity, null, prepareRunningPaceSupport(activity, timing));
+      const evaluate = prepareNativeRunningPaceCandidate(activity, null, prepareRunningPaceSupport(activity, timing, { readOnly: true }));
 
       evaluate([], (windows, pace) => { rolling = diagnosticPaceRolling(windows, pace); });
     }
@@ -379,7 +384,7 @@ function retainedStreams(aggregates: readonly AggregationTimingDiagnostics[], pr
 
 /** Build only on demand. No source observations, source identifiers, calibration
  * or cached score values enter this snapshot. */
-export function activityTimingDiagnostics(activity: ActivityInterface, shared?: ReadonlyMap<string, NativeMeasurementTiming>, paceRolling?: DiagnosticRollingTiming): ActivityTimingDiagnostics {
+export function activityTimingDiagnostics(activity: ActivityInterface, shared?: ReadonlyMap<string, NativeMeasurementTiming>, paceRolling?: DiagnosticRollingTiming, prepared?: ScoringDiagnosticPreparation): ActivityTimingDiagnostics {
   const bounds = recordingTimeline(activity), active = activeRecordingSegments(activity, bounds);
   const elapsedDurationMs = shiftRecordingTime(bounds.end, -bounds.start), activeDurationMs = activeRecordingDurationMs(active);
   const scoring = resolvedScoringTiming(activity, activeDurationMs, elapsedDurationMs);
@@ -387,7 +392,7 @@ export function activityTimingDiagnostics(activity: ActivityInterface, shared?: 
   const applied = appliedCalculationTiming(activity), pending = pendingAggregationSupport(activity);
   const streams = activity.getAllStreams(), attached = new Set(streams.map(stream => stream.type));
   const { aggregates, proofs } = aggregationDiagnostics(activity, attached, pending);
-  const measurements = streams.map(stream => streamDiagnostics(activity, stream, active, bounds, activeDurationMs, scoringDurationMs, shared, paceRolling));
+  const measurements = streams.map(stream => streamDiagnostics(activity, stream, active, bounds, activeDurationMs, scoringDurationMs, shared, paceRolling, prepared));
   measurements.push(...retainedStreams(aggregates, proofs, attached, activeDurationMs, scoringDurationMs));
 
   return { elapsedDurationMs, activeDurationMs, scoringDurationMs, appliedElapsedDurationMs: applied.elapsedDurationMs,

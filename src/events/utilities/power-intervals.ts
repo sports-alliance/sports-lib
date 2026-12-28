@@ -70,7 +70,7 @@ export function powerIntervals(activity: ActivityInterface, recording?: StreamIn
   const native = stream && isNativeStream(stream) && hasNativeRecording(stream);
 
   const source = native ? stream :
-    new Stream(DataPower.type, stream ? recordedGrid(stream, true) : [], stream && legacyIntervalSupport(stream));
+    new Stream(DataPower.type, stream ? recordedGrid(stream, true, inspection?.readOnly) : [], stream && legacyIntervalSupport(stream, inspection?.readOnly));
 
   const timing = nativeMeasurementTiming(activity, source, active, value => value >= 0, 'forward', false, undefined, undefined, inspection);
   const closing = native ? undefined : legacyClosingValue(activity, source, clock, timing.supportSegments, value => value >= 0);

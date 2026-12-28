@@ -40,6 +40,8 @@ export function nativeRunningPaceThreshold(activity: ActivityInterface): number 
   return threshold !== undefined && Number.isFinite(threshold) && threshold > 0 ? threshold : null;
 }
 
+export const MINIMUM_RUNNING_PACE_COVERAGE_PERCENT = 90;
+
 /** Resolve one call's pace support and evaluate it with optional uncommitted
  * exclusions. All alternatives share the paired and corrected speed intervals. */
 export function prepareNativeRunningPaceCandidate(activity: ActivityInterface, threshold: number | null,
@@ -64,7 +66,7 @@ export function prepareNativeRunningPaceCandidate(activity: ActivityInterface, t
     const { intervals, inheritedStops, inputs } = excludeRunningPaceSupport(prepared, additionalExclusions);
     const stops = [...new Set([...activityStops, ...inheritedStops])].sort((a, b) => a - b);
     const rolling = normalizeIntervals(intervals, stops);
-    const meetsMinimum = meetsCoverageRequirement(rolling.representedDurationMs, activeDurationMs, scoring, 90);
+    const meetsMinimum = meetsCoverageRequirement(rolling.representedDurationMs, activeDurationMs, scoring, MINIMUM_RUNNING_PACE_COVERAGE_PERCENT);
     const coverage = { representedDurationMs: rolling.representedDurationMs, activeDurationMs, scoringDurationSeconds: scoring.seconds, meetsMinimum };
     observeRolling?.(rolling, coverage);
     const result = threshold !== null && meetsMinimum ? TssCalculator.calculateNormalizedPaceTss(rolling.value, threshold, scoring.seconds) : null;
@@ -75,6 +77,6 @@ export function prepareNativeRunningPaceCandidate(activity: ActivityInterface, t
 }
 
 /** The ordinary calculation owns publication of the resulting score and proof. */
-export function nativeRunningPaceCandidate(activity: ActivityInterface, threshold: number | null, speedTiming?: NativeMeasurementTiming): NativeRunningPaceCandidate {
-  return prepareNativeRunningPaceCandidate(activity, threshold, prepareRunningPaceSupport(activity, speedTiming))();
+export function nativeRunningPaceCandidate(activity: ActivityInterface, threshold: number | null, speedTiming?: NativeMeasurementTiming, inspect = false): NativeRunningPaceCandidate {
+  return prepareNativeRunningPaceCandidate(activity, threshold, prepareRunningPaceSupport(activity, speedTiming, inspect ? { readOnly: true } : undefined))();
 }

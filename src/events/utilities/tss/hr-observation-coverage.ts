@@ -26,21 +26,17 @@ export function snapshotHeartRateCoverage(activity: ActivityInterface): void {
   if (entry) currentEdit()?.capture(entry);
 }
 
-export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface): void {
-  if (!activity.hasStreamData(DataHeartRate.type)) return;
-
+function resolveHeartRateCoverage(activity: ActivityInterface, stream: StreamInterface, inspect: boolean): Coverage | undefined {
   if (nativeHeartRateStream(activity)) {
-    coverage.delete(activity);
+    if (!inspect) coverage.delete(activity);
 
     return;
   }
 
-  const stream = activity.getStream(DataHeartRate.type), data = recordedGrid(stream);
-  const prior = coverage.get(activity);
-
+  const data = recordedGrid(stream, false, inspect), prior = coverage.get(activity);
   const revision = isNativeStream(stream) ? stream.getRecordingRevision() : undefined;
 
-  if (revision !== undefined && prior?.stream === stream && prior.revision === revision) return;
+  if (revision !== undefined && prior?.stream === stream && prior.revision === revision) return prior;
   let first = Infinity, last = -1;
   const invalid = new Set<number>();
   data.forEach((value, index) => {
@@ -49,7 +45,15 @@ export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface):
     if (!Number.isFinite(value) || value <= 0) invalid.add(index);
   });
 
-  coverage.set(activity, { stream, revision, first, last, invalid });
+  const result = { stream, revision, first, last, invalid };
+
+  if (!inspect) coverage.set(activity, result);
+
+  return result;
+}
+
+export function captureHeartRateCoverageBeforeFill(activity: ActivityInterface): void {
+  if (activity.hasStreamData(DataHeartRate.type)) resolveHeartRateCoverage(activity, activity.getStream(DataHeartRate.type), false);
 }
 
 export function retainHeartRateCoverageAfterFill(activity: ActivityInterface): void {
@@ -59,15 +63,22 @@ export function retainHeartRateCoverageAfterFill(activity: ActivityInterface): v
   }
 }
 
-export function getLegacyHeartRateSamplesWithCoverage(activity: ActivityInterface): Array<{ duration: number; value: number }> {
-  if (!activity.hasStreamData(DataHeartRate.type)) return [];
-  const stream = activity.getStream(DataHeartRate.type), data = displayGrid(stream);
-  const candidate = coverage.get(activity);
+export function getLegacyHeartRateSamplesWithCoverage(activity: ActivityInterface, inspect = false): Array<{ duration: number; value: number }> {
+  const stream = inspect ? activity.getAllStreams().find(item => item.type === DataHeartRate.type) :
+    activity.hasStreamData(DataHeartRate.type) ? activity.getStream(DataHeartRate.type) : undefined;
+
+  if (!stream) return [];
+  const data = displayGrid(stream), candidate = coverage.get(activity);
   const revision = isNativeStream(stream) ? stream.getRecordingRevision() : undefined;
+  let bounds = candidate;
 
-  if (revision === undefined || candidate?.stream !== stream || candidate.revision !== revision) captureHeartRateCoverageBeforeFill(activity);
-
-  const bounds = coverage.get(activity);
+  if (revision === undefined || candidate?.stream !== stream || candidate.revision !== revision) {
+    if (inspect) bounds = resolveHeartRateCoverage(activity, stream, true);
+    else {
+      captureHeartRateCoverageBeforeFill(activity);
+      bounds = coverage.get(activity);
+    }
+  }
 
   return data.flatMap((value, duration) => {
     if (bounds && (duration < bounds.first || duration > bounds.last)) return [];
@@ -80,13 +91,13 @@ export function getLegacyHeartRateSamplesWithCoverage(activity: ActivityInterfac
 
 /** Historical grids can retain original occupancy and bounded previous-value
  * fill, but a display value from a paused reading must never seed that fill. */
-export function legacyHeartRateScoringSamples(activity: ActivityInterface): Array<{ duration: number; hr: number }> {
-  const observations = getLegacyHeartRateSamplesWithCoverage(activity);
+export function legacyHeartRateScoringSamples(activity: ActivityInterface, inspect = false): Array<{ duration: number; hr: number }> {
+  const observations = getLegacyHeartRateSamplesWithCoverage(activity, inspect);
 
   if (!observations.length) return [];
   const stream = activity.getStream(DataHeartRate.type);
 
-  const raw = recordedGrid(stream);
+  const raw = recordedGrid(stream, false, inspect);
 
   const eligible = getHeartRateSamplesWithoutPauses(observations.map(sample => ({ ...sample,
     original: raw[sample.duration] != null || !Number.isFinite(sample.value), value: !Number.isFinite(sample.value) ? sample.value : raw[sample.duration] ?? sample.value

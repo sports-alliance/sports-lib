@@ -17,16 +17,16 @@ import { GradeCalculator } from './grade-calculator/grade-calculator';
 import { nativeClosingObservation, nativeMeasurementTiming, visitMeasurementOverlap, type NativeMeasurementInterval, type NativeMeasurementTiming, type NativeTimingInspection } from './native-measurement-timing';
 
 /** Use original native observations or the established legacy measurement grid. */
-export function measurementSource(stream: StreamInterface, includeLegacyTransform = true) {
+export function measurementSource(stream: StreamInterface, includeLegacyTransform = true, inspect = false) {
   return isNativeStream(stream) && hasNativeRecording(stream) ? stream :
-    new Stream(stream.type, recordedGrid(stream, includeLegacyTransform), legacyIntervalSupport(stream));
+    new Stream(stream.type, recordedGrid(stream, includeLegacyTransform, inspect), legacyIntervalSupport(stream, inspect));
 }
 
 /** A legacy recording retains its original grid clock and any explicit
  * durations. A native recording never acquires coverage from its display. */
 export function streamMeasurementTiming(activity: ActivityInterface, stream: StreamInterface, active?: readonly RecordingWindow[],
   pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward', inspection?: NativeTimingInspection): NativeMeasurementTiming {
-  const source = measurementSource(stream);
+  const source = measurementSource(stream, true, inspection?.readOnly);
   const speed = stream.type === DataSpeed.type || stream.type === DataGradeAdjustedSpeed.type;
 
   return nativeMeasurementTiming(activity, source, active, speed ? validHorizontalSpeed : undefined, pointIntegration, false, undefined, undefined, inspection);

@@ -43,7 +43,7 @@ function observedIntervals(stream: StreamInterface, json = stream.toJSON()): Str
 
 /** Read original positions; legacy calculations can opt into deliberate unfiltered shaping.
  * Structural stream implementations without a recording revision use the fill witness. */
-export function recordedGrid(stream: StreamInterface, includeLegacyTransform = false): readonly (number | null)[] {
+export function recordedGrid(stream: StreamInterface, includeLegacyTransform = false, inspect = false): readonly (number | null)[] {
   if (isInternalStream(stream)) return readInternal(stream, includeLegacyTransform && !stream.hasNativeObservations() ? 'unfilled' : 'recorded');
 
   if (isNativeStream(stream)) return stream.getUnfilteredData();
@@ -53,7 +53,7 @@ export function recordedGrid(stream: StreamInterface, includeLegacyTransform = f
 
   if (evidence && sameGrid(current, evidence.prepared)) return evidence.original.data;
 
-  legacyFill.delete(stream);
+  if (!inspect) legacyFill.delete(stream);
 
   return current;
 }
@@ -120,25 +120,28 @@ export function filteredGrid(stream: StreamInterface): readonly (number | null)[
 }
 
 /** Interval evidence supplied by a legacy provider for its unfiltered recording. */
-export function legacyIntervalSupport(stream: StreamInterface): StreamIntervalSupport | undefined {
+export function legacyIntervalSupport(stream: StreamInterface, inspect = false): StreamIntervalSupport | undefined {
   // Reading the original grid also invalidates a stale fill witness after a recording edit.
-  recordedGrid(stream);
+  const original = recordedGrid(stream, false, inspect);
   const fill = legacyFill.get(stream);
   const intervals = observedIntervals(stream);
 
-  if (!fill) return intervals;
+  if (!fill || inspect && original !== fill.original.data) return intervals;
   const direction = intervals?.direction, durations = intervals?.durations ?? [];
+  let support = fill.original.intervalSupport;
 
   // If a filter hid the post-write evidence, the next observable state establishes the comparison basis.
   if ((intervals || !stream.hasFilter()) && (!fill.durations || direction !== fill.direction || !sameGrid(durations, fill.durations))) {
-    if (fill.durations || !fill.original.intervalSupport)
-      fill.original.intervalSupport = validateIntervalSupport(fill.original.data, intervals);
+    if (fill.durations || !support) support = validateIntervalSupport(fill.original.data, intervals);
 
-    fill.direction = direction;
-    fill.durations = copyGrid(durations);
+    if (!inspect) {
+      fill.original.intervalSupport = support;
+      fill.direction = direction;
+      fill.durations = copyGrid(durations);
+    }
   }
 
-  return fill.original.intervalSupport;
+  return support;
 }
 
 export function cloneRecording(stream: StreamInterface, type = stream.type): StreamInterface {

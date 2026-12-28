@@ -362,7 +362,7 @@ export function recordStrokeRateSelectionOmissions(activity: ActivityInterface, 
 }
 
 /** Genuine selection retains the generated result until its support changes. */
-export function retainsDetachedPaceScore(activity: ActivityInterface, support?: RunningPaceSupport | null, movement?: Pick<NativeMovementGeneration, 'retainedTypes' | 'rateSupported'>): boolean {
+export function retainsDetachedPaceScore(activity: ActivityInterface, support?: RunningPaceSupport | null, movement?: Pick<NativeMovementGeneration, 'retainedTypes' | 'rateSupported'>, inspect = false): boolean {
   if (movement?.rateSupported === false || !ownsRollingStat(activity, 'pace')) return false;
   const score = activity.getStat<number>(DataTrainingStressScore.type)?.getValue();
 
@@ -378,12 +378,12 @@ export function retainsDetachedPaceScore(activity: ActivityInterface, support?: 
   if (evidence?.windows === undefined) return false;
   const omitted = omittedPaceInputs(activity);
 
-  return omitted.length > 0 && hasUnresolvedPaceInputs(support === undefined ? prepareRunningPaceSupport(activity) : support, omitted);
+  return omitted.length > 0 && hasUnresolvedPaceInputs(support === undefined ? prepareRunningPaceSupport(activity, undefined, inspect ? { readOnly: true } : undefined) : support, omitted);
 }
 
 /** A saved generated score whose original recording is unavailable remains a
  * candidate for its original method until that method's actual inputs change. */
-export function detachedTrainingStressMethod(activity: ActivityInterface, movement?: Pick<NativeMovementGeneration, 'retainedTypes' | 'rateSupported'>) {
+export function detachedTrainingStressMethod(activity: ActivityInterface, movement?: Pick<NativeMovementGeneration, 'retainedTypes' | 'rateSupported'>, inspect = false) {
   const value = activity.getStat<number>(DataTrainingStressScore.type)?.getValue();
   const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
@@ -398,7 +398,7 @@ export function detachedTrainingStressMethod(activity: ActivityInterface, moveme
   if (method === TrainingStressScoreMethod.HR && !attached(DataHeartRate.type) && !attached(DataIBI.type)) return method;
 
   if (method === TrainingStressScoreMethod.PACE && supportsRunningPaceTrainingStressScore(activity.type) && !pendingPacePolicy(activity) && !pendingPaceCalibration(activity) &&
-    retainsDetachedPaceScore(activity, undefined, movement)) return method;
+    retainsDetachedPaceScore(activity, undefined, movement, inspect)) return method;
 }
 
 interface RecordingClockChange {
@@ -2908,7 +2908,7 @@ function restorePaceRollingTails(activity: ActivityInterface, json: ActivityCalc
   let actual: RollingTailWindow[] | undefined;
 
   if (streams && present.includes(DataSpeed.type) && (summaryOnly || declared !== undefined)) {
-    const prepared = prepareRunningPaceSupport(activity, undefined, paceInputRecordings(activity, streams), applied, appliedTimer);
+    const prepared = prepareRunningPaceSupport(activity, undefined, { streams: paceInputRecordings(activity, streams), allowFlat: applied, applied: appliedTimer });
     const missing = inputs.filter(type => !present.includes(type));
 
     if (prepared && !hasUnresolvedPaceInputs(prepared, missing)) {

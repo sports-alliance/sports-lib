@@ -238,6 +238,7 @@ export function retainedObservationDependency(stream: NativeStreamInterface | St
  * the activity's active timeline across streams and supply family eligibility.
  * HR, IBI and cumulative endpoint semantics have their own integration policies. */
 export interface NativeTimingInspection {
+  readOnly?: boolean;
   capturePairs?: boolean;
   captureBreaks?: boolean;
 }

@@ -51,7 +51,7 @@ function includedWindows(bounds: RecordingWindow, exclusions: readonly Recording
 }
 
 /** Use only the admitted portion of confirmed instructions on the selected clock. */
-function paceExclusionsWithin(activity: ActivityInterface, bounds: RecordingWindow): RecordingWindow[] {
+export function paceExclusionsWithin(activity: ActivityInterface, bounds: RecordingWindow): RecordingWindow[] {
   return confirmedPaceExclusions(activity).flatMap(range => clipMeasurementWindow(range, [bounds]));
 }
 
@@ -71,19 +71,26 @@ export function validPaceRollingTails(activity: ActivityInterface, tails: readon
 
 /** Resolve actual grade support on the horizontal-speed clock. A subdivision
  * retains the speed observation's identity and period for rolling eligibility. */
-export function prepareRunningPaceSupport(activity: ActivityInterface, speedTiming?: NativeMeasurementTiming, streams: readonly StreamInterface[] = activity.getAllStreams(),
-  allowFlat = activity.parseOptions?.tss?.enableHeuristicFallbacks ?? true,
-  applied?: { active: readonly RecordingWindow[]; bounds: RecordingWindow }): RunningPaceSupport | null {
+export function prepareRunningPaceSupport(activity: ActivityInterface, speedTiming?: NativeMeasurementTiming, options?: {
+  streams?: readonly StreamInterface[];
+  allowFlat?: boolean;
+  applied?: { active: readonly RecordingWindow[]; bounds: RecordingWindow };
+  readOnly?: boolean;
+}): RunningPaceSupport | null {
+  const streams = options?.streams ?? activity.getAllStreams();
+  const allowFlat = options?.allowFlat ?? activity.parseOptions?.tss?.enableHeuristicFallbacks ?? true;
+  const applied = options?.applied;
   const speed = streams.find(stream => stream.type === DataSpeed.type);
 
   if (!speed) return null;
   const active = applied?.active ?? activeRecordingSegments(activity), bounds = applied?.bounds ?? recordingTimeline(activity);
-  const timing = speedTiming ?? streamMeasurementTiming(activity, speed, active);
+  const inspection = options?.readOnly ? { readOnly: true } : undefined;
+  const timing = speedTiming ?? streamMeasurementTiming(activity, speed, active, 'forward', inspection);
 
   const layers = terrainTypes.map(type => {
     const stream = streams.find(candidate => candidate.type === type);
 
-    return stream ? streamMeasurementTiming(activity, stream, active) : undefined;
+    return stream ? streamMeasurementTiming(activity, stream, active, 'forward', inspection) : undefined;
   });
 
   const intervals: RunningPaceInterval[] = [], usedLayers = new Set<number>();
@@ -151,7 +158,7 @@ export function excludeRunningPaceSupport(support: RunningPaceSupport, additiona
 
 export function runningPaceSupport(activity: ActivityInterface, speedTiming?: NativeMeasurementTiming, streams?: readonly StreamInterface[],
   allowFlat?: boolean, additionalExclusions: readonly RecordingWindow[] = []) {
-  const support = prepareRunningPaceSupport(activity, speedTiming, streams, allowFlat);
+  const support = prepareRunningPaceSupport(activity, speedTiming, { streams, allowFlat });
 
   return support ? excludeRunningPaceSupport(support, additionalExclusions) : null;
 }

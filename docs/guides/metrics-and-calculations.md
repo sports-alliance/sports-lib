@@ -1420,6 +1420,31 @@ const covered = power?.supportedDurationMs;
 const rollingWindows = power?.rolling?.windowCount;
 ```
 
+#### Scoring diagnostics
+
+Request `{ scoring: true }` to inspect the ordinary training-stress evaluation policies without initializing calculated
+normalized power, intensity factor, summary ownership or the score cache. The `scoring.evaluations` object uses the same
+method preference, formula selection, reasons, fallback, imported authority and scores as the normal evaluation getter.
+`source` identifies current evaluation, cached evaluation, imported authority, or a temporarily unavailable evaluation.
+`applied` separately reports the saved score, method, provenance, applicable coverage policy, threshold-estimate status
+and applied scoring duration where those facts are established. An earlier calculated score without a retained estimate
+status reports `historical-unknown`; it does not gain a new estimate or HR-algorithm claim on inspection.
+
+`calibration` indicates availability of independent power, threshold-HR, Banister, running and swimming calibration
+without returning any physiological values. `coveragePolicies` gives the current eligible method rules, including the
+80% computed power and 90% complete-window pace minimums on both applicable active and scoring duration. Reported
+positive normalized power uses its established scalar policy. `null` identifies an ineligible method or an unavailable
+applied basis. `fallbackPreferences` and the evaluation reasons explain requested alternatives served by the automatic
+method. Confirmed running-pace exclusions are clipped to their applicable activity clock; they remain instructions and
+never edit recordings during inspection. Timing and stale flags distinguish current and applied state. All sections
+requested together are detached and deeply read-only, including sport consistency previews.
+
+```ts
+const diagnostic = getCalculationDiagnostics(activity, { scoring: true, timing: true });
+const automatic = diagnostic.scoring?.evaluations.automatic;
+const applied = diagnostic.scoring?.applied;
+```
+
 #### Sport consistency diagnostics
 
 Import `getCalculationDiagnostics` from the package root to inspect optional, experimental sport consistency evidence.

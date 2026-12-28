@@ -269,6 +269,7 @@ import { altitudeSummaryWithin, nativeAltitudeProfile, type NativeAltitudeProfil
 import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, terrainGradeEnabled } from './native-terrain';
 import { createActivityUnitStreams } from './activity-unit-streams';
 import { nativeRunningPaceCandidate, nativeRunningPaceThreshold } from './native-running-pace-score';
+import type { ScoringCalibrationAvailability, ScoringDiagnosticPreparation, ScoringEvaluationSource } from './activity-scoring-diagnostics';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
 import { gradeSummaryRecording, historicalGradeSummaryRecording, nativeAdjustedSpeedFromGrade } from './native-terrain-overlap';
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage, powerBalanceTiming, powerSideStream } from './native-power-balance';
@@ -348,12 +349,26 @@ interface TssCandidate {
   paceEvidence?: { windows: readonly RollingTailWindow[]; inputs: readonly string[] };
 }
 
+interface ScoringInspection {
+  source: ScoringEvaluationSource;
+  prepared?: ScoringDiagnosticPreparation;
+}
+
 // Assigned once when ActivityUtilities is initialized. Event context is passed directly by each call.
 let summarizeEvent: (event: EventInterface) => DataInterface[];
+
+let inspectScore: (activity: ActivityInterface, prepared?: ScoringDiagnosticPreparation) => {
+  evaluations: TrainingStressScoreEvaluations;
+  source: ScoringEvaluationSource;
+  calibration: ScoringCalibrationAvailability;
+  computedPower: boolean;
+  minimumPowerCoveragePercent: number;
+};
 
 export class ActivityUtilities {
   static {
     summarizeEvent = event => ActivityUtilities.summarizeActivities(event.getActivities(), event);
+    inspectScore = (activity, prepared) => ActivityUtilities.inspectTrainingStressScore(activity, prepared);
   }
 
   /** Original import evidence for a metric without an independent usable stream, or for a suppressed alias. */
@@ -1646,22 +1661,27 @@ export class ActivityUtilities {
 
   private static getStreamSamplesByDuration(
     activity: ActivityInterface,
-    streamType: string
+    streamType: string, inspect = false
   ): Array<{ duration: number; value: number }> {
-    if (!activity.hasStreamData(streamType)) {
+    if (!this.hasScoringStream(activity, streamType, inspect)) {
       return [];
     }
 
     return measurementSamplesByDuration(activity, streamType);
   }
 
-  private static resolveNormalizedPower(activity: ActivityInterface, persist = true, power?: PowerIntervals | null): number | null {
+  /** Inspection uses attached original recordings without initializing a display grid. */
+  private static hasScoringStream(activity: ActivityInterface, type: string, inspect: boolean): boolean {
+    return inspect ? activity.getAllStreams().some(stream => stream.type === type) : activity.hasStreamData(type);
+  }
+
+  private static resolveNormalizedPower(activity: ActivityInterface, persist = true, power?: PowerIntervals | null, inspect = false): number | null {
     const existing = this.getFiniteStatValue(activity, DataPowerNormalized.type);
 
     if (existing !== null && (existing > 0 || existing === 0 && this.isCalculatedNormalizedPower(activity))) return existing;
 
-    if (!activity.hasStreamData(DataPower.type)) return null;
-    const analysis = power ?? powerIntervals(activity);
+    if (!this.hasScoringStream(activity, DataPower.type, inspect)) return null;
+    const analysis = power ?? powerIntervals(activity, undefined, undefined, inspect ? { readOnly: true } : undefined);
     const normalization = normalizeIntervals(analysis.timing.intervals, analysis.timerStops), computed = normalization.value;
 
     if (computed === null || !Number.isFinite(computed)) return null;
@@ -1734,7 +1754,7 @@ export class ActivityUtilities {
     return nativeRunningPaceThreshold(activity);
   }
 
-  private static resolveSwimSpeed(activity: ActivityInterface, nativeAverage?: number | null): number | null {
+  private static resolveSwimSpeed(activity: ActivityInterface, nativeAverage?: number | null, inspect = false): number | null {
     const averageSpeed = this.toPositiveFiniteNumber(this.getFiniteStatValue(activity, DataSpeedAvg.type));
 
     if (averageSpeed !== null && !isGeneratedStat(activity, DataSpeedAvg.type)) return averageSpeed;
@@ -1746,7 +1766,8 @@ export class ActivityUtilities {
 
     if (averageSpeed !== null) return averageSpeed;
 
-    const speedSamples = this.getStreamSamplesByDuration(activity, DataSpeed.type);
+    const speedSamples = this.getStreamSamplesByDuration(activity, DataSpeed.type, inspect);
+
     if (!speedSamples.length) {
       return null;
     }
@@ -1791,20 +1812,23 @@ export class ActivityUtilities {
     return { result, reason: result === null ? 'calculation-unavailable' : null };
   }
 
+  private static usesComputedNormalizedPower(activity: ActivityInterface): boolean {
+    return this.toPositiveFiniteNumber(this.getFiniteStatValue(activity, DataPowerNormalized.type)) === null || this.isCalculatedNormalizedPower(activity);
+  }
+
   private static calculatePowerTss(activity: ActivityInterface,
-    ftp = this.resolveFunctionalThresholdPower(activity), persist = true, power?: PowerIntervals | null): TssCandidate & { estimated?: boolean } {
+    ftp = this.resolveFunctionalThresholdPower(activity), persist = true, power?: PowerIntervals | null, inspect = false): TssCandidate & { estimated?: boolean } {
     if (ftp === null) {
       return { result: null, reason: 'missing-power-inputs' };
     }
 
-    const computed = this.toPositiveFiniteNumber(this.getFiniteStatValue(activity, DataPowerNormalized.type)) === null
-      || this.isCalculatedNormalizedPower(activity);
-
-    const analysis = computed ? power ?? (activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null) : null;
-    const normalizedPower = this.resolveNormalizedPower(activity, persist, analysis);
+    const computed = this.usesComputedNormalizedPower(activity);
+    const inspection = inspect ? { readOnly: true } : undefined;
+    const analysis = computed ? power ?? (this.hasScoringStream(activity, DataPower.type, inspect) ? powerIntervals(activity, undefined, undefined, inspection) : null) : null;
+    const normalizedPower = this.resolveNormalizedPower(activity, persist, analysis, inspect);
 
     if (normalizedPower === null) return { result: null, reason: 'missing-power-inputs' };
-    const supported = computed ? analysis ?? powerIntervals(activity) : null;
+    const supported = computed ? analysis ?? powerIntervals(activity, undefined, undefined, inspection) : null;
     const scoring = supported ? resolvedScoringTiming(activity, supported.timing.activeDurationMs) : { seconds: resolvedScoringDuration(activity) };
 
     if (!(scoring.seconds > 0)) return { result: null, reason: 'missing-power-inputs' };
@@ -1821,12 +1845,12 @@ export class ActivityUtilities {
     })), estimated };
   }
 
-  private static getHrTssSamples(activity: ActivityInterface, heart?: HeartRateRecording | null): Array<{ duration: number; hr: number }> {
+  private static getHrTssSamples(activity: ActivityInterface, heart?: HeartRateRecording | null, inspect = false): Array<{ duration: number; hr: number }> {
     const recording = heart === undefined && nativeHeartRateStream(activity) ? heartRateRecording(activity, false) : heart;
 
     if (recording?.native) return heartRateScoringSamples(recording);
 
-    return legacyHeartRateScoringSamples(activity);
+    return legacyHeartRateScoringSamples(activity, inspect);
   }
 
   private static calculateHrTss(activity: ActivityInterface, durationSeconds: number,
@@ -1855,18 +1879,18 @@ export class ActivityUtilities {
   }
 
   private static calculatePaceTss(activity: ActivityInterface,
-    functionalThresholdPace = this.resolveFunctionalThresholdPace(activity), speedTiming?: NativeMeasurementTiming): TssCandidate {
+    functionalThresholdPace = this.resolveFunctionalThresholdPace(activity), speedTiming?: NativeMeasurementTiming, inspect = false): TssCandidate {
     if (functionalThresholdPace === null) return { result: null, reason: 'missing-pace-inputs' };
 
-    return nativeRunningPaceCandidate(activity, functionalThresholdPace, speedTiming);
+    return nativeRunningPaceCandidate(activity, functionalThresholdPace, speedTiming, inspect);
   }
 
-  private static calculateSwimPaceTss(activity: ActivityInterface, thresholdSwimSpeed: number | null, nativeAverage?: number | null, durationSeconds?: number): TssCandidate {
+  private static calculateSwimPaceTss(activity: ActivityInterface, thresholdSwimSpeed: number | null, nativeAverage?: number | null, durationSeconds?: number, inspect = false): TssCandidate {
     if (thresholdSwimSpeed === null) {
       return { result: null, reason: 'missing-swim-threshold' };
     }
 
-    const swimSpeed = this.resolveSwimSpeed(activity, nativeAverage);
+    const swimSpeed = this.resolveSwimSpeed(activity, nativeAverage, inspect);
     durationSeconds ??= resolvedScoringDuration(activity);
 
     if (swimSpeed === null || !(durationSeconds > 0)) {
@@ -1936,49 +1960,8 @@ export class ActivityUtilities {
     return evaluations;
   }
 
-  private static evaluateTrainingStressScoreFromCurrentInputs(activity: ActivityInterface, mode: 'generate' | 'refresh' | 'read',
-    calibration?: TrainingStressScoreCalibration, powerIntervalsForActivity?: PowerIntervals | null, heart?: HeartRateRecording | null, nativeSwimAverage?: number | null, support?: { speedTiming?: NativeMeasurementTiming; movement?: Pick<NativeMovementGeneration, 'retainedTypes' | 'rateSupported'> }) {
-    const walking = [
-      ActivityTypes.Walking,
-      ActivityTypes.IndoorWalking,
-      ActivityTypes.NordicWalking,
-      ActivityTypes.SpeedWalking,
-      ActivityTypes.Hiking,
-      ActivityTypes.Trekking
-    ].includes(activity.type);
-
-    const imported = this.importedTrainingStressScoreEvaluations(activity);
-
-    if (imported) {
-      if (!calibration) {
-        recordScoringEvaluation(activity, undefined, mode === 'generate' ? null : undefined);
-        trainingStressScoreEvaluations.set(activity, imported);
-      }
-
-      return { evaluations: imported, paceEvidence: undefined };
-    }
-
-    if (mode === 'refresh') {
-      const invalidated = this.invalidateCalculatedPower(activity);
-      // These remain useful activity statistics even when this sport or its
-      // calibration is ineligible for power TSS. Refresh only removed outputs.
-      const pending = pendingRecordingChanges(activity);
-
-      const refreshNp = invalidated.normalizedPower || pending.has(DataPowerNormalized.type) && !activity.getStat(DataPowerNormalized.type);
-      const refreshIf = invalidated.intensityFactor || pending.has(DataPowerIntensityFactor.type) && !activity.getStat(DataPowerIntensityFactor.type);
-
-      if ((refreshNp || refreshIf) && activity.hasStreamData(DataPower.type)) powerIntervalsForActivity ??= powerIntervals(activity);
-
-      if (refreshNp) this.resolveNormalizedPower(activity, true, powerIntervalsForActivity);
-
-      if (refreshIf) {
-        const factor = this.calculatePowerIntensityFactor(activity, powerIntervalsForActivity);
-
-        if (factor) addGeneratedStat(activity, factor);
-      }
-    }
-    const eligible = supportsCalculatedTrainingStressScore(activity.type);
-    const swimming = ActivityTypesHelper.getActivityGroupForActivityType(activity.type) === ActivityTypeGroups.SwimmingGroup;
+  /** Resolve the independent HR tuple and the available threshold fallback together. */
+  private static resolveHrScoringCalibration(activity: ActivityInterface, eligible: boolean, calibration?: TrainingStressScoreCalibration) {
     const fileCalibration = fileHeartRateCalibration.get(activity);
     const overrides = activity.parseOptions?.tss?.overrides;
     const calibrationKeys = ['maxHeartRate', 'restingHeartRate', 'lactateThresholdHR'] as const;
@@ -2012,16 +1995,69 @@ export class ActivityUtilities {
       ? calibration : undefined);
     const hasHrCalibration = !!banister || thresholdHR !== null;
     if (hasHrCalibration) hrReason = null;
-    const hrSamples = hasHrCalibration ? this.getHrTssSamples(activity, heart) : [];
+
+    return { hrReason, hasHrCalibration, fileBanister, thresholdHR, requestedAlgorithm, banister };
+  }
+
+  private static evaluateTrainingStressScoreFromCurrentInputs(activity: ActivityInterface, mode: 'generate' | 'refresh' | 'read' | 'inspect',
+    calibration?: TrainingStressScoreCalibration, powerIntervalsForActivity?: PowerIntervals | null, heart?: HeartRateRecording | null, nativeSwimAverage?: number | null, support?: { speedTiming?: NativeMeasurementTiming; movement?: Pick<NativeMovementGeneration, 'retainedTypes' | 'rateSupported'> }) {
+    const inspect = mode === 'inspect', publish = !inspect && !calibration;
+
+    const walking = [
+      ActivityTypes.Walking,
+      ActivityTypes.IndoorWalking,
+      ActivityTypes.NordicWalking,
+      ActivityTypes.SpeedWalking,
+      ActivityTypes.Hiking,
+      ActivityTypes.Trekking
+    ].includes(activity.type);
+
+    const imported = this.importedTrainingStressScoreEvaluations(activity);
+
+    if (imported) {
+      if (publish) {
+        recordScoringEvaluation(activity, undefined, mode === 'generate' ? null : undefined);
+        trainingStressScoreEvaluations.set(activity, imported);
+      }
+
+      return { evaluations: imported, paceEvidence: undefined };
+    }
+
+    if (mode === 'refresh') {
+      const invalidated = this.invalidateCalculatedPower(activity);
+      // These remain useful activity statistics even when this sport or its
+      // calibration is ineligible for power TSS. Refresh only removed outputs.
+      const pending = pendingRecordingChanges(activity);
+
+      const refreshNp = invalidated.normalizedPower || pending.has(DataPowerNormalized.type) && !activity.getStat(DataPowerNormalized.type);
+      const refreshIf = invalidated.intensityFactor || pending.has(DataPowerIntensityFactor.type) && !activity.getStat(DataPowerIntensityFactor.type);
+
+      if ((refreshNp || refreshIf) && activity.hasStreamData(DataPower.type)) powerIntervalsForActivity ??= powerIntervals(activity);
+
+      if (refreshNp) this.resolveNormalizedPower(activity, true, powerIntervalsForActivity);
+
+      if (refreshIf) {
+        const factor = this.calculatePowerIntensityFactor(activity, powerIntervalsForActivity);
+
+        if (factor) addGeneratedStat(activity, factor);
+      }
+    }
+
+    const eligible = supportsCalculatedTrainingStressScore(activity.type);
+    const swimming = ActivityTypesHelper.getActivityGroupForActivityType(activity.type) === ActivityTypeGroups.SwimmingGroup;
+    const hrCalibration = this.resolveHrScoringCalibration(activity, eligible, calibration);
+    const { hasHrCalibration, fileBanister, thresholdHR, requestedAlgorithm, banister } = hrCalibration;
+    let hrReason: TrainingStressScoreReason | null = hrCalibration.hrReason;
+    const hrSamples = hasHrCalibration ? this.getHrTssSamples(activity, heart, inspect) : [];
 
     if (!hrReason && !hrSamples.length) hrReason = 'missing-hr-samples';
 
-    const persistNormalizedPower = mode !== 'read' || !calibration && !activity.getStat(DataPowerNormalized.type);
+    const persistNormalizedPower = !inspect && (mode !== 'read' || !calibration && !activity.getStat(DataPowerNormalized.type));
 
-    const retainedMethod = !calibration && eligible ? detachedTrainingStressMethod(activity, support?.movement) : undefined;
+    const retainedMethod = !calibration && eligible ? detachedTrainingStressMethod(activity, support?.movement, inspect) : undefined;
 
     const powerCandidate = eligible && !swimming && retainedMethod !== TrainingStressScoreMethod.POWER ? this.calculatePowerTss(activity,
-      this.resolveFunctionalThresholdPower(activity) ?? calibration?.functionalThresholdPower ?? null, persistNormalizedPower, powerIntervalsForActivity) : null;
+      this.resolveFunctionalThresholdPower(activity) ?? calibration?.functionalThresholdPower ?? null, persistNormalizedPower, powerIntervalsForActivity, inspect) : null;
 
     const retained: TssCalculationResult | undefined = retainedMethod ? { calculationMethod: retainedMethod, trainingStressScore: activity.getStat<number>(DataTrainingStressScore.type)!.getValue() } : undefined;
     const power = !swimming && retained?.calculationMethod === TrainingStressScoreMethod.POWER ? retained : powerCandidate?.result ?? null;
@@ -2055,8 +2091,8 @@ export class ActivityUtilities {
       ? this.resolveThresholdSwimSpeed(activity) ?? calibration?.thresholdSwimSpeed ?? null : null;
 
     const paceCandidate = needsPace && retainedMethod !== TrainingStressScoreMethod.PACE ? swimming
-      ? this.calculateSwimPaceTss(activity, swimThreshold, nativeSwimAverage, scoringTiming().seconds) : running ? this.calculatePaceTss(activity,
-        this.resolveFunctionalThresholdPace(activity) ?? calibration?.thresholdRunningSpeed ?? null, support?.speedTiming) : null : null;
+      ? this.calculateSwimPaceTss(activity, swimThreshold, nativeSwimAverage, scoringTiming().seconds, inspect) : running ? this.calculatePaceTss(activity,
+        this.resolveFunctionalThresholdPace(activity) ?? calibration?.thresholdRunningSpeed ?? null, support?.speedTiming, inspect) : null : null;
 
     const pace = running && retained?.calculationMethod === TrainingStressScoreMethod.PACE ? retained : paceCandidate?.result ?? null;
     const metCandidate = eligible ? this.calculateMetTss(activity, scoringTiming().seconds, calibration?.bodyMassKg) : null;
@@ -2121,12 +2157,12 @@ export class ActivityUtilities {
       automatic: resolve('AUTOMATIC'), hr: resolve('HR'), met: resolve('MET'), swimPace: resolve('SWIM_PACE'),
       runningPace: resolve('RUNNING_PACE') };
 
-    if (!calibration && automatic !== retained && automatic?.calculationMethod === TrainingStressScoreMethod.POWER) {
-      if (mode !== 'read') this.persistCalibratedFunctionalThresholdPower(activity);
-      this.updatePowerOutputsFromPowerTss(activity, automatic, mode === 'read');
-    }
+    if (publish) {
+      if (automatic !== retained && automatic?.calculationMethod === TrainingStressScoreMethod.POWER) {
+        if (mode !== 'read') this.persistCalibratedFunctionalThresholdPower(activity);
+        this.updatePowerOutputsFromPowerTss(activity, automatic, mode === 'read');
+      }
 
-    if (!calibration) {
       recordPacePolicy(activity);
       const duration = scoringTiming();
 
@@ -2172,14 +2208,21 @@ export class ActivityUtilities {
    * per-activity FTP estimates and JSON-restored FTP stats are not calibration. */
   public static getTrainingStressScoreEvaluations(activity: ActivityInterface): TrainingStressScoreEvaluations {
     const utilities = this ?? ActivityUtilities;
+
+    return utilities.readTrainingStressScoreEvaluations(activity);
+  }
+
+  /** A diagnostic follows the same cache and pending-state decisions without publication. */
+  private static readTrainingStressScoreEvaluations(activity: ActivityInterface, inspection?: ScoringInspection): TrainingStressScoreEvaluations {
     const cached = trainingStressScoreEvaluations.get(activity);
     const editing = isActivityEditPending(activity);
-    const imported = utilities.importedTrainingStressScoreEvaluations(activity, cached);
+    const imported = this.importedTrainingStressScoreEvaluations(activity, cached);
 
     if (imported) {
       // Current imported authority supplies this view without retiring a prior
       // evaluation. Actual summary and input edits govern its lifetime.
-      if (!editing && imported !== cached && (!cached || cached.automatic.provenance === 'imported')) {
+      if (inspection) inspection.source = 'imported';
+      else if (!editing && imported !== cached && (!cached || cached.automatic.provenance === 'imported')) {
         recordScoringEvaluation(activity);
         trainingStressScoreEvaluations.set(activity, imported);
       }
@@ -2187,17 +2230,55 @@ export class ActivityUtilities {
       return imported;
     }
 
-    if (cached && cached.automatic.provenance !== 'imported' && (editing || !pendingPacePolicy(activity)))
-      return (!editing ? utilities.pendingTimerEvaluation(activity) : undefined) ?? cached;
+    if (cached && cached.automatic.provenance !== 'imported' && (editing || !pendingPacePolicy(activity))) {
+      const pending = !editing ? this.pendingTimerEvaluation(activity) : undefined;
 
-    if (editing || hasStaleCalculations(activity)) return utilities.unavailableTrainingStressScoreEvaluations(activity);
+      if (inspection) inspection.source = pending ? 'unavailable' : 'cached';
+
+      return pending ?? cached;
+    }
+
+    if (editing || hasStaleCalculations(activity)) {
+      if (inspection) inspection.source = 'unavailable';
+
+      return this.unavailableTrainingStressScoreEvaluations(activity);
+    }
+
+    if (inspection) {
+      inspection.source = 'current';
+
+      return this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'inspect', undefined, inspection.prepared?.power, undefined, undefined, inspection.prepared).evaluations;
+    }
 
     // A first evaluation may populate missing power outputs. The shared
     // evaluator keeps every retained statistic and never refreshes it here.
-    const { evaluations } = utilities.evaluateTrainingStressScoreFromCurrentInputs(activity, 'read');
+    const { evaluations } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'read');
     recordTimerEvaluationSupport(activity);
 
     return evaluations;
+  }
+
+  private static inspectTrainingStressScore(activity: ActivityInterface, prepared?: ScoringDiagnosticPreparation) {
+    const inspection: ScoringInspection = { source: 'unavailable', prepared };
+    const evaluations = this.readTrainingStressScoreEvaluations(activity, inspection);
+    const eligible = supportsCalculatedTrainingStressScore(activity.type);
+    const swimming = ActivityTypesHelper.getActivityGroupForActivityType(activity.type) === ActivityTypeGroups.SwimmingGroup;
+    const power = eligible && !swimming, running = eligible && this.supportsPaceTss(activity), swim = eligible && swimming;
+    const hr = this.resolveHrScoringCalibration(activity, eligible);
+
+    const calibration: ScoringCalibrationAvailability = {
+      powerThreshold: power ? this.resolveFunctionalThresholdPower(activity) !== null : null,
+      thresholdHeartRate: eligible ? hr.thresholdHR !== null : null,
+      banisterHeartRate: eligible ? !!hr.banister : null,
+      heartRateReason: eligible ? hr.hrReason : null,
+      runningThreshold: running ? this.resolveFunctionalThresholdPace(activity) !== null : null,
+      swimThreshold: swim ? this.resolveThresholdSwimSpeed(activity) !== null : null,
+      metBodyMass: eligible ? this.toPositiveFiniteNumber(this.getFiniteStatValue(activity, DataWeight.type)) !== null : null,
+      metThresholdOverride: eligible ? this.getTssOverrideValue(activity, 'thresholdMet') !== null : null
+    };
+
+    return { evaluations, source: inspection.source, calibration, computedPower: power && this.usesComputedNormalizedPower(activity),
+      minimumPowerCoveragePercent: this.MINIMUM_COMPUTED_POWER_TSS_COVERAGE_PERCENT };
   }
 
   /** Evaluate independent consumer calibration without changing recorded statistics,
@@ -3728,4 +3809,9 @@ export class ActivityUtilities {
 /** Event regeneration resolves retained observation evidence in its own event. */
 export function getEventSummaryStats(event: EventInterface): DataInterface[] {
   return summarizeEvent(event);
+}
+
+/** Internal read-only policy inspection used only by optional diagnostics. */
+export function inspectTrainingStressScore(activity: ActivityInterface, prepared?: ScoringDiagnosticPreparation): ReturnType<typeof inspectScore> {
+  return inspectScore(activity, prepared);
 }

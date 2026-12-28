@@ -33,6 +33,9 @@ import { prepareRunningPaceSupport } from './native-running-pace';
 import { supportsRunningPaceTrainingStressScore } from './tss/tss-eligibility';
 import type { TrainingStressScoreReason } from './tss/tss-evaluation';
 import { activityTimingDiagnostics, diagnosticPaceRolling, type ActivityTimingDiagnostics, type DiagnosticRollingTiming } from './activity-timing-diagnostics';
+import { activityScoringDiagnostics, type ActivityScoringDiagnostics, type ScoringDiagnosticPreparation } from './activity-scoring-diagnostics';
+
+export type { ActivityScoringDiagnostics, AppliedScoreDiagnostics, DiagnosticScoreEvaluation, DiagnosticScoreEvaluations, ScoringCalibrationAvailability, ScoringCoveragePolicies, ScoringEvaluationSource } from './activity-scoring-diagnostics';
 
 export type { ActivityTimingDiagnostics, AggregationTimingDiagnostics, DiagnosticRollingTiming, DiagnosticTimingDenominator, DiagnosticTimingIssue, DiagnosticTimingRange, StreamTimingDiagnostics } from './activity-timing-diagnostics';
 
@@ -59,6 +62,8 @@ const defaults: Readonly<SportConsistencySettings> = Object.freeze({ minimumSpee
 export interface CalculationDiagnosticsOptions {
   /** Inspect current and applied timing support, coverage and clock evidence. */
   timing?: boolean;
+  /** Inspect score provenance, input eligibility and the ordinary calculation alternatives without publication. */
+  scoring?: boolean;
   /** Enable the sport diagnostic with defaults or experimental overrides. Omission or false disables it. */
   sportConsistency?: boolean | Partial<SportConsistencySettings>;
   /** Independent running threshold speed in m/s, used after applicable file calibration. It is not stored or returned. */
@@ -122,6 +127,7 @@ export interface CalculationDiagnostics {
   version: 1;
   /** Read-only timing evidence, present only when requested. */
   readonly timing?: ActivityTimingDiagnostics;
+  readonly scoring?: ActivityScoringDiagnostics;
   /** Present only when requested. An empty candidate list means no qualifying interval was found in the available evidence. */
   sportConsistency?: { settings: SportConsistencySettings; candidates: SportConsistencyCandidate[] };
 }
@@ -276,7 +282,7 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
   if (isActivityEditPending(activity) || hasPendingTimerSupport(activity)) return () => ({ score: imported ?? null, method: imported !== undefined ? 'IMPORTED' : null,
     reason: imported !== undefined ? 'imported-score' : 'calculation-unavailable', coverage: null });
 
-  const support = prepareRunningPaceSupport(activity, speed);
+  const support = prepareRunningPaceSupport(activity, speed, { readOnly: true });
 
   if (retainsDetachedPaceScore(activity, support)) {
     const pending = pendingPacePolicy(activity) || pendingPaceCalibration(activity);
@@ -311,14 +317,17 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
  * @category Analytics
  */
 export function getCalculationDiagnostics(activity: ActivityInterface, options: CalculationDiagnosticsOptions = {}): CalculationDiagnostics {
-  const timings = options.timing && options.sportConsistency ? new Map<string, NativeMeasurementTiming>() : undefined;
+  const timings = options.sportConsistency && (options.timing || options.scoring) ? new Map<string, NativeMeasurementTiming>() : undefined;
   let paceRolling: DiagnosticRollingTiming | undefined;
-  const observeRolling: ObservePaceRolling | undefined = timings ? (rolling, coverage) => { paceRolling = diagnosticPaceRolling(rolling, coverage); } : undefined;
+  const observeRolling: ObservePaceRolling | undefined = options.timing && timings ? (rolling, coverage) => { paceRolling = diagnosticPaceRolling(rolling, coverage); } : undefined;
   const result = options.sportConsistency ? sportConsistencyDiagnostics(activity, options.sportConsistency, options.thresholdRunningSpeed, timings, observeRolling) : { version: 1 as const };
 
-  if (!options.timing) return result;
+  if (!options.timing && !options.scoring) return result;
 
-  return freezeSnapshot({ ...result, timing: activityTimingDiagnostics(activity, timings, paceRolling) });
+  const prepared: ScoringDiagnosticPreparation | undefined = options.scoring && (options.timing || options.sportConsistency) ? { speedTiming: timings?.get(DataSpeed.type) } : undefined;
+
+  return freezeSnapshot({ ...result, ...(options.timing && { timing: activityTimingDiagnostics(activity, timings, paceRolling, prepared) }),
+    ...(options.scoring && { scoring: activityScoringDiagnostics(activity, prepared) }) });
 }
 
 /** All properties are newly constructed diagnostic snapshots. */
@@ -352,7 +361,7 @@ function sportConsistencyDiagnostics(activity: ActivityInterface, sportConsisten
   for (const type of [DataSpeed.type, DataCadence.type, DataHeartRate.type, DataAltitude.type, DataPower.type]) {
     const stream = streams.find(item => item.type === type);
 
-    if (stream) timings.set(type, streamMeasurementTiming(activity, stream, active, 'forward', { captureBreaks: true }));
+    if (stream) timings.set(type, streamMeasurementTiming(activity, stream, active, 'forward', { captureBreaks: true, readOnly: true }));
   }
 
   const speed = timings.get(DataSpeed.type);

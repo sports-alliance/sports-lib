@@ -1,6 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
-import { counterMovementSource, isGeneratedActivityStream, ownsGeographicOutput, retainsMovementOutput } from '../../activities/activity-editing';
+import { isGeneratedActivityStream } from '../../activities/activity-calculation-state';
+import { counterMovementSource, ownsGeographicOutput, retainsMovementOutput } from '../../activities/activity-movement-ownership';
 import { GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy } from '../../activities/geographic-policy';
 import { DataDistance } from '../../data/data.distance';
 import { DataGNSSDistance } from '../../data/data.gnss-distance';

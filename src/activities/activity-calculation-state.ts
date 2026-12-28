@@ -73,6 +73,11 @@ export function hasPendingRecordingChange(activity: ActivityInterface, type: str
   return states.get(activity)?.changed.has(type) ?? false;
 }
 
+/** Whether the current attached stream is owned by library generation. */
+export function isGeneratedActivityStream(activity: ActivityInterface, type: string): boolean {
+  return states.get(activity)?.generatedStreams.has(type) ?? false;
+}
+
 /** Lazily establish the one owner when a calculation or edit requires it. */
 export function ensureActivityState(activity: ActivityInterface): ActivityState {
   let value = states.get(activity);

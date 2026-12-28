@@ -4,7 +4,8 @@ import { awaitsUnitConversion, competingUnitParents, historicalHorizontalUnitRep
 import { Stream, type StreamJSONInterface } from '../streams/stream';
 import { streamUnitConversionParent } from '../streams/recording-edits';
 import { isInternalStream, hasNativeRecording } from '../streams/stream-views';
-import { isGeneratedActivityStream, type ActivityCalculationStateJSON } from './activity-editing';
+import { type ActivityCalculationStateJSON } from './activity-editing';
+import { isGeneratedActivityStream } from './activity-calculation-state';
 import { affectedStreamAndStatTypes } from './activity-edit-dependencies';
 import { requireJSONArray, requireJSONIndex, requireJSONRecord } from '../streams/recording-json';
 import { getStreamSelectionOutputTypes } from '../streams/stream.selection';

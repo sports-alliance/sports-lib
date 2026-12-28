@@ -19,7 +19,9 @@ import type { MovementCrop, RecordingWindow } from '../../streams/recording-tran
 import { hasLengthDistance, legacyMovementOriginalAvailable, nativeMovementInputs, nativeMovementSources } from './native-movement-source';
 import { coordinateRecording, nativeMovementRecording, nativeMovementStream, resolvedMovementSamples, withinSource, type CoordinateRecording, type NativeMovementStream } from './native-movement-clock';
 import { cumulativeSteps, geographicMovement, selectedGeometry, distanceWithinSteps, nativeDistanceWithin, type CounterSteps, type GeographicMovement, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
-import { isGeneratedActivityStream, ownsGeographicOutput, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput, movementSupportChanged, refreshesGeneratedSummaries, retireGeneratedMovementOutputs } from '../../activities/activity-editing';
+import { movementSupportChanged, refreshesGeneratedSummaries, retireGeneratedMovementOutputs } from '../../activities/activity-editing';
+import { isGeneratedActivityStream } from '../../activities/activity-calculation-state';
+import { ownsGeographicOutput, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput } from '../../activities/activity-movement-ownership';
 import { GEOGRAPHIC_DISTANCE_SOURCE, GEOGRAPHIC_SPEED_SOURCE, GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy, geographicStreamSource } from '../../activities/geographic-policy';
 import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { sameGeographicPosition } from './geographic-smoothing';

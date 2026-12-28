@@ -1,4 +1,6 @@
-import { recordIndependentMovementSources, recordPaceSelectionOmissions, recordStrokeRateSelectionOmissions, recordPowerBalanceSelectionOmission, withCalculationPreparation } from '../activities/activity-editing';
+import { recordStrokeRateSelectionOmissions, recordPowerBalanceSelectionOmission, withCalculationPreparation } from '../activities/activity-editing';
+import { recordIndependentMovementSources } from '../activities/activity-movement-ownership';
+import { recordPaceSelectionOmissions } from '../activities/activity-rolling-evidence';
 import { ActivityParsingOptions } from '../activities/activity-parsing-options';
 import { ActivityInterface } from '../activities/activity.interface';
 import { DynamicDataLoader } from '../data/data.store';

@@ -1,4 +1,4 @@
-import { canHydrateSummaryOnlySpeed } from '../../activities/activity-editing';
+import { canHydrateSummaryOnlySpeed } from '../../activities/activity-movement-ownership';
 import { dependentMovementStream, retireGeneratedSummaryDependents } from '../../activities/activity-movement-families';
 import { DataDistance } from '../../data/data.distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';

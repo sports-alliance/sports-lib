@@ -1,5 +1,5 @@
 import { millisecondsFromSeconds, secondsFromMilliseconds, shiftRecordingTime } from '../../../../streams/recording-clock';
-import { recordSummaryOnlySpeedSource } from '../../../../activities/activity-editing';
+import { recordSummaryOnlySpeedSource } from '../../../../activities/activity-movement-ownership';
 import { recordingRowBounds, setRecordingTimeline, setRowRecordingBounds } from '../../../../activities/activity-recording-timeline';
 import { compareXMLPointTime, parseXMLPointTime, type XMLPointTime } from '../xml-native-records';
 import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.error';

@@ -1,10 +1,10 @@
 import { appliedDateWindow, copyAppliedDateWindow, forgetAppliedRowBounds, pendingRowRecordingBounds, recordAppliedRowBounds, recordingRowBounds, recordingTimeline, restoreAppliedDateWindow, settleRowDateBounds, type AppliedRecordingWindow } from './activity-recording-timeline';
 import type { LapInterface } from '../laps/lap.interface';
-import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation, type CounterMovementSource } from '../events/utilities/native-counter-association';
+import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation } from '../events/utilities/native-counter-association';
 import { millisecondsFromSeconds, shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
 import type { ActivityInterface } from './activity.interface';
-import { readActivityState, ensureActivityState, snapshotActivityState, type ActivityState, type AppliedTimerClock, type ImportedHeartRateBoundary, type OmittedBalanceInput, type PendingScoreAttachment } from './activity-calculation-state';
+import { readActivityState, ensureActivityState, snapshotActivityState, isGeneratedActivityStream, type ActivityState, type AppliedTimerClock, type ImportedHeartRateBoundary, type OmittedBalanceInput, type PendingScoreAttachment } from './activity-calculation-state';
 import { Stream, type StreamJSONInterface } from '../streams/stream';
 import type { EventInterface } from '../events/event.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
@@ -16,13 +16,13 @@ import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { powerIntervals, type PowerIntervals } from '../events/utilities/power-intervals';
 import { rollingTailStopsChanged, rollingTimerStopsChanged, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { hasUnresolvedPaceInputs, prepareRunningPaceSupport, runningPaceSupport, runningPaceInputTypes, type RunningPaceSupport } from '../events/utilities/native-running-pace';
-import { createRollingEvidence, ownsRollingStat, readRollingEvidence, rollingTailsToJSON, verifyPaceRollingBounds, verifyPaceRollingSupport, verifyPowerRollingTails, type RollingMetric, type RollingTailEvidence } from './activity-rolling-evidence';
+import { currentRollingEvidence, currentPowerRollingTails, recordRollingTails, rememberPaceOmissions, omittedPaceInputs, missingPaceInputs, clearRollingTails, retireObsoleteRollingTails, ownsRollingStat, rollingTailsToJSON, verifyPaceRollingBounds, verifyPaceRollingSupport, verifyPowerRollingTails } from './activity-rolling-evidence';
 import { awaitsUnitConversion, replayUnitFromParent, unitConversionParent } from '../events/utilities/activity-unit-streams';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
 import { hasNativeRecording, isInternalStream, isNativeStream } from '../streams/stream-views';
 import type { GeographicSmoothing } from './activity-parsing-options';
-import { GEOGRAPHIC_OUTPUT_TYPES, geographicStreamPolicy, validGeographicSmoothing } from './geographic-policy';
+import { geographicStreamPolicy } from './geographic-policy';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
@@ -34,7 +34,7 @@ import { DataGradeSmooth } from '../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataMovingTime } from '../data/data.moving-time';
 import { DataPause } from '../data/data.pause';
-import { currentLapMovingSummary, lapMovingMethod, lapMovingSummary, type LapMovingSummary } from '../events/utilities/lap-moving-time';
+import { currentLapMovingSummary, lapMovingMethod, type LapMovingSummary } from '../events/utilities/lap-moving-time';
 import { DataSpeed } from '../data/data.speed';
 import { DataActiveLap } from '../data/data-active-lap';
 import { DataStrokeRateAvg } from '../data/data.stroke-rate-avg';
@@ -51,7 +51,7 @@ import { activeObservation } from '../events/utilities/native-measurement-suppor
 import { altitudeSummaryTargets, detachedNativeSummaries, gradeSummarySourceChanged, hasGeneratedGradeSummary, hasGeneratedAltitudeSummary, hasExposedOmittedStrokeRateFields, hasUnresolvedStrokeRateSummary, isOrdinaryObservationSummarySource, nativePointSummaryDependencies, nativeSummarySourceName, needsAltitudeProfile, recordSelectedStrokeRateFields, transformOmittedStrokeRateSupport, requireSelectedStrokeRateFields, requireCompetingStrokeRateSource } from '../events/utilities/stream-summary-policies';
 import { altitudeSummarySourceInputs, missingAltitudeSummarySource, type AltitudeSummarySource } from '../events/utilities/native-altitude';
 import { dependentMovementStream, isGradeAdjustedOutput, movementFamilies, movementFamilyOfStream, movementFamilyOfSummary, movementSummaryFields } from './activity-movement-families';
-import { counterMovementForWire, counterMovementSourceOf, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementConversion, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, type MovementBeforeEdit } from './activity-movement-ownership';
+import { counterMovementForWire, declaredIndependentInputs, editedMovementOwnership, generatedMovementFamilies, generatedMovementOutputs, geographicFamilies, gradeAdjustedInputsChanged, hasRecordingDerivedAdjustment, independentMovementConversion, independentMovementInputs, movementSourceDecisions, ownsMovementSource, reconcileMovementOwnership, movingTimeSource, independentLapMoving, transferredGeneratedMovementFamilies, transferredMovementOwnership, assignMovementSource, selectedGeographicPolicy, appliedGeographicPolicy, restoreGeographicSources, retainsMovementOutput, currentGradeAdjustmentSource, recordIndependentMovementSources, attachedLapMovingDecision, type GeographicCalculation, type CroppedMovementDecision, type MovementBeforeEdit } from './activity-movement-ownership';
 import { trainingStressScoreEvaluations, fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibration } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
 import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
@@ -152,50 +152,12 @@ export function pendingPaceCalibration(activity: ActivityInterface): boolean {
   return previous != null && previous !== nativeRunningPaceThreshold(activity);
 }
 
-const rollingTailFields = { power: 'powerRollingTails', pace: 'paceRollingTails' } as const;
-
 /** Pace policy can also determine whether the automatic score falls back to MET. */
 function pacePolicyScorePresent(activity: ActivityInterface): boolean {
   const method = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
 
   return supportsRunningPaceTrainingStressScore(activity.type) && calculatedScorePresent(activity) &&
     (method === TrainingStressScoreMethod.PACE || method === TrainingStressScoreMethod.MET);
-}
-
-function currentRollingEvidence(activity: ActivityInterface, metric: RollingMetric, owner = readActivityState(activity)): RollingTailEvidence | undefined {
-  return readRollingEvidence(activity, metric, owner?.[rollingTailFields[metric]]);
-}
-
-/** Known terminal-window evidence for the current generated normalized power. */
-export function currentPowerRollingTails(activity: ActivityInterface): readonly RollingTailWindow[] | undefined {
-  return currentRollingEvidence(activity, 'power')?.windows;
-}
-
-/** A computed rolling result owns its actual eligible terminal windows and
- * the pace inputs supporting them. Independent replacements retire the evidence. */
-export function recordRollingTails(activity: ActivityInterface, metric: RollingMetric, windows?: readonly RollingTailWindow[], inputs?: readonly string[]): void {
-  const owner = ensureActivityState(activity);
-  owner[rollingTailFields[metric]] = createRollingEvidence(activity, metric, windows, inputs);
-}
-
-function missingPaceInputs(activity: ActivityInterface, inputs: readonly string[]): string[] {
-  const streams = activity.getAllStreams();
-
-  return inputs.filter(type => !streams.some(stream => stream.type === type));
-}
-
-/** Original pace inputs omitted from a selection, independent of the saved
- * Automatic method. Actual recording edits can supply or retire these inputs. */
-export function omittedPaceInputs(activity: ActivityInterface): string[] {
-  const owner = readActivityState(activity), rolling = currentRollingEvidence(activity, 'pace', owner);
-  const inputs = runningPaceInputTypes.filter(type => owner?.paceOmittedInputs?.includes(type) || rolling?.inputs?.includes(type));
-
-  return inputs.length ? missingPaceInputs(activity, inputs) : [];
-}
-
-function rememberPaceOmissions(owner: ActivityState, types: readonly string[]): void {
-  const omitted = runningPaceInputTypes.filter(type => types.includes(type));
-  owner.paceOmittedInputs = omitted.length ? Object.freeze(omitted) : undefined;
 }
 
 /** Read the original pace recordings only when validating retained proof. */
@@ -206,28 +168,6 @@ function paceInputRecordings(activity: ActivityInterface, original: readonly Str
     recordings.push(Stream.fromNativeJSON(source));
 
   return recordings;
-}
-
-/** Remember omitted recording identities even when a higher-priority terrain
- * layer covers them now. Later edits can expose their support again. */
-export function recordPaceSelectionOmissions(activity: ActivityInterface, retained: ReadonlySet<string>, original?: readonly StreamJSONInterface[]): void {
-  const previous = omittedPaceInputs(activity);
-
-  const attached = activity.getAllStreams();
-
-  const present = runningPaceInputTypes.filter(type => attached.some(stream => stream.type === type) ||
-    original?.some(stream => stream.role === undefined && stream.type === type));
-
-  const removed = present.filter(type => {
-    if (retained.has(type)) return false;
-    const source = original?.find(stream => stream.type === type && stream.role === undefined);
-
-    return type === DataSpeed.type || !source || source.data.some(Number.isFinite);
-  });
-
-  if (!removed.length || !present.includes(DataSpeed.type) && !previous.includes(DataSpeed.type)) return;
-
-  rememberPaceOmissions(ensureActivityState(activity), [...previous, ...removed]);
 }
 
 /** Selection records omitted competitors, not copies of their measurements. */
@@ -803,125 +743,6 @@ export function recordAltitudeSummarySource(activity: ActivityInterface, source?
   ensureActivityState(activity).altitudeSummarySource = source;
 }
 
-/** Whether the current attached stream is owned by library generation. */
-export function isGeneratedActivityStream(activity: ActivityInterface, type: string): boolean {
-  return readActivityState(activity)?.generatedStreams.has(type) ?? false;
-}
-
-/** The active generation pass can establish source ownership before its
- * generated stream set is finalized. */
-export function ownsGeographicOutput(activity: ActivityInterface, type: string): boolean {
-  if (ownsMovementSource(readActivityState(activity)?.movement, type) !== 'coordinates') return false;
-
-  const attached = activity.getAllStreams().find(stream => stream.type === type);
-
-  return !attached || isNativeStream(attached) && geographicStreamPolicy(attached.getNativeTimingEvidence()?.sourceId) !== undefined || isGeneratedActivityStream(activity, type);
-}
-
-function assignMovementSource(owner: ActivityState, type: string, source: string): void {
-  const sources = new Map(owner.movement?.sources);
-  sources.set(type, source);
-  owner.movement = { ...owner.movement, sources };
-}
-
-/** Remember a generated counter-derived speed source even when selection
- * retains only one of its dependent unit streams. */
-export function recordCounterSpeedCalculation(activity: ActivityInterface): void {
-  const owner = ensureActivityState(activity);
-  assignMovementSource(owner, DataSpeed.type, DataDistance.type);
-  owner.movement = { ...owner.movement, counter: owner.movement?.counter ?? { kind: 'counter' } };
-}
-
-/** Once assessed, the raw source decision survives timer changes and lifecycle
- * clipping. Only independent source changes permit a new assessment. */
-export function counterMovementSource(activity: ActivityInterface): CounterMovementSource | undefined {
-  return counterMovementSourceOf(readActivityState(activity)?.movement);
-}
-
-export function recordCounterAssessment(activity: ActivityInterface, rejected: boolean, retained?: true): void {
-  const owner = ensureActivityState(activity);
-  assignMovementSource(owner, DataDistance.type, rejected ? 'coordinates' : DataDistance.type);
-  owner.movement = { ...owner.movement, counter: { kind: rejected ? 'geographic' : 'counter', retained } };
-}
-
-/** Deliberate selection retains independent source requirements even when
- * their recording columns are detached. */
-export function recordIndependentMovementSources(activity: ActivityInterface, omitted: readonly string[]): void {
-  const owner = ensureActivityState(activity);
-  const actualInputs = independentMovementInputs(activity.getAllStreams(), owner.generatedStreams);
-
-  for (const type of omitted) if (movementFamilies.includes(type) && !owner.generatedStreams.has(type)) actualInputs.add(type);
-  const independent = declaredIndependentInputs(owner.movement);
-
-  for (const type of actualInputs) independent.add(type);
-
-  owner.movement = reconcileMovementOwnership(owner.movement, { families: generatedMovementFamilies(activity, owner), independent, actualInputs, summaryOnlySpeed: owner.summaryOnlySpeed });
-}
-
-/** An import with no original movement can derive an activity speed from
- * its independent supplied lap summaries across later regenerations. */
-export function recordSummaryOnlySpeedSource(activity: ActivityInterface): void {
-  ensureActivityState(activity).summaryOnlySpeed = true;
-}
-
-export function canHydrateSummaryOnlySpeed(activity: ActivityInterface): boolean {
-  const owner = readActivityState(activity);
-
-  // Selection leaves the source association intact. Actual replacement edits
-  // may restore the lap fallback, even if a separate moving-time result still
-  // needs the preceding source association.
-  return owner?.summaryOnlySpeed === true && (!ownsMovementSource(owner.movement, DataSpeed.type) ||
-    [...owner.changed].some(type => dependentMovementStream(DataSpeed.type, type)));
-}
-
-/** An absent override retains the applied path of an imported or transferred recording. */
-export function selectedGeographicPolicy(activity: ActivityInterface): GeographicSmoothing {
-  const policy = activity.parseOptions?.streams?.smooth?.geographicSmoothing ?? readActivityState(activity)?.movement?.policy ?? 'raw';
-
-  if (!validGeographicSmoothing(policy)) throw new RangeError('Invalid geographic smoothing policy');
-
-  return policy;
-
-}
-
-function appliedGeographicPolicy(activity: ActivityInterface, generated: ReadonlySet<string>): ActivityCalculationStateJSON['geographic'] {
-  let policy: GeographicSmoothing | undefined;
-  const outputs: string[] = [];
-
-  for (const stream of activity.getAllStreams()) {
-    if (!generated.has(stream.type) || !GEOGRAPHIC_OUTPUT_TYPES.includes(stream.type) || !isNativeStream(stream)) continue;
-    const source = geographicStreamPolicy(stream.getNativeTimingEvidence()?.sourceId);
-
-    if (source === undefined) continue;
-
-    if (policy !== undefined && policy !== source) throw new RangeError('Inconsistent generated geographic policy');
-
-    policy = source;
-    outputs.push(stream.type);
-  }
-
-  if (policy !== undefined) return { policy, outputs };
-
-  // Legacy calculated GNSS streams predate geographic path provenance.
-  return generated.has(DataGNSSDistance.type) ? { policy: 'raw', outputs: GEOGRAPHIC_OUTPUT_TYPES.filter(type => generated.has(type)) } : undefined;
-}
-
-/** Read the saved geographic source association without initializing owner state. */
-export function geographicCalculationProvenance(activity: ActivityInterface) {
-  const owner = readActivityState(activity);
-  const policy = owner?.movement?.policy;
-
-  return { policy: policy ?? null, outputs: GEOGRAPHIC_OUTPUT_TYPES.filter(type => ownsGeographicOutput(activity, type)) };
-}
-
-function restoreGeographicSources(owner: ActivityState, applied?: ActivityCalculationStateJSON['geographic']): void {
-  if (!applied) return;
-  const sources = new Map(owner.movement?.sources);
-
-  for (const type of applied.outputs) sources.set(type, 'coordinates');
-  owner.movement = { ...owner.movement, sources, policy: applied.policy };
-}
-
 /** A path change owns only generated geographic outputs and their dependants.
  * Retained summaries without original coordinates cannot be recomputed. */
 export function prepareGeographicCalculation(activity: ActivityInterface): GeographicSmoothing {
@@ -953,15 +774,6 @@ export function prepareGeographicCalculation(activity: ActivityInterface): Geogr
   owner.movement = { ...owner.movement, policy: undefined };
 
   return policy;
-}
-
-export function recordGeographicCalculation(activity: ActivityInterface, policy: GeographicSmoothing, outputs: readonly string[]): void {
-  const owner = ensureActivityState(activity);
-
-  if (!outputs.length && !geographicFamilies(owner.movement).length) return;
-  restoreGeographicSources(owner, { policy, outputs: [...outputs] });
-
-  if (outputs.includes(DataDistance.type) && owner.movement?.counter?.kind === 'counter' && owner.movement.sources?.get(DataSpeed.type) !== DataDistance.type) owner.movement = { ...owner.movement, counter: undefined };
 }
 
 /** Preparation may add derived values but never reports those writes as consumer edits. */
@@ -1090,51 +902,6 @@ function refreshChangedClockTiming(activity: ActivityInterface, change: Recordin
   }
 }
 
-/** Calculation and lifecycle callers use the same current dependency decision. */
-export function retainedMovementOutputs(activity: ActivityInterface, attached?: Pick<ReadonlySet<string>, 'has'>): ReadonlySet<string> {
-  const owner = readActivityState(activity);
-
-  return new Set(owner?.movement?.sources?.size ? movementSourceDecisions(activity, owner, { attached }).families.flatMap(item => item.retain ? [item.family] : []) : []);
-}
-
-export function retainsMovementOutput(activity: ActivityInterface, type: string, attached?: Pick<ReadonlySet<string>, 'has'>): boolean {
-  return retainedMovementOutputs(activity, attached).has(type);
-}
-
-interface CroppedMovementDecision {
-  readonly replaceStreams: ReadonlySet<string>;
-  readonly refreshFamilies: ReadonlySet<string>;
-  readonly retainFamilies: readonly string[];
-}
-
-/** Resolve all detached output families against the usable support selected
- * for this range. A retained calculated interval may be clipped without
- * changing its source association. */
-export function croppedMovementOutputs(activity: ActivityInterface,
-  { replacementSupport, retainedSupport }: { replacementSupport: ReadonlySet<string>; retainedSupport: ReadonlySet<string> }): CroppedMovementDecision | undefined {
-  const owner = readActivityState(activity);
-
-  if (!owner) return undefined;
-  const detached = movementSourceDecisions(activity, owner).families.flatMap(item => item.retain ? [item.family] : []);
-  const replacements = new Set(detached.filter(type => replacementSupport.has(type)));
-  const refreshFamilies = new Set(detached.filter(type => replacements.has(type) || retainedSupport.has(type)));
-  const retainFamilies = detached.filter(type => !refreshFamilies.has(type));
-  const attached = new Set(activity.getAllStreams().map(stream => stream.type));
-
-  if (retainFamilies.includes(DataSpeed.type) && !attached.has(DataSpeed.type)) {
-    // Supported adjusted values can be clipped in their own units. They do
-    // not supply the missing unadjusted speed or its duration summaries.
-    const hasAdjusted = attached.has(DataGradeAdjustedSpeed.type);
-
-    if ([...owner.generatedStreams].some(type => dependentMovementStream(DataSpeed.type, type) && attached.has(type) && !(hasAdjusted && isGradeAdjustedOutput(type))))
-      throw new RangeError('Cropping movement support requires an original native speed source');
-  }
-
-  const replaceStreams = new Set([...owner.generatedStreams].filter(type => !isGradeAdjustedOutput(type) && [...replacements].some(family => dependentMovementStream(family, type))));
-
-  return { replaceStreams, refreshFamilies, retainFamilies };
-}
-
 /** Invalidate exactly the affected generated summaries for a replacement
  * family, respecting other retained movement dependencies. */
 function invalidateMovementSummaries(targets: readonly StatsClassInterface[], { refreshFamilies, retainFamilies }: Pick<CroppedMovementDecision, 'refreshFamilies' | 'retainFamilies'>, separateMovingTime?: ActivityInterface): void {
@@ -1144,34 +911,6 @@ function invalidateMovementSummaries(targets: readonly StatsClassInterface[], { 
   for (const target of targets) for (const type of affected) {
     if (!retainedMovementStat(type, retainFamilies, target === separateMovingTime)) removeGeneratedStat(target, type);
   }
-}
-
-export function hasGeneratedGradeAdjustedOutput(activity: ActivityInterface): boolean {
-  for (const type of readActivityState(activity)?.generatedStreams ?? []) if (isGradeAdjustedOutput(type)) return true;
-
-  return false;
-}
-
-export function currentGradeAdjustmentSource(activity: ActivityInterface): ActivityState['gradeAdjustmentSource'] {
-  const owner = readActivityState(activity);
-
-  return owner?.gradeAdjustmentSource && hasRecordingDerivedAdjustment(activity, owner) ? owner.gradeAdjustmentSource : undefined;
-}
-
-export function recordGradeAdjustmentSource(activity: ActivityInterface, source: NonNullable<ActivityState['gradeAdjustmentSource']>): void {
-  ensureActivityState(activity).gradeAdjustmentSource = source;
-}
-
-/** Decide whether the generated movement can use the current complete lap
- * aggregate. Reads and activity regeneration share this basis. */
-export function attachedLapMovingDecision(activity: ActivityInterface, timer?: number) {
-  const owner = readActivityState(activity);
-  const method = generatedStatOwnership(activity)?.get(DataMovingTime.type)?.method;
-
-  if (!owner || !isGeneratedStat(activity, DataMovingTime.type) || owner.movement?.sources?.has(DataMovingTime.type) || method === 'laps') return;
-  const summary = timer === undefined ? currentLapMovingSummary(activity) : lapMovingSummary(activity, timer);
-
-  return { summary, method, formerlyAttached: method === 'attached-laps' || method === 'recording-laps' };
 }
 
 /** Refresh the current complete aggregate. A mixed aggregate remains
@@ -1869,7 +1608,7 @@ export function prepareLifecycleCalculationState(source: ActivityInterface, tran
           const shift = transform?.shift ?? 0;
           recordRollingTails(target, metric, evidence.windows?.map(tail => ({ start: shiftRecordingTime(tail.start, shift),
             end: shiftRecordingTime(tail.end, shift), scheduledEnd: shiftRecordingTime(tail.scheduledEnd, shift) })), evidence.inputs);
-        } else if (clipped) owner[rollingTailFields[metric]] = undefined;
+        } else if (clipped) clearRollingTails(owner, metric);
       }
     }
 
@@ -1986,7 +1725,7 @@ export function atomicMembershipEdit<T>(
     if (clear && !owner?.depth && activity.getAllStreams().length) {
       if (edit) edit.clearedStreams = true;
       else if (owner) {
-        owner.paceOmittedInputs = undefined;
+        rememberPaceOmissions(owner, []);
         rememberStrokeRateOmissions(activity, undefined);
       }
     }
@@ -2424,8 +2163,7 @@ export function finishActivityCalculation(activity: ActivityInterface, support?:
 
   owner.changed.clear();
 
-  for (const metric of ['power', 'pace'] as const) if (owner[rollingTailFields[metric]] && !currentRollingEvidence(activity, metric, owner))
-    owner[rollingTailFields[metric]] = undefined;
+  retireObsoleteRollingTails(activity, owner);
 
   for (const lap of activity.getLaps()) {
     settleRowDateBounds(activity, lap);
@@ -2470,7 +2208,7 @@ export interface ActivityCalculationStateJSON {
   changed: string[];
   generatedStreams: string[];
   /** Applied geographic policy and its independently generated output families. */
-  geographic?: { policy: GeographicSmoothing; outputs: string[] };
+  geographic?: GeographicCalculation;
   /** Independent counter-source assessment and any dependent speed ownership. */
   counterMovement?: CounterMovementAssociation;
   /** Prior support is retained only when an unsupported direct timer mutation is pending. */

@@ -1,5 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { omittedPaceInputs } from '../../activities/activity-editing';
+import { omittedPaceInputs } from '../../activities/activity-rolling-evidence';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { locatedTimerStops } from '../../activities/active-recording-timeline';
 import { DataSpeed } from '../../data/data.speed';

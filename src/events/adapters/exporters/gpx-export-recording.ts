@@ -1,7 +1,7 @@
 import { shiftRecordingTime } from '../../../streams/recording-clock';
 import type { ActivityInterface } from '../../../activities/activity.interface';
 import { recordingTimeline, DATE_PROJECTION_ROUNDOFF_MS, type ActivityRecordingTimeline } from '../../../activities/activity-recording-timeline';
-import { isGeneratedActivityStream } from '../../../activities/activity-editing';
+import { isGeneratedActivityStream } from '../../../activities/activity-calculation-state';
 import { DataLatitudeDegrees } from '../../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../../data/data.longitude-degrees';
 import { DataAltitude } from '../../../data/data.altitude';

@@ -23,9 +23,10 @@ import { streamMeasurementTiming } from './native-terrain-overlap';
 import { firstOverlappingSegment } from './native-measurement-support';
 import { CompensatedSum } from './compensated-sum';
 import { nativeIntervalSummary, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
-import { coordinateRecording, nativeMovementStream, nativeMovementClockIssues } from './native-movement-clock';
-import { cumulativeSteps, distanceWithinSteps, geographicMovement, type MovementStep } from './native-movement-intervals';
-import type { Endpoint } from './native-coordinate-rows';
+import { nativeMovementStream, nativeMovementClockIssues } from './native-movement-clock';
+import { cumulativeSteps, distanceWithinSteps } from './native-movement-intervals';
+import { clippedIntervals, originalObservation, observationKey, measurementIdentity, independentlyIdentified, type MeasurementIdentity } from './activity-diagnostic-evidence';
+import { captureGeographicEvidence, activityGeographicDiagnostics, type GeographicEvidence, type ActivityGeographicDiagnostics } from './activity-geographic-diagnostics';
 import type { NativeTimingIssueKind } from './native-point-timing';
 import { prepareNativeRunningPaceCandidate, nativeRunningPaceThreshold, type NativeRunningPaceCoverage } from './native-running-pace-score';
 import type { RollingNormalization } from './normalized-intervals';
@@ -34,6 +35,8 @@ import { supportsRunningPaceTrainingStressScore } from './tss/tss-eligibility';
 import type { TrainingStressScoreReason } from './tss/tss-evaluation';
 import { activityTimingDiagnostics, diagnosticPaceRolling, type ActivityTimingDiagnostics, type DiagnosticRollingTiming } from './activity-timing-diagnostics';
 import { activityScoringDiagnostics, type ActivityScoringDiagnostics, type ScoringDiagnosticPreparation } from './activity-scoring-diagnostics';
+
+export type { ActivityGeographicDiagnostics, CoordinateComponentDiagnostics, CoordinateQualityDiagnostics, GeographicCounterDiagnostics, GeographicJumpDiagnostic, GeographicMovementDiagnostics, GeographicSpeedDiagnostics, GeographicSourceDiagnostics, GeographicRepeatDiagnostics, GeographicEvidenceRange, GeographicRangeStatistics } from './activity-geographic-diagnostics';
 
 export type { ActivityScoringDiagnostics, AppliedScoreDiagnostics, DiagnosticScoreEvaluation, DiagnosticScoreEvaluations, ScoringCalibrationAvailability, ScoringCoveragePolicies, ScoringEvaluationSource } from './activity-scoring-diagnostics';
 
@@ -64,6 +67,8 @@ export interface CalculationDiagnosticsOptions {
   timing?: boolean;
   /** Inspect score provenance, input eligibility and the ordinary calculation alternatives without publication. */
   scoring?: boolean;
+  /** Inspect original geographic path, source quality and unresolved jump evidence. */
+  geography?: boolean;
   /** Enable the sport diagnostic with defaults or experimental overrides. Omission or false disables it. */
   sportConsistency?: boolean | Partial<SportConsistencySettings>;
   /** Independent running threshold speed in m/s, used after applicable file calibration. It is not stored or returned. */
@@ -128,32 +133,13 @@ export interface CalculationDiagnostics {
   /** Read-only timing evidence, present only when requested. */
   readonly timing?: ActivityTimingDiagnostics;
   readonly scoring?: ActivityScoringDiagnostics;
+  readonly geography?: ActivityGeographicDiagnostics;
   /** Present only when requested. An empty candidate list means no qualifying interval was found in the available evidence. */
   sportConsistency?: { settings: SportConsistencySettings; candidates: SportConsistencyCandidate[] };
 }
 
 function duration(range: RecordingWindow): number {
   return shiftRecordingTime(range.end, -range.start);
-}
-
-function clippedIntervals(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow): NativeMeasurementInterval[] {
-  const result: NativeMeasurementInterval[] = [];
-
-  for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
-    const interval = intervals[index], start = Math.max(interval.start, range.start), end = Math.min(interval.end, range.end);
-
-    if (end > start) result.push({ ...interval, start, end });
-  }
-
-  return result;
-}
-
-function originalObservation(sample: NativeSample): boolean {
-  return (sample.origin === 'recorded' || sample.origin === 'edited' || sample.origin === 'unknown') && !sample.evidence?.timestampEdited;
-}
-
-function observationKey(sample: NativeSample): string {
-  return sample.evidence?.sourceRecordId === undefined ? JSON.stringify(['id', sample.id]) : JSON.stringify(['record', sample.evidence.sourceId, sample.evidence.segmentId, sample.evidence.sourceRecordId]);
 }
 
 function summarize(intervals: readonly NativeMeasurementInterval[], range: RecordingWindow): DiagnosticSignalSupport {
@@ -180,50 +166,6 @@ function continuousWindows(intervals: readonly NativeMeasurementInterval[], pred
   }
 
   return windows;
-}
-
-interface MeasurementIdentity {
-  source?: string;
-  sensor?: string;
-}
-
-function measurementIdentity(sample: NativeSample, timing: NativeMeasurementTiming): MeasurementIdentity {
-  return { source: sample.evidence?.sourceId ?? timing.sourceTiming?.sourceId, sensor: sample.evidence?.sensorId ?? timing.sourceTiming?.sensorId };
-}
-
-/** Importer field paths identify a location in the file, not a sensor. An
- * explicit sensor association can establish independence even within a file. */
-function independentSourceId(source?: string): boolean {
-  return !!source && !/^(fit|gpx|tcx|suunto):/.test(source);
-}
-
-function independentlyIdentified(left: readonly MeasurementIdentity[], right: readonly MeasurementIdentity[]): boolean {
-  const sensors = new Set(right.map(identity => identity.sensor));
-
-  if (left.some(identity => identity.sensor && sensors.has(identity.sensor))) return false;
-
-  if (left.every(identity => !!identity.sensor) && right.every(identity => !!identity.sensor)) return true;
-  const sources = new Set(right.map(identity => identity.source));
-
-  return right.every(identity => independentSourceId(identity.source)) &&
-    left.every(identity => independentSourceId(identity.source) && !sources.has(identity.source));
-}
-
-interface GeographicEvidence {
-  steps: MovementStep[];
-  endpoints: { left: Endpoint; right: Endpoint }[];
-}
-
-function geographicEvidence(activity: ActivityInterface, active: readonly RecordingWindow[], bounds: RecordingWindow): GeographicEvidence {
-  const latitude = nativeMovementStream(activity, DataLatitudeDegrees.type), longitude = nativeMovementStream(activity, DataLongitudeDegrees.type);
-  const endpoints: GeographicEvidence['endpoints'] = [];
-
-  if (!latitude || !longitude) return { steps: [], endpoints };
-
-  const movement = geographicMovement(coordinateRecording(latitude, longitude), active, { range: bounds, retainSamples: false,
-    visitStep: (left, right) => { endpoints.push({ left, right }); } });
-
-  return { steps: movement.steps, endpoints };
 }
 
 /** Compare the represented distances and percentage without rounding their
@@ -317,17 +259,19 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
  * @category Analytics
  */
 export function getCalculationDiagnostics(activity: ActivityInterface, options: CalculationDiagnosticsOptions = {}): CalculationDiagnostics {
-  const timings = options.sportConsistency && (options.timing || options.scoring) ? new Map<string, NativeMeasurementTiming>() : undefined;
+  const timings = options.sportConsistency && (options.timing || options.scoring || options.geography) ? new Map<string, NativeMeasurementTiming>() : undefined;
   let paceRolling: DiagnosticRollingTiming | undefined;
   const observeRolling: ObservePaceRolling | undefined = options.timing && timings ? (rolling, coverage) => { paceRolling = diagnosticPaceRolling(rolling, coverage); } : undefined;
-  const result = options.sportConsistency ? sportConsistencyDiagnostics(activity, options.sportConsistency, options.thresholdRunningSpeed, timings, observeRolling) : { version: 1 as const };
+  const geography = options.geography ? captureGeographicEvidence(activity, activeRecordingSegments(activity), recordingTimeline(activity), true) : undefined;
+  const result = options.sportConsistency ? sportConsistencyDiagnostics(activity, options.sportConsistency, options.thresholdRunningSpeed, timings, observeRolling, geography) : { version: 1 as const };
 
-  if (!options.timing && !options.scoring) return result;
+  if (!options.timing && !options.scoring && !options.geography) return result;
 
   const prepared: ScoringDiagnosticPreparation | undefined = options.scoring && (options.timing || options.sportConsistency) ? { speedTiming: timings?.get(DataSpeed.type) } : undefined;
 
   return freezeSnapshot({ ...result, ...(options.timing && { timing: activityTimingDiagnostics(activity, timings, paceRolling, prepared) }),
-    ...(options.scoring && { scoring: activityScoringDiagnostics(activity, prepared) }) });
+    ...(options.scoring && { scoring: activityScoringDiagnostics(activity, prepared) }),
+    ...(geography && { geography: activityGeographicDiagnostics(activity, geography, timings?.get(DataSpeed.type)) }) });
 }
 
 /** All properties are newly constructed diagnostic snapshots. */
@@ -340,7 +284,7 @@ function freezeSnapshot<T extends object>(snapshot: T): T {
 }
 
 function sportConsistencyDiagnostics(activity: ActivityInterface, sportConsistency: NonNullable<CalculationDiagnosticsOptions['sportConsistency']>,
-  thresholdRunningSpeed?: number, timings = new Map<string, NativeMeasurementTiming>(), observeRolling?: ObservePaceRolling): CalculationDiagnostics {
+  thresholdRunningSpeed?: number, timings = new Map<string, NativeMeasurementTiming>(), observeRolling?: ObservePaceRolling, geography?: GeographicEvidence): CalculationDiagnostics {
   const settings = { ...defaults };
 
   if (sportConsistency !== true && sportConsistency !== false) {
@@ -372,7 +316,7 @@ function sportConsistencyDiagnostics(activity: ActivityInterface, sportConsisten
   if (!fast.length) return result;
   const cadence = timings.get(DataCadence.type)?.intervals.filter(interval => originalObservation(interval.sample)) ?? [];
   const zeros = cadence.filter(interval => interval.sample.value === 0), positive = cadence.filter(interval => interval.sample.value! > 0);
-  const geo = geographicEvidence(activity, active, bounds);
+  const geo = geography ?? captureGeographicEvidence(activity, active, bounds);
   const fallbackThreshold = thresholdRunningSpeed;
   const threshold = nativeRunningPaceThreshold(activity) ?? (fallbackThreshold !== undefined && Number.isFinite(fallbackThreshold) && fallbackThreshold > 0 ? fallbackThreshold : null);
   const paceDiagnostic = preparePaceDiagnostic(activity, threshold, speed);
@@ -388,8 +332,13 @@ function sportConsistencyDiagnostics(activity: ActivityInterface, sportConsisten
   const distance = counterSteps(DataDistance.type), gnssDistance = counterSteps(DataGNSSDistance.type);
   const issues = [...timings].flatMap(([type, timing]) => timing.issues.map(({ kind, start, end }) => ({ type, kind, start, end })));
 
-  for (const type of [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataDistance.type, DataGNSSDistance.type])
-    for (const { kind, start, end } of nativeMovementClockIssues(activity, type)) issues.push({ type, kind, start, end });
+  const coordinateIssues = geography?.details?.recording.clockIssues;
+
+  for (const type of [DataLatitudeDegrees.type, DataLongitudeDegrees.type, DataDistance.type, DataGNSSDistance.type]) {
+    const prepared = type === DataLatitudeDegrees.type ? coordinateIssues?.latitude : type === DataLongitudeDegrees.type ? coordinateIssues?.longitude : undefined;
+
+    for (const { kind, start, end } of prepared ?? nativeMovementClockIssues(activity, type)) issues.push({ type, kind, start, end });
+  }
 
   for (const window of fast) {
     const zeroWindows = continuousWindows(clippedIntervals(zeros, window), () => true).filter(range => duration(range) >= settings.minimumDurationMs);

@@ -26,6 +26,7 @@ export interface CoordinateRecording extends CoordinateTiming {
   breaks: NativeRecordingBreak[];
   latitudeExtents: ReadonlyMap<SampleId, RecordingWindow>;
   longitudeExtents: ReadonlyMap<SampleId, RecordingWindow>;
+  clockIssues?: { latitude: readonly NativeTimingIssue[]; longitude: readonly NativeTimingIssue[] };
 }
 
 interface MovementClock {
@@ -228,13 +229,14 @@ function coordinateClocks(latitude: NativeMovementStream, longitude: NativeMovem
   return { latitudeTiming, longitudeTiming, left, right };
 }
 
-export function coordinateRecording(latitude: NativeMovementStream, longitude: NativeMovementStream, alternatives?: readonly [MovementAlternativeOwners, MovementAlternativeOwners]): CoordinateRecording {
+export function coordinateRecording(latitude: NativeMovementStream, longitude: NativeMovementStream, alternatives?: readonly [MovementAlternativeOwners, MovementAlternativeOwners], inspect = false): CoordinateRecording {
   const { latitudeTiming, longitudeTiming, left, right } = coordinateClocks(latitude, longitude, alternatives);
   const conflicted = conflictGroups([left, right]);
 
   return { latitude: clockSamples(left, conflicted), longitude: clockSamples(right, conflicted), latitudeTiming, longitudeTiming,
     breaks: mergeRecordingWindows([...(latitudeTiming?.discontinuities ?? []), ...(longitudeTiming?.discontinuities ?? [])]),
-    latitudeExtents: sourceExtents(latitudeTiming), longitudeExtents: sourceExtents(longitudeTiming) };
+    latitudeExtents: sourceExtents(latitudeTiming), longitudeExtents: sourceExtents(longitudeTiming),
+    ...(inspect && { clockIssues: { latitude: left.issues, longitude: right.issues } }) };
 }
 
 export function withinSource(time: number, sample: NativeSample, timing: NativeTimingEvidence | undefined, extents: ReadonlyMap<SampleId, RecordingWindow>): boolean {

@@ -1001,6 +1001,14 @@ function appliedGeographicPolicy(activity: ActivityInterface, generated: Readonl
   return generated.has(DataGNSSDistance.type) ? { policy: 'raw', outputs: GEOGRAPHIC_OUTPUT_TYPES.filter(type => generated.has(type)) } : undefined;
 }
 
+/** Read the saved geographic source association without initializing owner state. */
+export function geographicCalculationProvenance(activity: ActivityInterface) {
+  const owner = states.get(activity);
+  const policy = owner?.movement?.policy;
+
+  return { policy: policy ?? null, outputs: GEOGRAPHIC_OUTPUT_TYPES.filter(type => ownsGeographicOutput(activity, type)) };
+}
+
 function restoreGeographicSources(owner: ActivityState, applied?: ActivityCalculationStateJSON['geographic']): void {
   if (!applied) return;
   const sources = new Map(owner.movement?.sources);

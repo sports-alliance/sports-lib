@@ -37,7 +37,7 @@ function coordinateSource(source?: string): string | undefined {
   return source?.replace(/(?:\/(?:lat|lon|LatitudeDegrees|LongitudeDegrees)|:(?:position_lat|position_long|Latitude|Longitude))$/, '');
 }
 
-function coordinateValue(sample: NativeSample, maximum: number): sample is NativeSample & { value: number } {
+export function coordinateValue(sample: NativeSample, maximum: number): sample is NativeSample & { value: number } {
   const value = sample.value, fix = sample.evidence?.coordinateQuality?.fix;
 
   return sample.validity === 'valid' && (sample.origin === 'recorded' || sample.origin === 'unknown' || sample.origin === 'edited' || sample.origin === 'calculated' && sample.evidence?.cropBoundary === true) &&

@@ -1445,6 +1445,46 @@ const automatic = diagnostic.scoring?.evaluations.automatic;
 const applied = diagnostic.scoring?.applied;
 ```
 
+#### Geographic diagnostics
+
+Request `{ geography: true }` to inspect original coordinate evidence and unresolved geographic jumps. The optional
+section uses the existing paired-coordinate, cumulative-counter, active-timeline and adaptive smoothing calculations.
+It separates the selected geographic policy from the actual applied output association. `changedCoordinateCount`
+reports the number of coordinates the selected fitting policy changes on the currently available path. The original
+raw and selected distances are available independently of a supplied distance summary or an earlier applied path.
+
+Each coordinate component reports its original observation validity, timing precision, available accuracy and dilution
+statistics, and counts of standard fix categories. The component-specific counts describe supplied metadata on each
+recording; standalone accuracy evidence is reported separately. Paired eligibility follows the native coordinate source,
+range and fix rules, including invalid or unmatched pairs. Located support respects pauses and recording boundaries.
+Missing original coordinates leave path measurements unavailable (`null`). Known available data without a supported
+interval reports zero supported duration and retains its actual unsupported active duration. Genuine stationary zero
+remains a supported displacement. Original repeated positions distinguish verified coordinate acquisition positions,
+separately supplied advancing source clocks, repeated complete source snapshots and unresolved refresh behaviour.
+Independently timed speed support can corroborate movement during a repeated position without classifying it as invalid.
+
+Recorded speed coverage, valid stationary readings, whole counter increments, counter resets and backward changes,
+front-loaded plateaus and the current or applied counter assessment are reported independently. The counter
+`eligibleDistanceMeters` describes raw increments before a confirmed movement-source rejection; `geographic`
+assessment identifies the established geographic fallback for derived movement. A generated geographic distance or speed is dependent evidence. Explicit source or sensor associations can establish independent
+corroboration, while missing identities retain the uncertainty. No sensor identifiers or raw positions are returned.
+
+The experimental `suspectedJumps` comparison evaluates the actual original consecutive displacement. It compares
+its speed with 30 times the larger usable surrounding positive-speed median, with a 1 m/s reference floor. At most
+five adjacent intervals on either side contribute, with at least two positive intervals on a usable side. A one-sided
+reference is permitted near an uninterrupted section endpoint. Timer pauses, structural boundaries and unsupported
+intervals prevent crossing into a different section. An extreme speed without sufficient local context is not itself
+classified as a jump. Reports include actual elapsed bounds, displacement, timing precision, the local reference and
+separately supported speed or whole-counter evidence. Every candidate remains unresolved and does not exclude
+a reading, alter scoring, apply smoothing or change calculation policy. The result is deeply read-only, including when
+requested with timing, scoring and sport consistency diagnostics. No diagnostic section is persisted.
+
+```ts
+const diagnostic = getCalculationDiagnostics(activity, { geography: true, timing: true });
+const path = diagnostic.geography?.coordinates;
+const unresolved = diagnostic.geography?.suspectedJumps;
+```
+
 #### Sport consistency diagnostics
 
 Import `getCalculationDiagnostics` from the package root to inspect optional, experimental sport consistency evidence.

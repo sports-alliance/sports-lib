@@ -6,7 +6,7 @@ import { appliedRecordingWindow, validateAppliedRecordingWindow, validateTimerSu
 import type { ActivityJSONInterface, ActivityRecordingJSON } from '../../../../activities/activity.json.interface';
 import type { EventJSONInterface } from '../../../event.json.interface';
 import type { StreamJSONInterface } from '../../../../streams/stream';
-import type { SuuntoHeartRateSelectionJSON } from '../../../../activities/activity-editing';
+import type { SuuntoHeartRateSelectionJSON } from '../../../../activities/activity-calculation-state-json';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { validRollingTailWindow } from '../../../utilities/normalized-intervals';
 import { runningPaceInputTypes } from '../../../utilities/native-running-pace';

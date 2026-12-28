@@ -10,7 +10,9 @@ export type { RebuildableStreamJSON } from './activities/activity-json-derived';
 
 export type { ActivityRecordingTimeline, AppliedRecordingWindow, RecordingDateAssociation } from './activities/activity-recording-timeline';
 
-export type { ActivityCalculationStateJSON, SuuntoHeartRateSelectionJSON, ImportedHeartRateBoundary } from './activities/activity-editing';
+export type { ActivityCalculationStateJSON, SuuntoHeartRateSelectionJSON } from './activities/activity-calculation-state-json';
+
+export type { ImportedHeartRateBoundary } from './activities/activity-calculation-state';
 
 export type { CounterMovementAssociation, CounterMovementSource, CounterMovementState } from './events/utilities/native-counter-association';
 

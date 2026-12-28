@@ -1,4 +1,4 @@
-import type { ImportedHeartRateBoundary } from '../../../../activities/activity-editing';
+import type { ImportedHeartRateBoundary } from '../../../../activities/activity-calculation-state';
 import type { ActivityInterface } from '../../../../activities/activity.interface';
 import { ActivityTypesHelper } from '../../../../activities/activity.types';
 import { DataAltitude } from '../../../../data/data.altitude';

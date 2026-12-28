@@ -10,7 +10,7 @@ import type { DiveSourceRecordsJSONInterface } from './dive-source-records';
 import type { ActivityRecordingTimeline, AppliedRecordingWindow } from './activity-recording-timeline';
 import type { RebuildableStreamJSON } from './activity-json-derived';
 import type { NativePowerCapacityCurveAssociation } from './activity-calculation-evidence';
-import type { ActivityCalculationStateJSON } from './activity-editing';
+import type { ActivityCalculationStateJSON } from './activity-calculation-state-json';
 import type { TimingReconstructionJSON } from '../events/utilities/tss/scoring-duration';
 import type { ActivityParsingOptionsInput, ActivityParsingTssOptions } from './activity-parsing-options';
 

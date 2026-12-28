@@ -182,7 +182,9 @@ export type { ActivityInterface } from '../src/activities/activity.interface';
 /** @category Activities and events */
 export type { ActivityRecordingTimeline, AppliedRecordingWindow, RecordingDateAssociation } from '../src/activities/activity-recording-timeline';
 
-export type { ActivityCalculationStateJSON, SuuntoHeartRateSelectionJSON, ImportedHeartRateBoundary } from '../src/activities/activity-editing';
+export type { ActivityCalculationStateJSON, SuuntoHeartRateSelectionJSON } from '../src/activities/activity-calculation-state-json';
+
+export type { ImportedHeartRateBoundary } from '../src/activities/activity-calculation-state';
 
 export type { CounterMovementAssociation, CounterMovementSource, CounterMovementState } from '../src/events/utilities/native-counter-association';
 

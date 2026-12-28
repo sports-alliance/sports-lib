@@ -6,7 +6,7 @@ import { generatedStatTypes } from '../stats/generated-stat-ownership';
 import { hasNativeRecording, isNativeStream, isRawIBI } from '../streams/stream-views';
 import { hasImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
 import { hasImportedFillTimes } from '../events/utilities/imported-sensor-fill-times';
-import { suuntoHeartRateSelectionToJSON, activityCalculationStateToJSON } from './activity-editing';
+import { suuntoHeartRateSelectionToJSON, activityCalculationStateToJSON } from './activity-calculation-state-json';
 import { recordingTimeline } from './activity-recording-timeline';
 import { preciseTimerTime } from './timer-event-clock';
 

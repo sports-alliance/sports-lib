@@ -29,7 +29,7 @@ import { compatibilityCell, copyGrid, nativeProjectionLength, matchesProjectedIn
 import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
 import type { ActivityCalculationEvidence, ConfirmedPaceExclusion } from '../activities/activity-calculation-evidence';
 import type { AppliedRecordingWindow } from '../activities/activity-recording-timeline';
-import type { SuuntoHeartRateSelectionJSON } from '../activities/activity-editing';
+import type { SuuntoHeartRateSelectionJSON } from '../activities/activity-calculation-state-json';
 import { afterRecordingEdit, beforeRecordingEdit, streamGeneratedGrid, streamSnapshot, streamUnitConversionParent, type UnitConversionParentEvidence } from './recording-edits';
 import { decodeObservations, decodeProjectionValues, decodeRecordingValues, encodeObservations, encodeRecordingValues, MAX_JSON_STREAM_VALUES, NATIVE_JSON_VERSION, requireJSONIndex, requireJSONRecord, validateClosingDisplayJSON, StreamJSONOptions, StreamProjectionJSON, StreamRecordingJSON, validateRecordingJSON } from './recording-json';
 

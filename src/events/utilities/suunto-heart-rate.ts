@@ -1,5 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import type { ImportedHeartRateBoundary } from '../../activities/activity-editing';
+import type { ImportedHeartRateBoundary } from '../../activities/activity-calculation-state';
 import type { SampleValidity } from '../../streams/native-stream';
 import { DataAltitude } from '../../data/data.altitude';
 import { DataCadence } from '../../data/data.cadence';

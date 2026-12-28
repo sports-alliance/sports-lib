@@ -1519,7 +1519,7 @@ The `overlap` counts distinguish reconciled repetitions, conflicts, unresolved s
 components after selection. All eligible overlap components are inspected, including independently placeable peers when another contribution has missing, pending or unplaced support, and separate components after an
 unresolved or conflicting one. An unavailable combined field remains unavailable even when another component is
 resolved. Missing or pending evidence and incompatible contributors are identified in `reasons`, including the
-separate power extrema and zone-duration decisions. A retained source can still establish a measurement denominator
+separate power extrema and the existing five heart-rate, five speed and seven power zone-duration decisions. A retained source can still establish a measurement denominator
 when its original samples are omitted. Intersecting dates alone establish neither a repetition nor a contradiction.
 No raw readings, contributor identifiers or private calibration values are returned.
 

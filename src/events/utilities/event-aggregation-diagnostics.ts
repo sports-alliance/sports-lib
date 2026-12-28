@@ -33,13 +33,12 @@ import { independentEventSpeedPaces } from '../../stats/speed-derived-stats';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { eventActivitySnapshot } from '../event';
 import type { EventInterface } from '../event.interface';
-import { inspectEventSummary } from './activity.utilities';
+import { eventZoneDurationTypes, inspectEventSummary } from './activity.utilities';
 import { combineExactTerms, combineIntegrals, exactTerms, integralFromTerms, type Integral } from './aggregation-integrals';
 import type { EventAggregationInspection, EventAggregationReason, EventAggregationWeighting } from './event-aggregation-inspection';
 import { hasOriginalSupport } from './event-measurement-overlap-support';
 import { eventOverlapSummaryFamilies } from './measurement-aggregation';
 import { eventAggregationEstimate } from './tss/scoring-duration';
-import { powerZoneDurationTypes } from './power-aggregation';
 
 export type { EventAggregationWeighting, EventAggregationReason } from './event-aggregation-inspection';
 
@@ -259,7 +258,7 @@ export function eventAggregationDiagnostics(event: EventInterface): EventAggrega
 
   const paceSources = new Map([[DataPaceAvg.type, DataSpeedAvg.type], [DataSwimPaceAvg.type, DataSpeedAvg.type], [DataGradeAdjustedPaceAvg.type, DataGradeAdjustedSpeedAvg.type]]);
 
-  const fields = new Set([...eventOverlapSummaryFamilies().keys(), ...paceSources.keys(), ...powerZoneDurationTypes,
+  const fields = new Set([...eventOverlapSummaryFamilies().keys(), ...paceSources.keys(), ...eventZoneDurationTypes,
     DataDuration.type, DataTimerTime.type, DataElapsedTime.type, DataPause.type, DataMovingTime.type, DataDistance.type, DataEnergy.type, DataAscent.type, DataDescent.type,
     DataFeeling.type, DataRPE.type, DataHeartRateMin.type, DataHeartRateMax.type, DataPowerMin.type, DataPowerMax.type, DataCadenceMin.type, DataCadenceMax.type,
     DataStrokeRateMin.type, DataStrokeRateMax.type, ...normalized.excludedTerrain, ...evidence.keys()]);

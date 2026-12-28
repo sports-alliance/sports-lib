@@ -26,6 +26,8 @@ import { DataPowerAvg } from '../../data/data.power-avg';
 import { DataPowerMin } from '../../data/data.power-min';
 import { DataPowerMax } from '../../data/data.power-max';
 import { DataPowerZoneOneDuration } from '../../data/data.power-zone-one-duration';
+import { DataHeartRateZoneThreeDuration } from '../../data/data.heart-rate-zone-three-duration';
+import { DataSpeedZoneThreeDuration } from '../../data/data.speed-zone-three-duration';
 import { DataTemperatureAvg } from '../../data/data.temperature-avg';
 import { DataDistance } from '../../data/data.distance';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
@@ -461,4 +463,34 @@ it.each([ActivityTypes.Running, ActivityTypes.Swimming])('shares the unplaced re
       expect(candidate.toJSON()).toEqual(before);
     }
   }
+});
+
+it.each([DataHeartRateZoneThreeDuration, DataSpeedZoneThreeDuration])('explains existing zone totals without changing sport eligibility (%s)', Field => {
+  const first = leg(0, 10000, ActivityTypes.Running), second = leg(10000, 10000, ActivityTypes.Cycling);
+  first.addStat(new Field(10.1));
+  second.addStat(new Field(20.3));
+  const event = eventFor([second, first]);
+  const selectedEvent = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+  for (const candidate of [event, selectedEvent]) {
+    const before = candidate.toJSON();
+    const established = inspect(candidate, Field.type);
+
+    expect(established).toMatchObject({ calculatedValue: 30.4, value: 30.4, eligibleContributors: 2, method: 'sum' });
+    expect(candidate.toJSON()).toEqual(before);
+    candidate.addStat(new Field(0));
+    expect(inspect(candidate, Field.type)).toMatchObject({ calculatedValue: 30.4, value: 0, effectiveAuthority: 'reported', disagreement: true });
+    const overlapping = candidate.getActivities().find(activity => +activity.startDate === 10000)!;
+    overlapping.startDate = new Date(5000);
+    overlapping.endDate = new Date(15000);
+    overlapping.recalculate?.();
+    expect(inspect(candidate, Field.type)).toMatchObject({ calculatedValue: null, value: 0, reasons: ['unresolved-overlap'] });
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(Field.type)?.getValue()).toBe(0);
+  }
+
+  const absent = eventFor([leg(0, 10000)]);
+  expect(inspect(absent, Field.type)).toMatchObject({ calculatedValue: null, value: null, reasons: ['missing-support'] });
+  absent.getActivities()[0].addStat(new Field(0));
+  expect(inspect(absent, Field.type)).toMatchObject({ calculatedValue: 0, value: 0, method: 'single-activity-summary' });
 });

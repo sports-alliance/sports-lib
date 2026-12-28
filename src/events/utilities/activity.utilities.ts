@@ -368,6 +368,20 @@ let inspectScore: (activity: ActivityInterface, prepared?: ScoringDiagnosticPrep
   minimumPowerCoveragePercent: number;
 };
 
+export const eventZoneDurationTypes = [
+  DataHeartRateZoneOneDuration.type,
+  DataHeartRateZoneTwoDuration.type,
+  DataHeartRateZoneThreeDuration.type,
+  DataHeartRateZoneFourDuration.type,
+  DataHeartRateZoneFiveDuration.type,
+  ...powerZoneDurationTypes,
+  DataSpeedZoneOneDuration.type,
+  DataSpeedZoneTwoDuration.type,
+  DataSpeedZoneThreeDuration.type,
+  DataSpeedZoneFourDuration.type,
+  DataSpeedZoneFiveDuration.type
+];
+
 export class ActivityUtilities {
   static {
     summarizeEvent = (event, activities, inspection) => ActivityUtilities.summarizeActivities(activities ?? event.getActivities(), event, inspection);
@@ -1453,6 +1467,7 @@ export class ActivityUtilities {
 
     if (inspection) {
       if (clocks.moving !== undefined) stats.push(new DataMovingTime(clocks.moving));
+      stats.push(...this.aggregateIntensityZoneStats(activities, power.zones, totalSupport, inspection));
 
       return stats;
     }
@@ -2558,20 +2573,8 @@ export class ActivityUtilities {
   }
 
   private static aggregateIntensityZoneStats(statClassInstances: StatsClassInterface[], scopedPower?: ReadonlyMap<string, number | undefined>,
-    totalSupport?: EventTotalSupport): DataInterface[] {
-    return [
-      DataHeartRateZoneOneDuration.type,
-      DataHeartRateZoneTwoDuration.type,
-      DataHeartRateZoneThreeDuration.type,
-      DataHeartRateZoneFourDuration.type,
-      DataHeartRateZoneFiveDuration.type,
-      ...powerZoneDurationTypes,
-      DataSpeedZoneOneDuration.type,
-      DataSpeedZoneTwoDuration.type,
-      DataSpeedZoneThreeDuration.type,
-      DataSpeedZoneFourDuration.type,
-      DataSpeedZoneFiveDuration.type
-    ].reduce((statsArray: DataInterface[], zone) => {
+    totalSupport?: EventTotalSupport, inspection?: EventAggregationInspection): DataInterface[] {
+    return eventZoneDurationTypes.reduce((statsArray: DataInterface[], zone) => {
       const legacySum = () => statClassInstances.reduce((duration: number | null, statClassInstance) => {
         const durationStat = statClassInstance.getStat<number>(zone);
 
@@ -2583,26 +2586,35 @@ export class ActivityUtilities {
         return duration;
       }, null);
 
-      let zoneDuration: number | null | undefined;
+      let zoneDuration: number | null | undefined, contributors = 0;
+      const power = scopedPower?.has(zone);
 
-      if (scopedPower?.has(zone)) zoneDuration = scopedPower.get(zone);
+      if (power) zoneDuration = scopedPower?.get(zone);
       else if (scopedPower) {
-        let present = false;
-
         const exact = sumEventScalars(statClassInstances, statClassInstance => {
           const durationStat = statClassInstance.getStat<number>(zone);
 
           if (!durationStat) return null;
-          present = true;
+          contributors++;
 
           return durationStat.getValue();
         });
 
-        zoneDuration = exact === undefined ? legacySum() : present ? exact : null;
+        zoneDuration = exact === undefined ? legacySum() : contributors ? exact : null;
+
+        if (exact === undefined && inspection) contributors = statClassInstances.filter(instance => !!instance.getStat(zone)).length;
       } else zoneDuration = legacySum();
 
-      if (isNumber(zoneDuration) && (scopedPower?.has(zone) || !hasUncertainTotal(totalSupport, activity => activity.getStat<number>(zone)?.getValue())))
-        statsArray.push(DynamicDataLoader.getDataInstanceFromDataType(zone, zoneDuration));
+      const overlap = isNumber(zoneDuration) && !power && hasUncertainTotal(totalSupport, activity => activity.getStat<number>(zone)?.getValue());
+      const resolved = isNumber(zoneDuration) && !overlap;
+
+      if (inspection && !power) {
+        const reason: EventAggregationReason | undefined = overlap ? 'unresolved-overlap' : !contributors ? 'missing-support' : !resolved ? 'unresolved-input' : undefined;
+
+        inspection.field(zone, resolved ? zoneDuration ?? null : null, ['sum'], null, contributors, null, reason ? [reason] : undefined);
+      }
+
+      if (resolved) statsArray.push(DynamicDataLoader.getDataInstanceFromDataType(zone, zoneDuration));
 
       return statsArray;
     }, []);

@@ -1,5 +1,6 @@
 import { Activity } from '../../activities/activity';
 import { ActivityTypes } from '../../activities/activity.types';
+import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
 import { DataDistance } from '../../data/data.distance';
 import { DataDuration } from '../../data/data.duration';
@@ -73,6 +74,8 @@ const summary = (legs: Activity[]) => Object.assign({}, ...ActivityUtilities.get
 
 function nativeLeg(offset: number, duration: number, support: number, watts: number, weight: number, cuts: readonly number[] = []): Activity {
   const activity = new Activity(new Date(offset), new Date(offset + duration), ActivityTypes.Cycling, new Creator('Test'));
+
+  if (offset % 1) setRecordingTimeline(activity, { originFractionMs: offset % 1, start: 0, end: duration });
   [new DataDuration(duration / 1000), new DataTimerTime(duration / 1000), new DataWeight(weight)].forEach(stat => activity.addStat(stat));
   const boundaries = [0, ...cuts, support];
   activity.addStream(Stream.fromSamples('Power', boundaries.slice(0, -1).map((time, index) =>
@@ -1420,9 +1423,9 @@ it('keeps the measured subgroup when an uncertain overlapping reported power con
   }
 });
 
-it.each([false, true])('retains the valid decimal rolling projection when a repeat is removed (extending %s)', extending => {
+it.each([0, 30000, 30000.000001, 31000, 60000])('retains the valid decimal rolling projection when a repeat is removed (other start %s ms)', offset => {
   const first = nativeLeg(0, 60000, 60000, Math.PI, 63), second = nativeLeg(0, 60000, 60000, Math.PI, 63, [137, 11360]);
-  const other = extending ? nativeLeg(30000, 60000, 60000, Math.PI, 63) : nativeLeg(0, 30000, 30000, Math.PI, 63);
+  const other = offset ? nativeLeg(offset, 60000, 60000, Math.PI, 63) : nativeLeg(0, 30000, 30000, Math.PI, 63);
   first.addStat(new DataEnergy(31));
   const event = new Event('Synthetic', first.startDate, other.endDate, FileType.FIT);
   event.addActivities([first, second, other]);
@@ -1434,9 +1437,9 @@ it.each([false, true])('retains the valid decimal rolling projection when a repe
   const result = aggregateEventPower(narrowed.getActivities()).normalized;
   const survivor = aggregateEventPower([second, other]).normalized;
 
-  expect(result?.denominator).toBe(extending ? 61 : 31);
+  expect(result?.denominator).toBe(offset === 0 ? 31 : offset === 30000 ? 61 : 62);
   expect(result?.value).toBeCloseTo(Math.PI, 12);
-  expect(result?.numerator).toBe(extending ? original?.numerator : survivor?.numerator);
+  expect(result?.numerator).toBe(offset === 30000 ? original?.numerator : survivor?.numerator);
   expect(aggregateEventPower(EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection).getActivities()).normalized).toEqual(result);
 });
 
@@ -1462,5 +1465,47 @@ it('does not reapply a retained union when the surviving power mean is replaced 
     expect(candidate.getStat(DataPowerAvg.type)).toBeUndefined();
     expect(candidate.getStat(DataPowerWattsPerKg.type)).toBeUndefined();
     expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBe(100);
+  }
+});
+
+it('reprojects independent rolling counts after a repeated variable integer effort is removed', () => {
+  const make = (id: number) => {
+    const activity = new Activity(new Date(0), new Date(60000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(60));
+    activity.addStat(new DataWeight(63));
+    activity.addStat(new DataEnergy(id));
+    activity.addStream(Stream.fromSamples('Power', [
+      { time: 0, value: 100, evidence: { interval: { direction: 'starting', durationMs: 10000 } } },
+      { time: 10000, value: 107, evidence: { interval: { direction: 'starting', durationMs: 50000 } } }
+    ]));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const first = make(1), second = make(2), other = nativeLeg(31000, 60000, 60000, 107, 63);
+  const event = new Event('Synthetic', first.startDate, other.endDate, FileType.FIT);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  event.addActivities([other, first, second]);
+  const expected = aggregateEventPower([second, other]).normalized;
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const remove = selected.getActivities().find(child => child.getStat(DataEnergy.type)?.getValue() === 1)!;
+  selected.removeActivity(remove);
+  expect(expected?.denominator).toBe(62);
+  const wire = selected.toJSON(), tampered = selected.toJSON();
+  const proof = tampered.observationOverlaps?.find(item => item.family === DataPowerNormalized.type);
+
+  if (!proof?.result) throw new Error('Expected retained rolling projection');
+  proof.result.numerator += 1;
+  expect(() => EventImporterJSON.getEventFromJSON(tampered, selection)).toThrow('Invalid native observation overlap evidence');
+  expect(selected.toJSON()).toEqual(wire);
+
+  for (const candidate of [selected, EventImporterJSON.getEventFromJSON(wire, selection), EventImporterJSON.getEventFromJSON(wire)]) {
+    const originals = candidate.getActivities().map(child => child.toJSON());
+
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(aggregateEventPower(candidate.getActivities()).normalized).toEqual(expected);
+    expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBe(expected?.value);
+    expect(candidate.getActivities().map(child => child.toJSON())).toEqual(originals);
   }
 });

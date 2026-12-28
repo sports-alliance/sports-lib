@@ -938,8 +938,10 @@ unavailable. The native selection evidence binds these results to their original
 clock and ownership with no persisted per-window payload. Removing a repeated contributor can preserve an
 established combined result when each distinct original effort still has a matching valid contributor. A measured
 subgroup retains its own established support even if a separate reported contributor prevents a combined value.
-An eligible surviving complete rolling cover supplies its current admitted projection. Without such a cover,
-the earlier validated union remains supported by the same measured efforts. Historical complete native recordings can reconstruct their
+An eligible surviving complete rolling cover supplies its current admitted projection. When the surviving original
+observation or rolling-window counts exactly sum to the established union count, their admitted terms combine using
+the same compensated sum as a fresh calculation. Otherwise the earlier validated union remains supported by the
+same measured efforts. Historical complete native recordings can reconstruct their
 existing contribution for event aggregation without editing activity summaries.
 
 The legacy `FTP` statistic can still contain a same-activity 20-minute estimate. That estimate is not evidence of an

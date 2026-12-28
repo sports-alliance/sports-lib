@@ -9,6 +9,7 @@ import { DataAltitudeMax } from '../../data/data.altitude-max';
 import { DataAirPowerMin } from '../../data/data.air-power-min';
 import { DataAirPowerMax } from '../../data/data.air-power-max';
 import { DataEHPEAvg } from '../../data/data.ehpe-avg';
+import { DataEnergy } from '../../data/data.energy';
 import { DataGroundContactTimeAvg } from '../../data/data.ground-contact-time-avg';
 import { DataEffortPaceAvg, DataEffortPaceAvgMinutesPerMile } from '../../data/data.effort-pace-avg';
 import { DataEffortPaceMin, DataEffortPaceMinMinutesPerMile } from '../../data/data.effort-pace-min';
@@ -902,4 +903,40 @@ it('does not serialize an unbounded retained point group as a single contributor
   narrowed.addActivity(old);
   EventUtilities.reGenerateStatsForEvent(narrowed);
   expect(narrowed.getStat(DataAirPowerAvg.type)?.getValue()).toBe(2);
+});
+
+it.each([
+  ['Air Power', DataAirPowerAvg.type], ['EHPE', DataEHPEAvg.type]
+])('reprojects independent observation counts after removing a complete repeat (%s)', (recording, family) => {
+  const make = (id: number, times: readonly number[], values: readonly number[]) => {
+    const activity = leg(0);
+    activity.addStat(new DataEnergy(id));
+    activity.addStream(Stream.fromSamples(recording, times.map((time, index) => ({ time, value: values[index] }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const first = make(1, [0, 2000], [0.1, 0.1]), second = make(2, [0, 2000], [0.1, 0.1]);
+  const other = make(3, [1000, 3000], [0.1, 0.3]);
+  const expected = eventFor([second, other]).getStat(family)?.getValue();
+  const selected = EventImporterJSON.getEventFromJSON(eventFor([first, other, second]).toJSON(), selection);
+  selected.removeActivity(selected.getActivities().find(child => child.getStat(DataEnergy.type)?.getValue() === 1)!);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(expected).toBe(0.6000000000000001 / 4);
+  expect(selected.getStat(family)?.getValue()).toBe(expected);
+  const wire = selected.toJSON();
+
+  expect(wire.observationOverlaps?.find(proof => proof.family === family)?.result).toEqual({ numerator: 0.6000000000000001, denominator: 4 });
+  const tampered = selected.toJSON(), proof = tampered.observationOverlaps?.find(item => item.family === family);
+
+  if (!proof) throw new Error('Expected retained observation projection');
+  proof.result = { numerator: 0.6, denominator: 4 };
+  expect(() => EventImporterJSON.getEventFromJSON(tampered, selection)).toThrow('Invalid native observation overlap evidence');
+  expect(selected.toJSON()).toEqual(wire);
+
+  for (const candidate of [EventImporterJSON.getEventFromJSON(wire), EventImporterJSON.getEventFromJSON(wire, selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(family)?.getValue()).toBe(expected);
+  }
 });

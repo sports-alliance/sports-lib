@@ -6,7 +6,7 @@ import { MAX_JSON_STREAM_VALUES, requireJSONArray, requireJSONIndex, requireJSON
 import type { RecordingWindow } from '../../streams/recording-transform';
 import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
-import { copyEventExactIntegral, exactTerms, requireRetainableIntervalTerms, sameIntegral, type Integral } from './aggregation-integrals';
+import { combineIntegrals, copyEventExactIntegral, exactTerms, requireRetainableIntervalTerms, sameIntegral, type Integral } from './aggregation-integrals';
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { groupOverlappingLegs, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
 
@@ -215,7 +215,8 @@ function distinctCompleteContributions(family: string, weighting: OverlapWeighti
 
 /** A surviving representative of every established effort retains its
  * validated union. For a complete rolling cover, use its current admitted
- * projection if the original projected duplicate has been removed. */
+ * projection if the original projected duplicate has been removed. If all
+ * surviving counts are additive, use their current compensated projection. */
 function remainingCompleteProof(proof: StoredOverlap): StoredOverlap | undefined {
   const count = proof.completeContributionCount;
 
@@ -230,6 +231,18 @@ function remainingCompleteProof(proof: StoredOverlap): StoredOverlap | undefined
     if (covering.length) {
       covering.sort((a, b) => a.fingerprint!.localeCompare(b.fingerprint!) || a.individual!.numerator - b.individual!.numerator);
       result = covering[0].individual!;
+    }
+  }
+
+  if (!proof.weighting || proof.weighting === 'rolling-window-fourth-power') {
+    const integrals = proof.members.map(member => member.individual!);
+    const total = integrals.reduce((sum, integral) => sum + integral.denominator, 0);
+
+    if (total === result.denominator) {
+      const combined = combineIntegrals(integrals);
+
+      if (!combined) return;
+      result = combined;
     }
   }
 

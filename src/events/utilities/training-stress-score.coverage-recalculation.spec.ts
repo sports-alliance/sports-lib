@@ -522,7 +522,8 @@ it.each([
   expect(original).toMatchObject({ estimated, method: sensor === 'Power' ? 'POWER' : 'HR' });
   expect(original.hrAlgorithm).toBe(algorithm);
   const wire = source.toJSON(), status = wire.recording!.trainingStressScoreStatus!;
-  expect(status).toEqual({ version: 1, method: original.method, score: original.score, estimated });
+  expect(status).toEqual({ version: 1, method: original.method, score: original.score, estimated,
+    ...(sensor === 'Power' && !estimated && { powerCoverage: 'supported-measurement' }) });
   expect(JSON.stringify(wire)).not.toMatch(/hrAlgorithm|functionalThresholdPower|lactateThresholdHR|maxHeartRate|restingHeartRate/);
 
   const optionsForSelection = new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } });

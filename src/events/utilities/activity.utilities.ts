@@ -270,6 +270,7 @@ import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInput
 import { createActivityUnitStreams } from './activity-unit-streams';
 import { nativeRunningPaceCandidate, nativeRunningPaceThreshold } from './native-running-pace-score';
 import type { ScoringCalibrationAvailability, ScoringDiagnosticPreparation, ScoringEvaluationSource } from './activity-scoring-diagnostics';
+import type { ActivityRecordingJSON } from '../../activities/activity.json.interface';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
 import { gradeSummaryRecording, historicalGradeSummaryRecording, nativeAdjustedSpeedFromGrade } from './native-terrain-overlap';
 import { firstBalanceReading, generatedPowerBalanceSummaryTypes, powerBalanceAverage, powerBalanceTiming, powerSideStream } from './native-power-balance';
@@ -1817,7 +1818,7 @@ export class ActivityUtilities {
   }
 
   private static calculatePowerTss(activity: ActivityInterface,
-    ftp = this.resolveFunctionalThresholdPower(activity), persist = true, power?: PowerIntervals | null, inspect = false): TssCandidate & { estimated?: boolean } {
+    ftp = this.resolveFunctionalThresholdPower(activity), persist = true, power?: PowerIntervals | null, inspect = false): TssCandidate & { estimated?: boolean; powerCoverage?: NonNullable<ActivityRecordingJSON['trainingStressScoreStatus']>['powerCoverage'] } {
     if (ftp === null) {
       return { result: null, reason: 'missing-power-inputs' };
     }
@@ -1837,12 +1838,14 @@ export class ActivityUtilities {
       scoring, this.MINIMUM_COMPUTED_POWER_TSS_COVERAGE_PERCENT)) return { result: null, reason: 'calculation-unavailable' };
     const estimated = !!supported && !meetsCoverageRequirement(supported.coveredDurationMs, supported.timing.activeDurationMs, scoring, 100);
 
-    return { ...this.calculatedTssCandidate(TssCalculator.calculatePowerTss({
+    const candidate = this.calculatedTssCandidate(TssCalculator.calculatePowerTss({
       totalDurationWithoutPauses: scoring.seconds,
       functionalThresholdPower: ftp,
       normalizedPower,
       samples: []
-    })), estimated };
+    }));
+
+    return { ...candidate, estimated, ...(candidate.result && !estimated && { powerCoverage: computed ? 'supported-measurement' : 'reported-normalized-power' }) };
   }
 
   private static getHrTssSamples(activity: ActivityInterface, heart?: HeartRateRecording | null, inspect = false): Array<{ duration: number; hr: number }> {
@@ -2171,6 +2174,7 @@ export class ActivityUtilities {
     }
 
     return { evaluations: result, retainedScore: !!retained && automatic === retained,
+      powerCoverage: automatic && automatic === powerCandidate?.result ? powerCandidate.powerCoverage : undefined,
       paceEvidence: automatic !== retained && automatic?.calculationMethod === TrainingStressScoreMethod.PACE ? paceCandidate?.paceEvidence : undefined };
   }
 
@@ -2398,7 +2402,7 @@ export class ActivityUtilities {
     support?: { speedTiming?: NativeMeasurementTiming; movement?: Pick<NativeMovementGeneration, 'retainedTypes' | 'rateSupported'> }): void {
     // A cached disposal read may describe the former recording. Reevaluate the
     // current inputs on generation; the evaluator preserves independent scores.
-    const { evaluations, paceEvidence, retainedScore } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'generate', undefined, power, heart, nativeSwimAverage, support);
+    const { evaluations, paceEvidence, retainedScore, powerCoverage } = this.evaluateTrainingStressScoreFromCurrentInputs(activity, 'generate', undefined, power, heart, nativeSwimAverage, support);
     const result = evaluations.automatic;
 
     if (retainedScore) {
@@ -2418,7 +2422,7 @@ export class ActivityUtilities {
     if (activity.getStat(DataTrainingStressScoreMethod.type)?.getValue() !== result.method) this.setTrainingStressScoreMethod(activity, result.method);
 
     if (result.provenance === 'calculated' && (result.method === TrainingStressScoreMethod.POWER || result.method === TrainingStressScoreMethod.HR && result.hrAlgorithm !== undefined))
-      markGeneratedTrainingStressStatus(activity, { version: 1, method: result.method, score: result.score, estimated: result.estimated, hrAlgorithm: result.hrAlgorithm });
+      markGeneratedTrainingStressStatus(activity, { version: 1, method: result.method, score: result.score, estimated: result.estimated, hrAlgorithm: result.hrAlgorithm, powerCoverage });
 
     if (paceEvidence) {
       recordRollingTails(activity, 'pace', paceEvidence.windows, paceEvidence.inputs);

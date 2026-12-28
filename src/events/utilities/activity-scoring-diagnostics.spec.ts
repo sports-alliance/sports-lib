@@ -197,3 +197,128 @@ it('keeps confirmed pace exclusions and sport previews detached from automatic s
   expectUnchanged(target, before);
   expect(getCalculationDiagnostics(target)).toEqual({ version: 1 });
 });
+
+it('copies only declared evaluation fields and preserves optional presence without freezing caller-owned data', () => {
+  const target = recording();
+  target.addStream(signal('Power', 170));
+  const cached = ActivityUtilities.getTrainingStressScoreEvaluations(target);
+  const extension = { privateLabel: 'caller-only-data', nested: { value: 55 } };
+  Object.defineProperty(cached, 'applicationPrivate', { value: extension, enumerable: true });
+  Object.defineProperty(cached.automatic, 'applicationPrivate', { value: extension, enumerable: true });
+  Object.defineProperty(cached.hr, 'unexpectedGetter', { enumerable: true, get() { throw new Error('Unrelated caller data must not be read'); } });
+  Object.defineProperty(cached.automatic.reasons, cached.automatic.reasons.length, { value: extension, configurable: true, enumerable: true, writable: true });
+  cached.automatic.hrAlgorithm = undefined;
+  cached.swimPace = undefined;
+  delete cached.runningPace;
+  const result = getCalculationDiagnostics(target, { scoring: true, timing: true, sportConsistency: true });
+  const evaluations = result.scoring?.evaluations;
+
+  expect(evaluations?.automatic).toEqual({ preference: 'AUTOMATIC', score: cached.automatic.score, method: 'POWER', estimated: false,
+    provenance: 'calculated', reasons: [], hrAlgorithm: undefined });
+  expect(Object.prototype.hasOwnProperty.call(evaluations, 'swimPace')).toBe(true);
+  expect(Object.prototype.hasOwnProperty.call(evaluations, 'runningPace')).toBe(false);
+  expect(Object.prototype.hasOwnProperty.call(evaluations?.automatic, 'hrAlgorithm')).toBe(true);
+  expect(JSON.stringify(result)).not.toContain('caller-only-data');
+  expect(Object.isFrozen(extension)).toBe(false);
+  expect(Object.isFrozen(extension.nested)).toBe(false);
+  expect(Object.isFrozen(cached.automatic.reasons)).toBe(false);
+  expect(Object.isFrozen(evaluations?.automatic.reasons)).toBe(true);
+  expect(trainingStressScoreEvaluations.get(target)).toBe(cached);
+});
+
+it.each([false, true])('binds the applied power coverage to the successful original candidate through independent NP edits (%s reported)', reported => {
+  const kind = reported ? 'reported-normalized-power' : 'supported-measurement';
+  const source = recording();
+  source.addStream(signal('Power', 170));
+
+  if (reported) source.addStat(new DataPowerNormalized(170));
+  source.recalculate();
+  const status = source.toJSON().recording?.trainingStressScoreStatus;
+  const applied = scoring(source).applied;
+  expect(status?.powerCoverage).toBe(kind);
+  expect(applied).toMatchObject({ method: 'POWER', coveragePolicy: kind, estimateStatus: 'calculated' });
+
+  for (const edit of ['replace', 'equal', 'zero', 'delete', 'timer'] as const) {
+    const target = source.clone();
+
+    if (edit === 'delete') target.removeStat(DataPowerNormalized.type);
+    else if (edit === 'timer') target.addStat(new DataTimerTime(96.625));
+    else target.addStat(new DataPowerNormalized(edit === 'zero' ? 0 : edit === 'equal' ? 170 : 190));
+    const full = EventImporterJSON.getActivityFromJSON(target.toJSON());
+    const selected = EventImporterJSON.getActivityFromJSON(target.toJSON(), selection);
+    const nested = EventImporterJSON.getActivityFromJSON(selected.toJSON(), selection);
+    const currentKind = edit === 'timer' ? kind : edit === 'zero' || edit === 'delete' ? 'supported-measurement' : 'reported-normalized-power';
+
+    for (const candidate of [target, full, selected, nested]) {
+      const before = snapshot(candidate), diagnostic = scoring(candidate);
+
+      expect(diagnostic.applied).toEqual(applied);
+      expect(diagnostic.coveragePolicies.power?.kind).toBe(currentKind);
+      expect(candidate.toJSON().recording?.trainingStressScoreStatus).toEqual(status);
+      expectUnchanged(candidate, before);
+    }
+  }
+
+  const rollback = snapshot(source);
+  expect(() => source.editAndRecalculate(() => {
+    source.addStat(new DataPowerNormalized(190));
+    expect(scoring(source).applied.coveragePolicy).toBe(kind);
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expectUnchanged(source, rollback);
+  const transferSource = EventImporterJSON.getActivityFromJSON(source.toJSON(), selection);
+
+  if (!(transferSource instanceof Activity)) throw new Error('Expected native activity');
+  const receiver = transferSource.clone();
+  expect(scoring(receiver).applied.coveragePolicy).toBe(kind);
+  receiver.transferStreamsFrom(transferSource.clone());
+
+  // A selected reported NP has no persisted independent FTP for a fresh score.
+  // Whole transfer preserves the existing recalculation policy in that case.
+  expect(scoring(receiver).applied.coveragePolicy).toBe(reported ? null : kind);
+  const complete = source.clone();
+  complete.transferStreamsFrom(source.clone());
+  expect(scoring(complete).applied).toEqual(applied);
+  receiver.addStat(new DataTrainingStressScore(0));
+  expect(receiver.toJSON().recording?.trainingStressScoreStatus).toBeUndefined();
+  expect(scoring(receiver).applied).toMatchObject({ score: 0, provenance: 'imported', coveragePolicy: null });
+});
+
+it('keeps old unmarked full power policy unknown and infers proven supported coverage from an estimated score', () => {
+  const full = recording(), partial = recording();
+  full.addStream(signal('Power', 170));
+  partial.addStream(signal('Power', 170, 89));
+  full.recalculate();
+  partial.recalculate();
+  const older = full.toJSON(), partialWire = partial.toJSON();
+
+  expect(partialWire.recording?.trainingStressScoreStatus).toMatchObject({ method: 'POWER', estimated: true });
+  expect(partialWire.recording?.trainingStressScoreStatus?.powerCoverage).toBeUndefined();
+  delete older.recording!.trainingStressScoreStatus!.powerCoverage;
+  const unknown = EventImporterJSON.getActivityFromJSON(older, selection), estimated = EventImporterJSON.getActivityFromJSON(partialWire, selection);
+
+  for (const [candidate, expected] of [[unknown, 'historical-unknown'], [estimated, 'supported-measurement']] as const) {
+    candidate.addStat(new DataPowerNormalized(190));
+    const reopened = EventImporterJSON.getActivityFromJSON(candidate.toJSON(), selection);
+
+    expect(scoring(candidate).applied.coveragePolicy).toBe(expected);
+    expect(scoring(reopened).applied.coveragePolicy).toBe(expected);
+    expect(reopened.toJSON().recording?.trainingStressScoreStatus?.powerCoverage).toBeUndefined();
+  }
+
+  const invalid = partial.toJSON();
+  invalid.recording!.trainingStressScoreStatus!.powerCoverage = 'reported-normalized-power';
+  expect(() => EventImporterJSON.getActivityFromJSON(invalid)).toThrow('Invalid native training stress score status');
+  const redundant = partial.toJSON();
+  redundant.recording!.trainingStressScoreStatus!.powerCoverage = 'supported-measurement';
+  expect(EventImporterJSON.getActivityFromJSON(redundant).toJSON().recording?.trainingStressScoreStatus?.powerCoverage).toBeUndefined();
+  const unknownValue = full.toJSON();
+  Object.assign(unknownValue.recording!.trainingStressScoreStatus!, { powerCoverage: 'invalid' });
+  expect(() => EventImporterJSON.getActivityFromJSON(unknownValue)).toThrow('Invalid native training stress score status');
+  const hr = recording(ActivityTypes.Cycling, { lactateThresholdHR: thresholdHR });
+  hr.addStream(signal('Heart Rate', 150));
+  hr.recalculate();
+  const invalidHr = hr.toJSON();
+  invalidHr.recording!.trainingStressScoreStatus!.powerCoverage = 'supported-measurement';
+  expect(() => EventImporterJSON.getActivityFromJSON(invalidHr)).toThrow('Invalid native training stress score status');
+});

@@ -1428,7 +1428,11 @@ method preference, formula selection, reasons, fallback, imported authority and 
 `source` identifies current evaluation, cached evaluation, imported authority, or a temporarily unavailable evaluation.
 `applied` separately reports the saved score, method, provenance, applicable coverage policy, threshold-estimate status
 and applied scoring duration where those facts are established. An earlier calculated score without a retained estimate
-status reports `historical-unknown`; it does not gain a new estimate or HR-algorithm claim on inspection.
+status reports `historical-unknown`; it does not gain a new estimate or HR-algorithm claim on inspection. An owned
+non-estimated power score retains its original coverage policy in the optional version-1 score status. Estimated power
+already establishes computed measurement coverage. A historical non-estimated power score with no saved policy has
+unknown applied coverage even if current NP is available. Replacing or withdrawing NP changes only the current policy
+until a new score is actually generated.
 
 `calibration` indicates availability of independent power, threshold-HR, Banister, running and swimming calibration
 without returning any physiological values. `coveragePolicies` gives the current eligible method rules, including the

@@ -136,9 +136,14 @@ export function markGeneratedTrainingStressStatus(target: StatsClassInterface, s
     (status.method === TrainingStressScoreMethod.HR ? status.hrAlgorithm !== undefined && status.hrAlgorithm !== (status.estimated ? 'THRESHOLD' : 'BANISTER') :
       status.method !== TrainingStressScoreMethod.POWER || status.hrAlgorithm !== undefined)) return false;
 
+  const powerCoverage = status.powerCoverage;
+
+  if (powerCoverage !== undefined && (status.method !== TrainingStressScoreMethod.POWER ||
+    powerCoverage !== 'supported-measurement' && powerCoverage !== 'reported-normalized-power' || status.estimated && powerCoverage !== 'supported-measurement')) return false;
+
   currentEdit()?.capture(ownership);
   ownership.set(DataTrainingStressScore.type, { ...witness, trainingStressStatus: Object.freeze({ version: 1, score: status.score,
-    method: status.method, estimated: status.estimated }) });
+    method: status.method, estimated: status.estimated, ...(powerCoverage && !status.estimated && { powerCoverage }) }) });
 
   return true;
 }

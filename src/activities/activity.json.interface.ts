@@ -24,8 +24,10 @@ export interface ActivityRecordingJSON extends NativeStatMetadata {
   options: Pick<ActivityParsingOptionsInput, 'streams' | 'generateUnitStreams' | 'maxActivityDurationDays' | 'deviceInfoMode'> & { tss?: Pick<ActivityParsingTssOptions, 'enableHeuristicFallbacks'> };
   calculationVersion: 1;
   /** Calculation status for an owned generated HR or Power score. The optional
-   * legacy algorithm tag is accepted on read; version 1 uses the estimate bit. */
-  trainingStressScoreStatus?: { version: 1; score: number; method: 'HR' | 'POWER'; estimated: boolean; hrAlgorithm?: 'BANISTER' | 'THRESHOLD' };
+   * legacy algorithm tag is accepted on read; version 1 uses the estimate bit.
+   * For a non-estimated power score, powerCoverage identifies its applied policy. */
+  trainingStressScoreStatus?: { version: 1; score: number; method: 'HR' | 'POWER'; estimated: boolean; hrAlgorithm?: 'BANISTER' | 'THRESHOLD';
+    powerCoverage?: 'supported-measurement' | 'reported-normalized-power' };
   calculationState?: ActivityCalculationStateJSON;
   rebuildStreams?: RebuildableStreamJSON[];
   /** Original parent when a generated unit has two competing conversion paths. */

@@ -88,14 +88,52 @@ export interface ActivityScoringDiagnostics {
   readonly pendingEdit: boolean;
 }
 
-function copyEvaluations(source: TrainingStressScoreEvaluations): DiagnosticScoreEvaluations {
-  const copy = (evaluation: TrainingStressScoreEvaluation): DiagnosticScoreEvaluation => ({ ...evaluation, reasons: evaluation.reasons.slice() });
+const scoringReasons: Record<TrainingStressScoreReason, true> = {
+  'imported-score': true,
+  'unsupported-sport': true,
+  'missing-hr-calibration': true,
+  'threshold-hr-fallback': true,
+  'requested-hr-algorithm-unavailable': true,
+  'invalid-hr-calibration': true,
+  'ambiguous-hr-calibration': true,
+  'missing-hr-samples': true,
+  'missing-met-inputs': true,
+  'missing-power-inputs': true,
+  'missing-pace-inputs': true,
+  'missing-swim-threshold': true,
+  'calculation-unavailable': true
+};
 
-  return { version: source.version, automatic: copy(source.automatic), hr: copy(source.hr), met: copy(source.met),
-    ...(source.swimPace && { swimPace: copy(source.swimPace) }), ...(source.runningPace && { runningPace: copy(source.runningPace) }) };
+/** Cached evaluations are returned to consumers by the ordinary getter. Copy
+ * only the declared diagnostic primitives, never their application extensions. */
+function copyEvaluations(source: TrainingStressScoreEvaluations): DiagnosticScoreEvaluations {
+  const allowedReasons = Object.keys(scoringReasons), allowedMethods = Object.values(TrainingStressScoreMethod);
+  const preferences: readonly TrainingStressScorePreference[] = ['AUTOMATIC', 'HR', 'MET', 'SWIM_PACE', 'RUNNING_PACE'];
+  const has = (target: TrainingStressScoreEvaluation | TrainingStressScoreEvaluations, key: 'hrAlgorithm' | 'swimPace' | 'runningPace') => Object.prototype.hasOwnProperty.call(target, key);
+
+  const copy = (evaluation: TrainingStressScoreEvaluation, expected: TrainingStressScorePreference): DiagnosticScoreEvaluation => {
+    const { preference, score, method, estimated, provenance, hrAlgorithm } = evaluation;
+    const reasons: TrainingStressScoreReason[] = [];
+
+    if (Array.isArray(evaluation.reasons)) for (let index = 0; index < evaluation.reasons.length; index++) {
+      const reason = evaluation.reasons[index];
+
+      if (allowedReasons.includes(reason)) reasons.push(reason);
+    }
+
+    return { preference: preferences.includes(preference) ? preference : expected,
+      score: score !== null && Number.isFinite(score) ? score : null,
+      method: method !== null && allowedMethods.includes(method) ? method : null,
+      estimated: estimated === true, provenance: provenance === 'imported' || provenance === 'calculated' ? provenance : null, reasons,
+      ...(has(evaluation, 'hrAlgorithm') && (hrAlgorithm === undefined || hrAlgorithm === 'BANISTER' || hrAlgorithm === 'THRESHOLD') && { hrAlgorithm }) };
+  };
+
+  return { version: 1, automatic: copy(source.automatic, 'AUTOMATIC'), hr: copy(source.hr, 'HR'), met: copy(source.met, 'MET'),
+    ...(has(source, 'swimPace') && { swimPace: source.swimPace ? copy(source.swimPace, 'SWIM_PACE') : undefined }),
+    ...(has(source, 'runningPace') && { runningPace: source.runningPace ? copy(source.runningPace, 'RUNNING_PACE') : undefined }) };
 }
 
-function appliedScore(activity: ActivityInterface, policies: ScoringCoveragePolicies, stale: boolean): AppliedScoreDiagnostics {
+function appliedScore(activity: ActivityInterface): AppliedScoreDiagnostics {
   const imported = importedTrainingStressScore(activity);
 
   if (imported !== undefined) return { score: imported, method: 'IMPORTED', provenance: 'imported', estimateStatus: 'imported', hrAlgorithm: null, coveragePolicy: null, scoringDurationMs: null };
@@ -112,7 +150,7 @@ function appliedScore(activity: ActivityInterface, policies: ScoringCoveragePoli
 
   const coveragePolicy = !calculated ? null : method === 'HR' ? 'observed-intervals' : method === 'PACE' ? 'representative-rolling' :
     method === 'SWIM_PACE' ? 'swim-average' : method === 'MET' ? 'duration-estimate' :
-      method === 'POWER' && status && !stale ? policies.power?.kind ?? 'historical-unknown' : 'historical-unknown';
+      method === 'POWER' && status?.method === 'POWER' ? status.estimated ? 'supported-measurement' : status.powerCoverage ?? 'historical-unknown' : 'historical-unknown';
 
   return { score, method: score === null ? null : method, provenance: calculated ? 'calculated' : null, estimateStatus,
     hrAlgorithm: status?.method === 'HR' ? status.estimated ? 'THRESHOLD' : 'BANISTER' : null, coveragePolicy,
@@ -147,7 +185,7 @@ export function activityScoringDiagnostics(activity: ActivityInterface, prepared
     met: calibration.metBodyMass === null ? null : 'duration-estimate'
   };
 
-  return { source, calibration, coveragePolicies, evaluations, applied: appliedScore(activity, coveragePolicies, stale), fallbackPreferences: fallbacks(evaluations),
+  return { source, calibration, coveragePolicies, evaluations, applied: appliedScore(activity), fallbackPreferences: fallbacks(evaluations),
     confirmedPaceExclusions: coveragePolicies.runningPace ? paceExclusionsWithin(activity, recordingTimeline(activity)) : [],
     scoringDurationMs: scoring.nativeMs ?? millisecondsFromSeconds(scoring.seconds), stale,
     pendingTiming: hasPendingTimerSupport(activity) || hasPendingScoringDuration(activity), pendingEdit: isActivityEditPending(activity) };

@@ -1911,68 +1911,46 @@ const STROKE_RATE_ACTIVITY_TYPES = new Set<ActivityTypes>([
   ActivityTypes.StandUpPaddling
 ]);
 
-export const ACTIVITIES_EXCLUDED_FROM_DESCENT = [
-  ActivityTypes.AquaFitness,
-  ActivityTypes.AdaptiveWaterSkiing,
-  ActivityTypes.WaterRunning,
-  ActivityTypes.Sailing,
-  ActivityTypes.SailingExpedition,
-  ActivityTypes.SailRacing,
-  ActivityTypes.Grinding,
-  ActivityTypes.Rowing,
-  ActivityTypes.Windsurfing,
-  ActivityTypes.Paddling,
-  ActivityTypes.Surfing,
-  ActivityTypes.StandUpPaddling,
-  ActivityTypes.WaterSkiing,
-  ActivityTypes.Wakeboarding,
-  ActivityTypes.WaterTubing,
-  ActivityTypes.Wakesurfing,
-  ActivityTypes.Swimming,
-  ActivityTypes.OpenWaterSwimming,
-  ActivityTypes.Diving,
-  ActivityTypes.ScubaDiving,
-  ActivityTypes.CCRDiving,
-  ActivityTypes.FreeDiving,
-  ActivityTypes.PoolApnea,
-  ActivityTypes.DynamicApnea,
-  ActivityTypes.Spearfishing,
-  ActivityTypes.Snorkeling,
-  ActivityTypes.Mermaiding
-];
+function elevationExclusions(...assistedActivities: ActivityTypes[]): ActivityTypes[] {
+  return [
+    ActivityTypes.AquaFitness,
+    ActivityTypes.AdaptiveWaterSkiing,
+    ActivityTypes.WaterRunning,
+    ...assistedActivities,
+    ActivityTypes.Sailing,
+    ActivityTypes.SailingExpedition,
+    ActivityTypes.SailRacing,
+    ActivityTypes.Grinding,
+    ActivityTypes.Rowing,
+    ActivityTypes.Windsurfing,
+    ActivityTypes.Paddling,
+    ActivityTypes.Surfing,
+    ActivityTypes.StandUpPaddling,
+    ActivityTypes.WaterSkiing,
+    ActivityTypes.Wakeboarding,
+    ActivityTypes.WaterTubing,
+    ActivityTypes.Wakesurfing,
+    ActivityTypes.Swimming,
+    ActivityTypes.OpenWaterSwimming,
+    ActivityTypes.Diving,
+    ActivityTypes.ScubaDiving,
+    ActivityTypes.CCRDiving,
+    ActivityTypes.FreeDiving,
+    ActivityTypes.PoolApnea,
+    ActivityTypes.DynamicApnea,
+    ActivityTypes.Spearfishing,
+    ActivityTypes.Snorkeling,
+    ActivityTypes.Mermaiding
+  ];
+}
 
-export const ACTIVITIES_EXCLUDED_FROM_ASCENT = [
-  ActivityTypes.AquaFitness,
-  ActivityTypes.AdaptiveWaterSkiing,
-  ActivityTypes.WaterRunning,
+export const ACTIVITIES_EXCLUDED_FROM_DESCENT = elevationExclusions();
+
+export const ACTIVITIES_EXCLUDED_FROM_ASCENT = elevationExclusions(
   ActivityTypes.AlpineSkiing,
   ActivityTypes.Snowboarding,
-  ActivityTypes.DownhillCycling,
-  ActivityTypes.Sailing,
-  ActivityTypes.SailingExpedition,
-  ActivityTypes.SailRacing,
-  ActivityTypes.Grinding,
-  ActivityTypes.Rowing,
-  ActivityTypes.Windsurfing,
-  ActivityTypes.Paddling,
-  ActivityTypes.Surfing,
-  ActivityTypes.StandUpPaddling,
-  ActivityTypes.WaterSkiing,
-  ActivityTypes.Wakeboarding,
-  ActivityTypes.WaterTubing,
-  ActivityTypes.Wakesurfing,
-  ActivityTypes.Swimming,
-  ActivityTypes.OpenWaterSwimming,
-  ActivityTypes.Diving,
-  ActivityTypes.ScubaDiving,
-  ActivityTypes.CCRDiving,
-  ActivityTypes.FreeDiving,
-  ActivityTypes.PoolApnea,
-  ActivityTypes.DynamicApnea,
-  ActivityTypes.Spearfishing,
-  ActivityTypes.Snorkeling,
-  ActivityTypes.Mermaiding
-];
+  ActivityTypes.DownhillCycling
+);
 
 export const ACTIVITIES_WITH_SPEED_METRICS_HIDDEN_BY_DEFAULT = [
   ActivityTypes.Climbing,

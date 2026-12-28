@@ -7,7 +7,7 @@ import { DataSpeed } from '../data/data.speed';
 import { DataSwimPace } from '../data/data.swim-pace';
 import { DataSwimPaceAvg } from '../data/data.swim-pace-avg';
 import { DataVerticalSpeed } from '../data/data.vertical-speed';
-import { ActivityTypeGroups, ActivityTypes, ActivityTypesHelper, ActivityTypesMoving } from './activity.types';
+import { ActivityTypeGroups, ActivityTypes, ActivityTypesHelper, ActivityTypesMoving, ACTIVITIES_EXCLUDED_FROM_ASCENT, ACTIVITIES_EXCLUDED_FROM_DESCENT } from './activity.types';
 
 describe('Activity type lookup input validation', () => {
   it.each(['constructor', 'toString', '__proto__', 'hasOwnProperty', 'valueOf'])(
@@ -1440,6 +1440,36 @@ describe('ActivityTypes', () => {
       DataPace.type
     ]);
     expect(ActivityTypesHelper.hiddenDisplayDataTypesToUseForActivityType(ActivityTypes.Hiking)).toEqual([]);
+  });
+
+  it('keeps the terrain exclusions ordered and independently mutable', () => {
+    const prefix = [ActivityTypes.AquaFitness, ActivityTypes.AdaptiveWaterSkiing, ActivityTypes.WaterRunning];
+
+    const water = [ActivityTypes.Sailing, ActivityTypes.SailingExpedition, ActivityTypes.SailRacing, ActivityTypes.Grinding,
+      ActivityTypes.Rowing, ActivityTypes.Windsurfing, ActivityTypes.Paddling, ActivityTypes.Surfing, ActivityTypes.StandUpPaddling,
+      ActivityTypes.WaterSkiing, ActivityTypes.Wakeboarding, ActivityTypes.WaterTubing, ActivityTypes.Wakesurfing,
+      ActivityTypes.Swimming, ActivityTypes.OpenWaterSwimming, ActivityTypes.Diving, ActivityTypes.ScubaDiving,
+      ActivityTypes.CCRDiving, ActivityTypes.FreeDiving, ActivityTypes.PoolApnea, ActivityTypes.DynamicApnea,
+      ActivityTypes.Spearfishing, ActivityTypes.Snorkeling, ActivityTypes.Mermaiding];
+
+    expect(ACTIVITIES_EXCLUDED_FROM_DESCENT).toEqual([...prefix, ...water]);
+    expect(ACTIVITIES_EXCLUDED_FROM_ASCENT).toEqual([
+      ...prefix, ActivityTypes.AlpineSkiing, ActivityTypes.Snowboarding, ActivityTypes.DownhillCycling, ...water
+    ]);
+
+    for (const [activities, excluded, other] of [
+      [ACTIVITIES_EXCLUDED_FROM_ASCENT, ActivityTypesHelper.shouldExcludeAscent, ActivityTypesHelper.shouldExcludeDescent],
+      [ACTIVITIES_EXCLUDED_FROM_DESCENT, ActivityTypesHelper.shouldExcludeDescent, ActivityTypesHelper.shouldExcludeAscent]
+    ] as const) {
+      activities.push(ActivityTypes.Running);
+
+      try {
+        expect(excluded(ActivityTypes.Running)).toBe(true);
+        expect(other(ActivityTypes.Running)).toBe(false);
+      } finally {
+        activities.pop();
+      }
+    }
   });
 
   describe('shouldExcludeAscent', () => {

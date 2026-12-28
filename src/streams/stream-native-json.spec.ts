@@ -5,7 +5,9 @@ import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { Stream } from './stream';
 import { IBIStream } from './ibi-stream';
 import { EventImporterJSON } from '../events/adapters/importers/json/importer.json';
-import { isInternalStream, isNativeStream, isRawIBI, recordedGrid } from './stream-views';
+import { isInternalStream, isNativeStream, isRawIBI, recordedGrid, sensorSourceGrid } from './stream-views';
+import type { NativeSample } from './native-stream';
+import { explicitMeasurementBounds } from './recording-clock';
 
 function reopen(stream: Stream) {
   const restored = EventImporterJSON.getStreamFromJSON(JSON.parse(JSON.stringify(stream.toJSON({ format: 'native' }))));
@@ -14,6 +16,133 @@ function reopen(stream: Stream) {
 
   return restored;
 }
+
+// Separate objects represent the same interval; observation identities and values remain independent.
+const startingIntervalEvidence = () => ({ interval: { direction: 'starting' as const, durationMs: 1000 } });
+
+it.each([['calculated', false], ['recorded', false], ['calculated', true]] as const)('retains exact intervals with first %s origin and explicit source IDs %s', (firstOrigin, explicitSourceIds) => {
+  const expected: NativeSample[] = [
+    { id: 0, time: 0, value: 0, validity: 'valid', origin: firstOrigin, evidence: startingIntervalEvidence() },
+    { id: 1, time: 1000, value: 10, validity: 'valid', origin: 'calculated', evidence: startingIntervalEvidence() },
+    { id: '1', time: 1000, value: 20, validity: 'valid', origin: 'recorded', evidence: { ...startingIntervalEvidence(), sourceId: 'sensor', precisionMs: 0.125 } },
+    { id: 3, time: 1000, value: 30, validity: 'valid', origin: 'edited', evidence: startingIntervalEvidence() },
+    { id: explicitSourceIds ? 'source-only' : 4, time: 2000, value: 40, validity: 'valid', origin: 'recorded' },
+    { id: 5, time: 2000, value: 50, validity: 'valid', origin: 'calculated', evidence: { ...startingIntervalEvidence(), sourceId: 'independent', precisionMs: 0.25 } },
+    { id: 6, time: 3000, value: 65535, validity: 'invalid', origin: 'calculated', evidence: startingIntervalEvidence() },
+    { id: explicitSourceIds ? 'missing-source' : 7, time: 4000, value: null, validity: 'missing', origin: 'recorded', evidence: { sensorId: 'other' } },
+    { id: 8, time: 4000.375, value: 80, validity: 'valid', origin: 'calculated', evidence: { interval: { direction: 'starting', durationMs: 1000,
+      support: { startOffsetMs: 0.125, endOffsetMs: 999.5, preciseBounds: { start: 4000.5, end: 4999.875 } } } } },
+    { id: 9, time: 5000.5, value: 90, validity: 'valid', origin: 'calculated', evidence: { interval: { direction: 'starting', durationMs: 500.125 } } },
+    { id: 10, time: 6000.5, value: 100, validity: 'valid', origin: 'calculated', evidence: { interval: { direction: 'ending', durationMs: 1000 } } },
+    { id: 11, time: 7000, value: 110, validity: 'valid', origin: 'calculated' },
+    { id: 12, time: 8000, value: NaN, validity: 'invalid', origin: 'calculated', evidence: startingIntervalEvidence() }
+  ];
+
+  const firstEvidence = startingIntervalEvidence(), getterEvidence = startingIntervalEvidence();
+  Object.defineProperty(getterEvidence.interval, 'durationMs', { get: () => 1000, enumerable: false });
+  const stream = Stream.fromSamples('Power', [{ ...expected[0], evidence: firstEvidence }, { ...expected[1], evidence: getterEvidence }, ...expected.slice(2)]);
+  firstEvidence.interval.durationMs = 1;
+  const wire = stream.toJSON({ format: 'native' }), serialized = JSON.stringify(wire);
+  const once = Stream.fromNativeJSON(JSON.parse(serialized));
+  const twice = Stream.fromNativeJSON(JSON.parse(JSON.stringify(once.toJSON({ format: 'native' }))));
+  expect(wire.recording?.observations?.origin).toBe(firstOrigin);
+  const sourceMetadata = wire.recording?.observations?.overrides?.find(item => item.index === 4);
+
+  if (explicitSourceIds) expect(sourceMetadata).toEqual({ index: 4, id: 'source-only', origin: 'recorded' });
+  else expect(sourceMetadata).toEqual(firstOrigin === 'calculated' ? { index: 4, origin: 'recorded' } : undefined);
+
+  for (const candidate of [stream, stream.clone(), once, twice]) {
+    expect(candidate.getSamples()).toEqual(expected);
+    expect(candidate.getSamples({ start: 1000, end: 2000 })).toEqual(expected.slice(1, 4));
+    const visited: NativeSample[] = [];
+    candidate.forEachSample((value, time, id, validity, origin, evidence) => visited.push({ value, time, id, validity, origin, evidence }));
+    expect(visited).toEqual(expected);
+    expect(Object.isFrozen(visited[1].evidence)).toBe(true);
+    expect(Object.isFrozen(visited[1].evidence?.interval)).toBe(true);
+    expect(explicitMeasurementBounds(visited[8])).toEqual({ start: 4000.5, end: 4999.875 });
+    expect(explicitMeasurementBounds(visited[9])).toEqual({ start: 5000.5, end: 5500.625 });
+    expect(explicitMeasurementBounds(visited[10])).toEqual({ start: 5000.5, end: 6000.5 });
+    expect(visited[11].evidence).toBeUndefined();
+    expect(candidate.getUnfilteredData()).toEqual([0, 30, 50, null, 80, 90, 100, 110, null]);
+    expect(candidate.getSampledData({ resolution: 1000 })).toEqual([0, 30, 50, null, 80, 90, 100, 110, null]);
+    expect(sensorSourceGrid(candidate)).toEqual([firstOrigin === 'calculated' ? null : 0, 30, 40, null, null, null, null, null, null]);
+    candidate.releaseCachedViews();
+    expect(candidate.getUnfilteredData()).toEqual([0, 30, 50, null, 80, 90, 100, 110, null]);
+    expect(JSON.stringify(candidate.toJSON({ format: 'native' }))).toBe(serialized);
+  }
+});
+
+it('retains ordinary generated-only intervals through value and source-only projections', () => {
+  const stream = Stream.fromSamples('Power', [
+    { time: 0, value: 0, origin: 'calculated', evidence: startingIntervalEvidence() },
+    { time: 1000, value: 1, origin: 'calculated', evidence: startingIntervalEvidence() }
+  ]);
+
+  expect(stream.getSamples().map(({ id, origin, evidence }) => [id, origin, evidence?.interval])).toEqual([
+    [0, 'calculated', startingIntervalEvidence().interval], [1, 'calculated', startingIntervalEvidence().interval]
+  ]);
+  expect(stream.getUnfilteredData()).toEqual([0, 1]);
+  expect(sensorSourceGrid(stream)).toEqual([null, null]);
+  expect(sensorSourceGrid(reopen(stream))).toEqual([null, null]);
+});
+
+it('retains an explicit negative zero calculated identity in memory and its existing native JSON normalization', () => {
+  const stream = Stream.fromSamples('Power', [
+    { id: -0, time: 0, value: 1, origin: 'calculated', evidence: startingIntervalEvidence() },
+    { time: 1000, value: 2, origin: 'calculated', evidence: startingIntervalEvidence() }
+  ]);
+
+  const ids: NativeSample['id'][] = [];
+  stream.forEachSample((_value, _time, id) => ids.push(id));
+  expect(Object.is(ids[0], -0)).toBe(true);
+  expect(Object.is(stream.getSamples()[0].id, -0)).toBe(true);
+  expect(Object.is(stream.clone().getSamples()[0].id, -0)).toBe(true);
+  expect(Object.is(reopen(stream).getSamples()[0].id, 0)).toBe(true);
+});
+
+it('retains typed generated identities and independent source evidence through reordered ties, edits and reopening', () => {
+  const stream = Stream.fromSamples('Power', [
+    { id: 0, time: 0, value: 1, origin: 'calculated', evidence: startingIntervalEvidence() },
+    { id: 1, time: 1000, value: 2, origin: 'calculated', evidence: startingIntervalEvidence() },
+    { id: '1', time: 1000, value: 3, evidence: { ...startingIntervalEvidence(), sourceId: 'sensor', precisionMs: 0.125 } },
+    { id: 3, time: 2000, value: 4, origin: 'calculated', evidence: startingIntervalEvidence() }
+  ]);
+
+  const rows = stream.getSamples(), copy = stream.clone(), cached = stream.getData(), buckets = stream.getSampledData({ resolution: 1000 });
+  stream.replaceSamples([rows[0], rows[2], rows[1], rows[3]]);
+  expect(stream.getSamples()).toEqual([rows[0], rows[2], rows[1], rows[3]]);
+  expect(stream.getData()).toEqual([1, 2, 4]);
+  expect(sensorSourceGrid(stream)).toEqual([null, 3, null]);
+  expect(cached).toEqual([1, 3, 4]);
+  expect(stream.getSampledData({ resolution: 1000 })).not.toBe(buckets);
+
+  stream.updateSample(1, 0);
+  expect(stream.getSamples()[2]).toEqual({ ...rows[1], value: 0, origin: 'edited' });
+  expect(sensorSourceGrid(stream)).toEqual([null, 0, null]);
+  const edited = stream.getSamples();
+  stream.replaceSamples([edited[0], { ...edited[1], time: 750.125 }, edited[2], edited[3]]);
+  expect(stream.getSamples()[1]).toMatchObject({ id: '1', time: 750.125, origin: 'edited', evidence: { sourceId: 'sensor', precisionMs: 0.125, timestampEdited: true } });
+  expect(stream.getSamples()[1].evidence?.interval).toBeUndefined();
+  stream.removeSample(0);
+  expect(stream.getSamples().map(row => row.id)).toEqual(['1', 1, 3]);
+  expect(copy.getSamples()).toEqual(rows);
+
+  const serialized = JSON.stringify(stream.toJSON({ format: 'native' }));
+  const restored = Stream.fromNativeJSON(JSON.parse(serialized));
+  expect(restored.getSamples()).toEqual(stream.getSamples());
+  expect(restored.getRecordingRevision()).toBe(stream.getRecordingRevision());
+  expect(sensorSourceGrid(restored)).toEqual(sensorSourceGrid(stream));
+  expect(() => restored.insertSample({ id: 0, time: 3000, value: 0 })).toThrow(RangeError);
+  expect(JSON.stringify(restored.toJSON({ format: 'native' }))).toBe(serialized);
+});
+
+it('validates interval evidence and additional source fields after an ordinary calculated interval', () => {
+  const first = { time: 0, value: 1, origin: 'calculated' as const, evidence: startingIntervalEvidence() };
+
+  for (const evidence of [{ interval: { direction: 'starting' as const, durationMs: 0 } }, { ...startingIntervalEvidence(), precisionMs: 0 }]) {
+    expect(() => Stream.fromSamples('Power', [first, { ...first, time: 1000, evidence }])).toThrow(RangeError);
+  }
+});
 
 it('separates native observations, revisions, reservations and timing from compatibility views', () => {
   const stream = Stream.fromSamples('Power', [

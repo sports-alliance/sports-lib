@@ -428,9 +428,16 @@ export function protectTiming(timing?: NativeTimingEvidence): NativeTimingEviden
 }
 
 interface SampleOverride {
-  readonly id: SampleId;
+  readonly id?: SampleId;
   readonly origin: SampleOrigin;
   readonly evidence?: SampleEvidence;
+}
+
+/** Only an owned, unclipped interval with no other provenance can be shared. */
+function plainInterval(evidence?: SampleEvidence): SampleEvidence['interval'] {
+  if (!evidence?.interval || evidence.interval.support !== undefined || evidence.coordinateQuality !== undefined) return undefined;
+
+  return Object.keys(evidence).every(key => key === 'interval' || key === 'coordinateQuality') ? evidence.interval : undefined;
 }
 
 /** Dense scalar evidence uses numeric columns rather than an object and map entry per observation. */
@@ -613,6 +620,7 @@ export class NativeObservations {
   readonly timing?: NativeTimingEvidence;
   private readonly timestamps?: Float64Array;
   private readonly overrides?: Map<number, SampleOverride>;
+  private readonly defaultOverride?: SampleOverride;
   private readonly scalarEvidence?: ScalarSampleEvidence;
   private readonly validityOverrides?: Uint8Array;
 
@@ -686,6 +694,7 @@ export class NativeObservations {
     let previous = -Infinity;
     let hasInvalid = false, hasCalculated = false;
     let overrides: Map<number, SampleOverride> | undefined;
+    let defaultOverride: SampleOverride | undefined;
     let scalarEvidence: ScalarSampleEvidence | undefined;
     let validityOverrides: Uint8Array | undefined;
     const explicitIds = new Set<SampleId>();
@@ -776,12 +785,29 @@ export class NativeObservations {
 
       if (validity !== inferred) (validityOverrides ??= new Uint8Array(count))[index] = validities.indexOf(validity) + 1;
 
+      const intervalEvidence = origin === 'calculated' && Object.is(id, index) && (index === 0 || defaultOverride) ? plainInterval(evidence) : undefined;
+
+      if (index === 0 && intervalEvidence) defaultOverride = { origin, evidence };
+      const sharedInterval = defaultOverride?.evidence?.interval;
+
+      if (intervalEvidence && sharedInterval && intervalEvidence.direction === sharedInterval.direction && intervalEvidence.durationMs === sharedInterval.durationMs) continue;
+
       if (id !== index || origin !== 'recorded' || evidence) {
         (overrides ??= new Map()).set(index, {
           id,
           origin,
           evidence
         });
+      } else if (defaultOverride) {
+        // An ordinary source row needs no override. Restore the earlier
+        // shared positions and keep ordinary sparse storage from here on.
+        overrides ??= new Map();
+
+        for (let prior = 0; prior < index; prior++) {
+          if (!overrides.has(prior)) overrides.set(prior, defaultOverride);
+        }
+
+        defaultOverride = undefined;
       }
     }
 
@@ -790,6 +816,7 @@ export class NativeObservations {
       : Object.freeze({ kind: 'irregular' });
 
     if (!regular) this.timestamps = Float64Array.from(samples, sample => sample.time);
+    this.defaultOverride = defaultOverride;
     this.overrides = overrides;
     this.scalarEvidence = scalarEvidence;
     this.validityOverrides = validityOverrides;
@@ -817,13 +844,17 @@ export class NativeObservations {
     return low;
   }
 
+  private overrideAt(index: number): SampleOverride | undefined {
+    return this.overrides?.get(index) ?? this.defaultOverride;
+  }
+
   forEach(visitor: NativeSampleVisitor, range?: NativeSampleRange): void {
     const start = range?.start === undefined ? 0 : this.lowerBound(range.start);
     const end = range?.end === undefined ? this.values.length : this.lowerBound(range.end);
 
     for (let index = start; index < end; index++) {
       const value = this.values[index],
-        override = this.overrides?.get(index);
+        override = this.overrideAt(index);
 
       visitor(
         value,
@@ -845,7 +876,7 @@ export class NativeObservations {
   /** Grid projection does not need source metadata or sample identity. */
   forEachValue(visitor: (value: number | null, time: number, validity: SampleValidity) => void, sourceOnly = false): void {
     for (let index = 0; index < this.values.length; index++) {
-      if (sourceOnly && this.overrides?.get(index)?.origin === 'calculated') continue;
+      if (sourceOnly && this.overrideAt(index)?.origin === 'calculated') continue;
       const value = this.values[index];
       visitor(value, this.timeAt(index), this.validityAt(index, value));
     }

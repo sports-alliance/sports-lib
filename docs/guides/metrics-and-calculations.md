@@ -1465,7 +1465,10 @@ Missing original coordinates leave path measurements unavailable (`null`). Known
 interval reports zero supported duration and retains its actual unsupported active duration. Genuine stationary zero
 remains a supported displacement. Original repeated positions distinguish verified coordinate acquisition positions,
 separately supplied advancing source clocks, repeated complete source snapshots and unresolved refresh behaviour.
+Snapshot equality requires both original coordinate components to agree on the snapshot and distinct record identities.
 Independently timed speed support can corroborate movement during a repeated position without classifying it as invalid.
+The corroborated duration includes only positive, independently identified speed intervals within actual shared support,
+even when another part of the coordinate interval has dependent or uncertain speed evidence.
 
 Recorded speed coverage, valid stationary readings, whole counter increments, counter resets and backward changes,
 front-loaded plateaus and the current or applied counter assessment are reported independently. The counter

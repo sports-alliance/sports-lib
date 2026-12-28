@@ -312,13 +312,19 @@ function evidencePair(point: Endpoint): readonly [SampleEvidence | undefined, Sa
   return [point.sample.evidence, point.longitudeSample?.evidence];
 }
 
+function completeRecordedSnapshot(point: Endpoint): SampleEvidence | undefined {
+  const [latitude, longitude] = evidencePair(point);
+
+  if (point.sample.origin === 'recorded' && point.longitudeSample?.origin === 'recorded' && latitude?.sourceSnapshotId !== undefined &&
+    latitude.sourceSnapshotId === longitude?.sourceSnapshotId && latitude.sourceRecordId !== undefined && latitude.sourceRecordId === longitude.sourceRecordId) return latitude;
+}
+
 function repeatedPositionKind(left: Endpoint, right: Endpoint, recording: CoordinateRecording): 'verifiedAcquisitions' | 'separatelyTimed' | 'repeatedSnapshots' | 'unresolved' {
   if (!originalPair(left) || !originalPair(right)) return 'unresolved';
   const a = evidencePair(left), b = evidencePair(right);
+  const first = completeRecordedSnapshot(left), second = completeRecordedSnapshot(right);
 
-  if (left.sample.origin === 'recorded' && right.sample.origin === 'recorded' && a[0]?.sourceSnapshotId !== undefined && a[0].sourceSnapshotId === b[0]?.sourceSnapshotId &&
-    a[0].sourceRecordId !== undefined && b[0]?.sourceRecordId !== undefined && a[0].sourceRecordId !== b[0].sourceRecordId &&
-    (!a[1] || a[1].sourceSnapshotId === undefined || a[1].sourceSnapshotId === b[1]?.sourceSnapshotId)) return 'repeatedSnapshots';
+  if (first && second && first.sourceSnapshotId === second.sourceSnapshotId && first.sourceRecordId !== second.sourceRecordId) return 'repeatedSnapshots';
 
   const advancingPair = (key: 'acquisitionPosition' | 'sourceClockTimeMs') => {
     const before = a[0]?.[key], after = b[0]?.[key];
@@ -347,26 +353,31 @@ type RecordedSpeedEvidence = ReturnType<typeof recordedSpeedEvidence>;
 
 interface SpeedMatch {
   evidence: GeographicSourceDiagnostics;
-  positiveDurationMs: number;
+  independentPositiveDurationMs: number;
 }
 
 function speedMatch(speed: RecordedSpeedEvidence, range: RecordingWindow, left: Endpoint, right: Endpoint): SpeedMatch {
-  if (!speed.timing) return { evidence: missingSource, positiveDurationMs: 0 };
+  const timing = speed.timing;
+
+  if (!timing) return { evidence: missingSource, independentPositiveDurationMs: 0 };
   const intervals = clippedIntervals(speed.intervals, range);
 
-  if (!intervals.length) return { evidence: missingSource, positiveDurationMs: 0 };
+  if (!intervals.length) return { evidence: missingSource, independentPositiveDurationMs: 0 };
   const distance = new CompensatedSum(), positive = new CompensatedSum();
+  const originalCoordinates = !speed.dependent && originalPair(left) && originalPair(right);
+  let independent = originalCoordinates;
 
   for (const interval of intervals) {
-    distance.add(interval.sample.value! * secondsFromMilliseconds(duration(interval)));
+    const supported = duration(interval);
+    const independentInterval = originalCoordinates && originalObservation(interval.sample) && independentlyIdentified([measurementIdentity(interval.sample, timing)], [left, right]);
+    distance.add(interval.sample.value! * secondsFromMilliseconds(supported));
+    independent &&= independentInterval;
 
-    if (interval.sample.value! > 0) positive.add(duration(interval));
+    if (independentInterval && interval.sample.value! > 0) positive.add(supported);
   }
 
-  const independent = !speed.dependent && originalPair(left) && originalPair(right) && intervals.every(interval => originalObservation(interval.sample)) && independentlyIdentified(intervals.map(interval => measurementIdentity(interval.sample, speed.timing!)), [left, right]);
-
   return { evidence: { independence: speed.dependent ? 'dependent' : independent ? 'independent' : 'potentially-dependent',
-    supportedDurationMs: activeRecordingDurationMs(intervals), distanceMeters: distance.value }, positiveDurationMs: positive.value };
+    supportedDurationMs: activeRecordingDurationMs(intervals), distanceMeters: distance.value }, independentPositiveDurationMs: positive.value };
 }
 
 /** A single traversal of matched geographic and recorded-speed support also
@@ -394,7 +405,7 @@ function movementMatches(evidence: GeographicEvidence, speed: RecordedSpeedEvide
     counts[repeatedPositionKind(left, right, recording)]++;
     repeatedTime.add(duration(step));
 
-    if (support.independence === 'independent') corroborated.add(match.positiveDurationMs);
+    corroborated.add(match.independentPositiveDurationMs);
   });
 
   const matched: GeographicSourceDiagnostics = matches ? { independence: speed.dependent ? 'dependent' : independent ? 'independent' : 'potentially-dependent',

@@ -148,6 +148,65 @@ it('distinguishes verified repeated acquisitions and repeated complete source sn
   expect(inspect(target).coordinates.repeatedPositions?.corroboratedMovementDurationMs).toBe(0);
 });
 
+it.each(['complete', 'Latitude', 'Longitude', 'partial', 'contradictory'] as const)('requires both original coordinate fields for snapshot equality (%s)', kind => {
+  const target = activity(3000);
+
+  for (const axis of ['Latitude', 'Longitude']) {
+    const rows = Array.from({ length: 4 }, (_, index): NativeSampleInput => ({ time: index * 1000, value: 0,
+      evidence: { sourceRecordId: index, sourceSnapshotId: axis === 'Longitude' && kind === 'partial' ? undefined : axis === 'Longitude' && kind === 'contradictory' ? 2 : 1,
+        sourceClockTimeMs: index * 1000 } }));
+
+    const stream = Stream.fromSamples(axis, rows, { sensorId: 'gps' });
+
+    if (kind === axis) {
+      const sample = stream.getSamples()[1];
+      stream.updateSample(sample.id, .001);
+      stream.updateSample(sample.id, 0);
+    }
+
+    target.addStream(stream);
+  }
+
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Latitude', 'Longitude'] } });
+  const expected = kind === 'complete' ? 3 : kind === 'Latitude' || kind === 'Longitude' ? 1 : 0;
+
+  for (const candidate of [target, EventImporterJSON.getActivityFromJSON(target.toJSON()), EventImporterJSON.getActivityFromJSON(target.toJSON(), options)]) {
+    const before = snapshot(candidate);
+
+    expect(inspect(candidate).coordinates.repeatedPositions).toMatchObject({ intervalCount: 3, repeatedSnapshots: expected, separatelyTimed: 3 - expected });
+    expectUnchanged(candidate, before);
+  }
+});
+
+it.each([false, true])('counts independently identified speed within a mixed repeated-position interval (reverse %s)', reverse => {
+  const target = activity(1000);
+  coordinates(target, [0, 0], 1000, { sourceId: 'same-file', sensorId: 'gps' });
+  target.addStream(Stream.fromSamples('Speed', [0, 1].map(index => ({ time: index * 500, value: 3, evidence: { sensorId: (index === 0) !== reverse ? 'wheel' : 'gps',
+    interval: { direction: 'starting', durationMs: 500 } } })), { sourceId: 'same-file' }));
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Latitude', 'Longitude', 'Speed'] } });
+  const selected = EventImporterJSON.getActivityFromJSON(target.toJSON(), options);
+
+  for (const candidate of [target, selected, EventImporterJSON.getActivityFromJSON(selected.toJSON(), options)]) {
+    const before = snapshot(candidate), result = inspect(candidate);
+
+    expect(result.coordinates.repeatedPositions).toMatchObject({ intervalCount: 1, durationMs: 1000, corroboratedMovementDurationMs: 500 });
+    expect(result.recordedSpeed.matchedGeography).toEqual({ independence: 'potentially-dependent', supportedDurationMs: 1000, distanceMeters: 3 });
+    expectUnchanged(candidate, before);
+  }
+});
+
+it('clips independent movement corroboration to original supported coordinate and timer sections', () => {
+  const target = activity(1000);
+  coordinates(target, [0, 0, 0, 0, 0], 250, { sensorId: 'gps' });
+  target.setAllEvents([new DataStopEvent(.25), new DataStartEvent(.75)]);
+  target.addStream(Stream.fromSamples('Speed', [{ time: 0, value: 3, evidence: { interval: { direction: 'starting', durationMs: 500 }, sensorId: 'wheel' } },
+    { time: 500, value: 3, evidence: { interval: { direction: 'starting', durationMs: 500 }, sensorId: 'gps' } }]));
+  const result = inspect(target);
+
+  expect(result.coordinates.repeatedPositions).toMatchObject({ durationMs: 500, corroboratedMovementDurationMs: 250 });
+  expect(result.recordedSpeed.matchedGeography).toMatchObject({ independence: 'potentially-dependent', supportedDurationMs: 500, distanceMeters: 1.5 });
+});
+
 it.each(['raw', .05, .1] as const)('reports the actual selected smoothing result across the date line (%s)', policy => {
   const target = activity(10000, policy);
 

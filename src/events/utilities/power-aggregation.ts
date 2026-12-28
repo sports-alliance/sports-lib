@@ -42,6 +42,7 @@ import { CapacityFingerprint } from './capacity-fingerprint';
 import { exactPositionKey, overlapRecordingPlacement, type EventMeasurementInterval, type EventObservationComponent, type EventObservationMember } from './event-measurement-overlap-support';
 import { completeIntervalProjection, intervalFingerprint, locatedIntervalMember } from './event-interval-reconciliation';
 import type { MeasurementContribution } from './measurement-aggregation';
+import type { EventAggregationInspection, EventAggregationReason } from './event-aggregation-inspection';
 import { estimatedOverlapPlacement, observationComponents, reconcileObservationComponent, reconcileObservationContributions, type MeasurementOverlapPlacement } from './event-observation-overlap';
 
 export const powerZoneDurationTypes = [DataPowerZoneOneDuration.type, DataPowerZoneTwoDuration.type, DataPowerZoneThreeDuration.type,
@@ -477,17 +478,26 @@ function compatibleContributions<Leg extends { group: string }, T>(legs: readonl
 }
 
 /** Each power zone is a separate sport-specific duration contribution. */
-function aggregatePowerZoneDurations(legs: readonly GroupedPowerLeg[], totalSupport: EventTotalSupport | undefined): ReadonlyMap<string, number | undefined> {
+function aggregatePowerZoneDurations(legs: readonly GroupedPowerLeg[], totalSupport: EventTotalSupport | undefined, inspection?: EventAggregationInspection): ReadonlyMap<string, number | undefined> {
   const eligible = new Set(legs.map(leg => leg.activity));
 
   return new Map(powerZoneDurationTypes.map(type => {
     const contributions = compatibleContributions(legs, ({ activity }) => nonnegativeStat(activity, type));
+    let value: number | undefined, reason: EventAggregationReason | undefined;
 
-    if (!contributions?.length || hasUncertainTotal(totalSupport, activity => eligible.has(activity) ? nonnegativeStat(activity, type) : undefined)) return [type, undefined];
-    const exact = contributions.reduce((sum, duration) => addExact(sum, exactDecimal(duration)), exactDecimal(0));
-    const seconds = Number(`${exact.coefficient}e${-exact.scale}`);
+    if (!contributions) reason = 'incompatible-sport';
+    else if (!contributions.length) reason = 'missing-support';
+    else if (hasUncertainTotal(totalSupport, activity => eligible.has(activity) ? nonnegativeStat(activity, type) : undefined)) reason = 'unresolved-overlap';
+    else {
+      const exact = contributions.reduce((sum, duration) => addExact(sum, exactDecimal(duration)), exactDecimal(0));
+      const seconds = Number(`${exact.coefficient}e${-exact.scale}`);
 
-    return [type, Number.isFinite(seconds) ? seconds : undefined];
+      if (Number.isFinite(seconds)) value = seconds;
+    }
+
+    inspection?.field(type, value ?? null, ['sum'], null, contributions?.length ?? null, null, reason ? [reason] : undefined);
+
+    return [type, value];
   }));
 }
 
@@ -507,8 +517,18 @@ function extremumContribution(activity: ActivityInterface, type: string, pending
   return value !== undefined && pending && isGeneratedStat(activity, type) ? null : value;
 }
 
-function aggregateExtremum(values: number[] | null, select: (left: number, right: number) => number): number | null {
-  return values?.length ? values.reduce((left, right) => select(left, right)) : null;
+function aggregateExtremum(legs: readonly LegPower[], key: 'minimum' | 'maximum', field: string, select: (left: number, right: number) => number,
+  inspection?: EventAggregationInspection): number | null {
+  const values = compatibleContributions(legs, leg => leg[key]);
+  const result = values?.length ? values.reduce((left, right) => select(left, right)) : null;
+
+  if (inspection) {
+    const pending = legs.filter(leg => leg[key] === null).length;
+    const reason: EventAggregationReason | undefined = values === null ? pending ? 'pending-support' : 'incompatible-sport' : !values.length ? 'missing-support' : undefined;
+    inspection.field(field, result, ['extremum'], null, values?.length ?? null, pending, reason ? [reason] : undefined);
+  }
+
+  return result;
 }
 
 function aggregateMean(contributions: Integral[] | null): number | null {
@@ -598,8 +618,10 @@ export function aggregateEventPower(activities: readonly ActivityInterface[], to
 
   const terms = (policy: PowerOverlapPolicy, items = compatibleContributions(legs, leg => powerOverlapItem(leg, policy)),
     resolve?: (component: EventObservationComponent, items: readonly PowerOverlapItem[], placed?: MeasurementOverlapPlacement) => Integral[] | null | undefined): Integral[] | null => {
-    if (!items) return null;
-    const placed = estimatedOverlapPlacement(items, item => !item.measured, placement);
+    const available = items ?? (inspect ? compatibleContributions(legs, leg => powerOverlapItem(leg, policy) ?? undefined) : null);
+
+    if (!available) return null;
+    const placed = estimatedOverlapPlacement(available, item => !item.measured, placement);
 
     if (placed === null) {
       unplaced?.add(policy.family);
@@ -607,8 +629,10 @@ export function aggregateEventPower(activities: readonly ActivityInterface[], to
       return null;
     }
 
-    return reconcileObservationContributions(items, policy.family, item => powerOverlapMember(item, placed), event, policy.weighting, placed,
-      resolve ? component => resolve(component, items, placed) : undefined);
+    const resolved = reconcileObservationContributions(available, policy.family, item => powerOverlapMember(item, placed), event, policy.weighting, placed,
+      resolve ? component => resolve(component, available, placed) : undefined);
+
+    return items ? resolved : null;
   };
 
   const normalizedItems = compatibleContributions(legs, leg => powerOverlapItem(leg, powerOverlapPolicies[2]));
@@ -662,6 +686,6 @@ export function aggregateEventPower(activities: readonly ActivityInterface[], to
   }
 
   return { mean, relative, normalized,
-    minimum: aggregateExtremum(compatibleContributions(legs, leg => leg.minimum), Math.min),
-    maximum: aggregateExtremum(compatibleContributions(legs, leg => leg.maximum), Math.max), zones: aggregatePowerZoneDurations(grouped, totalSupport) };
+    minimum: aggregateExtremum(legs, 'minimum', DataPowerMin.type, Math.min, inspect),
+    maximum: aggregateExtremum(legs, 'maximum', DataPowerMax.type, Math.max, inspect), zones: aggregatePowerZoneDurations(grouped, totalSupport, inspect) };
 }

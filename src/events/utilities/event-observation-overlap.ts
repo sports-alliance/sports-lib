@@ -292,20 +292,25 @@ export function reconcileObservationContributions<T extends { activity: Activity
   resolveComponent?: (component: EventObservationComponent) => Integral[] | null | undefined): Integral[] | null {
   const components = observationComponents(items, family, read, false, event, false, weighting, placement), grouped = new Set<ActivityInterface>();
   const result: Integral[] = [];
+  let unresolved = false;
 
   for (const component of components) {
     const terms = resolveComponent?.(component);
 
     const reconciled = terms === undefined ? reconcileObservationComponent(component, placement?.inspection?.overlap) : terms;
 
-    if (!reconciled) return null;
+    if (!reconciled) {
+      if (!placement?.inspection) return null;
+      unresolved = true;
+      continue;
+    }
 
     for (const term of reconciled) result.push(term);
 
     for (const member of component.members) grouped.add(member.activity);
   }
 
-  return result.concat(items.flatMap(item => grouped.has(item.activity) ? [] : [item.integral]));
+  return unresolved ? null : result.concat(items.flatMap(item => grouped.has(item.activity) ? [] : [item.integral]));
 }
 
 /** Apply the same validated component result for a dependent summary. */

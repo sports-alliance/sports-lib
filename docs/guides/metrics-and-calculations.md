@@ -1516,8 +1516,10 @@ explicit denominator unit. A pace field names the underlying speed in `supportFi
 can copy its eligible summary directly without a new event weighting.
 
 The `overlap` counts distinguish reconciled repetitions, conflicts, unresolved support and validated retained
-components after selection. Missing or pending evidence and incompatible contributors are identified in `reasons`;
-uncertain means remain unavailable as `null`. A retained source can still establish a measurement denominator
+components after selection. All eligible overlap components are inspected, including separate components after an
+unresolved or conflicting one. An unavailable combined field remains unavailable even when another component is
+resolved. Missing or pending evidence and incompatible contributors are identified in `reasons`, including the
+separate power extrema and zone-duration decisions. A retained source can still establish a measurement denominator
 when its original samples are omitted. Intersecting dates alone establish neither a repetition nor a contradiction.
 No raw readings, contributor identifiers or private calibration values are returned.
 

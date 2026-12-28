@@ -1435,12 +1435,6 @@ export class ActivityUtilities {
     if (inspection) {
       if (clocks.moving !== undefined) stats.push(new DataMovingTime(clocks.moving));
 
-      for (const [type, value] of [[DataPowerMin.type, power.minimum], [DataPowerMax.type, power.maximum]] as const) {
-        inspection.field(type, value, ['extremum'], null, null, null);
-      }
-
-      for (const [type, value] of power.zones) inspection.field(type, value ?? null, ['sum'], null, null, null);
-
       return stats;
     }
 

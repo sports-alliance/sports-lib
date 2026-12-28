@@ -356,14 +356,15 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
     const useCounts = policy.preferCounts && result.counted.length > 0 || !result.measured.length;
     const family = familyKeys?.[index] ?? policy.mean;
 
-    if (!result.unresolved && result.meanGroups.size <= 1) {
+    if ((!result.unresolved || placement?.inspection) && result.meanGroups.size <= 1) {
       if (useCounts) {
         contributions = policy.preferCounts || policy.pairedSupport ? reconcileObservationContributions(result.counted, policy.mean, item => observationMember(policy, item), event, undefined, placement) : result.counted.map(item => item.integral);
       } else if (policy.intervalSupport || policy.preferCounts) {
         contributions = intervalTerms(result.measured, family);
       } else contributions = result.measured.map(item => item.integral);
 
-      if (contributions && policy.rounding) mean = roundedIntegralMean(contributions, policy.rounding);
+      if (result.unresolved) contributions = null;
+      else if (contributions && policy.rounding) mean = roundedIntegralMean(contributions, policy.rounding);
       else if (contributions) mean = unroundedIntegralMean(contributions);
     }
 

@@ -212,10 +212,11 @@ export function eventAggregationDiagnostics(event: EventInterface): EventAggrega
 
       if (component.proof && component.members.some(member => !hasOriginalSupport(member))) overlap.retainedComponents++;
 
-      if (!repeated && terms && component.weighting !== 'increment-total' && (repeated === undefined || component.proof)) {
+      if (!repeated && terms && (repeated === undefined || component.proof)) {
         const original = combineExactTerms(component.members.map(member => exactTerms(member.integral))), combined = combineExactTerms(terms.map(exactTerms));
-        const left = { ...combined.denominator, coefficient: combined.denominator.coefficient * (original.divisor ?? BigInt(1)) };
-        const right = { ...original.denominator, coefficient: original.denominator.coefficient * (combined.divisor ?? BigInt(1)) };
+        const quantity = component.weighting === 'increment-total' ? 'numerator' : 'denominator';
+        const left = { ...combined[quantity], coefficient: combined[quantity].coefficient * (original.divisor ?? BigInt(1)) };
+        const right = { ...original[quantity], coefficient: original[quantity].coefficient * (combined.divisor ?? BigInt(1)) };
         repeated = compareExactDecimals(left, right) < 0;
       }
 

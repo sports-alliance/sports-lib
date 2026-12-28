@@ -22,6 +22,12 @@ import { DataGradeAdjustedPaceAvg } from '../../data/data.grade-adjusted-pace-av
 import { DataDuration } from '../../data/data.duration';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
+import { DataPowerAvg } from '../../data/data.power-avg';
+import { DataPowerMin } from '../../data/data.power-min';
+import { DataPowerMax } from '../../data/data.power-max';
+import { DataPowerZoneOneDuration } from '../../data/data.power-zone-one-duration';
+import { DataTemperatureAvg } from '../../data/data.temperature-avg';
+import { DataDistance } from '../../data/data.distance';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataPaceAvg } from '../../data/data.pace-avg';
@@ -268,4 +274,87 @@ it.each([[DataSpeedAvg, DataGradeAdjustedSpeedAvg], [DataGradeAdjustedSpeedAvg, 
     EventUtilities.reGenerateStatsForEvent(event);
     expect(result.value).toBe(event.getStat(DataGradeAdjustedPaceAvg.type)?.getValue());
   }
+});
+
+it.each([
+  { sensor: 'Speed', Field: DataSpeedAvg, paired: false }, { sensor: 'Grade', Field: DataGradeAvg, paired: false },
+  { sensor: 'Cadence', Field: DataCadenceAvg, paired: false }, { sensor: 'Heart Rate', Field: DataHeartRateAvg, paired: true },
+  { sensor: 'Temperature', Field: DataTemperatureAvg, paired: true }, { sensor: 'Altitude', Field: DataAltitudeAvg, paired: true },
+  { sensor: 'Power', Field: DataPowerAvg, paired: false }, { sensor: 'Power', Field: DataPowerNormalized, paired: false }
+])('reports every eligible $sensor component after an earlier unavailable result ($Field.type)', ({ sensor, Field, paired }) => {
+  const make = (start: number, value: number, report: boolean) => {
+    const activity = leg(start, 60000, ActivityTypes.Cycling);
+
+    if (report) activity.addStat(new Field(value));
+    else {
+      activity.addStream(Stream.fromSamples(sensor, paired ? Array.from({ length: 61 }, (_, index) => ({ time: index * 1000, value })) :
+        [{ time: 0, value, evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+      activity.recalculate();
+    }
+
+    return activity;
+  };
+
+  for (const layout of [['conflict', 'report', 'duplicate'], ['duplicate', 'conflict', 'report'], ['report', 'duplicate', 'conflict']]) {
+    const activities = layout.flatMap((mode, index) => [make(index * 75000, 120, mode === 'report'), make(index * 75000, mode === 'duplicate' ? 120 : 150, mode === 'report')]);
+    const event = eventFor(activities);
+    event.addStat(new Field(0));
+    const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+    for (const candidate of [event, narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selected)]) {
+      const before = candidate.toJSON(), field = inspect(candidate, Field.type);
+      const reportedGroups = sensor === 'Altitude' ? 0 : 1;
+
+      expect(field).toMatchObject({ calculatedValue: null, value: 0, effectiveAuthority: 'reported', overlap: { components: 2 + reportedGroups,
+        unresolvedComponents: reportedGroups, conflictingComponents: 1, repeatedComponents: 1 } });
+      expect(field.reasons).toContain('overlap-conflict');
+
+      if (reportedGroups) expect(field.reasons).toContain('unresolved-overlap');
+      expect(candidate.toJSON()).toEqual(before);
+    }
+  }
+});
+
+it.each([0, 30000, 60000])('reports established retained distance repetition on selected data (offset %s)', shift => {
+  const make = (start: number) => {
+    const activity = leg(start, 60000, ActivityTypes.Cycling);
+    activity.addStream(Stream.fromSamples('Distance', Array.from({ length: 61 }, (_, index) => ({ time: index * 1000, value: index * 3 }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const event = eventFor([make(0), make(shift)]);
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Heart Rate'] } });
+  const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), options);
+
+  for (const candidate of [event, narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), options)]) {
+    const field = inspect(candidate, DataDistance.type);
+
+    expect(field.calculatedValue).toBe(180 + shift * .003);
+    expect(field.overlap.repeatedComponents).toBe(shift < 60000 ? 1 : 0);
+  }
+});
+
+it('explains unavailable power extrema and zones without mislabeling a present contributor as missing', () => {
+  const make = (start: number, sport: ActivityTypes) => {
+    const activity = leg(start, 60000, sport);
+    activity.addStream(Stream.fromSamples('Power', [{ time: 0, value: 100, evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+    activity.recalculate();
+    activity.addStat(new DataPowerZoneOneDuration(30));
+
+    return activity;
+  };
+
+  const incompatible = eventFor([make(0, ActivityTypes.Cycling), make(60000, ActivityTypes.Running)]);
+
+  for (const Field of [DataPowerMin, DataPowerMax, DataPowerZoneOneDuration]) expect(inspect(incompatible, Field.type)).toMatchObject({ calculatedValue: null, reasons: ['incompatible-sport'] });
+  const overlap = eventFor([make(0, ActivityTypes.Cycling), make(30000, ActivityTypes.Cycling)]);
+
+  expect(inspect(overlap, DataPowerZoneOneDuration.type)).toMatchObject({ calculatedValue: null, reasons: ['unresolved-overlap'] });
+  const pending = eventFor([make(0, ActivityTypes.Cycling), make(60000, ActivityTypes.Cycling)]);
+  const first = pending.getActivities()[0];
+  first.endDate = new Date(50000);
+
+  for (const Field of [DataPowerMin, DataPowerMax]) expect(inspect(pending, Field.type)).toMatchObject({ calculatedValue: null, reasons: ['pending-support'] });
 });

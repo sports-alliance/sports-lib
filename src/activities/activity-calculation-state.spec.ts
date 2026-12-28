@@ -4,6 +4,8 @@ import { ActivityTypes } from './activity.types';
 import { hasPendingScoringDuration, trackActivityGeneration } from './activity-editing';
 import { appliedCalculationTiming, hasPendingTimerSupport, pendingEventRecordingWindow, pendingAggregationSupport } from './activity-calculation-timing';
 import { ensureActivityState, hasPendingRecordingChange, isGeneratedActivityStream } from './activity-calculation-state';
+import { hasCalculatedState, staleCalculationState, recordRetainedEvidenceSupport } from './activity-calculation-status';
+import { hasCompetingStrokeRateInputs, omittedStrokeRateInputs, currentPowerBalanceSource, omittedPowerBalanceInput } from './activity-stream-metric-semantics';
 import { currentScoreAttachment, pendingPaceCalibration, pendingPacePolicy, hasPendingScoringEvaluation, hasPendingStoredScore } from './activity-calculation-scoring';
 import { counterMovementSource, geographicCalculationProvenance, retainedMovementOutputs } from './activity-movement-ownership';
 import { currentRollingEvidence, omittedPaceInputs } from './activity-rolling-evidence';
@@ -31,6 +33,13 @@ function grade() {
 it('keeps dormant reads and native saves empty and removes a first owner created by a failed edit', () => {
   const activity = leg();
   expect(activity.hasStaleCalculations()).toBe(false);
+  expect(hasCalculatedState(activity)).toBe(false);
+  expect(staleCalculationState(activity, undefined)).toBe(false);
+  expect(hasCompetingStrokeRateInputs(activity)).toBe(false);
+  expect(omittedStrokeRateInputs(activity)).toEqual([]);
+  expect(currentPowerBalanceSource(activity)).toBeUndefined();
+  expect(omittedPowerBalanceInput(activity)).toBeUndefined();
+  recordRetainedEvidenceSupport(activity);
   expect(hasPendingRecordingChange(activity, 'Grade')).toBe(false);
   expect(isGeneratedActivityStream(activity, 'Speed')).toBe(false);
   expect(counterMovementSource(activity)).toBeUndefined();
@@ -69,10 +78,14 @@ it('keeps dormant reads and native saves empty and removes a first owner created
   const dormant = ensureActivityState(activity), changes = dormant.changed;
   expect(dormant).not.toBe(transient);
   expect(changes).not.toBe(transient?.changed);
+  expect(hasCalculatedState(activity, dormant)).toBe(false);
+  expect(staleCalculationState(activity, dormant)).toBe(false);
   expect(activity.toJSON()).toEqual(before);
   activity.editAndRecalculate(() => activity.addStream(recording));
   expect(states.get(activity)).toBe(dormant);
   expect(states.get(activity)?.changed).toBe(changes);
+  expect(hasCalculatedState(activity, dormant)).toBe(true);
+  expect(staleCalculationState(activity, dormant)).toBe(false);
   expect(activity.getStat(DataGradeAvg.type)?.getValue()).toBe(-6);
 });
 

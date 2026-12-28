@@ -1,4 +1,5 @@
-import { recordStrokeRateSelectionOmissions, recordPowerBalanceSelectionOmission, withCalculationPreparation } from '../activities/activity-editing';
+import { withCalculationPreparation } from '../activities/activity-editing';
+import { recordStrokeRateSelectionOmissions, recordPowerBalanceSelectionOmission } from '../activities/activity-stream-metric-semantics';
 import { recordIndependentMovementSources } from '../activities/activity-movement-ownership';
 import { recordPaceSelectionOmissions } from '../activities/activity-rolling-evidence';
 import { ActivityParsingOptions } from '../activities/activity-parsing-options';

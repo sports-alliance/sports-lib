@@ -8,7 +8,7 @@ import { restoreNativeNonFiniteStats, nativeNonFiniteStatEntries, nativeOmittedS
 import { aggregationEvidenceEntries, appliedAggregationBounds, externalAggregationEvidence, generatedAggregationRecordings, nativeAggregationSources, storeCalculationEvidence, restoreConfirmedPaceExclusions, validateDeclaredEvidenceRevisions } from '../../../../activities/activity-calculation-evidence';
 import { restorePowerCapacityCurve } from '../../../../activities/activity-power-capacity-evidence';
 import { activityEventFromJSON, creatorFromJSON, deviceFromJSON, intensityZonesFromJSON, copySerializableMetadata } from '../../../../activities/activity-metadata';
-import { recordPowerBalanceSource, registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
+import { registerSuuntoHeartRateRefresh, restoreActivityCalculationState, restoreGeneratedActivityStreamOwnership, restoreEventStaleState, withCalculationPreparation } from '../../../../activities/activity-editing';
 import { hasGeneratedLapSupport } from '../../../../activities/activity-calculation-timing';
 import { isGeneratedActivityStream } from '../../../../activities/activity-calculation-state';
 import { setRecordingTimeline, restoreRowRecordingBounds, recordAppliedRowBounds, restorePendingRowRecordingBounds, restoreAppliedDateWindow } from '../../../../activities/activity-recording-timeline';
@@ -52,7 +52,7 @@ import {
   normalizeActivityMetricSemanticsForStats,
   removeExcludedTerrainSummaryMetricsForStats
 } from '../../../../activities/activity.metric-semantics';
-import { normalizeActivityMetricSemanticsForActivity } from '../../../../activities/activity-stream-metric-semantics';
+import { normalizeActivityMetricSemanticsForActivity, recordPowerBalanceSource } from '../../../../activities/activity-stream-metric-semantics';
 import { IntensityZonesJSONInterface } from '../../../../intensity-zones/intensity-zones.json.interface';
 import { StreamInterface } from '../../../../streams/stream.interface';
 import { Stream, StreamJSONInterface } from '../../../../streams/stream';

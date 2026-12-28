@@ -38,6 +38,9 @@ export interface EventMeasurementPair {
 
 export interface EventMeasurementInterval extends RecordingWindow {
   value: number;
+  /** Actual uninterrupted support section, used only while comparing originals. */
+  run?: number;
+  breakBefore?: boolean;
   /** Original value when a dependent interval summary uses a different unit. */
   sourceValue?: number;
   pair?: EventMeasurementPair;

@@ -47,7 +47,7 @@ import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { activeObservation } from './native-measurement-support';
 import { groupOverlappingLegs, overlappingEventLegs, pendingEventLegGroups, possibleReportedMeasurementSupport, type ExactWindow } from './event-recording-timing';
 import { addExact, decimalNumber, exactDecimal, exactRecordingDifference } from '../../streams/recording-clock';
-import { locatedIntervalMember } from './event-interval-reconciliation';
+import { measurementIntervalFingerprints, locatedIntervalMember } from './event-interval-reconciliation';
 import { nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin } from './native-movement-intervals';
 import { nativeMovementStream } from './native-movement-clock';
@@ -801,7 +801,7 @@ function intervalMember(policy: MeasurementFamily, item: WeightedMeasurement, re
     date?.originFractionMs ?? current.originFractionMs, bounds.start, bounds.end, recordingSupportKey(support), revisionKey, weighting, integral.numerator, integral.denominator, integral.exact]));
 
   return locatedIntervalMember({ activity, integral, owner: activity.getStat(field.source) || undefined, origin, recording: bounds, support,
-    ...(!measured && priorReported && { reportedSupport: priorReported }), ...(known && { intervals: readings }) }, hash);
+    ...(!measured && priorReported && { reportedSupport: priorReported }), ...(known && { intervals: readings, ...measurementIntervalFingerprints(readings, origin) }) }, hash);
 }
 
 interface DistanceContribution { activity: ActivityInterface; integral: Integral }

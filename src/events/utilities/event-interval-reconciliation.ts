@@ -50,29 +50,67 @@ function intervalModel(interval: EventMeasurementInterval, origin: ExactDecimal)
   return { key, value: interval.value, exactValue, ratio, incrementEnd: undefined };
 }
 
+function hashInterval(hash: CapacityFingerprint, interval: EventMeasurementInterval, origin: ExactDecimal, modelKey?: ReturnType<typeof intervalModel>['key'], end = interval.end): void {
+  hash.add('start', exactPositionKey(addExact(origin, exactDecimal(interval.start))));
+  hash.add('end', exactPositionKey(addExact(origin, exactDecimal(end))));
+  hash.add('value', interval.value);
+
+  if (interval.increment) hash.add('increment', exactPositionKey(interval.increment));
+
+  if (interval.sourceValue !== undefined) hash.add('source', interval.sourceValue);
+
+  if (interval.pair) {
+    const key = modelKey ?? intervalModel(interval, origin).key;
+
+    if (key !== interval.value) hash.add('pair', key);
+  }
+}
+
 /** Fingerprint actual eligible interval placement, independent of sample IDs. */
 export function intervalFingerprint(intervals: readonly EventMeasurementInterval[], origin: ExactDecimal, revision?: number): string {
   const hash = new CapacityFingerprint();
 
   if (revision !== undefined) hash.add('revision', revision);
 
-  for (const interval of intervals) {
-    hash.add('start', exactPositionKey(addExact(origin, exactDecimal(interval.start))));
-    hash.add('end', exactPositionKey(addExact(origin, exactDecimal(interval.end))));
-    hash.add('value', interval.value);
-
-    if (interval.increment) hash.add('increment', exactPositionKey(interval.increment));
-
-    if (interval.sourceValue !== undefined) hash.add('source', interval.sourceValue);
-
-    if (interval.pair) {
-      const { key } = intervalModel(interval, origin);
-
-      if (key !== interval.value) hash.add('pair', key);
-    }
-  }
+  for (const interval of intervals) hashInterval(hash, interval, origin);
 
   return hash.digest('intervals-v1');
+}
+
+/** Exact held values and constant pairs with equal effective weighting can
+ * share their complete positioned support across different sample layouts.
+ * A real boundary and all nonconstant pair models retain their identity. */
+export function measurementIntervalFingerprints(intervals: readonly EventMeasurementInterval[], origin: ExactDecimal): Pick<EventObservationMember, 'fingerprint' | 'legacyFingerprint'> {
+  const hash = new CapacityFingerprint();
+  let previous: EventMeasurementInterval | undefined, previousKey: ReturnType<typeof intervalModel>['key'] | undefined, end = 0, changed = false;
+
+  for (const interval of intervals) {
+    const key = intervalModel(interval, origin).key;
+    const contiguous = !!previous && end === interval.start;
+    const boundary = contiguous && (previous?.run !== interval.run || interval.breakBefore);
+
+    if (previous && contiguous && !boundary && previousKey === key) {
+      end = interval.end;
+      changed = true;
+      continue;
+    }
+
+    if (previous) hashInterval(hash, previous, origin, previousKey, end);
+
+    if (boundary) {
+      hash.add('break', exactPositionKey(addExact(origin, exactDecimal(interval.start))));
+      changed = true;
+    }
+
+    previous = interval;
+    previousKey = key;
+    end = interval.end;
+  }
+
+  if (previous) hashInterval(hash, previous, origin, previousKey, end);
+  const fingerprint = hash.digest('intervals-v1');
+
+  return { fingerprint, ...(changed && { legacyFingerprint: intervalFingerprint(intervals, origin) }) };
 }
 
 export function locatedIntervalMember(member: Omit<EventObservationMember, 'basis'>, hash: CapacityFingerprint, revision?: number): EventObservationMember {
@@ -160,10 +198,11 @@ export function completeIntervalProjection(family: string, integrals: readonly I
 export function reconcileIntervals(component: EventObservationComponent, proof = component.proof): IntervalResolution {
   const first = component.members[0];
 
-  // An exact copy retains the child's established integral projection. It
-  // cannot introduce a second numerical integration of the same readings.
+  // The existing complete-copy projection uses the original layout identity.
+  // Compatible subdivisions can share retained membership while their live
+  // result still follows the actual interval sweep.
   if ((component.weighting === 'measurement-integral' || component.weighting === 'rolling-window-fourth-power') && component.members.length > 1 &&
-    first.intervals && first.fingerprint && component.members.every(member => member.intervals && member.fingerprint === first.fingerprint)) {
+    first.intervals && first.fingerprint && component.members.every(member => member.intervals && (member.legacyFingerprint ?? member.fingerprint) === (first.legacyFingerprint ?? first.fingerprint))) {
     const projection = completeIntervalProjection(component.family, component.members.map(member => member.integral));
 
     if (projection) return { result: projection, duplicate: true };

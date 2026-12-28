@@ -285,7 +285,7 @@ function visitHeartRatePair(heart: HeartRateRecording, point: HeartRatePoint, pr
   for (const piece of pieces) {
     const start = Math.max(piece.start, range.start), end = Math.min(piece.end, range.end);
 
-    if (end > start) visit({ start, end, value: point.pairMean!, pair });
+    if (end > start) visit({ start, end, value: point.pairMean!, pair, breakBefore: previous.breakBefore && start === previous.time });
   }
 }
 

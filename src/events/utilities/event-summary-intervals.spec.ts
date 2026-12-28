@@ -3,6 +3,8 @@ import { ActivityParsingOptions } from '../../activities/activity-parsing-option
 import { ActivityTypes } from '../../activities/activity.types';
 import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
 import { Creator } from '../../creators/creator';
+import { getCalculationDiagnostics } from './activity-calculation-diagnostics';
+import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import { DataCadenceAvg } from '../../data/data.cadence-avg';
 import { DataDistance } from '../../data/data.distance';
 import { DataDuration } from '../../data/data.duration';
@@ -363,6 +365,72 @@ it('retains compatible speed and sport-specific pace across related proof member
     selected.addActivity(detached);
     checkMeans(selected);
   }
+});
+
+it.each([
+  { sensor: 'Speed', stat: DataSpeedAvg, sport: ActivityTypes.Running, paired: false, value: 4, extra: 10, mean: 5 },
+  { sensor: 'Grade', stat: DataGradeAvg, sport: ActivityTypes.Running, paired: false, value: 4, extra: 10, mean: 5 },
+  { sensor: 'Cadence', stat: DataCadenceAvg, sport: ActivityTypes.Running, paired: false, value: 80, extra: 92, mean: 82 },
+  { sensor: 'Stroke Rate', stat: DataStrokeRateAvg, sport: ActivityTypes.Swimming, paired: false, value: 32, extra: 44, mean: 34 },
+  { sensor: 'Temperature', stat: DataTemperatureAvg, sport: ActivityTypes.Running, paired: false, value: 4, extra: 10, mean: 5 },
+  { sensor: 'Temperature', stat: DataTemperatureAvg, sport: ActivityTypes.Running, paired: true, value: 4, extra: 10, mean: 5 },
+  { sensor: 'Heart Rate', stat: DataHeartRateAvg, sport: ActivityTypes.Running, paired: true, value: 120, extra: 150, mean: 125 }
+])('retains the complete equivalent $sensor effort across subdivisions and removal (paired $paired)', ({ sensor, stat, sport, paired, value, extra, mean }) => {
+  const make = (start: number, duration: number, interval: number, reading: number, id: number) => {
+    const activity = new Activity(new Date(start), new Date(start + duration), sport, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+    const count = duration / interval;
+    activity.addStat(new DataTimerTime(duration / 1000));
+    activity.addStat(new DataEnergy(id));
+    activity.addStream(Stream.fromSamples(sensor, Array.from({ length: count + Number(paired) }, (_, index) => ({ time: index * interval, value: reading,
+      ...(!paired && { evidence: { interval: { direction: 'starting' as const, durationMs: interval } } }) }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  for (const removed of [1, 2]) for (const reverse of [false, true]) {
+    const legs = [make(0, 4000, 1000, value, 1), make(0, 4000, 500, value, 2), make(1000, 4000, 1000, value, 3), make(10000, 1000, 1000, extra, 4)];
+    const event = eventFor(reverse ? legs.reverse() : legs);
+    const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+    const check = (candidate: ReturnType<typeof EventImporterJSON.getEventFromJSON>) => {
+      const field = getCalculationDiagnostics(candidate, { aggregation: true }).aggregation?.fields.find(item => item.field === stat.type);
+
+      expect(field?.calculatedValue).toBe(mean);
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(stat.type)?.getValue()).toBe(mean);
+    };
+
+    check(event);
+    check(selected);
+    const detached = selected.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === removed)!;
+    selected.removeActivity(detached);
+    check(selected);
+    check(EventImporterJSON.getEventFromJSON(selected.toJSON(), selection));
+    selected.addActivity(detached);
+    check(selected);
+    check(EventImporterJSON.getEventFromJSON(selected.toJSON(), selection));
+  }
+});
+
+it('keeps a genuine adjacent recording break distinct in a complete interval fingerprint', () => {
+  const make = (broken: boolean) => {
+    const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Running, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(4));
+    activity.addStream(Stream.fromSamples('Speed', [0, 2000].map((time, index) => ({ time, value: 4, evidence: { interval: { direction: 'starting', durationMs: 2000 },
+      ...(broken && index === 1 && { discontinuityBefore: true }) } }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const event = eventFor([make(false), make(true)]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const proof = selected.toJSON().observationOverlaps?.find(item => item.family === DataSpeedAvg.type);
+
+  expect(proof?.members).toHaveLength(2);
+  expect(proof?.members[0].fingerprint).not.toBe(proof?.members[1].fingerprint);
+  expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
 });
 
 it('keeps independently reported means without inventing their positions', () => {

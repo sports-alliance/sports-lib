@@ -608,18 +608,18 @@ export function nativeIntervalSummary(intervals: readonly NativeMeasurementInter
   const weighted = new WeightedMean();
   let originalIntegers = true;
 
-  const visit = (add: (value: number, start: number, end: number) => void) => {
+  const visit = (add: (value: number, start: number, end: number, run: number) => void) => {
     for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
       const interval = intervals[index], value = interval.sample.value!;
       const start = Math.max(interval.start, range.start), end = Math.min(interval.end, range.end);
 
-      if (end > start && (!eligible || eligible(value))) add(value, start, end);
+      if (end > start && (!eligible || eligible(value))) add(value, start, end, interval.run);
     }
   };
 
-  visit((value, start, end) => {
+  visit((value, start, end, run) => {
     weighted.add(value, shiftRecordingTime(end, -start));
-    visitInterval?.({ value, start, end });
+    visitInterval?.({ value, start, end, run });
 
     if (retainIntegral) originalIntegers &&= Number.isSafeInteger(value) && Number.isSafeInteger(start) && Number.isSafeInteger(end);
   });
@@ -716,18 +716,18 @@ export function nativeEnvironmentalSummary(timing: NativeMeasurementTiming, boun
   const weighted = new WeightedMean(0), intervals = timing.intervals;
   const extrema = nativeExtremaWithin(timing, bounds, range);
 
-  const visit = (add: (value: number, start: number, end: number, scale: number, pair?: EventMeasurementPair) => void) => {
+  const visit = (add: (value: number, start: number, end: number, scale: number, run: number, pair?: EventMeasurementPair) => void) => {
     for (let index = firstOverlappingSegment(intervals, range.start); index < intervals.length && intervals[index].start < range.end; index++) {
       const interval = intervals[index], start = Math.max(interval.start, range.start), end = Math.min(interval.end, range.end);
       const pair = interval.summaryPair;
 
-      if (end > start) add(pair?.value ?? interval.sample.value!, start, end, pair?.weightScale ?? 1, pair?.original);
+      if (end > start) add(pair?.value ?? interval.sample.value!, start, end, pair?.weightScale ?? 1, interval.run, pair?.original);
     }
   };
 
-  visit((value, start, end, scale, pair) => {
+  visit((value, start, end, scale, run, pair) => {
     weighted.add(value, shiftRecordingTime(end, -start) * scale);
-    visitInterval?.({ start, end, value, pair });
+    visitInterval?.({ start, end, value, pair, run });
   });
 
   const summarize = (weighting: NativeMeanIntegral['weighting']) => {

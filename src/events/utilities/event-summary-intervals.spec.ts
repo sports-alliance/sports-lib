@@ -1278,3 +1278,43 @@ it('extends a validated interval union only with a matching complete original', 
   EventUtilities.reGenerateStatsForEvent(selected);
   expect(selected.getStat(DataSpeedAvg.type)).toBeUndefined();
 });
+
+it.each([DataTemperatureAvg, DataAbsolutePressureAvg])('retains complete fractional interval identity with distinct projected durations (%s)', Field => {
+  const sensor = Field === DataTemperatureAvg ? 'Temperature' : 'Absolute Pressure';
+  const value = Field === DataTemperatureAvg ? 1.1 : 910;
+
+  const measurement = (id: number, start: number, rows: [number, number, number][]) => {
+    const activity = new Activity(new Date(start), new Date(start + 4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(4));
+    activity.addStat(new DataEnergy(id));
+    activity.addStream(Stream.fromSamples(sensor, rows.map(([time, durationMs, reading]) => ({ time, value: reading, evidence: { interval: { direction: 'starting' as const, durationMs } } }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const first = measurement(1, 0, [[0, 3999.9, value]]), copy = measurement(2, 0, [[0, 100.2, value], [100.2, 3899.7, value]]);
+  const extension = measurement(3, 2000, [[0, 2000, value], [2000, 2000, value + 3]]);
+  const event = eventFor([first, copy, extension]);
+  const snapshot = event.toJSON(), retained = EventImporterJSON.getEventFromJSON(snapshot, selection);
+  const fingerprints = retained.toJSON().observationOverlaps?.find(proof => proof.family === Field.type)?.members.slice(0, 2).map(member => member.fingerprint);
+
+  expect(fingerprints?.[0]).toBeDefined();
+  expect(fingerprints?.[0]).toBe(fingerprints?.[1]);
+
+  for (const id of [1, 2, 3]) {
+    const raw = EventImporterJSON.getEventFromJSON(snapshot), narrowed = EventImporterJSON.getEventFromJSON(retained.toJSON(), selection);
+
+    for (const candidate of [raw, narrowed]) candidate.removeActivity(candidate.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === id)!);
+    EventUtilities.reGenerateStatsForEvent(raw);
+    const expected = id === 3 ? value : value + 1;
+
+    for (const candidate of [narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection)]) {
+      const before = candidate.getActivities().map(activity => activity.toJSON());
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(Field.type)?.getValue()).toBe(expected);
+      expect(candidate.getStat(Field.type)?.getValue()).toBe(raw.getStat(Field.type)?.getValue());
+      expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
+    }
+  }
+});

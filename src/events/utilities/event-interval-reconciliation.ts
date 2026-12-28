@@ -184,9 +184,15 @@ export function completeIntervalProjection(weighting: OverlapWeighting, integral
   if (!first || integrals.every(integral => sameIntegral(first, integral))) return first;
 
   if (weighting !== 'measurement-integral' && weighting !== 'rolling-window-fourth-power' ||
-    integrals.some(integral => integral.denominator !== first.denominator || integral.exact !== undefined || !Number.isFinite(integral.numerator))) return;
+    integrals.some(integral => integral.exact !== undefined || !Number.isFinite(integral.numerator) || !Number.isFinite(integral.denominator) || integral.denominator <= 0 ||
+      weighting === 'rolling-window-fourth-power' && integral.denominator !== first.denominator)) return;
 
-  return integrals.reduce((chosen, integral) => integral.numerator < chosen.numerator ? integral : chosen);
+  // Complete positioned measurement identities include the effective interval
+  // weights. Their numeric projections may differ after subdivision, including
+  // the duration itself. Prefer the largest admitted duration, then the lowest
+  // admitted numerator; keep the two terms from the same original contributor.
+  return integrals.reduce((chosen, integral) => integral.denominator > chosen.denominator ||
+    integral.denominator === chosen.denominator && integral.numerator < chosen.numerator ? integral : chosen);
 }
 
 /** Sweep half-open eligible support. Equal held values may share a segment;
@@ -194,15 +200,16 @@ export function completeIntervalProjection(weighting: OverlapWeighting, integral
 export function reconcileIntervals(component: EventObservationComponent, proof = component.proof): IntervalResolution {
   const first = component.members[0];
 
-  // Preserve the established live sweep for equivalent subdivisions that
-  // already agree. Differently projected complete copies choose the same
-  // admitted contributor before and after original readings are omitted.
+  // Preserve the exact live sweep when original layouts have different
+  // projected durations. With the same duration, differently projected
+  // complete copies retain one admitted contributor across selection.
   if ((component.weighting === 'measurement-integral' || component.weighting === 'rolling-window-fourth-power') && component.members.length > 1 &&
     first.intervals && first.fingerprint && component.members.every(member => member.intervals && member.fingerprint === first.fingerprint)) {
     const integrals = component.members.map(member => member.integral), projection = completeIntervalProjection(component.weighting, integrals);
     const sameLayout = component.members.every(member => (member.legacyFingerprint ?? member.fingerprint) === (first.legacyFingerprint ?? first.fingerprint));
 
-    if (projection && (sameLayout || integrals.some(integral => !sameIntegral(integral, projection)))) return { result: projection, duplicate: true };
+    if (projection && integrals.every(integral => integral.denominator === first.integral.denominator) &&
+      (sameLayout || integrals.some(integral => !sameIntegral(integral, projection)))) return { result: projection, duplicate: true };
   }
 
   // Retention may need a broader joint association to preserve a known gap.

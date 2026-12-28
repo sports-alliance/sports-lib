@@ -863,6 +863,11 @@ function overlapFamilies(): MeasurementFamily[] {
     { ...horizontal, overlapFamily: horizontalOverlapFamilies[2], group: activity => eventPaceGroup(activity.type, 'swimming') }];
 }
 
+/** Candidate admission groups the two recorded cadence and stroke summary aliases. */
+export function eventOverlapCandidateFamily(type: string): string {
+  return type === DataStrokeRateAvg.type ? DataCadenceAvg.type : type;
+}
+
 /** Canonical summary families that can need native overlap evidence. */
 export function eventOverlapSummaryFamilies(): ReadonlyMap<string, boolean> {
   const families = new Map<string, boolean>([[DataDistance.type, false], ...powerOverlapFamilies.map(family => [family, false] as const)]);
@@ -909,15 +914,18 @@ function overlapMeasurement(activity: ActivityInterface, policy: MeasurementFami
 
 /** Read candidate source evidence before native selection removes it. No
  * per-observation information is persisted on the activity or event. */
-export function captureEventObservationMembers(activity: ActivityInterface, families: ReadonlySet<string>): ReadonlyMap<string, EventObservationMember> {
+export function captureEventObservationMembers(activity: ActivityInterface, families: ReadonlySet<string>, existingAssociations = false): ReadonlyMap<string, EventObservationMember> {
   const summaries = new Map([[activity, activitySummaryStats(activity, activity.type)]]), pending = pendingAggregationSupport(activity);
   const clock = historicalMeanClock(activity, pending);
   const members = new Map<string, EventObservationMember>(capturePowerOverlapMembers(activity, families));
-  const distance = distanceContribution(activity);
+  // Earlier associations can still require original evidence after membership
+  // changes. The coarse peer filter is sufficient when establishing new proofs.
+  const distance = existingAssociations || families.has(DataDistance.type) ? distanceContribution(activity) : undefined;
 
   if (distance) members.set(DataDistance.type, distanceMember(distance, clock));
 
   for (const policy of overlapFamilies()) {
+    if (!existingAssociations && !families.has(eventOverlapCandidateFamily(policy.mean))) continue;
     const counted = overlapMeasurement(activity, policy, summaries, pending, clock);
 
     if (counted?.weighting === 'measurement-integral' || counted?.weighting === 'sample-count')

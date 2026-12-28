@@ -562,11 +562,15 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
       });
     }
 
-    const candidates = new Set(available.members.flatMap(member => relatedOverlapFamilies(component.family).flatMap(family => {
+    const candidates = new Set<StoredOverlap>(), families = relatedOverlapFamilies(component.family);
+
+    for (const member of available.members) for (const family of families) {
       const proof = admitted.get(family)?.get(member.activity);
 
-      return proof && (family === component.family || proof.members.every(item => current.has(item.activity))) ? [proof] : [];
-    })));
+      if (proof) candidates.add(proof);
+    }
+
+    for (const proof of candidates) if (proof.family !== component.family && !proof.members.every(item => current.has(item.activity))) candidates.delete(proof);
 
     const established = matchingComponents(available, candidates);
     const associated = new Set(established.flatMap(group => group.proof.members.map(member => member.activity)));

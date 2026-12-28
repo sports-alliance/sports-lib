@@ -81,7 +81,7 @@ import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import { hydrateMissingSpeedDerivedStats } from '../../../../stats/speed-derived-stats';
 import { partitionWindowIndices } from '../../../utilities/native-measurement-support';
-import { captureEventObservationMembers, eventOverlapSummaryFamilies, positiveDistanceContribution, restoreEventObservationEvidence, retainHistoricalMeanEvidence, restoreHistoricalAltitudeMeanEvidence } from '../../../utilities/measurement-aggregation';
+import { captureEventObservationMembers, eventOverlapCandidateFamily, eventOverlapSummaryFamilies, positiveDistanceContribution, restoreEventObservationEvidence, retainHistoricalMeanEvidence, restoreHistoricalAltitudeMeanEvidence } from '../../../utilities/measurement-aggregation';
 import type { EventObservationMember } from '../../../utilities/event-observation-overlap';
 import { retainHistoricalPowerEvidence } from '../../../utilities/power-aggregation';
 import type { PowerIntervals } from '../../../utilities/power-intervals';
@@ -89,7 +89,6 @@ import { DataCadence } from '../../../../data/data.cadence';
 import { DataPowerAvg } from '../../../../data/data.power-avg';
 import { DataPowerWattsPerKg } from '../../../../data/data.power-watts-per-kg';
 import { DataWeight } from '../../../../data/data.weight';
-import { DataCadenceAvg } from '../../../../data/data.cadence-avg';
 import { DataStrokeRateAvg } from '../../../../data/data.stroke-rate-avg';
 
 interface NativeStreamHydration { revisions: Map<string, number>; context?: StreamJSONInterface['sourceContext'] }
@@ -125,7 +124,7 @@ function observationSelectionCandidates(activities: readonly ActivityJSONInterfa
 
   for (const activity of overlapping) {
     const types = new Set(Object.entries(activity.stats ?? {}).flatMap(([type, value]) => {
-      const canonical = canonicalRecordingType(type), family = canonical === DataStrokeRateAvg.type ? DataCadenceAvg.type : canonical;
+      const family = eventOverlapCandidateFamily(canonicalRecordingType(type));
 
       return families.has(family) && (family !== DataDistance.type || positiveDistanceContribution(value)) ? [family] : [];
     }));
@@ -204,7 +203,7 @@ export class EventImporterJSON {
 
     const hydrated = (json.activities || []).map(activityJSON => {
       const families = candidates?.get(activityJSON), capture = families && this.getActivityFromJSON === EventImporterJSON.getActivityFromJSON;
-      const activity = capture ? this.readActivityFromJSON(activityJSON, options, original => captured.set(original, captureEventObservationMembers(original, families))) : this.getActivityFromJSON(activityJSON, options);
+      const activity = capture ? this.readActivityFromJSON(activityJSON, options, original => captured.set(original, captureEventObservationMembers(original, families, json.observationOverlaps !== undefined))) : this.getActivityFromJSON(activityJSON, options);
 
       event.addActivity(activity);
 

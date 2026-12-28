@@ -331,6 +331,40 @@ it('retains the sport-specific speed integral when a general speed conflict invo
   expect(selected.getStat(DataPaceAvg.type)?.getValue()).toBe(500);
 });
 
+it('retains compatible speed and sport-specific pace across related proof membership changes', () => {
+  const runners = [leg(0, 4000, [4, 4, 0, 80]), leg(0, 4000, [4, 4, 0, 80])];
+
+  const swimmers = Array.from({ length: 2 }, () => {
+    const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Swimming, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(4));
+    activity.addStream(Stream.fromSamples('Speed', [{ time: 0, value: 4, evidence: { interval: { direction: 'starting', durationMs: 4000 } } }]));
+    activity.recalculate();
+
+    return activity;
+  });
+
+  const event = eventFor([...runners, ...swimmers]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  const checkMeans = (candidate: ReturnType<typeof EventImporterJSON.getEventFromJSON>) => {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect([DataSpeedAvg, DataPaceAvg, DataSwimPaceAvg].map(Field => candidate.getStat(Field.type)?.getValue())).toEqual([4, 250, 25]);
+  };
+
+  checkMeans(event);
+  checkMeans(selected);
+  checkMeans(EventImporterJSON.getEventFromJSON(selected.toJSON(), selection));
+
+  for (const sport of [ActivityTypes.Running, ActivityTypes.Swimming]) {
+    const detached = selected.getActivities().find(activity => activity.type === sport)!;
+    selected.removeActivity(detached);
+    checkMeans(selected);
+    checkMeans(EventImporterJSON.getEventFromJSON(selected.toJSON(), selection));
+    selected.addActivity(detached);
+    checkMeans(selected);
+  }
+});
+
 it('keeps independently reported means without inventing their positions', () => {
   const first = leg(0, 4000, [2, 4, -4, 80]);
   const second = leg(2000, 4000, [2, 4, -4, 80]);

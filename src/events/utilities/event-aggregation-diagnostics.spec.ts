@@ -31,6 +31,7 @@ import { DataDistance } from '../../data/data.distance';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataPaceAvg } from '../../data/data.pace-avg';
+import { DataSwimPaceAvg } from '../../data/data.swim-pace-avg';
 import { Stream } from '../../streams/stream';
 import { addGeneratedStat, generatedStatOwnership } from '../../stats/generated-stat-ownership';
 import { Event } from '../event';
@@ -422,5 +423,42 @@ it.each([false, true])('explains placed peers even if a historical reported leg 
     }
 
     expect(candidate.toJSON()).toEqual(before);
+  }
+});
+
+it.each([ActivityTypes.Running, ActivityTypes.Swimming])('shares the unplaced reason only for pace with the same actual contributors (%s)', sport => {
+  const Pace = sport === ActivityTypes.Running ? DataPaceAvg : DataSwimPaceAvg;
+
+  const measured = () => {
+    const activity = leg(0, 60000, sport);
+    activity.addStream(Stream.fromSamples('Speed', [{ time: 0, value: 2, evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  for (const sameSport of [false, true]) {
+    const report = leg(120000, 60000, sameSport ? sport : sport === ActivityTypes.Running ? ActivityTypes.Swimming : ActivityTypes.Running);
+    report.addStream(Stream.fromSamples('Temperature', [{ time: 0, value: 20 }, { time: 1000, value: 20 }]));
+    report.recalculate();
+    report.endDate = new Date(179000);
+    report.addStat(new DataTimerTime(59));
+    report.addStat(new DataDuration(59));
+    report.addStat(new DataSpeedAvg(4));
+    const wire = report.toJSON(), state = wire.recording!.calculationState!, bounds = state.pendingRecordingBounds!;
+    const historical = { ...wire, recording: { ...wire.recording!, calculationState: { ...state, pendingRecordingBounds: { start: bounds.start, end: bounds.end } } } };
+    const event = eventFor([measured(), measured(), EventImporterJSON.getActivityFromJSON(historical)]);
+    const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+    for (const candidate of [event, narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selected)]) {
+      const before = candidate.toJSON(), speed = inspect(candidate, DataSpeedAvg.type), pace = inspect(candidate, Pace.type);
+
+      expect(speed).toMatchObject({ calculatedValue: null, overlap: { components: 1, repeatedComponents: 1 } });
+      expect(speed.reasons).toContain('unplaced-support');
+      expect(pace.calculatedValue).toBe(sameSport ? null : sport === ActivityTypes.Running ? 500 : 50);
+      expect(pace.overlap.repeatedComponents).toBe(1);
+      expect(pace.reasons.includes('unplaced-support')).toBe(sameSport);
+      expect(candidate.toJSON()).toEqual(before);
+    }
   }
 });

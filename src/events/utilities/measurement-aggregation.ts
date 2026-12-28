@@ -332,6 +332,8 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
     if (previous) {
       placement?.inspection?.reuseOverlap(previous.family, family);
 
+      if (unplacedFamilies?.has(previous.family)) unplacedFamilies.add(family);
+
       return previous.terms;
     }
 

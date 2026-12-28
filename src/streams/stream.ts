@@ -61,8 +61,9 @@ export class Stream implements StreamInterface {
   private compatibilityTransform: (number | null)[] | undefined = undefined;
   private compatibilityFill: (number | null)[] | undefined = undefined;
   private boundaryDisplay?: Readonly<{ index: number; value: number | null }>;
-  private closingDisplayPoints?: readonly Readonly<{ time: number; value: number }>[];
-  private boundaryDisplayGrid?: (number | null)[];
+  // Keep the closing-point storage and derived display grid in the initial stream layout.
+  private closingDisplayPoints?: readonly Readonly<{ time: number; value: number }>[] = undefined;
+  private boundaryDisplayGrid?: (number | null)[] = undefined;
   private boundaryOwner?: symbol;
   private boundaryOnly = false;
   private heartRateZeroProjection = false;

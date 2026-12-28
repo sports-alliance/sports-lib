@@ -430,6 +430,29 @@ it('validates ordered distinct omitted source rows in native JSON', () => {
 });
 
 
+it.each([false, true])('preserves immutable default views across closing display changes (imported=%s)', imported => {
+  const stream = imported ? Stream.fromImportedSamples('Grade Adjusted Speed', [{ time: 0, value: 3 }], {}, 3) :
+    new Stream('Grade Adjusted Speed', [3, null, null]);
+
+  const original = stream.getData();
+  expect(Object.isFrozen(original)).toBe(true);
+  expect(stream.getData(false, false)).toBe(original);
+
+  stream.setClosingDisplayPoints([{ time: 1000, value: 9 }]);
+  const display = stream.getData();
+  expect(display).toEqual([3, 9, null]);
+  expect(Object.isFrozen(display)).toBe(true);
+  expect(stream.getData()).toBe(display);
+  expect(stream.getData(true)).toEqual([3, 9]);
+  expect(original).toEqual([3, null, null]);
+
+  stream.setClosingDisplayPoints([]);
+  expect(stream.getClosingDisplayPoints()).toBeUndefined();
+  expect(stream.getData()).toBe(original);
+  expect(stream.getData(false, false)).toBe(stream.getData());
+  expect(display).toEqual([3, 9, null]);
+});
+
 it('retains sparse closing compatibility points without promoting them to native observations', () => {
   const stream = Stream.fromImportedSamples('Grade Adjusted Speed', [{ time: 0, value: 3, origin: 'calculated' }], {}, 5);
   const points = [{ time: 1000.125, value: 0 }, { time: 3499.875, value: 9 }];

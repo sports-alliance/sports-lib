@@ -454,6 +454,7 @@ require reparsing activities or routes, regenerating summaries, or migrating nat
 - [Export and persist data](guides/exporting.md) — export event GPX with second-grouped or exact native timing, or restore full native JSON.
 - [Read event summaries](guides/json-summaries.md) — read dashboard and list metadata with metrics constructed on demand.
 - [Metrics and calculations](guides/metrics-and-calculations.md) — canonical metric tokens, units, and derivation rules.
+- [Maintaining native calculations](guides/maintaining-native-calculations.md) — follow recording evidence, editing, persistence, and event aggregation.
 - [Three-dimensional power and training-response model](guides/three-dimensional-training-model.md) — research
   provenance, implemented equations, capacity estimation, strain scoring, calibration, and limitations.
 - [Validation and compatibility](guides/validation.md) — verified corpus counts, testing scope, route coverage and known limitations.

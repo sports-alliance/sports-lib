@@ -8,6 +8,8 @@ in stages. Async FIT import loads
 its parser and source-specific helpers on demand. Facade and direct named adapters preserve their established invocation contracts,
 including synchronous JSON reads and route export capture.
 
+For the implementation and calculation lifecycle, see [Maintaining native calculations](maintaining-native-calculations.md).
+
 ## Creating and reading a native stream
 
 ```ts

@@ -207,6 +207,33 @@ it('clips independent movement corroboration to original supported coordinate an
   expect(result.recordedSpeed.matchedGeography).toMatchObject({ independence: 'potentially-dependent', supportedDurationMs: 500, distanceMeters: 1.5 });
 });
 
+it.each(['fit', 'gpx', 'tcx', 'suunto', 'suunto-device'])('uses explicit sensor identity for jump, counter and repeated-position corroboration (%s)', source => {
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Latitude', 'Longitude', 'Speed', 'Distance'] } });
+
+  for (const [otherSensor, gpsSensor] of [[undefined, undefined], ['gps', 'gps'], ['other', 'gps']] as const) {
+    const target = activity(9000);
+    const meters = [0, 0, 3.5, 7, 10.5, 1014, 1017.5, 1021, 1024.5, 1028];
+    coordinates(target, meters, 1000, { sourceId: source, sensorId: gpsSensor });
+    target.addStream(Stream.fromSamples('Speed', [{ time: 0, value: 3.5, evidence: { interval: { direction: 'starting', durationMs: 9000 } } }],
+      { sourceId: 'wheel', sensorId: otherSensor }));
+    target.addStream(Stream.fromSamples('Distance', Array.from({ length: 10 }, (_, index) => ({ time: index * 1000, value: index * 3.5 })),
+      { sourceId: 'counter', sensorId: otherSensor }));
+    const independent = otherSensor && gpsSensor ? otherSensor !== gpsSensor : source === 'suunto-device';
+    const independence = independent ? 'independent' : 'potentially-dependent';
+    const narrowed = EventImporterJSON.getActivityFromJSON(target.toJSON(), options);
+
+    for (const candidate of [target, EventImporterJSON.getActivityFromJSON(target.toJSON()), narrowed, EventImporterJSON.getActivityFromJSON(narrowed.toJSON(), options)]) {
+      const before = snapshot(candidate), result = inspect(candidate);
+
+      expect(result.coordinates.repeatedPositions?.corroboratedMovementDurationMs).toBe(independent ? 1000 : 0);
+      expect(result.recordedSpeed.matchedGeography?.independence).toBe(independence);
+      expect(result.suspectedJumps).toEqual([expect.objectContaining({ recordedSpeed: expect.objectContaining({ independence }),
+        counters: expect.arrayContaining([expect.objectContaining({ type: 'Distance', independence })]) })]);
+      expectUnchanged(candidate, before);
+    }
+  }
+});
+
 it.each(['raw', .05, .1] as const)('reports the actual selected smoothing result across the date line (%s)', policy => {
   const target = activity(10000, policy);
 

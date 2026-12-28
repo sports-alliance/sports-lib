@@ -32,10 +32,10 @@ export function measurementIdentity(sample: NativeSample, timing: NativeMeasurem
   return { source: sample.evidence?.sourceId ?? timing.sourceTiming?.sourceId, sensor: sample.evidence?.sensorId ?? timing.sourceTiming?.sensorId };
 }
 
-/** Importer field paths identify a location in the file, not a sensor. An
- * explicit sensor association can establish independence even within a file. */
+/** Importer field paths and their normalized roots identify file locations.
+ * An explicit sensor association can establish independence even within a file. */
 function independentSourceId(source?: string): boolean {
-  return !!source && !/^(fit|gpx|tcx|suunto):/.test(source);
+  return !!source && !/^(fit|gpx|tcx|suunto)(?::|$)/.test(source);
 }
 
 export function independentlyIdentified(left: readonly MeasurementIdentity[], right: readonly MeasurementIdentity[]): boolean {

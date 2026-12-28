@@ -96,6 +96,26 @@ it.each([
   }
 });
 
+it.each(['fit', 'gpx', 'tcx', 'suunto', 'suunto-device'])('recognizes normalized importer roots without suppressing unrelated named sources (%s)', source => {
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Latitude', 'Longitude', 'Speed', 'Cadence'] } });
+
+  for (const [speedSensor, gpsSensor] of [[undefined, undefined], ['gps', 'gps'], ['wheel', 'gps']] as const) {
+    const original = recording(16, { speed: { sourceId: 'wheel', sensorId: speedSensor },
+      latitude: { sourceId: source, sensorId: gpsSensor }, longitude: { sourceId: source, sensorId: gpsSensor } });
+
+    const independent = speedSensor && gpsSensor ? speedSensor !== gpsSensor : source === 'suunto-device';
+    const narrowed = EventImporterJSON.getActivityFromJSON(original.toJSON(), options);
+
+    for (const candidate of [original, EventImporterJSON.getActivityFromJSON(original.toJSON()), narrowed, EventImporterJSON.getActivityFromJSON(narrowed.toJSON(), options)]) {
+      const before = candidate.toJSON();
+      const result = getCalculationDiagnostics(candidate, { sportConsistency: true }).sportConsistency?.candidates[0];
+
+      expect(result).toMatchObject({ classification: independent ? 'strong' : 'weak', coordinates: { independence: independent ? 'independent' : 'potentially-dependent' } });
+      expect(candidate.toJSON()).toEqual(before);
+    }
+  }
+});
+
 it.each([0.6999999999, 0.7, 0.7000000001, 1.2999999999, 1.3, 1.3000000001])('uses inclusive compensated matched-speed agreement (%s)', ratio => {
   for (const coordinateHz of [1, 6]) for (const longitudeOffset of [0, 0.0001]) for (const direction of ['starting', 'ending'] as const) {
     const original = recording(16 * ratio, { coordinateDurationMs: 30000, coordinateHz, longitudeOffset, direction });

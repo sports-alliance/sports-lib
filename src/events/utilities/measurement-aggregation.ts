@@ -41,7 +41,7 @@ import { ALTITUDE_SUMMARY_POLICY, ENVIRONMENTAL_SUMMARY_POLICIES, EVENT_OBSERVAT
 
 import { altitudeSummarySourceInputs, altitudeSummaryWithin, replayAltitudeProfile, type NativeAltitudeProfile, type AltitudeSummarySource, type AltitudeMeanProfile } from './native-altitude';
 import { CapacityFingerprint } from './capacity-fingerprint';
-import { estimatedOverlapPlacement, observationComponents, observationFingerprints, hasRetainedObservationOverlaps, retainedObservationActivities, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember, type MeasurementOverlapPlacement } from './event-observation-overlap';
+import { reconcilePlaceableContributions, observationComponents, observationFingerprints, hasRetainedObservationOverlaps, retainedObservationActivities, reconcileObservationContributions, restoreObservationOverlaps, serializeObservationOverlaps, type EventObservationComponent, type EventObservationMember, type MeasurementOverlapPlacement } from './event-observation-overlap';
 import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { activeObservation } from './native-measurement-support';
@@ -336,15 +336,9 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
 
     const estimated = (item: WeightedMeasurement) => item.weighting !== 'measurement-integral';
 
-    const placed = estimatedOverlapPlacement(items, estimated, placement);
-
-    if (placed === null) {
-      unplacedFamilies?.add(family);
-
-      return null;
-    }
-
-    const terms = reconcileObservationContributions(items, family, readInterval, event, 'measurement-integral', placed);
+    const terms = reconcilePlaceableContributions(items, estimated, placement,
+      (available, placed) => reconcileObservationContributions(available, family, readInterval, event, 'measurement-integral', placed),
+      unplacedFamilies && (() => { unplacedFamilies.add(family); }));
 
     if (groups.length > 1) reconciledIntervals.push({ items, terms, family });
 
@@ -867,10 +861,11 @@ export function reconcileEventDistance(activities: readonly ActivityInterface[],
     return item ? [item] : [];
   });
 
-  if (items.some(item => placement.unplaced?.has(item.activity))) return;
+  if (items.length === 1 && placement.unplaced?.has(items[0].activity)) return;
   const prior = placement.priorReported;
-  const placed = prior && items.some(item => prior.windows.has(item.activity)) ? { ...placement, groups: prior.groups } : placement;
-  const terms = reconcileObservationContributions(items, DataDistance.type, item => distanceMember(item, undefined, placement.reportedWindows?.get(item.activity), prior?.windows.get(item.activity)), event, 'increment-total', placed);
+
+  const terms = reconcilePlaceableContributions(items, () => true, placement,
+    (available, placed) => reconcileObservationContributions(available, DataDistance.type, item => distanceMember(item, undefined, placement.reportedWindows?.get(item.activity), prior?.windows.get(item.activity)), event, 'increment-total', placed));
 
   if (terms) {
     const total = decimalNumber(terms.reduce((sum, term) => addExact(sum, exactTerms(term).numerator), exactDecimal(0)));

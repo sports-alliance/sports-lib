@@ -43,7 +43,7 @@ import { exactPositionKey, overlapRecordingPlacement, type EventMeasurementInter
 import { completeIntervalProjection, intervalFingerprint, locatedIntervalMember } from './event-interval-reconciliation';
 import type { MeasurementContribution } from './measurement-aggregation';
 import type { EventAggregationInspection, EventAggregationReason } from './event-aggregation-inspection';
-import { estimatedOverlapPlacement, observationComponents, reconcileObservationComponent, reconcileObservationContributions, type MeasurementOverlapPlacement } from './event-observation-overlap';
+import { reconcilePlaceableContributions, observationComponents, reconcileObservationComponent, reconcileObservationContributions, type MeasurementOverlapPlacement } from './event-observation-overlap';
 
 export const powerZoneDurationTypes = [DataPowerZoneOneDuration.type, DataPowerZoneTwoDuration.type, DataPowerZoneThreeDuration.type,
   DataPowerZoneFourDuration.type, DataPowerZoneFiveDuration.type, DataPowerZoneSixDuration.type, DataPowerZoneSevenDuration.type];
@@ -621,16 +621,10 @@ export function aggregateEventPower(activities: readonly ActivityInterface[], to
     const available = items ?? (inspect ? compatibleContributions(legs, leg => powerOverlapItem(leg, policy) ?? undefined) : null);
 
     if (!available) return null;
-    const placed = estimatedOverlapPlacement(available, item => !item.measured, placement);
 
-    if (placed === null) {
-      unplaced?.add(policy.family);
-
-      return null;
-    }
-
-    const resolved = reconcileObservationContributions(available, policy.family, item => powerOverlapMember(item, placed), event, policy.weighting, placed,
-      resolve ? component => resolve(component, available, placed) : undefined);
+    const resolved = reconcilePlaceableContributions(available, item => !item.measured, placement,
+      (placeable, placed) => reconcileObservationContributions(placeable, policy.family, item => powerOverlapMember(item, placed), event, policy.weighting, placed,
+        resolve ? component => resolve(component, placeable, placed) : undefined), unplaced && (() => { unplaced.add(policy.family); }));
 
     return items ? resolved : null;
   };

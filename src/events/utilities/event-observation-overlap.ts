@@ -24,12 +24,31 @@ export interface MeasurementOverlapPlacement {
 }
 
 /** Reported contributions on a held Date edit use both possible windows. */
-export function estimatedOverlapPlacement<T extends { activity: ActivityInterface }>(items: readonly T[], estimated: (item: T) => boolean,
+function estimatedOverlapPlacement<T extends { activity: ActivityInterface }>(items: readonly T[], estimated: (item: T) => boolean,
   placement?: MeasurementOverlapPlacement): MeasurementOverlapPlacement | null | undefined {
   if (items.length > 1 && items.some(item => estimated(item) && placement?.unplaced?.has(item.activity))) return null;
   const prior = placement?.priorReported;
 
   return prior && items.some(item => estimated(item) && prior.windows.has(item.activity)) ? { ...placement, groups: prior.groups } : placement;
+}
+
+/** An unplaceable contributor blocks the total. Inspection can still explain
+ * independently placeable peers using the very same overlap resolution. */
+export function reconcilePlaceableContributions<T extends { activity: ActivityInterface }>(items: readonly T[], estimated: (item: T) => boolean,
+  placement: MeasurementOverlapPlacement | undefined, reconcile: (available: readonly T[], placed?: MeasurementOverlapPlacement) => Integral[] | null,
+  onUnplaced?: () => void): Integral[] | null {
+  const placed = estimatedOverlapPlacement(items, estimated, placement);
+
+  if (placed !== null) return reconcile(items, placed);
+
+  if (placement?.inspection) {
+    onUnplaced?.();
+    const available = items.filter(item => !estimated(item) || !placement.unplaced?.has(item.activity));
+
+    reconcile(available, estimatedOverlapPlacement(available, estimated, placement) ?? undefined);
+  }
+
+  return null;
 }
 
 

@@ -358,3 +358,69 @@ it('explains unavailable power extrema and zones without mislabeling a present c
 
   for (const Field of [DataPowerMin, DataPowerMax]) expect(inspect(pending, Field.type)).toMatchObject({ calculatedValue: null, reasons: ['pending-support'] });
 });
+
+it.each([false, true])('explains located distance peers despite missing and pending totals (conflict %s)', conflict => {
+  const measured = (start: number, step: number) => {
+    const activity = leg(start, 10000, ActivityTypes.Cycling);
+    activity.addStream(Stream.fromSamples('Distance', Array.from({ length: 11 }, (_, index) => ({ time: index * 1000, value: index * step }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const event = eventFor([measured(0, 1), measured(0, conflict ? 2 : 1), measured(20000, 1), leg(40000, 10000)]);
+  const options = new ActivityParsingOptions({ streams: { includeTypes: ['Temperature'] } });
+  const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), options);
+
+  for (const candidate of [event, narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), options)]) {
+    candidate.getActivities().find(activity => +activity.startDate === 20000)!.endDate = new Date(27000);
+    candidate.addStat(new DataDistance(0));
+    const before = candidate.toJSON(), field = inspect(candidate, DataDistance.type);
+
+    expect(field).toMatchObject({ calculatedValue: null, value: 0, eligibleContributors: 2, unresolvedContributors: 2,
+      overlap: { components: 1, repeatedComponents: Number(!conflict), conflictingComponents: Number(conflict) } });
+    expect(field.reasons).toContain('missing-support');
+    expect(field.reasons).toContain('pending-support');
+    expect(field.reasons.includes('overlap-conflict')).toBe(conflict);
+    expect(candidate.toJSON()).toEqual(before);
+  }
+});
+
+it.each([false, true])('explains placed peers even if a historical reported leg lacks clock placement (conflict %s)', conflict => {
+  const measured = (value: number) => {
+    const activity = leg(0, 60000, ActivityTypes.Cycling);
+
+    for (const sensor of ['Power', 'Speed']) activity.addStream(Stream.fromSamples(sensor, [{ time: 0, value,
+      evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const report = leg(120000, 60000, ActivityTypes.Cycling);
+  report.addStream(Stream.fromSamples('Temperature', [{ time: 0, value: 20 }, { time: 1000, value: 20 }]));
+  report.recalculate();
+  report.endDate = new Date(179000);
+  report.addStat(new DataDuration(59));
+  report.addStat(new DataTimerTime(59));
+  report.addStat(new DataPowerAvg(200));
+  report.addStat(new DataPowerNormalized(200));
+  report.addStat(new DataSpeedAvg(4));
+  const wire = report.toJSON(), state = wire.recording!.calculationState!, bounds = state.pendingRecordingBounds!;
+  const historical = { ...wire, recording: { ...wire.recording!, calculationState: { ...state, pendingRecordingBounds: { start: bounds.start, end: bounds.end } } } };
+  const event = eventFor([measured(100), measured(conflict ? 150 : 100), EventImporterJSON.getActivityFromJSON(historical)]);
+  const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+  for (const candidate of [event, narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selected)]) {
+    const before = candidate.toJSON();
+
+    for (const Field of [DataPowerAvg, DataPowerNormalized, DataSpeedAvg]) {
+      const field = inspect(candidate, Field.type);
+      expect(field).toMatchObject({ calculatedValue: null, overlap: { components: 1, repeatedComponents: Number(!conflict), conflictingComponents: Number(conflict) } });
+      expect(field.reasons).toContain('unplaced-support');
+      expect(field.reasons.includes('overlap-conflict')).toBe(conflict);
+    }
+
+    expect(candidate.toJSON()).toEqual(before);
+  }
+});

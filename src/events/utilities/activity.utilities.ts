@@ -25,7 +25,7 @@ import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStroke
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import type { EventAggregationInspection, EventAggregationReason } from './event-aggregation-inspection';
 import { completeNonnegativeTotal, eventClockSummary, eventMovementTiming, hasUncertainTotal, heldEventMovementTotal, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
-import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence, reconcileEventDistance } from './measurement-aggregation';
+import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence, positiveDistanceContribution, reconcileEventDistance } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeLapMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
@@ -1354,8 +1354,8 @@ export class ActivityUtilities {
       unplaced: totalSupport?.unplaced.length ? new Set(totalSupport.unplaced.map(index => activities[index])) : undefined, ...(inspection && { inspection }) };
 
     // A missing leg distance cannot establish a total for the whole event.
-    let distance = completeNonnegativeTotal(activities.map(activity =>
-      heldEventMovementTotal(activity, DataDistance.type, readPending) ? undefined : activity.getDistance()?.getValue()));
+    const distanceValues = activities.map(activity => heldEventMovementTotal(activity, DataDistance.type, readPending) ? undefined : activity.getDistance()?.getValue());
+    let distance = completeNonnegativeTotal(distanceValues);
 
     const reconcileDistance = distance !== undefined && hasUncertainTotal(totalSupport, activity => activity.getDistance()?.getValue());
 
@@ -1364,9 +1364,23 @@ export class ActivityUtilities {
     if (distance !== undefined) stats.push(new DataDistance(distance));
 
     if (inspection) {
-      const available = activities.filter(activity => !heldEventMovementTotal(activity, DataDistance.type, readPending) && Number.isFinite(activity.getDistance()?.getValue())).length;
-      inspection.field(DataDistance.type, distance ?? null, [reconcileDistance ? 'increment-total' : 'sum'], null, available, activities.length - available,
-        available < activities.length ? ['missing-support'] : undefined);
+      const reasons = new Set<EventAggregationReason>();
+
+      const available = new Set(activities.filter((activity, index) => {
+        const value = distanceValues[index];
+
+        if (value !== undefined && Number.isFinite(value) && value >= 0) return true;
+        reasons.add(heldEventMovementTotal(activity, DataDistance.type, readPending) ? 'pending-support' : 'missing-support');
+
+        return false;
+      }));
+
+      const inspectDistance = reconcileDistance || hasUncertainTotal(totalSupport, activity => available.has(activity) ? activity.getDistance()?.getValue() : undefined);
+
+      if (inspectDistance && !reconcileDistance) reconcileEventDistance([...available], event, measurementPlacement);
+
+      if (inspectDistance && [...available].some(activity => measurementPlacement.unplaced?.has(activity) && positiveDistanceContribution(activity.getDistance()?.getValue()))) reasons.add('unplaced-support');
+      inspection.field(DataDistance.type, distance ?? null, [inspectDistance ? 'increment-total' : 'sum'], null, available.size, activities.length - available.size, [...reasons]);
 
       for (const [type, value] of [[DataDuration.type, clocks.duration], [DataTimerTime.type, clocks.timer], [DataElapsedTime.type, clocks.elapsed], [DataPause.type, clocks.pause], [DataMovingTime.type, clocks.moving]] as const) {
         inspection.field(type, value ?? null, ['clock-total'], null, value === undefined ? null : activities.length, value === undefined ? null : 0);
@@ -1441,11 +1455,13 @@ export class ActivityUtilities {
     // Max VO2 Max
     let maxVO2Max = 0;
     activities.forEach(activity => {
-      const activityVO2Max = activity.getStat(DataVO2Max.type);
+      const activityVO2Max = activity.getStat<number>(DataVO2Max.type);
+
       if (activityVO2Max) {
-        maxVO2Max = Math.max(maxVO2Max, <number>activityVO2Max.getValue());
+        maxVO2Max = Math.max(maxVO2Max, activityVO2Max.getValue());
       }
     });
+
     if (maxVO2Max) {
       stats.push(new DataVO2Max(maxVO2Max));
     }
@@ -1455,11 +1471,13 @@ export class ActivityUtilities {
     // Sum Total Grit
     let totalGrit = 0;
     activities.forEach(activity => {
-      const activityTotalGrit = activity.getStat(DataTotalGrit.type);
+      const activityTotalGrit = activity.getStat<number>(DataTotalGrit.type);
+
       if (activityTotalGrit) {
-        totalGrit += <number>activityTotalGrit.getValue();
+        totalGrit += activityTotalGrit.getValue();
       }
     });
+
     if (totalGrit) {
       stats.push(new DataTotalGrit(totalGrit));
     }
@@ -1467,11 +1485,13 @@ export class ActivityUtilities {
     // Sum Total Flow
     let totalFlow = 0;
     activities.forEach(activity => {
-      const activityTotalFlow = activity.getStat(DataTotalFlow.type);
+      const activityTotalFlow = activity.getStat<number>(DataTotalFlow.type);
+
       if (activityTotalFlow) {
-        totalFlow += <number>activityTotalFlow.getValue();
+        totalFlow += activityTotalFlow.getValue();
       }
     });
+
     if (totalFlow) {
       stats.push(new DataTotalFlow(totalFlow));
     }
@@ -1479,11 +1499,13 @@ export class ActivityUtilities {
     // Sum Jump Count
     let jumpCount = 0;
     activities.forEach(activity => {
-      const activityJumpCount = activity.getStat(DataJumpCount.type);
+      const activityJumpCount = activity.getStat<number>(DataJumpCount.type);
+
       if (activityJumpCount) {
-        jumpCount += <number>activityJumpCount.getValue();
+        jumpCount += activityJumpCount.getValue();
       }
     });
+
     if (jumpCount) {
       stats.push(new DataJumpCount(jumpCount));
     }
@@ -1545,6 +1567,7 @@ export class ActivityUtilities {
         minGrade = Math.min(minGrade, activityMinGrade.getValue());
       }
     });
+
     if (minGrade !== Infinity) {
       stats.push(new DataGradeMin(minGrade));
     }

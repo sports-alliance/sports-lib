@@ -40,8 +40,8 @@ import { hasUncertainTotal, possibleReportedMeasurementSupport, type EventTotalS
 import type { EventInterface } from '../event.interface';
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { exactPositionKey, overlapRecordingPlacement, type EventMeasurementInterval, type EventObservationComponent, type EventObservationMember } from './event-measurement-overlap-support';
-import { intervalFingerprint, locatedIntervalMember } from './event-interval-reconciliation';
-import { estimatedOverlapPlacement, observationComponents, reconcileObservationContributions, type MeasurementOverlapPlacement } from './event-observation-overlap';
+import { completeIntervalProjection, intervalFingerprint, locatedIntervalMember } from './event-interval-reconciliation';
+import { estimatedOverlapPlacement, observationComponents, reconcileObservationComponent, reconcileObservationContributions, type MeasurementOverlapPlacement } from './event-observation-overlap';
 
 export const powerZoneDurationTypes = [DataPowerZoneOneDuration.type, DataPowerZoneTwoDuration.type, DataPowerZoneThreeDuration.type,
   DataPowerZoneFourDuration.type, DataPowerZoneFiveDuration.type, DataPowerZoneSixDuration.type, DataPowerZoneSevenDuration.type];
@@ -335,12 +335,20 @@ function powerOverlapReadings(power: PowerIntervals, support: readonly Recording
 
   for (const window of support) {
     while (intervals[index] && intervals[index].end <= window.start) index++;
+    let previousRun: number | undefined;
 
     for (let current = index; current < intervals.length && intervals[current].start < window.end; current++) {
       const interval = intervals[current], sourceValue = interval.sample.value!, value = mass === undefined ? sourceValue : sourceValue / mass;
 
       if (!Number.isFinite(value)) return;
-      readings.push({ start: Math.max(window.start, interval.start), end: Math.min(window.end, interval.end), value, ...(mass !== undefined && { sourceValue }) });
+      const start = Math.max(window.start, interval.start), end = Math.min(window.end, interval.end);
+      const source = mass !== undefined ? sourceValue : undefined, previous = readings[readings.length - 1];
+
+      // Consecutive equal readings describe one positioned effort. Real
+      // breaks and original rolling support boundaries remain separate.
+      if (previous && previousRun === interval.run && previous.end === start && previous.value === value && previous.sourceValue === source) previous.end = end;
+      else readings.push({ start, end, value, ...(source !== undefined && { sourceValue: source }) });
+      previousRun = interval.run;
     }
   }
 
@@ -374,7 +382,9 @@ function powerOverlapMember(item: PowerOverlapItem, placement?: MeasurementOverl
     const evidence = new CapacityFingerprint();
     evidence.add('power', intervalFingerprint(intervals, origin));
 
-    for (const window of windows) evidence.add('window', JSON.stringify([exactPositionKey(addExact(origin, exactDecimal(window.start))), exactPositionKey(addExact(origin, exactDecimal(window.end))), window.fourthPower]));
+    // The waveform and positioned windows establish equality independently
+    // of their binary64 fourth-power summation.
+    for (const window of windows) evidence.add('window', JSON.stringify([exactPositionKey(addExact(origin, exactDecimal(window.start))), exactPositionKey(addExact(origin, exactDecimal(window.end)))]));
     fingerprint = evidence.digest('intervals-v1');
   }
 
@@ -489,11 +499,13 @@ interface NormalizedAggregate extends Integral {
 }
 
 /** Never construct a window across legs or invent window counts for reported NP. */
-function aggregateNormalized(contributions: NormalizedContribution[] | null, resolved: Integral[] | null): NormalizedAggregate | null {
-  if (!contributions?.length || !resolved) return null;
-  const native = contributions.filter(item => item.windows).length;
-  const method = native === contributions.length ? 'native' : native ? 'mixed' : 'reported-only';
-  const combined = combineIntegrals(method === 'native' ? resolved : contributions.map(item => ({ numerator: item.value, denominator: 1 })));
+function aggregateNormalized(items: PowerOverlapItem[] | null, resolved: Integral[] | null, repeated?: ReadonlySet<ActivityInterface>): NormalizedAggregate | null {
+  if (!items?.length || !resolved) return null;
+  const native = items.filter(item => item.measured).length;
+  const method = native === items.length ? 'native' : native ? 'mixed' : 'reported-only';
+
+  const combined = combineIntegrals(method === 'native' ? resolved :
+    items.flatMap(item => repeated?.has(item.activity) ? [] : [{ numerator: item.leg.normalized!.value, denominator: 1 }]));
 
   if (!combined) return null;
   const quotient = combined.numerator / combined.denominator;
@@ -501,21 +513,102 @@ function aggregateNormalized(contributions: NormalizedContribution[] | null, res
   return { ...combined, value: method === 'native' ? Math.pow(quotient, 0.25) : quotient, method };
 }
 
+/** Complete positioned efforts are counted once in a mixed per-leg estimate,
+ * even when the established component was restored from omitted originals. */
+function repeatedPowerEfforts(component: EventObservationComponent, repeated: Set<ActivityInterface>): void {
+  const saved = component.proof && new Map(component.proof.members.map(member => [member.activity, member]));
+  const complete = new Map<string, EventObservationMember>();
+
+  for (const member of component.members) {
+    const fingerprint = member.fingerprint ?? saved?.get(member.activity)?.fingerprint;
+
+    if (!fingerprint) continue;
+    const previous = complete.get(fingerprint);
+
+    const projection = previous && completeIntervalProjection(component.family, [previous.integral, member.integral]);
+
+    if (projection === previous?.integral && previous) repeated.add(member.activity);
+    else {
+      if (projection && previous) repeated.add(previous.activity);
+      complete.set(fingerprint, member);
+    }
+  }
+}
+
+interface WattComponent {
+  activities: ReadonlySet<ActivityInterface>;
+  terms: Integral[] | null;
+}
+
+/** A relative mean with one current mass shares the actual watt reconciliation.
+ * A missing relative summary or changed body mass cannot invalidate watts. */
+function relativePowerFromWatts(component: EventObservationComponent, items: ReadonlyMap<ActivityInterface, PowerOverlapItem>,
+  wattComponents?: ReadonlyMap<ActivityInterface, WattComponent>, event?: EventInterface, placement?: MeasurementOverlapPlacement): Integral[] | undefined {
+  const members = component.members.map(member => items.get(member.activity)!);
+  const mass = bodyMass(members[0].activity);
+
+  if (mass === undefined || members.some(item => !item.measured || bodyMass(item.activity) !== mass)) return;
+  const previous = wattComponents?.get(members[0].activity);
+
+  // The usual case has the same eligible contributors for watts and W/kg.
+  // A narrower relative-mean selection must resolve its own watt subset.
+  if (previous?.activities.size === members.length && members.every(item => previous.activities.has(item.activity)))
+    return previous.terms?.map(({ numerator, denominator }) => ({ numerator: numerator / mass, denominator }));
+
+  const watts = members.map(item => powerOverlapItem(item.leg, powerOverlapPolicies[0]));
+
+  if (watts.some(item => !item)) return;
+
+  const terms = reconcileObservationContributions(watts.filter(item => !!item), DataPowerAvg.type,
+    item => powerOverlapMember(item, placement), event, 'measurement-integral', placement);
+
+  return terms?.map(({ numerator, denominator }) => ({ numerator: numerator / mass, denominator }));
+}
+
 /** Combine compatible activity summaries without recalculating or editing the children. */
 export function aggregateEventPower(activities: readonly ActivityInterface[], totalSupport?: EventTotalSupport, event?: EventInterface, placement?: MeasurementOverlapPlacement) {
   const grouped = groupedPowerLegs(activities), legs = grouped.map(leg => preparePowerLeg(leg));
 
-  const terms = (policy: PowerOverlapPolicy): Integral[] | null => {
-    const items = compatibleContributions(legs, leg => powerOverlapItem(leg, policy));
-
+  const terms = (policy: PowerOverlapPolicy, items = compatibleContributions(legs, leg => powerOverlapItem(leg, policy)),
+    resolve?: (component: EventObservationComponent, items: readonly PowerOverlapItem[], placed?: MeasurementOverlapPlacement) => Integral[] | null | undefined): Integral[] | null => {
     if (!items) return null;
     const placed = estimatedOverlapPlacement(items, item => !item.measured, placement);
 
-    return placed === null ? null : reconcileObservationContributions(items, policy.family, item => powerOverlapMember(item, placed), event, policy.weighting, placed);
+    return placed === null ? null : reconcileObservationContributions(items, policy.family, item => powerOverlapMember(item, placed), event, policy.weighting, placed,
+      resolve ? component => resolve(component, items, placed) : undefined);
   };
 
-  return { mean: aggregateMean(terms(powerOverlapPolicies[0])), relative: aggregateMean(terms(powerOverlapPolicies[1])),
-    normalized: aggregateNormalized(compatibleContributions(legs, leg => leg.normalized), terms(powerOverlapPolicies[2])),
+  const normalizedItems = compatibleContributions(legs, leg => powerOverlapItem(leg, powerOverlapPolicies[2]));
+  const mixed = normalizedItems?.some(item => item.measured) && normalizedItems.some(item => !item.measured);
+  const repeated = mixed ? new Set<ActivityInterface>() : undefined;
+  let relativeItems: ReadonlyMap<ActivityInterface, PowerOverlapItem> | undefined, wattComponents: Map<ActivityInterface, WattComponent> | undefined;
+
+  const mean = aggregateMean(terms(powerOverlapPolicies[0], undefined, component => {
+    const resolved = reconcileObservationComponent(component);
+    const group = { activities: new Set(component.members.map(member => member.activity)), terms: resolved };
+
+    wattComponents ??= new Map();
+
+    for (const activity of group.activities) wattComponents.set(activity, group);
+
+    return resolved;
+  }));
+
+  const relative = aggregateMean(terms(powerOverlapPolicies[1], undefined, (component, items, placed) => {
+    relativeItems ??= new Map(items.map(item => [item.activity, item]));
+
+    return relativePowerFromWatts(component, relativeItems, wattComponents, event, placed);
+  }));
+
+  const normalized = aggregateNormalized(normalizedItems, terms(powerOverlapPolicies[2], normalizedItems, repeated ? component => {
+    const resolved = reconcileObservationComponent(component);
+
+    if (resolved) repeatedPowerEfforts(component, repeated);
+
+    return resolved;
+  } : undefined), repeated);
+
+  return { mean, relative, normalized,
     minimum: aggregateExtremum(compatibleContributions(legs, leg => leg.minimum), Math.min),
     maximum: aggregateExtremum(compatibleContributions(legs, leg => leg.maximum), Math.max), zones: aggregatePowerZoneDurations(grouped, totalSupport) };
 }

@@ -919,7 +919,8 @@ reported ratio because a parent was removed. Missing ratio and body mass remain 
 Native event power and relative power reconcile agreeing measured intervals on the exact shared recording clock.
 Each repeated interval contributes once, and identical complete originals keep their established integral projection.
 Conflicting readings, including equal W/kg derived from different overlapping
-watts, leave the affected generated mean unavailable. Reported power and relative power use their original valid timing
+watts, leave the affected generated mean unavailable. A generated relative mean with common body mass can use
+the same validated watt contribution, including after selection and a supported common-mass edit. Reported power and relative power use their original valid timing
 estimates when the possible support is separate; an uncertain overlap leaves the corresponding generated field unavailable.
 
 For native normalized power, combine the fourth-power sums and valid 30-second rolling-window counts from the
@@ -927,8 +928,12 @@ individual legs, then take the fourth root. Windows never extend across leg boun
 boundaries. Each original window with the same aligned start and end contributes once where its actual underlying
 power agrees. Distinct cadence phases, including different eligible terminal windows, keep their original counts.
 Reported-only normalized power uses an arithmetic mean of reported summaries. Mixed native and reported normalized
-power uses one unrounded value per eligible leg with an arithmetic mean when overlap is resolved; the estimate does
-not manufacture rolling-window counts. Unknown shared power support leaves only the uncertain combined field
+power uses one unrounded value per distinct eligible effort with an arithmetic mean when overlap is resolved.
+Complete repeats of the same positioned native power and rolling windows contribute once, including equivalent
+subdivisions of consecutive equal readings. When identical positioned evidence has different numerical projections,
+the complete effort retains the validated child integral with the smaller numerator among equal denominators. This
+choice is independent of contributor order and never mixes projections of individual windows. Distinct supported prefixes or other partially coincident consistent
+efforts keep their separate per-leg estimates. The estimate does not manufacture rolling-window counts. Unknown shared power support leaves only the uncertain combined field
 unavailable. The native selection evidence binds these results to their original eligible support, contributor revisions,
 clock and ownership with no persisted per-window payload. Historical complete native recordings can reconstruct their
 existing contribution for event aggregation without editing activity summaries.

@@ -12,7 +12,7 @@ import { groupOverlappingLegs, overlappingEventLegs, type EventTotalSupport } fr
 
 import { invalidObservationEvidence, invalidIntervalEvidence, hasOriginalSupport, relatedOverlapFamilies, retainedIntervalGaps, subset, supportComponents, validIntervalGaps, type OwnedComponent, type ObservationAssociation, type EventObservationComponent, type EventObservationMember, type StoredOverlap, type OverlapWeighting } from './event-measurement-overlap-support';
 import { agreesWithMaximum, reconcile, validObservedBounds, validateOverlapResult } from './event-observation-reconciliation';
-import { incrementFingerprintContent, matchesHistoricalIncrementFingerprint, projectIncrementTotal, reconcileIntervals, validIntervalBounds, validateIntervalResult } from './event-interval-reconciliation';
+import { completeIntervalProjection, incrementFingerprintContent, matchesHistoricalIncrementFingerprint, projectIncrementTotal, reconcileIntervals, validIntervalBounds, validateIntervalResult } from './event-interval-reconciliation';
 
 export interface MeasurementOverlapPlacement {
   groups: ReturnType<typeof overlappingEventLegs>;
@@ -188,9 +188,9 @@ function reducedIntervalProofs(proof: StoredOverlap, singles: readonly StoredOve
   }
 
   return [...groups.values()].flatMap(group => {
-    const first = group[0].individual;
+    const projection = group.length > 1 ? completeIntervalProjection(proof.family, group.map(member => member.individual!)) : undefined;
 
-    return group.length > 1 && first && group.every(member => member.individual && sameIntegral(member.individual, first)) ? [reduced(group, first)] : [];
+    return projection ? [reduced(group, projection)] : [];
   });
 }
 
@@ -227,35 +227,45 @@ function matchingComponents(component: EventObservationComponent, proofs: Iterab
 /** Reconcile only the overlapping eligible contributors for this field.
  * Disjoint contributions retain their original unrounded terms. */
 export function reconcileObservationContributions<T extends { activity: ActivityInterface; integral: Integral }>(items: readonly T[], family: string,
-  read: (item: T) => EventObservationMember, event?: EventInterface, weighting?: OverlapWeighting, placement?: MeasurementOverlapPlacement): Integral[] | null {
+  read: (item: T) => EventObservationMember, event?: EventInterface, weighting?: OverlapWeighting, placement?: MeasurementOverlapPlacement,
+  resolveComponent?: (component: EventObservationComponent) => Integral[] | null | undefined): Integral[] | null {
   const components = observationComponents(items, family, read, false, event, false, weighting, placement), grouped = new Set<ActivityInterface>();
   const result: Integral[] = [];
 
   for (const component of components) {
-    let integral: Integral | null | undefined, independent: boolean;
+    const terms = resolveComponent?.(component);
 
-    if (weighting) {
-      const resolution = reconcileIntervals(component), saved = component.proof?.result;
-      const resolved = weighting === 'increment-total' && resolution.result !== undefined;
-      integral = resolution.result === null || resolved ? resolution.result : component.members.some(member => !member.intervals) && saved !== undefined ? saved : resolution.result;
-      independent = weighting !== 'increment-total' && resolution.result !== undefined && !resolution.duplicate;
-    } else {
-      const resolution = reconcile(component), live = resolution.result, saved = component.proof?.result;
-      integral = live === undefined || live && saved && agreesWithMaximum(resolution, saved) !== false ? saved : live;
-      independent = integral?.denominator === component.members.reduce((total, member) => total + member.integral.denominator, 0);
-    }
+    const reconciled = terms === undefined ? reconcileObservationComponent(component) : terms;
 
-    if (!integral) return null;
+    if (!reconciled) return null;
 
-    if (independent) {
-      for (const member of component.members) result.push(member.integral);
-    }
-    else result.push(integral);
+    for (const term of reconciled) result.push(term);
 
     for (const member of component.members) grouped.add(member.activity);
   }
 
   return result.concat(items.flatMap(item => grouped.has(item.activity) ? [] : [item.integral]));
+}
+
+/** Apply the same validated component result for a dependent summary. */
+export function reconcileObservationComponent(component: EventObservationComponent): Integral[] | null {
+  const { weighting } = component;
+  let integral: Integral | null | undefined, independent: boolean;
+
+  if (weighting) {
+    const resolution = reconcileIntervals(component), saved = component.proof?.result;
+    const resolved = weighting === 'increment-total' && resolution.result !== undefined;
+    integral = resolution.result === null || resolved ? resolution.result : component.members.some(member => !member.intervals) && saved !== undefined ? saved : resolution.result;
+    independent = weighting !== 'increment-total' && resolution.result !== undefined && !resolution.duplicate;
+  } else {
+    const resolution = reconcile(component), live = resolution.result, saved = component.proof?.result;
+    integral = live === undefined || live && saved && agreesWithMaximum(resolution, saved) !== false ? saved : live;
+    independent = integral?.denominator === component.members.reduce((total, member) => total + member.integral.denominator, 0);
+  }
+
+  if (!integral) return null;
+
+  return independent ? component.members.map(member => member.integral) : [integral];
 }
 
 export function hasRetainedObservationOverlaps(event: EventInterface): boolean {

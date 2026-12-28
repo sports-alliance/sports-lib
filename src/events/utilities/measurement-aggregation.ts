@@ -864,8 +864,12 @@ function overlapFamilies(): MeasurementFamily[] {
 }
 
 /** Canonical summary families that can need native overlap evidence. */
-export function eventOverlapSummaryFamilies(): ReadonlySet<string> {
-  return new Set([DataDistance.type, ...powerOverlapFamilies, ...overlapFamilies().map(policy => policy.mean)]);
+export function eventOverlapSummaryFamilies(): ReadonlyMap<string, boolean> {
+  const families = new Map<string, boolean>([[DataDistance.type, false], ...powerOverlapFamilies.map(family => [family, false] as const)]);
+
+  for (const policy of overlapFamilies()) families.set(policy.mean, !policy.intervalSupport || !!policy.pairedSupport);
+
+  return families;
 }
 
 function overlapMeasurement(activity: ActivityInterface, policy: MeasurementFamily, summaries: ChildSummaryViews, pending: ReturnType<typeof pendingAggregationSupport>, clock?: MeanRecordingClock): WeightedMeasurement | undefined {

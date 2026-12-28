@@ -145,13 +145,22 @@ function observationSelectionCandidates(activities: readonly ActivityJSONInterfa
   for (const [family, members] of byFamily) {
     if (members.length < 2) continue;
 
+    // Integer Dates can exclude touching interval-only families before any
+    // recordings are read. Fractional or pending clocks need exact admission.
+    const touching = families.get(family) !== false || members.some(activity => {
+      const timeline = activity.recording?.timeline;
+
+      return !!dates(activity) || !!timeline && (timeline.originFractionMs !== 0 || timeline.start !== 0 || timeline.end !== activity.endDate - activity.startDate);
+    });
+
     const windows = members.flatMap((activity, leg) => {
       const prior = dates(activity), current = { start: activity.startDate, end: activity.endDate, leg };
 
-      return (prior ? [current, { start: prior.dateStart, end: prior.dateEnd, leg }] : [current]).filter(window => Number.isFinite(window.start) && Number.isFinite(window.end) && window.end >= window.start);
+      return (prior ? [current, { start: prior.dateStart, end: prior.dateEnd, leg }] : [current]).filter(window => Number.isFinite(window.start) && Number.isFinite(window.end) &&
+        (window.end > window.start || touching && window.end === window.start));
     });
 
-    for (const group of partitionWindowIndices(members.length, windows, (a, b) => a - b, true)) if (group.length > 1) for (const index of group) {
+    for (const group of partitionWindowIndices(members.length, windows, (a, b) => a - b, touching)) if (group.length > 1) for (const index of group) {
       const activity = members[index], families = candidates.get(activity) ?? new Set<string>();
 
       families.add(family);

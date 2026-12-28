@@ -71,10 +71,12 @@ function leg(watts: number | null, seconds = 10, start = 0) {
 }
 const summary = (legs: Activity[]) => Object.assign({}, ...ActivityUtilities.getSummaryStatsForActivities(legs).map(s => s.toJSON()));
 
-function nativeLeg(offset: number, duration: number, support: number, watts: number, weight: number): Activity {
+function nativeLeg(offset: number, duration: number, support: number, watts: number, weight: number, cuts: readonly number[] = []): Activity {
   const activity = new Activity(new Date(offset), new Date(offset + duration), ActivityTypes.Cycling, new Creator('Test'));
   [new DataDuration(duration / 1000), new DataTimerTime(duration / 1000), new DataWeight(weight)].forEach(stat => activity.addStat(stat));
-  activity.addStream(Stream.fromSamples('Power', [{ time: 0, value: watts, evidence: { interval: { direction: 'starting', durationMs: support } } }]));
+  const boundaries = [0, ...cuts, support];
+  activity.addStream(Stream.fromSamples('Power', boundaries.slice(0, -1).map((time, index) =>
+    ({ time, value: watts, evidence: { interval: { direction: 'starting', durationMs: shiftRecordingTime(boundaries[index + 1], -time) } } }))));
   ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
 
   return activity;
@@ -165,8 +167,8 @@ it.each([0, 100, 200])('withholds uncertain overlapping reported power even wher
   }
 });
 
-it('recovers identical native power contributors after removing a conflict from a selected event', () => {
-  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(0, 60000, 60000, 100, 50);
+it.each([{ cuts: [] }, { cuts: [10000, 45000] }])('recovers identical native power contributors after removing a conflict from a selected event ($cuts subdivisions)', ({ cuts }) => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(0, 60000, 60000, 100, 50, cuts);
   const conflict = nativeLeg(0, 60000, 60000, 300, 150);
   const event = new Event('Synthetic', first.startDate, first.endDate, FileType.FIT);
   event.addActivities([first, second, conflict]);
@@ -221,8 +223,8 @@ it.each([1234.000001, 999.99])('keeps the original fractional power projection w
   }
 });
 
-it('visits rolling windows only for power contributors whose recordings can overlap', () => {
-  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(61000, 60000, 60000, 300, 50);
+it.each([0, 1000])('visits rolling windows only for power contributors whose recordings can overlap (%s ms gap)', gap => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(60000 + gap, 60000, 60000, 300, 50);
   first.addStat(new DataSpeedAvg(2));
   const speed = new Activity(new Date(0), new Date(121000), ActivityTypes.Cycling, new Creator('Synthetic'));
   speed.addStat(new DataTimerTime(121));
@@ -1261,4 +1263,101 @@ it('sums fractional compatible power zones identically in all six contributor or
   }
 
   expect(ActivityUtilities.getIntensityZonesStatsAggregated(legs).find(stat => stat.getType() === DataPowerZoneThreeDuration.type)?.getValue()).toBe(0.1 + 0.2 + 0.3);
+});
+
+it.each([false, true])('counts a complete positioned effort once in a mixed NP estimate (strict prefix: %s)', prefix => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50);
+  const second = prefix ? nativeLeg(0, 30000, 30000, 100, 50) : nativeLeg(0, 60000, 60000, 100, 50, [17000, 39000]);
+  const reported = leg(null, 60, 120000);
+  reported.addStat(new DataPowerNormalized(300));
+  const event = new Event('Synthetic', first.startDate, reported.endDate, FileType.FIT);
+  event.addActivities([first, second, reported]);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const denominator = prefix ? 3 : 2, numerator = prefix ? 500 : 400;
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON())]) {
+    const before = candidate.getActivities().map(activity => activity.toJSON());
+    const result = aggregateEventPower(candidate.getActivities()).normalized;
+
+    expect(result).toEqual({ value: numerator / denominator, numerator, denominator, method: 'mixed' });
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBe(numerator / denominator);
+    expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
+  }
+});
+
+it('derives a weighted relative power from the retained watts after a common mass edit', () => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(15000, 60000, 60000, 100, 50);
+  const separate = nativeLeg(140000, 60000, 60000, 300, 50);
+  const event = new Event('Synthetic', first.startDate, separate.endDate, FileType.FIT);
+  event.addActivities([second, separate, first]);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const children = selected.getActivities().filter(child => child.getStat(DataPowerAvg.type)?.getValue() === 100);
+
+  children[0].removeStat(DataPowerWattsPerKg.type);
+
+  for (const child of children) child.addStat(new DataWeight(100));
+
+  const reopened = EventImporterJSON.getEventFromJSON(selected.toJSON());
+
+  for (const candidate of [selected, reopened, EventImporterJSON.getEventFromJSON(reopened.toJSON(), selection)]) {
+    const before = candidate.getActivities().map(activity => activity.toJSON());
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataPowerAvg.type)?.getValue()).toBe((75000 * 100 + 60000 * 300) / 135000);
+    expect(candidate.getStat(DataPowerWattsPerKg.type)?.getValue()).toBe((75000 + 60000 * 6) / 135000);
+    expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
+    candidate.getActivities()[0].addStat(new DataPowerWattsPerKg(0));
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataPowerWattsPerKg.type)).toBeUndefined();
+  }
+});
+
+it('recognizes the same decimal waveform and windows despite different numerical projections', () => {
+  const first = nativeLeg(0, 60000, 60000, Math.PI, 63), second = nativeLeg(0, 60000, 60000, Math.PI, 63, [137, 11360]);
+  const reported = leg(null, 60, 120000);
+  reported.addStat(new DataPowerNormalized(300));
+  const conflict = nativeLeg(0, 60000, 60000, 300, 63);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  const a = first.getStat<number>(DataPowerNormalized.type)!.getValue(), b = second.getStat<number>(DataPowerNormalized.type)!.getValue();
+
+  expect(a).not.toBe(b);
+
+  for (const pair of [[first, second], [second, first]]) {
+    const mixed = new Event('Synthetic', first.startDate, reported.endDate, FileType.FIT);
+    mixed.addActivities([...pair, reported]);
+    const ambiguous = new Event('Synthetic', first.startDate, conflict.endDate, FileType.FIT);
+    ambiguous.addActivities([...pair, conflict]);
+    const selected = EventImporterJSON.getEventFromJSON(ambiguous.toJSON(), selection);
+    const removed = selected.getActivities().find(child => child.getStat(DataPowerAvg.type)?.getValue() === 300)!;
+
+    selected.removeActivity(removed);
+    EventUtilities.reGenerateStatsForEvent(selected);
+    expect(selected.getStat(DataPowerAvg.type)?.getValue()).toBeCloseTo(Math.PI, 12);
+    expect(selected.getStat(DataPowerWattsPerKg.type)?.getValue()).toBeCloseTo(Math.PI / 63, 12);
+    expect(selected.getStat(DataPowerNormalized.type)?.getValue()).toBe(Math.min(a, b));
+
+    for (const candidate of [mixed, EventImporterJSON.getEventFromJSON(mixed.toJSON(), selection)]) {
+      const expected = aggregateEventPower(candidate.getActivities()).normalized;
+
+      expect(expected?.denominator).toBe(2);
+      expect(expected?.numerator).toBe(Math.min(a, b) + 300);
+      expect(expected?.value).toBe((Math.min(a, b) + 300) / 2);
+    }
+
+    const wire = selected.toJSON(), changed = selected.toJSON();
+    const proof = changed.observationOverlaps?.find(item => item.family === DataPowerNormalized.type);
+
+    if (!proof?.members[0].fingerprint) throw new Error('Expected retained rolling identity');
+    proof.members[0].fingerprint = 'intervals-v1:0000000000000000';
+    expect(() => EventImporterJSON.getEventFromJSON(changed, selection)).toThrow();
+    expect(selected.toJSON()).toEqual(wire);
+    const reordered = EventImporterJSON.getEventFromJSON(wire, selection);
+
+    EventUtilities.reGenerateStatsForEvent(reordered);
+    expect(reordered.getStat(DataPowerNormalized.type)?.getValue()).toBe(selected.getStat(DataPowerNormalized.type)?.getValue());
+    expect(first.getStat(DataPowerNormalized.type)?.getValue()).toBe(a);
+    expect(second.getStat(DataPowerNormalized.type)?.getValue()).toBe(b);
+  }
 });

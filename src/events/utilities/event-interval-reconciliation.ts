@@ -1,4 +1,7 @@
 import { addExact, adjacentRecordingNumber, compareExactDecimals, decimalNumber, exactDecimal, scaledExactDecimal, type ExactDecimal } from '../../streams/recording-clock';
+import { DataPowerAvg } from '../../data/data.power-avg';
+import { DataPowerNormalized } from '../../data/data.power-normalized';
+import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
 import { greatestCommonDivisor } from '../../streams/exact-rational';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { combineExactTerms, combineIntegrals, exactTerms, integralFromTerms, sameIntegral, type Integral, type IntegralTerms } from './aggregation-integrals';
@@ -137,6 +140,21 @@ export function projectIncrementTotal(integrals: readonly Integral[], canonical?
   return integralFromTerms({ numerator: total, denominator: exactDecimal(1) });
 }
 
+/** A complete positioned power fingerprint identifies the actual effort,
+ * including its rolling windows where applicable. Distinct subdivisions can
+ * project its integral differently; retain one established child projection
+ * in deterministic order, never combine projections from different children. */
+export function completeIntervalProjection(family: string, integrals: readonly Integral[]): Integral | undefined {
+  const first = integrals[0];
+
+  if (!first || integrals.every(integral => sameIntegral(first, integral))) return first;
+
+  if (family !== DataPowerAvg.type && family !== DataPowerWattsPerKg.type && family !== DataPowerNormalized.type ||
+    integrals.some(integral => integral.denominator !== first.denominator || integral.exact !== undefined || !Number.isFinite(integral.numerator))) return;
+
+  return integrals.reduce((chosen, integral) => integral.numerator < chosen.numerator ? integral : chosen);
+}
+
 /** Sweep half-open eligible support. Equal held values may share a segment;
  * neither an equal mean nor an unlocated estimate can establish equivalence. */
 export function reconcileIntervals(component: EventObservationComponent, proof = component.proof): IntervalResolution {
@@ -144,9 +162,12 @@ export function reconcileIntervals(component: EventObservationComponent, proof =
 
   // An exact copy retains the child's established integral projection. It
   // cannot introduce a second numerical integration of the same readings.
-  if (component.weighting === 'measurement-integral' && component.members.length > 1 && first.intervals && first.fingerprint &&
-    component.members.every(member => member.intervals && member.fingerprint === first.fingerprint && sameIntegral(member.integral, first.integral)))
-    return { result: first.integral, duplicate: true };
+  if ((component.weighting === 'measurement-integral' || component.weighting === 'rolling-window-fourth-power') && component.members.length > 1 &&
+    first.intervals && first.fingerprint && component.members.every(member => member.intervals && member.fingerprint === first.fingerprint)) {
+    const projection = completeIntervalProjection(component.family, component.members.map(member => member.integral));
+
+    if (projection) return { result: projection, duplicate: true };
+  }
 
   // Retention may need a broader joint association to preserve a known gap.
   // Numerical distance accumulation still partitions actual positive support.
@@ -179,7 +200,7 @@ export function reconcileIntervals(component: EventObservationComponent, proof =
 function reconcileRollingWindows(component: EventObservationComponent): IntervalResolution {
   const unique = new Map<string, number>(), missing: Integral[] = [];
   let duplicate = false;
-  const members = component.members.slice().sort((a, b) => (a.fingerprint ?? '').localeCompare(b.fingerprint ?? ''));
+  const members = component.members.slice().sort((a, b) => (a.fingerprint ?? '').localeCompare(b.fingerprint ?? '') || a.integral.numerator - b.integral.numerator);
 
   for (const member of members) {
     if (!member.rolling) {

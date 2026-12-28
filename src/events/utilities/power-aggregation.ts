@@ -29,14 +29,19 @@ import { DataWeight } from '../../data/data.weight';
 import { isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { addExact, exactDecimal } from '../../streams/recording-clock';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { combineIntegrals, durationEstimate, type Integral } from './aggregation-integrals';
-import { normalizeIntervals, type RollingNormalization } from './normalized-intervals';
+import { combineIntegrals, durationEstimate, sameIntegral, type Integral } from './aggregation-integrals';
+import { normalizeIntervals, type RollingNormalization, type RollingWindow } from './normalized-intervals';
 import { powerIntervals, type PowerIntervals } from './power-intervals';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { compatibleActivityMeasurementGroup } from '../../activities/activity.metric-semantics';
-import { readAppliedTimerSupport } from '../../activities/active-recording-timeline';
+import { readAppliedTimerSupport, recordingSupportKey } from '../../activities/active-recording-timeline';
 import { eventAggregationDuration } from './tss/scoring-duration';
-import { hasUncertainTotal, type EventTotalSupport } from './event-recording-timing';
+import { hasUncertainTotal, possibleReportedMeasurementSupport, type EventTotalSupport } from './event-recording-timing';
+import type { EventInterface } from '../event.interface';
+import { CapacityFingerprint } from './capacity-fingerprint';
+import { exactPositionKey, overlapRecordingPlacement, type EventMeasurementInterval, type EventObservationComponent, type EventObservationMember } from './event-measurement-overlap-support';
+import { intervalFingerprint, locatedIntervalMember } from './event-interval-reconciliation';
+import { estimatedOverlapPlacement, observationComponents, reconcileObservationContributions, type MeasurementOverlapPlacement } from './event-observation-overlap';
 
 export const powerZoneDurationTypes = [DataPowerZoneOneDuration.type, DataPowerZoneTwoDuration.type, DataPowerZoneThreeDuration.type,
   DataPowerZoneFourDuration.type, DataPowerZoneFiveDuration.type, DataPowerZoneSixDuration.type, DataPowerZoneSevenDuration.type];
@@ -149,6 +154,8 @@ function currentIntegral(activity: ActivityInterface, family: string, value: num
   return { numerator, denominator };
 }
 
+interface PowerMean extends Integral { measured?: true }
+
 interface NormalizedContribution {
   value: number;
   windows?: Integral;
@@ -169,7 +176,7 @@ function historicalIntegral(read: ReadNativePower, value: number, normalized = f
   return rolling.value === value ? { numerator: rolling.fourthSum, denominator: rolling.windowCount } : null;
 }
 
-function meanContribution(activity: ActivityInterface, duration: number | null | undefined, pending: boolean, read: ReadNativePower, proofs: readonly NativeAggregationEvidence[] | undefined): Integral | null | undefined {
+function meanContribution(activity: ActivityInterface, duration: number | null | undefined, pending: boolean, read: ReadNativePower, proofs: readonly NativeAggregationEvidence[] | undefined): PowerMean | null | undefined {
   const value = nonnegativeStat(activity, DataPowerAvg.type);
 
   if (value === undefined) return;
@@ -179,7 +186,7 @@ function meanContribution(activity: ActivityInterface, duration: number | null |
 
   if (actual === undefined && isGeneratedStat(activity, DataPowerAvg.type)) actual = historicalIntegral(read, value);
 
-  return actual === undefined ? durationEstimate(value, duration) : actual;
+  return actual === undefined ? durationEstimate(value, duration) : actual && { ...actual, measured: true };
 }
 
 function bodyMass(activity: ActivityInterface): number | undefined {
@@ -209,7 +216,7 @@ export function refreshRelativePowerSummary(activity: ActivityInterface): void {
   else if (existing?.getValue() !== value) activity.addStat(new DataPowerWattsPerKg(value));
 }
 
-function relativeContribution(activity: ActivityInterface, mean: Integral | null | undefined, duration: number | null | undefined): Integral | null | undefined {
+function relativeContribution(activity: ActivityInterface, mean: PowerMean | null | undefined, duration: number | null | undefined): PowerMean | null | undefined {
   const ratio = nonnegativeStat(activity, DataPowerWattsPerKg.type);
   const generated = isGeneratedStat(activity, DataPowerWattsPerKg.type);
 
@@ -218,7 +225,7 @@ function relativeContribution(activity: ActivityInterface, mean: Integral | null
 
   if (weight === undefined || mean === undefined) return;
 
-  return mean && { numerator: mean.numerator / weight, denominator: mean.denominator };
+  return mean && { numerator: mean.numerator / weight, denominator: mean.denominator, measured: mean.measured };
 }
 
 function normalizedContribution(activity: ActivityInterface, pending: boolean, read: ReadNativePower, proofs: readonly NativeAggregationEvidence[] | undefined): NormalizedContribution | null | undefined {
@@ -244,13 +251,178 @@ function groupedPowerLegs(activities: readonly ActivityInterface[]): GroupedPowe
   });
 }
 
-interface LegPower {
-  group: string;
+interface LegPower extends GroupedPowerLeg {
+  read: ReadNativePower;
+  applied?: { active: readonly RecordingWindow[]; stops: readonly number[]; bounds: RecordingWindow };
+  proofs?: readonly NativeAggregationEvidence[];
   minimum?: number | null;
   maximum?: number | null;
-  mean?: Integral | null;
-  relative?: Integral | null;
+  mean?: PowerMean | null;
+  relative?: PowerMean | null;
   normalized?: NormalizedContribution | null;
+}
+
+function preparePowerLeg({ activity, group }: GroupedPowerLeg, historical = false): LegPower {
+  const generated = powerNumericSummaries.some(type => isGeneratedStat(activity, type));
+  const pending = generated ? pendingAggregationSupport(activity) : undefined;
+  const proofs = generated ? aggregationEvidenceEntries(calculationEvidence(activity)) : undefined;
+
+  const applied = historical && pending?.priorTimer !== undefined && pending.priorBounds ?
+    { ...readAppliedTimerSupport(pending.priorTimer), bounds: pending.priorBounds } : undefined;
+
+  let history: PowerIntervals | null | undefined;
+
+  const read = (): PowerIntervals | null => {
+    if (history !== undefined) return history;
+    const power = activity.getAllStreams().find(stream => stream.type === DataPower.type);
+
+    history = power && hasNativeRecording(power) ? powerIntervals(activity, power, applied) : null;
+
+    return history;
+  };
+
+  const duration = activity.getStat(DataPowerAvg.type) || activity.getStat(DataPowerWattsPerKg.type) ? eventAggregationDuration(activity) : undefined;
+  const pendingMean = !!pending?.mean && !applied;
+  const mean = meanContribution(activity, applied && isGeneratedStat(activity, DataPowerAvg.type) ? undefined : duration, pendingMean, read, proofs);
+
+  return { activity, group, read, applied, proofs, mean, relative: relativeContribution(activity, mean, duration),
+    normalized: normalizedContribution(activity, !!pending?.normalized && !applied, read, proofs),
+    minimum: extremumContribution(activity, DataPowerMin.type, pendingMean), maximum: extremumContribution(activity, DataPowerMax.type, pendingMean) };
+}
+
+const powerOverlapPolicies = [
+  { key: 'mean', family: DataPowerAvg.type, weighting: 'measurement-integral' },
+  { key: 'relative', family: DataPowerWattsPerKg.type, weighting: 'measurement-integral' },
+  { key: 'normalized', family: DataPowerNormalized.type, weighting: 'rolling-window-fourth-power' }
+] as const;
+
+export const powerOverlapFamilies = powerOverlapPolicies.map(policy => policy.family);
+
+type PowerOverlapPolicy = typeof powerOverlapPolicies[number];
+
+interface PowerOverlapItem {
+  activity: ActivityInterface;
+  leg: LegPower;
+  policy: PowerOverlapPolicy;
+  integral: Integral;
+  measured: boolean;
+}
+
+function powerOverlapItem(leg: LegPower, policy: PowerOverlapPolicy): PowerOverlapItem | null | undefined {
+  const { activity } = leg;
+
+  if (policy.key === 'normalized') {
+    const contribution = leg.normalized;
+
+    return contribution && { activity, leg, policy, integral: contribution.windows ?? { numerator: contribution.value, denominator: 1 }, measured: contribution.windows !== undefined };
+  }
+
+  const mean = leg[policy.key];
+
+  if (!mean || mean.denominator === 0) return mean === null ? null : undefined;
+
+  if (!Number.isFinite(mean.numerator) || !Number.isFinite(mean.denominator)) return null;
+  const { measured, ...integral } = mean;
+
+  return { activity, leg, policy, integral, measured: !!measured };
+}
+
+/** Clip original power only to the support of the actual rolling windows.
+ * Ordinary means retain their original eligible intervals. */
+function powerOverlapReadings(power: PowerIntervals, support: readonly RecordingWindow[], mass?: number): EventMeasurementInterval[] | undefined {
+  const readings: EventMeasurementInterval[] = [], intervals = power.timing.intervals;
+  let index = 0;
+
+  for (const window of support) {
+    while (intervals[index] && intervals[index].end <= window.start) index++;
+
+    for (let current = index; current < intervals.length && intervals[current].start < window.end; current++) {
+      const interval = intervals[current], sourceValue = interval.sample.value!, value = mass === undefined ? sourceValue : sourceValue / mass;
+
+      if (!Number.isFinite(value)) return;
+      readings.push({ start: Math.max(window.start, interval.start), end: Math.min(window.end, interval.end), value, ...(mass !== undefined && { sourceValue }) });
+    }
+  }
+
+  return readings;
+}
+
+/** Mean, relative and rolling power share the same applied clock and original
+ * source revision. Rolling windows are visited only for an overlap member. */
+function powerOverlapMember(item: PowerOverlapItem, placement?: MeasurementOverlapPlacement): EventObservationMember {
+  const { activity, leg, policy, integral, measured } = item, normalized = policy.key === 'normalized';
+  const reported = measured ? undefined : placement?.reportedWindows?.get(activity), prior = measured ? undefined : placement?.priorReported?.windows.get(activity);
+  const { current, bounds, date, coverage, origin } = overlapRecordingPlacement(activity, leg.applied, reported);
+  const proof = measured ? currentGeneratedAggregation(activity, normalized ? DataPowerNormalized.type : DataPowerAvg.type, leg.proofs) : undefined;
+  const power = measured ? leg.read() : null, revision = proof?.recordings?.find(recording => recording.type === DataPower.type)?.revision ?? power?.recordingRevision;
+  const mass = measured && policy.key === 'relative' ? bodyMass(activity) : undefined;
+  const windows: RollingWindow[] = [];
+  const rolling = normalized && power ? normalizeIntervals(power.timing.intervals, power.timerStops, (start, end, fourthPower) => windows.push({ start, end, fourthPower })) : undefined;
+  const support = measured ? proof?.support ?? (normalized ? rolling?.representedSupport : power?.support) ?? coverage : reported ?? possibleReportedMeasurementSupport(activity, current, coverage);
+
+  const known = power && revision !== undefined && power.recordingRevision === revision && (normalized ?
+    rolling?.fourthSum === integral.numerator && rolling.windowCount === integral.denominator : !!leg.mean?.measured && sameIntegral(leg.mean, { numerator: power.integral, denominator: power.coveredDurationMs }));
+
+  const intervals = known ? powerOverlapReadings(power, support, mass) : undefined;
+  const hash = new CapacityFingerprint();
+  hash.add('basis', JSON.stringify([policy.family, activity.getID(), activity.type, nonnegativeStat(activity, policy.family), integral.numerator, integral.denominator,
+    measured, mass, revision, date?.dateStart ?? +activity.startDate, date?.dateEnd ?? +activity.endDate, date?.originFractionMs ?? current.originFractionMs,
+    bounds.start, bounds.end, recordingSupportKey(support)]));
+  let fingerprint: string | undefined;
+
+  if (normalized && intervals) {
+    const evidence = new CapacityFingerprint();
+    evidence.add('power', intervalFingerprint(intervals, origin));
+
+    for (const window of windows) evidence.add('window', JSON.stringify([exactPositionKey(addExact(origin, exactDecimal(window.start))), exactPositionKey(addExact(origin, exactDecimal(window.end))), window.fourthPower]));
+    fingerprint = evidence.digest('intervals-v1');
+  }
+
+  return locatedIntervalMember({ activity, integral, owner: activity.getStat(policy.family) || undefined, origin, recording: bounds, support,
+    ...(prior && { reportedSupport: prior }), ...(intervals?.length && { intervals, ...(normalized && { rolling: windows, fingerprint }) }) }, hash);
+}
+
+export function capturePowerOverlapMembers(activity: ActivityInterface, families: ReadonlySet<string>): [string, EventObservationMember][] {
+  if (!powerOverlapFamilies.some(family => families.has(family))) return [];
+  const grouped = groupedPowerLegs([activity]);
+
+  if (!grouped.length) return [];
+  const leg = preparePowerLeg(grouped[0], true);
+
+  return powerOverlapPolicies.flatMap(policy => {
+    const item = families.has(policy.family) ? powerOverlapItem(leg, policy) : undefined;
+
+    return item?.measured ? [[policy.family, powerOverlapMember(item)]] : [];
+  });
+}
+
+export function powerOverlapComponents(activities: readonly ActivityInterface[], placement: MeasurementOverlapPlacement, pendingDates: ReadonlySet<ActivityInterface>,
+  retained: ReadonlySet<ActivityInterface>, reportedPeers: (reported: ReadonlySet<ActivityInterface>, eligible: readonly PowerOverlapItem[]) => ReadonlySet<ActivityInterface>): EventObservationComponent[] {
+  const legs = groupedPowerLegs(activities).map(leg => preparePowerLeg(leg, true));
+
+  return powerOverlapPolicies.flatMap(policy => {
+    const groups = new Map<string, PowerOverlapItem[]>();
+
+    for (const leg of legs) {
+      const item = powerOverlapItem(leg, policy);
+
+      if (!item) continue;
+      const items = groups.get(leg.group) ?? [];
+      items.push(item);
+      groups.set(leg.group, items);
+    }
+
+    return [...groups.values()].flatMap(items => {
+      const peers = reportedPeers(new Set(items.flatMap(item => !item.measured && pendingDates.has(item.activity) ? [item.activity] : [])), items);
+
+      const components = observationComponents(items, policy.family, item => powerOverlapMember(item), true, undefined, true, policy.weighting, placement,
+        activity => retained.has(activity) || peers.has(activity));
+
+      for (const component of components) if (component.members.length === 1 && peers.has(component.members[0].activity)) component.retainSingleton = true;
+
+      return components;
+    });
+  });
 }
 
 /** Keep absent measurements distinct from unresolved evidence or incompatible contributors. */
@@ -317,11 +489,11 @@ interface NormalizedAggregate extends Integral {
 }
 
 /** Never construct a window across legs or invent window counts for reported NP. */
-function aggregateNormalized(contributions: NormalizedContribution[] | null): NormalizedAggregate | null {
-  if (!contributions?.length) return null;
+function aggregateNormalized(contributions: NormalizedContribution[] | null, resolved: Integral[] | null): NormalizedAggregate | null {
+  if (!contributions?.length || !resolved) return null;
   const native = contributions.filter(item => item.windows).length;
   const method = native === contributions.length ? 'native' : native ? 'mixed' : 'reported-only';
-  const combined = combineIntegrals(contributions.map(item => method === 'native' ? item.windows! : { numerator: item.value, denominator: 1 }));
+  const combined = combineIntegrals(method === 'native' ? resolved : contributions.map(item => ({ numerator: item.value, denominator: 1 })));
 
   if (!combined) return null;
   const quotient = combined.numerator / combined.denominator;
@@ -330,36 +502,20 @@ function aggregateNormalized(contributions: NormalizedContribution[] | null): No
 }
 
 /** Combine compatible activity summaries without recalculating or editing the children. */
-export function aggregateEventPower(activities: readonly ActivityInterface[], totalSupport?: EventTotalSupport) {
-  const legs: LegPower[] = [];
-  const grouped = groupedPowerLegs(activities);
+export function aggregateEventPower(activities: readonly ActivityInterface[], totalSupport?: EventTotalSupport, event?: EventInterface, placement?: MeasurementOverlapPlacement) {
+  const grouped = groupedPowerLegs(activities), legs = grouped.map(leg => preparePowerLeg(leg));
 
-  for (const { activity, group } of grouped) {
-    const generated = powerNumericSummaries.some(type => isGeneratedStat(activity, type));
-    const pending = generated ? pendingAggregationSupport(activity) : { mean: false, normalized: false };
-    const proofs = generated ? aggregationEvidenceEntries(calculationEvidence(activity)) : undefined;
+  const terms = (policy: PowerOverlapPolicy): Integral[] | null => {
+    const items = compatibleContributions(legs, leg => powerOverlapItem(leg, policy));
 
-    let history: PowerIntervals | null | undefined;
+    if (!items) return null;
+    const placed = estimatedOverlapPlacement(items, item => !item.measured, placement);
 
-    const readHistorical = (): PowerIntervals | null => {
-      if (history !== undefined) return history;
-      const power = activity.getAllStreams().find(stream => stream.type === DataPower.type);
+    return placed === null ? null : reconcileObservationContributions(items, policy.family, item => powerOverlapMember(item, placed), event, policy.weighting, placed);
+  };
 
-      history = power && hasNativeRecording(power) ? powerIntervals(activity, power) : null;
-
-      return history;
-    };
-
-    const duration = activity.getStat(DataPowerAvg.type) || activity.getStat(DataPowerWattsPerKg.type) ? eventAggregationDuration(activity) : undefined;
-    const mean = meanContribution(activity, duration, pending.mean, readHistorical, proofs);
-
-    legs.push({ group, mean, relative: relativeContribution(activity, mean, duration), normalized: normalizedContribution(activity, pending.normalized, readHistorical, proofs),
-      minimum: extremumContribution(activity, DataPowerMin.type, pending.mean), maximum: extremumContribution(activity, DataPowerMax.type, pending.mean) });
-  }
-
-  return { mean: aggregateMean(compatibleContributions(legs, leg => leg.mean?.denominator === 0 ? undefined : leg.mean)),
-    relative: aggregateMean(compatibleContributions(legs, leg => leg.relative?.denominator === 0 ? undefined : leg.relative)),
-    normalized: aggregateNormalized(compatibleContributions(legs, leg => leg.normalized)),
+  return { mean: aggregateMean(terms(powerOverlapPolicies[0])), relative: aggregateMean(terms(powerOverlapPolicies[1])),
+    normalized: aggregateNormalized(compatibleContributions(legs, leg => leg.normalized), terms(powerOverlapPolicies[2])),
     minimum: aggregateExtremum(compatibleContributions(legs, leg => leg.minimum), Math.min),
     maximum: aggregateExtremum(compatibleContributions(legs, leg => leg.maximum), Math.max), zones: aggregatePowerZoneDurations(grouped, totalSupport) };
 }

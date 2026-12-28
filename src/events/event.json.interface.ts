@@ -11,7 +11,7 @@ import { FileType } from './adapters/file-type.enum';
 export interface EventObservationOverlapJSON {
   family: string;
   /** Omitted for historical observation-count proofs. */
-  weighting?: 'measurement-integral' | 'increment-total';
+  weighting?: 'measurement-integral' | 'increment-total' | 'rolling-window-fourth-power';
   /** Retained contributor observation bounds and internal support gaps use that contributor’s local clock. */
   members: { activity: number; basis: string; fingerprint?: string; bounds?: { start: number; end: number }; gaps?: { start: number; end: number }[]; coversUnion?: true }[];
   /** Fingerprint of the aligned reconciled multiset, when all originals are available. */

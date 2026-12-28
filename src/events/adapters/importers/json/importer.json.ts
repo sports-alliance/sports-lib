@@ -86,6 +86,9 @@ import type { EventObservationMember } from '../../../utilities/event-observatio
 import { retainHistoricalPowerEvidence } from '../../../utilities/power-aggregation';
 import type { PowerIntervals } from '../../../utilities/power-intervals';
 import { DataCadence } from '../../../../data/data.cadence';
+import { DataPowerAvg } from '../../../../data/data.power-avg';
+import { DataPowerWattsPerKg } from '../../../../data/data.power-watts-per-kg';
+import { DataWeight } from '../../../../data/data.weight';
 import { DataCadenceAvg } from '../../../../data/data.cadence-avg';
 import { DataStrokeRateAvg } from '../../../../data/data.stroke-rate-avg';
 
@@ -112,10 +115,10 @@ function overlappingSelectionDates(activities: readonly ActivityJSONInterface[])
 
 /** Exact native placement and eligibility are resolved after hydration.
  * Coarse date components alone cannot establish family participation. */
-function observationSelectionCandidates(activities: readonly ActivityJSONInterface[]): ReadonlySet<ActivityJSONInterface> {
+function observationSelectionCandidates(activities: readonly ActivityJSONInterface[]): ReadonlyMap<ActivityJSONInterface, ReadonlySet<string>> {
   const dates = (activity: ActivityJSONInterface) => activity.recording?.calculationState?.pendingRecordingBounds?.dateAssociation;
   const overlapping = activities.some(activity => dates(activity) !== undefined) ? activities : overlappingSelectionDates(activities);
-  const candidates = new Set<ActivityJSONInterface>();
+  const candidates = new Map<ActivityJSONInterface, Set<string>>();
 
   if (overlapping.length < 2) return candidates;
   const families = eventOverlapSummaryFamilies(), byFamily = new Map<string, ActivityJSONInterface[]>();
@@ -127,6 +130,10 @@ function observationSelectionCandidates(activities: readonly ActivityJSONInterfa
       return families.has(family) && (family !== DataDistance.type || positiveDistanceContribution(value)) ? [family] : [];
     }));
 
+    const mass = activity.stats?.[DataWeight.type];
+
+    if (types.has(DataPowerAvg.type) && Number.isFinite(mass) && Number(mass) > 0) types.add(DataPowerWattsPerKg.type);
+
     for (const family of types) {
       const members = byFamily.get(family) ?? [];
 
@@ -135,7 +142,7 @@ function observationSelectionCandidates(activities: readonly ActivityJSONInterfa
     }
   }
 
-  for (const members of byFamily.values()) {
+  for (const [family, members] of byFamily) {
     if (members.length < 2) continue;
 
     const windows = members.flatMap((activity, leg) => {
@@ -144,7 +151,12 @@ function observationSelectionCandidates(activities: readonly ActivityJSONInterfa
       return (prior ? [current, { start: prior.dateStart, end: prior.dateEnd, leg }] : [current]).filter(window => Number.isFinite(window.start) && Number.isFinite(window.end) && window.end >= window.start);
     });
 
-    for (const group of partitionWindowIndices(members.length, windows, (a, b) => a - b, true)) if (group.length > 1) for (const index of group) candidates.add(members[index]);
+    for (const group of partitionWindowIndices(members.length, windows, (a, b) => a - b, true)) if (group.length > 1) for (const index of group) {
+      const activity = members[index], families = candidates.get(activity) ?? new Set<string>();
+
+      families.add(family);
+      candidates.set(activity, families);
+    }
   }
 
   return candidates;
@@ -182,8 +194,8 @@ export class EventImporterJSON {
     const captured = new Map<ActivityInterface, ReadonlyMap<string, EventObservationMember>>();
 
     const hydrated = (json.activities || []).map(activityJSON => {
-      const capture = candidates?.has(activityJSON) && this.getActivityFromJSON === EventImporterJSON.getActivityFromJSON;
-      const activity = capture ? this.readActivityFromJSON(activityJSON, options, original => captured.set(original, captureEventObservationMembers(original))) : this.getActivityFromJSON(activityJSON, options);
+      const families = candidates?.get(activityJSON), capture = families && this.getActivityFromJSON === EventImporterJSON.getActivityFromJSON;
+      const activity = capture ? this.readActivityFromJSON(activityJSON, options, original => captured.set(original, captureEventObservationMembers(original, families))) : this.getActivityFromJSON(activityJSON, options);
 
       event.addActivity(activity);
 

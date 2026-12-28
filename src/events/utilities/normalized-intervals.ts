@@ -8,6 +8,8 @@ import type { SampleId } from '../../streams/native-stream';
 const WINDOW_MS = 30000;
 const CADENCE_MS = 1000;
 
+export interface RollingWindow extends RecordingWindow { fourthPower: number }
+
 export interface RollingNormalization {
   value: number | null;
   fourthSum: number;
@@ -197,7 +199,8 @@ export function rollingTimerStopsChanged(intervals: readonly NativeMeasurementIn
 /** Integrate complete 30-second windows on each uninterrupted run's relative
  * one-second cadence. Also expose their union and fourth-power sum for the
  * shared power and graded-speed scoring policies. */
-export function normalizeIntervals(intervals: readonly NativeMeasurementInterval[], timerStops: readonly number[] = []): RollingNormalization {
+export function normalizeIntervals(intervals: readonly NativeMeasurementInterval[], timerStops: readonly number[] = [],
+  visit?: (start: number, end: number, fourthPower: number) => void): RollingNormalization {
   let fourthSum = 0, windowCount = 0;
   let tailWindows: RollingTailWindow[] | undefined;
   const represented: RecordingWindow[] = [];
@@ -224,7 +227,9 @@ export function normalizeIntervals(intervals: readonly NativeMeasurementInterval
 
       energy -= advance(intervals, left, limit, windowStart);
       energy += advance(intervals, right, limit, windowEnd);
-      fourthSum += Math.pow(Math.max(0, energy) / WINDOW_MS, 4);
+      const fourthPower = Math.pow(Math.max(0, energy) / WINDOW_MS, 4);
+      fourthSum += fourthPower;
+      visit?.(windowStart, windowEnd, fourthPower);
       windowCount++;
       representedEnd = windowEnd;
 

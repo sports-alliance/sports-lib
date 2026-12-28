@@ -25,6 +25,8 @@ import { DataPowerZoneFiveDuration } from '../../data/data.power-zone-five-durat
 import { DataPowerZoneSixDuration } from '../../data/data.power-zone-six-duration';
 import { DataPowerZoneSevenDuration } from '../../data/data.power-zone-seven-duration';
 import { DataHeartRateZoneThreeDuration } from '../../data/data.heart-rate-zone-three-duration';
+import { DataSpeedAvg } from '../../data/data.speed-avg';
+import * as rollingIntervals from './normalized-intervals';
 import { DataSpeedZoneThreeDuration } from '../../data/data.speed-zone-three-duration';
 import { Lap } from '../../laps/lap';
 import { LapTypes } from '../../laps/lap.types';
@@ -56,8 +58,8 @@ import { Event } from '../event';
 import { FileType } from '../adapters/file-type.enum';
 import { EventUtilities } from './event.utilities';
 
-function leg(watts: number | null, seconds = 10) {
-  const a = new Activity(new Date(0), new Date(100000), ActivityTypes.Cycling, new Creator('Synthetic'));
+function leg(watts: number | null, seconds = 10, start = 0) {
+  const a = new Activity(new Date(start), new Date(start + 100000), ActivityTypes.Cycling, new Creator('Synthetic'));
   a.addStat(new DataDistance(0));
   a.addStat(new DataDuration(99));
   a.addStat(new DataTimerTime(seconds));
@@ -111,6 +113,173 @@ it('combines actual native power integrals and rolling windows across independen
   }
 });
 
+it.each([30000, 31000])('counts only identical native rolling windows at a %s ms offset', offset => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(offset, 60000, 60000, 100, 50);
+  const third = nativeLeg(offset + 60000, 60000, 60000, 300, 50);
+  const mean = (100 * (offset + 60000) + 300 * 60000) / (offset + 120000);
+  const windows = offset === 30000 ? 61 : 62, normalized = Math.pow((windows * 100 ** 4 + 31 * 300 ** 4) / (windows + 31), 0.25);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+
+  for (const ordered of [[first, second, third], [third, second, first]]) {
+    const event = new Event('Synthetic', first.startDate, third.endDate, FileType.FIT);
+    event.addActivities(ordered);
+    const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+    for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+      const before = candidate.getActivities().map(activity => activity.toJSON());
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataPowerAvg.type)?.getValue()).toBeCloseTo(mean, 10);
+      expect(candidate.getStat(DataPowerWattsPerKg.type)?.getValue()).toBeCloseTo(mean / 50, 10);
+      expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBeCloseTo(normalized, 10);
+      expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
+    }
+  }
+});
+
+it.each([0, 100, 200])('withholds uncertain overlapping reported power even where a scalar agrees (%s W)', watts => {
+  const first = leg(100, 10), second = leg(watts, 20);
+  first.addStat(new DataPowerNormalized(100));
+  second.addStat(new DataPowerNormalized(watts));
+  first.addStat(new DataWeight(50));
+  second.addStat(new DataWeight(50));
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+
+  for (const ordered of [[first, second], [second, first]]) {
+    const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+    event.addActivities(ordered);
+
+    for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON()), EventImporterJSON.getEventFromJSON(event.toJSON(), selection)]) {
+      const children = candidate.getActivities().map(activity => activity.toJSON());
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataPowerAvg.type)).toBeUndefined();
+      expect(candidate.getStat(DataPowerNormalized.type)).toBeUndefined();
+      expect(candidate.getStat(DataPowerWattsPerKg.type)).toBeUndefined();
+      expect(candidate.getStat(DataPowerMax.type)?.getValue()).toBe(Math.max(100, watts));
+
+      for (const Stat of [DataPowerAvg, DataPowerNormalized, DataPowerWattsPerKg]) candidate.addStat(new Stat(0));
+      EventUtilities.reGenerateStatsForEvent(candidate);
+
+      for (const Stat of [DataPowerAvg, DataPowerNormalized, DataPowerWattsPerKg]) expect(candidate.getStat(Stat.type)?.getValue()).toBe(0);
+      expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(children);
+    }
+  }
+});
+
+it('recovers identical native power contributors after removing a conflict from a selected event', () => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(0, 60000, 60000, 100, 50);
+  const conflict = nativeLeg(0, 60000, 60000, 300, 150);
+  const event = new Event('Synthetic', first.startDate, first.endDate, FileType.FIT);
+  event.addActivities([first, second, conflict]);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+
+    for (const Stat of [DataPowerAvg, DataPowerNormalized, DataPowerWattsPerKg]) expect(candidate.getStat(Stat.type)).toBeUndefined();
+    const removed = candidate.getActivities().find(activity => activity.getStat(DataPowerAvg.type)?.getValue() === 300)!;
+
+    candidate.removeActivity(removed);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataPowerAvg.type)?.getValue()).toBe(100);
+    expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBe(100);
+    expect(candidate.getStat(DataPowerWattsPerKg.type)?.getValue()).toBe(2);
+    const reopened = EventImporterJSON.getEventFromJSON(candidate.toJSON(), selection);
+
+    EventUtilities.reGenerateStatsForEvent(reopened);
+    expect(reopened.getStat(DataPowerAvg.type)?.getValue()).toBe(100);
+    expect(reopened.getStat(DataPowerNormalized.type)?.getValue()).toBe(100);
+    expect(reopened.getStat(DataPowerWattsPerKg.type)?.getValue()).toBe(2);
+    candidate.addActivity(removed);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+
+    for (const Stat of [DataPowerAvg, DataPowerNormalized, DataPowerWattsPerKg]) expect(candidate.getStat(Stat.type)).toBeUndefined();
+  }
+});
+
+it.each([1234.000001, 999.99])('keeps the original fractional power projection when identical readings are repeated (%s ms)', support => {
+  const first = nativeLeg(0, 4000, support, 0.1, 63), second = nativeLeg(0, 4000, support, 0.1, 63);
+  const separate = new Activity(new Date(0), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  separate.addStat(new DataTimerTime(4));
+  separate.addStat(new DataDuration(4));
+  separate.addStat(new DataWeight(63));
+  separate.addStream(Stream.fromSamples('Power', [{ time: 2000, value: 0.3, evidence: { interval: { direction: 'starting', durationMs: support } } }]));
+  separate.recalculate();
+  const single = aggregateEventPower([first]), withoutCopy = aggregateEventPower([first, separate]);
+  const duplicate = aggregateEventPower([first, second]);
+  expect(duplicate.mean).toBe(single.mean);
+  expect(duplicate.relative).toBe(single.relative);
+  const event = new Event('Synthetic', first.startDate, first.endDate, FileType.FIT);
+  event.addActivities([first, second, separate]);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataPowerAvg.type)?.getValue()).toBe(withoutCopy.mean);
+    expect(candidate.getStat(DataPowerWattsPerKg.type)?.getValue()).toBe(withoutCopy.relative);
+  }
+});
+
+it('visits rolling windows only for power contributors whose recordings can overlap', () => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(61000, 60000, 60000, 300, 50);
+  first.addStat(new DataSpeedAvg(2));
+  const speed = new Activity(new Date(0), new Date(121000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  speed.addStat(new DataTimerTime(121));
+  speed.addStat(new DataDuration(121));
+  speed.addStat(new DataSpeedAvg(6));
+  const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+  event.addActivities([first, second, speed]);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  const normalize = jest.spyOn(rollingIntervals, 'normalizeIntervals');
+
+  try {
+    const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+    expect(normalize.mock.calls.some(([, , visit]) => visit !== undefined)).toBe(false);
+    EventUtilities.reGenerateStatsForEvent(selected);
+    expect(selected.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
+    const overlapping = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+    overlapping.addActivities([first, nativeLeg(30000, 60000, 60000, 100, 50)]);
+    normalize.mockClear();
+    EventImporterJSON.getEventFromJSON(overlapping.toJSON(), selection);
+    expect(normalize.mock.calls.some(([, , visit]) => visit !== undefined)).toBe(true);
+  } finally {
+    normalize.mockRestore();
+  }
+});
+
+it('retains the original power overlap through selection, a held Date edit and its reversal', () => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(30000, 60000, 60000, 100, 50);
+  const third = nativeLeg(90000, 60000, 60000, 300, 50);
+  const event = new Event('Synthetic', first.startDate, third.endDate, FileType.FIT);
+  event.addActivities([first, second, third]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  const expected = Math.pow((61 * 100 ** 4 + 31 * 300 ** 4) / 92, 0.25);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const wire = selected.toJSON(), changed = selected.toJSON();
+  const result = changed.observationOverlaps?.find(proof => proof.family === DataPowerNormalized.type)?.result;
+
+  if (!result) throw new Error('Expected retained rolling power evidence');
+  expect(result.denominator).toBe(61);
+  result.denominator++;
+  expect(() => EventImporterJSON.getEventFromJSON(changed)).toThrow();
+  expect(selected.toJSON()).toEqual(wire);
+  first.endDate.setTime(50000);
+  const held = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  for (const candidate of [held, EventImporterJSON.getEventFromJSON(held.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+
+    for (const Stat of [DataPowerAvg, DataPowerNormalized, DataPowerWattsPerKg]) expect(candidate.getStat(Stat.type)).toBeUndefined();
+    candidate.getActivities()[0].endDate.setTime(60000);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataPowerAvg.type)?.getValue()).toBe(180);
+    expect(candidate.getStat(DataPowerWattsPerKg.type)?.getValue()).toBeCloseTo(3.6, 10);
+    expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBeCloseTo(expected, 10);
+  }
+});
+
 it('withholds measured and estimated power means for contradictory or rejected timer evidence', () => {
   const selection = new ActivityParsingOptions({ streams: { includeTypes: [DataHeartRate.type] } });
 
@@ -129,9 +298,10 @@ it('withholds measured and estimated power means for contradictory or rejected t
     }
   }
 
-  const first = leg(100, 100.5), second = leg(300, 80);
+  const first = leg(100, 100.5), second = leg(300, 80, 100000);
 
   first.addStat(new DataElapsedTime(100));
+  expect(aggregateEventPower([first, leg(300, 80)]).mean).toBeNull();
   expect(aggregateEventPower([first, second]).mean).toBeCloseTo((100 * 100.5 + 300 * 80) / 180.5, 10);
   first.removeStat(DataTimerTime.type);
   fileActiveDuration.set(first, null);
@@ -140,12 +310,13 @@ it('withholds measured and estimated power means for contradictory or rejected t
 });
 
 it('uses the reconstructed current timer instead of former-window independent timing', () => {
-  const first = leg(100, 100), second = leg(300, 60);
+  const first = leg(100, 100), second = leg(300, 60, 100000);
 
   first.addStat(new DataElapsedTime(100));
   first.addStat(new DataDuration(100));
   ActivityUtilities.cropTime(first, new Date(20000), new Date(80000));
   expect(first.getTimer()?.getValue()).toBe(100);
+  expect(aggregateEventPower([first, leg(300, 60)]).mean).toBeNull();
   expect(aggregateEventPower([first, second]).mean).toBe(200);
   expect(aggregateEventPower([EventImporterJSON.getActivityFromJSON(first.toJSON()), second]).mean).toBe(200);
 });
@@ -637,7 +808,7 @@ it('refreshes native aggregation evidence atomically after power edits and crops
 
 describe('multisport power summaries', () => {
   it('weights leg means by timer duration, independently of leg order and JSON restoration', () => {
-    const legs = [leg(100, 10), leg(200, 20), leg(300, 30)];
+    const legs = [leg(100, 10), leg(200, 20, 100000), leg(300, 30, 200000)];
     const before = JSON.stringify(legs.map(a => a.toJSON()));
     for (const ordered of [legs, [...legs].reverse(), [legs[1], legs[0], legs[2]]]) {
       expect(summary(ordered)['Average Power']).toBeCloseTo(14000 / 60);
@@ -645,12 +816,20 @@ describe('multisport power summaries', () => {
       expect(summary(restored)['Average Power']).toBeCloseTo(14000 / 60);
     }
     expect(JSON.stringify(legs.map(a => a.toJSON()))).toBe(before);
-    expect(summary([leg(100), leg(200), leg(300)])['Average Power']).toBe(200);
+    expect(summary([leg(100), leg(200, 10, 100000), leg(300, 10, 200000)])['Average Power']).toBe(200);
+    const overlapping = [leg(100, 10), leg(200, 20), leg(300, 30)];
+
+    for (const ordered of [overlapping, [...overlapping].reverse()]) {
+      expect(summary(ordered)['Average Power']).toBeUndefined();
+      expect(summary(ordered)['Maximum Power']).toBe(300);
+    }
   });
 
   it('retains zero, skips absent power and ignores zero-duration means', () => {
-    expect(summary([leg(0), leg(0)])).toMatchObject({ 'Average Power': 0, 'Maximum Power': 0 });
-    expect(summary([leg(0), leg(200)])['Average Power']).toBe(100);
+    expect(summary([leg(0), leg(0, 10, 100000)])).toMatchObject({ 'Average Power': 0, 'Maximum Power': 0 });
+    expect(summary([leg(0), leg(0)])).toEqual(expect.objectContaining({ 'Maximum Power': 0 }));
+    expect(summary([leg(0), leg(0)])['Average Power']).toBeUndefined();
+    expect(summary([leg(0), leg(200, 10, 100000)])['Average Power']).toBe(100);
     expect(summary([leg(null), leg(200), leg(900, 0)])['Average Power']).toBe(200);
     expect(summary([leg(null), leg(null)])['Average Power']).toBeUndefined();
     expect(summary([leg(100, 0), leg(200, 0)])['Average Power']).toBeUndefined();
@@ -660,16 +839,17 @@ describe('multisport power summaries', () => {
     const a = leg(100);
     a.removeStat(DataTimerTime.type);
     a.addStat(new DataDuration(30));
-    expect(summary([a, leg(200, 10)])['Average Power']).toBe(125);
+    expect(summary([a, leg(200, 10, 100000)])['Average Power']).toBe(125);
     a.removeStat(DataDuration.type);
-    expect(summary([a, leg(200, 10)])['Average Power']).toBeUndefined();
+    expect(summary([a, leg(200, 10, 100000)])['Average Power']).toBeUndefined();
   });
 
   it.each([-1, NaN, Infinity])('does not substitute dates or Duration for invalid timer %p', seconds => {
-    expect(summary([leg(100, seconds), leg(200)])['Average Power']).toBeUndefined();
+    expect(summary([leg(100, seconds), leg(200, 10, 100000)])['Average Power']).toBeUndefined();
   });
 
   it('omits non-finite totals and ignores invalid power summaries', () => {
+    expect(summary([leg(Number.MAX_VALUE), leg(Number.MAX_VALUE, 10, 100000)])['Average Power']).toBeUndefined();
     expect(summary([leg(Number.MAX_VALUE), leg(Number.MAX_VALUE)])['Average Power']).toBeUndefined();
     expect(summary([leg(NaN), leg(-1), leg(0)])).toMatchObject({ 'Average Power': 0, 'Maximum Power': 0 });
   });
@@ -677,7 +857,7 @@ describe('multisport power summaries', () => {
   it('refreshes a saved event summary without reparsing or changing its legs', () => {
     let event = new Event('Synthetic', new Date(0), new Date(100000), FileType.FIT);
     const first = leg(175);
-    event.addActivities([first, leg(200), leg(300)]);
+    event.addActivities([first, leg(200, 10, 100000), leg(300, 10, 200000)]);
     EventUtilities.reGenerateStatsForEvent(event);
     expect(event.getStat(DataPowerAvg.type)?.getValue()).toBe(225);
     first.addStat(new DataPowerAvg(100));
@@ -693,7 +873,7 @@ describe('multisport power summaries', () => {
   });
 
   it('weights W/kg by the same active durations as watts through repeated JSON restoration', () => {
-    let legs = [leg(100, 10), leg(200, 20), leg(300, 30)];
+    let legs = [leg(100, 10), leg(200, 20, 100000), leg(300, 30, 200000)];
     legs.forEach(a => a.addStat(new DataWeight(50)));
     const before = JSON.stringify(legs.map(a => a.toJSON()));
     for (let pass = 0; pass < 3; pass++) {
@@ -710,7 +890,7 @@ describe('multisport power summaries', () => {
     const suppliedZero = leg(100, 30);
     suppliedZero.addStat(new DataWeight(50));
     suppliedZero.addStat(new DataPowerWattsPerKg(0));
-    const supplied = leg(null, 10);
+    const supplied = leg(null, 10, 100000);
     supplied.addStat(new DataPowerWattsPerKg(4));
     expect(summary([suppliedZero, supplied])[DataPowerWattsPerKg.type]).toBe(1);
     const zero = leg(0, 30);
@@ -723,8 +903,13 @@ describe('multisport power summaries', () => {
   it('keeps unavailable W/kg distinct from zero and respects missing or invalid timing', () => {
     const known = leg(200, 10);
     known.addStat(new DataWeight(50));
-    const unavailable = leg(200, 30); // No body mass or supplied W/kg.
+    const unavailable = leg(200, 30, 100000); // No body mass or supplied W/kg.
     expect(summary([known, unavailable])[DataPowerWattsPerKg.type]).toBe(4);
+    const overlapping = leg(200, 30);
+
+    expect(summary([known, overlapping])[DataPowerWattsPerKg.type]).toBe(4);
+    overlapping.addStat(new DataPowerWattsPerKg(2));
+    expect(summary([known, overlapping])[DataPowerWattsPerKg.type]).toBeUndefined();
     unavailable.addStat(new DataPowerWattsPerKg(2));
     unavailable.removeStat(DataTimerTime.type);
     unavailable.addStat(new DataDuration(30));

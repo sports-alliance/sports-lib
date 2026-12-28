@@ -21,6 +21,16 @@ export interface MeasurementOverlapPlacement {
   unplaced?: ReadonlySet<ActivityInterface>;
 }
 
+/** Reported contributions on a held Date edit use both possible windows. */
+export function estimatedOverlapPlacement<T extends { activity: ActivityInterface }>(items: readonly T[], estimated: (item: T) => boolean,
+  placement?: MeasurementOverlapPlacement): MeasurementOverlapPlacement | null | undefined {
+  if (items.length > 1 && items.some(item => estimated(item) && placement?.unplaced?.has(item.activity))) return null;
+  const prior = placement?.priorReported;
+
+  return prior && items.some(item => estimated(item) && prior.windows.has(item.activity)) ? { ...placement, groups: prior.groups } : placement;
+}
+
+
 export { observationFingerprints } from './event-observation-reconciliation';
 
 export type { EventObservationComponent, EventObservationMember } from './event-measurement-overlap-support';
@@ -57,7 +67,7 @@ function indexComponents<T extends { family: string; members: readonly { activit
 }
 
 export function observationComponents<T extends { activity: ActivityInterface }>(items: readonly T[], family: string,
-  read: (item: T) => EventObservationMember, applied = false, event?: EventInterface, includeSingles = false, weighting?: OverlapWeighting, placement?: MeasurementOverlapPlacement): EventObservationComponent[] {
+  read: (item: T) => EventObservationMember, applied = false, event?: EventInterface, includeSingles = false, weighting?: OverlapWeighting, placement?: MeasurementOverlapPlacement, includeUngrouped?: (activity: ActivityInterface) => boolean): EventObservationComponent[] {
   const byActivity = new Map(items.map(item => [item.activity, item]));
   const grouped = new Set<ActivityInterface>();
 
@@ -69,11 +79,13 @@ export function observationComponents<T extends { activity: ActivityInterface }>
 
     for (const leg of group) grouped.add(leg.activity);
 
-    return supportComponents(component, includeSingles ? [] : ownedComponents(component, event), includeSingles);
+    const established = includeSingles ? [] : ownedComponents(component, event);
+
+    return supportComponents(component, established, includeSingles, undefined, established.length > 0 || !includeSingles && weighting !== undefined);
   });
 
   if (includeSingles) for (const item of items) {
-    if (grouped.has(item.activity)) continue;
+    if (grouped.has(item.activity) || includeUngrouped && !includeUngrouped(item.activity)) continue;
     const member = read(item);
 
     components.push({ family, weighting, members: [member], offsets: [exactDecimal(0)], windows: [{ start: exactDecimal(member.recording.start), end: exactDecimal(member.recording.end) }] });
@@ -147,17 +159,18 @@ function boundedMemberProofs(family: string, members: readonly StoredOverlap['me
   });
 }
 
-/** A covering contributor or identical original support can establish a
- * smaller group without retaining the original increments after selection. */
-function reducedIncrementProofs(proof: StoredOverlap, singles: readonly StoredOverlap[]): StoredOverlap[] {
+/** Identical original support can establish a smaller group after selection.
+ * Complete nonnegative increments also permit an established covering member. */
+function reducedIntervalProofs(proof: StoredOverlap, singles: readonly StoredOverlap[]): StoredOverlap[] {
   const members = singles.flatMap(single => single.members);
   const groups = new Map<string, StoredOverlap['members']>();
+  const increment = proof.weighting === 'increment-total';
 
   for (const member of members) {
     if (!member.fingerprint) continue;
-    const fingerprint = incrementFingerprintContent(member.fingerprint), group = groups.get(fingerprint) ?? [];
+    const fingerprint = increment ? incrementFingerprintContent(member.fingerprint) : member.fingerprint, group = groups.get(fingerprint) ?? [];
 
-    group.push({ ...member, coversUnion: true });
+    group.push(increment ? { ...member, coversUnion: true } : member);
     groups.set(fingerprint, group);
   }
 
@@ -168,7 +181,7 @@ function reducedIncrementProofs(proof: StoredOverlap, singles: readonly StoredOv
     return output;
   };
 
-  if (groups.size > 1 && proof.result && members.some(member => member.coversUnion)) {
+  if (increment && groups.size > 1 && proof.result && members.some(member => member.coversUnion)) {
     const result = projectIncrementTotal(members.map(member => member.individual!), exactTerms(proof.result).numerator);
 
     if (result && sameIntegral(result, proof.result)) return [reduced(members, result)];
@@ -201,7 +214,7 @@ function matchingComponents(component: EventObservationComponent, proofs: Iterab
     if (!owned && (proof.partial || proof.members.length > 1)) {
       const singles = boundedMemberProofs(proof.family, proof.members, proof.weighting);
 
-      if (proof.weighting === 'increment-total') fallback.push(...reducedIncrementProofs(proof, singles.filter(single => proofSubset(component, single, indices, true))));
+      if (proof.weighting) fallback.push(...reducedIntervalProofs(proof, singles.filter(single => proofSubset(component, single, indices, true))));
       fallback.push(...singles);
     } else accept(owned);
   }
@@ -282,7 +295,7 @@ function retainedProofs(activities: readonly ActivityInterface[], event?: EventI
 
   for (const [proof, members] of grouped) {
     if (members.length === proof.memberCount) complete.push({ ...proof, members });
-    else if (proof.weighting === 'increment-total') complete.push({ ...proof, members, partial: true });
+    else if (proof.weighting) complete.push({ ...proof, members, partial: true });
     else individual.push(...boundedMemberProofs(proof.family, members, proof.weighting));
   }
 
@@ -378,7 +391,7 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
       requireJSONArray(wire.members, activities.length);
       const weighting = wire.weighting;
 
-      if (weighting !== undefined && weighting !== 'measurement-integral' && weighting !== 'increment-total' || weighting && (!wire.associationFingerprint || wire.reconciledFingerprint !== undefined))
+      if (weighting !== undefined && weighting !== 'measurement-integral' && weighting !== 'increment-total' && weighting !== 'rolling-window-fourth-power' || weighting && (!wire.associationFingerprint || wire.reconciledFingerprint !== undefined))
         invalidIntervalEvidence();
 
       const fingerprintPattern = weighting === 'increment-total' ? /^intervals-v1:[0-9a-f]{16}(?::(?:0|[1-9]\d{0,15}))?$/ :

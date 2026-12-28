@@ -916,12 +916,22 @@ its power integral and its own positive body mass. Generated event ratios use un
 ratio is refreshed from its current parents and becomes unavailable when either is missing or invalid; it never becomes a
 reported ratio because a parent was removed. Missing ratio and body mass remain unavailable. The same sport-family eligibility applies to averages, extrema, NP, relative power and curves. Running and trail running, cycling and mountain biking, walking, swimming, and indoor and virtual rowing share their respective measurement families. Broader display groups such as indoor sports do not establish comparable performance measurements; otherwise the actual sport determines the family. Transition legs do not supply these sport-specific fields, including when a transition is the only leg. Power Work, intensity factor, FTP and capacity summaries and paired power and pedal-dynamics summaries follow the same transition eligibility. Power-zone durations also use the per-zone sport compatibility rule. General load, energy, heart-rate and speed zones retain their established behavior. Scalar fields consider their own eligible contributors, and incompatible contributions leave that field unavailable. A curve also accounts for compatible power summaries on legs that have no curve of their own. Independent event-level values retain their authority.
 
+Native event power and relative power reconcile agreeing measured intervals on the exact shared recording clock.
+Each repeated interval contributes once, and identical complete originals keep their established integral projection.
+Conflicting readings, including equal W/kg derived from different overlapping
+watts, leave the affected generated mean unavailable. Reported power and relative power use their original valid timing
+estimates when the possible support is separate; an uncertain overlap leaves the corresponding generated field unavailable.
+
 For native normalized power, combine the fourth-power sums and valid 30-second rolling-window counts from the
-individual legs, then take the fourth root. Windows never extend across leg boundaries. Reported-only normalized
-power uses an arithmetic mean of reported summaries. Mixed native and reported normalized power uses one unrounded
-value per eligible leg with an arithmetic mean; the estimate does not manufacture rolling-window counts. These
-cases are separately identifiable from each leg's calculation evidence and authority. Historical complete native
-recordings can reconstruct their existing contribution for event aggregation without editing activity summaries.
+individual legs, then take the fourth root. Windows never extend across leg boundaries or restart at event overlap
+boundaries. Each original window with the same aligned start and end contributes once where its actual underlying
+power agrees. Distinct cadence phases, including different eligible terminal windows, keep their original counts.
+Reported-only normalized power uses an arithmetic mean of reported summaries. Mixed native and reported normalized
+power uses one unrounded value per eligible leg with an arithmetic mean when overlap is resolved; the estimate does
+not manufacture rolling-window counts. Unknown shared power support leaves only the uncertain combined field
+unavailable. The native selection evidence binds these results to their original eligible support, contributor revisions,
+clock and ownership with no persisted per-window payload. Historical complete native recordings can reconstruct their
+existing contribution for event aggregation without editing activity summaries.
 
 The legacy `FTP` statistic can still contain a same-activity 20-minute estimate. That estimate is not evidence of an
 athlete threshold and cannot supply IF or power TSS. Only an explicit `functionalThresholdPower` override or original-file

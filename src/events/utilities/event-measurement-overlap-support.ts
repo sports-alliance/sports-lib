@@ -1,5 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { continuousCoverage } from '../../activities/active-recording-timeline';
+import { activeRecordingSegments, continuousCoverage } from '../../activities/active-recording-timeline';
+import { recordingTimeline } from '../../activities/activity-recording-timeline';
+import { pendingEventRecordingWindow } from '../../activities/activity-editing';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { addExact, compareExactDecimals, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
@@ -8,6 +10,7 @@ import { DataSwimPaceAvg } from '../../data/data.swim-pace-avg';
 import type { Integral } from './aggregation-integrals';
 import type { ExactWindow } from './event-recording-timing';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
+import type { RollingWindow } from './normalized-intervals';
 import { partitionWindowIndices, recordingSupportSegments } from './native-measurement-support';
 
 export type OverlapWeighting = EventObservationOverlapJSON['weighting'];
@@ -35,6 +38,8 @@ export interface EventMeasurementPair {
 
 export interface EventMeasurementInterval extends RecordingWindow {
   value: number;
+  /** Original value when a dependent interval summary uses a different unit. */
+  sourceValue?: number;
   pair?: EventMeasurementPair;
   /** Whole observed cumulative increment, never apportioned by duration. */
   increment?: ExactDecimal;
@@ -54,9 +59,21 @@ export interface EventObservationMember {
   legacyFingerprint?: string;
   points?: readonly { time: number; value: number }[];
   intervals?: readonly EventMeasurementInterval[];
+  rolling?: readonly RollingWindow[];
   observedBounds?: RecordingWindow;
   gaps?: readonly RecordingWindow[];
   extrema?: { minimum: number; maximum: number };
+}
+
+/** Share the applied clock and exact placement before resolving the family's
+ * source-specific evidence. */
+export function overlapRecordingPlacement(activity: ActivityInterface, clock?: { bounds: RecordingWindow; active: readonly RecordingWindow[] }, preparedCoverage?: readonly RecordingWindow[]) {
+  const current = recordingTimeline(activity), bounds = clock?.bounds ?? current;
+  const date = clock ? pendingEventRecordingWindow(activity)?.dateAssociation : undefined;
+  const coverage = preparedCoverage ?? continuousCoverage(clock?.active ?? activeRecordingSegments(activity));
+  const origin = addExact(exactDecimal(date?.dateStart ?? +activity.startDate), exactDecimal(date?.originFractionMs ?? current.originFractionMs));
+
+  return { current, bounds, date, coverage, origin };
 }
 
 export interface ObservationAssociation {
@@ -103,7 +120,14 @@ function* intervalGaps(intervals: readonly EventMeasurementInterval[]): Generato
  * are being omitted in an affected event component. */
 export function retainedIntervalGaps(member: EventObservationMember): RecordingWindow[] | undefined {
   if (!member.intervals?.length) return;
-  const gaps = [...intervalGaps(member.intervals)];
+  const gaps: RecordingWindow[] = [], support = member.support.length ? member.support : [member.recording];
+  let index = 0;
+
+  for (const gap of intervalGaps(member.intervals)) {
+    while (support[index] && support[index].end <= gap.start) index++;
+
+    if (support[index] && support[index].start < gap.end) gaps.push(gap);
+  }
 
   return gaps.length ? gaps : undefined;
 }

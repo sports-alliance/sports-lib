@@ -1,7 +1,7 @@
 import { addExact, adjacentRecordingNumber, compareExactDecimals, decimalNumber, exactDecimal, scaledExactDecimal, type ExactDecimal } from '../../streams/recording-clock';
 import { greatestCommonDivisor } from '../../streams/exact-rational';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { combineExactTerms, exactTerms, integralFromTerms, sameIntegral, type Integral, type IntegralTerms } from './aggregation-integrals';
+import { combineExactTerms, combineIntegrals, exactTerms, integralFromTerms, sameIntegral, type Integral, type IntegralTerms } from './aggregation-integrals';
 import { multiplyExact } from './compensated-sum';
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { invalidIntervalEvidence, boundedMeasurementWindows, exactPositionKey, possibleWindows, supportComponents, validMeasurementBounds, type EventMeasurementInterval, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
@@ -40,7 +40,9 @@ function intervalModel(interval: EventMeasurementInterval, origin: ExactDecimal)
     exactPositionKey(addExact(origin, exactDecimal(pair.end))), pair.left, pair.right] : undefined;
 
   const weighting = ratio ? `${ratio.numerator}/${ratio.denominator}` : 1;
-  const key = endpoints || weighting !== 1 ? JSON.stringify([interval.value, weighting, endpoints]) : interval.value;
+
+  const key = interval.sourceValue !== undefined ? JSON.stringify([interval.value, interval.sourceValue]) :
+    endpoints || weighting !== 1 ? JSON.stringify([interval.value, weighting, endpoints]) : interval.value;
 
   return { key, value: interval.value, exactValue, ratio, incrementEnd: undefined };
 }
@@ -58,6 +60,8 @@ export function intervalFingerprint(intervals: readonly EventMeasurementInterval
 
     if (interval.increment) hash.add('increment', exactPositionKey(interval.increment));
 
+    if (interval.sourceValue !== undefined) hash.add('source', interval.sourceValue);
+
     if (interval.pair) {
       const { key } = intervalModel(interval, origin);
 
@@ -66,6 +70,17 @@ export function intervalFingerprint(intervals: readonly EventMeasurementInterval
   }
 
   return hash.digest('intervals-v1');
+}
+
+export function locatedIntervalMember(member: Omit<EventObservationMember, 'basis'>, hash: CapacityFingerprint, revision?: number): EventObservationMember {
+  const { intervals, origin, reportedSupport } = member;
+
+  if (reportedSupport) hash.add('prior-reported', JSON.stringify(reportedSupport.map(window => [exactPositionKey(window.start), exactPositionKey(window.end)])));
+
+  const fingerprint = member.fingerprint ?? (intervals && intervalFingerprint(intervals, origin));
+
+  return { ...member, basis: hash.digest('observation-basis-v1'),
+    ...(intervals && { observedBounds: { start: intervals[0].start, end: intervals[intervals.length - 1].end }, fingerprint: revision === undefined ? fingerprint : `${fingerprint}:${revision}` }) };
 }
 
 /** Complete increment identity compares only actual positioned values. The
@@ -125,6 +140,14 @@ export function projectIncrementTotal(integrals: readonly Integral[], canonical?
 /** Sweep half-open eligible support. Equal held values may share a segment;
  * neither an equal mean nor an unlocated estimate can establish equivalence. */
 export function reconcileIntervals(component: EventObservationComponent, proof = component.proof): IntervalResolution {
+  const first = component.members[0];
+
+  // An exact copy retains the child's established integral projection. It
+  // cannot introduce a second numerical integration of the same readings.
+  if (component.weighting === 'measurement-integral' && component.members.length > 1 && first.intervals && first.fingerprint &&
+    component.members.every(member => member.intervals && member.fingerprint === first.fingerprint && sameIntegral(member.integral, first.integral)))
+    return { result: first.integral, duplicate: true };
+
   // Retention may need a broader joint association to preserve a known gap.
   // Numerical distance accumulation still partitions actual positive support.
   if (component.weighting === 'increment-total' && component.members.length > 1) {
@@ -151,10 +174,39 @@ export function reconcileIntervals(component: EventObservationComponent, proof =
   return reconcileIntervalGroup(component, proof);
 }
 
+/** Actual rolling windows own their original start and end. The preceding
+ * sweep has already established that overlapping measured power agrees. */
+function reconcileRollingWindows(component: EventObservationComponent): IntervalResolution {
+  const unique = new Map<string, number>(), missing: Integral[] = [];
+  let duplicate = false;
+  const members = component.members.slice().sort((a, b) => (a.fingerprint ?? '').localeCompare(b.fingerprint ?? ''));
+
+  for (const member of members) {
+    if (!member.rolling) {
+      missing.push(member.integral);
+      continue;
+    }
+
+    for (const window of member.rolling) {
+      const key = `${exactPositionKey(addExact(member.origin, exactDecimal(window.start)))}:${exactPositionKey(addExact(member.origin, exactDecimal(window.end)))}`;
+
+      if (unique.has(key)) duplicate = true;
+      else unique.set(key, window.fourthPower);
+    }
+  }
+
+  if (!duplicate) return { result: combineIntegrals(component.members.map(member => member.integral)), duplicate };
+  const covering = members.find(member => member.rolling?.length === unique.size);
+  const contributions = covering ? [covering.integral] : [...unique.values()].map(numerator => ({ numerator, denominator: 1 }));
+
+  return { result: combineIntegrals(contributions.concat(missing)), duplicate };
+}
+
 function reconcileIntervalGroup(component: EventObservationComponent, proof?: StoredOverlap): IntervalResolution {
   const boundaries: IntervalBoundary[] = [], missing: Integral[] = [];
   const saved = proof && new Map(proof.members.map(member => [member.activity, member]));
   const increments = component.weighting === 'increment-total' ? new Map<string, Integral>() : undefined;
+  const rolling = component.weighting === 'rolling-window-fourth-power';
   const individual: Integral[] = [];
   let copies = false;
 
@@ -205,7 +257,7 @@ function reconcileIntervalGroup(component: EventObservationComponent, proof?: St
 
       if (unknown > 1 || unknown && active.size) ambiguous = true;
 
-      if (active.size) {
+      if (active.size && !rolling) {
         const { model, count } = active.values().next().value!;
         duplicate ||= count > 1;
 
@@ -246,6 +298,8 @@ function reconcileIntervalGroup(component: EventObservationComponent, proof?: St
 
   if (ambiguous) return { result: undefined, duplicate };
 
+  if (rolling) return reconcileRollingWindows(component);
+
   if (increments) {
     if (duplicate) for (const integral of missing) total = addExact(total, exactDecimal(integral.numerator));
     const result = projectIncrementTotal(individual, duplicate ? total : undefined);
@@ -283,7 +337,17 @@ export function validateIntervalResult(component: EventObservationComponent, pro
   if (result !== null) {
     if (!Number.isFinite(result.numerator) || !Number.isFinite(result.denominator) || result.denominator <= 0) invalidIntervalEvidence();
 
-    if (component.weighting === 'increment-total') {
+    if (component.weighting === 'rolling-window-fourth-power') {
+      const counts = component.members.map(member => member.integral.denominator);
+
+      const maximum = counts.reduce((total, count) => total + count, 0);
+      const covering = component.members.filter(member => member.integral.denominator === result.denominator);
+      const maximumResult = result.denominator === maximum ? combineIntegrals(component.members.map(member => member.integral)) : undefined;
+
+      if (!Number.isSafeInteger(result.denominator) || counts.some(count => count > result.denominator) || result.denominator > maximum || result.numerator < 0 || result.exact !== undefined ||
+        result.denominator === maximum && (!maximumResult || !sameIntegral(maximumResult, result)) ||
+        covering.length && !covering.some(member => sameIntegral(member.integral, result))) invalidIntervalEvidence();
+    } else if (component.weighting === 'increment-total') {
       const terms = exactTerms(result), { minimum, maximum } = incrementBounds(component.members.map(member => member.integral));
 
       if (result.denominator !== 1 || result.numerator < 0 || terms.divisor !== undefined || compareExactDecimals(terms.denominator, exactDecimal(1)) !== 0 ||
@@ -312,8 +376,9 @@ export function validateIntervalResult(component: EventObservationComponent, pro
   const conflictDisagrees = live !== undefined && (live === null || result === null) && live !== result;
 
   const resolvedIncrement = component.weighting === 'increment-total' && live !== undefined;
+  const resolvedRolling = component.weighting === 'rolling-window-fourth-power' && live !== undefined;
 
-  const exactDisagrees = (complete || resolvedIncrement) && (live === undefined || live && result && !sameIntegral(live, result) &&
+  const exactDisagrees = (complete || resolvedIncrement || resolvedRolling) && (live === undefined || live && result && !sameIntegral(live, result) &&
     !(resolvedIncrement && !result.exact && live.numerator === result.numerator));
 
   if (conflictDisagrees || exactDisagrees) invalidIntervalEvidence();

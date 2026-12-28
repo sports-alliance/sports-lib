@@ -1371,7 +1371,7 @@ export class ActivityUtilities {
 
     if (heartRate.mean !== null) stats.push(new DataHeartRateAvg(heartRate.mean));
 
-    const power = aggregateEventPower(activities, totalSupport);
+    const power = aggregateEventPower(activities, totalSupport, event, measurementPlacement);
 
     if (power.mean !== null) stats.push(new DataPowerAvg(power.mean));
 

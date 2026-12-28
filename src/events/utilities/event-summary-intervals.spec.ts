@@ -564,6 +564,32 @@ it('does not open native measurements in the skipped range of a held Date jump',
   for (const read of reads) expect(read).not.toHaveBeenCalled();
 });
 
+it.each([false, true])('uses an attached original when a measured peer retains only its internal gaps (conflict %s)', conflict => {
+  const sparse = (starts: readonly number[], value: number) => {
+    const activity = new Activity(new Date(0), new Date(10000), ActivityTypes.Running, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(10));
+    activity.addStat(new DataDuration(10));
+    activity.addStream(Stream.fromSamples('Speed', starts.map(time => ({ time, value, evidence: { interval: { direction: 'starting' as const, durationMs: 1000 } } }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const other = conflict ? [2000, 4000] : [2000, 6000];
+  const event = eventFor([sparse([0, 4000, 8000], 2), sparse(other, 6)]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  selected.removeActivity(selected.getActivities()[1]);
+  selected.addActivity(sparse(other, 6));
+  const expected = conflict ? undefined : 3.6;
+
+  for (const candidate of [selected, EventImporterJSON.getEventFromJSON(selected.toJSON()), EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(expected);
+    expect(candidate.getStat(DataPaceAvg.type)?.getValue()).toBe(expected === undefined ? undefined : 1000 / expected);
+    expect(ActivityUtilities.getSummaryStatsForActivities(candidate.getActivities()).find(stat => stat.getType() === DataSpeedAvg.type)?.getValue()).toBe(expected);
+  }
+});
+
 it.each([2000, 3000, 4000, 1999])('retains the actual pause gap after selection with a middle leg at %s ms', start => {
   const stopped = () => {
     const activity = locatedSpeed(0, 8000, ActivityTypes.Running, 2);
@@ -1005,8 +1031,55 @@ it.each([1, 3])('retains interleaved positive distance support after removing a 
     const reopened = EventImporterJSON.getEventFromJSON(candidate.toJSON(), omitDistance);
     EventUtilities.reGenerateStatsForEvent(reopened);
     expect(reopened.getDistance()?.getValue()).toBe(7);
+    const replaced = reopened.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 2)!;
+
+    reopened.removeActivity(replaced);
+    reopened.addActivity(steps([2000, 6000], 2, 2));
+    EventUtilities.reGenerateStatsForEvent(reopened);
+    expect(reopened.getDistance()?.getValue()).toBe(7);
+    const mixed = EventImporterJSON.getEventFromJSON(reopened.toJSON());
+
+    EventUtilities.reGenerateStatsForEvent(mixed);
+    expect(mixed.getDistance()?.getValue()).toBe(7);
     candidate.addActivity(removed);
     EventUtilities.reGenerateStatsForEvent(candidate);
     expect(candidate.getDistance()?.getValue()).toBe(initial);
+  }
+});
+
+
+it.each([false, true])('does not open separate counters through a supplied zero-distance bridge (pending %s)', pending => {
+  const measured = Array.from({ length: 20 }, (_, index) => distanceLeg(10000 + index * 5000, [[0, 0], [1000, 2]]));
+  const bridge = new Activity(new Date(0), new Date(120000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  bridge.addStat(new DataDistance(0));
+  bridge.addStat(new DataTimerTime(120));
+  bridge.addStat(new DataDuration(120));
+  const later = new Activity(new Date(130000), new Date(135000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  later.addStat(new DataDistance(0));
+  later.addStat(new DataTimerTime(5));
+  later.addStat(new DataDuration(5));
+  const event = eventFor([bridge, ...measured, later]);
+
+  if (pending) {
+    later.startDate.setTime(200000);
+    later.endDate.setTime(207000);
+  }
+
+  const wire = event.toJSON(), visited = new Set<Stream>();
+  const original = Stream.prototype.getSamples;
+
+  const read = jest.spyOn(Stream.prototype, 'getSamples').mockImplementation(function(this: Stream, range) {
+    if (this.type === DataDistance.type) visited.add(this);
+
+    return original.call(this, range);
+  });
+
+  try {
+    const selected = EventImporterJSON.getEventFromJSON(wire, omitDistance);
+    expect(visited.size).toBe(0);
+    EventUtilities.reGenerateStatsForEvent(selected);
+    expect(selected.getDistance()?.getValue()).toBe(40);
+  } finally {
+    read.mockRestore();
   }
 });

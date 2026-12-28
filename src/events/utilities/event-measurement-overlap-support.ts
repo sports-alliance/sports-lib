@@ -161,7 +161,7 @@ export interface OwnedComponent { proof: StoredOverlap; indices: number[] }
 /** Each leg owns one indivisible count. Connect only intersecting possible
  * observation windows, including all sections of a leg that joins components. */
 export function supportComponents(component: EventObservationComponent, established: readonly OwnedComponent[] = [], includeSingles = false,
-  useObserved = established.length > 0, located = false): EventObservationComponent[] {
+  useObserved = established.length > 0, located = established.length > 0): EventObservationComponent[] {
   const associations = new Map<number, { group: OwnedComponent; member: ObservationAssociation }>();
 
   for (const group of established) group.indices.forEach((leg, index) => associations.set(leg, { group, member: group.proof.members[index] }));

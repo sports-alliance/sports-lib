@@ -81,7 +81,7 @@ import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import { hydrateMissingSpeedDerivedStats } from '../../../../stats/speed-derived-stats';
 import { partitionWindowIndices } from '../../../utilities/native-measurement-support';
-import { captureEventObservationMembers, eventOverlapSummaryFamilies, restoreEventObservationEvidence, retainHistoricalMeanEvidence, restoreHistoricalAltitudeMeanEvidence } from '../../../utilities/measurement-aggregation';
+import { captureEventObservationMembers, eventOverlapSummaryFamilies, positiveDistanceContribution, restoreEventObservationEvidence, retainHistoricalMeanEvidence, restoreHistoricalAltitudeMeanEvidence } from '../../../utilities/measurement-aggregation';
 import type { EventObservationMember } from '../../../utilities/event-observation-overlap';
 import { retainHistoricalPowerEvidence } from '../../../utilities/power-aggregation';
 import type { PowerIntervals } from '../../../utilities/power-intervals';
@@ -91,56 +91,60 @@ import { DataStrokeRateAvg } from '../../../../data/data.stroke-rate-avg';
 
 interface NativeStreamHydration { revisions: Map<string, number>; context?: StreamJSONInterface['sourceContext'] }
 
-/** Date bounds identify candidate components before any activity is pruned.
- * Exact native placement and eligibility are resolved after activity hydration. */
-function observationSelectionCandidates(activities: readonly ActivityJSONInterface[]): ReadonlySet<ActivityJSONInterface> {
-  const dates = (activity: ActivityJSONInterface) => activity.recording?.calculationState?.pendingRecordingBounds?.dateAssociation;
-  const start = (activity: ActivityJSONInterface) => activity.startDate;
-  const finish = (activity: ActivityJSONInterface) => activity.endDate;
-
-  if (activities.some(activity => dates(activity) !== undefined)) {
-    const families = eventOverlapSummaryFamilies(), byFamily = new Map<string, ActivityJSONInterface[]>();
-
-    for (const activity of activities) {
-      const types = new Set(Object.keys(activity.stats ?? {}).map(type => canonicalRecordingType(type)).map(type => type === DataStrokeRateAvg.type ? DataCadenceAvg.type : type));
-
-      for (const type of types) {
-        if (!families.has(type)) continue;
-        const members = byFamily.get(type) ?? [];
-
-        members.push(activity);
-        byFamily.set(type, members);
-      }
-    }
-
-    const candidates = new Set<ActivityJSONInterface>();
-
-    for (const members of byFamily.values()) {
-      if (members.length < 2) continue;
-
-      const windows = members.flatMap((activity, leg) => {
-        const prior = dates(activity), current = { start: start(activity), end: finish(activity), leg };
-
-        return (prior ? [current, { start: prior.dateStart, end: prior.dateEnd, leg }] : [current]).filter(window => Number.isFinite(window.start) && Number.isFinite(window.end) && window.end >= window.start);
-      });
-
-      for (const group of partitionWindowIndices(members.length, windows, (a, b) => a - b, true)) if (group.length > 1) for (const index of group) candidates.add(members[index]);
-    }
-
-    return candidates;
-  }
-
-  const sorted = activities.slice().sort((a, b) => start(a) - start(b));
+/** The ordinary date sweep skips disjoint activities before examining any
+ * summary family. A held Date edit needs both possible windows. */
+function overlappingSelectionDates(activities: readonly ActivityJSONInterface[]): ActivityJSONInterface[] {
+  const sorted = activities.slice().sort((a, b) => a.startDate - b.startDate);
   const candidates = new Set<ActivityJSONInterface>();
   let latest: ActivityJSONInterface | undefined;
 
   for (const activity of sorted) {
-    if (latest && start(activity) <= finish(latest)) {
+    if (latest && activity.startDate <= latest.endDate) {
       candidates.add(latest);
       candidates.add(activity);
     }
 
-    if (!latest || finish(latest) < finish(activity)) latest = activity;
+    if (!latest || latest.endDate < activity.endDate) latest = activity;
+  }
+
+  return [...candidates];
+}
+
+/** Exact native placement and eligibility are resolved after hydration.
+ * Coarse date components alone cannot establish family participation. */
+function observationSelectionCandidates(activities: readonly ActivityJSONInterface[]): ReadonlySet<ActivityJSONInterface> {
+  const dates = (activity: ActivityJSONInterface) => activity.recording?.calculationState?.pendingRecordingBounds?.dateAssociation;
+  const overlapping = activities.some(activity => dates(activity) !== undefined) ? activities : overlappingSelectionDates(activities);
+  const candidates = new Set<ActivityJSONInterface>();
+
+  if (overlapping.length < 2) return candidates;
+  const families = eventOverlapSummaryFamilies(), byFamily = new Map<string, ActivityJSONInterface[]>();
+
+  for (const activity of overlapping) {
+    const types = new Set(Object.entries(activity.stats ?? {}).flatMap(([type, value]) => {
+      const canonical = canonicalRecordingType(type), family = canonical === DataStrokeRateAvg.type ? DataCadenceAvg.type : canonical;
+
+      return families.has(family) && (family !== DataDistance.type || positiveDistanceContribution(value)) ? [family] : [];
+    }));
+
+    for (const family of types) {
+      const members = byFamily.get(family) ?? [];
+
+      members.push(activity);
+      byFamily.set(family, members);
+    }
+  }
+
+  for (const members of byFamily.values()) {
+    if (members.length < 2) continue;
+
+    const windows = members.flatMap((activity, leg) => {
+      const prior = dates(activity), current = { start: activity.startDate, end: activity.endDate, leg };
+
+      return (prior ? [current, { start: prior.dateStart, end: prior.dateEnd, leg }] : [current]).filter(window => Number.isFinite(window.start) && Number.isFinite(window.end) && window.end >= window.start);
+    });
+
+    for (const group of partitionWindowIndices(members.length, windows, (a, b) => a - b, true)) if (group.length > 1) for (const index of group) candidates.add(members[index]);
   }
 
   return candidates;

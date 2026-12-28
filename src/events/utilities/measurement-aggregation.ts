@@ -805,10 +805,14 @@ function intervalMember(policy: MeasurementFamily, item: WeightedMeasurement, re
 
 interface DistanceContribution { activity: ActivityInterface; integral: Integral }
 
+export function positiveDistanceContribution(value: unknown): value is number {
+  return Number.isFinite(value) && Number(value) > 0;
+}
+
 function distanceContribution(activity: ActivityInterface): DistanceContribution | undefined {
   const value = activity.getDistance()?.getValue();
 
-  return value !== undefined && Number.isFinite(value) && value > 0 ? { activity, integral: { numerator: value, denominator: 1 } } : undefined;
+  return positiveDistanceContribution(value) ? { activity, integral: { numerator: value, denominator: 1 } } : undefined;
 }
 
 /** A generated distance may own original whole counter increments. Scalar

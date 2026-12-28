@@ -2,7 +2,7 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments, continuousCoverage } from '../../activities/active-recording-timeline';
 import { recordingTimeline, type ActivityRecordingTimeline, type AppliedRecordingWindow } from '../../activities/activity-recording-timeline';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation } from '../../activities/activity-calculation-evidence';
-import { pendingAggregationSupport, pendingEventRecordingWindow, pendingLapRecordingBounds } from '../../activities/activity-editing';
+import { pendingAggregationSupport, pendingEventRecordingWindow, pendingLapRecordingBounds } from '../../activities/activity-calculation-timing';
 import { attachedLapMovingDecision, retainsMovementOutput } from '../../activities/activity-movement-ownership';
 import { generatedStatOwnership, isGeneratedStat } from '../../stats/generated-stat-ownership';
 import { summaryUnitConversion } from '../../activities/activity-movement-families';

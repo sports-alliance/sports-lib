@@ -1,7 +1,8 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { activeRecordingDurationMs, activeRecordingSegments, explicitSourcePauses } from '../../activities/active-recording-timeline';
-import { hasPendingScoringDuration, hasPendingTimerSupport, hasStaleCalculations, isActivityEditPending } from '../../activities/activity-editing';
+import { hasPendingScoringDuration, hasStaleCalculations, isActivityEditPending } from '../../activities/activity-editing';
+import { hasPendingTimerSupport } from '../../activities/activity-calculation-timing';
 import { isGeneratedActivityStream } from '../../activities/activity-calculation-state';
 import { geographicCalculationProvenance, counterMovementSource, ownsGeographicOutput, selectedGeographicPolicy } from '../../activities/activity-movement-ownership';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';

@@ -1,5 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { activityEventParents, type pendingAggregationSupport } from '../../activities/activity-editing';
+import { activityEventParents } from '../../activities/activity-editing';
+import type { pendingAggregationSupport } from '../../activities/activity-calculation-timing';
 import { journalWeakMap, sharedWeakMap } from '../../streams/recording-edits';
 import { compareExactDecimals, exactDecimal } from '../../streams/recording-clock';
 import { MAX_JSON_STREAM_VALUES, requireJSONArray, requireJSONIndex, requireJSONRecord } from '../../streams/recording-json';

@@ -1,6 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments, explicitSourcePauses, continuousCoverage } from '../../activities/active-recording-timeline';
-import { appliedCalculationTiming, hasPendingScoringDuration, hasPendingTimerSupport, hasStaleCalculations, isActivityEditPending, pendingAggregationSupport } from '../../activities/activity-editing';
+import { hasPendingScoringDuration, hasStaleCalculations, isActivityEditPending } from '../../activities/activity-editing';
+import { appliedCalculationTiming, hasPendingTimerSupport, pendingAggregationSupport } from '../../activities/activity-calculation-timing';
 import { isGeneratedActivityStream } from '../../activities/activity-calculation-state';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, externalAggregationEvidence, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';

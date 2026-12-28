@@ -1,5 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { appliedCalculationTiming, hasPendingScoringDuration, hasPendingTimerSupport, hasStaleCalculations, isActivityEditPending } from '../../activities/activity-editing';
+import { hasPendingScoringDuration, hasStaleCalculations, isActivityEditPending } from '../../activities/activity-editing';
+import { appliedCalculationTiming, hasPendingTimerSupport } from '../../activities/activity-calculation-timing';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { DataTrainingStressScore } from '../../data/data.training-stress-score';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod, type TrainingStressScoreMethodType } from '../../data/data.training-stress-score-method';

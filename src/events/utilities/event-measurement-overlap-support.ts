@@ -1,7 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingSegments, continuousCoverage } from '../../activities/active-recording-timeline';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
-import { pendingEventRecordingWindow } from '../../activities/activity-editing';
+import { pendingEventRecordingWindow } from '../../activities/activity-calculation-timing';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { addExact, compareExactDecimals, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
 import { DataSpeedAvg } from '../../data/data.speed-avg';

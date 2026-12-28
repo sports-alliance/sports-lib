@@ -1,6 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, reserveSelectionEvidence, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
-import { pendingAggregationSupport } from '../../activities/activity-editing';
+import { pendingAggregationSupport } from '../../activities/activity-calculation-timing';
 import { hasPendingRecordingChange } from '../../activities/activity-calculation-state';
 import { DataPower } from '../../data/data.power';
 import { DataPowerAvg } from '../../data/data.power-avg';

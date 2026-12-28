@@ -1,7 +1,8 @@
 import { Activity } from './activity';
 import { ActivityParsingOptions } from './activity-parsing-options';
 import { ActivityTypes } from './activity.types';
-import { appliedCalculationTiming, trackActivityGeneration } from './activity-editing';
+import { trackActivityGeneration } from './activity-editing';
+import { appliedCalculationTiming, hasPendingTimerSupport, pendingEventRecordingWindow, pendingAggregationSupport } from './activity-calculation-timing';
 import { ensureActivityState, hasPendingRecordingChange, isGeneratedActivityStream } from './activity-calculation-state';
 import { counterMovementSource, geographicCalculationProvenance, retainedMovementOutputs } from './activity-movement-ownership';
 import { currentRollingEvidence, omittedPaceInputs } from './activity-rolling-evidence';
@@ -37,6 +38,9 @@ it('keeps dormant reads and native saves empty and removes a first owner created
   expect(currentRollingEvidence(activity, 'power')).toBeUndefined();
   expect(omittedPaceInputs(activity)).toEqual([]);
   expect(appliedCalculationTiming(activity)).toEqual({ activeDurationMs: null, elapsedDurationMs: null, scoringDurationMs: null });
+  expect(hasPendingTimerSupport(activity)).toBe(false);
+  expect(pendingEventRecordingWindow(activity)).toBeUndefined();
+  expect(pendingAggregationSupport(activity)).toEqual({ clock: false, mean: false, normalized: false, heartRate: false, observations: false, points: false, priorTimer: undefined, priorBounds: undefined });
   const before = activity.toJSON();
   expect(before.recording?.calculationState).toBeUndefined();
   expect(states.has(activity)).toBe(false);

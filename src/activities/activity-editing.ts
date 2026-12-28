@@ -1,10 +1,9 @@
-import { appliedDateWindow, copyAppliedDateWindow, forgetAppliedRowBounds, pendingRowRecordingBounds, recordAppliedRowBounds, recordingRowBounds, recordingTimeline, restoreAppliedDateWindow, settleRowDateBounds, type AppliedRecordingWindow } from './activity-recording-timeline';
-import type { LapInterface } from '../laps/lap.interface';
+import { copyAppliedDateWindow, forgetAppliedRowBounds, recordAppliedRowBounds, recordingRowBounds, recordingTimeline, restoreAppliedDateWindow, settleRowDateBounds, type AppliedRecordingWindow } from './activity-recording-timeline';
 import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation } from '../events/utilities/native-counter-association';
-import { millisecondsFromSeconds, shiftRecordingTime } from '../streams/recording-clock';
+import { shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
 import type { ActivityInterface } from './activity.interface';
-import { readActivityState, ensureActivityState, snapshotActivityState, isGeneratedActivityStream, type ActivityState, type AppliedTimerClock, type ImportedHeartRateBoundary, type OmittedBalanceInput, type PendingScoreAttachment } from './activity-calculation-state';
+import { readActivityState, ensureActivityState, snapshotActivityState, isGeneratedActivityStream, type ActivityState, type ImportedHeartRateBoundary, type OmittedBalanceInput, type PendingScoreAttachment } from './activity-calculation-state';
 import { Stream, type StreamJSONInterface } from '../streams/stream';
 import type { EventInterface } from '../events/event.interface';
 import type { StatsClassInterface } from '../stats/stats.class.interface';
@@ -14,9 +13,9 @@ import { DataPower } from '../data/data.power';
 import { DataPowerNormalized } from '../data/data.power-normalized';
 import { DataPowerIntensityFactor } from '../data/data.power-intensity-factor';
 import { powerIntervals, type PowerIntervals } from '../events/utilities/power-intervals';
-import { rollingTailStopsChanged, rollingTimerStopsChanged, type RollingTailWindow } from '../events/utilities/normalized-intervals';
+import type { RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { hasUnresolvedPaceInputs, prepareRunningPaceSupport, runningPaceSupport, runningPaceInputTypes, type RunningPaceSupport } from '../events/utilities/native-running-pace';
-import { currentRollingEvidence, currentPowerRollingTails, recordRollingTails, rememberPaceOmissions, omittedPaceInputs, missingPaceInputs, clearRollingTails, retireObsoleteRollingTails, ownsRollingStat, rollingTailsToJSON, verifyPaceRollingBounds, verifyPaceRollingSupport, verifyPowerRollingTails } from './activity-rolling-evidence';
+import { currentRollingEvidence, recordRollingTails, rememberPaceOmissions, omittedPaceInputs, missingPaceInputs, clearRollingTails, retireObsoleteRollingTails, ownsRollingStat, rollingTailsToJSON, verifyPaceRollingBounds, verifyPaceRollingSupport, verifyPowerRollingTails } from './activity-rolling-evidence';
 import { awaitsUnitConversion, replayUnitFromParent, unitConversionParent } from '../events/utilities/activity-unit-streams';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
@@ -68,7 +67,7 @@ import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
-import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, appliedRecordingWindow, readAppliedTimerSupport, inheritedTimerStops, retainedTimerEndpoints, changedRecordingSupport, changedTimerEndpoints } from './active-recording-timeline';
+import { activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, appliedRecordingWindow, readAppliedTimerSupport, retainedTimerEndpoints, changedRecordingSupport } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { adjustedSpeedFromGrade } from '../events/utilities/distance-intervals';
 import { gradeSummaryRecording, historicalGradeSummaryRecording } from '../events/utilities/native-terrain-overlap';
@@ -76,23 +75,12 @@ import { legacyMovementOriginalAvailable } from '../events/utilities/native-move
 import type { NativeMovementGeneration } from '../events/utilities/native-movement';
 import { nativeRunningPaceThreshold } from '../events/utilities/native-running-pace-score';
 import { retireEditedTimerMetadata } from './timer-event-clock';
+import { appliedTimerClock, elapsedClockChanged, timerSupportChange, changesTimerSupport, pendingTimerSupport, hasPendingTimerSupport, pendingAggregationSupport, hasGeneratedLapSupport, pendingLapRecordingBounds, recordTimerEvaluationSupport, recordTimerCalculation, type RecordingClockChange, type TimerSupportChange } from './activity-calculation-timing';
 import { refreshSuuntoHeartRate } from '../events/utilities/suunto-heart-rate';
 import { snapshotHeartRateCoverage } from '../events/utilities/tss/hr-observation-coverage';
 import { withGeneratedStats, generatedStatOwnership, importedTrainingStressScore, forgetGeneratedStat, isGeneratedStat, isGeneratingStats, markGeneratedStat, removeGeneratedStat, addGeneratedStat, omittedStrokeRateSupport, storeOmittedStrokeRateSupport } from '../stats/generated-stat-ownership';
 
 export type { ImportedHeartRateBoundary } from './activity-calculation-state';
-
-function appliedTimerClock(activity: ActivityInterface, key = activityTimerSupportKey(activity), bounds: AppliedRecordingWindow = appliedDateWindow(activity), knownBounds = true): AppliedTimerClock {
-  return { key, bounds, knownBounds };
-}
-
-function sameRecordingWindow(left: RecordingWindow, right: RecordingWindow): boolean {
-  return left.start === right.start && left.end === right.end;
-}
-
-function sameAppliedWindow(left: AppliedRecordingWindow, right: AppliedRecordingWindow): boolean {
-  return sameRecordingWindow(left, right) && (left.dateAssociation?.originFractionMs ?? 0) === (right.dateAssociation?.originFractionMs ?? 0);
-}
 
 const eventParents = sharedWeakMap<ActivityInterface, readonly EventInterface[]>('activity-event-ownership');
 const eventStale = sharedWeakMap<EventInterface, boolean>('event-calculation-state');
@@ -267,147 +255,6 @@ export function detachedTrainingStressMethod(activity: ActivityInterface, moveme
 
   if (method === TrainingStressScoreMethod.PACE && supportsRunningPaceTrainingStressScore(activity.type) && !pendingPacePolicy(activity) && !pendingPaceCalibration(activity) &&
     retainsDetachedPaceScore(activity, undefined, movement, inspect)) return method;
-}
-
-interface RecordingClockChange {
-  before: AppliedRecordingWindow;
-  after: AppliedRecordingWindow;
-  points: readonly number[];
-}
-
-function elapsedClockChanged(change?: RecordingClockChange): boolean {
-  if (!change) return false;
-  const before = change.before.dateAssociation, after = change.after.dateAssociation;
-
-  return shiftRecordingTime(change.before.end, -change.before.start) !== shiftRecordingTime(change.after.end, -change.after.start) ||
-    !!(before && after && before.dateEnd - before.dateStart !== after.dateEnd - after.dateStart);
-}
-
-interface TimerSupportChange {
-  clock?: RecordingClockChange;
-  duration?: readonly [string, string];
-  endpoints?: readonly number[];
-  power: boolean;
-  pace: boolean;
-}
-
-/** Duration, retained observation endpoints and rolling tails use different aspects of timer
- * evidence. Resolve rolling support only after a located stop set changes. */
-function timerSupportChange(activity: ActivityInterface, previous: AppliedTimerClock | undefined, current: AppliedTimerClock | undefined): TimerSupportChange | undefined {
-  if (previous === undefined || current === undefined) return undefined;
-  let clock: RecordingClockChange | undefined;
-
-  if (!sameAppliedWindow(previous.bounds, current.bounds)) {
-    const before = readAppliedTimerSupport(previous.key).active, after = readAppliedTimerSupport(current.key).active;
-
-    const points = [...new Set([previous.bounds.start, previous.bounds.end, current.bounds.start, current.bounds.end])].filter(time =>
-      activeObservation(time, before, previous.bounds.end) !== activeObservation(time, after, current.bounds.end));
-
-    clock = { before: previous.bounds, after: current.bounds, points };
-  }
-
-  if (previous.key === current.key && !clock) return undefined;
-  const [previousDuration, previousPoints = '', previousStops = ''] = previous.key.split('|');
-  const [currentDuration, currentPoints = '', currentStops = ''] = current.key.split('|');
-
-  const change: TimerSupportChange = {
-    clock,
-    duration: previousDuration !== currentDuration || clock?.points.length ? [previousDuration, currentDuration] : undefined,
-    endpoints: previousPoints !== currentPoints ? changedTimerEndpoints(previousPoints, currentPoints) : undefined, power: false, pace: false
-  };
-
-  if (change.duration || previousStops === currentStops) return change;
-  const before = previousStops ? previousStops.split(',').map(Number) : [];
-  const after = currentStops ? currentStops.split(',').map(Number) : [];
-  const withInherited = (stops: readonly number[], inherited: readonly number[]) => [...stops, ...inherited].sort((a, b) => a - b);
-  const normalized = activity.getStat<number>(DataPowerNormalized.type);
-  const suppliedPower = normalized && !isGeneratedStat(activity, DataPowerNormalized.type) && normalized.getValue() > 0;
-
-  if (!suppliedPower && activity.hasStreamData(DataPower.type)) {
-    const power = powerIntervals(activity);
-    const inherited = inheritedTimerStops(power.timing.sourceTiming, power.bounds);
-    change.power = rollingTimerStopsChanged(power.timing.intervals, withInherited(before, inherited), withInherited(after, inherited));
-  } else if (!suppliedPower && isGeneratedStat(activity, DataPowerNormalized.type)) {
-    const tails = currentPowerRollingTails(activity);
-
-    // Earlier native payloads can lack both the measurements and the proof.
-    // In that case a stop change must conservatively retire the generated value.
-    change.power = tails ? rollingTailStopsChanged(tails, before, after) : true;
-  }
-
-  const scoreMethod = activity.getStat(DataTrainingStressScoreMethod.type)?.getValue();
-
-  const importedScore = importedTrainingStressScore(activity) !== undefined;
-
-  if (supportsRunningPaceTrainingStressScore(activity.type) && !importedScore) {
-    const evidence = currentRollingEvidence(activity, 'pace');
-
-    if (evidence?.windows) change.pace = rollingTailStopsChanged(evidence.windows, before, after);
-    else if (evidence && missingPaceInputs(activity, evidence.inputs ?? [DataSpeed.type]).length) change.pace = true;
-    else {
-      const pace = runningPaceSupport(activity);
-      change.pace = pace ? rollingTimerStopsChanged(pace.intervals, withInherited(before, pace.inheritedStops), withInherited(after, pace.inheritedStops)) :
-        scoreMethod === TrainingStressScoreMethod.PACE && isGeneratedStat(activity, DataTrainingStressScore.type);
-    }
-  }
-
-  return change;
-}
-
-function changesTimerSupport(change?: TimerSupportChange): boolean {
-  return !!(change && (change.clock || change.duration || change.endpoints?.length || change.power || change.pace));
-}
-
-/** The last calculation association survives a pending change to active
- * duration, retained point eligibility or an effective rolling stop. */
-function pendingTimerSupport(activity: ActivityInterface, owner?: ActivityState): AppliedTimerClock | undefined {
-  if (owner?.lastTimerSupport === undefined) return undefined;
-  const change = timerSupportChange(activity, owner.lastTimerSupport, appliedTimerClock(activity));
-
-  return changesTimerSupport(change) ? owner.lastTimerSupport : undefined;
-}
-
-export function hasPendingTimerSupport(activity: ActivityInterface): boolean {
-  return pendingTimerSupport(activity, readActivityState(activity)) !== undefined;
-}
-
-/** The event schedule needs the prior elapsed window without resolving
- * measurement or rolling-window changes on an otherwise disjoint leg. */
-export function pendingEventRecordingWindow(activity: ActivityInterface) {
-  const priorBounds = readActivityState(activity)?.lastTimerSupport?.bounds;
-
-  if (!priorBounds) return;
-
-  if (!sameAppliedWindow(priorBounds, appliedDateWindow(activity))) return priorBounds;
-}
-
-/** A held timer edit can change measured duration, rolling windows or retained HR endpoints. */
-export function pendingAggregationSupport(activity: ActivityInterface) {
-  const prior = readActivityState(activity)?.lastTimerSupport;
-  const change = prior === undefined ? undefined : timerSupportChange(activity, prior, appliedTimerClock(activity));
-
-  const observationEndpoints = !change?.clock && change?.endpoints?.length ? activeRecordingSegments(activity) : undefined;
-  const endpointsChanged = observationEndpoints && change?.endpoints?.some(time => !activeObservation(time, observationEndpoints, time));
-  const observations = !!(change?.clock || change?.duration || endpointsChanged);
-  const points = !!(change?.clock || endpointsChanged || change?.duration && changedRecordingSupport(...change.duration).observationsChanged(recordingTimeline(activity), true));
-
-  return { clock: !!change?.clock, mean: !!(change?.clock || change?.duration), normalized: !!(change?.clock || change?.duration || change?.power), heartRate: !!(change?.clock || change?.duration || change?.endpoints?.length), observations, points,
-    priorTimer: change ? prior?.key : undefined, priorBounds: change ? prior?.bounds : undefined };
-}
-
-/** Only generated row-dependent fields make a previous row window necessary. */
-export function hasGeneratedLapSupport(lap: StatsClassInterface): boolean {
-  for (const type of generatedStatOwnership(lap)?.keys() ?? []) {
-    if (isGeneratedStat(lap, type) && !independentMovementConversion(lap, type)) return true;
-  }
-
-  return false;
-}
-
-export function pendingLapRecordingBounds(activity: ActivityInterface, lap: LapInterface) {
-  const pending = pendingRowRecordingBounds(activity, lap);
-
-  return pending && hasGeneratedLapSupport(lap) ? pending : undefined;
 }
 
 export function hasStaleCalculations(activity: ActivityInterface): boolean {
@@ -2115,14 +1962,6 @@ export function prepareTimerCalculation(activity: ActivityInterface): string {
   return support;
 }
 
-/** A cache-only evaluation needs a timer association for subsequent edits,
- * without committing a reconstruction or retiring observed event evidence. */
-export function recordTimerEvaluationSupport(activity: ActivityInterface): void {
-  const owner = ensureActivityState(activity);
-
-  owner.lastTimerSupport ??= appliedTimerClock(activity);
-}
-
 /** An accepted first proof is already associated with the current recording. */
 export function recordRetainedEvidenceSupport(activity: ActivityInterface): void {
   const evidence = calculationEvidence(activity);
@@ -2133,23 +1972,6 @@ export function recordRetainedEvidenceSupport(activity: ActivityInterface): void
 
     if (owner && !owner.generatedStreams.size && !hasCalculatedState(activity, owner)) owner.lastTimerSupport = undefined;
   }
-}
-
-/** Standalone evaluation can persist generated NP/IF and score evidence. */
-export function recordTimerCalculation(activity: ActivityInterface, support: string, bounds?: AppliedRecordingWindow, knownBounds = true): void {
-  retireEditedTimerMetadata(activity.getAllEvents());
-  ensureActivityState(activity).lastTimerSupport = appliedTimerClock(activity, support, bounds, knownBounds);
-}
-
-/** The diagnostic reader observes the last applied clock without creating owner state. */
-export function appliedCalculationTiming(activity: ActivityInterface) {
-  const owner = readActivityState(activity), timer = owner?.lastTimerSupport, scoring = owner?.appliedScoringDuration;
-
-  return {
-    activeDurationMs: timer ? activeRecordingDurationMs(readAppliedTimerSupport(timer.key).active) : null,
-    elapsedDurationMs: timer?.knownBounds ? shiftRecordingTime(timer.bounds.end, -timer.bounds.start) : null,
-    scoringDurationMs: scoring ? scoring.nativeMs ?? millisecondsFromSeconds(scoring.seconds) : null
-  };
 }
 
 export function finishActivityCalculation(activity: ActivityInterface, support?: string): void {

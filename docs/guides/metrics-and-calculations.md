@@ -1500,9 +1500,14 @@ snapshot. The default call returns only the version. Event membership is inspect
 regenerating statistics, changing child calculations or sorting the original membership. Implementations without a
 non-mutating membership snapshot report unavailable aggregation diagnostics.
 
-Each field distinguishes its saved value and authority (`reported`, `generated` or `absent`) from the calculation
-that current child evidence can establish. An independently supplied event value, including zero, governs `value`.
-`disagreement` is known only when an independently supplied value can be compared with an established calculation.
+Each field distinguishes its raw saved value and `authority` (`reported`, `generated` or `absent`) from the calculation
+that current child evidence can establish. `effectiveAuthority` describes the projected field and `authoritySource`
+identifies its independently supplied original event field, when one governs the result. For example, a supplied
+cadence summary becomes the stroke-rate authority for a homogeneous swimming or rowing event. Terrain summaries
+excluded for diving remain visible as raw saved values with no effective value. A valid independently supplied
+event value, including zero, governs the applicable `value` after normalization. An independently supplied speed
+can also establish a pace using the current projected related speed, as in ordinary event regeneration.
+`disagreement` is known only when an independently supplied effective value can be compared with an established calculation.
 `weightings` and `weightingCounts` describe the actual eligible measurement integrals, sample counts, active-timer or
 elapsed-duration estimates, or rolling-window and arithmetic power contributions. A mixed normalized-power estimate
 uses one value per distinct eligible effort; its denominator counts contributors rather than rolling windows.

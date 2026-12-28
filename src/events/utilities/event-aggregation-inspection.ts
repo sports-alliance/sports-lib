@@ -7,7 +7,7 @@ import type { EventObservationComponent } from './event-measurement-overlap-supp
 
 export type EventAggregationWeighting = NativeAggregationEvidence['weighting'] | 'reported-leg-mean' | 'increment-total' | 'sum' | 'clock-total' | 'single-activity-summary' | 'extremum' | 'unknown';
 
-export type EventAggregationReason = 'missing-support' | 'unresolved-input' | 'pending-support' | 'incompatible-sport' | 'unplaced-support' | 'overlap-conflict' | 'unresolved-overlap' | 'detached-evidence';
+export type EventAggregationReason = 'missing-support' | 'unresolved-input' | 'pending-support' | 'incompatible-sport' | 'unplaced-support' | 'overlap-conflict' | 'unresolved-overlap' | 'detached-evidence' | 'normalized-field' | 'excluded-terrain';
 
 /** Request-local observer. Ordinary event aggregation supplies no observer. */
 export interface EventAggregationInspection {

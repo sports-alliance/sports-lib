@@ -3,6 +3,22 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
 import { Creator } from '../../creators/creator';
+import { DataAltitudeMin } from '../../data/data.altitude-min';
+import { DataAltitudeMax } from '../../data/data.altitude-max';
+import { DataGradeMin } from '../../data/data.grade-min';
+import { DataGradeMax } from '../../data/data.grade-max';
+import { DataDescent } from '../../data/data.descent';
+import { DataAscent } from '../../data/data.ascent';
+import { DataAltitudeAvg } from '../../data/data.altitude-avg';
+import { DataGradeAvg } from '../../data/data.grade-avg';
+import { DataCadenceAvg } from '../../data/data.cadence-avg';
+import { DataCadenceMin } from '../../data/data.cadence-min';
+import { DataCadenceMax } from '../../data/data.cadence-max';
+import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
+import { DataStrokeRateMin } from '../../data/data.stroke-rate-min';
+import { DataStrokeRateMax } from '../../data/data.stroke-rate-max';
+import { DataGradeAdjustedSpeedAvg } from '../../data/data.grade-adjusted-speed-avg';
+import { DataGradeAdjustedPaceAvg } from '../../data/data.grade-adjusted-pace-avg';
 import { DataDuration } from '../../data/data.duration';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
@@ -10,7 +26,7 @@ import { DataPowerNormalized } from '../../data/data.power-normalized';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataPaceAvg } from '../../data/data.pace-avg';
 import { Stream } from '../../streams/stream';
-import { generatedStatOwnership } from '../../stats/generated-stat-ownership';
+import { addGeneratedStat, generatedStatOwnership } from '../../stats/generated-stat-ownership';
 import { Event } from '../event';
 import { EventInterface } from '../event.interface';
 import { FileType } from '../adapters/file-type.enum';
@@ -192,4 +208,64 @@ it('does not sort the event membership or publish calculations during a diagnost
   expect(event.getStat(DataSpeedAvg.type)).toBeUndefined();
   expect(generatedStatOwnership(event)).toBe(owner);
   expect(trainingStressScoreEvaluations.get(first)).toBe(cache);
+});
+
+it.each([[ActivityTypes.Swimming, 1], [ActivityTypes.Swimming, 2], [ActivityTypes.Rowing, 1], [ActivityTypes.Rowing, 2]] as const)('inspects cadence normalization and effective stroke-rate authority for %s with %s legs', (sport, count) => {
+  const first = leg(0, 4000, sport), second = leg(4000, 4000, sport);
+  first.addStat(new DataCadenceAvg(80));
+  second.addStat(new DataCadenceAvg(80));
+  const event = eventFor([first, second].slice(0, count));
+
+  EventUtilities.reGenerateStatsForEvent(event);
+
+  for (const [Cadence, Stroke] of [[DataCadenceAvg, DataStrokeRateAvg], [DataCadenceMin, DataStrokeRateMin], [DataCadenceMax, DataStrokeRateMax]]) {
+    addGeneratedStat(event, new Stroke(80));
+    event.addStat(new Cadence(0));
+    const before = event.toJSON();
+    const cadence = inspect(event, Cadence.type), stroke = inspect(event, Stroke.type);
+
+    expect(cadence).toMatchObject({ authority: 'reported', savedValue: 0, effectiveAuthority: 'absent', authoritySource: null, value: null });
+    expect(stroke).toMatchObject({ authority: 'generated', savedValue: 80, effectiveAuthority: 'reported', authoritySource: Cadence.type, value: 0 });
+    expect(event.toJSON()).toEqual(before);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(Cadence.type)).toBeUndefined();
+    expect(event.getStat(Stroke.type)?.getValue()).toBe(0);
+  }
+
+  event.addStat(new DataStrokeRateAvg(42));
+  event.addStat(new DataCadenceAvg(9));
+  expect(inspect(event, DataStrokeRateAvg.type)).toMatchObject({ authority: 'reported', effectiveAuthority: 'reported', authoritySource: DataStrokeRateAvg.type, value: 42 });
+});
+
+it('separates saved terrain values from excluded diving summaries', () => {
+  const event = eventFor([leg(0, 4000, ActivityTypes.ScubaDiving), leg(4000, 4000, ActivityTypes.ScubaDiving)]);
+
+  for (const Field of [DataAscent, DataDescent, DataAltitudeAvg, DataAltitudeMin, DataAltitudeMax, DataGradeAvg, DataGradeMin, DataGradeMax]) {
+    event.addStat(new Field(0));
+    const field = inspect(event, Field.type);
+
+    expect(field).toMatchObject({ authority: 'reported', savedValue: 0, effectiveAuthority: 'absent', calculatedValue: null, value: null, reasons: expect.arrayContaining(['excluded-terrain']) });
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(event.getStat(Field.type)).toBeUndefined();
+  }
+});
+
+it.each([[DataSpeedAvg, DataGradeAdjustedSpeedAvg], [DataGradeAdjustedSpeedAvg, DataSpeedAvg]])('uses projected current related speed for a single-leg grade-adjusted pace (%s)', (Source, Related) => {
+  for (const owner of [false, true]) for (const override of [0, 2]) {
+    const first = leg(0, 4000);
+    first.addStat(new Related(6));
+
+    if (owner) first.addStat(new DataGradeAdjustedPaceAvg(215));
+    const event = eventFor([first]);
+
+    EventUtilities.reGenerateStatsForEvent(event);
+    first.addStat(new Related(4));
+    event.addStat(new Source(override));
+    const before = event.toJSON(), result = inspect(event, DataGradeAdjustedPaceAvg.type);
+
+    expect(result.value).toBe(owner ? 215 : 250);
+    expect(event.toJSON()).toEqual(before);
+    EventUtilities.reGenerateStatsForEvent(event);
+    expect(result.value).toBe(event.getStat(DataGradeAdjustedPaceAvg.type)?.getValue());
+  }
 });

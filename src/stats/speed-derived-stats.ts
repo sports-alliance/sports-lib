@@ -178,17 +178,25 @@ export function eventPaceStats(scope: EventPaceScope, valueFor: (rule: SpeedDeri
   return stats;
 }
 
+/** A temporary view of the canonical speed values available after summary projection. */
+interface ProjectedEventSpeedStats {
+  readonly target: Pick<StatsClassInterface, 'getStat'>;
+  isGenerated(type: string): boolean;
+}
+
 /** Refresh a pace governed by an independent event speed. Generated event
  * inputs already represent the applicable child or compatible speed scope. */
-export function independentEventSpeedPaces(target: StatsClassInterface, types: readonly unknown[], refreshed: ReadonlySet<string>): DataInterface<number>[] {
+export function independentEventSpeedPaces(target: StatsClassInterface, types: readonly unknown[], refreshed: ReadonlySet<string>, projection?: ProjectedEventSpeedStats): DataInterface<number>[] {
   const stats: DataInterface<number>[] = [];
-  const isCurrent = (type: string) => refreshed.has(type) || !isGeneratedStat(target, type);
+  const view = projection?.target ?? target;
+  const generated = (type: string) => projection ? projection.isGenerated(type) : isGeneratedStat(target, type);
+  const isCurrent = (type: string) => refreshed.has(type) || !generated(type);
 
   for (const rule of SPEED_DERIVED_STAT_RULES) {
-    const independentRelated = types.length === 1 && rule.relatedSourceType && target.getStat(rule.relatedSourceType) && !isGeneratedStat(target, rule.relatedSourceType);
+    const independentRelated = types.length === 1 && rule.relatedSourceType && view.getStat(rule.relatedSourceType) && !generated(rule.relatedSourceType);
 
-    if (isGeneratedStat(target, rule.sourceType) && !independentRelated) continue;
-    const value = eventSpeedDerivedValue(target, rule, types, isCurrent);
+    if (generated(rule.sourceType) && !independentRelated) continue;
+    const value = eventSpeedDerivedValue(view, rule, types, isCurrent);
 
     if (value !== undefined) stats.push(new rule.target(value));
   }

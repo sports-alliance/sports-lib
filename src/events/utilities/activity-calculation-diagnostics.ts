@@ -263,7 +263,15 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
 }
 
 /**
- * Inspect optional calculation diagnostics on the native activity clock or an event aggregate.
+ * Inspect current event aggregation without publishing statistics or changing activity membership.
+ * @param event Event whose eligible contributions are inspected.
+ * @param options Enable aggregation diagnostics.
+ * @returns Transient, versioned diagnostics. Without opt-in, returns only the version.
+ * @category Analytics
+ */
+export function getCalculationDiagnostics(event: EventInterface, options?: EventCalculationDiagnosticsOptions): EventCalculationDiagnostics;
+/**
+ * Inspect optional calculation diagnostics on the native activity clock.
  * The result never changes instructions, sport, measurements, summaries, or score caches.
  * A candidate's hypothetical pace uses the same rolling coverage rule as normal scoring.
  * @param activity Activity whose available recordings are inspected.
@@ -273,7 +281,6 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
  * @category Analytics
  */
 export function getCalculationDiagnostics(activity: ActivityInterface, options?: CalculationDiagnosticsOptions): CalculationDiagnostics;
-export function getCalculationDiagnostics(event: EventInterface, options?: EventCalculationDiagnosticsOptions): EventCalculationDiagnostics;
 export function getCalculationDiagnostics(target: ActivityInterface | EventInterface, options: CalculationDiagnosticsOptions & EventCalculationDiagnosticsOptions = {}): CalculationDiagnostics | EventCalculationDiagnostics {
   if ('getActivities' in target) return options.aggregation ? freezeSnapshot({ version: 1, aggregation: eventAggregationDiagnostics(target) }) : { version: 1 };
   const activity = target;

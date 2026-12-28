@@ -1,6 +1,11 @@
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation } from '../../activities/activity-calculation-evidence';
+import { eventSummaryMetricView } from '../../activities/activity.metric-semantics';
 import { hasStaleEventCalculations } from '../../activities/activity-editing';
-import type { DefaultDataValue } from '../../data/data.interface';
+import type { DataInterface, DefaultDataValue } from '../../data/data.interface';
+import { DataCadenceMin } from '../../data/data.cadence-min';
+import { DataCadenceMax } from '../../data/data.cadence-max';
+import { DataStrokeRateMin } from '../../data/data.stroke-rate-min';
+import { DataStrokeRateMax } from '../../data/data.stroke-rate-max';
 import { DataAscent } from '../../data/data.ascent';
 import { DataDescent } from '../../data/data.descent';
 import { DataDistance } from '../../data/data.distance';
@@ -54,7 +59,12 @@ export interface EventAggregationOverlapDiagnostics {
 /** A field's saved authority and independently resolvable present aggregation. */
 export interface EventAggregationFieldDiagnostics {
   readonly field: string;
+  /** Authority of the raw saved field, before event sport normalization. */
   readonly authority: EventAggregationAuthority;
+  /** Authority of the field that would be published with the current inputs. */
+  readonly effectiveAuthority: EventAggregationAuthority;
+  /** Canonical name of the original reported event field, when one governs the result. */
+  readonly authoritySource: string | null;
   readonly savedValue: number | null;
   readonly calculatedValue: number | null;
   readonly value: number | null;
@@ -219,25 +229,48 @@ export function eventAggregationDiagnostics(event: EventInterface): EventAggrega
     }
   };
 
-  const calculated = new Map<string, number | null>();
+  const calculated = new Map<string, DataInterface>();
+  const types = activities.map(activity => activity.type), normalized = eventSummaryMetricView(event, types);
 
-  if (activities.length) for (const stat of inspectEventSummary(event, activities, inspection)) calculated.set(stat.getType(), numeric(stat.getValue()));
+  if (activities.length) for (const stat of inspectEventSummary(event, activities, inspection)) calculated.set(stat.getType(), stat);
+  const projected = new Map(normalized.stats), normalizedGenerated = (type: string) => isGeneratedStat(event, normalized.sources.get(type) ?? type);
+  const generated = new Set<string>();
 
-  const independentPaces = new Map(independentEventSpeedPaces(event, activities.map(activity => activity.type), new Set(calculated.keys())).filter(stat =>
+  for (const [type, stat] of calculated) {
+    if (!projected.has(type) || normalizedGenerated(type)) {
+      projected.set(type, stat);
+      generated.add(type);
+    }
+  }
+
+  const projection = {
+    target: {
+      getStat<T = DefaultDataValue>(type: string): DataInterface<T> | undefined {
+        // SAFETY: the registered speed-derived rule requests the value type of its canonical statistic.
+        return projected.get(type) as DataInterface<T> | undefined;
+      }
+    },
+    isGenerated: (type: string) => generated.has(type) || normalizedGenerated(type)
+  };
+
+  const independentPaces = new Map(independentEventSpeedPaces(event, types, new Set(calculated.keys()), projection).filter(stat =>
     activities.length !== 1 || !activities[0].getStat(stat.getType()) || isGeneratedStat(activities[0], stat.getType())).map(stat => [stat.getType(), stat.getValue()]));
 
   const paceSources = new Map([[DataPaceAvg.type, DataSpeedAvg.type], [DataSwimPaceAvg.type, DataSpeedAvg.type], [DataGradeAdjustedPaceAvg.type, DataGradeAdjustedSpeedAvg.type]]);
 
   const fields = new Set([...eventOverlapSummaryFamilies().keys(), ...paceSources.keys(), ...powerZoneDurationTypes,
     DataDuration.type, DataTimerTime.type, DataElapsedTime.type, DataPause.type, DataMovingTime.type, DataDistance.type, DataEnergy.type, DataAscent.type, DataDescent.type,
-    DataFeeling.type, DataRPE.type, DataHeartRateMin.type, DataHeartRateMax.type, DataPowerMin.type, DataPowerMax.type, ...evidence.keys()]);
+    DataFeeling.type, DataRPE.type, DataHeartRateMin.type, DataHeartRateMax.type, DataPowerMin.type, DataPowerMax.type, DataCadenceMin.type, DataCadenceMax.type,
+    DataStrokeRateMin.type, DataStrokeRateMax.type, ...normalized.excludedTerrain, ...evidence.keys()]);
 
   return { availability: 'available', activityCount: activities.length, stale: hasStaleEventCalculations(event, activities), fields: [...fields].sort().map(field => {
     const source = paceSources.get(field) ?? field, data = evidence.get(field) ?? (field === DataGradeAdjustedPaceAvg.type ? evidence.get(source) : undefined);
     const overlap = overlaps.get(field) ?? (field === DataGradeAdjustedPaceAvg.type ? overlaps.get(source) : undefined) ?? emptyOverlap();
-    const savedValue = numeric(event.getStat(field)?.getValue()), childValue = calculated.get(field) ?? (source === field ? data?.result : null) ?? null;
+    const savedValue = numeric(event.getStat(field)?.getValue()), childValue = normalized.excludedTerrain.has(field) ? null : numeric(calculated.get(field)?.getValue()) ?? (source === field ? data?.result : null) ?? null;
     const authority: EventAggregationAuthority = savedValue === null ? 'absent' : isGeneratedStat(event, field) ? 'generated' : 'reported';
+    const reported = normalizedGenerated(field) ? null : numeric(normalized.stats.get(field)?.getValue());
     const independentPace = independentPaces.get(field), calculatedValue = independentPace ?? childValue;
+    const effectiveAuthority: EventAggregationAuthority = reported !== null ? 'reported' : calculatedValue !== null ? 'generated' : 'absent';
     const useChild = independentPace === undefined;
     const weightings: readonly EventAggregationWeighting[] = useChild ? data?.weightings ?? (activities.length === 1 && calculatedValue !== null ? ['single-activity-summary'] : []) : [];
     const method = useChild ? methodFor(weightings, calculatedValue) : 'independent-event-pace';
@@ -249,11 +282,14 @@ export function eventAggregationDiagnostics(event: EventInterface): EventAggrega
 
     if (useChild && overlap.retainedComponents) reasons.add('detached-evidence');
 
+    if (normalized.excludedTerrain.has(field)) reasons.add('excluded-terrain');
+    else if (savedValue !== null && !normalized.stats.has(field)) reasons.add('normalized-field');
+
     if (calculatedValue === null && !reasons.size) reasons.add('missing-support');
     const terms = useChild ? data?.terms : null;
 
-    return { field, authority, savedValue, calculatedValue, value: authority === 'reported' ? savedValue : calculatedValue,
-      disagreement: authority === 'reported' && calculatedValue !== null ? savedValue !== calculatedValue : null, method, weightings,
+    return { field, authority, effectiveAuthority, authoritySource: effectiveAuthority === 'reported' ? normalized.sources.get(field) ?? field : null,
+      savedValue, calculatedValue, value: reported ?? calculatedValue, disagreement: reported !== null && calculatedValue !== null ? reported !== calculatedValue : null, method, weightings,
       weightingCounts: useChild ? data?.weightingCounts ?? [] : [], numerator: terms?.numerator ?? null, denominator: terms?.denominator ?? null,
       denominatorUnit: terms ? denominatorUnit(method) : null, supportField: source,
       eligibleContributors: useChild ? data?.eligible ?? (activities.length === 1 && calculatedValue !== null ? 1 : null) : null,

@@ -103,7 +103,7 @@ export function activitySummaryStats(target: StatsClassInterface, activityType: 
 }
 
 /** Resolve the stroke-rate interpretation without altering original stats. */
-export function strokeRateSummaryStats(target: StatsClassInterface): ReadonlyMap<string, DataInterface> {
+export function strokeRateSummaryStats(target: StatsClassInterface, sources?: Map<string, string>): ReadonlyMap<string, DataInterface> {
   const stats = target.getStats();
   let projected = stats;
 
@@ -117,10 +117,38 @@ export function strokeRateSummaryStats(target: StatsClassInterface): ReadonlyMap
     projected.delete(mapping.source.type);
     const replacement = cadenceRateReplacement(target, mapping, source);
 
-    if (replacement) projected.set(mapping.target.type, replacement);
+    if (replacement) {
+      projected.set(mapping.target.type, replacement);
+      sources?.set(mapping.target.type, mapping.source.type);
+    }
   }
 
   return projected;
+}
+
+/** Inspect the same event normalization without replacing the saved statistics.
+ * A projected stroke-rate field identifies the actual original cadence owner. */
+export function eventSummaryMetricView(target: StatsClassInterface, activityTypes: readonly ActivityTypes[]) {
+  const resolved = resolveActivityTypes(activityTypes), sources = new Map<string, string>();
+  const excludedTerrain = new Set<string>();
+  let stats: ReadonlyMap<string, DataInterface> = target.getStats();
+
+  if (resolved.length && resolved.length === activityTypes.length) {
+    if (resolved.every(type => ActivityTypesHelper.usesStrokeRate(type))) stats = strokeRateSummaryStats(target, sources);
+
+    if (resolved.every(type => ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(type))) {
+      const projected = new Map(stats);
+
+      for (const type of DIVING_TERRAIN_SUMMARY_DATA_TYPES) {
+        excludedTerrain.add(type);
+        projected.delete(type);
+      }
+
+      stats = projected;
+    }
+  }
+
+  return { stats, sources, excludedTerrain };
 }
 
 /** Sport-specific results share a measurement family only when the sports

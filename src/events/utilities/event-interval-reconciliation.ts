@@ -1,13 +1,10 @@
 import { addExact, adjacentRecordingNumber, compareExactDecimals, decimalNumber, exactDecimal, scaledExactDecimal, type ExactDecimal } from '../../streams/recording-clock';
-import { DataPowerAvg } from '../../data/data.power-avg';
-import { DataPowerNormalized } from '../../data/data.power-normalized';
-import { DataPowerWattsPerKg } from '../../data/data.power-watts-per-kg';
 import { greatestCommonDivisor } from '../../streams/exact-rational';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { combineExactTerms, combineIntegrals, exactTerms, integralFromTerms, sameIntegral, type Integral, type IntegralTerms } from './aggregation-integrals';
 import { multiplyExact } from './compensated-sum';
 import { CapacityFingerprint } from './capacity-fingerprint';
-import { invalidIntervalEvidence, boundedMeasurementWindows, exactPositionKey, possibleWindows, supportComponents, validMeasurementBounds, type EventMeasurementInterval, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
+import { invalidIntervalEvidence, boundedMeasurementWindows, exactPositionKey, possibleWindows, supportComponents, validMeasurementBounds, type EventMeasurementInterval, type EventObservationComponent, type EventObservationMember, type StoredOverlap, type OverlapWeighting } from './event-measurement-overlap-support';
 
 /** A nonconstant symmetric pair owns its original aligned endpoints. A
  * constant pair can agree with a held value on subdivided support. */
@@ -178,16 +175,15 @@ export function projectIncrementTotal(integrals: readonly Integral[], canonical?
   return integralFromTerms({ numerator: total, denominator: exactDecimal(1) });
 }
 
-/** A complete positioned power fingerprint identifies the actual effort,
- * including its rolling windows where applicable. Distinct subdivisions can
- * project its integral differently; retain one established child projection
- * in deterministic order, never combine projections from different children. */
-export function completeIntervalProjection(family: string, integrals: readonly Integral[]): Integral | undefined {
+/** A complete positioned fingerprint identifies equivalent measured support,
+ * including original rolling windows where applicable. Equal supported weights
+ * can have different binary64 projections; keep one established child projection. */
+export function completeIntervalProjection(weighting: OverlapWeighting, integrals: readonly Integral[]): Integral | undefined {
   const first = integrals[0];
 
   if (!first || integrals.every(integral => sameIntegral(first, integral))) return first;
 
-  if (family !== DataPowerAvg.type && family !== DataPowerWattsPerKg.type && family !== DataPowerNormalized.type ||
+  if (weighting !== 'measurement-integral' && weighting !== 'rolling-window-fourth-power' ||
     integrals.some(integral => integral.denominator !== first.denominator || integral.exact !== undefined || !Number.isFinite(integral.numerator))) return;
 
   return integrals.reduce((chosen, integral) => integral.numerator < chosen.numerator ? integral : chosen);
@@ -198,14 +194,15 @@ export function completeIntervalProjection(family: string, integrals: readonly I
 export function reconcileIntervals(component: EventObservationComponent, proof = component.proof): IntervalResolution {
   const first = component.members[0];
 
-  // The existing complete-copy projection uses the original layout identity.
-  // Compatible subdivisions can share retained membership while their live
-  // result still follows the actual interval sweep.
+  // Preserve the established live sweep for equivalent subdivisions that
+  // already agree. Differently projected complete copies choose the same
+  // admitted contributor before and after original readings are omitted.
   if ((component.weighting === 'measurement-integral' || component.weighting === 'rolling-window-fourth-power') && component.members.length > 1 &&
-    first.intervals && first.fingerprint && component.members.every(member => member.intervals && (member.legacyFingerprint ?? member.fingerprint) === (first.legacyFingerprint ?? first.fingerprint))) {
-    const projection = completeIntervalProjection(component.family, component.members.map(member => member.integral));
+    first.intervals && first.fingerprint && component.members.every(member => member.intervals && member.fingerprint === first.fingerprint)) {
+    const integrals = component.members.map(member => member.integral), projection = completeIntervalProjection(component.weighting, integrals);
+    const sameLayout = component.members.every(member => (member.legacyFingerprint ?? member.fingerprint) === (first.legacyFingerprint ?? first.fingerprint));
 
-    if (projection) return { result: projection, duplicate: true };
+    if (projection && (sameLayout || integrals.some(integral => !sameIntegral(integral, projection)))) return { result: projection, duplicate: true };
   }
 
   // Retention may need a broader joint association to preserve a known gap.

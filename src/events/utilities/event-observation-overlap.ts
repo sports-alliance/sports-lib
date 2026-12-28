@@ -190,7 +190,7 @@ function reducedIntervalProofs(proof: StoredOverlap, singles: readonly StoredOve
   }
 
   return [...groups.values()].flatMap(group => {
-    const projection = group.length > 1 ? completeIntervalProjection(proof.family, group.map(member => member.individual!)) : undefined;
+    const projection = group.length > 1 ? completeIntervalProjection(proof.weighting, group.map(member => member.individual!)) : undefined;
 
     return projection ? [reduced(group, projection)] : [];
   });
@@ -198,7 +198,7 @@ function reducedIntervalProofs(proof: StoredOverlap, singles: readonly StoredOve
 
 /** Complete measurement identities and their admitted individual projections
  * can establish that removing a repeated contributor leaves the same support. */
-function distinctCompleteContributions(family: string, weighting: OverlapWeighting, members: readonly StoredOverlap['members'][number][]): number | undefined {
+function distinctCompleteContributions(weighting: OverlapWeighting, members: readonly StoredOverlap['members'][number][]): number | undefined {
   const groups = new Map<string, Integral>();
 
   for (const member of members) {
@@ -206,7 +206,7 @@ function distinctCompleteContributions(family: string, weighting: OverlapWeighti
 
     if (!fingerprint || !individual || (weighting ? !member.bounds : !fingerprint.startsWith('observations-v2:'))) return;
     const previous = groups.get(fingerprint);
-    const projection = previous ? completeIntervalProjection(family, [previous, individual]) : individual;
+    const projection = previous ? completeIntervalProjection(weighting, [previous, individual]) : individual;
 
     if (!projection) return;
     groups.set(fingerprint, projection);
@@ -223,10 +223,10 @@ function remainingCompleteProof(proof: StoredOverlap): StoredOverlap | undefined
   const count = proof.completeContributionCount;
 
   if (!count || !proof.result || proof.members.length === 1 && !proof.members[0].bounds ||
-    distinctCompleteContributions(proof.family, proof.weighting, proof.members) !== count) return;
+    distinctCompleteContributions(proof.weighting, proof.members) !== count) return;
   let result = proof.result;
 
-  if (count === 1 && proof.weighting) result = completeIntervalProjection(proof.family, proof.members.map(member => member.individual!))!;
+  if (count === 1 && proof.weighting) result = completeIntervalProjection(proof.weighting, proof.members.map(member => member.individual!))!;
   else if (proof.weighting === 'rolling-window-fourth-power') {
     const covering = proof.members.filter(member => member.individual!.denominator === result.denominator);
 
@@ -421,7 +421,7 @@ function retainProofs(event: EventInterface, proofs: readonly StoredOverlap[]): 
 
   for (const evidence of proofs) {
     const { family, weighting, members, result, reconciledFingerprint } = evidence;
-    const distinct = result && weighting !== 'increment-total' ? distinctCompleteContributions(family, weighting, members) : undefined;
+    const distinct = result && weighting !== 'increment-total' ? distinctCompleteContributions(weighting, members) : undefined;
 
     const proof = { family, weighting, memberCount: members.length, result, reconciledFingerprint, associationFingerprint: associationFingerprint(evidence),
       ...(distinct !== undefined && distinct < members.length && { completeContributionCount: distinct }) };

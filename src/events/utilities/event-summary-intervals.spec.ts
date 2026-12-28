@@ -1204,3 +1204,43 @@ it('retains common forward interval support after a measured copy is removed', (
     expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
   }
 });
+
+it.each([false, true])('preserves proven decimal interval copies across removal (conflicting extension %s)', conflict => {
+  const temperature = (start: number, times: number[], values: number[], id: number) => {
+    const duration = times[times.length - 1];
+    const activity = new Activity(new Date(start), new Date(start + duration), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(duration / 1000));
+    activity.addStat(new DataEnergy(id));
+    activity.addStream(Stream.fromSamples('Temperature', values.map((value, index) => ({
+      time: times[index], value, evidence: { interval: { direction: 'starting' as const, durationMs: times[index + 1] - times[index] } },
+    }))));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const first = temperature(0, [0, 2000, 4000], [1.1, 2.2], 1);
+  const second = temperature(0, [0, 200, 2000, 2750, 4000], [1.1, 1.1, 2.2, 2.2], 2);
+  const third = temperature(2000, [0, 4000], [conflict ? 3.2 : 2.2], 3);
+
+  expect(first.getStat(DataTemperatureAvg.type)?.getValue()).toBe(1.65);
+  expect(second.getStat(DataTemperatureAvg.type)?.getValue()).toBe(1.6500000000000001);
+
+  for (const id of [1, 2, 3]) {
+    const raw = eventFor([first, second, third]);
+    const selected = EventImporterJSON.getEventFromJSON(raw.toJSON(), selection);
+    raw.removeActivity(raw.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === id)!);
+    selected.removeActivity(selected.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === id)!);
+    EventUtilities.reGenerateStatsForEvent(raw);
+    const expected = id === 3 ? 1.65 : conflict ? undefined : 11 / 6;
+
+    expect(raw.getStat(DataTemperatureAvg.type)?.getValue()).toBe(expected);
+
+    for (const candidate of [selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+      const before = candidate.getActivities().map(activity => activity.toJSON());
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataTemperatureAvg.type)?.getValue()).toBe(expected);
+      expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
+    }
+  }
+});

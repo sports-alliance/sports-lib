@@ -569,7 +569,7 @@ function repeatedPowerEfforts(component: EventObservationComponent, repeated: Se
     if (!fingerprint) continue;
     const previous = complete.get(fingerprint);
 
-    const projection = previous && completeIntervalProjection(component.family, [previous.integral, member.integral]);
+    const projection = previous && completeIntervalProjection(component.weighting, [previous.integral, member.integral]);
 
     if (projection === previous?.integral && previous) repeated.add(member.activity);
     else {

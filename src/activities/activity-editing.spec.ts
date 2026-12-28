@@ -41,8 +41,8 @@ import { fileFunctionalThresholdPower } from '../events/utilities/tss/tss-evalua
 import { addGeneratedStat, isGeneratedStat } from '../stats/generated-stat-ownership';
 import { retainTimerTime, timerEventTime } from './timer-event-clock';
 
-function workout(seconds=1201) {
-  const start=new Date(0),end=new Date(seconds*1000), creator=new Creator('Synthetic');
+function workout(seconds=1201, offset=0) {
+  const start=new Date(offset),end=new Date(offset+seconds*1000), creator=new Creator('Synthetic');
   const activity=new Activity(start,end,ActivityTypes.Cycling,creator,new ActivityParsingOptions({generateUnitStreams:false}));
   const power=Stream.fromSamples('Power',Array.from({length:seconds+1},(_,id)=>({id,time:id*1000,value:200})));
   activity.addStreams([power,new Stream('Heart Rate',Array(seconds+1).fill(140))]);
@@ -257,15 +257,22 @@ it('rolls back an edit that attempts to mutate a different activity and retains 
 });
 
 
-it('retains generated event ownership through successive edits of different metrics', () => {
-  const first = workout(60), second = workout(60);
-  const event = new Event('Two legs', new Date(0), new Date(60000), FileType.FIT);
+it.each([false, true])('retains generated event ownership through successive edits of different metrics (overlap %s)', overlap => {
+  const first = workout(60), second = workout(60, overlap ? 0 : 60000);
+  const event = new Event('Two legs', new Date(0), second.activity.endDate, FileType.FIT);
   event.addActivities([first.activity, second.activity]);
   EventUtilities.generateStatsForAll(event);
+  expect(event.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
+  expect(isGeneratedStat(event, DataPowerAvg.type)).toBe(true);
   const heart = first.activity.getStream('Heart Rate');
+
   first.activity.editAndRecalculate(() => heart.setData(Array(61).fill(150)));
+  expect(event.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
   first.activity.editAndRecalculate(() => first.power.replaceSamples(first.power.getSamples().map(sample => ({ ...sample, value: 300 }))));
-  expect(event.getStat(DataPowerAvg.type)?.getValue()).toBe(250);
+  expect(event.getStat(DataPowerAvg.type)?.getValue()).toBe(overlap ? undefined : 250);
+  expect(isGeneratedStat(event, DataPowerAvg.type)).toBe(!overlap);
+  expect(first.activity.getStat(DataPowerAvg.type)?.getValue()).toBe(300);
+  expect(second.activity.getStat(DataPowerAvg.type)?.getValue()).toBe(200);
   expect(event.powerCurve).toBe(event.getStat(DataPowerCurve.type));
   expect(event.powerCurve?.getValue()[0].power.getValue()).toBe(300);
   expect(event.hasStaleCalculations()).toBe(false);

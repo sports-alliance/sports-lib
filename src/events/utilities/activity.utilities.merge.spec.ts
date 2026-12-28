@@ -710,10 +710,17 @@ describe('ActivityUtilities', () => {
           [DataPowerAvg.type]: new DataPowerAvg(350),
           [DataWeight.type]: new DataWeight(70)
         });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect(
-          (stats.find(s => s.getType() === DataPowerWattsPerKg.type) as DataPowerWattsPerKg).getValue()
-        ).toBe(4.5);
+
+        for (const order of [[a1, a2], [a2, a1]]) expect(ActivityUtilities.getSummaryStatsForActivities(order).find(stat => stat.getType() === DataPowerWattsPerKg.type)).toBeUndefined();
+        a2.startDate = new Date(100000);
+        a2.endDate = new Date(200000);
+
+        for (const order of [[a1, a2], [a2, a1]]) {
+          const stats = ActivityUtilities.getSummaryStatsForActivities(order);
+          expect(
+            stats.find(s => s.getType() === DataPowerWattsPerKg.type)?.getValue()
+          ).toBe(4.5);
+        }
       });
 
       it('should prefer existing PowerWattsPerKg stats when available', () => {
@@ -727,10 +734,17 @@ describe('ActivityUtilities', () => {
           [DataWeight.type]: new DataWeight(100),
           [DataPowerWattsPerKg.type]: new DataPowerWattsPerKg(4.8)
         });
-        const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-        expect(
-          (stats.find(s => s.getType() === DataPowerWattsPerKg.type) as DataPowerWattsPerKg).getValue()
-        ).toBe(4.5);
+
+        for (const order of [[a1, a2], [a2, a1]]) expect(ActivityUtilities.getSummaryStatsForActivities(order).find(stat => stat.getType() === DataPowerWattsPerKg.type)).toBeUndefined();
+        a2.startDate = new Date(100000);
+        a2.endDate = new Date(200000);
+
+        for (const order of [[a1, a2], [a2, a1]]) {
+          const stats = ActivityUtilities.getSummaryStatsForActivities(order);
+          expect(
+            stats.find(s => s.getType() === DataPowerWattsPerKg.type)?.getValue()
+          ).toBe(4.5);
+        }
       });
 
       it.each([

@@ -312,17 +312,30 @@ describe('ActivityUtilities summary aggregation integration', () => {
       a1.addStat(new DataDistance(1000));
       a1.addStat(new DataPowerNormalized(210));
 
-      const a2 = new Activity(new Date(0), new Date(15_000), ActivityTypes.Cycling, new Creator('test'));
-      a2.addStat(new DataDuration(15_000));
-      a2.addStat(new DataPause(0));
-      a2.addStat(new DataDistance(1500));
-      a2.addStat(new DataPowerNormalized(190));
+      const second = (start: number) => {
+        const activity = new Activity(new Date(start), new Date(start + 15_000), ActivityTypes.Cycling, new Creator('test'));
+        activity.addStat(new DataDuration(15_000));
+        activity.addStat(new DataPause(0));
+        activity.addStat(new DataDistance(1500));
+        activity.addStat(new DataPowerNormalized(190));
 
-      const stats = ActivityUtilities.getSummaryStatsForActivities([a1, a2]);
-      const normalizedPower = stats.find(s => s.getType() === DataPowerNormalized.type) as DataPowerNormalized;
+        return activity;
+      };
 
-      expect(normalizedPower).toBeDefined();
-      expect(normalizedPower.getValue()).toBe(200);
+      const overlapping = second(0);
+
+      for (const order of [[a1, overlapping], [overlapping, a1]]) expect(ActivityUtilities.getSummaryStatsForActivities(order).find(stat => stat.getType() === DataPowerNormalized.type)).toBeUndefined();
+      expect(a1.getStat(DataPowerNormalized.type)?.getValue()).toBe(210);
+      expect(overlapping.getStat(DataPowerNormalized.type)?.getValue()).toBe(190);
+      const a2 = second(10_000);
+
+      for (const order of [[a1, a2], [a2, a1]]) {
+        const stats = ActivityUtilities.getSummaryStatsForActivities(order);
+        const normalizedPower = stats.find(s => s.getType() === DataPowerNormalized.type);
+
+        expect(normalizedPower).toBeDefined();
+        expect(normalizedPower?.getValue()).toBe(200);
+      }
     });
 
     it('aggregates Air Power stats when only one activity has the stream', async () => {

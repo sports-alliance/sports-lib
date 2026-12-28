@@ -53,38 +53,86 @@ identity and revision with evidence so an equal number from another source canno
   are initialized together to stabilize the layout for common cached reads. Keep cache invalidation with the stream and avoid writing to its
   private fields. Use original observation reads for measurement evidence.
 
+## Calculation owners
+
+These activity modules live under `src/activities/`.
+
+- `activity-calculation-state.ts` owns the shared calculation state. `readActivityState()` and
+  `hasPendingRecordingChange()` inspect its current association without creating an owner.
+  `ensureActivityState()` establishes one when a write or calculation requires it. `snapshotActivityState()`
+  captures the association and its existing mutable owner and sets.
+- `activity-calculation-status.ts` separates `hasCalculatedState()` (whether edit protection is needed) from
+  `staleCalculationState()` (whether inputs or policy have changed). A dormant owner can still be omitted from
+  native JSON. `recordRetainedEvidenceSupport()` reconciles the clock association when evidence is admitted or withdrawn.
+- `activity-calculation-timing.ts` compares applied and current clocks using the recording timelines and rolling
+  evidence. `timerSupportChange()` distinguishes duration changes, observation endpoints and effective rolling
+  stops. Pending activity and lap windows keep their original clock and Date association where known.
+- `activity-calculation-scoring.ts` owns score and method attachment, stored and evaluated scoring durations,
+  pace policy and calibration, and detached score eligibility. `ActivityUtilities.getTrainingStressScoreEvaluations()`
+  can populate a cache and missing power outputs. Diagnostic inspection follows the scoring eligibility rules
+  without populating the score cache or publishing a result. The high-level `hasPendingScoringDuration()` decision lives in editing.
+- `activity-movement-ownership.ts` decides counter, geographic, adjustment and retained movement sources.
+  `activity-stream-metric-semantics.ts` owns competing stroke-rate recordings and complementary power-balance
+  sources, including selection omissions. An unknown stroke source scope (`undefined`) and a known complete scope (`[]`)
+  remain distinct, and omission changes prune the corresponding activity and lap evidence.
+
+`activity-editing.ts` and `activity-calculation-state-json.ts` are sibling owners for edit orchestration and
+persistence. Each depends directly on the domain owners, with no runtime dependency between the siblings.
+Lower calculation rules stay independent of the calculation-state JSON type. `Activity` and the JSON importer
+call the appropriate owner directly.
+
 ## Edit, invalidate and recalculate
 
-Call `Activity.editAndRecalculate()` for a batch of synchronous edits, such as changing a power observation by its
-ID and changing a timer marker. `atomicActivityEdit()` in `src/activities/activity-editing.ts` coordinates the stages.
+Consider a 90-second activity attached to two events, with native Power and Temperature recordings, a generated
+power mean and a timer pause from 10.125 to 12.375 seconds. Change a 200 W observation at one second to zero
+by its original ID inside `Activity.editAndRecalculate()`. `atomicActivityEdit()` in `activity-editing.ts` coordinates the stages.
 
-1. `runRecordingEdit()` in `src/streams/recording-edits.ts` validates and installs the edit journal. Activity
-   snapshots capture the owned streams, statistic and evidence owners, cached views, timer and calculation state,
-   and attached parent events. The dependency inputs are captured before invoking the callback.
-2. The callback changes the recording or calculation inputs. `activity-edit-dependencies.ts` owns the affected
-   stream and statistic rules. `invalidateAfterActivityEdit()` applies them to the accumulated changes and
-   timing differences, retiring obsolete evidence while keeping unrelated results.
-3. The final recalculation runs once and refreshes the affected parent summaries. Nested edits and asynchronous
-   callbacks are rejected. Saving or initiating another calculation during an unfinished edit is unsupported.
-4. Any failure, including a failure refreshing a later parent, runs the journal's undo actions in reverse.
-   The original owner references, stream contents, statistic ownership and cached views are restored, the journal
-   is released, and the original error propagates. A direct stream edit also protects its local state if notifying
-   the owner fails. A successful retry starts from the restored state.
+1. `runRecordingEdit()` in `src/streams/recording-edits.ts` validates the synchronous edit and installs the journal.
+   `snapshotActivity()` captures statistics and membership, then `snapshotActivityState()` records the weak
+   association, existing owner and its live changed and generated-stream sets. Stream contents and cached views,
+   laps, timer markers, parent events and other calculation state are captured next. `captureActivityEditInputs()`
+   reads the applied timer support and dependency inputs before invoking the callback.
+2. `power.updateSample(id, 0)` advances the recording revision and invalidates derived stream views. The owner
+   notification adds the affected stream type to the journal. `invalidateAfterActivityEdit()` uses the dependency rules
+   in `activity-edit-dependencies.ts` and the recorded timing differences to retire the obsolete generated power
+   results and evidence while preserving unrelated authority.
+3. The final recalculation runs once, creates any newly supported generated statistics and attaches their evidence.
+   `finishActivityCalculation()` settles the applied clock and pending changes before refreshing the affected
+   parent summaries. Nested edits and asynchronous callbacks are rejected. Saving or initiating another
+   calculation during an unfinished edit is unsupported.
+4. If refreshing a second parent throws after the first refresh succeeds, `runRecordingEdit()` unwinds the journal
+   in reverse, restoring the captured parent summaries, stream contents and cache references, statistic ownership,
+   live state sets and the original applied clock. If the edit created its first state owner, rollback removes that
+   association. The journal is cleared in `finally` and the original error propagates. A direct stream edit also
+   protects its local state if notifying the owner fails. A successful retry starts from the restored state.
 
-After direct edits, `recalculate()` also refreshes pending calculations. Keep dependency decisions separate from
+After direct edits, `recalculate()` refreshes pending calculations. Keep dependency decisions separate from
 snapshot coverage and transaction control so each can be reviewed independently.
 
 ## Save, reopen and aggregate
 
-`activityCalculationStateToJSON()` and `restoreActivityCalculationState()` in `activity-editing.ts` orchestrate
-persistence and restoration of calculation state. `activity-rolling-evidence.ts` owns rolling declarations, their
-comparison against original support, and read-only evidence access tied to the exact generated statistic.
-Keep absent evidence and a known empty set of rolling windows distinct. Full power recordings can omit an
-empty marker, whereas detached power and pace retain known empty evidence.
-The JSON importer (`src/events/adapters/importers/json/importer.json.ts`) restores generated ownership and
-verifies declarations against available original support. Before removing unselected streams,
-`retainHistoricalPowerEvidence()` and `retainHistoricalMeanEvidence()` preserve recoverable historical proofs.
-Unavailable evidence stays unavailable on repeated saves and reopenings.
+Continue the example after a successful retry. Move the held timer stop from 10.125 to 10.375 seconds with
+`stopMarker.setValue(10.375)`, leaving `recalculate()` pending. The first active window now ends at 10,375 ms. The generated result still belongs to the
+previous applied support (`[0, 10125)` and `[12375, 90000)` ms). `pendingAggregationSupport()` compares the
+clocks, and the live event summary can withhold the affected generated contributions.
+
+`Activity.toJSON()` writes generated statistic metadata through `nativeStatMetadata()`.
+`activityCalculationStateToJSON()` in `activity-calculation-state-json.ts` writes generated-stream ownership and
+the pending clock association, including `pendingTimerSupport` and known `pendingRecordingBounds`. The
+`activity-rolling-evidence.ts` owner ties retained rolling windows to the exact generated statistic, and its
+verification helpers compare declarations with available original support. Keep absent evidence and a known
+empty set of rolling windows distinct. Full power recordings can omit an empty marker, whereas detached power
+and pace retain known empty evidence.
+
+When reopening this document with a selection that keeps Temperature and omits Power, the JSON importer
+(`src/events/adapters/importers/json/importer.json.ts`) restores generated statistic ownership using
+`restoreGeneratedStatTypes()`, rebuilds reproducible selected stream conversions where eligible, and calls
+`restoreActivityCalculationState()` to admit the
+historical declarations with their known clock. Before final stream pruning, `retainHistoricalPowerEvidence()`
+and `retainHistoricalMeanEvidence()` preserve recoverable historical proofs from available original support.
+The selected activity can retain that former calculated result and support evidence while the moved stop remains
+pending. Without the required original support, repeated saves and reopenings cannot promote unavailable evidence
+to a measured proof.
 
 `getEventSummaryStats()` in `activity.utilities.ts` uses current eligibility. A pending timer or date change can withhold
 an affected generated contribution, while its prior applied clock still matters for validating and preserving
@@ -117,7 +165,9 @@ and proof indices and cause reopening to reject.
   public maps and arrays. Keep those properties when changing registries or adding a metric.
 
 Focused regression suites include `src/streams/stream-native-json.spec.ts` (identities and evidence),
-`src/streams/stream-editing.spec.ts` (views), `src/activities/activity-editing.spec.ts` (ownership, rollback and retry),
+`src/streams/stream-editing.spec.ts` (views), `src/activities/activity-calculation-state.spec.ts` (state and read
+semantics), `src/activities/activity-editing.spec.ts` (ownership, rollback and retry),
 `src/activities/activity-rolling-evidence.spec.ts` (rolling persistence), and `src/events/utilities/` suites
 `native-power-integration.spec.ts`, `event-summary-power.spec.ts`, `event-summary-observations.spec.ts` and
 `event-summary-pending-clock.spec.ts` (numeric results, selection, overlap and clock eligibility).
+`event-summary-rates.spec.ts` and `power-side-streams.spec.ts` exercise competing recording-source ownership.

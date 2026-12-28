@@ -12,7 +12,7 @@ import { groupOverlappingLegs, overlappingEventLegs, type EventTotalSupport } fr
 
 import { invalidObservationEvidence, invalidIntervalEvidence, hasOriginalSupport, relatedOverlapFamilies, retainedIntervalGaps, subset, supportComponents, validIntervalGaps, type OwnedComponent, type ObservationAssociation, type EventObservationComponent, type EventObservationMember, type StoredOverlap, type OverlapWeighting } from './event-measurement-overlap-support';
 import { agreesWithMaximum, reconcile, validObservedBounds, validateOverlapResult } from './event-observation-reconciliation';
-import { projectIncrementTotal, reconcileIntervals, validIntervalBounds, validateIntervalResult } from './event-interval-reconciliation';
+import { incrementFingerprintContent, matchesHistoricalIncrementFingerprint, projectIncrementTotal, reconcileIntervals, validIntervalBounds, validateIntervalResult } from './event-interval-reconciliation';
 
 export interface MeasurementOverlapPlacement {
   groups: ReturnType<typeof overlappingEventLegs>;
@@ -115,7 +115,8 @@ function matching(component: EventObservationComponent, proof: StoredOverlap, eq
     const saved = members.get(member.activity);
 
     return !!saved && saved.basis === member.basis && validBounds(member, saved.bounds, saved.fingerprint) && (!saved.gaps || validIntervalGaps(member, saved.bounds, saved.gaps)) &&
-      (member.fingerprint !== undefined ? saved.fingerprint === undefined || saved.fingerprint === member.fingerprint || saved.fingerprint === member.legacyFingerprint : !saved.owner || saved.owner === member.owner);
+      (member.fingerprint !== undefined ? saved.fingerprint === undefined || saved.fingerprint === member.fingerprint || saved.fingerprint === member.legacyFingerprint ||
+        component.weighting === 'increment-total' && matchesHistoricalIncrementFingerprint(member, saved.fingerprint) : !saved.owner || saved.owner === member.owner);
   });
 }
 
@@ -154,10 +155,10 @@ function reducedIncrementProofs(proof: StoredOverlap, singles: readonly StoredOv
 
   for (const member of members) {
     if (!member.fingerprint) continue;
-    const group = groups.get(member.fingerprint) ?? [];
+    const fingerprint = incrementFingerprintContent(member.fingerprint), group = groups.get(fingerprint) ?? [];
 
     group.push({ ...member, coversUnion: true });
-    groups.set(member.fingerprint, group);
+    groups.set(fingerprint, group);
   }
 
   const reduced = (group: StoredOverlap['members'], result: Integral): StoredOverlap => {
@@ -379,7 +380,9 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
 
       if (weighting !== undefined && weighting !== 'measurement-integral' && weighting !== 'increment-total' || weighting && (!wire.associationFingerprint || wire.reconciledFingerprint !== undefined))
         invalidIntervalEvidence();
-      const fingerprintPattern = weighting ? /^intervals-v1:[0-9a-f]{16}$/ : /^observations-v[12]:[0-9a-f]{16}$/;
+
+      const fingerprintPattern = weighting === 'increment-total' ? /^intervals-v1:[0-9a-f]{16}(?::(?:0|[1-9]\d{0,15}))?$/ :
+        weighting ? /^intervals-v1:[0-9a-f]{16}$/ : /^observations-v[12]:[0-9a-f]{16}$/;
 
       const members = wire.members.map(member => {
         requireJSONRecord(member);
@@ -387,6 +390,10 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
 
         if (String(member.basis) !== member.basis || !/^observation-basis-v1:[0-9a-f]{16}$/.test(member.basis) || member.fingerprint !== undefined &&
           (String(member.fingerprint) !== member.fingerprint || !fingerprintPattern.test(member.fingerprint))) throw new RangeError('Invalid native observation contributor');
+
+        const revision = weighting === 'increment-total' && member.fingerprint?.split(':')[2];
+
+        if (revision && !Number.isSafeInteger(Number(revision))) invalidIntervalEvidence();
 
         if (member.bounds !== undefined) requireJSONRecord(member.bounds);
 

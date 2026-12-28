@@ -773,8 +773,10 @@ function locatedIntervalMember(member: Omit<EventObservationMember, 'basis'>, ha
 
   if (reportedSupport) hash.add('prior-reported', JSON.stringify(reportedSupport.map(window => [exactPositionKey(window.start), exactPositionKey(window.end)])));
 
+  const fingerprint = intervals && intervalFingerprint(intervals, origin);
+
   return { ...member, basis: hash.digest('observation-basis-v1'),
-    ...(intervals && { observedBounds: { start: intervals[0].start, end: intervals[intervals.length - 1].end }, fingerprint: intervalFingerprint(intervals, origin, revision) }) };
+    ...(intervals && { observedBounds: { start: intervals[0].start, end: intervals[intervals.length - 1].end }, fingerprint: revision === undefined ? fingerprint : `${fingerprint}:${revision}` }) };
 }
 
 /** Resolve a measured interval only from the actual source revision that

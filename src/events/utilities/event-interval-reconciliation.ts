@@ -68,6 +68,23 @@ export function intervalFingerprint(intervals: readonly EventMeasurementInterval
   return hash.digest('intervals-v1');
 }
 
+/** Complete increment identity compares only actual positioned values. The
+ * revision suffix still associates each individual proof with its owner. */
+export function incrementFingerprintContent(fingerprint: string): string {
+  const [kind, content] = fingerprint.split(':');
+
+  return `${kind}:${content}`;
+}
+
+/** Older increment fingerprints included the revision in the digest. Only
+ * attached original intervals can establish that historical association. */
+export function matchesHistoricalIncrementFingerprint(member: EventObservationMember, saved: string): boolean {
+  const revision = member.fingerprint?.split(':')[2];
+
+  return revision !== undefined && saved === incrementFingerprintContent(saved) && !!member.intervals &&
+    saved === intervalFingerprint(member.intervals, member.origin, Number(revision));
+}
+
 export function validIntervalBounds(member: EventObservationMember, bounds?: RecordingWindow, fingerprint?: string): boolean {
   return bounds === undefined || bounds.end > bounds.start && validMeasurementBounds(member, bounds, fingerprint) && boundedMeasurementWindows(member, bounds, false).length > 0;
 }
@@ -148,7 +165,7 @@ function reconcileIntervalGroup(component: EventObservationComponent, proof?: St
 
   component.members.forEach((member, leg) => {
     if (increments && member.intervals && member.fingerprint) {
-      const earlier = increments.get(member.fingerprint);
+      const fingerprint = incrementFingerprintContent(member.fingerprint), earlier = increments.get(fingerprint);
 
       if (earlier && sameIntegral(earlier, member.integral)) {
         copies = true;
@@ -156,7 +173,7 @@ function reconcileIntervalGroup(component: EventObservationComponent, proof?: St
         return;
       }
 
-      increments.set(member.fingerprint, member.integral);
+      increments.set(fingerprint, member.integral);
     }
 
     if (increments) individual.push(member.integral);

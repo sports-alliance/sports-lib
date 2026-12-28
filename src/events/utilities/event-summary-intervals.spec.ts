@@ -881,6 +881,46 @@ it('retains an identical fractional child projection after conflict removal and 
   expect(narrowed.getDistance()?.getValue()).toBe(withoutCopy);
 });
 
+it.each([false, true])('recognizes identical restored counter increments across revisions (changed %s)', changed => {
+  const first = distanceLeg(0, [[0, 20000], [1000, 20000.1]]), revised = distanceLeg(0, [[0, 20000], [1000, 20000.1]]);
+  const conflict = distanceLeg(0, [[0, 0], [1000, 1]]);
+  conflict.addStat(new DataEnergy(30));
+  const original = first.getStream(DataDistance.type), counter = revised.getStream(DataDistance.type);
+
+  if (!isNativeStream(original) || !(counter instanceof Stream) || !isNativeStream(counter)) throw new Error('Expected native counters');
+  const sample = counter.getSamples()[0];
+
+  if (changed) revised.editAndRecalculate(() => counter.updateSample(sample.id, 20000.02));
+  revised.editAndRecalculate(() => counter.updateSample(sample.id, 20000));
+  expect(counter.getRecordingRevision()).not.toBe(original.getRecordingRevision());
+  const expected = first.getDistance()?.getValue();
+  expect(revised.getDistance()?.getValue()).toBe(expected);
+  const event = eventFor([first, revised, conflict]), selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+  const wire = selected.toJSON(), altered = selected.toJSON();
+  const contributor = altered.observationOverlaps?.find(proof => proof.family === DataDistance.type)?.members[0];
+
+  if (!contributor?.fingerprint) throw new Error('Expected retained increment association');
+  contributor.fingerprint = contributor.fingerprint.replace(/:\d+$/, ':9007199254740991');
+  expect(() => EventImporterJSON.getEventFromJSON(altered)).toThrow();
+  expect(selected.toJSON()).toEqual(wire);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(wire)]) {
+    expect(candidate.getDistance()).toBeUndefined();
+    const removed = candidate.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 30)!;
+
+    candidate.removeActivity(removed);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getDistance()?.getValue()).toBe(expected);
+    const reopened = EventImporterJSON.getEventFromJSON(candidate.toJSON(), omitDistance);
+
+    EventUtilities.reGenerateStatsForEvent(reopened);
+    expect(reopened.getDistance()?.getValue()).toBe(expected);
+    candidate.addActivity(removed);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getDistance()).toBeUndefined();
+  }
+});
+
 it('retains a proven covering distance contributor after removing a contained leg', () => {
   const whole = distanceLeg(0, wholeIncrements), middle = distanceLeg(0, [[1000, 12], [2000, 14]]), last = distanceLeg(0, [[3000, 20], [4000, 22]]);
   const event = eventFor([whole, middle, last]);

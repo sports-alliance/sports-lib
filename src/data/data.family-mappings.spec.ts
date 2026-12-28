@@ -136,6 +136,33 @@ describe('DynamicDataLoader family mappings', () => {
     expect(DynamicDataLoader.dataTypeAvgDataType[DataGrit.type]).toBe(DataAvgGrit.type);
   });
 
+  it('keeps shared summary keys in order and each public map independently mutable', () => {
+    const { dataTypeMinDataType: minimum, dataTypeMaxDataType: maximum, dataTypeAvgDataType: average } = DynamicDataLoader;
+    const minKeys = Object.keys(minimum), maxKeys = Object.keys(maximum), avgKeys = Object.keys(average);
+    const common = minKeys.filter(type => maxKeys.includes(type) && avgKeys.includes(type));
+    expect([minKeys.length, maxKeys.length, avgKeys.length]).toEqual([67, 71, 76]);
+
+    for (const map of [minimum, maximum, average]) expect(Object.getPrototypeOf(map)).toBe(Object.prototype);
+
+    expect(maxKeys.filter(type => common.includes(type))).toEqual(common);
+    expect(avgKeys.filter(type => common.includes(type))).toEqual(common);
+    expect(avgKeys.slice(avgKeys.indexOf(DataFlow.type), avgKeys.indexOf(DataFlow.type) + 3)).toEqual([
+      DataFlow.type, DataGrit.type, DataStore.DataSatellite5BestSNR.type
+    ]);
+    const key = DataVerticalSpeed.type, originalMin = minimum[key], originalMax = maximum[key];
+
+    try {
+      minimum[key] = DataVerticalSpeedMax.type;
+      maximum[key] = DataVerticalSpeedMin.type;
+      expect(minimum[key]).toBe(DataVerticalSpeedMax.type);
+      expect(maximum[key]).toBe(DataVerticalSpeedMin.type);
+      expect(average[key]).toBe(DataVerticalSpeedAvg.type);
+    } finally {
+      minimum[key] = originalMin;
+      maximum[key] = originalMax;
+    }
+  });
+
   it('maps Vertical Oscillation family to avg/min/max canonical names', () => {
     expect(DynamicDataLoader.dataTypeAvgDataType[DataVerticalOscillation.type]).toBe(DataVerticalOscillationAvg.type);
     expect(DynamicDataLoader.dataTypeMinDataType[DataVerticalOscillation.type]).toBe(DataVerticalOscillationMin.type);

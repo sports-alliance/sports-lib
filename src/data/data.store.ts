@@ -1124,6 +1124,19 @@ export const DataStore: any = {
   DataJumpDistance
 };
 
+type SummaryType = { readonly type: string };
+
+type SummaryTriplet = readonly [base: SummaryType, minimum: SummaryType, maximum: SummaryType, average: SummaryType];
+
+/** Evaluate each selected constructor type in its map's original order. */
+function summaryTypeMap(rows: readonly SummaryTriplet[], column: 1 | 2 | 3): Record<string, string> {
+  const map: Record<string, string> = Object.create(null);
+
+  for (const row of rows) map[row[0].type] = row[column].type;
+
+  return map;
+}
+
 export class DynamicDataLoader {
   private static dataConstructors?: Map<string, typeof Data>;
 
@@ -1517,230 +1530,138 @@ export class DynamicDataLoader {
   static speedDerivedDataTypes = [DataPace.type, DataGradeAdjustedPace.type, DataSwimPace.type];
 
   /** Maps a canonical base or unit-variant type to its existing minimum summary type. */
-  static dataTypeMinDataType: { [type: string]: string } = {
-    [DataEstimatedSustainableDistance.type]: DataEstimatedSustainableDistanceMin.type,
-    [DataEstimatedSustainableDistanceMiles.type]: DataEstimatedSustainableDistanceMinMiles.type,
-    [DataAltitude.type]: DataAltitudeMin.type,
-    [DataHeartRate.type]: DataHeartRateMin.type,
-
-    [DataSpeed.type]: DataSpeedMin.type,
-    [DataSpeedKilometersPerHour.type]: DataSpeedMinKilometersPerHour.type,
-    [DataSpeedMilesPerHour.type]: DataSpeedMinMilesPerHour.type,
-    [DataSpeedFeetPerSecond.type]: DataSpeedMinFeetPerSecond.type,
-    [DataSpeedMetersPerMinute.type]: DataSpeedMinMetersPerMinute.type,
-    [DataSpeedFeetPerMinute.type]: DataSpeedMinFeetPerMinute.type,
-    [DataSpeedKnots.type]: DataSpeedMinKnots.type,
-
-    [DataVerticalSpeed.type]: DataVerticalSpeedMin.type,
-    [DataVerticalSpeedKilometerPerHour.type]: DataVerticalSpeedMinKilometerPerHour.type,
-    [DataVerticalSpeedMilesPerHour.type]: DataVerticalSpeedMinMilesPerHour.type,
-    [DataVerticalSpeedFeetPerSecond.type]: DataVerticalSpeedMinFeetPerSecond.type,
-    [DataVerticalSpeedMetersPerMinute.type]: DataVerticalSpeedMinMetersPerMinute.type,
-    [DataVerticalSpeedFeetPerMinute.type]: DataVerticalSpeedMinFeetPerMinute.type,
-    [DataVerticalSpeedFeetPerHour.type]: DataVerticalSpeedMinFeetPerHour.type,
-    [DataVerticalSpeedMetersPerHour.type]: DataVerticalSpeedMinMetersPerHour.type,
-
-    [DataGradeAdjustedSpeed.type]: DataGradeAdjustedSpeedMin.type,
-    [DataGradeAdjustedSpeedKilometersPerHour.type]: DataGradeAdjustedSpeedMinKilometersPerHour.type,
-    [DataGradeAdjustedSpeedMilesPerHour.type]: DataGradeAdjustedSpeedMinMilesPerHour.type,
-    [DataGradeAdjustedSpeedFeetPerSecond.type]: DataGradeAdjustedSpeedMinFeetPerSecond.type,
-    [DataGradeAdjustedSpeedMetersPerMinute.type]: DataGradeAdjustedSpeedMinMetersPerMinute.type,
-    [DataGradeAdjustedSpeedFeetPerMinute.type]: DataGradeAdjustedSpeedMinFeetPerMinute.type,
-    [DataGradeAdjustedSpeedKnots.type]: DataGradeAdjustedSpeedMinKnots.type,
-
-    [DataPace.type]: DataPaceMin.type,
-    [DataPaceMinutesPerMile.type]: DataPaceMinMinutesPerMile.type,
-    [DataSwimPace.type]: DataSwimPaceMin.type,
-    [DataSwimPaceMinutesPer100Yard.type]: DataSwimPaceMinMinutesPer100Yard.type,
-    [DataEffortPace.type]: DataEffortPaceMin.type,
-    [DataEffortPaceMinutesPerMile.type]: DataEffortPaceMinMinutesPerMile.type,
-
-    [DataGradeAdjustedPace.type]: DataGradeAdjustedPaceMin.type,
-    [DataGradeAdjustedPaceMinutesPerMile.type]: DataGradeAdjustedPaceMinMinutesPerMile.type,
-
-    [DataPower.type]: DataPowerMin.type,
-    [DataCadence.type]: DataCadenceMin.type,
-    [DataTemperature.type]: DataTemperatureMin.type,
-    [DataAbsolutePressure.type]: DataAbsolutePressureMin.type,
-    [DataGroundContactTime.type]: DataGroundContactTimeMin.type,
-    [DataGrade.type]: DataGradeMin.type,
-    [DataLegStiffness.type]: DataLegStiffnessMin.type,
-    [DataVerticalOscillation.type]: DataVerticalOscillationMin.type,
-    [DataVerticalRatio.type]: DataVerticalRatioMin.type,
-    [DataJumpDistance.type]: DataJumpDistanceMin.type,
-    [JUMP_SPEED_KILOMETERS_PER_HOUR_BASE_TYPE]: DataJumpSpeedMinKilometersPerHour.type,
-    [JUMP_SPEED_MILES_PER_HOUR_BASE_TYPE]: DataJumpSpeedMinMilesPerHour.type,
-    [JUMP_SPEED_FEET_PER_SECOND_BASE_TYPE]: DataJumpSpeedMinFeetPerSecond.type,
-    [JUMP_SPEED_METERS_PER_MINUTE_BASE_TYPE]: DataJumpSpeedMinMetersPerMinute.type,
-    [JUMP_SPEED_FEET_PER_MINUTE_BASE_TYPE]: DataJumpSpeedMinFeetPerMinute.type,
-    [JUMP_SPEED_KNOTS_BASE_TYPE]: DataJumpSpeedMinKnots.type,
-    [DataSatellite5BestSNR.type]: DataSatellite5BestSNRMin.type,
-    [DataNumberOfSatellites.type]: DataNumberOfSatellitesMin.type,
-    [DataEVPE.type]: DataEVPEMin.type,
-    [DataEHPE.type]: DataEHPEMin.type,
-    ...Object.keys(DynamicDataLoader.dataTypeFamilyTriplets).reduce(
-      (accu: Record<string, string>, dataType: string) => {
-        accu[dataType] = DynamicDataLoader.dataTypeFamilyTriplets[dataType].min;
-        return accu;
-      },
-      {}
-    )
-  };
+  static dataTypeMinDataType: { [type: string]: string };
 
   /** Maps a canonical base or unit-variant type to its existing maximum summary type. */
-  static dataTypeMaxDataType: { [type: string]: string } = {
-    [DataAltitude.type]: DataAltitudeMax.type,
-    [DataHeartRate.type]: DataHeartRateMax.type,
-    [DataDepth.type]: DataDepthMax.type,
-    [DataDepthFeet.type]: DataDepthMaxFeet.type,
-    [DataDiveAscentRate.type]: DataDiveAscentRateMax.type,
-    [DataDiveAscentRateFeetPerSecond.type]: DataDiveAscentRateMaxFeetPerSecond.type,
-    [DIVE_DESCENT_RATE_BASE_TYPE]: DataDiveDescentRateMax.type,
-    [DIVE_DESCENT_RATE_FEET_PER_SECOND_BASE_TYPE]: DataDiveDescentRateMaxFeetPerSecond.type,
-
-    [DataSpeed.type]: DataSpeedMax.type,
-    [DataSpeedKilometersPerHour.type]: DataSpeedMaxKilometersPerHour.type,
-    [DataSpeedMilesPerHour.type]: DataSpeedMaxMilesPerHour.type,
-    [DataSpeedFeetPerSecond.type]: DataSpeedMaxFeetPerSecond.type,
-    [DataSpeedMetersPerMinute.type]: DataSpeedMaxMetersPerMinute.type,
-    [DataSpeedFeetPerMinute.type]: DataSpeedMaxFeetPerMinute.type,
-    [DataSpeedKnots.type]: DataSpeedMaxKnots.type,
-
-    [DataVerticalSpeed.type]: DataVerticalSpeedMax.type,
-    [DataVerticalSpeedKilometerPerHour.type]: DataVerticalSpeedMaxKilometerPerHour.type,
-    [DataVerticalSpeedMilesPerHour.type]: DataVerticalSpeedMaxMilesPerHour.type,
-    [DataVerticalSpeedFeetPerSecond.type]: DataVerticalSpeedMaxFeetPerSecond.type,
-    [DataVerticalSpeedMetersPerMinute.type]: DataVerticalSpeedMaxMetersPerMinute.type,
-    [DataVerticalSpeedFeetPerMinute.type]: DataVerticalSpeedMaxFeetPerMinute.type,
-    [DataVerticalSpeedFeetPerHour.type]: DataVerticalSpeedMaxFeetPerHour.type,
-    [DataVerticalSpeedMetersPerHour.type]: DataVerticalSpeedMaxMetersPerHour.type,
-
-    [DataGradeAdjustedSpeed.type]: DataGradeAdjustedSpeedMax.type,
-    [DataGradeAdjustedSpeedKilometersPerHour.type]: DataGradeAdjustedSpeedMaxKilometersPerHour.type,
-    [DataGradeAdjustedSpeedMilesPerHour.type]: DataGradeAdjustedSpeedMaxMilesPerHour.type,
-    [DataGradeAdjustedSpeedFeetPerSecond.type]: DataGradeAdjustedSpeedMaxFeetPerSecond.type,
-    [DataGradeAdjustedSpeedMetersPerMinute.type]: DataGradeAdjustedSpeedMaxMetersPerMinute.type,
-    [DataGradeAdjustedSpeedFeetPerMinute.type]: DataGradeAdjustedSpeedMaxFeetPerMinute.type,
-    [DataGradeAdjustedSpeedKnots.type]: DataGradeAdjustedSpeedMaxKnots.type,
-
-    [DataPace.type]: DataPaceMax.type,
-    [DataPaceMinutesPerMile.type]: DataPaceMaxMinutesPerMile.type,
-    [DataSwimPace.type]: DataSwimPaceMax.type,
-    [DataSwimPaceMinutesPer100Yard.type]: DataSwimPaceMaxMinutesPer100Yard.type,
-    [DataEffortPace.type]: DataEffortPaceMax.type,
-    [DataEffortPaceMinutesPerMile.type]: DataEffortPaceMaxMinutesPerMile.type,
-
-    [DataGradeAdjustedPace.type]: DataGradeAdjustedPaceMax.type,
-    [DataGradeAdjustedPaceMinutesPerMile.type]: DataGradeAdjustedPaceMaxMinutesPerMile.type,
-
-    [DataPower.type]: DataPowerMax.type,
-    [DataCadence.type]: DataCadenceMax.type,
-    [DataTemperature.type]: DataTemperatureMax.type,
-    [DataAbsolutePressure.type]: DataAbsolutePressureMax.type,
-    [DataGroundContactTime.type]: DataGroundContactTimeMax.type,
-    [DataGrade.type]: DataGradeMax.type,
-    [DataLegStiffness.type]: DataLegStiffnessMax.type,
-    [DataVerticalOscillation.type]: DataVerticalOscillationMax.type,
-    [DataVerticalRatio.type]: DataVerticalRatioMax.type,
-    [DataJumpDistance.type]: DataJumpDistanceMax.type,
-    [JUMP_SPEED_KILOMETERS_PER_HOUR_BASE_TYPE]: DataJumpSpeedMaxKilometersPerHour.type,
-    [JUMP_SPEED_MILES_PER_HOUR_BASE_TYPE]: DataJumpSpeedMaxMilesPerHour.type,
-    [JUMP_SPEED_FEET_PER_SECOND_BASE_TYPE]: DataJumpSpeedMaxFeetPerSecond.type,
-    [JUMP_SPEED_METERS_PER_MINUTE_BASE_TYPE]: DataJumpSpeedMaxMetersPerMinute.type,
-    [JUMP_SPEED_FEET_PER_MINUTE_BASE_TYPE]: DataJumpSpeedMaxFeetPerMinute.type,
-    [JUMP_SPEED_KNOTS_BASE_TYPE]: DataJumpSpeedMaxKnots.type,
-    [DataSatellite5BestSNR.type]: DataSatellite5BestSNRMax.type,
-    [DataNumberOfSatellites.type]: DataNumberOfSatellitesMax.type,
-    [DataEVPE.type]: DataEVPEMax.type,
-    [DataEHPE.type]: DataEHPEMax.type,
-    ...Object.keys(DynamicDataLoader.dataTypeFamilyTriplets).reduce(
-      (accu: Record<string, string>, dataType: string) => {
-        accu[dataType] = DynamicDataLoader.dataTypeFamilyTriplets[dataType].max;
-        return accu;
-      },
-      {}
-    )
-  };
+  static dataTypeMaxDataType: { [type: string]: string };
 
   /** Maps a canonical base or unit-variant type to its existing average summary type. */
-  static dataTypeAvgDataType: { [type: string]: string } = {
-    [DataAltitude.type]: DataAltitudeAvg.type,
-    [DataHeartRate.type]: DataHeartRateAvg.type,
-    [DataDepth.type]: DataDepthAvg.type,
-    [DataDepthFeet.type]: DataDepthAvgFeet.type,
-    [DataDiveAscentRate.type]: DataDiveAscentRateAvg.type,
-    [DataDiveAscentRateFeetPerSecond.type]: DataDiveAscentRateAvgFeetPerSecond.type,
-    [DIVE_DESCENT_RATE_BASE_TYPE]: DataDiveDescentRateAvg.type,
-    [DIVE_DESCENT_RATE_FEET_PER_SECOND_BASE_TYPE]: DataDiveDescentRateAvgFeetPerSecond.type,
-    [DataPressureSAC.type]: DataPressureSACAvg.type,
-    [DataVolumeSAC.type]: DataVolumeSACAvg.type,
-    [DataRMV.type]: DataRMVAvg.type,
+  static dataTypeAvgDataType: { [type: string]: string };
 
-    [DataSpeed.type]: DataSpeedAvg.type,
-    [DataSpeedKilometersPerHour.type]: DataSpeedAvgKilometersPerHour.type,
-    [DataSpeedMilesPerHour.type]: DataSpeedAvgMilesPerHour.type,
-    [DataSpeedFeetPerSecond.type]: DataSpeedAvgFeetPerSecond.type,
-    [DataSpeedMetersPerMinute.type]: DataSpeedAvgMetersPerMinute.type,
-    [DataSpeedFeetPerMinute.type]: DataSpeedAvgFeetPerMinute.type,
-    [DataSpeedKnots.type]: DataSpeedAvgKnots.type,
+  static {
+    const altitudeAndHeartRate: readonly SummaryTriplet[] = [
+      [DataAltitude, DataAltitudeMin, DataAltitudeMax, DataAltitudeAvg],
+      [DataHeartRate, DataHeartRateMin, DataHeartRateMax, DataHeartRateAvg]
+    ];
 
-    [DataVerticalSpeed.type]: DataVerticalSpeedAvg.type,
-    [DataVerticalSpeedKilometerPerHour.type]: DataVerticalSpeedAvgKilometerPerHour.type,
-    [DataVerticalSpeedMilesPerHour.type]: DataVerticalSpeedAvgMilesPerHour.type,
-    [DataVerticalSpeedFeetPerSecond.type]: DataVerticalSpeedAvgFeetPerSecond.type,
-    [DataVerticalSpeedMetersPerMinute.type]: DataVerticalSpeedAvgMetersPerMinute.type,
-    [DataVerticalSpeedFeetPerMinute.type]: DataVerticalSpeedAvgFeetPerMinute.type,
-    [DataVerticalSpeedFeetPerHour.type]: DataVerticalSpeedAvgFeetPerHour.type,
-    [DataVerticalSpeedMetersPerHour.type]: DataVerticalSpeedAvgMetersPerHour.type,
+    const measurementTriplets: readonly SummaryTriplet[] = [
+      [DataSpeed, DataSpeedMin, DataSpeedMax, DataSpeedAvg],
+      [DataSpeedKilometersPerHour, DataSpeedMinKilometersPerHour, DataSpeedMaxKilometersPerHour, DataSpeedAvgKilometersPerHour],
+      [DataSpeedMilesPerHour, DataSpeedMinMilesPerHour, DataSpeedMaxMilesPerHour, DataSpeedAvgMilesPerHour],
+      [DataSpeedFeetPerSecond, DataSpeedMinFeetPerSecond, DataSpeedMaxFeetPerSecond, DataSpeedAvgFeetPerSecond],
+      [DataSpeedMetersPerMinute, DataSpeedMinMetersPerMinute, DataSpeedMaxMetersPerMinute, DataSpeedAvgMetersPerMinute],
+      [DataSpeedFeetPerMinute, DataSpeedMinFeetPerMinute, DataSpeedMaxFeetPerMinute, DataSpeedAvgFeetPerMinute],
+      [DataSpeedKnots, DataSpeedMinKnots, DataSpeedMaxKnots, DataSpeedAvgKnots],
 
-    [DataGradeAdjustedSpeed.type]: DataGradeAdjustedSpeedAvg.type,
-    [DataGradeAdjustedSpeedKilometersPerHour.type]: DataGradeAdjustedSpeedAvgKilometersPerHour.type,
-    [DataGradeAdjustedSpeedMilesPerHour.type]: DataGradeAdjustedSpeedAvgMilesPerHour.type,
-    [DataGradeAdjustedSpeedFeetPerSecond.type]: DataGradeAdjustedSpeedAvgFeetPerSecond.type,
-    [DataGradeAdjustedSpeedMetersPerMinute.type]: DataGradeAdjustedSpeedAvgMetersPerMinute.type,
-    [DataGradeAdjustedSpeedFeetPerMinute.type]: DataGradeAdjustedSpeedAvgFeetPerMinute.type,
-    [DataGradeAdjustedSpeedKnots.type]: DataGradeAdjustedSpeedAvgKnots.type,
+      [DataVerticalSpeed, DataVerticalSpeedMin, DataVerticalSpeedMax, DataVerticalSpeedAvg],
+      [DataVerticalSpeedKilometerPerHour, DataVerticalSpeedMinKilometerPerHour, DataVerticalSpeedMaxKilometerPerHour, DataVerticalSpeedAvgKilometerPerHour],
+      [DataVerticalSpeedMilesPerHour, DataVerticalSpeedMinMilesPerHour, DataVerticalSpeedMaxMilesPerHour, DataVerticalSpeedAvgMilesPerHour],
+      [DataVerticalSpeedFeetPerSecond, DataVerticalSpeedMinFeetPerSecond, DataVerticalSpeedMaxFeetPerSecond, DataVerticalSpeedAvgFeetPerSecond],
+      [DataVerticalSpeedMetersPerMinute, DataVerticalSpeedMinMetersPerMinute, DataVerticalSpeedMaxMetersPerMinute, DataVerticalSpeedAvgMetersPerMinute],
+      [DataVerticalSpeedFeetPerMinute, DataVerticalSpeedMinFeetPerMinute, DataVerticalSpeedMaxFeetPerMinute, DataVerticalSpeedAvgFeetPerMinute],
+      [DataVerticalSpeedFeetPerHour, DataVerticalSpeedMinFeetPerHour, DataVerticalSpeedMaxFeetPerHour, DataVerticalSpeedAvgFeetPerHour],
+      [DataVerticalSpeedMetersPerHour, DataVerticalSpeedMinMetersPerHour, DataVerticalSpeedMaxMetersPerHour, DataVerticalSpeedAvgMetersPerHour],
 
-    [DataPace.type]: DataPaceAvg.type,
-    [DataPaceMinutesPerMile.type]: DataPaceAvgMinutesPerMile.type,
-    [DataSwimPace.type]: DataSwimPaceAvg.type,
-    [DataSwimPaceMinutesPer100Yard.type]: DataSwimPaceAvgMinutesPer100Yard.type,
-    [DataEffortPace.type]: DataEffortPaceAvg.type,
-    [DataEffortPaceMinutesPerMile.type]: DataEffortPaceAvgMinutesPerMile.type,
+      [DataGradeAdjustedSpeed, DataGradeAdjustedSpeedMin, DataGradeAdjustedSpeedMax, DataGradeAdjustedSpeedAvg],
+      [DataGradeAdjustedSpeedKilometersPerHour, DataGradeAdjustedSpeedMinKilometersPerHour, DataGradeAdjustedSpeedMaxKilometersPerHour, DataGradeAdjustedSpeedAvgKilometersPerHour],
+      [DataGradeAdjustedSpeedMilesPerHour, DataGradeAdjustedSpeedMinMilesPerHour, DataGradeAdjustedSpeedMaxMilesPerHour, DataGradeAdjustedSpeedAvgMilesPerHour],
+      [DataGradeAdjustedSpeedFeetPerSecond, DataGradeAdjustedSpeedMinFeetPerSecond, DataGradeAdjustedSpeedMaxFeetPerSecond, DataGradeAdjustedSpeedAvgFeetPerSecond],
+      [DataGradeAdjustedSpeedMetersPerMinute, DataGradeAdjustedSpeedMinMetersPerMinute, DataGradeAdjustedSpeedMaxMetersPerMinute, DataGradeAdjustedSpeedAvgMetersPerMinute],
+      [DataGradeAdjustedSpeedFeetPerMinute, DataGradeAdjustedSpeedMinFeetPerMinute, DataGradeAdjustedSpeedMaxFeetPerMinute, DataGradeAdjustedSpeedAvgFeetPerMinute],
+      [DataGradeAdjustedSpeedKnots, DataGradeAdjustedSpeedMinKnots, DataGradeAdjustedSpeedMaxKnots, DataGradeAdjustedSpeedAvgKnots],
 
-    [DataGradeAdjustedPace.type]: DataGradeAdjustedPaceAvg.type,
-    [DataGradeAdjustedPaceMinutesPerMile.type]: DataGradeAdjustedPaceAvgMinutesPerMile.type,
+      [DataPace, DataPaceMin, DataPaceMax, DataPaceAvg],
+      [DataPaceMinutesPerMile, DataPaceMinMinutesPerMile, DataPaceMaxMinutesPerMile, DataPaceAvgMinutesPerMile],
+      [DataSwimPace, DataSwimPaceMin, DataSwimPaceMax, DataSwimPaceAvg],
+      [DataSwimPaceMinutesPer100Yard, DataSwimPaceMinMinutesPer100Yard, DataSwimPaceMaxMinutesPer100Yard, DataSwimPaceAvgMinutesPer100Yard],
+      [DataEffortPace, DataEffortPaceMin, DataEffortPaceMax, DataEffortPaceAvg],
+      [DataEffortPaceMinutesPerMile, DataEffortPaceMinMinutesPerMile, DataEffortPaceMaxMinutesPerMile, DataEffortPaceAvgMinutesPerMile],
 
-    [DataPower.type]: DataPowerAvg.type,
-    [DataCadence.type]: DataCadenceAvg.type,
-    [DataTemperature.type]: DataTemperatureAvg.type,
-    [DataAbsolutePressure.type]: DataAbsolutePressureAvg.type,
-    [DataGroundContactTime.type]: DataGroundContactTimeAvg.type,
-    [DataGrade.type]: DataGradeAvg.type,
-    [DataLegStiffness.type]: DataLegStiffnessAvg.type,
-    [DataVerticalOscillation.type]: DataVerticalOscillationAvg.type,
-    [DataVerticalRatio.type]: DataVerticalRatioAvg.type,
-    [DataJumpDistance.type]: DataJumpDistanceAvg.type,
-    [JUMP_SPEED_KILOMETERS_PER_HOUR_BASE_TYPE]: DataJumpSpeedAvgKilometersPerHour.type,
-    [JUMP_SPEED_MILES_PER_HOUR_BASE_TYPE]: DataJumpSpeedAvgMilesPerHour.type,
-    [JUMP_SPEED_FEET_PER_SECOND_BASE_TYPE]: DataJumpSpeedAvgFeetPerSecond.type,
-    [JUMP_SPEED_METERS_PER_MINUTE_BASE_TYPE]: DataJumpSpeedAvgMetersPerMinute.type,
-    [JUMP_SPEED_FEET_PER_MINUTE_BASE_TYPE]: DataJumpSpeedAvgFeetPerMinute.type,
-    [JUMP_SPEED_KNOTS_BASE_TYPE]: DataJumpSpeedAvgKnots.type,
-    [DataFlow.type]: DataAvgFlow.type,
-    [DataGrit.type]: DataAvgGrit.type,
-    [DataSatellite5BestSNR.type]: DataSatellite5BestSNRAvg.type,
-    [DataNumberOfSatellites.type]: DataNumberOfSatellitesAvg.type,
-    [DataEVPE.type]: DataEVPEAvg.type,
-    [DataEHPE.type]: DataEHPEAvg.type,
-    ...Object.keys(DynamicDataLoader.dataTypeFamilyTriplets).reduce(
-      (accu: Record<string, string>, dataType: string) => {
-        accu[dataType] = DynamicDataLoader.dataTypeFamilyTriplets[dataType].avg;
-        return accu;
-      },
-      {}
-    )
-  };
+      [DataGradeAdjustedPace, DataGradeAdjustedPaceMin, DataGradeAdjustedPaceMax, DataGradeAdjustedPaceAvg],
+      [DataGradeAdjustedPaceMinutesPerMile, DataGradeAdjustedPaceMinMinutesPerMile, DataGradeAdjustedPaceMaxMinutesPerMile, DataGradeAdjustedPaceAvgMinutesPerMile],
+
+      [DataPower, DataPowerMin, DataPowerMax, DataPowerAvg],
+      [DataCadence, DataCadenceMin, DataCadenceMax, DataCadenceAvg],
+      [DataTemperature, DataTemperatureMin, DataTemperatureMax, DataTemperatureAvg],
+      [DataAbsolutePressure, DataAbsolutePressureMin, DataAbsolutePressureMax, DataAbsolutePressureAvg],
+      [DataGroundContactTime, DataGroundContactTimeMin, DataGroundContactTimeMax, DataGroundContactTimeAvg],
+      [DataGrade, DataGradeMin, DataGradeMax, DataGradeAvg],
+      [DataLegStiffness, DataLegStiffnessMin, DataLegStiffnessMax, DataLegStiffnessAvg],
+      [DataVerticalOscillation, DataVerticalOscillationMin, DataVerticalOscillationMax, DataVerticalOscillationAvg],
+      [DataVerticalRatio, DataVerticalRatioMin, DataVerticalRatioMax, DataVerticalRatioAvg],
+
+      [DataJumpDistance, DataJumpDistanceMin, DataJumpDistanceMax, DataJumpDistanceAvg],
+      [{ type: JUMP_SPEED_KILOMETERS_PER_HOUR_BASE_TYPE }, DataJumpSpeedMinKilometersPerHour, DataJumpSpeedMaxKilometersPerHour, DataJumpSpeedAvgKilometersPerHour],
+      [{ type: JUMP_SPEED_MILES_PER_HOUR_BASE_TYPE }, DataJumpSpeedMinMilesPerHour, DataJumpSpeedMaxMilesPerHour, DataJumpSpeedAvgMilesPerHour],
+      [{ type: JUMP_SPEED_FEET_PER_SECOND_BASE_TYPE }, DataJumpSpeedMinFeetPerSecond, DataJumpSpeedMaxFeetPerSecond, DataJumpSpeedAvgFeetPerSecond],
+      [{ type: JUMP_SPEED_METERS_PER_MINUTE_BASE_TYPE }, DataJumpSpeedMinMetersPerMinute, DataJumpSpeedMaxMetersPerMinute, DataJumpSpeedAvgMetersPerMinute],
+      [{ type: JUMP_SPEED_FEET_PER_MINUTE_BASE_TYPE }, DataJumpSpeedMinFeetPerMinute, DataJumpSpeedMaxFeetPerMinute, DataJumpSpeedAvgFeetPerMinute],
+      [{ type: JUMP_SPEED_KNOTS_BASE_TYPE }, DataJumpSpeedMinKnots, DataJumpSpeedMaxKnots, DataJumpSpeedAvgKnots]
+    ];
+
+    const qualityTriplets: readonly SummaryTriplet[] = [
+      [DataSatellite5BestSNR, DataSatellite5BestSNRMin, DataSatellite5BestSNRMax, DataSatellite5BestSNRAvg],
+      [DataNumberOfSatellites, DataNumberOfSatellitesMin, DataNumberOfSatellitesMax, DataNumberOfSatellitesAvg],
+      [DataEVPE, DataEVPEMin, DataEVPEMax, DataEVPEAvg],
+      [DataEHPE, DataEHPEMin, DataEHPEMax, DataEHPEAvg]
+    ];
+
+    const minimum = 1, maximum = 2, average = 3;
+
+    const familyOverrides = (kind: 'min' | 'max' | 'avg') => {
+      const overrides: Record<string, string> = {};
+
+      for (const type of Object.keys(DynamicDataLoader.dataTypeFamilyTriplets)) overrides[type] = DynamicDataLoader.dataTypeFamilyTriplets[type][kind];
+
+      return overrides;
+    };
+
+    DynamicDataLoader.dataTypeMinDataType = {
+      [DataEstimatedSustainableDistance.type]: DataEstimatedSustainableDistanceMin.type,
+      [DataEstimatedSustainableDistanceMiles.type]: DataEstimatedSustainableDistanceMinMiles.type,
+      ...summaryTypeMap(altitudeAndHeartRate, minimum),
+
+      ...summaryTypeMap(measurementTriplets, minimum),
+
+      ...summaryTypeMap(qualityTriplets, minimum),
+      ...familyOverrides('min')
+    };
+
+    DynamicDataLoader.dataTypeMaxDataType = {
+      ...summaryTypeMap(altitudeAndHeartRate, maximum),
+      [DataDepth.type]: DataDepthMax.type,
+      [DataDepthFeet.type]: DataDepthMaxFeet.type,
+      [DataDiveAscentRate.type]: DataDiveAscentRateMax.type,
+      [DataDiveAscentRateFeetPerSecond.type]: DataDiveAscentRateMaxFeetPerSecond.type,
+      [DIVE_DESCENT_RATE_BASE_TYPE]: DataDiveDescentRateMax.type,
+      [DIVE_DESCENT_RATE_FEET_PER_SECOND_BASE_TYPE]: DataDiveDescentRateMaxFeetPerSecond.type,
+
+      ...summaryTypeMap(measurementTriplets, maximum),
+
+      ...summaryTypeMap(qualityTriplets, maximum),
+      ...familyOverrides('max')
+    };
+
+    DynamicDataLoader.dataTypeAvgDataType = {
+      ...summaryTypeMap(altitudeAndHeartRate, average),
+      [DataDepth.type]: DataDepthAvg.type,
+      [DataDepthFeet.type]: DataDepthAvgFeet.type,
+      [DataDiveAscentRate.type]: DataDiveAscentRateAvg.type,
+      [DataDiveAscentRateFeetPerSecond.type]: DataDiveAscentRateAvgFeetPerSecond.type,
+      [DIVE_DESCENT_RATE_BASE_TYPE]: DataDiveDescentRateAvg.type,
+      [DIVE_DESCENT_RATE_FEET_PER_SECOND_BASE_TYPE]: DataDiveDescentRateAvgFeetPerSecond.type,
+      [DataPressureSAC.type]: DataPressureSACAvg.type,
+      [DataVolumeSAC.type]: DataVolumeSACAvg.type,
+      [DataRMV.type]: DataRMVAvg.type,
+
+      ...summaryTypeMap(measurementTriplets, average),
+
+      [DataFlow.type]: DataAvgFlow.type,
+      [DataGrit.type]: DataAvgGrit.type,
+      ...summaryTypeMap(qualityTriplets, average),
+      ...familyOverrides('avg')
+    };
+  }
 
   static allUnitDerivedDataTypes = Array.from(
     new Set(

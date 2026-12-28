@@ -29,7 +29,7 @@ import { DataWeight } from '../../data/data.weight';
 import { isGeneratedStat, removeGeneratedStat } from '../../stats/generated-stat-ownership';
 import { addExact, exactDecimal } from '../../streams/recording-clock';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { combineIntegrals, durationEstimate, sameIntegral, type Integral } from './aggregation-integrals';
+import { combineIntegrals, durationEstimate, sameIntegral, sumEventScalars, type Integral } from './aggregation-integrals';
 import { normalizeIntervals, type RollingNormalization, type RollingWindow } from './normalized-intervals';
 import { powerIntervals, type PowerIntervals } from './power-intervals';
 import { hasNativeRecording } from '../../streams/stream-views';
@@ -489,10 +489,9 @@ function aggregatePowerZoneDurations(legs: readonly GroupedPowerLeg[], totalSupp
     else if (!contributions.length) reason = 'missing-support';
     else if (hasUncertainTotal(totalSupport, activity => eligible.has(activity) ? nonnegativeStat(activity, type) : undefined)) reason = 'unresolved-overlap';
     else {
-      const exact = contributions.reduce((sum, duration) => addExact(sum, exactDecimal(duration)), exactDecimal(0));
-      const seconds = Number(`${exact.coefficient}e${-exact.scale}`);
+      const seconds = sumEventScalars(contributions, duration => duration);
 
-      if (Number.isFinite(seconds)) value = seconds;
+      if (seconds !== undefined && Number.isFinite(seconds)) value = seconds;
     }
 
     inspection?.field(type, value ?? null, ['sum'], null, contributions?.length ?? null, null, reason ? [reason] : undefined);

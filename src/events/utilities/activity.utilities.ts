@@ -24,6 +24,7 @@ import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } fro
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import type { EventAggregationInspection, EventAggregationReason } from './event-aggregation-inspection';
+import { sumEventScalars } from './aggregation-integrals';
 import { completeNonnegativeTotal, eventClockSummary, eventMovementTiming, hasUncertainTotal, heldEventMovementTotal, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
 import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence, positiveDistanceContribution, reconcileEventDistance } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeLapMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
@@ -1395,7 +1396,11 @@ export class ActivityUtilities {
         const eligible = totalSupport ? new Set(legs) : undefined;
 
         if (hasUncertainTotal(totalSupport, activity => eligible?.has(activity) ? activity.getStat<number>(type)?.getValue() : undefined)) reason = 'unresolved-overlap';
-        else value = legs.reduce((sum, activity) => {
+        else value = sumEventScalars(legs, activity => {
+          const stat = activity.getStat<number>(type);
+
+          return stat ? stat.getValue() : null;
+        }) ?? legs.reduce((sum, activity) => {
           const stat = activity.getStat<number>(type);
 
           return stat ? sum + stat.getValue() : sum;
@@ -2567,7 +2572,7 @@ export class ActivityUtilities {
       DataSpeedZoneFourDuration.type,
       DataSpeedZoneFiveDuration.type
     ].reduce((statsArray: DataInterface[], zone) => {
-      const zoneDuration = scopedPower?.has(zone) ? scopedPower.get(zone) : statClassInstances.reduce((duration: number | null, statClassInstance) => {
+      const legacySum = () => statClassInstances.reduce((duration: number | null, statClassInstance) => {
         const durationStat = statClassInstance.getStat<number>(zone);
 
         if (durationStat) {
@@ -2577,6 +2582,24 @@ export class ActivityUtilities {
 
         return duration;
       }, null);
+
+      let zoneDuration: number | null | undefined;
+
+      if (scopedPower?.has(zone)) zoneDuration = scopedPower.get(zone);
+      else if (scopedPower) {
+        let present = false;
+
+        const exact = sumEventScalars(statClassInstances, statClassInstance => {
+          const durationStat = statClassInstance.getStat<number>(zone);
+
+          if (!durationStat) return null;
+          present = true;
+
+          return durationStat.getValue();
+        });
+
+        zoneDuration = exact === undefined ? legacySum() : present ? exact : null;
+      } else zoneDuration = legacySum();
 
       if (isNumber(zoneDuration) && (scopedPower?.has(zone) || !hasUncertainTotal(totalSupport, activity => activity.getStat<number>(zone)?.getValue())))
         statsArray.push(DynamicDataLoader.getDataInstanceFromDataType(zone, zoneDuration));

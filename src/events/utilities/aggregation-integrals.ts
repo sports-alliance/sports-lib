@@ -35,6 +35,26 @@ function sameDecimal(left: ExactDecimal, right: ExactDecimal): boolean {
 
 export { decimalNumber } from '../../streams/recording-clock';
 
+/** Sum finite scalar event contributions in their represented decimal units.
+ * Safe integer totals take the ordinary path. Only an actually fractional or
+ * overflowing integer sum needs the shared exact decimal terms. */
+export function sumEventScalars<T>(items: readonly T[], read: (item: T) => number | null): number | undefined {
+  let integer = 0, exact: ExactDecimal | undefined;
+
+  for (const item of items) {
+    const value = read(item);
+
+    if (value === null) continue;
+
+    if (!Number.isFinite(value)) return;
+
+    if (!exact && Number.isSafeInteger(value) && Number.isSafeInteger(integer + value)) integer += value;
+    else exact = addExact(exact ?? exactDecimal(integer), exactDecimal(value));
+  }
+
+  return exact ? decimalNumber(exact) : integer;
+}
+
 /** A decimal witness is necessary only when a numerical projection loses a represented term. */
 export function integralFromExact(numerator: ExactDecimal, denominator: ExactDecimal): Integral | null {
   const value = decimalNumber(numerator), weight = decimalNumber(denominator);

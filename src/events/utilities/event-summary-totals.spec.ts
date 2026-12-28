@@ -866,3 +866,43 @@ it('withholds generated distance when a held stop moves the same active duration
   EventUtilities.reGenerateStatsForEvent(event);
   expect(event.getDistance()?.getValue()).toBe(3);
 });
+
+it.each([[10.1, 20.3, 70.1, 100.5], [.1, .2, .3, .6]])('sums finite event totals in represented decimal units under every ordering (%s, %s, %s)', (first, second, third, expected) => {
+  const values = [first, second, third];
+  const clocks = [DataDuration, DataTimerTime, DataMovingTime, DataElapsedTime];
+
+  const activities = values.map((value, index) => {
+    const start = index * 100000;
+    const activity = leg(start, start + value * 1000, totals.map(() => value), ActivityTypes.Cycling, value);
+    activity.addStat(new DataMovingTime(value));
+    activity.addStat(new DataElapsedTime(value));
+
+    return activity;
+  });
+
+  const fields = [...totals, ...clocks];
+  const before = activities.map(activity => activity.toJSON());
+
+  for (const order of [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]]) {
+    const ordered = order.map(index => activities[index]);
+    const event = new Event('Synthetic', new Date(0), new Date(300000), FileType.FIT);
+    event.addActivities(ordered);
+    const direct = ActivityUtilities.getSummaryStatsForActivities(ordered);
+    const generic = ActivityUtilities.getIntensityZonesStatsAggregated(ordered);
+
+    for (const Field of fields) expect(direct.find(stat => stat.getType() === Field.type)?.getValue()).toBe(expected);
+    expect(generic.find(stat => stat.getType() === DataHeartRateZoneThreeDuration.type)?.getValue()).toBe(order.reduce((total, index) => total + values[index], 0));
+
+    for (const candidate of [event, EventImporterJSON.getEventFromJSON(event.toJSON(), selection)]) {
+      EventUtilities.reGenerateStatsForEvent(candidate);
+
+      for (const Field of fields) expect(candidate.getStat(Field.type)?.getValue()).toBe(expected);
+      expect(candidate.getStat(DataEnergy.type)?.getDisplayValue()).toBe(Math.round(expected));
+      candidate.addStat(new DataEnergy(0));
+      EventUtilities.reGenerateStatsForEvent(candidate);
+      expect(candidate.getStat(DataEnergy.type)?.getValue()).toBe(0);
+    }
+  }
+
+  expect(activities.map(activity => activity.toJSON())).toEqual(before);
+});

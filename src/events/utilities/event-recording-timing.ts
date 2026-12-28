@@ -18,7 +18,7 @@ import { DataPause } from '../../data/data.pause';
 import { DataTimerTime } from '../../data/data.timer-time';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { addExact, adjacentRecordingNumber, compareExactDecimals, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
-import { decimalNumber } from './aggregation-integrals';
+import { decimalNumber, sumEventScalars } from './aggregation-integrals';
 import { defaultTimerSeconds, elapsedDateStatTypes, generatedActivityPause, hasResolvedTimingReconstruction, timingReconstructionToJSON } from './tss/scoring-duration';
 import { fileActiveDuration } from './tss/tss-evaluation';
 import { partitionWindowIndices } from './native-measurement-support';
@@ -487,9 +487,9 @@ export function hasUncertainTotal(support: EventTotalSupport | undefined, value:
 
 export function completeNonnegativeTotal(values: readonly unknown[]): number | undefined {
   if (!values.length || !values.every((value): value is number => Number.isFinite(value) && Number(value) >= 0)) return undefined;
-  const total = values.reduce((sum, value) => sum + value, 0);
+  const total = sumEventScalars(values, value => value);
 
-  return Number.isFinite(total) ? total : undefined;
+  return total !== undefined && Number.isFinite(total) ? total : undefined;
 }
 
 /** Retain the established independent scalar totals for disjoint legs. For an

@@ -1414,3 +1414,46 @@ it.each([ActivityTypes.Running, ActivityTypes.Swimming])('keeps a supported pace
     expect(reopened.getStat(Pace.type)?.getValue()).toBe(expected);
   }
 });
+
+it.each([ActivityTypes.Cycling, ActivityTypes.Running])('prepares unavailable general speed evidence only for an applicable pace scope (%s)', sport => {
+  const measured = (type: ActivityTypes, start: number) => {
+    const activity = new Activity(new Date(start), new Date(start + 4000), type, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(4));
+    activity.addStream(Stream.fromSamples('Speed', [{ time: 0, value: 4, evidence: { interval: { direction: 'starting', durationMs: 4000 } } }]));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const event = EventImporterJSON.getEventFromJSON(eventFor([measured(ActivityTypes.Cycling, 20000), measured(ActivityTypes.Cycling, 20000)]).toJSON(), selection);
+  const originals = [measured(sport, 0), measured(sport, 0), measured(sport, 5000), measured(sport, 5000)];
+  event.addActivities(originals);
+  const pending = measured(ActivityTypes.Cycling, 30000);
+  event.addActivity(pending);
+  pending.endDate = new Date(33000);
+
+  const reads = originals.map(activity => {
+    const stream = activity.getStream('Speed');
+
+    if (!isNativeStream(stream)) throw new Error('Expected native speed');
+
+    return jest.spyOn(stream, 'getSamples');
+  });
+
+  try {
+    for (const calculate of [() => EventUtilities.reGenerateStatsForEvent(event), () => ActivityUtilities.getSummaryStatsForActivities(event.getActivities())]) {
+      calculate();
+      const count = reads.reduce((sum, read) => sum + read.mock.calls.length, 0);
+
+      if (sport === ActivityTypes.Cycling) expect(count).toBe(0);
+      else expect(count).toBeGreaterThan(0);
+
+      for (const read of reads) read.mockClear();
+    }
+
+    expect(event.getStat(DataSpeedAvg.type)).toBeUndefined();
+    expect(event.getStat(DataPaceAvg.type)?.getValue()).toBe(sport === ActivityTypes.Running ? 250 : undefined);
+  } finally {
+    for (const read of reads) read.mockRestore();
+  }
+});

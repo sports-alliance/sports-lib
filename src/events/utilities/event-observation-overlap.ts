@@ -7,6 +7,7 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { combineIntegrals, copyEventExactIntegral, exactTerms, requireRetainableIntervalTerms, sameIntegral, type Integral } from './aggregation-integrals';
+import type { EventAggregationInspection } from './event-aggregation-inspection';
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { groupOverlappingLegs, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
 
@@ -19,6 +20,7 @@ export interface MeasurementOverlapPlacement {
   reportedWindows?: ReadonlyMap<ActivityInterface, readonly RecordingWindow[]>;
   priorReported?: EventTotalSupport['priorReported'];
   unplaced?: ReadonlySet<ActivityInterface>;
+  inspection?: EventAggregationInspection;
 }
 
 /** Reported contributions on a held Date edit use both possible windows. */
@@ -294,7 +296,7 @@ export function reconcileObservationContributions<T extends { activity: Activity
   for (const component of components) {
     const terms = resolveComponent?.(component);
 
-    const reconciled = terms === undefined ? reconcileObservationComponent(component) : terms;
+    const reconciled = terms === undefined ? reconcileObservationComponent(component, placement?.inspection?.overlap) : terms;
 
     if (!reconciled) return null;
 
@@ -307,24 +309,33 @@ export function reconcileObservationContributions<T extends { activity: Activity
 }
 
 /** Apply the same validated component result for a dependent summary. */
-export function reconcileObservationComponent(component: EventObservationComponent): Integral[] | null {
+export function reconcileObservationComponent(component: EventObservationComponent, inspect?: EventAggregationInspection['overlap']): Integral[] | null {
   const { weighting } = component;
-  let integral: Integral | null | undefined, independent: boolean;
+  let integral: Integral | null | undefined, independent: boolean, repeated = false;
 
   if (weighting) {
     const resolution = reconcileIntervals(component), saved = component.proof?.result;
     const resolved = weighting === 'increment-total' && resolution.result !== undefined;
     integral = resolution.result === null || resolved ? resolution.result : component.members.some(member => !member.intervals) && saved !== undefined ? saved : resolution.result;
     independent = weighting !== 'increment-total' && resolution.result !== undefined && !resolution.duplicate;
+    repeated = resolution.duplicate;
   } else {
     const resolution = reconcile(component), live = resolution.result, saved = component.proof?.result;
     integral = live === undefined || live && saved && agreesWithMaximum(resolution, saved) !== false ? saved : live;
     independent = integral?.denominator === component.members.reduce((total, member) => total + member.integral.denominator, 0);
+    repeated = !!integral && !independent;
   }
 
-  if (!integral) return null;
+  if (!integral) {
+    inspect?.(component, integral === null ? 'conflict' : 'unresolved', null);
 
-  return independent ? component.members.map(member => member.integral) : [integral];
+    return null;
+  }
+
+  const terms = independent ? component.members.map(member => member.integral) : [integral];
+  inspect?.(component, 'resolved', terms, repeated);
+
+  return terms;
 }
 
 export function hasRetainedObservationOverlaps(event: EventInterface): boolean {

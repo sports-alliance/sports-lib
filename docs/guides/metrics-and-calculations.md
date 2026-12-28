@@ -1492,6 +1492,35 @@ const path = diagnostic.geography?.coordinates;
 const unresolved = diagnostic.geography?.suspectedJumps;
 ```
 
+#### Event aggregation diagnostics
+
+Request `getCalculationDiagnostics(event, { aggregation: true })` to explain the current aggregation of eligible
+measurement fields and timing or movement totals. The result remains version 1 and is a detached, deeply read-only
+snapshot. The default call returns only the version. Event membership is inspected on a chronological copy, without
+regenerating statistics, changing child calculations or sorting the original membership. Implementations without a
+non-mutating membership snapshot report unavailable aggregation diagnostics.
+
+Each field distinguishes its saved value and authority (`reported`, `generated` or `absent`) from the calculation
+that current child evidence can establish. An independently supplied event value, including zero, governs `value`.
+`disagreement` is known only when an independently supplied value can be compared with an established calculation.
+`weightings` and `weightingCounts` describe the actual eligible measurement integrals, sample counts, active-timer or
+elapsed-duration estimates, or rolling-window and arithmetic power contributions. A mixed normalized-power estimate
+uses one value per distinct eligible effort; its denominator counts contributors rather than rolling windows.
+The numerator and denominator describe the eligible unrounded calculation terms where applicable, with their
+explicit denominator unit. A pace field names the underlying speed in `supportField`. A single-activity event
+can copy its eligible summary directly without a new event weighting.
+
+The `overlap` counts distinguish reconciled repetitions, conflicts, unresolved support and validated retained
+components after selection. Missing or pending evidence and incompatible contributors are identified in `reasons`;
+uncertain means remain unavailable as `null`. A retained source can still establish a measurement denominator
+when its original samples are omitted. Intersecting dates alone establish neither a repetition nor a contradiction.
+No raw readings, contributor identifiers or private calibration values are returned.
+
+```ts
+const diagnostic = getCalculationDiagnostics(event, { aggregation: true });
+const heartRate = diagnostic.aggregation?.fields.find(field => field.field === DataHeartRateAvg.type);
+```
+
 #### Sport consistency diagnostics
 
 Import `getCalculationDiagnostics` from the package root to inspect optional, experimental sport consistency evidence.

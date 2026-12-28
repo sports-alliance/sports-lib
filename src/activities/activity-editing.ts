@@ -549,8 +549,8 @@ export function hasStaleCalculations(activity: ActivityInterface): boolean {
     activity.getLaps().some(lap => pendingLapRecordingBounds(activity, lap) !== undefined);
 }
 
-export function hasStaleEventCalculations(event: EventInterface): boolean {
-  return !!eventStale.get(event) || event.getActivities().some(hasStaleCalculations);
+export function hasStaleEventCalculations(event: EventInterface, activities?: readonly ActivityInterface[]): boolean {
+  return !!eventStale.get(event) || (activities ?? event.getActivities()).some(hasStaleCalculations);
 }
 
 /** Keep the actual source of a generated complementary percentage pair. */

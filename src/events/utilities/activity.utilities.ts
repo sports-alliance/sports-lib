@@ -23,6 +23,7 @@ import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } fro
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
 import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
+import type { EventAggregationInspection, EventAggregationReason } from './event-aggregation-inspection';
 import { completeNonnegativeTotal, eventClockSummary, eventMovementTiming, hasUncertainTotal, heldEventMovementTotal, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
 import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence, reconcileEventDistance } from './measurement-aggregation';
 import { hydrateSummaryOnlySpeed, nativeLapMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
@@ -356,7 +357,7 @@ interface ScoringInspection {
 }
 
 // Assigned once when ActivityUtilities is initialized. Event context is passed directly by each call.
-let summarizeEvent: (event: EventInterface) => DataInterface[];
+let summarizeEvent: (event: EventInterface, activities?: ActivityInterface[], inspection?: EventAggregationInspection) => DataInterface[];
 
 let inspectScore: (activity: ActivityInterface, prepared?: ScoringDiagnosticPreparation) => {
   evaluations: TrainingStressScoreEvaluations;
@@ -368,7 +369,7 @@ let inspectScore: (activity: ActivityInterface, prepared?: ScoringDiagnosticPrep
 
 export class ActivityUtilities {
   static {
-    summarizeEvent = event => ActivityUtilities.summarizeActivities(event.getActivities(), event);
+    summarizeEvent = (event, activities, inspection) => ActivityUtilities.summarizeActivities(activities ?? event.getActivities(), event, inspection);
     inspectScore = (activity, prepared) => ActivityUtilities.inspectTrainingStressScore(activity, prepared);
   }
 
@@ -1267,7 +1268,7 @@ export class ActivityUtilities {
     return ActivityUtilities.summarizeActivities.call(this, activities);
   }
 
-  private static summarizeActivities(activities: ActivityInterface[], event?: EventInterface): DataInterface[] {
+  private static summarizeActivities(activities: ActivityInterface[], event?: EventInterface, inspection?: EventAggregationInspection): DataInterface[] {
     const stats: DataInterface[] = [];
     const childSummaries = new Map(activities.map(activity => [activity, activitySummaryStats(activity, activity.type)]));
     const pending = new Map<ActivityInterface, ReturnType<typeof pendingAggregationSupport>>();
@@ -1350,27 +1351,46 @@ export class ActivityUtilities {
     if (clocks.pause !== undefined) stats.push(new DataPause(clocks.pause));
 
     const measurementPlacement = { groups: overlappingEventLegs(activities, true), reportedWindows: totalSupport?.reportedWindows, priorReported: totalSupport?.priorReported,
-      unplaced: totalSupport?.unplaced.length ? new Set(totalSupport.unplaced.map(index => activities[index])) : undefined };
+      unplaced: totalSupport?.unplaced.length ? new Set(totalSupport.unplaced.map(index => activities[index])) : undefined, ...(inspection && { inspection }) };
 
     // A missing leg distance cannot establish a total for the whole event.
     let distance = completeNonnegativeTotal(activities.map(activity =>
       heldEventMovementTotal(activity, DataDistance.type, readPending) ? undefined : activity.getDistance()?.getValue()));
 
-    if (distance !== undefined && hasUncertainTotal(totalSupport, activity => activity.getDistance()?.getValue())) distance = reconcileEventDistance(activities, event, measurementPlacement);
+    const reconcileDistance = distance !== undefined && hasUncertainTotal(totalSupport, activity => activity.getDistance()?.getValue());
+
+    if (reconcileDistance) distance = reconcileEventDistance(activities, event, measurementPlacement);
 
     if (distance !== undefined) stats.push(new DataDistance(distance));
 
+    if (inspection) {
+      const available = activities.filter(activity => !heldEventMovementTotal(activity, DataDistance.type, readPending) && Number.isFinite(activity.getDistance()?.getValue())).length;
+      inspection.field(DataDistance.type, distance ?? null, [reconcileDistance ? 'increment-total' : 'sum'], null, available, activities.length - available,
+        available < activities.length ? ['missing-support'] : undefined);
+
+      for (const [type, value] of [[DataDuration.type, clocks.duration], [DataTimerTime.type, clocks.timer], [DataElapsedTime.type, clocks.elapsed], [DataPause.type, clocks.pause], [DataMovingTime.type, clocks.moving]] as const) {
+        inspection.field(type, value ?? null, ['clock-total'], null, value === undefined ? null : activities.length, value === undefined ? null : 0);
+      }
+    }
+
     const sumReported = (legs: readonly ActivityInterface[], type: string) => {
-      if (legs.some(activity => heldEventMovementTotal(activity, type, readPending))) return;
-      const eligible = totalSupport ? new Set(legs) : undefined;
+      let reason: EventAggregationReason | undefined, value: number | undefined;
 
-      if (hasUncertainTotal(totalSupport, activity => eligible?.has(activity) ? activity.getStat<number>(type)?.getValue() : undefined)) return;
+      if (legs.some(activity => heldEventMovementTotal(activity, type, readPending))) reason = 'pending-support';
+      else {
+        const eligible = totalSupport ? new Set(legs) : undefined;
 
-      return legs.reduce((sum, activity) => {
-        const stat = activity.getStat<number>(type);
+        if (hasUncertainTotal(totalSupport, activity => eligible?.has(activity) ? activity.getStat<number>(type)?.getValue() : undefined)) reason = 'unresolved-overlap';
+        else value = legs.reduce((sum, activity) => {
+          const stat = activity.getStat<number>(type);
 
-        return stat ? sum + stat.getValue() : sum;
-      }, 0);
+          return stat ? sum + stat.getValue() : sum;
+        }, 0);
+      }
+
+      if (inspection) inspection.field(type, value ?? null, ['sum'], null, legs.filter(activity => !!activity.getStat(type)).length, null, reason ? [reason] : undefined);
+
+      return value;
     };
 
     if (terrainSummaryActivities.length) for (const Stat of [DataAscent, DataDescent]) {
@@ -1402,7 +1422,7 @@ export class ActivityUtilities {
 
     stats.push(...aggregateEventEnvironment(activities, event, measurementPlacement));
     stats.push(...aggregateEventObservations(activities, childSummaries, event, measurementPlacement));
-    stats.push(...aggregateEventRatings(activities));
+    stats.push(...aggregateEventRatings(activities, inspection ? measurementPlacement : undefined));
 
     const averageGrade = aggregateEventGrade(terrainSummaryActivities, childSummaries, event, measurementPlacement);
 
@@ -1411,6 +1431,18 @@ export class ActivityUtilities {
     const averageAltitude = aggregateEventAltitude(terrainSummaryActivities, childSummaries, event, measurementPlacement);
 
     if (averageAltitude !== null) stats.push(new DataAltitudeAvg(averageAltitude));
+
+    if (inspection) {
+      if (clocks.moving !== undefined) stats.push(new DataMovingTime(clocks.moving));
+
+      for (const [type, value] of [[DataPowerMin.type, power.minimum], [DataPowerMax.type, power.maximum]] as const) {
+        inspection.field(type, value, ['extremum'], null, null, null);
+      }
+
+      for (const [type, value] of power.zones) inspection.field(type, value ?? null, ['sum'], null, null, null);
+
+      return stats;
+    }
 
     // Max VO2 Max
     let maxVO2Max = 0;
@@ -3813,6 +3845,11 @@ export class ActivityUtilities {
 /** Event regeneration resolves retained observation evidence in its own event. */
 export function getEventSummaryStats(event: EventInterface): DataInterface[] {
   return summarizeEvent(event);
+}
+
+/** Internal inspection of the same event summary decisions, without publication. */
+export function inspectEventSummary(event: EventInterface, activities: ActivityInterface[], inspection: EventAggregationInspection): DataInterface[] {
+  return summarizeEvent(event, activities, inspection);
 }
 
 /** Internal read-only policy inspection used only by optional diagnostics. */

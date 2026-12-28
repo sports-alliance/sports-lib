@@ -1,3 +1,5 @@
+import type { EventInterface } from '../event.interface';
+import { eventAggregationDiagnostics, type EventAggregationDiagnostics } from './event-aggregation-diagnostics';
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments } from '../../activities/active-recording-timeline';
 import { confirmedPaceExclusions } from '../../activities/activity-calculation-evidence';
@@ -35,6 +37,8 @@ import { supportsRunningPaceTrainingStressScore } from './tss/tss-eligibility';
 import type { TrainingStressScoreReason } from './tss/tss-evaluation';
 import { activityTimingDiagnostics, diagnosticPaceRolling, type ActivityTimingDiagnostics, type DiagnosticRollingTiming } from './activity-timing-diagnostics';
 import { activityScoringDiagnostics, type ActivityScoringDiagnostics, type ScoringDiagnosticPreparation } from './activity-scoring-diagnostics';
+
+export type { EventAggregationDiagnostics, EventAggregationFieldDiagnostics, EventAggregationOverlapDiagnostics, EventAggregationAuthority, EventAggregationMethod, EventAggregationWeighting, EventAggregationReason } from './event-aggregation-diagnostics';
 
 export type { ActivityGeographicDiagnostics, CoordinateComponentDiagnostics, CoordinateQualityDiagnostics, GeographicCounterDiagnostics, GeographicJumpDiagnostic, GeographicMovementDiagnostics, GeographicSpeedDiagnostics, GeographicSourceDiagnostics, GeographicRepeatDiagnostics, GeographicEvidenceRange, GeographicRangeStatistics } from './activity-geographic-diagnostics';
 
@@ -136,6 +140,16 @@ export interface CalculationDiagnostics {
   readonly geography?: ActivityGeographicDiagnostics;
   /** Present only when requested. An empty candidate list means no qualifying interval was found in the available evidence. */
   sportConsistency?: { settings: SportConsistencySettings; candidates: SportConsistencyCandidate[] };
+}
+
+export interface EventCalculationDiagnosticsOptions {
+  /** Inspect current combined field evidence without regenerating the event. */
+  aggregation?: boolean;
+}
+
+export interface EventCalculationDiagnostics {
+  readonly version: 1;
+  readonly aggregation?: EventAggregationDiagnostics;
 }
 
 function duration(range: RecordingWindow): number {
@@ -249,7 +263,7 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
 }
 
 /**
- * Inspect optional experimental calculation diagnostics on the native activity clock.
+ * Inspect optional calculation diagnostics on the native activity clock or an event aggregate.
  * The result never changes instructions, sport, measurements, summaries, or score caches.
  * A candidate's hypothetical pace uses the same rolling coverage rule as normal scoring.
  * @param activity Activity whose available recordings are inspected.
@@ -258,7 +272,11 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
  * @throws RangeError for invalid sport consistency settings.
  * @category Analytics
  */
-export function getCalculationDiagnostics(activity: ActivityInterface, options: CalculationDiagnosticsOptions = {}): CalculationDiagnostics {
+export function getCalculationDiagnostics(activity: ActivityInterface, options?: CalculationDiagnosticsOptions): CalculationDiagnostics;
+export function getCalculationDiagnostics(event: EventInterface, options?: EventCalculationDiagnosticsOptions): EventCalculationDiagnostics;
+export function getCalculationDiagnostics(target: ActivityInterface | EventInterface, options: CalculationDiagnosticsOptions & EventCalculationDiagnosticsOptions = {}): CalculationDiagnostics | EventCalculationDiagnostics {
+  if ('getActivities' in target) return options.aggregation ? freezeSnapshot({ version: 1, aggregation: eventAggregationDiagnostics(target) }) : { version: 1 };
+  const activity = target;
   const timings = options.sportConsistency && (options.timing || options.scoring || options.geography) ? new Map<string, NativeMeasurementTiming>() : undefined;
   let paceRolling: DiagnosticRollingTiming | undefined;
   const observeRolling: ObservePaceRolling | undefined = options.timing && timings ? (rolling, coverage) => { paceRolling = diagnosticPaceRolling(rolling, coverage); } : undefined;

@@ -1,0 +1,195 @@
+import { Activity } from '../../activities/activity';
+import type { ActivityInterface } from '../../activities/activity.interface';
+import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
+import { ActivityTypes } from '../../activities/activity.types';
+import { Creator } from '../../creators/creator';
+import { DataDuration } from '../../data/data.duration';
+import { DataTimerTime } from '../../data/data.timer-time';
+import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
+import { DataPowerNormalized } from '../../data/data.power-normalized';
+import { DataSpeedAvg } from '../../data/data.speed-avg';
+import { DataPaceAvg } from '../../data/data.pace-avg';
+import { Stream } from '../../streams/stream';
+import { generatedStatOwnership } from '../../stats/generated-stat-ownership';
+import { Event } from '../event';
+import { EventInterface } from '../event.interface';
+import { FileType } from '../adapters/file-type.enum';
+import { EventImporterJSON } from '../adapters/importers/json/importer.json';
+import { EventUtilities } from './event.utilities';
+import { getCalculationDiagnostics } from './activity-calculation-diagnostics';
+import { trainingStressScoreEvaluations } from './tss/tss-evaluation';
+
+const selected = new ActivityParsingOptions({ generateUnitStreams: false, streams: { includeTypes: ['Distance'] } });
+
+function leg(start: number, duration: number, sport = ActivityTypes.Running) {
+  const activity = new Activity(new Date(start), new Date(start + duration), sport, new Creator('Synthetic'), new ActivityParsingOptions({ generateUnitStreams: false }));
+  activity.addStat(new DataDuration(duration / 1000));
+  activity.addStat(new DataTimerTime(duration / 1000));
+
+  return activity;
+}
+
+function eventFor(activities: ActivityInterface[]) {
+  const event = new Event('Synthetic', new Date(0), new Date(activities[activities.length - 1]?.endDate ?? 0), FileType.FIT);
+  event.addActivities(activities);
+
+  return event;
+}
+
+function inspect(event: EventInterface, field: string) {
+  const result = getCalculationDiagnostics(event, { aggregation: true }).aggregation;
+  const entry = result?.fields.find(item => item.field === field);
+
+  if (!entry) throw new Error(`Missing diagnostic for ${field}`);
+
+  return entry;
+}
+
+it('separates uncertain reports, disjoint estimates, and independent event authority including zero', () => {
+  const first = leg(0, 1800000), second = leg(900000, 1800000);
+  first.addStat(new DataHeartRateAvg(120));
+  second.addStat(new DataHeartRateAvg(150));
+  const event = eventFor([first, second]);
+
+  expect(getCalculationDiagnostics(event)).toEqual({ version: 1 });
+  expect(inspect(event, DataHeartRateAvg.type)).toMatchObject({ authority: 'absent', calculatedValue: null, value: null, numerator: null, denominator: null,
+    eligibleContributors: 2, overlap: { unresolvedComponents: 1, conflictingComponents: 0 }, reasons: ['unresolved-overlap'] });
+  event.addStat(new DataHeartRateAvg(0));
+  expect(inspect(event, DataHeartRateAvg.type)).toMatchObject({ authority: 'reported', savedValue: 0, value: 0, calculatedValue: null, disagreement: null });
+  second.startDate = new Date(1800000);
+  second.endDate = new Date(3600000);
+  second.recalculate();
+  expect(inspect(event, DataHeartRateAvg.type)).toMatchObject({ authority: 'reported', savedValue: 0, value: 0, calculatedValue: 135, disagreement: true,
+    method: 'active-timer-estimate', denominator: 3600000, denominatorUnit: 'milliseconds' });
+});
+
+it.each([false, true])('uses actual shared heart-rate support for two 30-minute averages (conflict %s)', conflict => {
+  const first = leg(0, 1800000), second = leg(900000, 1800000);
+  first.addStream(Stream.fromSamples('Heart Rate', Array.from({ length: 1801 }, (_, index) => ({ time: index * 1000, value: index < 900 ? 90 : 150 }))));
+  second.addStream(Stream.fromSamples('Heart Rate', Array.from({ length: 1801 }, (_, index) => ({ time: index * 1000, value: conflict ? index < 900 ? 155 : 145 : 150 }))));
+  first.recalculate();
+  second.recalculate();
+  expect([first.getStat(DataHeartRateAvg.type)?.getValue(), second.getStat(DataHeartRateAvg.type)?.getValue()]).toEqual([120, 150]);
+  const event = eventFor([second, first]);
+
+  EventUtilities.reGenerateStatsForEvent(event);
+  const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+  for (const candidate of [event, narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selected)]) {
+    const before = candidate.toJSON(), field = inspect(candidate, DataHeartRateAvg.type);
+
+    expect(field.calculatedValue).toBe(conflict ? null : 130);
+    expect(field.denominator).toBe(conflict ? null : 2700000);
+    expect(field.overlap.conflictingComponents).toBe(conflict ? 1 : 0);
+    expect(candidate.toJSON()).toEqual(before);
+  }
+});
+
+it('distinguishes elapsed estimates and independently retained measured evidence with missing interval locations', () => {
+  const measured = leg(0, 4000);
+  measured.addStream(Stream.fromSamples('Speed', [{ time: 0, value: 2, evidence: { interval: { direction: 'starting', durationMs: 4000 } } }]));
+  measured.recalculate();
+  const reported = leg(4000, 2000);
+  reported.removeStat(DataTimerTime.type);
+  reported.addStat(new DataSpeedAvg(6));
+  const event = eventFor([measured, reported]);
+  const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+  const field = inspect(narrowed, DataSpeedAvg.type);
+
+  expect(field).toMatchObject({ calculatedValue: 10 / 3, method: 'mixed-duration-weighted', denominator: 6000, weightingCounts: [
+    { weighting: 'measurement-integral', contributors: 1 }, { weighting: 'elapsed-duration-estimate', contributors: 1 }] });
+  expect(field.reasons).toContain('detached-evidence');
+  const omittedBeforeAttachment = EventImporterJSON.getActivityFromJSON(measured.toJSON(), selected), overlapping = leg(0, 4000);
+  overlapping.addStat(new DataSpeedAvg(2));
+  const unknown = eventFor([omittedBeforeAttachment, overlapping]);
+
+  expect(inspect(unknown, DataSpeedAvg.type)).toMatchObject({ calculatedValue: null, overlap: { conflictingComponents: 0, unresolvedComponents: 1 } });
+});
+
+it('reports pending child edits and exact rollback without changing the saved event', () => {
+  const first = leg(0, 4000), second = leg(4000, 4000);
+  first.addStream(Stream.fromSamples('Speed', [{ time: 0, value: 2, evidence: { interval: { direction: 'starting', durationMs: 4000 } } }]));
+  first.recalculate();
+  second.addStat(new DataSpeedAvg(6));
+  const event = eventFor([first, second]);
+
+  EventUtilities.reGenerateStatsForEvent(event);
+  const before = event.toJSON(), original = inspect(event, DataSpeedAvg.type);
+
+  expect(() => first.editAndRecalculate(() => {
+    first.endDate = new Date(5000);
+    const result = getCalculationDiagnostics(event, { aggregation: true }).aggregation;
+    const field = result?.fields.find(item => item.field === DataSpeedAvg.type);
+
+    expect(result?.stale).toBe(true);
+    expect(field).toMatchObject({ savedValue: 4, calculatedValue: null });
+    expect(field?.reasons).toContain('pending-support');
+    expect(event.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(event.toJSON()).toEqual(before);
+  expect(inspect(event, DataSpeedAvg.type)).toEqual(original);
+});
+
+it.each([false, true])('explains actual shared speed support and conflicting recordings (conflict %s)', conflict => {
+  const activities = [leg(0, 4000), leg(2000, 4000), leg(6000, 2000)];
+
+  for (const [index, activity] of activities.entries()) {
+    activity.addStream(Stream.fromSamples('Speed', [{ time: 0, value: index === 2 ? 6 : index === 1 && conflict ? 3 : 2,
+      evidence: { interval: { direction: 'starting', durationMs: +activity.endDate - +activity.startDate } } }]));
+    activity.recalculate();
+  }
+
+  const event = eventFor(activities);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), selected);
+
+  for (const candidate of [event, narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selected)]) {
+    const before = candidate.toJSON(), speed = inspect(candidate, DataSpeedAvg.type), pace = inspect(candidate, DataPaceAvg.type);
+
+    expect(speed.calculatedValue).toBe(conflict ? null : 3);
+    expect(pace.calculatedValue).toBe(conflict ? null : 1000 / 3);
+    expect(speed.denominator).toBe(conflict ? null : 8000);
+    expect(speed.numerator).toBe(conflict ? null : 24000);
+    expect(speed.overlap.conflictingComponents).toBe(conflict ? 1 : 0);
+    expect(speed.overlap.repeatedComponents).toBe(conflict ? 0 : 1);
+    expect(pace.supportField).toBe(DataSpeedAvg.type);
+    expect(Object.isFrozen(speed.overlap)).toBe(true);
+    expect(Object.isFrozen(speed.weightings)).toBe(true);
+    expect(candidate.toJSON()).toEqual(before);
+  }
+});
+
+it('distinguishes actual rolling windows from the mixed arithmetic estimate', () => {
+  const first = leg(0, 60000, ActivityTypes.Cycling), copy = leg(0, 60000, ActivityTypes.Cycling), third = leg(60000, 60000, ActivityTypes.Cycling);
+
+  for (const activity of [first, copy, third]) {
+    activity.addStream(Stream.fromSamples('Power', [{ time: 0, value: activity === third ? 300 : 100, evidence: { interval: { direction: 'starting', durationMs: 60000 } } }]));
+    activity.recalculate();
+  }
+
+  const event = eventFor([third, copy, first]);
+
+  expect(inspect(event, DataPowerNormalized.type)).toMatchObject({ method: 'rolling-window-fourth-power', denominator: 62, denominatorUnit: 'windows',
+    calculatedValue: Math.pow((100 ** 4 + 300 ** 4) / 2, .25) });
+  third.addStat(new DataPowerNormalized(300));
+  expect(inspect(event, DataPowerNormalized.type)).toMatchObject({ method: 'mixed-leg-mean', numerator: 400, denominator: 2, denominatorUnit: 'contributors', calculatedValue: 200 });
+});
+
+it('does not sort the event membership or publish calculations during a diagnostic read', () => {
+  const first = leg(0, 1000), second = leg(2000, 1000);
+  first.addStat(new DataSpeedAvg(2));
+  second.addStat(new DataSpeedAvg(4));
+  const event = eventFor([]);
+  const storage = event.getActivities();
+  event.addActivity(second);
+  event.addActivity(first);
+  const owner = generatedStatOwnership(event), cache = trainingStressScoreEvaluations.get(first);
+
+  expect(storage).toEqual([second, first]);
+  expect(inspect(event, DataSpeedAvg.type).calculatedValue).toBe(3);
+  expect(storage).toEqual([second, first]);
+  expect(event.getStat(DataSpeedAvg.type)).toBeUndefined();
+  expect(generatedStatOwnership(event)).toBe(owner);
+  expect(trainingStressScoreEvaluations.get(first)).toBe(cache);
+});

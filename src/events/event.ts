@@ -23,6 +23,9 @@ import { membershipSnapshot, EditJournal } from '../streams/recording-edits';
 import { eventObservationEvidenceToJSON } from './utilities/measurement-aggregation';
 import { adoptObservationOverlaps, hasRetainedObservationOverlaps } from './utilities/event-observation-overlap';
 
+/** @internal @hidden */
+export const eventActivitySnapshot = Symbol.for('@sports-alliance/sports-lib/event-activity-snapshot');
+
 export class Event extends DurationClassAbstract implements EventInterface {
   public name: string;
   public srcFileType: FileType;
@@ -108,6 +111,11 @@ export class Event extends DurationClassAbstract implements EventInterface {
   /** @internal @hidden */
   [membershipSnapshot](journal: EditJournal): void {
     journal.capture(this.activities);
+  }
+
+  /** @internal @hidden */
+  [eventActivitySnapshot](): ActivityInterface[] {
+    return this.activities.slice().sort((left, right) => +left.startDate - +right.startDate);
   }
 
   getActivities(): ActivityInterface[] {

@@ -59,7 +59,7 @@ interface MeanRecordingClock {
   endpoints: ReadonlySet<number>;
 }
 
-interface MeasurementFamily {
+export interface MeasurementFamily {
   mean: string;
   minimum?: string;
   maximum?: string;
@@ -225,7 +225,7 @@ function contribution(activity: ActivityInterface, policy: MeasurementFamily, fi
   return integral && estimate ? { integral, weighting: estimate.weighting } : null;
 }
 
-interface MeasurementSummary {
+export interface MeasurementSummary {
   mean: number | null;
   minimum: number | null;
   maximum: number | null;
@@ -235,7 +235,7 @@ interface WeightedMeasurement extends MeasurementInput {
   weighting: MeasurementContribution['weighting'];
 }
 
-interface MeasurementAccumulator {
+export interface MeasurementAccumulator {
   measured: WeightedMeasurement[];
   counted: MeasurementInput[];
   meanGroups: Set<string>;
@@ -244,6 +244,8 @@ interface MeasurementAccumulator {
   minimum: number;
   maximum: number;
   unresolved: boolean;
+  unresolvedCount?: number;
+  pendingCount?: number;
   unresolvedMinimum: boolean;
   unresolvedMaximum: boolean;
 }
@@ -286,7 +288,15 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
         else result.maximum = Math.max(result.maximum, max.value);
       }
 
-      if (item === null) result.unresolved = true;
+      if (item === null) {
+        result.unresolved = true;
+
+        if (placement?.inspection) {
+          result.unresolvedCount = (result.unresolvedCount ?? 0) + 1;
+
+          if (pending && avg?.generated) result.pendingCount = (result.pendingCount ?? 0) + 1;
+        }
+      }
       else if (item && item.integral.denominator > 0) {
         if (group !== undefined) result.meanGroups.add(group);
 
@@ -312,45 +322,58 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
 
   // General speed and a matching pace scope can have precisely the same
   // contributor list. Reuse its resolved terms instead of sweeping it again.
-  const reconciledIntervals: { items: readonly WeightedMeasurement[]; terms: Integral[] | null }[] = [];
+  const reconciledIntervals: { items: readonly WeightedMeasurement[]; terms: Integral[] | null; family: string }[] = [];
+  const unplacedFamilies = placement?.inspection ? new Set<string>() : undefined;
 
   const intervalTerms = (items: readonly WeightedMeasurement[], family: string) => {
     const previous = groups.length > 1 ? reconciledIntervals.find(entry => entry.items.length === items.length && entry.items.every((item, index) => item.activity === items[index].activity)) : undefined;
 
-    if (previous) return previous.terms;
+    if (previous) {
+      placement?.inspection?.reuseOverlap(previous.family, family);
+
+      return previous.terms;
+    }
+
     const estimated = (item: WeightedMeasurement) => item.weighting !== 'measurement-integral';
 
     const placed = estimatedOverlapPlacement(items, estimated, placement);
 
-    if (placed === null) return null;
+    if (placed === null) {
+      unplacedFamilies?.add(family);
+
+      return null;
+    }
+
     const terms = reconcileObservationContributions(items, family, readInterval, event, 'measurement-integral', placed);
 
-    if (groups.length > 1) reconciledIntervals.push({ items, terms });
+    if (groups.length > 1) reconciledIntervals.push({ items, terms, family });
 
     return terms;
   };
 
   return results.map((result, index) => {
-    let mean: number | null = null;
+    let mean: number | null = null, contributions: Integral[] | null = null;
+    const useCounts = policy.preferCounts && result.counted.length > 0 || !result.measured.length;
+    const family = familyKeys?.[index] ?? policy.mean;
 
     if (!result.unresolved && result.meanGroups.size <= 1) {
-      const useCounts = policy.preferCounts && result.counted.length > 0 || !result.measured.length;
-
-      let contributions: Integral[] | null;
-
       if (useCounts) {
         contributions = policy.preferCounts || policy.pairedSupport ? reconcileObservationContributions(result.counted, policy.mean, item => observationMember(policy, item), event, undefined, placement) : result.counted.map(item => item.integral);
       } else if (policy.intervalSupport || policy.preferCounts) {
-        contributions = intervalTerms(result.measured, familyKeys?.[index] ?? policy.mean);
+        contributions = intervalTerms(result.measured, family);
       } else contributions = result.measured.map(item => item.integral);
 
       if (contributions && policy.rounding) mean = roundedIntegralMean(contributions, policy.rounding);
       else if (contributions) mean = unroundedIntegralMean(contributions);
     }
 
-    return { mean,
-      minimum: result.unresolvedMinimum || result.minimumGroups.size > 1 || !Number.isFinite(result.minimum) ? null : result.minimum,
-      maximum: result.unresolvedMaximum || result.maximumGroups.size > 1 || !Number.isFinite(result.maximum) && !(policy.infiniteMaximum && result.maximum === Infinity) ? null : result.maximum };
+    const minimum = result.unresolvedMinimum || result.minimumGroups.size > 1 || !Number.isFinite(result.minimum) ? null : result.minimum;
+    const maximum = result.unresolvedMaximum || result.maximumGroups.size > 1 || !Number.isFinite(result.maximum) && !(policy.infiniteMaximum && result.maximum === Infinity) ? null : result.maximum;
+
+    placement?.inspection?.measurement({ family, policy, result, value: { mean, minimum, maximum }, useCounts,
+      terms: contributions, unplaced: unplacedFamilies?.has(family) === true });
+
+    return { mean, minimum, maximum };
   });
 }
 
@@ -435,9 +458,9 @@ export function aggregateEventObservations(activities: readonly ActivityInterfac
 }
 
 /** Reported ratings are estimated by the same leg timer, with one final ceiling. */
-export function aggregateEventRatings(activities: readonly ActivityInterface[]): DataInterface[] {
+export function aggregateEventRatings(activities: readonly ActivityInterface[], placement?: MeasurementOverlapPlacement): DataInterface[] {
   return [DataFeeling, DataRPE].flatMap(target => {
-    const { mean } = aggregateEventMeasurement(activities, { mean: target.type, rounding: 'ceiling', pendingSupport: 'observations', read: () => undefined });
+    const { mean } = aggregateEventMeasurement(activities, { mean: target.type, rounding: 'ceiling', pendingSupport: 'observations', read: () => undefined }, undefined, undefined, undefined, placement);
 
     return mean === null ? [] : [new target(mean)];
   });

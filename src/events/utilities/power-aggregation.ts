@@ -252,7 +252,7 @@ function groupedPowerLegs(activities: readonly ActivityInterface[]): GroupedPowe
   });
 }
 
-interface LegPower extends GroupedPowerLeg {
+export interface LegPower extends GroupedPowerLeg {
   read: ReadNativePower;
   applied?: { active: readonly RecordingWindow[]; stops: readonly number[]; bounds: RecordingWindow };
   proofs?: readonly NativeAggregationEvidence[];
@@ -322,9 +322,9 @@ const powerOverlapPolicies = [
 
 export const powerOverlapFamilies = powerOverlapPolicies.map(policy => policy.family);
 
-type PowerOverlapPolicy = typeof powerOverlapPolicies[number];
+export type PowerOverlapPolicy = typeof powerOverlapPolicies[number];
 
-interface PowerOverlapItem {
+export interface PowerOverlapItem {
   activity: ActivityInterface;
   leg: LegPower;
   policy: PowerOverlapPolicy;
@@ -583,8 +583,10 @@ function relativePowerFromWatts(component: EventObservationComponent, items: Rea
 
   if (watts.some(item => !item)) return;
 
+  const wattPlacement = placement?.inspection ? { ...placement, inspection: undefined } : placement;
+
   const terms = reconcileObservationContributions(watts.filter(item => !!item), DataPowerAvg.type,
-    item => powerOverlapMember(item, placement), event, 'measurement-integral', placement);
+    item => powerOverlapMember(item, wattPlacement), event, 'measurement-integral', wattPlacement);
 
   return terms?.map(({ numerator, denominator }) => ({ numerator: numerator / mass, denominator }));
 }
@@ -592,13 +594,20 @@ function relativePowerFromWatts(component: EventObservationComponent, items: Rea
 /** Combine compatible activity summaries without recalculating or editing the children. */
 export function aggregateEventPower(activities: readonly ActivityInterface[], totalSupport?: EventTotalSupport, event?: EventInterface, placement?: MeasurementOverlapPlacement) {
   const grouped = groupedPowerLegs(activities), legs = grouped.map(leg => preparePowerLeg(leg));
+  const inspect = placement?.inspection, unplaced = inspect ? new Set<string>() : undefined;
 
   const terms = (policy: PowerOverlapPolicy, items = compatibleContributions(legs, leg => powerOverlapItem(leg, policy)),
     resolve?: (component: EventObservationComponent, items: readonly PowerOverlapItem[], placed?: MeasurementOverlapPlacement) => Integral[] | null | undefined): Integral[] | null => {
     if (!items) return null;
     const placed = estimatedOverlapPlacement(items, item => !item.measured, placement);
 
-    return placed === null ? null : reconcileObservationContributions(items, policy.family, item => powerOverlapMember(item, placed), event, policy.weighting, placed,
+    if (placed === null) {
+      unplaced?.add(policy.family);
+
+      return null;
+    }
+
+    return reconcileObservationContributions(items, policy.family, item => powerOverlapMember(item, placed), event, policy.weighting, placed,
       resolve ? component => resolve(component, items, placed) : undefined);
   };
 
@@ -607,8 +616,10 @@ export function aggregateEventPower(activities: readonly ActivityInterface[], to
   const repeated = mixed ? new Set<ActivityInterface>() : undefined;
   let relativeItems: ReadonlyMap<ActivityInterface, PowerOverlapItem> | undefined, wattComponents: Map<ActivityInterface, WattComponent> | undefined;
 
-  const mean = aggregateMean(terms(powerOverlapPolicies[0], undefined, component => {
-    const resolved = reconcileObservationComponent(component);
+  const meanItems = compatibleContributions(legs, leg => powerOverlapItem(leg, powerOverlapPolicies[0]));
+
+  const meanTerms = terms(powerOverlapPolicies[0], meanItems, component => {
+    const resolved = reconcileObservationComponent(component, inspect?.overlap);
     const group = { activities: new Set(component.members.map(member => member.activity)), terms: resolved };
 
     wattComponents ??= new Map();
@@ -616,21 +627,39 @@ export function aggregateEventPower(activities: readonly ActivityInterface[], to
     for (const activity of group.activities) wattComponents.set(activity, group);
 
     return resolved;
-  }));
+  });
 
-  const relative = aggregateMean(terms(powerOverlapPolicies[1], undefined, (component, items, placed) => {
+  const mean = aggregateMean(meanTerms);
+
+  const relativeContributors = compatibleContributions(legs, leg => powerOverlapItem(leg, powerOverlapPolicies[1]));
+
+  const relativeTerms = terms(powerOverlapPolicies[1], relativeContributors, (component, items, placed) => {
     relativeItems ??= new Map(items.map(item => [item.activity, item]));
+    const resolved = relativePowerFromWatts(component, relativeItems, wattComponents, event, placed);
 
-    return relativePowerFromWatts(component, relativeItems, wattComponents, event, placed);
-  }));
+    if (resolved) inspect?.overlap(component, 'resolved', resolved);
+
+    return resolved;
+  });
+
+  const relative = aggregateMean(relativeTerms);
 
   const normalized = aggregateNormalized(normalizedItems, terms(powerOverlapPolicies[2], normalizedItems, repeated ? component => {
-    const resolved = reconcileObservationComponent(component);
+    const resolved = reconcileObservationComponent(component, inspect?.overlap);
 
     if (resolved) repeatedPowerEfforts(component, repeated);
 
     return resolved;
   } : undefined), repeated);
+
+  if (inspect) {
+    const report = (policy: PowerOverlapPolicy, items: PowerOverlapItem[] | null, value: number | null, integrals: Integral[] | null) =>
+      inspect.power({ policy, items, value, integrals, legs, read: leg => powerOverlapItem(leg, policy), unplaced: unplaced?.has(policy.family) === true });
+
+    report(powerOverlapPolicies[0], meanItems, mean, meanTerms);
+    report(powerOverlapPolicies[1], relativeContributors, relative, relativeTerms);
+    report(powerOverlapPolicies[2], normalizedItems, normalized?.value ?? null, normalized ? [normalized] : null);
+  }
 
   return { mean, relative, normalized,
     minimum: aggregateExtremum(compatibleContributions(legs, leg => leg.minimum), Math.min),

@@ -136,7 +136,7 @@ export function reconcileIntervals(component: EventObservationComponent, proof =
 
 function reconcileIntervalGroup(component: EventObservationComponent, proof?: StoredOverlap): IntervalResolution {
   const boundaries: IntervalBoundary[] = [], missing: Integral[] = [];
-  const savedBounds = proof && new Map(proof.members.map(member => [member.activity, member.bounds]));
+  const saved = proof && new Map(proof.members.map(member => [member.activity, member]));
   const increments = component.weighting === 'increment-total' ? new Map<string, Integral>() : undefined;
   const individual: Integral[] = [];
   let copies = false;
@@ -164,7 +164,9 @@ function reconcileIntervalGroup(component: EventObservationComponent, proof?: St
     if (!member.intervals) {
       missing.push(member.integral);
 
-      for (const window of possibleWindows(component, leg, savedBounds?.get(member.activity))) append(window.start, window.end);
+      const evidence = saved?.get(member.activity);
+
+      for (const window of possibleWindows(component, leg, evidence?.bounds, false, evidence?.gaps)) append(window.start, window.end);
 
       return;
     }

@@ -518,6 +518,52 @@ function locatedSpeed(start: number, duration: number, sport: ActivityTypes, val
   return activity;
 }
 
+it.each([12000, 14000])('retains a measured internal gap through a reported Date edit ending at %s ms', end => {
+  const measured = new Activity(new Date(0), new Date(15000), ActivityTypes.Running, new Creator('Synthetic'));
+  measured.addStat(new DataTimerTime(15));
+  measured.addStat(new DataDuration(15));
+  measured.addStream(Stream.fromSamples('Speed', [0, 13000].map(time => ({ time, value: 6, evidence: { interval: { direction: 'starting' as const, durationMs: 2000 } } }))));
+  measured.recalculate();
+  const reported = locatedSpeed(5000, 5000, ActivityTypes.Running, 2, true);
+  const event = eventFor([measured, reported]);
+  reported.endDate.setTime(end);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const expected = end > 13000 ? undefined : 34 / 9;
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(expected);
+    expect(ActivityUtilities.getSummaryStatsForActivities(candidate.getActivities()).find(stat => stat.getType() === DataSpeedAvg.type)?.getValue()).toBe(expected);
+    candidate.getActivities()[1].recalculate!();
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(expected);
+  }
+});
+
+it('does not open native measurements in the skipped range of a held Date jump', () => {
+  const measured = Array.from({ length: 20 }, (_, index) => locatedSpeed(30000 + index * 10000, 5000, ActivityTypes.Running, 6));
+  const reported = locatedSpeed(0, 5000, ActivityTypes.Running, 2, true);
+  const event = eventFor([reported, ...measured]);
+  reported.startDate.setTime(240000);
+  reported.endDate.setTime(247000);
+
+  const reads = measured.map(activity => {
+    const stream = activity.getStream('Speed');
+
+    if (!isNativeStream(stream)) throw new Error('Expected native speed');
+
+    return jest.spyOn(stream, 'getSamples');
+  });
+
+  const expected = 122 / 21;
+
+  expect(ActivityUtilities.getSummaryStatsForActivities(event.getActivities()).find(stat => stat.getType() === DataSpeedAvg.type)?.getValue()).toBeCloseTo(expected, 14);
+  EventUtilities.reGenerateStatsForEvent(event);
+  expect(event.getStat(DataSpeedAvg.type)?.getValue()).toBeCloseTo(expected, 14);
+
+  for (const read of reads) expect(read).not.toHaveBeenCalled();
+});
+
 it.each([2000, 3000, 4000, 1999])('retains the actual pause gap after selection with a middle leg at %s ms', start => {
   const stopped = () => {
     const activity = locatedSpeed(0, 8000, ActivityTypes.Running, 2);
@@ -876,5 +922,51 @@ it('separates mixed-origin overlapping increments from unrelated measured and re
   for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), omitDistance)]) {
     EventUtilities.reGenerateStatsForEvent(candidate);
     expect(candidate.getDistance()?.getValue()).toBe(expected);
+  }
+});
+
+
+it.each([1, 3])('retains interleaved positive distance support after removing a third leg of %s m', thirdDistance => {
+  const steps = (starts: readonly number[], amount: number, tag: number) => {
+    const activity = new Activity(new Date(0), new Date(10000), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(10));
+    activity.addStat(new DataDuration(10));
+    activity.addStat(new DataEnergy(tag));
+
+    const samples = starts.flatMap((time, index) => [
+      ...(index ? [{ time: time - 300, value: null }] : []),
+      { time, value: index * amount }, { time: time + 1000, value: (index + 1) * amount }
+    ]);
+
+    activity.addStream(Stream.fromSamples(DataDistance.type, samples));
+    activity.recalculate();
+
+    return activity;
+  };
+
+  const legs = [steps([0, 4000, 8000], 1, 1), steps([2000, 6000], 2, 2), steps([8000], thirdDistance, 3)];
+  const event = eventFor(legs), selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+  const initial = thirdDistance === 1 ? 7 : undefined;
+  expect(event.getDistance()?.getValue()).toBe(initial);
+  expect(selected.getDistance()?.getValue()).toBe(initial);
+  const wire = selected.toJSON(), changed = selected.toJSON();
+  const gap = changed.observationOverlaps?.flatMap(proof => proof.members.flatMap(member => member.gaps ?? []))[0];
+
+  if (!gap) throw new Error('Expected retained interval gap');
+  gap.end += 0.000001;
+  expect(() => EventImporterJSON.getEventFromJSON(changed)).toThrow();
+  expect(selected.toJSON()).toEqual(wire);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(wire, omitDistance)]) {
+    const removed = candidate.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 3)!;
+    candidate.removeActivity(removed);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getDistance()?.getValue()).toBe(7);
+    const reopened = EventImporterJSON.getEventFromJSON(candidate.toJSON(), omitDistance);
+    EventUtilities.reGenerateStatsForEvent(reopened);
+    expect(reopened.getDistance()?.getValue()).toBe(7);
+    candidate.addActivity(removed);
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getDistance()?.getValue()).toBe(initial);
   }
 });

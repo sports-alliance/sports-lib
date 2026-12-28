@@ -12,7 +12,7 @@ import { addExact, exactDecimal, exactRecordingDifference, recordingTimeDifferen
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { importedSourceEvidence } from './imported-source-evidence';
-import { activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, inRecordingGapInterior, mergeRecordingWindows, ordinaryDurationOwners, recordingGapInteriors } from './native-measurement-support';
+import { recordingSupportSegments, activeObservation, clipMeasurementWindow, firstObservationAtOrAfter, firstOverlappingSegment, inRecordingGapInterior, mergeRecordingWindows, ordinaryDurationOwners, recordingGapInteriors } from './native-measurement-support';
 import { acquisitionPoint, mayInferPointSupport, pointIntervalBounds, pointRunSupport, terminalPointSupportEnd, verifiedPointSupportLimit, type NativeTimingIssue, type TimingPoint } from './native-point-timing';
 import { multiplyExact, WeightedMean, type VisitExactWeights } from './compensated-sum';
 import { captureWeightedIntegral, roundedIntegralMean, type NativeMeanIntegral } from './aggregation-integrals';
@@ -59,32 +59,6 @@ interface Candidate extends NativeMeasurementInterval {
 
 /** Subtract observed recording breaks without changing timer-active duration.
  * Zero-length discontinuities retain distinct adjacent support segments. */
-function recordingSupportSegments(active: readonly RecordingWindow[], merged: readonly RecordingWindow[], bounds?: RecordingWindow): RecordingWindow[] {
-  const available: RecordingWindow[] = [];
-  let first = 0;
-
-  for (const segment of active) {
-    let cursor = Math.max(segment.start, bounds?.start ?? -Infinity);
-    const end = Math.min(segment.end, bounds?.end ?? Infinity);
-
-    if (end <= cursor) continue;
-
-    while (first < merged.length && merged[first].end <= cursor) first++;
-
-    for (let index = first; index < merged.length && merged[index].start < end; index++) {
-      const gap = merged[index];
-
-      if (gap.start > cursor) available.push({ start: cursor, end: gap.start });
-      cursor = Math.max(cursor, gap.end);
-
-      if (cursor >= end) break;
-    }
-
-    if (end > cursor) available.push({ start: cursor, end });
-  }
-
-  return available;
-}
 
 function eligiblePoint(sample: NativeSample): boolean {
   return isOriginalSampleOrigin(sample.origin) && !sample.evidence?.timestampEdited;

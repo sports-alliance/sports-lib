@@ -21,6 +21,7 @@ import { addExact, adjacentRecordingNumber, compareExactDecimals, exactDecimal, 
 import { decimalNumber } from './aggregation-integrals';
 import { defaultTimerSeconds, elapsedDateStatTypes, generatedActivityPause, hasResolvedTimingReconstruction, timingReconstructionToJSON } from './tss/scoring-duration';
 import { fileActiveDuration } from './tss/tss-evaluation';
+import { partitionWindowIndices } from './native-measurement-support';
 import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
 import { supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
 import { nativeOriginalMovementSpeed } from './native-movement';
@@ -44,6 +45,7 @@ interface EventLegClock {
   clock: ActivityRecordingTimeline;
   offset: ExactDecimal;
   elapsed: ExactWindow;
+  windows?: readonly ExactWindow[];
 }
 
 const zero: ExactDecimal = { coefficient: BigInt(0), scale: 0 };
@@ -109,6 +111,16 @@ export function overlappingEventLegs(activities: readonly ActivityInterface[], i
 
 /** Filter or partition already placed clocks without rescanning recordings. */
 export function groupOverlappingLegs(legs: readonly EventLegClock[], includeTouching: boolean): EventLegClock[][] {
+  if (legs[0]?.windows) {
+    const windows = legs.flatMap((leg, index) => (leg.windows ?? [leg.elapsed]).flatMap(window => {
+      const direction = compareExactDecimals(window.start, window.end);
+
+      return direction < 0 || includeTouching && direction === 0 ? [{ ...window, leg: index }] : [];
+    }));
+
+    return partitionWindowIndices(legs.length, windows, compareExactDecimals, includeTouching).flatMap(group => group.length > 1 ? [group.map(index => legs[index])] : []);
+  }
+
   const groups: EventLegClock[][] = [];
   let group: EventLegClock[] = [], end: ExactDecimal | undefined;
 
@@ -129,6 +141,27 @@ export function groupOverlappingLegs(legs: readonly EventLegClock[], includeTouc
   if (group.length > 1) groups.push(group);
 
   return groups;
+}
+
+/** Only legs whose current or former recording windows can meet a held
+ * Date edit are candidates. A jump leaves the skipped range untouched. */
+export function pendingEventLegGroups(activities: readonly ActivityInterface[], prepared?: ReadonlyMap<ActivityInterface, EventLegClock>): EventLegClock[][] {
+  const dated = activities.filter(validEventLegDates);
+
+  if (!dated.length) return [];
+  const epoch = BigInt(dated.reduce((earliest, activity) => Math.min(earliest, +activity.startDate), Infinity));
+
+  const legs = dated.flatMap(activity => {
+    const prior = pendingEventRecordingWindow(activity), dates = prior?.dateAssociation;
+
+    if (prior && !dates) return [];
+    const leg = prepared?.get(activity) ?? placeLeg(activity, epoch);
+    const former = prior && dates ? placeWindow(relativeOffset(epoch, dates.dateStart, dates.originFractionMs), prior) : undefined;
+
+    return [{ ...leg, windows: former ? [leg.elapsed, former] : [leg.elapsed] }];
+  });
+
+  return groupOverlappingLegs(legs, true).filter(group => group.some(leg => (leg.windows?.length ?? 0) > 1));
 }
 
 /** All windows are placed on the same exact decimal event clock. */
@@ -193,10 +226,11 @@ function pauseMovingTime(activity: ActivityInterface, support: PendingClock, sto
 
   if (pendingLaps) return null;
 
-  const hasSpeed = activity.getAllStreams().some(stream => stream.type === DataSpeed.type);
+  let speedAvailable: boolean | undefined;
+  const hasSpeedRecording = () => (speedAvailable ??= activity.getAllStreams().some(stream => stream.type === DataSpeed.type));
   let originalSpeed: { recording: NativeSpeedRecording | null } | undefined;
   const readOriginalSpeed = () => (originalSpeed ??= { recording: nativeOriginalMovementSpeed(activity) }).recording;
-  const lapSpeedAvailable = attached && hasLaps ? hasSpeed || !!(validTimer && !support.mean && readOriginalSpeed()) : undefined;
+  const lapSpeedAvailable = attached && hasLaps ? hasSpeedRecording() || !!(validTimer && !support.mean && readOriginalSpeed()) : undefined;
 
   if (stored !== undefined && validTimer && stored <= timer && !attached?.formerlyAttached && !lapSpeedAvailable) {
     return support.mean && method !== 'laps' ? null : stored;
@@ -205,6 +239,8 @@ function pauseMovingTime(activity: ActivityInterface, support: PendingClock, sto
   const laps = attached ? attached.summary : validTimer && hasLaps ? lapMovingSummary(activity, timer) : null;
 
   if (laps?.independent) return laps.seconds;
+
+  const hasSpeed = hasSpeedRecording();
 
   const detachedSpeed = !hasSpeed && (retainsMovementOutput(activity, DataSpeed.type) || isGeneratedStat(activity, DataSpeedAvg.type) &&
     currentGeneratedAggregation(activity, DataSpeedAvg.type, aggregationEvidenceEntries(calculationEvidence(activity)))?.weighting === 'measurement-integral');
@@ -371,10 +407,11 @@ function prepareTotalSupport(activities: readonly ActivityInterface[], dated: re
   if (!hasPending && !placed.length && dated.length === activities.length) return;
   const byActivity = new Map(dated.map((activity, index) => [activity, index]));
   const prepared = new Map(placed.flatMap(group => group.map(leg => [leg.activity, leg] as const)));
-  const epoch = dated.length ? BigInt(dated.reduce((earliest, activity) => Math.min(earliest, +activity.startDate), Infinity)) : BigInt(0);
   const unplaced: number[] = [], windows: EventTotalWindow[] = [];
   const reportedWindows = new Map<ActivityInterface, readonly RecordingWindow[]>();
   const priorWindows = new Map<ActivityInterface, readonly ExactWindow[]>(), reportedClocks: EventLegClock[] = [];
+  const candidates = hasPending ? pendingEventLegGroups(dated, prepared) : [];
+  const candidateClocks = new Map(candidates.flatMap(group => group.map(leg => [leg.activity, leg] as const)));
 
   for (const [index, activity] of activities.entries()) {
     const datedIndex = byActivity.get(activity);
@@ -395,32 +432,29 @@ function prepareTotalSupport(activities: readonly ActivityInterface[], dated: re
     let leg = prepared.get(activity);
 
     if (!leg) {
-      if (!hasPending) continue;
-      leg = prepareLeg(placeLeg(activity, epoch), values[datedIndex], readPending(activity));
+      const candidate = candidateClocks.get(activity);
+
+      if (!candidate) continue;
+      leg = prepareLeg(candidate, values[datedIndex], readPending(activity));
     }
 
     const possible = possibleTotalSupport(leg);
     reportedWindows.set(activity, possible === leg.active ? continuousCoverage(leg.localActive) : [leg.clock]);
     // The earlier and current windows belong to the same leg. Merge them
     // before comparing contributions, so a leg never conflicts with itself.
-    const former = prior && dates ? placeWindow(relativeOffset(epoch, dates.dateStart, dates.originFractionMs), prior) : undefined;
+    const former = candidateClocks.get(activity)?.windows?.[1];
     const combined = former ? mergeWindows([...possible, former]) : possible;
 
-    if (former) {
-      const offset = leg.offset;
-      priorWindows.set(activity, combined.map(window => ({ start: subtract(window.start, offset), end: subtract(window.end, offset) })));
-      const start = compareExactDecimals(former.start, leg.elapsed.start) < 0 ? former.start : leg.elapsed.start;
-      const end = compareExactDecimals(former.end, leg.elapsed.end) > 0 ? former.end : leg.elapsed.end;
+    if (former) priorWindows.set(activity, combined.map(window => ({ start: subtract(window.start, leg.offset), end: subtract(window.end, leg.offset) })));
 
-      reportedClocks.push({ ...leg, elapsed: { start, end } });
-    } else if (hasPending) reportedClocks.push(leg);
+    if (hasPending) reportedClocks.push({ ...leg, windows: combined });
 
     for (const window of combined) if (compareExactDecimals(window.start, window.end) < 0) windows.push({ ...window, leg: index });
   }
 
   windows.sort((left, right) => compareExactDecimals(left.start, right.start));
 
-  const priorReported = priorWindows.size ? { groups: groupOverlappingLegs(reportedClocks.sort((a, b) => compareExactDecimals(a.elapsed.start, b.elapsed.start)), true), windows: priorWindows } : undefined;
+  const priorReported = priorWindows.size ? { groups: groupOverlappingLegs(reportedClocks, true), windows: priorWindows } : undefined;
 
   return { activities, unplaced, windows, reportedWindows, priorReported };
 }

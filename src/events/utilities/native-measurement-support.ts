@@ -37,6 +37,73 @@ export function firstOverlappingSegment(segments: readonly RecordingWindow[], ti
   return left;
 }
 
+/** Partition intersecting windows while keeping all windows of one original
+ * contributor together. Callers may also supply already established links. */
+export function partitionWindowIndices<T>(count: number, windows: { start: T; end: T; leg: number }[], compare: (left: T, right: T) => number,
+  touching: boolean, linked: readonly (readonly number[])[] = []): number[][] {
+  windows.sort((a, b) => compare(a.start, b.start));
+  const parents = Array.from({ length: count }, (_, index) => index);
+
+  const root = (leg: number): number => {
+    while (parents[leg] !== leg) {
+      parents[leg] = parents[parents[leg]];
+      leg = parents[leg];
+    }
+
+    return leg;
+  };
+
+  for (const group of linked) for (const leg of group) parents[root(leg)] = root(group[0]);
+
+  let latest = windows[0];
+
+  for (let index = 1; index < windows.length; index++) {
+    const window = windows[index], direction = compare(window.start, latest.end);
+
+    if (direction < 0 || direction === 0 && touching) parents[root(window.leg)] = root(latest.leg);
+
+    if (compare(window.end, latest.end) > 0) latest = window;
+  }
+
+  const groups = new Map<number, number[]>();
+
+  for (let index = 0; index < count; index++) {
+    const key = root(index), members = groups.get(key) ?? [];
+
+    members.push(index);
+    groups.set(key, members);
+  }
+
+  return [...groups.values()];
+}
+
+export function recordingSupportSegments(active: readonly RecordingWindow[], merged: readonly RecordingWindow[], bounds?: RecordingWindow): RecordingWindow[] {
+  const available: RecordingWindow[] = [];
+  let first = 0;
+
+  for (const segment of active) {
+    let cursor = Math.max(segment.start, bounds?.start ?? -Infinity);
+    const end = Math.min(segment.end, bounds?.end ?? Infinity);
+
+    if (end <= cursor) continue;
+
+    while (first < merged.length && merged[first].end <= cursor) first++;
+
+    for (let index = first; index < merged.length && merged[index].start < end; index++) {
+      const gap = merged[index];
+
+      if (gap.start > cursor) available.push({ start: cursor, end: gap.start });
+      cursor = Math.max(cursor, gap.end);
+
+      if (cursor >= end) break;
+    }
+
+    if (end > cursor) available.push({ start: cursor, end });
+  }
+
+  return available;
+}
+
 /** Each ordered retained range must fit wholly inside one containing range. */
 export function rangesWithinRecordingSupport(ranges: readonly RecordingWindow[], support: readonly RecordingWindow[]): boolean {
   let index = 0;

@@ -8,6 +8,7 @@ import { DataSwimPaceAvg } from '../../data/data.swim-pace-avg';
 import type { Integral } from './aggregation-integrals';
 import type { ExactWindow } from './event-recording-timing';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
+import { partitionWindowIndices, recordingSupportSegments } from './native-measurement-support';
 
 export type OverlapWeighting = EventObservationOverlapJSON['weighting'];
 
@@ -54,6 +55,7 @@ export interface EventObservationMember {
   points?: readonly { time: number; value: number }[];
   intervals?: readonly EventMeasurementInterval[];
   observedBounds?: RecordingWindow;
+  gaps?: readonly RecordingWindow[];
   extrema?: { minimum: number; maximum: number };
 }
 
@@ -61,6 +63,7 @@ export interface ObservationAssociation {
   basis: string;
   fingerprint?: string;
   bounds?: RecordingWindow;
+  gaps?: readonly RecordingWindow[];
   individual?: Integral;
   coversUnion?: true;
 }
@@ -85,6 +88,45 @@ export interface EventObservationComponent {
   proof?: StoredOverlap;
 }
 
+/** Yield internal holes between eligible original intervals. An explicit
+ * measurement at a later timestamp cannot establish intervening support. */
+function* intervalGaps(intervals: readonly EventMeasurementInterval[]): Generator<RecordingWindow> {
+  let end = intervals[0]?.end;
+
+  for (const interval of intervals) {
+    if (end !== undefined && interval.start > end) yield { start: end, end: interval.start };
+    end = Math.max(end ?? interval.end, interval.end);
+  }
+}
+
+/** Capture internal holes only for an interval contributor whose originals
+ * are being omitted in an affected event component. */
+export function retainedIntervalGaps(member: EventObservationMember): RecordingWindow[] | undefined {
+  if (!member.intervals?.length) return;
+  const gaps = [...intervalGaps(member.intervals)];
+
+  return gaps.length ? gaps : undefined;
+}
+
+export function validIntervalGaps(member: EventObservationMember, bounds: RecordingWindow | undefined, gaps: readonly RecordingWindow[]): boolean {
+  if (!bounds || !gaps.length) return false;
+  let end = bounds.start;
+
+  for (const gap of gaps) {
+    if (!Number.isFinite(gap.start) || !Number.isFinite(gap.end) || gap.start <= end || gap.end <= gap.start || gap.end >= bounds.end) return false;
+    end = gap.end;
+  }
+
+  if (!member.intervals) return true;
+  let index = 0;
+
+  for (const actual of intervalGaps(member.intervals)) {
+    if (gaps[index]?.start === actual.start && gaps[index].end === actual.end) index++;
+  }
+
+  return index === gaps.length;
+}
+
 /** An observed extent restricts each active section independently. It cannot
  * convert a pause separating two eligible readings into possible support. */
 export function boundedMeasurementWindows(member: EventObservationMember, observed: RecordingWindow, closed: boolean): RecordingWindow[] {
@@ -97,7 +139,7 @@ export function boundedMeasurementWindows(member: EventObservationMember, observ
   });
 }
 
-export function possibleWindows(component: EventObservationComponent, leg: number, observed?: RecordingWindow, located = false) {
+export function possibleWindows(component: EventObservationComponent, leg: number, observed?: RecordingWindow, located = false, gaps?: readonly RecordingWindow[]) {
   const member = component.members[leg], offset = component.offsets[leg];
 
   if (member.reportedSupport) return member.reportedSupport.map(window => ({ start: addExact(offset, window.start), end: addExact(offset, window.end) }));
@@ -107,7 +149,7 @@ export function possibleWindows(component: EventObservationComponent, leg: numbe
   const support = located && member.intervals ? continuousCoverage(member.intervals) :
     observed ? boundedMeasurementWindows(member, observed, component.weighting === undefined) : member.support;
 
-  return support.map(window => ({ start: addExact(offset, exactDecimal(window.start)), end: addExact(offset, exactDecimal(window.end)) }));
+  return (gaps ? recordingSupportSegments(support, gaps) : support).map(window => ({ start: addExact(offset, exactDecimal(window.start)), end: addExact(offset, exactDecimal(window.end)) }));
 }
 
 export function subset(component: EventObservationComponent, indices: readonly number[]): EventObservationComponent {
@@ -120,58 +162,27 @@ export interface OwnedComponent { proof: StoredOverlap; indices: number[] }
  * observation windows, including all sections of a leg that joins components. */
 export function supportComponents(component: EventObservationComponent, established: readonly OwnedComponent[] = [], includeSingles = false,
   useObserved = established.length > 0, located = false): EventObservationComponent[] {
-  const associations = new Map<number, { group: OwnedComponent; bounds?: RecordingWindow }>();
+  const associations = new Map<number, { group: OwnedComponent; member: ObservationAssociation }>();
 
-  for (const group of established) group.indices.forEach((leg, index) => associations.set(leg, { group, bounds: group.proof.members[index].bounds }));
+  for (const group of established) group.indices.forEach((leg, index) => associations.set(leg, { group, member: group.proof.members[index] }));
 
-  const saved = located && component.proof ? new Map(component.proof.members.map(member => [member.activity, member.bounds])) : undefined;
+  const saved = located && component.proof ? new Map(component.proof.members.map(member => [member.activity, member])) : undefined;
 
   const windows = component.members.flatMap((member, leg) => {
-    const observed = useObserved ? member.observedBounds ?? associations.get(leg)?.bounds ?? saved?.get(member.activity) : undefined;
+    const evidence = associations.get(leg)?.member ?? saved?.get(member.activity);
+    const observed = useObserved ? member.observedBounds ?? evidence?.bounds : undefined;
 
-    return possibleWindows(component, leg, observed, located).map(window => ({ ...window, leg }));
-  })
-    .sort((a, b) => compareExactDecimals(a.start, b.start));
+    return possibleWindows(component, leg, observed, located, useObserved ? evidence?.gaps ?? member.gaps : undefined).map(window => ({ ...window, leg }));
+  });
 
-  const parents = component.members.map((_, index) => index);
+  const groups = partitionWindowIndices(component.members.length, windows, compareExactDecimals, component.weighting === undefined, established.map(group => group.indices));
 
-  const root = (leg: number): number => {
-    while (parents[leg] !== leg) {
-      parents[leg] = parents[parents[leg]];
-      leg = parents[leg];
-    }
-
-    return leg;
-  };
-
-  for (const group of established) for (const leg of group.indices) parents[root(leg)] = root(group.indices[0]);
-
-  let latest = windows[0];
-
-  for (let index = 1; index < windows.length; index++) {
-    const window = windows[index];
-
-    const direction = compareExactDecimals(window.start, latest.end);
-
-    if (direction < 0 || direction === 0 && component.weighting === undefined) parents[root(window.leg)] = root(latest.leg);
-
-    if (compareExactDecimals(window.end, latest.end) > 0) latest = window;
-  }
-
-  const groups = new Map<number, number[]>();
-
-  for (let index = 0; index < component.members.length; index++) {
-    const key = root(index), members = groups.get(key) ?? [];
-
-    members.push(index);
-    groups.set(key, members);
-  }
-
-  return [...groups.values()].flatMap(indices => {
+  return groups.flatMap(indices => {
     if (!includeSingles && indices.length < 2) return [];
     const group = subset(component, indices), established = associations.get(indices[0])?.group;
 
     if (established?.indices.length === indices.length) group.proof = established.proof;
+
 
     return [group];
   });

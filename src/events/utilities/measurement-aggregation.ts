@@ -45,7 +45,7 @@ import { observationComponents, observationFingerprints, hasRetainedObservationO
 import type { EventInterface } from '../event.interface';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 import { activeObservation } from './native-measurement-support';
-import { overlappingEventLegs, possibleReportedMeasurementSupport, type ExactWindow } from './event-recording-timing';
+import { groupOverlappingLegs, overlappingEventLegs, pendingEventLegGroups, possibleReportedMeasurementSupport, type ExactWindow } from './event-recording-timing';
 import { addExact, decimalNumber, exactDecimal, exactRecordingDifference } from '../../streams/recording-clock';
 import { intervalFingerprint } from './event-interval-reconciliation';
 import { nativeDistanceRecording } from './native-movement';
@@ -879,6 +879,11 @@ function overlapFamilies(): MeasurementFamily[] {
     { ...horizontal, overlapFamily: horizontalOverlapFamilies[2], group: activity => eventPaceGroup(activity.type, 'swimming') }];
 }
 
+/** Canonical summary families that can need native overlap evidence. */
+export function eventOverlapSummaryFamilies(): ReadonlySet<string> {
+  return new Set([DataDistance.type, ...overlapFamilies().map(policy => policy.mean)]);
+}
+
 function overlapMeasurement(activity: ActivityInterface, policy: MeasurementFamily, summaries: ChildSummaryViews, pending: ReturnType<typeof pendingAggregationSupport>, clock?: MeanRecordingClock): WeightedMeasurement | undefined {
   if (policy.group && policy.group(activity) === undefined || (policy.mean === DataAltitudeAvg.type || policy.mean === GRADE_SUMMARY_POLICY.avg!.target.type) && ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type)) return;
   const field = measurementField(activity, policy.mean, summaries);
@@ -913,21 +918,24 @@ export function captureEventObservationMembers(activity: ActivityInterface): Rea
 function eventObservationComponents(activities: readonly ActivityInterface[], retained: ReadonlySet<ActivityInterface>): EventObservationComponent[] {
   const placement = { groups: overlappingEventLegs(activities, true, true) };
   const pendingDates = new Set(activities.filter(activity => pendingEventRecordingWindow(activity) !== undefined));
-  const currentGroups = pendingDates.size ? overlappingEventLegs(activities, true) : [];
-  const overlapping = [...placement.groups, ...currentGroups].flatMap(group => group.map(leg => leg.activity));
+  const pendingGroups = pendingDates.size ? pendingEventLegGroups(activities) : [];
+  const overlapping = [...placement.groups, ...pendingGroups].flatMap(group => group.map(leg => leg.activity));
   const candidates = [...new Set([...overlapping, ...activities.filter(activity => retained.has(activity))])];
   const summaries = new Map(candidates.map(activity => [activity, activitySummaryStats(activity, activity.type)]));
   const pending = new Map(candidates.map(activity => [activity, pendingAggregationSupport(activity)]));
   const clocks = new Map(candidates.map(activity => [activity, historicalMeanClock(activity, pending.get(activity)!)]));
   const horizontal = new Map<ActivityInterface, EventObservationMember>();
-  const appliedGroups = pendingDates.size ? new Map(placement.groups.flatMap(group => group.map(leg => [leg.activity, group] as const))) : undefined;
-  const presentGroups = pendingDates.size ? new Map(currentGroups.flatMap(group => group.map(leg => [leg.activity, group] as const))) : undefined;
-  const groupsFor = (activity: ActivityInterface) => [appliedGroups?.get(activity), presentGroups?.get(activity)].flatMap(group => group ? [group] : []);
 
-  const retainPeers = (components: EventObservationComponent[], peers?: ReadonlySet<ReturnType<typeof overlappingEventLegs>[number]>) => {
-    if (!peers?.size) return;
+  const retainPeers = (components: EventObservationComponent[], reported: ReadonlySet<ActivityInterface> | undefined, eligible: readonly { activity: ActivityInterface }[]) => {
+    if (!reported?.size) return;
+    const contributors = new Set([...eligible.map(item => item.activity), ...reported]);
+    const peers = new Set<ActivityInterface>();
 
-    for (const component of components) if (component.weighting && component.members.length === 1 && groupsFor(component.members[0].activity).some(group => peers.has(group)))
+    for (const group of pendingGroups) for (const related of groupOverlappingLegs(group.filter(leg => contributors.has(leg.activity)), true)) {
+      if (related.some(({ activity }) => reported.has(activity))) for (const { activity } of related) peers.add(activity);
+    }
+
+    for (const component of components) if (component.weighting && component.members.length === 1 && peers.has(component.members[0].activity))
       component.retainSingleton = true;
   };
 
@@ -953,11 +961,11 @@ function eventObservationComponents(activities: readonly ActivityInterface[], re
 
   const distanceComponents = observationComponents(distances, DataDistance.type, item => distanceMember(item, clocks.get(item.activity)), true, undefined, true, 'increment-total', placement);
 
-  if (pendingDates.size) retainPeers(distanceComponents, new Set(distances.flatMap(({ activity }) => pendingDates.has(activity) && !isGeneratedStat(activity, DataDistance.type) ? groupsFor(activity) : [])));
+  if (pendingGroups.length) retainPeers(distanceComponents, new Set(distances.flatMap(({ activity }) => pendingDates.has(activity) && !isGeneratedStat(activity, DataDistance.type) ? [activity] : [])), distances);
 
   return distanceComponents.concat(overlapFamilies().flatMap(policy => {
     const groups = new Map<string, WeightedMeasurement[]>();
-    const pendingReported = new Map<string | undefined, Set<ReturnType<typeof overlappingEventLegs>[number]>>();
+    const pendingReported = new Map<string | undefined, Set<ActivityInterface>>();
 
     for (const activity of candidates) {
       const counted = overlapMeasurement(activity, policy, summaries, pending.get(activity)!, clocks.get(activity));
@@ -968,7 +976,7 @@ function eventObservationComponents(activities: readonly ActivityInterface[], re
         if (reported && reported.weighting !== 'measurement-integral' && reported.weighting !== 'sample-count') {
           const scope = policy.group?.(activity), peers = pendingReported.get(scope) ?? new Set();
 
-          for (const group of groupsFor(activity)) peers.add(group);
+          peers.add(activity);
           pendingReported.set(scope, peers);
         }
       }
@@ -984,7 +992,7 @@ function eventObservationComponents(activities: readonly ActivityInterface[], re
       const components = observationComponents(items, policy.overlapFamily ?? policy.mean, item => readMember(policy, item), true, undefined, true,
         items[0].weighting !== 'sample-count' ? 'measurement-integral' : undefined, placement);
 
-      retainPeers(components, pendingReported.get(policy.group?.(items[0].activity)));
+      retainPeers(components, pendingReported.get(policy.group?.(items[0].activity)), items);
 
       return components;
     });

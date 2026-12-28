@@ -1,5 +1,5 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { activityEventParents } from '../../activities/activity-editing';
+import { activityEventParents, type pendingAggregationSupport } from '../../activities/activity-editing';
 import { journalWeakMap, sharedWeakMap } from '../../streams/recording-edits';
 import { compareExactDecimals, exactDecimal } from '../../streams/recording-clock';
 import { MAX_JSON_STREAM_VALUES, requireJSONArray, requireJSONIndex, requireJSONRecord } from '../../streams/recording-json';
@@ -23,6 +23,8 @@ export interface MeasurementOverlapPlacement {
   priorReported?: EventTotalSupport['priorReported'];
   unplaced?: ReadonlySet<ActivityInterface>;
   inspection?: EventAggregationInspection;
+  /** The current request's pending eligibility, shared by live aggregation families. */
+  readPending?: typeof pendingAggregationSupport;
   /** Request-local validated general speed associations for actual pace members. */
   relatedProofs?: Map<ActivityInterface, RelatedProofMember>;
 }

@@ -9,12 +9,19 @@ import { DataDuration } from '../../data/data.duration';
 import { DataTimerTime } from '../../data/data.timer-time';
 import { DataPowerAvg } from '../../data/data.power-avg';
 import { DataPowerNormalized } from '../../data/data.power-normalized';
+import { DataSpeedAvg } from '../../data/data.speed-avg';
+import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
+import { DataTemperatureAvg } from '../../data/data.temperature-avg';
+import { DataCadenceAvg } from '../../data/data.cadence-avg';
+import { DataAirPowerAvg } from '../../data/data.air-power-avg';
 import { Stream } from '../../streams/stream';
 import { isInternalStream } from '../../streams/stream-views';
 import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { Event } from '../event';
 import { FileType } from '../adapters/file-type.enum';
 import { EventUtilities } from './event.utilities';
+import { getEventSummaryStats } from './activity.utilities';
+import type { EventInterface } from '../event.interface';
 
 const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
 
@@ -61,6 +68,50 @@ it.each(fields)('replays the original native %s proof against its applied clock 
   source.recalculate();
   expect(source.getCalculationEvidence()?.aggregations?.find(item => item.family === family)?.denominator).toBeLessThanOrEqual(6000);
   expect(source.hasStaleCalculations()).toBe(false);
+});
+
+it.each([false, true])('preserves independent zero and measurement-specific pending support across selected event saves (conflict=%s)', conflict => {
+  const duration = 60000;
+  const means = [DataPowerAvg.type, DataSpeedAvg.type, DataHeartRateAvg.type, DataTemperatureAvg.type, DataCadenceAvg.type, DataAirPowerAvg.type];
+
+  function leg(start: number, values: readonly number[]) {
+    const activity = new Activity(new Date(start), new Date(start + duration), ActivityTypes.Cycling, new Creator('Synthetic'));
+    activity.addStat(new DataTimerTime(60));
+    activity.addStat(new DataDuration(60));
+    activity.addEvent(new DataStopEvent(60));
+
+    for (const [index, type] of ['Power', 'Speed', 'Heart Rate', 'Temperature', 'Cadence', 'Air Power'].entries())
+      activity.addStream(Stream.fromSamples(type, Array.from({ length: 60 }, (_, second) => ({ time: second * 1000, value: values[index] }))));
+
+    activity.recalculate();
+
+    return activity;
+  }
+
+  function values(event: EventInterface) {
+    const summary = new Map(getEventSummaryStats(event).map(stat => [stat.getType(), stat.getValue()]));
+
+    return means.map(type => summary.get(type));
+  }
+
+  const first = leg(0, [100, 2, 120, 10, 60, 1]), second = leg(conflict ? 0 : duration, [200, 4, 140, 20, 80, 3]);
+  const event = new Event('Synthetic', first.startDate, second.endDate, FileType.FIT);
+  event.addActivities([first, second]);
+  EventUtilities.reGenerateStatsForEvent(event);
+  const unresolved = means.map(() => undefined);
+  expect(values(event)).toEqual(conflict ? unresolved : [150, 3, 130, 15, 70, 2]);
+  first.addStat(new DataPowerAvg(0));
+  first.addStat(new DataSpeedAvg(0));
+  first.getAllEvents()[0].setValue(30);
+  const wire = event.toJSON();
+
+  for (const candidate of [event, EventImporterJSON.getEventFromJSON(wire), EventImporterJSON.getEventFromJSON(wire, selection)]) {
+    const before = candidate.getActivities().map(activity => activity.toJSON());
+    expect(values(candidate)).toEqual(conflict ? unresolved : [100, 2, undefined, undefined, undefined, undefined]);
+    expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
+    candidate.getActivities()[0].getAllEvents()[0].setValue(60);
+    expect(values(candidate)).toEqual(conflict ? unresolved : [100, 2, 130, 15, 70, 2]);
+  }
 });
 
 function stoppedTemperature() {

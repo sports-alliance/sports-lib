@@ -159,8 +159,6 @@ interface MeasurementField {
 
 type ChildSummaryViews = ReadonlyMap<ActivityInterface, ReadonlyMap<string, DataInterface>>;
 
-type PreparedAggregationSupport = Map<ActivityInterface, ReturnType<typeof pendingAggregationSupport>>;
-
 function measurementField(activity: ActivityInterface, family: string | undefined, summaries?: ChildSummaryViews, positiveInfinity = false): MeasurementField | undefined {
   if (!family) return;
   const stat = summaries ? summaries.get(activity)?.get(family) : activity.getStat(family);
@@ -253,7 +251,9 @@ export interface MeasurementAccumulator {
 /** Each leg's evidence is read once, even when general speed and an eligible
  * sport-specific pace use the same contribution. */
 function aggregateEventMeasurements(activities: readonly ActivityInterface[], policy: MeasurementFamily, groups: readonly MeasurementFamily['group'][],
-  summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport, event?: EventInterface, placement?: MeasurementOverlapPlacement, familyKeys?: readonly string[]): MeasurementSummary[] {
+  summaries?: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement, familyKeys?: readonly string[]): MeasurementSummary[] {
+  const readPending = placement?.readPending ?? pendingAggregationSupport;
+
   const results: MeasurementAccumulator[] = groups.map(() => ({ measured: [], counted: [], meanGroups: new Set<string>(), minimumGroups: new Set<string>(), maximumGroups: new Set<string>(),
     minimum: Infinity, maximum: -Infinity, unresolved: false, unresolvedMinimum: false, unresolvedMaximum: false }));
 
@@ -263,9 +263,7 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
     if (groups.every((group, index) => group && scoped[index] === undefined)) continue;
     const avg = measurementField(activity, policy.mean, summaries), min = measurementField(activity, policy.minimum, summaries), max = measurementField(activity, policy.maximum, summaries, policy.infiniteMaximum);
     const generated = avg?.generated || min?.generated || max?.generated;
-    const support = generated ? prepared?.get(activity) ?? pendingAggregationSupport(activity) : undefined;
-
-    if (support) prepared?.set(activity, support);
+    const support = generated ? readPending(activity) : undefined;
     const pending = !!support?.[policy.pendingSupport];
     const item = avg && contribution(activity, policy, avg, pending);
 
@@ -389,8 +387,8 @@ function aggregateEventMeasurements(activities: readonly ActivityInterface[], po
   });
 }
 
-function aggregateEventMeasurement(activities: readonly ActivityInterface[], policy: MeasurementFamily, summaries?: ChildSummaryViews, prepared?: PreparedAggregationSupport, event?: EventInterface, placement?: MeasurementOverlapPlacement): MeasurementSummary {
-  return aggregateEventMeasurements(activities, policy, [policy.group], summaries, prepared, event, placement)[0];
+function aggregateEventMeasurement(activities: readonly ActivityInterface[], policy: MeasurementFamily, summaries?: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement): MeasurementSummary {
+  return aggregateEventMeasurements(activities, policy, [policy.group], summaries, event, placement)[0];
 }
 
 type SummaryPolicy = (typeof RATE_SUMMARY_POLICIES)[number];
@@ -422,7 +420,7 @@ function heartRateFamily(): MeasurementFamily {
 }
 
 export function aggregateEventHeartRate(activities: readonly ActivityInterface[], event?: EventInterface, placement?: MeasurementOverlapPlacement) {
-  return aggregateEventMeasurement(activities, heartRateFamily(), undefined, undefined, event, placement);
+  return aggregateEventMeasurement(activities, heartRateFamily(), undefined, event, placement);
 }
 
 function environmentalFamily(policy: (typeof ENVIRONMENTAL_SUMMARY_POLICIES)[number]): MeasurementFamily {
@@ -442,7 +440,7 @@ function environmentalFamily(policy: (typeof ENVIRONMENTAL_SUMMARY_POLICIES)[num
 }
 
 export function aggregateEventEnvironment(activities: readonly ActivityInterface[], event?: EventInterface, placement?: MeasurementOverlapPlacement) {
-  return ENVIRONMENTAL_SUMMARY_POLICIES.flatMap(policy => materializeMeasurementStats(policy, aggregateEventMeasurement(activities, environmentalFamily(policy), undefined, undefined, event, placement)));
+  return ENVIRONMENTAL_SUMMARY_POLICIES.flatMap(policy => materializeMeasurementStats(policy, aggregateEventMeasurement(activities, environmentalFamily(policy), undefined, event, placement)));
 }
 
 function observationSportGroup(activity: ActivityInterface): string | undefined {
@@ -463,16 +461,14 @@ function observationFamily(policy: SummaryPolicy): MeasurementFamily {
 }
 
 export function aggregateEventObservations(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement): DataInterface[] {
-  const prepared: PreparedAggregationSupport = new Map();
-
   return EVENT_OBSERVATION_SUMMARY_POLICIES.flatMap(policy => materializeMeasurementStats(policy,
-    aggregateEventMeasurement(activities, observationFamily(policy), summaries, prepared, event, placement)));
+    aggregateEventMeasurement(activities, observationFamily(policy), summaries, event, placement)));
 }
 
 /** Reported ratings are estimated by the same leg timer, with one final ceiling. */
 export function aggregateEventRatings(activities: readonly ActivityInterface[], placement?: MeasurementOverlapPlacement): DataInterface[] {
   return [DataFeeling, DataRPE].flatMap(target => {
-    const { mean } = aggregateEventMeasurement(activities, { mean: target.type, rounding: 'ceiling', pendingSupport: 'observations', read: () => undefined }, undefined, undefined, undefined, placement);
+    const { mean } = aggregateEventMeasurement(activities, { mean: target.type, rounding: 'ceiling', pendingSupport: 'observations', read: () => undefined }, undefined, undefined, placement);
 
     return mean === null ? [] : [new target(mean)];
   });
@@ -539,7 +535,7 @@ export function eligibleEventSummaryStat(activity: ActivityInterface, type: stri
 }
 
 export function aggregateEventRates(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement) {
-  return RATE_SUMMARY_POLICIES.flatMap(policy => materializeMeasurementStats(policy, aggregateEventMeasurement(activities, rateFamily(policy), summaries, undefined, event, placement)));
+  return RATE_SUMMARY_POLICIES.flatMap(policy => materializeMeasurementStats(policy, aggregateEventMeasurement(activities, rateFamily(policy), summaries, event, placement)));
 }
 
 function speedFamily(policy: SummaryPolicy): MeasurementFamily {
@@ -581,7 +577,7 @@ function gradeFamily(): MeasurementFamily {
 }
 
 export function aggregateEventGrade(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement): number | null {
-  return aggregateEventMeasurement(activities, gradeFamily(), summaries, undefined, event, placement).mean;
+  return aggregateEventMeasurement(activities, gradeFamily(), summaries, event, placement).mean;
 }
 
 function historicalAltitudeProfile(activity: ActivityInterface, clock?: MeanRecordingClock): NativeAltitudeProfile | undefined {
@@ -1080,7 +1076,7 @@ export function eventObservationEvidenceToJSON(event: EventInterface): EventObse
 }
 
 export function aggregateEventAltitude(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement): number | null {
-  return aggregateEventMeasurement(activities, altitudeFamily(), summaries, undefined, event, placement).mean;
+  return aggregateEventMeasurement(activities, altitudeFamily(), summaries, event, placement).mean;
 }
 
 /** Admit a historical generated mean only while its actual source and applied
@@ -1214,7 +1210,7 @@ function reportedPaceGroup(activity: ActivityInterface, scope: EventPaceScope): 
 /** A supplied pace extremum is evidence in its own unit, even without speed.
  * Where speed is the only evidence, use its corresponding extremum. */
 function reportedPaceExtremum(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, scope: EventPaceScope,
-  paceType: string, speedType: string, convert: (speed: number) => number, minimum: boolean): number | null | undefined {
+  paceType: string, speedType: string, convert: (speed: number) => number, minimum: boolean, readPending: typeof pendingAggregationSupport): number | null | undefined {
   const reported = (activity: ActivityInterface) => {
     const pace = measurementField(activity, paceType, summaries);
 
@@ -1240,7 +1236,7 @@ function reportedPaceExtremum(activities: readonly ActivityInterface[], summarie
 
       if (!speed || speed.value < 0) continue;
 
-      if (speed.generated && pendingAggregationSupport(activity).mean) return null;
+      if (speed.generated && readPending(activity).mean) return null;
       value = convert(speed.value);
     }
 
@@ -1251,13 +1247,14 @@ function reportedPaceExtremum(activities: readonly ActivityInterface[], summarie
   return groups.size === 1 ? result : null;
 }
 
-function paceStats(policy: SummaryPolicy, scope: EventPaceScope, summary: MeasurementSummary, activities: readonly ActivityInterface[], summaries: ChildSummaryViews): DataInterface[] {
+function paceStats(policy: SummaryPolicy, scope: EventPaceScope, summary: MeasurementSummary, activities: readonly ActivityInterface[], summaries: ChildSummaryViews,
+  readPending: typeof pendingAggregationSupport): DataInterface[] {
   return eventPaceStats(scope, rule => {
     let speed = summary.mean;
 
     if (rule.sourceType !== policy.avg?.target.type) {
       const minimum = rule.sourceType === policy.max?.target.type;
-      const retained = reportedPaceExtremum(activities, summaries, scope, rule.target.type, rule.sourceType, rule.convert, minimum);
+      const retained = reportedPaceExtremum(activities, summaries, scope, rule.target.type, rule.sourceType, rule.convert, minimum, readPending);
 
       if (retained !== undefined) return retained;
       speed = minimum ? summary.maximum : summary.minimum;
@@ -1270,11 +1267,12 @@ function paceStats(policy: SummaryPolicy, scope: EventPaceScope, summary: Measur
 export function aggregateEventSpeed(activities: readonly ActivityInterface[], summaries: ChildSummaryViews, event?: EventInterface, placement?: MeasurementOverlapPlacement): DataInterface[] {
   const horizontal = SPEED_SUMMARY_POLICIES.find(policy => policy.sourceTypes.includes(DataSpeed.type))!;
   const adjusted = SPEED_SUMMARY_POLICIES.find(policy => policy.sourceTypes.includes(DataGradeAdjustedSpeed.type))!;
-  const [speed, ground, swimming] = aggregateEventMeasurements(activities, speedFamily(horizontal), [undefined, activity => eventPaceGroup(activity.type, 'ground'), activity => eventPaceGroup(activity.type, 'swimming')], summaries, undefined, event, placement, horizontalOverlapFamilies);
-  const [grade] = aggregateEventMeasurements(activities, speedFamily(adjusted), [activity => eventPaceGroup(activity.type, 'grade')], summaries, undefined, event, placement);
+  const [speed, ground, swimming] = aggregateEventMeasurements(activities, speedFamily(horizontal), [undefined, activity => eventPaceGroup(activity.type, 'ground'), activity => eventPaceGroup(activity.type, 'swimming')], summaries, event, placement, horizontalOverlapFamilies);
+  const [grade] = aggregateEventMeasurements(activities, speedFamily(adjusted), [activity => eventPaceGroup(activity.type, 'grade')], summaries, event, placement);
+  const readPending = placement?.readPending ?? pendingAggregationSupport;
 
   return [...materializeMeasurementStats(horizontal, speed), ...materializeMeasurementStats(adjusted, grade),
-    ...paceStats(horizontal, 'ground', ground, activities, summaries),
-    ...paceStats(horizontal, 'swimming', swimming, activities, summaries),
-    ...paceStats(adjusted, 'grade', grade, activities, summaries)];
+    ...paceStats(horizontal, 'ground', ground, activities, summaries, readPending),
+    ...paceStats(horizontal, 'swimming', swimming, activities, summaries, readPending),
+    ...paceStats(adjusted, 'grade', grade, activities, summaries, readPending)];
 }

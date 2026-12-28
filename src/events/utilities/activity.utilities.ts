@@ -1370,7 +1370,7 @@ export class ActivityUtilities {
 
     if (clocks.pause !== undefined) stats.push(new DataPause(clocks.pause));
 
-    const measurementPlacement = { groups: overlappingEventLegs(activities, true), reportedWindows: totalSupport?.reportedWindows, priorReported: totalSupport?.priorReported,
+    const measurementPlacement = { groups: overlappingEventLegs(activities, true), readPending, reportedWindows: totalSupport?.reportedWindows, priorReported: totalSupport?.priorReported,
       unplaced: totalSupport?.unplaced.length ? new Set(totalSupport.unplaced.map(index => activities[index])) : undefined, ...(inspection && { inspection }) };
 
     // A missing leg distance cannot establish a total for the whole event.
@@ -1460,7 +1460,7 @@ export class ActivityUtilities {
 
     stats.push(...aggregateEventEnvironment(activities, event, measurementPlacement));
     stats.push(...aggregateEventObservations(activities, childSummaries, event, measurementPlacement));
-    stats.push(...aggregateEventRatings(activities, inspection ? measurementPlacement : undefined));
+    stats.push(...aggregateEventRatings(activities, measurementPlacement));
 
     const averageGrade = aggregateEventGrade(terrainSummaryActivities, childSummaries, event, measurementPlacement);
 

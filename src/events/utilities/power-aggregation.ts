@@ -269,9 +269,9 @@ interface PreparedPowerAggregation {
   pending: ReturnType<typeof pendingAggregationSupport>;
 }
 
-function preparePowerLeg({ activity, group }: GroupedPowerLeg, historical = false, prepared?: PreparedPowerAggregation): LegPower {
+function preparePowerLeg({ activity, group }: GroupedPowerLeg, historical = false, prepared?: PreparedPowerAggregation, readPending = pendingAggregationSupport): LegPower {
   const generated = powerNumericSummaries.some(type => isGeneratedStat(activity, type));
-  const pending = generated ? prepared?.pending ?? pendingAggregationSupport(activity) : undefined;
+  const pending = generated ? prepared?.pending ?? readPending(activity) : undefined;
   const proofs = generated ? prepared?.proofs ?? aggregationEvidenceEntries(calculationEvidence(activity)) : undefined;
 
   const applied = historical && pending?.priorTimer !== undefined && pending.priorBounds ?
@@ -614,7 +614,7 @@ function relativePowerFromWatts(component: EventObservationComponent, items: Rea
 
 /** Combine compatible activity summaries without recalculating or editing the children. */
 export function aggregateEventPower(activities: readonly ActivityInterface[], totalSupport?: EventTotalSupport, event?: EventInterface, placement?: MeasurementOverlapPlacement) {
-  const grouped = groupedPowerLegs(activities), legs = grouped.map(leg => preparePowerLeg(leg));
+  const grouped = groupedPowerLegs(activities), legs = grouped.map(leg => preparePowerLeg(leg, false, undefined, placement?.readPending));
   const inspect = placement?.inspection, unplaced = inspect ? new Set<string>() : undefined;
 
   const terms = (policy: PowerOverlapPolicy, items = compatibleContributions(legs, leg => powerOverlapItem(leg, policy)),

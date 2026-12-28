@@ -254,8 +254,63 @@ function remainingCompleteProof(proof: StoredOverlap): StoredOverlap | undefined
   return remaining;
 }
 
-function matchingComponents(component: EventObservationComponent, proofs: Iterable<StoredOverlap>): OwnedComponent[] {
-  const claimed = new Set<number>(), result: OwnedComponent[] = [], fallback: StoredOverlap[] = [];
+type MatchedComponent = OwnedComponent & { extensionOf?: StoredOverlap };
+
+/** An attached original can join a validated union only when its entire
+ * positioned measurement agrees with an already represented contribution. */
+function extendCompleteProofs(component: EventObservationComponent, groups: MatchedComponent[], claimed: Set<number>): void {
+  const { weighting } = component;
+
+  if (weighting !== 'measurement-integral' && weighting !== 'rolling-window-fourth-power' || !groups.length || claimed.size === component.members.length) return;
+  const originals = new Map<string, number[]>();
+
+  component.members.forEach((member, index) => {
+    if (claimed.has(index) || !member.intervals || !member.observedBounds || !member.fingerprint) return;
+
+    for (const fingerprint of new Set([member.fingerprint, member.legacyFingerprint])) {
+      if (!fingerprint) continue;
+      const indices = originals.get(fingerprint) ?? [];
+
+      indices.push(index);
+      originals.set(fingerprint, indices);
+    }
+  });
+
+  for (const group of groups) {
+    const { proof } = group;
+    const count = proof.result && distinctCompleteContributions(weighting, proof.members);
+
+    if (!count) continue;
+    const members = proof.members.slice(), indices = group.indices.slice();
+    const admitted = new Map(proof.members.map(member => [member.fingerprint!, member.individual!]));
+
+    for (const [fingerprint, individual] of admitted) for (const index of originals.get(fingerprint) ?? []) {
+      if (claimed.has(index)) continue;
+      const member = component.members[index];
+
+      if (!completeIntervalProjection(weighting, [individual, member.integral])) continue;
+      members.push({ activity: member.activity, basis: member.basis, fingerprint, bounds: member.observedBounds,
+        gaps: retainedIntervalGaps(member), individual: member.integral, owner: member.owner });
+      indices.push(index);
+      claimed.add(index);
+    }
+
+    if (members.length === proof.members.length) continue;
+    const extended = remainingCompleteProof({ ...proof, members, completeContributionCount: count });
+
+    if (!extended) {
+      for (const index of indices.slice(group.indices.length)) claimed.delete(index);
+      continue;
+    }
+
+    group.extensionOf = proof;
+    group.proof = extended;
+    group.indices = indices;
+  }
+}
+
+function matchingComponents(component: EventObservationComponent, proofs: Iterable<StoredOverlap>): MatchedComponent[] {
+  const claimed = new Set<number>(), result: MatchedComponent[] = [], fallback: StoredOverlap[] = [];
   const indices = new Map(component.members.map((member, index) => [member.activity, index]));
 
   const accept = (owned: OwnedComponent | undefined) => {
@@ -281,6 +336,7 @@ function matchingComponents(component: EventObservationComponent, proofs: Iterab
   }
 
   for (const proof of fallback) accept(proofSubset(component, proof, indices, true));
+  extendCompleteProofs(component, result, claimed);
 
   return result;
 }
@@ -589,6 +645,15 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
     for (const proof of candidates) if (proof.family !== component.family && !proof.members.every(item => current.has(item.activity))) candidates.delete(proof);
 
     const established = matchingComponents(available, candidates);
+
+    for (const { proof, extensionOf } of established) {
+      if (!extensionOf || !proof.members.some(member => !hasOriginalSupport(current.get(member.activity)!))) continue;
+      const previous = proof.family === component.family ? proofs.indexOf(extensionOf) : -1;
+
+      if (previous !== -1) proofs.splice(previous, 1);
+      remember({ ...proof, family: component.family, members: proof.members.map(member => ({ ...member, owner: current.get(member.activity)?.owner })) });
+    }
+
     const associated = new Set(established.flatMap(group => group.proof.members.map(member => member.activity)));
 
     // Reconcile newly available contributors independently of established

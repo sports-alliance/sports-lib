@@ -1244,3 +1244,37 @@ it.each([false, true])('preserves proven decimal interval copies across removal 
     }
   }
 });
+
+it('extends a validated interval union only with a matching complete original', () => {
+  const first = leg(0, 4000, [4, 4, 0, 80]);
+  const second = leg(0, 4000, [4, 4, 0, 80], true);
+  const third = leg(1000, 4000, [4, 4, 0, 80]);
+  const separate = leg(10000, 1000, [10, 10, 0, 100]);
+  second.addStat(new DataEnergy(2));
+  const source = eventFor([first, second, third, separate]);
+  const selected = EventImporterJSON.getEventFromJSON(source.toJSON(), selection);
+  selected.removeActivity(selected.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 2)!);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBe(5);
+
+  const retained = selected.toJSON();
+  const original = EventImporterJSON.getEventFromJSON(source.toJSON()).getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 2)!;
+  selected.addActivity(original);
+  const before = selected.getActivities().map(activity => activity.toJSON());
+  const diagnostic = getCalculationDiagnostics(selected, { aggregation: true }).aggregation?.fields.find(field => field.field === DataSpeedAvg.type);
+  expect(diagnostic?.calculatedValue).toBe(5);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getStat(DataSpeedAvg.type)?.getValue()).toBe(5);
+  expect(selected.getActivities().map(activity => activity.toJSON())).toEqual(before);
+
+  for (const candidate of [EventImporterJSON.getEventFromJSON(selected.toJSON()), EventImporterJSON.getEventFromJSON(selected.toJSON(), selection),
+    EventImporterJSON.getEventFromJSON({ ...retained, activities: [...retained.activities, original.toJSON()] }, selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(5);
+  }
+
+  selected.removeActivity(original);
+  selected.addActivity(leg(1, 4000, [4, 4, 0, 80], true));
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getStat(DataSpeedAvg.type)).toBeUndefined();
+});

@@ -1,6 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
+import { continuousCoverage } from '../../activities/active-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import { addExact, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
+import { addExact, compareExactDecimals, exactDecimal, type ExactDecimal } from '../../streams/recording-clock';
 import { DataSpeedAvg } from '../../data/data.speed-avg';
 import { DataPaceAvg } from '../../data/data.pace-avg';
 import { DataSwimPaceAvg } from '../../data/data.swim-pace-avg';
@@ -9,6 +10,14 @@ import type { ExactWindow } from './event-recording-timing';
 import type { EventObservationOverlapJSON } from '../event.json.interface';
 
 export type OverlapWeighting = EventObservationOverlapJSON['weighting'];
+
+export function invalidObservationEvidence(): never {
+  throw new RangeError('Invalid native observation overlap evidence');
+}
+
+export function invalidIntervalEvidence(): never {
+  throw new RangeError('Invalid native interval overlap evidence');
+}
 
 /** Shared contributor coordinates and compact proof associations. Numerical
  * reconciliation is independent of event membership and native selection. */
@@ -53,6 +62,7 @@ export interface ObservationAssociation {
   fingerprint?: string;
   bounds?: RecordingWindow;
   individual?: Integral;
+  coversUnion?: true;
 }
 
 export interface StoredOverlap {
@@ -62,6 +72,7 @@ export interface StoredOverlap {
   reconciledFingerprint?: string;
   associationFingerprint?: string;
   result: Integral | null;
+  partial?: true;
 }
 
 export interface EventObservationComponent {
@@ -86,19 +97,84 @@ export function boundedMeasurementWindows(member: EventObservationMember, observ
   });
 }
 
-export function possibleWindows(component: EventObservationComponent, leg: number, observed?: RecordingWindow) {
+export function possibleWindows(component: EventObservationComponent, leg: number, observed?: RecordingWindow, located = false) {
   const member = component.members[leg], offset = component.offsets[leg];
 
   if (member.reportedSupport) return member.reportedSupport.map(window => ({ start: addExact(offset, window.start), end: addExact(offset, window.end) }));
 
   if (!observed && !member.support.length) return [component.windows[leg]];
-  const support = observed ? boundedMeasurementWindows(member, observed, component.weighting === undefined) : member.support;
+
+  const support = located && member.intervals ? continuousCoverage(member.intervals) :
+    observed ? boundedMeasurementWindows(member, observed, component.weighting === undefined) : member.support;
 
   return support.map(window => ({ start: addExact(offset, exactDecimal(window.start)), end: addExact(offset, exactDecimal(window.end)) }));
 }
 
 export function subset(component: EventObservationComponent, indices: readonly number[]): EventObservationComponent {
   return { family: component.family, weighting: component.weighting, members: indices.map(index => component.members[index]), offsets: indices.map(index => component.offsets[index]), windows: indices.map(index => component.windows[index]) };
+}
+
+export interface OwnedComponent { proof: StoredOverlap; indices: number[] }
+
+/** Each leg owns one indivisible count. Connect only intersecting possible
+ * observation windows, including all sections of a leg that joins components. */
+export function supportComponents(component: EventObservationComponent, established: readonly OwnedComponent[] = [], includeSingles = false,
+  useObserved = established.length > 0, located = false): EventObservationComponent[] {
+  const associations = new Map<number, { group: OwnedComponent; bounds?: RecordingWindow }>();
+
+  for (const group of established) group.indices.forEach((leg, index) => associations.set(leg, { group, bounds: group.proof.members[index].bounds }));
+
+  const saved = located && component.proof ? new Map(component.proof.members.map(member => [member.activity, member.bounds])) : undefined;
+
+  const windows = component.members.flatMap((member, leg) => {
+    const observed = useObserved ? member.observedBounds ?? associations.get(leg)?.bounds ?? saved?.get(member.activity) : undefined;
+
+    return possibleWindows(component, leg, observed, located).map(window => ({ ...window, leg }));
+  })
+    .sort((a, b) => compareExactDecimals(a.start, b.start));
+
+  const parents = component.members.map((_, index) => index);
+
+  const root = (leg: number): number => {
+    while (parents[leg] !== leg) {
+      parents[leg] = parents[parents[leg]];
+      leg = parents[leg];
+    }
+
+    return leg;
+  };
+
+  for (const group of established) for (const leg of group.indices) parents[root(leg)] = root(group.indices[0]);
+
+  let latest = windows[0];
+
+  for (let index = 1; index < windows.length; index++) {
+    const window = windows[index];
+
+    const direction = compareExactDecimals(window.start, latest.end);
+
+    if (direction < 0 || direction === 0 && component.weighting === undefined) parents[root(window.leg)] = root(latest.leg);
+
+    if (compareExactDecimals(window.end, latest.end) > 0) latest = window;
+  }
+
+  const groups = new Map<number, number[]>();
+
+  for (let index = 0; index < component.members.length; index++) {
+    const key = root(index), members = groups.get(key) ?? [];
+
+    members.push(index);
+    groups.set(key, members);
+  }
+
+  return [...groups.values()].flatMap(indices => {
+    if (!includeSingles && indices.length < 2) return [];
+    const group = subset(component, indices), established = associations.get(indices[0])?.group;
+
+    if (established?.indices.length === indices.length) group.proof = established.proof;
+
+    return [group];
+  });
 }
 
 /** Canonical absolute decimal positions compare across different recording

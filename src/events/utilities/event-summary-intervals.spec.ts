@@ -807,3 +807,74 @@ it.each([0, 1])('matches whole counter steps after an equal edit of cropped endp
     }
   }
 });
+
+it('retains an identical fractional child projection after conflict removal and an independent contribution', () => {
+  const make = () => distanceLeg(0, [[0, 0.1], [1000, 0.3]]);
+  const first = make(), second = make(), conflict = distanceLeg(0, [[0, 0.1], [1000, 0.5]]);
+  const expected = first.getDistance()!.getValue();
+  const event = eventFor([first, second, conflict]);
+  expect(event.getDistance()).toBeUndefined();
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+  const removed = selected.getActivities()[2];
+  selected.removeActivity(removed);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getDistance()?.getValue()).toBe(expected);
+  const reopened = EventImporterJSON.getEventFromJSON(selected.toJSON(), omitDistance);
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getDistance()?.getValue()).toBe(expected);
+  selected.addActivity(removed);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getDistance()).toBeUndefined();
+
+  const separate = distanceLeg(0, [[3000, 20000], [4000, 20000.1]]);
+  const withoutCopy = eventFor([first, separate]).getDistance()?.getValue();
+  const withCopy = eventFor([first, second, separate]);
+  const narrowed = EventImporterJSON.getEventFromJSON(withCopy.toJSON(), omitDistance);
+  EventUtilities.reGenerateStatsForEvent(narrowed);
+  expect(withCopy.getDistance()?.getValue()).toBe(withoutCopy);
+  expect(narrowed.getDistance()?.getValue()).toBe(withoutCopy);
+});
+
+it('retains a proven covering distance contributor after removing a contained leg', () => {
+  const whole = distanceLeg(0, wholeIncrements), middle = distanceLeg(0, [[1000, 12], [2000, 14]]), last = distanceLeg(0, [[3000, 20], [4000, 22]]);
+  const event = eventFor([whole, middle, last]);
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+  const wire = selected.toJSON(), overlap = wire.observationOverlaps?.find(proof => proof.family === DataDistance.type);
+  expect(overlap?.members.filter(member => member.coversUnion)).toHaveLength(1);
+  expect(overlap?.members.find(member => member.coversUnion)?.activity).toBe(0);
+  const modified = selected.toJSON(), altered = modified.observationOverlaps?.find(proof => proof.family === DataDistance.type)?.members[1];
+
+  if (!altered) throw new Error('Expected retained distance contributor');
+  altered.coversUnion = true;
+  expect(() => EventImporterJSON.getEventFromJSON(modified)).toThrow();
+  expect(selected.toJSON()).toEqual(wire);
+  const removed = selected.getActivities()[2];
+  selected.removeActivity(removed);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getDistance()?.getValue()).toBe(8);
+  const reopened = EventImporterJSON.getEventFromJSON(selected.toJSON(), omitDistance);
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getDistance()?.getValue()).toBe(8);
+  selected.addActivity(removed);
+  EventUtilities.reGenerateStatsForEvent(selected);
+  expect(selected.getDistance()?.getValue()).toBe(8);
+});
+
+it('separates mixed-origin overlapping increments from unrelated measured and reported distance', () => {
+  const first = distanceLeg(0, [[0, 0], [1000, 0.1]]), second = distanceLeg(0, [[0, 20], [1000, 20.1]]);
+  const separate = distanceLeg(0, [[2000, 20000], [3000, 20000.1]]);
+  const reported = new Activity(new Date(3000), new Date(4000), ActivityTypes.Cycling, new Creator('Synthetic'));
+  reported.addStat(new DataDistance(0.5));
+  reported.addStat(new DataTimerTime(1));
+  reported.addStat(new DataDuration(1));
+  const event = eventFor([first, second, separate, reported]);
+  // The separate original counter projection contributes independently of
+  // the exact shared first step and its larger original child projection.
+  const expected = 0.6999999999985462;
+  const selected = EventImporterJSON.getEventFromJSON(event.toJSON(), omitDistance);
+
+  for (const candidate of [event, selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), omitDistance)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getDistance()?.getValue()).toBe(expected);
+  }
+});

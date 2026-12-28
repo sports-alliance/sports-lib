@@ -13,7 +13,7 @@ export interface EventObservationOverlapJSON {
   /** Omitted for historical observation-count proofs. */
   weighting?: 'measurement-integral' | 'increment-total';
   /** Retained contributor observation bounds use that contributor’s local clock. */
-  members: { activity: number; basis: string; fingerprint?: string; bounds?: { start: number; end: number } }[];
+  members: { activity: number; basis: string; fingerprint?: string; bounds?: { start: number; end: number }; coversUnion?: true }[];
   /** Fingerprint of the aligned reconciled multiset, when all originals are available. */
   reconciledFingerprint?: string;
   /** Consistency fingerprint of the original reconciled result and contributor associations. */

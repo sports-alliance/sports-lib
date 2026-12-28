@@ -4,7 +4,7 @@ import type { RecordingWindow } from '../../streams/recording-transform';
 import { combineIntegrals, sameIntegral, type Integral } from './aggregation-integrals';
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { CompensatedSum } from './compensated-sum';
-import { exactPositionKey, possibleWindows, validMeasurementBounds, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
+import { invalidObservationEvidence, exactPositionKey, possibleWindows, validMeasurementBounds, type EventObservationComponent, type EventObservationMember, type StoredOverlap } from './event-measurement-overlap-support';
 
 /** Closed, coincident observation multisets retain their original multiplicity.
  * Their numerical admission and rounding rules do not manage event ownership. */
@@ -283,7 +283,7 @@ export function validateOverlapResult(component: EventObservationComponent, proo
   const resolution = reconcile(component, proof.reconciledFingerprint !== undefined), result = proof.result, live = resolution.result;
 
   if (proof.reconciledFingerprint !== undefined && (result === null || resolution.fingerprint !== undefined && proof.reconciledFingerprint !== resolution.fingerprint))
-    throw new RangeError('Invalid native observation overlap evidence');
+    invalidObservationEvidence();
 
   if (result !== null) {
     requireJSONRecord(result);
@@ -293,8 +293,8 @@ export function validateOverlapResult(component: EventObservationComponent, proo
     if (!Number.isFinite(result.numerator) || !Number.isSafeInteger(count) || count < resolution.minimum || count > resolution.maximum || result.exact !== undefined ||
       count === resolution.maximum && resolution.maximumResult !== undefined && agreesWithMaximum(resolution, result) === false ||
       covering.length && (!coveringSumsAgree(covering, result) || !coveringFingerprintsAgree(component, proof, count)))
-      throw new RangeError('Invalid native observation overlap evidence');
+      invalidObservationEvidence();
   }
 
-  if (live !== undefined && (live === null || result === null ? live !== result : agreesWithMaximum(resolution, result) === false)) throw new RangeError('Invalid native observation overlap evidence');
+  if (live !== undefined && (live === null || result === null ? live !== result : agreesWithMaximum(resolution, result) === false)) invalidObservationEvidence();
 }

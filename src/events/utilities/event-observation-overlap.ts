@@ -194,6 +194,51 @@ function reducedIntervalProofs(proof: StoredOverlap, singles: readonly StoredOve
   });
 }
 
+/** Complete measurement identities and their admitted individual projections
+ * can establish that removing a repeated contributor leaves the same support. */
+function distinctCompleteContributions(family: string, weighting: OverlapWeighting, members: readonly StoredOverlap['members'][number][]): number | undefined {
+  const groups = new Map<string, Integral>();
+
+  for (const member of members) {
+    const { fingerprint, individual } = member;
+
+    if (!fingerprint || !individual || (weighting ? !member.bounds : !fingerprint.startsWith('observations-v2:'))) return;
+    const previous = groups.get(fingerprint);
+    const projection = previous ? completeIntervalProjection(family, [previous, individual]) : individual;
+
+    if (!projection) return;
+    groups.set(fingerprint, projection);
+  }
+
+  return groups.size;
+}
+
+/** A surviving representative of every established effort retains its
+ * validated union. For a complete rolling cover, use its current admitted
+ * projection if the original projected duplicate has been removed. */
+function remainingCompleteProof(proof: StoredOverlap): StoredOverlap | undefined {
+  const count = proof.completeContributionCount;
+
+  if (!count || !proof.result || proof.members.length === 1 && !proof.members[0].bounds ||
+    distinctCompleteContributions(proof.family, proof.weighting, proof.members) !== count) return;
+  let result = proof.result;
+
+  if (count === 1 && proof.weighting) result = completeIntervalProjection(proof.family, proof.members.map(member => member.individual!))!;
+  else if (proof.weighting === 'rolling-window-fourth-power') {
+    const covering = proof.members.filter(member => member.individual!.denominator === result.denominator);
+
+    if (covering.length) {
+      covering.sort((a, b) => a.fingerprint!.localeCompare(b.fingerprint!) || a.individual!.numerator - b.individual!.numerator);
+      result = covering[0].individual!;
+    }
+  }
+
+  const remaining: StoredOverlap = { ...proof, result, partial: undefined };
+  remaining.associationFingerprint = associationFingerprint(remaining);
+
+  return remaining;
+}
+
 function matchingComponents(component: EventObservationComponent, proofs: Iterable<StoredOverlap>): OwnedComponent[] {
   const claimed = new Set<number>(), result: OwnedComponent[] = [], fallback: StoredOverlap[] = [];
   const indices = new Map(component.members.map((member, index) => [member.activity, index]));
@@ -209,7 +254,8 @@ function matchingComponents(component: EventObservationComponent, proofs: Iterab
   const ordered = related ? [...proofs].sort((a, b) => b.members.length - a.members.length || Number(b.family === component.family) - Number(a.family === component.family)) : proofs;
 
   for (const proof of ordered) {
-    const owned = proof.partial ? undefined : proofSubset(component, proof, indices, true);
+    const remaining = proof.partial ? remainingCompleteProof(proof) : proof;
+    const owned = remaining && proofSubset(component, remaining, indices, true);
 
     if (!owned && (proof.partial || proof.members.length > 1)) {
       const singles = boundedMemberProofs(proof.family, proof.members, proof.weighting);
@@ -305,7 +351,7 @@ function retainedProofs(activities: readonly ActivityInterface[], event?: EventI
 
   for (const [proof, members] of grouped) {
     if (members.length === proof.memberCount) complete.push({ ...proof, members });
-    else if (proof.weighting) complete.push({ ...proof, members, partial: true });
+    else if (proof.weighting || proof.completeContributionCount !== undefined) complete.push({ ...proof, members, partial: true });
     else individual.push(...boundedMemberProofs(proof.family, members, proof.weighting));
   }
 
@@ -346,9 +392,17 @@ function retainProofs(event: EventInterface, proofs: readonly StoredOverlap[]): 
 
   for (const evidence of proofs) {
     const { family, weighting, members, result, reconciledFingerprint } = evidence;
-    const proof = { family, weighting, memberCount: members.length, result, reconciledFingerprint, associationFingerprint: associationFingerprint(evidence) };
+    const distinct = result && weighting !== 'increment-total' ? distinctCompleteContributions(family, weighting, members) : undefined;
 
-    for (const { activity, ...association } of members) attachMember(membership, activity, { proof, association });
+    const proof = { family, weighting, memberCount: members.length, result, reconciledFingerprint, associationFingerprint: associationFingerprint(evidence),
+      ...(distinct !== undefined && distinct < members.length && { completeContributionCount: distinct }) };
+
+    for (const { activity, ...association } of members) {
+      // Only a bounded singleton or a repeated complete observation needs
+      // its individual projection on the retained weak association.
+      if (!association.bounds && proof.completeContributionCount === undefined) delete association.individual;
+      attachMember(membership, activity, { proof, association });
+    }
   }
 }
 
@@ -476,7 +530,7 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
         const originals = new Map(available.members.map(member => [member.activity, member]));
 
         remember({ ...proof, members: members.map(member => ({ ...member, gaps: member.bounds ? retainedIntervalGaps(originals.get(member.activity)!) ?? member.gaps : undefined,
-          owner: owners.get(member.activity)?.owner, individual: member.bounds ? owners.get(member.activity)?.integral : undefined })),
+          owner: owners.get(member.activity)?.owner, individual: member.fingerprint ? owners.get(member.activity)?.integral : undefined })),
           result: proof.result && { numerator: proof.result.numerator, denominator: proof.result.denominator, ...(proof.result.exact && { exact: proof.result.exact }) } });
       }
     }
@@ -512,23 +566,41 @@ export function restoreObservationOverlaps(event: EventInterface, activities: re
 
     if (!unassociated.length) continue;
 
-    for (const group of supportComponents(subset(available, unassociated), [], true, !!component.weighting || established.length > 0)) {
+    const rememberGroup = (group: EventObservationComponent, resolution = group.weighting ? reconcileIntervals(group) : undefined) => {
       const omitted = group.members.filter(member => !hasOriginalSupport(current.get(member.activity)!));
 
-      if (!omitted.length) continue;
-      const resolution = group.weighting ? reconcileIntervals(group) : undefined;
+      if (!omitted.length) return;
       const { result, fingerprint } = resolution ? { ...resolution, fingerprint: undefined } : reconcile(group, true);
 
       if (group.members.length > 1 && result !== undefined && group.members.some(member => member.fingerprint)) {
         remember({ family: group.family, weighting: group.weighting, result, reconciledFingerprint: fingerprint, members: group.members.map(member => ({ activity: member.activity, basis: member.basis, fingerprint: member.fingerprint,
           bounds: (established.length || group.weighting) && member.fingerprint ? member.observedBounds : undefined, gaps: member.gaps,
-          ...(result && resolution?.covering?.has(member.activity) && { coversUnion: true as const }), individual: (established.length || group.weighting) && member.fingerprint && member.observedBounds ? member.integral : undefined, owner: current.get(member.activity)?.owner })) });
+          ...(result && resolution?.covering?.has(member.activity) && { coversUnion: true as const }), individual: member.fingerprint ? member.integral : undefined, owner: current.get(member.activity)?.owner })) });
       } else if (established.length || group.weighting) {
         for (const member of omitted) {
           if (!member.fingerprint || !member.observedBounds) continue;
           remember({ family: group.family, weighting: group.weighting, result: member.integral, members: [{ activity: member.activity, basis: member.basis, fingerprint: member.fingerprint, bounds: member.observedBounds, gaps: member.gaps, individual: member.integral, owner: current.get(member.activity)?.owner }] });
         }
       }
+    };
+
+    for (const group of supportComponents(subset(available, unassociated), [], true, !!component.weighting || established.length > 0)) {
+      if (group.members.every(member => hasOriginalSupport(current.get(member.activity)!))) continue;
+      const resolution = group.weighting ? reconcileIntervals(group) : undefined;
+
+      if (resolution && resolution.result === undefined) {
+        const measured = group.members.flatMap((member, index) => member.intervals ? [index] : []);
+
+        // An unknown overlapping report cannot erase the independently
+        // reconciled originals that remain after removing that report.
+        if (measured.length && measured.length < group.members.length) {
+          for (const subgroup of supportComponents(subset(group, measured), [], true, true, true)) rememberGroup(subgroup);
+
+          continue;
+        }
+      }
+
+      rememberGroup(group, resolution);
     }
   }
 

@@ -1361,3 +1361,106 @@ it('recognizes the same decimal waveform and windows despite different numerical
     expect(second.getStat(DataPowerNormalized.type)?.getValue()).toBe(b);
   }
 });
+
+it.each([false, true])('retains the distinct native effort after removing a complete repeat (mixed %s)', mixed => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(0, 60000, 60000, 100, 50, [17000, 39000]);
+  const prefix = nativeLeg(0, 30000, 30000, 100, 50);
+  const separate = mixed ? leg(null, 60, 120000) : nativeLeg(120000, 60000, 60000, 300, 50);
+
+  if (mixed) separate.addStat(new DataPowerNormalized(300));
+  [first, second, prefix, separate].forEach((activity, index) => activity.addStat(new DataEnergy(index + 1)));
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  const expected = mixed ? 500 / 3 : Math.pow((100 ** 4 + 300 ** 4) / 2, 0.25);
+
+  for (const removed of [1, 2]) {
+    const event = new Event('Synthetic', first.startDate, separate.endDate, FileType.FIT);
+    event.addActivities([second, prefix, separate, first]);
+    const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+    const copy = narrowed.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === removed)!;
+
+    narrowed.removeActivity(copy);
+    EventUtilities.reGenerateStatsForEvent(narrowed);
+    expect(narrowed.getStat(DataPowerAvg.type)?.getValue()).toBe(mixed ? 100 : 200);
+    expect(narrowed.getStat(DataPowerWattsPerKg.type)?.getValue()).toBe(mixed ? 2 : 4);
+    expect(narrowed.getStat(DataPowerNormalized.type)?.getValue()).toBe(expected);
+    const selected = EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection);
+    expect(aggregateEventPower(selected.getActivities()).normalized?.denominator).toBe(mixed ? 3 : 62);
+    expect(aggregateEventPower(selected.getActivities()).normalized?.value).toBe(expected);
+    narrowed.addActivity(copy);
+    EventUtilities.reGenerateStatsForEvent(narrowed);
+    expect(narrowed.getStat(DataPowerNormalized.type)?.getValue()).toBe(expected);
+  }
+});
+
+it('keeps the measured subgroup when an uncertain overlapping reported power contributor is removed', () => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(0, 60000, 60000, 100, 50);
+  const unknown = leg(100, 30), separate = leg(null, 60, 120000);
+
+  unknown.addStat(new DataPowerNormalized(100));
+  unknown.addStat(new DataPowerWattsPerKg(2));
+  unknown.addStat(new DataEnergy(23));
+  separate.addStat(new DataPowerNormalized(300));
+  const event = new Event('Synthetic', first.startDate, separate.endDate, FileType.FIT);
+  event.addActivities([first, unknown, second, separate]);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  EventUtilities.reGenerateStatsForEvent(narrowed);
+  expect(narrowed.getStat(DataPowerNormalized.type)).toBeUndefined();
+  narrowed.removeActivity(narrowed.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 23)!);
+
+  for (const candidate of [narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection)]) {
+    const originals = candidate.getActivities().map(activity => activity.toJSON());
+
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataPowerAvg.type)?.getValue()).toBe(100);
+    expect(candidate.getStat(DataPowerWattsPerKg.type)?.getValue()).toBe(2);
+    expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBe(200);
+    expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(originals);
+  }
+});
+
+it.each([false, true])('retains the valid decimal rolling projection when a repeat is removed (extending %s)', extending => {
+  const first = nativeLeg(0, 60000, 60000, Math.PI, 63), second = nativeLeg(0, 60000, 60000, Math.PI, 63, [137, 11360]);
+  const other = extending ? nativeLeg(30000, 60000, 60000, Math.PI, 63) : nativeLeg(0, 30000, 30000, Math.PI, 63);
+  first.addStat(new DataEnergy(31));
+  const event = new Event('Synthetic', first.startDate, other.endDate, FileType.FIT);
+  event.addActivities([first, second, other]);
+  const original = aggregateEventPower(event.getActivities()).normalized;
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+
+  narrowed.removeActivity(narrowed.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 31)!);
+  const result = aggregateEventPower(narrowed.getActivities()).normalized;
+  const survivor = aggregateEventPower([second, other]).normalized;
+
+  expect(result?.denominator).toBe(extending ? 61 : 31);
+  expect(result?.value).toBeCloseTo(Math.PI, 12);
+  expect(result?.numerator).toBe(extending ? original?.numerator : survivor?.numerator);
+  expect(aggregateEventPower(EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection).getActivities()).normalized).toEqual(result);
+});
+
+it('does not reapply a retained union when the surviving power mean is replaced independently', () => {
+  const first = nativeLeg(0, 60000, 60000, 100, 50), second = nativeLeg(0, 60000, 60000, 100, 50);
+  const prefix = nativeLeg(0, 30000, 30000, 100, 50);
+  first.addStat(new DataEnergy(10));
+  second.addStat(new DataEnergy(20));
+  const event = new Event('Synthetic', first.startDate, first.endDate, FileType.FIT);
+  event.addActivities([first, second, prefix]);
+  const selection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } });
+  const narrowed = EventImporterJSON.getEventFromJSON(event.toJSON(), selection);
+  const old = narrowed.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 10)!;
+  const survivor = narrowed.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 20)!;
+
+  narrowed.removeActivity(old);
+  EventUtilities.reGenerateStatsForEvent(narrowed);
+  expect(narrowed.getStat(DataPowerAvg.type)?.getValue()).toBe(100);
+  survivor.addStat(new DataPowerAvg(100));
+
+  for (const candidate of [narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection)]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataPowerAvg.type)).toBeUndefined();
+    expect(candidate.getStat(DataPowerWattsPerKg.type)).toBeUndefined();
+    expect(candidate.getStat(DataPowerNormalized.type)?.getValue()).toBe(100);
+  }
+});

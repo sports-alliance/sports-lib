@@ -1083,3 +1083,22 @@ it.each([false, true])('does not open separate counters through a supplied zero-
     read.mockRestore();
   }
 });
+
+it('retains common forward interval support after a measured copy is removed', () => {
+  const first = leg(0, 6000, [2, 2, 0, 80]), second = leg(0, 6000, [2, 2, 0, 80]);
+  const prefix = leg(0, 3000, [2, 2, 0, 80]), separate = leg(12000, 6000, [6, 6, 0, 100]);
+  first.addStat(new DataEnergy(73));
+  const narrowed = EventImporterJSON.getEventFromJSON(eventFor([first, second, prefix, separate]).toJSON(), selection);
+
+  narrowed.removeActivity(narrowed.getActivities().find(activity => activity.getStat(DataEnergy.type)?.getValue() === 73)!);
+
+  for (const candidate of [narrowed, EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection)]) {
+    const before = candidate.getActivities().map(activity => activity.toJSON());
+
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getStat(DataSpeedAvg.type)?.getValue()).toBe(4);
+    expect(candidate.getStat(DataPaceAvg.type)?.getValue()).toBe(250);
+    expect(candidate.getStat(DataCadenceAvg.type)?.getValue()).toBe(90);
+    expect(candidate.getActivities().map(activity => activity.toJSON())).toEqual(before);
+  }
+});

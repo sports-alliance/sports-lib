@@ -935,7 +935,11 @@ the complete effort retains the validated child integral with the smaller numera
 choice is independent of contributor order and never mixes projections of individual windows. Distinct supported prefixes or other partially coincident consistent
 efforts keep their separate per-leg estimates. The estimate does not manufacture rolling-window counts. Unknown shared power support leaves only the uncertain combined field
 unavailable. The native selection evidence binds these results to their original eligible support, contributor revisions,
-clock and ownership with no persisted per-window payload. Historical complete native recordings can reconstruct their
+clock and ownership with no persisted per-window payload. Removing a repeated contributor can preserve an
+established combined result when each distinct original effort still has a matching valid contributor. A measured
+subgroup retains its own established support even if a separate reported contributor prevents a combined value.
+An eligible surviving complete rolling cover supplies its current admitted projection. Without such a cover,
+the earlier validated union remains supported by the same measured efforts. Historical complete native recordings can reconstruct their
 existing contribution for event aggregation without editing activity summaries.
 
 The legacy `FTP` statistic can still contain a same-activity 20-minute estimate. That estimate is not evidence of an

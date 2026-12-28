@@ -93,6 +93,8 @@ export interface StoredOverlap {
   associationFingerprint?: string;
   result: Integral | null;
   partial?: true;
+  /** In-memory count of distinct validated complete measurement contributions. */
+  completeContributionCount?: number;
 }
 
 export interface EventObservationComponent {

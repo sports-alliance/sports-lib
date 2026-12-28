@@ -868,3 +868,38 @@ it.each([
   expect(activity.getStat(Unit.type)).toBe(unit);
   expect(isGeneratedStat(activity, Unit.type)).toBe(false);
 });
+
+it('retains a complete positioned observation group after removing a repeat and reopens its last singleton', () => {
+  const first = measured(0, [1, 3, 5]), second = measured(0, [1, 3, 5]), prefix = measured(0, [1, 3]);
+  const original = eventFor([first, second, prefix]);
+  const narrowed = EventImporterJSON.getEventFromJSON(original.toJSON(), selection);
+  const children = narrowed.getActivities();
+
+  narrowed.removeActivity(children[0]);
+  EventUtilities.reGenerateStatsForEvent(narrowed);
+  expect(narrowed.getStat(DataAirPowerAvg.type)?.getValue()).toBe(3);
+  const reopened = EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection);
+
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataAirPowerAvg.type)?.getValue()).toBe(3);
+  reopened.removeActivity(reopened.getActivities().find(activity => activity.getStat(DataAirPowerAvg.type)?.getValue() === 2)!);
+  const singleton = EventImporterJSON.getEventFromJSON(reopened.toJSON(), selection);
+
+  EventUtilities.reGenerateStatsForEvent(singleton);
+  expect(singleton.getStat(DataAirPowerAvg.type)?.getValue()).toBe(3);
+});
+
+it('does not serialize an unbounded retained point group as a single contributor', () => {
+  const first = measured(0, [1, 3]), second = measured(0, [1, 3]);
+  const narrowed = EventImporterJSON.getEventFromJSON(eventFor([first, second]).toJSON(), selection);
+  const old = narrowed.getActivities()[0];
+
+  narrowed.removeActivity(old);
+  const reopened = EventImporterJSON.getEventFromJSON(narrowed.toJSON(), selection);
+  EventUtilities.reGenerateStatsForEvent(reopened);
+  expect(reopened.getStat(DataAirPowerAvg.type)?.getValue()).toBe(2);
+
+  narrowed.addActivity(old);
+  EventUtilities.reGenerateStatsForEvent(narrowed);
+  expect(narrowed.getStat(DataAirPowerAvg.type)?.getValue()).toBe(2);
+});

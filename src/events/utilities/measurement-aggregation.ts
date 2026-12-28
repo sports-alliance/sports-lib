@@ -950,18 +950,16 @@ function overlapMeasurement(activity: ActivityInterface, policy: MeasurementFami
 
 /** Read candidate source evidence before native selection removes it. No
  * per-observation information is persisted on the activity or event. */
-export function captureEventObservationMembers(activity: ActivityInterface, families: ReadonlySet<string>, existingAssociations = false): ReadonlyMap<string, EventObservationMember> {
+export function captureEventObservationMembers(activity: ActivityInterface, families: ReadonlySet<string>): ReadonlyMap<string, EventObservationMember> {
   const summaries = new Map([[activity, activitySummaryStats(activity, activity.type)]]), pending = pendingAggregationSupport(activity);
   const clock = historicalMeanClock(activity, pending);
   const members = new Map<string, EventObservationMember>(capturePowerOverlapMembers(activity, families));
-  // Earlier associations can still require original evidence after membership
-  // changes. The coarse peer filter is sufficient when establishing new proofs.
-  const distance = existingAssociations || families.has(DataDistance.type) ? distanceContribution(activity) : undefined;
+  const distance = families.has(DataDistance.type) ? distanceContribution(activity) : undefined;
 
   if (distance) members.set(DataDistance.type, distanceMember(distance, clock));
 
   for (const policy of overlapFamilies()) {
-    if (!existingAssociations && !families.has(eventOverlapCandidateFamily(policy.mean))) continue;
+    if (!families.has(eventOverlapCandidateFamily(policy.mean))) continue;
     const counted = overlapMeasurement(activity, policy, summaries, pending, clock);
 
     if (counted?.weighting === 'measurement-integral' || counted?.weighting === 'sample-count')
@@ -1062,6 +1060,10 @@ function eventObservationComponents(activities: readonly ActivityInterface[], re
   }));
 }
 
+export function validateEventObservationEvidenceCount(input: readonly EventObservationOverlapJSON[], activityCount: number): void {
+  requireJSONArray(input, activityCount * (overlapFamilies().length + powerOverlapFamilies.length + 1));
+}
+
 export function restoreEventObservationEvidence(event: EventInterface, activities: readonly ActivityInterface[], captured: ReadonlyMap<ActivityInterface, ReadonlyMap<string, EventObservationMember>>, input?: readonly EventObservationOverlapJSON[]): void {
   if (input === undefined && !captured.size) return;
   // Only valid indices can identify additional candidates; admission below validates
@@ -1069,8 +1071,6 @@ export function restoreEventObservationEvidence(event: EventInterface, activitie
   const referenced = new Set<ActivityInterface>();
 
   if (input !== undefined) {
-    requireJSONArray(input, activities.length * (overlapFamilies().length + powerOverlapFamilies.length + 1));
-
     for (const proof of input) {
       if (!Array.isArray(proof?.members) || proof.members.length !== 1) continue;
       const member = proof.members[0];

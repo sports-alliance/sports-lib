@@ -9,6 +9,7 @@ import { DataCadenceAvg } from '../../data/data.cadence-avg';
 import { DataDistance } from '../../data/data.distance';
 import { DataDuration } from '../../data/data.duration';
 import { DataEnergy } from '../../data/data.energy';
+import { DataEHPEAvg } from '../../data/data.ehpe-avg';
 import { DataGradeAvg } from '../../data/data.grade-avg';
 import { DataGradeAdjustedSpeedAvg } from '../../data/data.grade-adjusted-speed-avg';
 import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
@@ -1183,6 +1184,62 @@ it.each([false, true])('does not open separate counters through a supplied zero-
     expect(selected.getDistance()?.getValue()).toBe(40);
   } finally {
     read.mockRestore();
+  }
+});
+
+it.each([0, 5])('limits repeated selection reads to contributing families (bridge %s m)', bridgeDistance => {
+  const measured = Array.from({ length: 20 }, (_, index) => {
+    const activity = distanceLeg(10000 + index * 5000, [[0, 0], [1000, 2]]);
+
+    activity.addStream(Stream.fromSamples('Air Power', [{ time: 0, value: 3 }]));
+    activity.recalculate();
+
+    return activity;
+  });
+
+  const peers = [0, 1].map(() => {
+    const activity = new Activity(new Date(0), new Date(120000), ActivityTypes.Cycling, new Creator('Synthetic'));
+
+    activity.addStat(new DataTimerTime(120));
+    activity.addStat(new DataDuration(120));
+    activity.addStream(Stream.fromSamples('EHPE', [{ time: 0, value: 2 }]));
+    activity.addStream(Stream.fromSamples('Air Power', [{ time: 0, value: 3 }]));
+    activity.recalculate();
+
+    return activity;
+  });
+
+  peers[0].addStat(new DataDistance(bridgeDistance));
+  peers[1].addStat(new DataDistance(0));
+  const firstSelection = new ActivityParsingOptions({ streams: { includeTypes: ['Distance', 'Air Power'] } });
+  const nextSelection = new ActivityParsingOptions({ streams: { includeTypes: ['Air Power'] } });
+  const narrowed = EventImporterJSON.getEventFromJSON(eventFor([...peers, ...measured]).toJSON(), firstSelection);
+  EventUtilities.reGenerateStatsForEvent(narrowed);
+  expect(narrowed.getDistance()?.getValue()).toBe(bridgeDistance ? undefined : 40);
+  const wire = narrowed.toJSON(), visited = new Set<Stream>();
+
+  expect(wire.observationOverlaps?.some(proof => proof.family === DataEHPEAvg.type)).toBe(true);
+  const original = Stream.prototype.getSamples;
+
+  const read = jest.spyOn(Stream.prototype, 'getSamples').mockImplementation(function(this: Stream, range) {
+    if (this.type === DataDistance.type) visited.add(this);
+
+    return original.call(this, range);
+  });
+
+  let selected;
+
+  try {
+    selected = EventImporterJSON.getEventFromJSON(wire, nextSelection);
+    expect(visited.size).toBe(bridgeDistance ? 20 : 0);
+  } finally {
+    read.mockRestore();
+  }
+
+  for (const candidate of [selected, EventImporterJSON.getEventFromJSON(selected.toJSON(), nextSelection), EventImporterJSON.getEventFromJSON(selected.toJSON())]) {
+    EventUtilities.reGenerateStatsForEvent(candidate);
+    expect(candidate.getDistance()?.getValue()).toBe(bridgeDistance ? undefined : 40);
+    expect(candidate.getStat(DataEHPEAvg.type)?.getValue()).toBe(2);
   }
 });
 

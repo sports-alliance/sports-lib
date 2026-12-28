@@ -36,7 +36,7 @@ import { EventInterface } from '../../../event.interface';
 import { IntensityZones } from '../../../../intensity-zones/intensity-zones';
 import { DynamicDataLoader } from '../../../../data/data.store';
 import { ActivityInterface } from '../../../../activities/activity.interface';
-import { EventJSONInterface } from '../../../event.json.interface';
+import { EventJSONInterface, type EventObservationOverlapJSON } from '../../../event.json.interface';
 import { CreatorJSONInterface } from '../../../../creators/creator.json.interface';
 import { CreatorInterface } from '../../../../creators/creator.interface';
 import { LapJSONInterface } from '../../../../laps/lap.json.interface';
@@ -81,8 +81,9 @@ import { SwimLength } from '../../../../swim-lengths/swim-length';
 import { StatsClassInterface } from '../../../../stats/stats.class.interface';
 import { hydrateMissingSpeedDerivedStats } from '../../../../stats/speed-derived-stats';
 import { partitionWindowIndices } from '../../../utilities/native-measurement-support';
-import { captureEventObservationMembers, eventOverlapCandidateFamily, eventOverlapSummaryFamilies, positiveDistanceContribution, restoreEventObservationEvidence, retainHistoricalMeanEvidence, restoreHistoricalAltitudeMeanEvidence } from '../../../utilities/measurement-aggregation';
+import { captureEventObservationMembers, eventOverlapCandidateFamily, eventOverlapSummaryFamilies, positiveDistanceContribution, restoreEventObservationEvidence, retainHistoricalMeanEvidence, restoreHistoricalAltitudeMeanEvidence, validateEventObservationEvidenceCount } from '../../../utilities/measurement-aggregation';
 import type { EventObservationMember } from '../../../utilities/event-observation-overlap';
+import { relatedOverlapFamilies } from '../../../utilities/event-measurement-overlap-support';
 import { retainHistoricalPowerEvidence } from '../../../utilities/power-aggregation';
 import type { PowerIntervals } from '../../../utilities/power-intervals';
 import { DataCadence } from '../../../../data/data.cadence';
@@ -114,13 +115,35 @@ function overlappingSelectionDates(activities: readonly ActivityJSONInterface[])
 
 /** Exact native placement and eligibility are resolved after hydration.
  * Coarse date components alone cannot establish family participation. */
-function observationSelectionCandidates(activities: readonly ActivityJSONInterface[]): ReadonlyMap<ActivityJSONInterface, ReadonlySet<string>> {
+function observationSelectionCandidates(activities: readonly ActivityJSONInterface[], retained?: readonly EventObservationOverlapJSON[]): ReadonlyMap<ActivityJSONInterface, ReadonlySet<string>> {
   const dates = (activity: ActivityJSONInterface) => activity.recording?.calculationState?.pendingRecordingBounds?.dateAssociation;
   const overlapping = activities.some(activity => dates(activity) !== undefined) ? activities : overlappingSelectionDates(activities);
   const candidates = new Map<ActivityJSONInterface, Set<string>>();
 
-  if (overlapping.length < 2) return candidates;
+  if (overlapping.length < 2 && !retained?.length) return candidates;
   const families = eventOverlapSummaryFamilies(), byFamily = new Map<string, ActivityJSONInterface[]>();
+
+  const include = (activity: ActivityJSONInterface, family: string) => {
+    const selected = candidates.get(activity) ?? new Set<string>();
+
+    selected.add(family);
+    candidates.set(activity, selected);
+  };
+
+  // Existing associations may survive membership or date changes. Capture
+  // only their own original sources; restoration still validates every proof.
+  if (retained) for (const proof of retained) {
+    if (!Array.isArray(proof?.members) || proof.members.length > activities.length) continue;
+    const family = eventOverlapCandidateFamily(relatedOverlapFamilies(proof.family)[0]);
+
+    if (!families.has(family)) continue;
+
+    for (const member of proof.members) {
+      const activity = Number.isSafeInteger(member?.activity) ? activities[member.activity] : undefined;
+
+      if (activity) include(activity, family);
+    }
+  }
 
   for (const activity of overlapping) {
     const types = new Set(Object.entries(activity.stats ?? {}).flatMap(([type, value]) => {
@@ -160,10 +183,7 @@ function observationSelectionCandidates(activities: readonly ActivityJSONInterfa
     });
 
     for (const group of partitionWindowIndices(members.length, windows, (a, b) => a - b, touching)) if (group.length > 1) for (const index of group) {
-      const activity = members[index], families = candidates.get(activity) ?? new Set<string>();
-
-      families.add(family);
-      candidates.set(activity, families);
+      include(members[index], family);
     }
   }
 
@@ -198,12 +218,14 @@ export class EventImporterJSON {
 
     if (native) restoreNativeNonFiniteStats(event, json);
     this.restoreCurve(event, json.powerCurve, native, json.powerCurveShared);
-    const candidates = native && options && getStreamSelectionFromOptions(options) ? observationSelectionCandidates(json.activities ?? []) : undefined;
+
+    if (native && json.observationOverlaps !== undefined) validateEventObservationEvidenceCount(json.observationOverlaps, json.activities?.length ?? 0);
+    const candidates = native && options && getStreamSelectionFromOptions(options) ? observationSelectionCandidates(json.activities ?? [], json.observationOverlaps) : undefined;
     const captured = new Map<ActivityInterface, ReadonlyMap<string, EventObservationMember>>();
 
     const hydrated = (json.activities || []).map(activityJSON => {
       const families = candidates?.get(activityJSON), capture = families && this.getActivityFromJSON === EventImporterJSON.getActivityFromJSON;
-      const activity = capture ? this.readActivityFromJSON(activityJSON, options, original => captured.set(original, captureEventObservationMembers(original, families, json.observationOverlaps !== undefined))) : this.getActivityFromJSON(activityJSON, options);
+      const activity = capture ? this.readActivityFromJSON(activityJSON, options, original => captured.set(original, captureEventObservationMembers(original, families))) : this.getActivityFromJSON(activityJSON, options);
 
       event.addActivity(activity);
 

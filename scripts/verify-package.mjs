@@ -176,7 +176,11 @@ async function verifyModuleFormats() {
       path.join(packageRoot, `lib/cjs/events/adapters/importers/suunto/${moduleName}.js`)
     );
 
-    assert.equal(require.cache[suuntoImplementationPath], undefined, `Loading the package root must defer ${moduleName}`);
+    assert.equal(
+      require.cache[suuntoImplementationPath],
+      undefined,
+      `Loading the package root must defer ${moduleName}`
+    );
   }
 
   const smlNormalizationPath = require.resolve(

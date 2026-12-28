@@ -4,6 +4,10 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { DataStartEvent } from '../../data/data.start-event';
+import { DataTimerTime } from '../../data/data.timer-time';
+import { DataDuration } from '../../data/data.duration';
+import { DataTrainingStressScore } from '../../data/data.training-stress-score';
+import { DataTrainingStressScoreMethod } from '../../data/data.training-stress-score-method';
 import { Creator } from '../../creators/creator';
 import { Stream } from '../../streams/stream';
 import type { NativeTimingEvidence } from '../../streams/native-stream';
@@ -401,4 +405,53 @@ it.each([false, true])('preserves saved pace proof consistently when omitted ter
     copy.recalculate();
     expect(copy.getStat('Training Stress Score')?.getValue()).toBe(expected?.current.score);
   }
+});
+
+it.each([DataTimerTime, DataDuration])('invalidates a detached pace preview when its effective %s changes', Field => {
+  const options = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPace: 4 } } });
+  const original = new Activity(new Date(0), new Date(122000), ActivityTypes.Running, new Creator('synthetic'), options);
+
+  const signal = (type: string, value: (i: number) => number) => Stream.fromSamples(type,
+    Array.from({ length: 121 }, (_, i) => ({ time: i * 1000 + .125, value: value(i), evidence: { interval: { direction: 'starting', durationMs: 1000 } } })));
+
+  original.addStreams([signal('Speed', i => i >= 40 && i < 70 ? 16 : 4), signal('Cadence', i => i >= 40 && i < 70 ? 0 : 80), signal('Grade', () => 3)]);
+  original.recalculate();
+
+  const selected = EventImporterJSON.getActivityFromJSON(original.toJSON(), new ActivityParsingOptions({ generateUnitStreams: false,
+    streams: { includeTypes: ['Speed', 'Cadence'] }, tss: { overrides: { functionalThresholdPace: 4 } } }));
+
+  const combined = { sportConsistency: true, thresholdRunningSpeed: 4, timing: true, scoring: true };
+  const preview = (activity: ActivityInterface) => getCalculationDiagnostics(activity, combined).sportConsistency?.candidates[0]?.hypotheticalRunningPace.current;
+  const applied = selected.getStat(DataTrainingStressScore.type)?.getValue();
+
+  expect(preview(selected)).toMatchObject({ method: 'PACE', score: applied });
+
+  if (Field === DataDuration) selected.removeStat(DataTimerTime.type);
+  const former = selected.getStat<number>(Field.type)?.getValue();
+
+  selected.addStat(new Field(99));
+  const before = selected.toJSON(), diagnostic = getCalculationDiagnostics(selected, combined);
+
+  expect(diagnostic.timing?.pendingTiming).toBe(true);
+  expect(diagnostic.scoring?.applied.score).toBe(applied);
+  expect(preview(selected)).toMatchObject({ method: null, score: null, coverage: null, reason: 'missing-pace-inputs' });
+  expect(getCalculationDiagnostics(selected, { sportConsistency: true, thresholdRunningSpeed: 4 }).sportConsistency).toEqual(diagnostic.sportConsistency);
+  expect(selected.toJSON()).toEqual(before);
+  expect(preview(EventImporterJSON.getActivityFromJSON(selected.toJSON()))).toMatchObject({ score: null, reason: 'missing-pace-inputs' });
+
+  selected.addStat(new Field(former!));
+  expect(preview(selected)).toMatchObject({ method: 'PACE', score: applied });
+  const restored = selected.toJSON();
+
+  expect(() => selected.editAndRecalculate!(() => {
+    selected.addStat(new Field(99));
+    expect(preview(selected)?.score).toBeNull();
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(selected.toJSON()).toEqual(restored);
+  expect(preview(selected)).toMatchObject({ method: 'PACE', score: applied });
+  selected.addStat(new Field(99));
+  selected.addStat(new DataTrainingStressScore(0));
+  selected.addStat(new DataTrainingStressScoreMethod('IMPORTED'));
+  expect(preview(selected)).toMatchObject({ method: 'IMPORTED', score: 0 });
 });

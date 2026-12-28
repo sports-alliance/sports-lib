@@ -1359,6 +1359,52 @@ The cost ratio follows the equal-energy relation `Cost(g) * Speed = Cost(0) * Ad
 [Minetti running-cost model](https://journals.physiology.org/doi/full/10.1152/japplphysiol.01177.2001).
 Forty active minutes at threshold pace with a twenty-minute explicit pause produce 66.7 TSS.
 
+#### Timing diagnostics
+
+The package-root `getCalculationDiagnostics(activity, { timing: true })` returns the optional `timing` section of
+the versioned calculation diagnostic snapshot. The default call still returns `{ version: 1 }`. Timing and sport
+consistency can be requested together. A timing-enabled result, including any sport consistency evidence in that
+call, is deeply read-only and detached from the activity. Inspection does not recalculate or persist diagnostics,
+change statistics, edit recordings, or populate score caches.
+
+The activity section distinguishes current elapsed, located active and resolved scoring duration from the last applied
+duration of each kind. An applied duration is `null` when its basis is unavailable. The stale and pending flags
+identify unapplied changes. Explicit timer pauses use exact activity-relative millisecond bounds, including
+zero-duration stop/restart boundaries.
+
+Each stream describes the original observed timestamp span and observation counts separately from derived samples and
+located measurement support.
+`eligibleDenominator` explicitly names milliseconds, observations or windows. For example, a guarded symmetric pair
+can contribute a different effective mean weight from its located span, and stationary cadence is supported even
+when excluded from a positive-cadence mean. Point measurements have counts and observed extent without an invented
+measurement duration or coverage ratio. Interval coverage uses located active time, or for power the greater of
+active and scoring time. Unsupported duration is the portion of active time without measurement support.
+Rolling coverage is the union represented by qualifying native windows, with its own denominator and count,
+for normalized power or applicable graded running pace. A null result indicates unavailable evidence; zero is an
+established empty contribution or coverage when the denominator permits it.
+
+Verified acquisition timing, nominal frequency, timestamp precision and counts of available counter observations
+are distinct evidence. Timing issues describe clock conflicts, confirmed missing positions or intervals, inferred
+loss, invalidity, recorded discontinuities, local rate changes, unresolved continuity, recovered delivery, and
+suspected repeated snapshots. Independently changing GPS corroborates a repeated-snapshot issue where established.
+Declared source boundaries distinguish inherited timer pauses from recording discontinuities. Suspected repeats do not exclude samples. Source identifiers, sensor readings, counter values, record identities and
+private calibration are absent from this section.
+
+Applied aggregation entries report weighting, source stream types and the available denominator. Selective native
+JSON can preserve an applied denominator or supported range after the original stream is omitted. Such retained
+evidence does not supply raw observations, counter counts or clock issues. An edited or unsupported association is
+marked stale or unavailable. Independently reported eligible means may have a duration estimate, without measured
+support. Retained support does not imply a newly calculated result.
+
+```ts
+import { getCalculationDiagnostics } from '@sports-alliance/sports-lib';
+
+const diagnostic = getCalculationDiagnostics(activity, { timing: true });
+const power = diagnostic.timing?.streams.find(stream => stream.type === 'Power');
+const covered = power?.supportedDurationMs;
+const rollingWindows = power?.rolling?.windowCount;
+```
+
 #### Sport consistency diagnostics
 
 Import `getCalculationDiagnostics` from the package root to inspect optional, experimental sport consistency evidence.

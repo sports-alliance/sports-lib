@@ -827,7 +827,7 @@ export { isValidTrainingStressScoreHrCalibration } from '../src/events/utilities
 export { supportsRunningPaceTrainingStressScore } from '../src/events/utilities/tss/tss-eligibility';
 
 /**
- * Optional read-only sport consistency diagnostics, including native signal evidence and hypothetical running pace.
+ * Optional read-only timing and sport consistency diagnostics, including native support and hypothetical running pace.
  * Diagnostic candidates do not change sport, score, or confirmation instructions.
  * @category Analytics
  */
@@ -836,6 +836,13 @@ export { getCalculationDiagnostics } from '../src/index';
 export type {
   CalculationDiagnostics,
   CalculationDiagnosticsOptions,
+  ActivityTimingDiagnostics,
+  StreamTimingDiagnostics,
+  AggregationTimingDiagnostics,
+  DiagnosticTimingRange,
+  DiagnosticTimingIssue,
+  DiagnosticTimingDenominator,
+  DiagnosticRollingTiming,
   SportConsistencySettings,
   SportConsistencyCandidate,
   DiagnosticSignalSupport,

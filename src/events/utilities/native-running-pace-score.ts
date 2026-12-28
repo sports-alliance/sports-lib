@@ -5,7 +5,7 @@ import { locatedTimerStops } from '../../activities/active-recording-timeline';
 import { DataSpeed } from '../../data/data.speed';
 import type { NativeMeasurementTiming } from './native-measurement-timing';
 import { excludeRunningPaceSupport, hasUnresolvedPaceInputs, prepareRunningPaceSupport, type RunningPaceSupport } from './native-running-pace';
-import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } from './normalized-intervals';
+import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow, type RollingNormalization } from './normalized-intervals';
 import { gradedRunningSpeed, TssCalculator, type TssCalculationResult } from './tss/tss-calculator';
 import { resolvedScoringTiming } from './tss/scoring-duration';
 import { meetsCoverageRequirement } from './tss/coverage-comparison';
@@ -43,7 +43,8 @@ export function nativeRunningPaceThreshold(activity: ActivityInterface): number 
 /** Resolve one call's pace support and evaluate it with optional uncommitted
  * exclusions. All alternatives share the paired and corrected speed intervals. */
 export function prepareNativeRunningPaceCandidate(activity: ActivityInterface, threshold: number | null,
-  support: RunningPaceSupport | null): (additionalExclusions?: readonly RecordingWindow[]) => NativeRunningPaceCandidate {
+  support: RunningPaceSupport | null): (additionalExclusions?: readonly RecordingWindow[],
+    observeRolling?: (rolling: RollingNormalization, coverage: NativeRunningPaceCoverage) => void) => NativeRunningPaceCandidate {
   const unavailable = (): NativeRunningPaceCandidate => ({ result: null, reason: 'missing-pace-inputs' });
 
   const omitted = omittedPaceInputs(activity);
@@ -59,12 +60,13 @@ export function prepareNativeRunningPaceCandidate(activity: ActivityInterface, t
 
   const activityStops = locatedTimerStops(activity);
 
-  return (additionalExclusions = []) => {
+  return (additionalExclusions = [], observeRolling) => {
     const { intervals, inheritedStops, inputs } = excludeRunningPaceSupport(prepared, additionalExclusions);
     const stops = [...new Set([...activityStops, ...inheritedStops])].sort((a, b) => a - b);
     const rolling = normalizeIntervals(intervals, stops);
     const meetsMinimum = meetsCoverageRequirement(rolling.representedDurationMs, activeDurationMs, scoring, 90);
     const coverage = { representedDurationMs: rolling.representedDurationMs, activeDurationMs, scoringDurationSeconds: scoring.seconds, meetsMinimum };
+    observeRolling?.(rolling, coverage);
     const result = threshold !== null && meetsMinimum ? TssCalculator.calculateNormalizedPaceTss(rolling.value, threshold, scoring.seconds) : null;
 
     return { result, coverage, reason: threshold === null ? 'missing-pace-inputs' : result === null ? 'calculation-unavailable' : null,

@@ -28,9 +28,13 @@ import { cumulativeSteps, distanceWithinSteps, geographicMovement, type Movement
 import type { Endpoint } from './native-coordinate-rows';
 import type { NativeTimingIssueKind } from './native-point-timing';
 import { prepareNativeRunningPaceCandidate, nativeRunningPaceThreshold, type NativeRunningPaceCoverage } from './native-running-pace-score';
+import type { RollingNormalization } from './normalized-intervals';
 import { prepareRunningPaceSupport } from './native-running-pace';
 import { supportsRunningPaceTrainingStressScore } from './tss/tss-eligibility';
 import type { TrainingStressScoreReason } from './tss/tss-evaluation';
+import { activityTimingDiagnostics, diagnosticPaceRolling, type ActivityTimingDiagnostics, type DiagnosticRollingTiming } from './activity-timing-diagnostics';
+
+export type { ActivityTimingDiagnostics, AggregationTimingDiagnostics, DiagnosticRollingTiming, DiagnosticTimingDenominator, DiagnosticTimingIssue, DiagnosticTimingRange, StreamTimingDiagnostics } from './activity-timing-diagnostics';
 
 /** Experimental diagnostic thresholds only. They are never scoring settings. */
 export interface SportConsistencySettings {
@@ -53,6 +57,8 @@ const defaults: Readonly<SportConsistencySettings> = Object.freeze({ minimumSpee
 
 /** Optional calculation-only diagnostics and independent calibration for a single call. */
 export interface CalculationDiagnosticsOptions {
+  /** Inspect current and applied timing support, coverage and clock evidence. */
+  timing?: boolean;
   /** Enable the sport diagnostic with defaults or experimental overrides. Omission or false disables it. */
   sportConsistency?: boolean | Partial<SportConsistencySettings>;
   /** Independent running threshold speed in m/s, used after applicable file calibration. It is not stored or returned. */
@@ -114,6 +120,8 @@ export interface DiagnosticPaceResult {
 /** Versioned, transient calculation diagnostics. No diagnostic result is automatically persisted. */
 export interface CalculationDiagnostics {
   version: 1;
+  /** Read-only timing evidence, present only when requested. */
+  readonly timing?: ActivityTimingDiagnostics;
   /** Present only when requested. An empty candidate list means no qualifying interval was found in the available evidence. */
   sportConsistency?: { settings: SportConsistencySettings; candidates: SportConsistencyCandidate[] };
 }
@@ -259,7 +267,10 @@ function coordinateSupport(activity: ActivityInterface, evidence: GeographicEvid
     differenceRatio, independence } satisfies SportConsistencyCandidate['coordinates'], agrees };
 }
 
-function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | null, speed: NativeMeasurementTiming): (excluded: readonly RecordingWindow[]) => DiagnosticPaceResult {
+type ObservePaceRolling = (rolling: RollingNormalization, coverage: NativeRunningPaceCoverage) => void;
+
+function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | null, speed: NativeMeasurementTiming): (excluded: readonly RecordingWindow[],
+  observeRolling?: ObservePaceRolling) => DiagnosticPaceResult {
   const imported = importedTrainingStressScore(activity);
 
   if (isActivityEditPending(activity) || hasPendingTimerSupport(activity)) return () => ({ score: imported ?? null, method: imported !== undefined ? 'IMPORTED' : null,
@@ -281,8 +292,8 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
 
   const evaluate = prepareNativeRunningPaceCandidate(activity, threshold, support);
 
-  return excluded => {
-    const candidate = evaluate(excluded);
+  return (excluded, observeRolling) => {
+    const candidate = evaluate(excluded, observeRolling);
 
     return { score: imported ?? (candidate.result ? Math.round(candidate.result.trainingStressScore * 10) / 10 : null),
       method: imported !== undefined ? 'IMPORTED' : candidate.result ? 'PACE' : null, reason: imported !== undefined ? 'imported-score' : candidate.reason, coverage: candidate.coverage ?? null };
@@ -300,11 +311,31 @@ function preparePaceDiagnostic(activity: ActivityInterface, threshold: number | 
  * @category Analytics
  */
 export function getCalculationDiagnostics(activity: ActivityInterface, options: CalculationDiagnosticsOptions = {}): CalculationDiagnostics {
-  if (!options.sportConsistency) return { version: 1 };
+  const timings = options.timing && options.sportConsistency ? new Map<string, NativeMeasurementTiming>() : undefined;
+  let paceRolling: DiagnosticRollingTiming | undefined;
+  const observeRolling: ObservePaceRolling | undefined = timings ? (rolling, coverage) => { paceRolling = diagnosticPaceRolling(rolling, coverage); } : undefined;
+  const result = options.sportConsistency ? sportConsistencyDiagnostics(activity, options.sportConsistency, options.thresholdRunningSpeed, timings, observeRolling) : { version: 1 as const };
+
+  if (!options.timing) return result;
+
+  return freezeSnapshot({ ...result, timing: activityTimingDiagnostics(activity, timings, paceRolling) });
+}
+
+/** All properties are newly constructed diagnostic snapshots. */
+function freezeSnapshot<T extends object>(snapshot: T): T {
+  for (const child of Object.values(snapshot)) {
+    if (child !== null && Object(child) === child && !Object.isFrozen(child)) freezeSnapshot(child);
+  }
+
+  return Object.freeze(snapshot);
+}
+
+function sportConsistencyDiagnostics(activity: ActivityInterface, sportConsistency: NonNullable<CalculationDiagnosticsOptions['sportConsistency']>,
+  thresholdRunningSpeed?: number, timings = new Map<string, NativeMeasurementTiming>(), observeRolling?: ObservePaceRolling): CalculationDiagnostics {
   const settings = { ...defaults };
 
-  if (options.sportConsistency !== true) {
-    const requested = options.sportConsistency;
+  if (sportConsistency !== true && sportConsistency !== false) {
+    const requested = sportConsistency;
 
     // SAFETY: defaults contains exactly the declared numeric settings.
     for (const key of Object.keys(defaults) as (keyof SportConsistencySettings)[]) if (Object.prototype.hasOwnProperty.call(requested, key)) settings[key] = requested[key]!;
@@ -317,7 +348,6 @@ export function getCalculationDiagnostics(activity: ActivityInterface, options: 
 
   if (!supportsRunningPaceTrainingStressScore(activity.type)) return result;
   const active = activeRecordingSegments(activity), bounds = recordingTimeline(activity), streams = activity.getAllStreams();
-  const timings = new Map<string, NativeMeasurementTiming>();
 
   for (const type of [DataSpeed.type, DataCadence.type, DataHeartRate.type, DataAltitude.type, DataPower.type]) {
     const stream = streams.find(item => item.type === type);
@@ -334,10 +364,10 @@ export function getCalculationDiagnostics(activity: ActivityInterface, options: 
   const cadence = timings.get(DataCadence.type)?.intervals.filter(interval => originalObservation(interval.sample)) ?? [];
   const zeros = cadence.filter(interval => interval.sample.value === 0), positive = cadence.filter(interval => interval.sample.value! > 0);
   const geo = geographicEvidence(activity, active, bounds);
-  const fallbackThreshold = options.thresholdRunningSpeed;
+  const fallbackThreshold = thresholdRunningSpeed;
   const threshold = nativeRunningPaceThreshold(activity) ?? (fallbackThreshold !== undefined && Number.isFinite(fallbackThreshold) && fallbackThreshold > 0 ? fallbackThreshold : null);
   const paceDiagnostic = preparePaceDiagnostic(activity, threshold, speed);
-  const current = paceDiagnostic([]);
+  const current = paceDiagnostic([], observeRolling);
   const confirmed = confirmedPaceExclusions(activity);
 
   const counterSteps = (type: string) => {

@@ -1,7 +1,7 @@
 import { appliedDateWindow, copyAppliedDateWindow, forgetAppliedRowBounds, pendingRowRecordingBounds, recordAppliedRowBounds, recordingRowBounds, recordingTimeline, restoreAppliedDateWindow, settleRowDateBounds, type AppliedRecordingWindow } from './activity-recording-timeline';
 import type { LapInterface } from '../laps/lap.interface';
 import { counterMovementAssociation, validateCounterMovementAssociation, type CounterMovementAssociation, type CounterMovementSource } from '../events/utilities/native-counter-association';
-import { shiftRecordingTime } from '../streams/recording-clock';
+import { millisecondsFromSeconds, shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
 import type { SampleValidity } from '../streams/native-stream';
 import type { ActivityInterface } from './activity.interface';
@@ -2553,6 +2553,17 @@ export function recordTimerCalculation(activity: ActivityInterface, support: str
 /** The recorded results retain their actual elapsed window until an edit settles. */
 export function appliedAggregationBounds(activity: ActivityInterface): AppliedRecordingWindow {
   return states.get(activity)?.lastTimerSupport?.bounds ?? appliedDateWindow(activity);
+}
+
+/** The diagnostic reader observes the last applied clock without creating owner state. */
+export function appliedCalculationTiming(activity: ActivityInterface) {
+  const owner = states.get(activity), timer = owner?.lastTimerSupport, scoring = owner?.appliedScoringDuration;
+
+  return {
+    activeDurationMs: timer ? activeRecordingDurationMs(readAppliedTimerSupport(timer.key).active) : null,
+    elapsedDurationMs: timer?.knownBounds ? shiftRecordingTime(timer.bounds.end, -timer.bounds.start) : null,
+    scoringDurationMs: scoring ? scoring.nativeMs ?? millisecondsFromSeconds(scoring.seconds) : null
+  };
 }
 
 export function finishActivityCalculation(activity: ActivityInterface, support?: string): void {

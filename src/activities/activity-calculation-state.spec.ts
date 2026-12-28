@@ -1,9 +1,10 @@
 import { Activity } from './activity';
 import { ActivityParsingOptions } from './activity-parsing-options';
 import { ActivityTypes } from './activity.types';
-import { trackActivityGeneration } from './activity-editing';
+import { hasPendingScoringDuration, trackActivityGeneration } from './activity-editing';
 import { appliedCalculationTiming, hasPendingTimerSupport, pendingEventRecordingWindow, pendingAggregationSupport } from './activity-calculation-timing';
 import { ensureActivityState, hasPendingRecordingChange, isGeneratedActivityStream } from './activity-calculation-state';
+import { currentScoreAttachment, pendingPaceCalibration, pendingPacePolicy, hasPendingScoringEvaluation, hasPendingStoredScore } from './activity-calculation-scoring';
 import { counterMovementSource, geographicCalculationProvenance, retainedMovementOutputs } from './activity-movement-ownership';
 import { currentRollingEvidence, omittedPaceInputs } from './activity-rolling-evidence';
 import { Creator } from '../creators/creator';
@@ -41,6 +42,12 @@ it('keeps dormant reads and native saves empty and removes a first owner created
   expect(hasPendingTimerSupport(activity)).toBe(false);
   expect(pendingEventRecordingWindow(activity)).toBeUndefined();
   expect(pendingAggregationSupport(activity)).toEqual({ clock: false, mean: false, normalized: false, heartRate: false, observations: false, points: false, priorTimer: undefined, priorBounds: undefined });
+  expect(currentScoreAttachment(activity)).toBeUndefined();
+  expect(pendingPaceCalibration(activity)).toBe(false);
+  expect(pendingPacePolicy(activity)).toBe(false);
+  expect(hasPendingScoringDuration(activity)).toBe(false);
+  expect(hasPendingScoringEvaluation(activity)).toBe(false);
+  expect(hasPendingStoredScore(activity)).toBe(false);
   const before = activity.toJSON();
   expect(before.recording?.calculationState).toBeUndefined();
   expect(states.has(activity)).toBe(false);

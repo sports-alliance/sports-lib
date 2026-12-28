@@ -53,8 +53,69 @@ export function assertActivityEditOwner(activity: ActivityInterface): void {
   if (journal && journal.activity !== activity) throw new Error('Cannot edit another activity inside a coordinated edit');
 }
 
-export function setEditJournal(journal?: EditJournal): void {
+/** Restore explicitly captured library containers and scalar state in place. */
+function makeJournal(activity: ActivityInterface): EditJournal {
+  const undo: (() => void)[] = [];
+  const seen = new WeakSet<object>();
+
+  const capture = <T extends object>(target: T): void => {
+    if (seen.has(target) || Object.isFrozen(target)) return;
+    seen.add(target);
+
+    if (streamSnapshot in target && target[streamSnapshot] instanceof Function) {
+      undo.push(target[streamSnapshot]());
+
+      return;
+    }
+
+    if (target instanceof WeakMap || target instanceof WeakSet || ArrayBuffer.isView(target)) return;
+
+    if (target instanceof Map || target instanceof Set) {
+      const entries = Array.from(target.entries());
+      undo.push(() => {
+        target.clear();
+
+        for (const [key, value] of entries) {
+          if (target instanceof Map) target.set(key, value);
+          else target.add(key);
+        }
+      });
+
+      return;
+    }
+
+    if (target instanceof Date) {
+      const time = +target;
+      undo.push(() => target.setTime(time));
+
+      return;
+    }
+
+    const properties = Object.getOwnPropertyDescriptors(target);
+    undo.push(() => {
+      for (const key of Reflect.ownKeys(target)) if (!Object.prototype.hasOwnProperty.call(properties, key)) Reflect.deleteProperty(target, key);
+      Object.defineProperties(target, properties);
+    });
+  };
+
+  return { activity, changes: new Set(), undo, capture, recalculating: false, recordingChanged: false };
+}
+
+/** Own the synchronous journal lifetime, including failure during initial snapshots. */
+export function runRecordingEdit<T>(activity: ActivityInterface, validate: () => void, work: (journal: EditJournal) => T): T {
+  if (shared.journal) throw new Error('Nested coordinated edits are not supported');
+  validate();
+  const journal = makeJournal(activity);
   shared.journal = journal;
+
+  try {
+    return work(journal);
+  } catch (error) {
+    for (let index = journal.undo.length - 1; index >= 0; index--) journal.undo[index]();
+    throw error;
+  } finally {
+    shared.journal = undefined;
+  }
 }
 
 /** Save a weak association before a transaction changes it. */

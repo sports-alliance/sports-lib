@@ -41,7 +41,7 @@ import { DataCadence } from '../data/data.cadence';
 import { DataStrokeRate } from '../data/data.stroke-rate';
 import { competingRateRecordings, competingStrokeRateInputs } from './activity.metric-semantics';
 import { ActivityTypesHelper } from './activity.types';
-import { currentEdit, assertActivityEditOwner, setEditJournal, journalWeakMap, sharedWeakMap, streamSnapshot, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
+import { currentEdit, assertActivityEditOwner, runRecordingEdit, journalWeakMap, sharedWeakMap, streamUnitConversionParent, membershipSnapshot, watchRecording, markGeneratedGrid, EditJournal, type RecordingOwner } from '../streams/recording-edits';
 import { affectedStreamAndStatTypes, isAffectedGeneratedStat } from './activity-edit-dependencies';
 import { getStreamDerivationRule, powerBalanceSides, powerBalanceSummaryTypes } from '../streams/stream.derivation.registry';
 import { generatedPowerBalanceSummaryTypes, hasIndependentPowerBalanceSummary, pairedPowerEndpointAffected, potentialBalanceBounds, powerBalanceAverage } from '../events/utilities/native-power-balance';
@@ -2108,56 +2108,6 @@ export function atomicMembershipEdit<T>(
   return perform();
 }
 
-/** Restore explicitly captured library containers and scalar state in place. */
-function makeJournal(activity: ActivityInterface): EditJournal {
-  const undo: (() => void)[] = [];
-  const seen = new WeakSet<object>();
-
-  const capture = <T extends object>(target: T): void => {
-    if (seen.has(target) || Object.isFrozen(target)) return;
-    seen.add(target);
-
-    if (streamSnapshot in target && target[streamSnapshot] instanceof Function) {
-      undo.push(target[streamSnapshot]());
-
-      return;
-    }
-
-    if (target instanceof WeakMap || target instanceof WeakSet || ArrayBuffer.isView(target)) return;
-
-    if (target instanceof Map || target instanceof Set) {
-      const entries = Array.from(target.entries());
-      undo.push(() => {
-        target.clear();
-
-        for (const [key, value] of entries) {
-          if (target instanceof Map) target.set(key, value);
-          else target.add(key);
-        }
-      });
-
-
-      return;
-    }
-
-    if (target instanceof Date) {
-      const time = +target;
-      undo.push(() => target.setTime(time));
-
-      return;
-    }
-
-    const properties = Object.getOwnPropertyDescriptors(target);
-    undo.push(() => {
-      for (const key of Reflect.ownKeys(target)) if (!Object.prototype.hasOwnProperty.call(properties, key)) Reflect.deleteProperty(target, key);
-      Object.defineProperties(target, properties);
-    });
-
-  };
-
-  return { activity, changes: new Set(), undo, capture, recalculating: false, recordingChanged: false };
-}
-
 function rememberEntry<K extends object, V>(journal: EditJournal, map: WeakMap<K, V>, key: K): void {
   journalWeakMap(map, key);
   const value = map.get(key);
@@ -2267,29 +2217,52 @@ function snapshotActivity(journal: EditJournal, activity: ActivityInterface): vo
   snapshotHeartRateCoverage(activity);
 }
 
-/** Coordinate synchronous consumer edits and one recalculation; any failure restores the original observable state. */
+/** Record the dependency inputs before the callback changes recording or timer support. */
+function captureActivityEditInputs(activity: ActivityInterface) {
+  const occupancy = activityTimeGrid(activity, 0, [], true);
+  // An uncalculated import has no generated timer results to invalidate.
+  const previous = states.get(activity);
+
+  const movementBefore: MovementBeforeEdit | undefined = previous?.movement ? {
+    attached: new Set(activity.getAllStreams().map(stream => stream.type)), generated: new Set(previous.generatedStreams)
+  } : undefined;
+
+  const timerSupport = previous?.lastTimerSupport ?? (hasCalculatedState(activity, previous) ? appliedTimerClock(activity) : undefined);
+
+  return { occupancy, movementBefore, timerSupport };
+}
+
+function invalidateAfterActivityEdit(activity: ActivityInterface, journal: EditJournal, { occupancy, movementBefore, timerSupport }: ReturnType<typeof captureActivityEditInputs>): void {
+  retireEditedTimerMetadata(activity.getAllEvents());
+  const occupancyChanged = journal.changes.size > 0 && !sameGrid(occupancy, activityTimeGrid(activity, 0, [], true));
+  const currentTimerSupport = timerSupport === undefined ? undefined : appliedTimerClock(activity);
+  const timingChange = timerSupportChange(activity, timerSupport, currentTimerSupport);
+  const scoreDuration = pendingScoringDurationChange(activity);
+
+  if (changesTimerSupport(timingChange) || scoreDuration) journal.timerSupportChanged = true;
+
+  if (timingChange?.duration) journal.changes.add(DataTimerTime.type);
+
+  if (movementBefore) movementBefore.cleared = journal.clearedStreams;
+  invalidate(activity, journal.changes, { clearSharedFill: journal.recordingChanged || occupancyChanged, before: movementBefore, durationKeys: timingChange?.duration, clockChange: timingChange?.clock });
+
+  if (timingChange || scoreDuration) {
+    invalidateTimerSpecificResults(activity, timingChange, scoreDuration, journal.changes);
+
+    if (timingChange) state(activity).lastTimerSupport = currentTimerSupport;
+  }
+}
+
+/** Coordinate synchronous consumer edits, dependency invalidation and one recalculation. */
 export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T, recalculate?: () => void, requireOwnedStreams = true): T {
-  if (currentEdit()) throw new Error('Nested coordinated edits are not supported');
+  return runRecordingEdit(activity, () => {
+    if (Object.prototype.toString.call(work) === '[object AsyncFunction]') throw new TypeError('An editing callback must be synchronous');
 
-  if (Object.prototype.toString.call(work) === '[object AsyncFunction]') throw new TypeError('An editing callback must be synchronous');
-
-  if (requireOwnedStreams && activity.getAllStreams().some(stream => !isInternalStream(stream)))
-    throw new Error('Coordinated edits require library-owned streams');
-  const journal = makeJournal(activity);
-  setEditJournal(journal);
-
-  try {
+    if (requireOwnedStreams && activity.getAllStreams().some(stream => !isInternalStream(stream)))
+      throw new Error('Coordinated edits require library-owned streams');
+  }, journal => {
     snapshotActivity(journal, activity);
-    const occupancy = activityTimeGrid(activity, 0, [], true);
-    // Snapshot effective timer support before any in-place event edits. An
-    // uncalculated import has no generated results to invalidate.
-    const previous = states.get(activity);
-
-    const movementBefore: MovementBeforeEdit | undefined = previous?.movement ? {
-      attached: new Set(activity.getAllStreams().map(stream => stream.type)), generated: new Set(previous.generatedStreams)
-    } : undefined;
-
-    const timerSupport = previous?.lastTimerSupport ?? (hasCalculatedState(activity, previous) ? appliedTimerClock(activity) : undefined);
+    const before = captureActivityEditInputs(activity);
     const result = work();
 
     if (result && 'then' in Object(result)) {
@@ -2297,37 +2270,13 @@ export function atomicActivityEdit<T>(activity: ActivityInterface, work: () => T
       throw new TypeError('An editing callback must be synchronous');
     }
 
-    retireEditedTimerMetadata(activity.getAllEvents());
-    const occupancyChanged = journal.changes.size > 0 && !sameGrid(occupancy, activityTimeGrid(activity, 0, [], true));
-
-    const currentTimerSupport = timerSupport === undefined ? undefined : appliedTimerClock(activity);
-    const timingChange = timerSupportChange(activity, timerSupport, currentTimerSupport);
-    const scoreDuration = pendingScoringDurationChange(activity);
-
-    if (changesTimerSupport(timingChange) || scoreDuration) journal.timerSupportChanged = true;
-
-    if (timingChange?.duration) journal.changes.add(DataTimerTime.type);
-
-    if (movementBefore) movementBefore.cleared = journal.clearedStreams;
-    invalidate(activity, journal.changes, { clearSharedFill: journal.recordingChanged || occupancyChanged, before: movementBefore, durationKeys: timingChange?.duration, clockChange: timingChange?.clock });
-
-    if (timingChange || scoreDuration) {
-      invalidateTimerSpecificResults(activity, timingChange, scoreDuration, journal.changes);
-
-      if (timingChange) state(activity).lastTimerSupport = currentTimerSupport;
-    }
-
+    invalidateAfterActivityEdit(activity, journal, before);
     journal.changes.clear();
     journal.recalculating = true;
     recalculate?.();
 
     return result;
-  } catch (error) {
-    for (let index = journal.undo.length - 1; index >= 0; index--) journal.undo[index]();
-    throw error;
-  } finally {
-    setEditJournal();
-  }
+  });
 }
 
 /** Only an explicit recalculation without pending recording or timing edits

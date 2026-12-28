@@ -2,6 +2,7 @@ import { Activity } from './activity';
 import { ActivityTypes } from './activity.types';
 import { Creator } from '../creators/creator';
 import { Stream } from '../streams/stream';
+import { currentEdit, streamSnapshot } from '../streams/recording-edits';
 import { getStreamSelectionFromOptions, pruneActivityStreamsBySelection } from '../streams/stream.selection';
 import { Lap } from '../laps/lap';
 import { LapTypes } from '../laps/lap.types';
@@ -152,6 +153,111 @@ it('restores held recordings, aliases, views and summary references when an edit
     expect(()=>activity.editAndRecalculate(()=>power.updateSample(0,500))).toThrow('regeneration failed');
     expectRestored();
   } finally { spy.mockRestore(); }
+});
+
+it('restores earlier snapshots when a later recording snapshot fails before the edit and permits retry', () => {
+  const { activity, power, lap, event } = workout(30);
+  const heart = activity.getStream('Heart Rate');
+
+  if (!(heart instanceof Stream)) throw new Error('Expected library recording');
+  const grid = power.getData(), buckets = power.getSampledData({ resolution: 500 }), revision = power.getRecordingRevision();
+  const average = activity.getStat(DataPowerAvg.type), lapAverage = lap.getStat(DataPowerAvg.type), parentAverage = event.getStat(DataPowerAvg.type);
+  const before = activity.toJSON(), parent = event.toJSON(), failure = new Error('snapshot refused');
+  const edit = jest.fn(() => power.updateSample(0, 0));
+  expect(activity.getAllStreams().indexOf(power)).toBeLessThan(activity.getAllStreams().indexOf(heart));
+  Object.defineProperty(heart, streamSnapshot, { configurable: true, value() { power.releaseCachedViews(); throw failure; } });
+  const generation = jest.spyOn(ActivityUtilities, 'generateMissingStreamsAndStatsForActivity');
+
+  try {
+    let thrown: unknown;
+
+    try { activity.editAndRecalculate(edit); } catch (error) { thrown = error; }
+
+    expect(thrown).toBe(failure);
+    expect(edit).not.toHaveBeenCalled();
+    expect(generation).not.toHaveBeenCalled();
+    expect(currentEdit()).toBeUndefined();
+    expect(power.getData()).toBe(grid);
+    expect(power.getSampledData({ resolution: 500 })).toBe(buckets);
+    expect(power.getRecordingRevision()).toBe(revision);
+    expect(activity.getStat(DataPowerAvg.type)).toBe(average);
+    expect(lap.getStat(DataPowerAvg.type)).toBe(lapAverage);
+    expect(event.getStat(DataPowerAvg.type)).toBe(parentAverage);
+    expect(activity.toJSON()).toEqual(before);
+    expect(event.toJSON()).toEqual(parent);
+
+    Reflect.deleteProperty(heart, streamSnapshot);
+    activity.editAndRecalculate(edit);
+    expect(edit).toHaveBeenCalledTimes(1);
+    expect(generation).toHaveBeenCalledTimes(1);
+    expect(activity.getStat(DataPowerMin.type)?.getValue()).toBe(0);
+    expect(EventImporterJSON.getActivityFromJSON(activity.toJSON()).getStat(DataPowerMin.type)?.getValue()).toBe(0);
+  } finally { Reflect.deleteProperty(heart, streamSnapshot); generation.mockRestore(); }
+});
+
+it('rolls back activity and both parent results when the second parent regeneration fails and retries once', () => {
+  const { activity, power, lap, event } = workout(30);
+  const other = new Event('Second', activity.startDate, activity.endDate, FileType.FIT);
+  other.addActivity(activity);
+  EventUtilities.generateStatsForAll(other);
+  const targets = [activity, lap, event, other];
+  const references = targets.map(target => ({ stats: target.getStats(), average: target.getStat(DataPowerAvg.type), maximum: target.getStat(DataPowerMax.type) }));
+  const grid = power.getData(), buckets = power.getSampledData({ resolution: 500 }), revision = power.getRecordingRevision();
+  const curve = activity.powerCurve, firstCurve = event.powerCurve, secondCurve = other.powerCurve;
+  const before = activity.toJSON(), firstBefore = event.toJSON(), secondBefore = other.toJSON();
+  const failure = new Error('second parent regeneration refused'), original = EventUtilities.reGenerateStatsForEvent;
+  let shouldFail = true, firstMaximum: number | undefined;
+
+  const regenerate = jest.spyOn(EventUtilities, 'reGenerateStatsForEvent').mockImplementation(parent => {
+    const result = original.call(EventUtilities, parent);
+
+    if (parent === other && shouldFail) {
+      firstMaximum = event.getStat<number>(DataPowerMax.type)?.getValue();
+      throw failure;
+    }
+
+    return result;
+  });
+
+  const generation = jest.spyOn(ActivityUtilities, 'generateMissingStreamsAndStatsForActivity');
+  const edit = () => { power.updateSample(0, 0); power.updateSample(1, 500); };
+
+  try {
+    let thrown: unknown;
+
+    try { activity.editAndRecalculate(edit); } catch (error) { thrown = error; }
+
+    expect(thrown).toBe(failure);
+    expect(firstMaximum).toBe(500);
+    expect(generation).toHaveBeenCalledTimes(1);
+    expect(regenerate.mock.calls.map(([parent]) => parent)).toEqual([event, other]);
+    expect(currentEdit()).toBeUndefined();
+    expect(power.getData()).toBe(grid);
+    expect(power.getSampledData({ resolution: 500 })).toBe(buckets);
+    expect(power.getRecordingRevision()).toBe(revision);
+    expect(activity.powerCurve).toBe(curve);
+    expect(event.powerCurve).toBe(firstCurve);
+    expect(other.powerCurve).toBe(secondCurve);
+    targets.forEach((target, index) => {
+      expect(target.getStats()).toBe(references[index].stats);
+      expect(target.getStat(DataPowerAvg.type)).toBe(references[index].average);
+      expect(target.getStat(DataPowerMax.type)).toBe(references[index].maximum);
+    });
+    expect(activity.toJSON()).toEqual(before);
+    expect(event.toJSON()).toEqual(firstBefore);
+    expect(other.toJSON()).toEqual(secondBefore);
+
+    shouldFail = false;
+    generation.mockClear();
+    regenerate.mockClear();
+    activity.editAndRecalculate(edit);
+    expect(generation).toHaveBeenCalledTimes(1);
+    expect(regenerate.mock.calls.map(([parent]) => parent)).toEqual([event, other]);
+    targets.forEach(target => expect(target.getStat(DataPowerMax.type)?.getValue()).toBe(500));
+    expect(activity.getStat(DataPowerMin.type)?.getValue()).toBe(0);
+    expect(EventImporterJSON.getEventFromJSON(event.toJSON()).getFirstActivity().getStat(DataPowerMax.type)?.getValue()).toBe(500);
+    expect(EventImporterJSON.getEventFromJSON(other.toJSON()).getStat(DataPowerMax.type)?.getValue()).toBe(500);
+  } finally { regenerate.mockRestore(); generation.mockRestore(); }
 });
 
 it('keeps independently attached recordings and detached references independent',()=>{

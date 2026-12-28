@@ -399,12 +399,25 @@ it('rejects a paired power input edit if its other source was selected out, but 
   if (!(selected instanceof Activity)) throw new Error('Expected native activity');
   const before = selected.toJSON(), side = selected.getStream(DataPowerLeft.type), balance = selected.getStream(DataPowerBalanceLeft.type);
 
-  if (!isNativeStream(balance)) throw new Error('Expected native balance recording');
-  expect(() => selected.editAndRecalculate(() => balance.updateSample?.(1, 65))).toThrow('original Power recording');
-  expect(selected.toJSON()).toEqual(before);
-  expect(selected.getStream(DataPowerLeft.type)).toBe(side);
+  if (!(balance instanceof Stream)) throw new Error('Expected library balance recording');
+  const grid = balance.getData(), buckets = balance.getSampledData({ resolution: 500 }), revision = balance.getRecordingRevision();
+  const samples = balance.getSamples(), average = selected.getStat(DataPowerBalanceLeft.type);
+
+  for (const edit of [() => balance.updateSample?.(1, 65), () => selected.editAndRecalculate(() => balance.updateSample?.(1, 65))]) {
+    expect(edit).toThrow('original Power recording');
+    expect(selected.toJSON()).toEqual(before);
+    expect(selected.getStream(DataPowerLeft.type)).toBe(side);
+    expect(selected.getStream(DataPowerBalanceLeft.type)).toBe(balance);
+    expect(selected.getStat(DataPowerBalanceLeft.type)).toBe(average);
+    expect(balance.getSamples()).toEqual(samples);
+    expect(balance.getData()).toBe(grid);
+    expect(balance.getSampledData({ resolution: 500 })).toBe(buckets);
+    expect(balance.getRecordingRevision()).toBe(revision);
+  }
+
   selected.editAndRecalculate(() => selected.removeStream(DataPowerBalanceLeft.type));
   expect(selected.hasStreamData(DataPowerLeft.type)).toBe(false);
+  expect(reopen(selected).hasStreamData(DataPowerLeft.type)).toBe(false);
 });
 
 function switchingBalanceActivity(paused = false) {

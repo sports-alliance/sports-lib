@@ -14,7 +14,7 @@ import { compatibilityCell, projectIntervalSupport } from '../../streams/stream-
 import { calculatedMeasurementInterval } from '../../streams/recording-clock';
 import { hasNativeRecording, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { GradeCalculator } from './grade-calculator/grade-calculator';
-import { nativeClosingObservation, nativeMeasurementTiming, visitMeasurementOverlap, type NativeMeasurementInterval, type NativeMeasurementTiming } from './native-measurement-timing';
+import { nativeClosingObservation, nativeMeasurementTiming, visitMeasurementOverlap, type NativeMeasurementInterval, type NativeMeasurementTiming, type NativeTimingInspection } from './native-measurement-timing';
 
 /** Use original native observations or the established legacy measurement grid. */
 export function measurementSource(stream: StreamInterface, includeLegacyTransform = true) {
@@ -25,11 +25,11 @@ export function measurementSource(stream: StreamInterface, includeLegacyTransfor
 /** A legacy recording retains its original grid clock and any explicit
  * durations. A native recording never acquires coverage from its display. */
 export function streamMeasurementTiming(activity: ActivityInterface, stream: StreamInterface, active?: readonly RecordingWindow[],
-  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward'): NativeMeasurementTiming {
+  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward', inspection?: NativeTimingInspection): NativeMeasurementTiming {
   const source = measurementSource(stream);
   const speed = stream.type === DataSpeed.type || stream.type === DataGradeAdjustedSpeed.type;
 
-  return nativeMeasurementTiming(activity, source, active, speed ? validHorizontalSpeed : undefined, pointIntegration);
+  return nativeMeasurementTiming(activity, source, active, speed ? validHorizontalSpeed : undefined, pointIntegration, false, undefined, undefined, inspection);
 }
 
 function adjustedSpeedValue(speed: number, grade?: NativeMeasurementInterval): number | undefined {

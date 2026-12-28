@@ -35,12 +35,13 @@ import { powerIntervals, type PowerIntervals } from './power-intervals';
 import { hasNativeRecording } from '../../streams/stream-views';
 import { compatibleActivityMeasurementGroup } from '../../activities/activity.metric-semantics';
 import { readAppliedTimerSupport, recordingSupportKey } from '../../activities/active-recording-timeline';
-import { eventAggregationDuration } from './tss/scoring-duration';
+import { eventAggregationDuration, eventAggregationEstimate } from './tss/scoring-duration';
 import { hasUncertainTotal, possibleReportedMeasurementSupport, type EventTotalSupport } from './event-recording-timing';
 import type { EventInterface } from '../event.interface';
 import { CapacityFingerprint } from './capacity-fingerprint';
 import { exactPositionKey, overlapRecordingPlacement, type EventMeasurementInterval, type EventObservationComponent, type EventObservationMember } from './event-measurement-overlap-support';
 import { completeIntervalProjection, intervalFingerprint, locatedIntervalMember } from './event-interval-reconciliation';
+import type { MeasurementContribution } from './measurement-aggregation';
 import { estimatedOverlapPlacement, observationComponents, reconcileObservationComponent, reconcileObservationContributions, type MeasurementOverlapPlacement } from './event-observation-overlap';
 
 export const powerZoneDurationTypes = [DataPowerZoneOneDuration.type, DataPowerZoneTwoDuration.type, DataPowerZoneThreeDuration.type,
@@ -262,10 +263,15 @@ interface LegPower extends GroupedPowerLeg {
   normalized?: NormalizedContribution | null;
 }
 
-function preparePowerLeg({ activity, group }: GroupedPowerLeg, historical = false): LegPower {
+interface PreparedPowerAggregation {
+  proofs: readonly NativeAggregationEvidence[];
+  pending: ReturnType<typeof pendingAggregationSupport>;
+}
+
+function preparePowerLeg({ activity, group }: GroupedPowerLeg, historical = false, prepared?: PreparedPowerAggregation): LegPower {
   const generated = powerNumericSummaries.some(type => isGeneratedStat(activity, type));
-  const pending = generated ? pendingAggregationSupport(activity) : undefined;
-  const proofs = generated ? aggregationEvidenceEntries(calculationEvidence(activity)) : undefined;
+  const pending = generated ? prepared?.pending ?? pendingAggregationSupport(activity) : undefined;
+  const proofs = generated ? prepared?.proofs ?? aggregationEvidenceEntries(calculationEvidence(activity)) : undefined;
 
   const applied = historical && pending?.priorTimer !== undefined && pending.priorBounds ?
     { ...readAppliedTimerSupport(pending.priorTimer), bounds: pending.priorBounds } : undefined;
@@ -288,6 +294,24 @@ function preparePowerLeg({ activity, group }: GroupedPowerLeg, historical = fals
   return { activity, group, read, applied, proofs, mean, relative: relativeContribution(activity, mean, duration),
     normalized: normalizedContribution(activity, !!pending?.normalized && !applied, read, proofs),
     minimum: extremumContribution(activity, DataPowerMin.type, pendingMean), maximum: extremumContribution(activity, DataPowerMax.type, pendingMean) };
+}
+
+/** Read the same current eligible native or estimated terms as event power. */
+export function diagnosticPowerContributions(activity: ActivityInterface, proofs: readonly NativeAggregationEvidence[], pending: ReturnType<typeof pendingAggregationSupport>): ReadonlyMap<string, MeasurementContribution> {
+  const group = compatibleActivityMeasurementGroup(activity.type), result = new Map<string, MeasurementContribution>();
+
+  if (group === undefined) return result;
+  const leg = preparePowerLeg({ activity, group }, false, { proofs, pending }), estimate = eventAggregationEstimate(activity);
+
+  for (const [family, mean] of [[DataPowerAvg.type, leg.mean], [DataPowerWattsPerKg.type, leg.relative]] as const) {
+    const weighting = mean?.measured ? 'measurement-integral' : estimate?.weighting;
+
+    if (mean && mean.denominator > 0 && weighting) result.set(family, { integral: mean, weighting });
+  }
+
+  if (leg.normalized?.windows) result.set(DataPowerNormalized.type, { integral: leg.normalized.windows, weighting: 'rolling-window-fourth-power' });
+
+  return result;
 }
 
 const powerOverlapPolicies = [

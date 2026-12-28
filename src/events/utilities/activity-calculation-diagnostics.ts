@@ -352,7 +352,7 @@ function sportConsistencyDiagnostics(activity: ActivityInterface, sportConsisten
   for (const type of [DataSpeed.type, DataCadence.type, DataHeartRate.type, DataAltitude.type, DataPower.type]) {
     const stream = streams.find(item => item.type === type);
 
-    if (stream) timings.set(type, streamMeasurementTiming(activity, stream, active));
+    if (stream) timings.set(type, streamMeasurementTiming(activity, stream, active, 'forward', { captureBreaks: true }));
   }
 
   const speed = timings.get(DataSpeed.type);

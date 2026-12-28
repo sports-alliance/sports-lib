@@ -4,7 +4,7 @@ import { activeRecordingDurationMs, activeRecordingSegments, retainedTimerEndpoi
 import { DataSpeed } from '../../data/data.speed';
 import { DataHeartRate } from '../../data/data.heart-rate';
 import { DataStrokeRate } from '../../data/data.stroke-rate';
-import { isOriginalSampleOrigin, type NativeSample, type NativeTimingEvidence } from '../../streams/native-stream';
+import { isOriginalSampleOrigin, type NativeSample, type NativeTimingEvidence, type NativeRecordingBreak } from '../../streams/native-stream';
 import type { NativeStreamInterface } from '../../streams/stream.interface';
 import type { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
@@ -42,6 +42,8 @@ export interface NativeMeasurementTiming {
   intervals: NativeMeasurementInterval[];
   issues: NativeTimingIssue[];
   activeDurationMs: number;
+  /** Resolved original boundaries, requested only for diagnostics. */
+  structuralBreaks?: readonly NativeRecordingBreak[];
   /** Declarations and counters are preserved separately from inferred local periods. */
   sourceTiming?: NativeTimingEvidence;
   /** Original missing-row clocks already resolved for these observations. */
@@ -235,9 +237,14 @@ export function retainedObservationDependency(stream: NativeStreamInterface | St
 /** Shared native timing for ordinary measurement families. Callers may reuse
  * the activity's active timeline across streams and supply family eligibility.
  * HR, IBI and cumulative endpoint semantics have their own integration policies. */
+export interface NativeTimingInspection {
+  capturePairs?: boolean;
+  captureBreaks?: boolean;
+}
+
 export function nativeMeasurementTiming(activity: ActivityInterface, stream: NativeStreamInterface | Stream,
   active: readonly RecordingWindow[] = activeRecordingSegments(activity), eligible: (value: number) => boolean = () => true,
-  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward', includePointEligibility = false, appliedEndpoints?: ReadonlySet<number>, appliedBounds?: RecordingWindow, capturePairs = false): NativeMeasurementTiming {
+  pointIntegration: 'forward' | 'midpoint' | 'observations' = 'forward', includePointEligibility = false, appliedEndpoints?: ReadonlySet<number>, appliedBounds?: RecordingWindow, inspection?: NativeTimingInspection): NativeMeasurementTiming {
   const timing = stream.getNativeTimingEvidence();
   const original = stream.getSamples(), midpoint = pointIntegration === 'midpoint';
   const observationsOnly = pointIntegration === 'observations';
@@ -253,7 +260,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
   // value. Resolve the real clock before applying ordinary tied-field ownership.
   if (resolved.some((point, index) => index > 0 && point.time < resolved[index - 1].time)) resolved.sort((left, right) => left.time - right.time);
   const owners = lengthDerived || observationsOnly ? resolved : ordinaryDurationOwners(resolved, point => point.sample.validity);
-  const breaks: RecordingWindow[] = Array.from(timing?.discontinuities ?? []);
+  const breaks: NativeRecordingBreak[] = Array.from(timing?.discontinuities ?? []);
   const invalidity: RecordingWindow[] = [];
   const extents = new Map(timing?.recordingSegments?.map(segment => [segment.id, segment]));
   let latestExtentEnd = -Infinity, maximumExplicitDurationMs = 0;
@@ -309,7 +316,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 
   if (observationsOnly) return { observations: resolved, supportSegments: observationSegments, closingDisplayTimes: closingTimes,
     sourceExtents: extents, maximumExplicitDurationMs, intervals: [], issues, activeDurationMs: activeRecordingDurationMs(active),
-    sourceTiming: timing, lengthDerived, pointAvailable };
+    sourceTiming: timing, lengthDerived, pointAvailable, ...(inspection?.captureBreaks && { structuralBreaks: breaks }) };
   const segments = invalidity.length ? recordingSupportSegments(active, mergeRecordingWindows([...mergedBreaks, ...invalidity]), timing?.activityBounds) : observationSegments;
   const candidates: Candidate[] = [];
   const clock = timing?.acquisitionClock;
@@ -342,7 +349,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
           if (end <= left.time || duration <= 0) continue;
           const weight = environmentalPairWeight(times, index, verifiedNumerator, verifiedDenominator);
           const weightScale = weight / duration;
-          const span = capturePairs ? exactRecordingDifference(left.time, right.time) : undefined;
+          const span = inspection?.capturePairs ? exactRecordingDifference(left.time, right.time) : undefined;
 
           candidates.push({ sample: right.sample, start: left.time, end, periodMs: weight, segment: segmentIndex,
             explicit: false, run: -1, summaryPair: { value: (left.sample.value! + right.sample.value!) / 2, weightScale,
@@ -439,7 +446,7 @@ export function nativeMeasurementTiming(activity: ActivityInterface, stream: Nat
 
   for (const gap of mergedBreaks) if (gap.start === gap.end && !gap.sharedEndpoint) closingTimes.delete(gap.start);
 
-  return { observations: resolved, supportSegments: observationSegments, closingDisplayTimes: closingTimes, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing, lengthDerived, ...(pointAvailable && { pointAvailable }), ...(rowClocks?.size && { sourceRows: rowClocks }) };
+  return { observations: resolved, supportSegments: observationSegments, closingDisplayTimes: closingTimes, sourceExtents: extents, maximumExplicitDurationMs, intervals: resolveCandidates(candidates, issues), issues, activeDurationMs: activeRecordingDurationMs(active), sourceTiming: timing, lengthDerived, ...(inspection?.captureBreaks && { structuralBreaks: breaks }), ...(pointAvailable && { pointAvailable }), ...(rowClocks?.size && { sourceRows: rowClocks }) };
 }
 
 

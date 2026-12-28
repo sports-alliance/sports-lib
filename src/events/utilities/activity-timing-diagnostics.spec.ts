@@ -4,6 +4,10 @@ import { Activity } from '../../activities/activity';
 import { ActivityParsingOptions } from '../../activities/activity-parsing-options';
 import { ActivityTypes } from '../../activities/activity.types';
 import { Creator } from '../../creators/creator';
+import { DataPowerAvg } from '../../data/data.power-avg';
+import { DataHeartRateAvg } from '../../data/data.heart-rate-avg';
+import { DataTimerTime } from '../../data/data.timer-time';
+import { DataDuration } from '../../data/data.duration';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
 import { Stream } from '../../streams/stream';
@@ -168,4 +172,77 @@ it('identifies inferred loss while retaining explicit recording boundaries', () 
 
   expect(measured?.issues).toEqual(expect.arrayContaining([expect.objectContaining({ kind: 'missing', missingEvidence: 'inferred' })]));
   expect(measured?.sourceBreaks).toEqual([{ start: 31000, end: 33000, kind: 'recording-discontinuity' }]);
+});
+
+it.each(['sample', 'segment', 'both'] as const)('reports the resolved structural boundary for %s evidence once', mode => {
+  const target = activity(60000);
+  target.addStream(Stream.fromSamples('Power', Array.from({ length: 60 }, (_, index) => ({ time: index * 1000, value: 100,
+    evidence: { interval: { direction: 'starting', durationMs: 1000 },
+      ...(mode !== 'segment' && index === 30 && { discontinuityBefore: true }),
+      ...(mode === 'segment' && { segmentId: index < 30 ? 1 : 2 }) } })),
+  mode === 'both' ? { discontinuities: [{ start: 30000, end: 30000 }] } : undefined));
+
+  for (const candidate of [target, EventImporterJSON.getActivityFromJSON(target.toJSON())]) {
+    const measured = streamTiming(candidate, 'Power');
+
+    expect(measured?.sourceBreaks).toEqual([{ start: 30000, end: 30000, kind: 'recording-discontinuity' }]);
+    expect(measured?.rolling?.windowCount).toBe(2);
+  }
+});
+
+it('reports pending scoring duration independently of the located timer support', () => {
+  const target = power(60000);
+  target.parseOptions = new ActivityParsingOptions({ generateUnitStreams: false, tss: { overrides: { functionalThresholdPower: 250 } } });
+  target.recalculate();
+  target.addStat(new DataTimerTime(70));
+  const selected = EventImporterJSON.getActivityFromJSON(target.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } }));
+
+  for (const candidate of [target, selected, EventImporterJSON.getActivityFromJSON(selected.toJSON())]) {
+    const current = timing(candidate);
+
+    expect(current).toMatchObject({ activeDurationMs: 60000, scoringDurationMs: 70000, appliedScoringDurationMs: 60000, pendingTiming: true, stale: true });
+    expect(current.streams.find(item => item.type === 'Power')).toMatchObject({ supportedDurationMs: 60000,
+      eligibleDenominator: { unit: 'milliseconds', value: 60000 }, coverageDenominatorMs: 70000 });
+    expect(current.aggregations.find(item => item.family === DataPowerAvg.type)).toMatchObject({ eligibleDenominator: null, recordedDenominator: 60000 });
+    candidate.addStat(new DataTimerTime(60));
+    expect(timing(candidate)).toMatchObject({ scoringDurationMs: 60000, appliedScoringDurationMs: 60000, pendingTiming: false });
+  }
+});
+
+it.each([[DataPowerAvg, -10], [DataHeartRateAvg, -2], [DataHeartRateAvg, 0], [DataPowerAvg, 0]] as const)('keeps the actual reported eligibility for %s at %s', (Stat, value) => {
+  const target = activity(120000);
+  target.addStat(new DataTimerTime(120));
+  target.addStat(new DataDuration(120));
+  target.addStat(new Stat(value));
+  const eligible = Stat === DataPowerAvg && value === 0;
+  const results = timing(target).aggregations.filter(item => item.family === Stat.type && item.eligibleDenominator);
+
+  expect(results.map(item => item.eligibleDenominator)).toEqual(eligible ? [{ unit: 'milliseconds', value: 120000 }] : []);
+});
+
+it('does not let independent prior evidence mask a current reported estimate or generated power support', () => {
+  const reported = activity(120000), generated = power(120000);
+
+  reported.addStat(new DataDuration(120));
+  reported.addStat(new DataTimerTime(120));
+  reported.addStat(new DataPowerAvg(100));
+  generated.removeStream('Power');
+  generated.addStream(Stream.fromSamples('Power', [{ time: 0, value: 100, evidence: { interval: { direction: 'starting', durationMs: 30000 } } }]));
+  generated.recalculate();
+
+  for (const target of [reported, generated]) {
+    target.setCalculationEvidence({ aggregations: [{ family: DataPowerAvg.type, provenance: 'device', evidenceVersion: 1, calculationVersion: 1,
+      validity: 'valid', weighting: 'active-timer-estimate', numerator: 12000, denominator: 120, recordings: [] }] });
+
+    if (target === reported) target.addStat(new DataTimerTime(60));
+    const selected = EventImporterJSON.getActivityFromJSON(target.toJSON(), new ActivityParsingOptions({ streams: { includeTypes: ['Distance'] } }));
+
+    for (const candidate of [target, selected, EventImporterJSON.getActivityFromJSON(selected.toJSON())]) {
+      const weights = timing(candidate).aggregations.filter(item => item.family === DataPowerAvg.type);
+
+      expect(weights.find(item => item.provenance === 'device')).toMatchObject({ eligibleDenominator: null, recordedDenominator: 120 });
+      expect(weights.filter(item => item.eligibleDenominator).map(item => item.eligibleDenominator))
+        .toEqual([{ unit: 'milliseconds', value: target === reported ? 60000 : 30000 }]);
+    }
+  }
 });

@@ -1,6 +1,6 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { activeRecordingDurationMs, activeRecordingSegments, explicitSourcePauses, continuousCoverage } from '../../activities/active-recording-timeline';
-import { appliedCalculationTiming, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, pendingAggregationSupport } from '../../activities/activity-editing';
+import { appliedCalculationTiming, hasPendingScoringDuration, hasPendingTimerSupport, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, pendingAggregationSupport } from '../../activities/activity-editing';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, externalAggregationEvidence, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
 import { recordingTimeline } from '../../activities/activity-recording-timeline';
 import { DataSpeed } from '../../data/data.speed';
@@ -23,9 +23,11 @@ import { normalizeIntervals, type RollingNormalization } from './normalized-inte
 import { prepareRunningPaceSupport } from './native-running-pace';
 import { prepareNativeRunningPaceCandidate, type NativeRunningPaceCoverage } from './native-running-pace-score';
 import { supportsRunningPaceTrainingStressScore } from './tss/tss-eligibility';
-import { NATIVE_MEAN_SUMMARY_POLICIES, STREAM_SUMMARY_FAMILY_POLICIES } from './stream-summary-policies';
-import { eventAggregationEstimate, resolvedScoringTiming } from './tss/scoring-duration';
+import { STREAM_SUMMARY_FAMILY_POLICIES } from './stream-summary-policies';
+import { resolvedScoringTiming } from './tss/scoring-duration';
 import type { NativeTimingIssue, NativeTimingIssueKind } from './native-point-timing';
+import { diagnosticMeasurementContributions } from './measurement-aggregation';
+import { diagnosticPowerContributions } from './power-aggregation';
 
 /** Diagnostic ranges are activity-relative elapsed milliseconds. */
 export interface DiagnosticTimingRange {
@@ -105,6 +107,8 @@ export interface AggregationTimingDiagnostics {
   readonly availability: 'available' | 'retained' | 'stale' | 'unavailable';
   readonly weighting: NativeAggregationEvidence['weighting'];
   readonly eligibleDenominator: DiagnosticTimingDenominator | null;
+  /** Original evidence denominator when it is distinct from current eligibility. */
+  readonly recordedDenominator?: number;
   readonly sourceTypes: readonly string[];
 }
 
@@ -166,6 +170,7 @@ function emptyStream(type: string, availability: StreamTimingDiagnostics['availa
 
 function recordingFacts(timing: NativeMeasurementTiming) {
   const source = timing.sourceTiming, clock = source?.acquisitionClock;
+  const sourceBreaks = new Map<string, NonNullable<StreamTimingDiagnostics['sourceBreaks']>[number]>();
   let start = Infinity, end = -Infinity, valid = 0, invalid = 0, missing = 0, derived = 0, positions = 0, counters = 0;
 
   for (const { sample } of timing.observations) {
@@ -187,6 +192,13 @@ function recordingFacts(timing: NativeMeasurementTiming) {
     if (sample.evidence?.sourceCounter !== undefined) counters++;
   }
 
+  for (const { start, end, inheritedTimerPause, sharedEndpoint } of timing.structuralBreaks ?? source?.discontinuities ?? []) {
+    const kind = inheritedTimerPause ? 'inherited-timer-pause' : 'recording-discontinuity';
+    const boundary = { start, end, kind, ...(sharedEndpoint && { sharedEndpoint }) } as const;
+
+    sourceBreaks.set(JSON.stringify([start, end, kind, sharedEndpoint]), boundary);
+  }
+
   return { observedSpanMs: end >= start ? shiftRecordingTime(end, -start) : null, observationCount: valid + invalid + missing, derivedSampleCount: derived,
     validObservationCount: valid, invalidObservationCount: invalid, missingObservationCount: missing,
     omittedObservationCount: source?.omittedMeasurements?.reduce((count, group) => count + group.times.length, 0) ?? 0,
@@ -195,8 +207,7 @@ function recordingFacts(timing: NativeMeasurementTiming) {
     nominalFrequencyHz: source?.nominalFrequencyHz ?? null, timestampPrecisionMs: source?.timestampPrecisionMs ?? null,
     counters: { acquisitionPositions: positions, sampleCounters: counters, separateCounters: source?.counterObservations?.length ?? 0,
       compressedPowerCounters: source?.compressedPowerCounters?.length ?? 0 },
-    sourceBreaks: (source?.discontinuities ?? []).map(({ start, end, inheritedTimerPause, sharedEndpoint }) =>
-      ({ start, end, kind: inheritedTimerPause ? 'inherited-timer-pause' as const : 'recording-discontinuity' as const, ...(sharedEndpoint && { sharedEndpoint }) })),
+    sourceBreaks: [...sourceBreaks.values()],
     issues: timing.issues.map(issue => timingIssue(issue, clock?.verified === true)) };
 }
 
@@ -215,7 +226,7 @@ interface PreparedCoverage {
 function measuredCoverage(activity: ActivityInterface, stream: StreamInterface, active: readonly RecordingWindow[], bounds: RecordingWindow,
   activeMs: number, scoringMs: number, shared?: ReadonlyMap<string, NativeMeasurementTiming>): PreparedCoverage {
   if (stream.type === DataPower.type) {
-    const power = powerIntervals(activity, stream);
+    const power = powerIntervals(activity, stream, undefined, { captureBreaks: true });
     const normalized = normalizeIntervals(power.timing.intervals, power.timerStops);
     const base = Math.max(activeMs, scoringMs);
 
@@ -228,8 +239,8 @@ function measuredCoverage(activity: ActivityInterface, stream: StreamInterface, 
   const policy = STREAM_SUMMARY_FAMILY_POLICIES.find(item => item.sourceTypes.includes(stream.type));
   const mode = policy?.nativeWeighting ?? (policy?.avg ? 'forward' : 'observations');
 
-  const timing = mode === 'forward' ? shared?.get(stream.type) ?? streamMeasurementTiming(activity, stream, active) :
-    streamMeasurementTiming(activity, stream, active, mode);
+  const timing = mode === 'forward' ? shared?.get(stream.type) ?? streamMeasurementTiming(activity, stream, active, mode, { captureBreaks: true }) :
+    streamMeasurementTiming(activity, stream, active, mode, { captureBreaks: true });
 
   if (mode === 'observations') {
     const count = timing.observations.filter(point => eligibleSummaryObservation(timing, point, bounds, policy?.avg?.isValueValid)).length;
@@ -288,6 +299,7 @@ function streamDiagnostics(activity: ActivityInterface, stream: StreamInterface,
 function aggregationDiagnostics(activity: ActivityInterface, streams: ReadonlySet<string>, pending: ReturnType<typeof pendingAggregationSupport>) {
   const proofs = aggregationEvidenceEntries(calculationEvidence(activity)) ?? [];
   const aggregates: AggregationTimingDiagnostics[] = [];
+  const actual = new Map([...diagnosticMeasurementContributions(activity, proofs, pending), ...diagnosticPowerContributions(activity, proofs, pending)]);
 
   for (const proof of proofs) {
     const types = proof.recordings.map(recording => recording.type), external = externalAggregationEvidence(proof);
@@ -296,31 +308,30 @@ function aggregationDiagnostics(activity: ActivityInterface, streams: ReadonlySe
     const clockChanged = proof.family === DataHeartRateAvg.type ? pending.heartRate : proof.weighting === 'sample-count' ? pending.observations :
       proof.weighting === 'rolling-window-fourth-power' ? pending.normalized : pending.mean;
 
-    const valid = proof.validity === 'valid';
     const current = external ? proof : currentGeneratedAggregation(activity, proof.family, proofs);
+    const contribution = actual.get(proof.family);
 
-    const availability = !external && (clockChanged || current === null) ? 'stale' :
-      !valid || !current ? 'unavailable' : present ? 'available' : 'retained';
+    const associated = !external && current === proof && proof.validity === 'valid';
+    const used = associated && contribution?.weighting === proof.weighting && contribution.integral.denominator === proof.denominator;
 
-    aggregates.push({ family: proof.family, provenance: proof.provenance, availability, weighting: proof.weighting, sourceTypes: types,
-      eligibleDenominator: availability === 'available' || availability === 'retained' ? denominator(proof.weighting, proof.denominator) : null });
+    // A current contribution can be withheld by the event timing policy
+    // while the same applied recording association still proves its support.
+    const availability = !used && !external && (clockChanged || current === null) ? 'stale' :
+      associated || external && proof.validity === 'valid' ? present ? 'available' : 'retained' : 'unavailable';
+
+    if (used) actual.delete(proof.family);
+
+    const eligibleDenominator = used ? denominator(proof.weighting, proof.denominator) : null;
+
+    aggregates.push({ family: proof.family, provenance: proof.provenance, availability, weighting: proof.weighting, sourceTypes: types, eligibleDenominator,
+      ...(eligibleDenominator === null && proof.denominator !== null && { recordedDenominator: proof.denominator }) });
   }
 
-  const estimate = eventAggregationEstimate(activity);
+  for (const [family, item] of actual) {
+    const estimated = item.weighting === 'active-timer-estimate' || item.weighting === 'elapsed-duration-estimate';
 
-  if (estimate && estimate.seconds > 0) {
-    for (const policy of STREAM_SUMMARY_FAMILY_POLICIES) {
-      if (!NATIVE_MEAN_SUMMARY_POLICIES.includes(policy) && !policy.sourceTypes.includes(DataPower.type) && !policy.sourceTypes.includes(DataHeartRate.type)) continue;
-
-      const field = policy.avg;
-      const family = field?.target.type, value = family ? activity.getStat<number>(family)?.getValue() : undefined;
-
-      if (!field || !family || value === undefined || !Number.isFinite(value) || field.isValueValid && !field.isValueValid(value) ||
-        isGeneratedStat(activity, family) || aggregates.some(item => item.family === family) || policy.isActivityTypeEligible && !policy.isActivityTypeEligible(activity.type)) continue;
-
-      aggregates.push({ family, provenance: 'reported', availability: 'available', weighting: estimate.weighting,
-        eligibleDenominator: denominator(estimate.weighting, millisecondsFromSeconds(estimate.seconds)), sourceTypes: [] });
-    }
+    aggregates.push({ family, provenance: estimated && !isGeneratedStat(activity, family) ? 'reported' : 'calculated',
+      availability: 'available', weighting: item.weighting, eligibleDenominator: denominator(item.weighting, item.integral.denominator), sourceTypes: [] });
   }
 
   return { aggregates, proofs };
@@ -333,6 +344,8 @@ function retainedStreams(aggregates: readonly AggregationTimingDiagnostics[], pr
   for (const [index, proof] of proofs.entries()) {
     const aggregate = aggregates[index];
 
+    if (externalAggregationEvidence(proof)) continue;
+
     for (const type of aggregate.sourceTypes) {
       if (attached.has(type)) continue;
       const previous = retained.get(type) ?? emptyStream(type, aggregate.availability === 'retained' ? 'retained' : aggregate.availability === 'stale' ? 'stale' : 'unavailable');
@@ -344,16 +357,17 @@ function retainedStreams(aggregates: readonly AggregationTimingDiagnostics[], pr
 
       const supported = proof.support ? activeRecordingDurationMs(proof.support) : null;
       const base = type === DataPower.type ? Math.max(activeMs, scoringMs) : activeMs;
+      const retainedDenominator = denominator(proof.weighting, proof.denominator);
 
-      if (proof.family === DataPowerNormalized.type && aggregate.eligibleDenominator?.unit === 'windows') {
-        retained.set(type, { ...previous, availability: 'retained', rolling: { kind: 'normalized-power', windowCount: aggregate.eligibleDenominator.value,
+      if (proof.family === DataPowerNormalized.type && retainedDenominator?.unit === 'windows') {
+        retained.set(type, { ...previous, availability: 'retained', rolling: { kind: 'normalized-power', windowCount: retainedDenominator.value,
           representativeDurationMs: supported, coverageDenominatorMs: base, coverageRatio: ratio(supported, base) } });
       } else {
         const measured = proof.weighting === 'measurement-integral';
         const keepMean = !previous.eligibleDenominator || proof.family === DataPowerAvg.type;
 
         retained.set(type, { ...previous, availability: 'retained',
-          ...(keepMean && { eligibleDenominator: aggregate.eligibleDenominator, supportedDurationMs: measured ? supported : null,
+          ...(keepMean && { eligibleDenominator: retainedDenominator, supportedDurationMs: measured ? supported : null,
             coverageDenominatorMs: measured ? base : null, coverageRatio: measured ? ratio(supported, base) : null,
             unsupportedDurationMs: measured && supported !== null ? Math.max(0, shiftRecordingTime(activeMs, -supported)) : null }) });
       }
@@ -378,7 +392,7 @@ export function activityTimingDiagnostics(activity: ActivityInterface, shared?: 
 
   return { elapsedDurationMs, activeDurationMs, scoringDurationMs, appliedElapsedDurationMs: applied.elapsedDurationMs,
     appliedActiveDurationMs: applied.activeDurationMs, appliedScoringDurationMs: applied.scoringDurationMs,
-    stale: hasStaleCalculations(activity), pendingEdit: isActivityEditPending(activity), pendingTiming: !!pending.priorTimer,
+    stale: hasStaleCalculations(activity), pendingEdit: isActivityEditPending(activity), pendingTiming: hasPendingTimerSupport(activity) || hasPendingScoringDuration(activity),
     explicitPauses: (explicitSourcePauses(activity, bounds, active) ?? []).map(({ start, end }) => ({ start, end })),
     streams: measurements, aggregations: aggregates };
 }

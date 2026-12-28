@@ -176,7 +176,7 @@ function eligibleField(field: MeasurementField | undefined, eligible?: (value: n
   return !!field && (!eligible || eligible(field.value));
 }
 
-interface MeasurementContribution {
+export interface MeasurementContribution {
   integral: Integral;
   weighting: NativeAggregationEvidence['weighting'];
 }
@@ -191,7 +191,7 @@ interface MeasurementInput {
 
 /** A native count fallback never acquires the leg timer's duration. A complete
  * historical recording can prove its contribution independently of saved evidence. */
-function contribution(activity: ActivityInterface, policy: MeasurementFamily, field: MeasurementField, pending: boolean, applied?: MeanRecordingClock): MeasurementContribution | null | undefined {
+function contribution(activity: ActivityInterface, policy: MeasurementFamily, field: MeasurementField, pending: boolean, applied?: MeanRecordingClock, proofs?: readonly NativeAggregationEvidence[]): MeasurementContribution | null | undefined {
   const { source: family, value, generated } = field;
   const eligible = !policy.meanEligible || policy.meanEligible(value);
 
@@ -201,7 +201,7 @@ function contribution(activity: ActivityInterface, policy: MeasurementFamily, fi
   if (estimate === null || pending && generated && !applied) return null;
 
   if (generated && !generatedStatOwnership(activity)?.get(family)?.method) {
-    const proof = currentGeneratedAggregation(activity, family, aggregationEvidenceEntries(calculationEvidence(activity)));
+    const proof = currentGeneratedAggregation(activity, family, proofs ?? aggregationEvidenceEntries(calculationEvidence(activity)));
 
     if (proof === null) return null;
 
@@ -400,7 +400,7 @@ function environmentalFamily(policy: (typeof ENVIRONMENTAL_SUMMARY_POLICIES)[num
       if (!stream) return;
       const bounds = clock?.bounds ?? recordingTimeline(activity);
 
-      const timing = nativeMeasurementTiming(activity, stream, clock?.active, undefined, 'midpoint', false, clock?.endpoints, bounds, !!visitInterval);
+      const timing = nativeMeasurementTiming(activity, stream, clock?.active, undefined, 'midpoint', false, clock?.endpoints, bounds, visitInterval ? { capturePairs: true } : undefined);
 
       return nativeEnvironmentalSummary(timing, bounds, bounds, visitInterval, visitObservation).aggregation ?? null;
     } };
@@ -872,8 +872,32 @@ export function eventOverlapSummaryFamilies(): ReadonlyMap<string, boolean> {
   return families;
 }
 
+function eligibleOverlapFamily(activity: ActivityInterface, policy: MeasurementFamily): boolean {
+  return !(policy.group && policy.group(activity) === undefined ||
+    (policy.mean === DataAltitudeAvg.type || policy.mean === GRADE_SUMMARY_POLICY.avg!.target.type) && ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type));
+}
+
+/** The diagnostic reader uses the actual eligible contribution, including
+ * generated ownership and current estimate, without changing summaries. */
+export function diagnosticMeasurementContributions(activity: ActivityInterface, proofs: readonly NativeAggregationEvidence[], pending: ReturnType<typeof pendingAggregationSupport>): ReadonlyMap<string, MeasurementContribution> {
+  const summaries = new Map([[activity, activitySummaryStats(activity, activity.type)]]);
+  const contributions = new Map<string, MeasurementContribution>();
+
+  for (const policy of overlapFamilies()) {
+    if (!eligibleOverlapFamily(activity, policy)) continue;
+    const field = measurementField(activity, policy.mean, summaries);
+
+    if (!field || contributions.has(field.source)) continue;
+    const item = contribution(activity, policy, field, pending[policy.pendingSupport], undefined, proofs);
+
+    if (item && item.integral.denominator > 0) contributions.set(field.source, item);
+  }
+
+  return contributions;
+}
+
 function overlapMeasurement(activity: ActivityInterface, policy: MeasurementFamily, summaries: ChildSummaryViews, pending: ReturnType<typeof pendingAggregationSupport>, clock?: MeanRecordingClock): WeightedMeasurement | undefined {
-  if (policy.group && policy.group(activity) === undefined || (policy.mean === DataAltitudeAvg.type || policy.mean === GRADE_SUMMARY_POLICY.avg!.target.type) && ActivityTypesHelper.shouldExcludeTerrainSummaryMetrics(activity.type)) return;
+  if (!eligibleOverlapFamily(activity, policy)) return;
   const field = measurementField(activity, policy.mean, summaries);
   // Persistence retains a still-owned prior integral while a held clock edit
   // prevents the current event from publishing it. Actual source edits retire

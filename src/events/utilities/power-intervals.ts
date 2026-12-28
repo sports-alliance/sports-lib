@@ -8,7 +8,7 @@ import type { StreamInterface } from '../../streams/stream.interface';
 import type { PowerCoverage } from '../../activities/power-coverage';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
-import { nativeExtremaWithin, nativeMeasurementTiming, type NativeMeasurementTiming } from './native-measurement-timing';
+import { nativeExtremaWithin, nativeMeasurementTiming, type NativeMeasurementTiming, type NativeTimingInspection } from './native-measurement-timing';
 import { firstOverlappingSegment, legacyClosingValue } from './native-measurement-support';
 import { resolvedScoringTiming, type ScoringDuration } from './tss/scoring-duration';
 
@@ -62,7 +62,7 @@ function coverageWithin(timing: NativeMeasurementTiming, start: number, end: num
 /** Resolve native power once per calculation. Historical grid inputs retain
  * their original one-second measurement layout and deliberate shaping. */
 export function powerIntervals(activity: ActivityInterface, recording?: StreamInterface,
-  appliedTimer?: { active: readonly RecordingWindow[]; stops: readonly number[]; bounds?: RecordingWindow }): PowerIntervals {
+  appliedTimer?: { active: readonly RecordingWindow[]; stops: readonly number[]; bounds?: RecordingWindow }, inspection?: NativeTimingInspection): PowerIntervals {
   const stream = recording ?? activity.getAllStreams().find(item => item.type === DataPower.type);
   const active = appliedTimer?.active ?? activeRecordingSegments(activity);
   const clock = appliedTimer?.bounds ?? recordingTimeline(activity);
@@ -72,7 +72,7 @@ export function powerIntervals(activity: ActivityInterface, recording?: StreamIn
   const source = native ? stream :
     new Stream(DataPower.type, stream ? recordedGrid(stream, true) : [], stream && legacyIntervalSupport(stream));
 
-  const timing = nativeMeasurementTiming(activity, source, active, value => value >= 0);
+  const timing = nativeMeasurementTiming(activity, source, active, value => value >= 0, 'forward', false, undefined, undefined, inspection);
   const closing = native ? undefined : legacyClosingValue(activity, source, clock, timing.supportSegments, value => value >= 0);
 
   const timerStops = appliedTimer ? [...new Set([...appliedTimer.stops, ...inheritedTimerStops(timing.sourceTiming, clock)])].sort((a, b) => a - b) :

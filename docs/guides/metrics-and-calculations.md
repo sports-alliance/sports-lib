@@ -1374,7 +1374,7 @@ change statistics, edit recordings, or populate score caches.
 
 The activity section distinguishes current elapsed, located active and resolved scoring duration from the last applied
 duration of each kind. An applied duration is `null` when its basis is unavailable. The stale and pending flags
-identify unapplied changes. Explicit timer pauses use exact activity-relative millisecond bounds, including
+identify unapplied changes, including a change to the independently resolved scoring-duration basis. Explicit timer pauses use exact activity-relative millisecond bounds, including
 zero-duration stop/restart boundaries.
 
 Each stream describes the original observed timestamp span and observation counts separately from derived samples and
@@ -1392,10 +1392,14 @@ Verified acquisition timing, nominal frequency, timestamp precision and counts o
 are distinct evidence. Timing issues describe clock conflicts, confirmed missing positions or intervals, inferred
 loss, invalidity, recorded discontinuities, local rate changes, unresolved continuity, recovered delivery, and
 suspected repeated snapshots. Independently changing GPS corroborates a repeated-snapshot issue where established.
-Declared source boundaries distinguish inherited timer pauses from recording discontinuities. Suspected repeats do not exclude samples. Source identifiers, sensor readings, counter values, record identities and
+Resolved source boundaries include declared gaps, sample discontinuity markers and recording segment changes. They
+distinguish inherited timer pauses from recording discontinuities, and coincident identical markers are listed once. Suspected repeats do not exclude samples. Source identifiers, sensor readings, counter values, record identities and
 private calibration are absent from this section.
 
-Applied aggregation entries report weighting, source stream types and the available denominator. Selective native
+Aggregation entries report weighting, source stream types and the denominator actually eligible for the current
+contribution. A separately stored device, historical or stale calculation declaration can expose its original
+recorded denominator without establishing current eligibility. A still-valid applied recording can preserve its physical
+measurement denominator and coverage even when its current event aggregation is withheld by timing eligibility. Selective native
 JSON can preserve an applied denominator or supported range after the original stream is omitted. Such retained
 evidence does not supply raw observations, counter counts or clock issues. An edited or unsupported association is
 marked stale or unavailable. Independently reported eligible means may have a duration estimate, without measured

@@ -20,8 +20,9 @@ import { DataCadence } from '../../data/data.cadence';
 import { DataStrokeRate } from '../../data/data.stroke-rate';
 import { DataStrokeRateAvg } from '../../data/data.stroke-rate-avg';
 import type { ActivityInterface } from '../../activities/activity.interface';
-import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, calculatedAltitudeEvidence, generatedAltitudeEvidence, hasAggregationEvidenceCapacity, reserveSelectionEvidence, altitudeMeanSourceAssociation, storeAltitudeMeanSourceAssociation, type AltitudeMeanSourceAssociation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, unknownAltitudeMeanEvidence, type NativeAggregationEvidence, type EvidenceRecordingRevision } from '../../activities/activity-calculation-evidence';
-import { pendingAggregationSupport, pendingEventRecordingWindow, pendingRecordingChanges, gradeSummarySourceForCalculation, currentAltitudeSummarySource, isGeneratedActivityStream, counterMovementSource, ownsGeographicOutput } from '../../activities/activity-editing';
+import { aggregationEvidenceEntries, gradeSummarySourceForCalculation, calculationEvidence, currentGeneratedAggregation, calculatedAltitudeEvidence, generatedAltitudeEvidence, hasAggregationEvidenceCapacity, reserveSelectionEvidence, altitudeMeanSourceAssociation, storeAltitudeMeanSourceAssociation, type AltitudeMeanSourceAssociation, storeGeneratedAggregation, strokeMeanRecording, nativeAggregationSource, unknownAltitudeMeanEvidence, type NativeAggregationEvidence, type EvidenceRecordingRevision } from '../../activities/activity-calculation-evidence';
+import { pendingAggregationSupport, pendingEventRecordingWindow, currentAltitudeSummarySource, isGeneratedActivityStream, counterMovementSource, ownsGeographicOutput } from '../../activities/activity-editing';
+import { hasPendingRecordingChange } from '../../activities/activity-calculation-state';
 import { activeRecordingSegments, activityTimerSupportKey, continuousCoverage, readAppliedTimerSupport, recordingSupportKey, retainedTimerEndpoints } from '../../activities/active-recording-timeline';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { DataHeartRate } from '../../data/data.heart-rate';
@@ -210,7 +211,7 @@ function contribution(activity: ActivityInterface, policy: MeasurementFamily, fi
     }
 
     if (!proof) {
-      if (applied && policy.observationPolicy && pendingRecordingChanges(activity).has(policy.observationPolicy.sourceTypes[0])) return null;
+      if (applied && policy.observationPolicy && hasPendingRecordingChange(activity, policy.observationPolicy.sourceTypes[0])) return null;
       const historical = policy.read(activity, family, applied);
 
       if (historical !== undefined) return historical && matchesIntegralMean(historical.integral, value, policy.rounding === 'nearest') ? historical : null;
@@ -639,8 +640,7 @@ function historicalAltitudeEvidence(activity: ActivityInterface, value: number, 
   const bounds = applied?.bounds ?? recordingTimeline(activity), profile = historicalAltitudeProfile(activity, applied);
 
   if (!profile?.recordings) return unknownAltitudeMeanEvidence();
-  const changed = pendingRecordingChanges(activity);
-  const integral = profile.recordings.some(recording => changed.has(recording.type)) ? null : altitudeSummaryWithin(profile, bounds, bounds, visit).aggregation;
+  const integral = profile.recordings.some(recording => hasPendingRecordingChange(activity, recording.type)) ? null : altitudeSummaryWithin(profile, bounds, bounds, visit).aggregation;
   const source = profile.summarySource;
 
   if (!retained && source && source !== 'supplied-smooth') {
@@ -1083,7 +1083,7 @@ export function aggregateEventAltitude(activities: readonly ActivityInterface[],
  * clock are available. An unresolved comparison is itself retained evidence,
  * so selection cannot change a previously unprovable mean into an estimate. */
 export function retainHistoricalMeanEvidence(activity: ActivityInterface, retained: ReadonlySet<string>, prepared?: Map<string, NativeMeasurementTiming>): () => void {
-  const existing = aggregationEvidenceEntries(calculationEvidence(activity)), changed = pendingRecordingChanges(activity);
+  const existing = aggregationEvidenceEntries(calculationEvidence(activity));
   let clock: MeanRecordingClock | null | undefined;
   const recoverable: (() => void)[] = [];
 
@@ -1110,7 +1110,7 @@ export function retainHistoricalMeanEvidence(activity: ActivityInterface, retain
 
     const retainProof = () => {
       const applied = historicalClock(), recordings = [{ type: source, revision: stream.getRecordingRevision() }];
-      const integral = changed.has(source) ? null : policy.read(activity, family, applied, applied ? undefined : prepared);
+      const integral = hasPendingRecordingChange(activity, source) ? null : policy.read(activity, family, applied, applied ? undefined : prepared);
 
       retainMeanEvidence(activity, family, value, recordings, integral, policy.rounding === 'nearest', policy.preferCounts ? 'sample-count' : 'measurement-integral', applied?.bounds);
     };

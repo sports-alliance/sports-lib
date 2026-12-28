@@ -7,7 +7,6 @@ import { DataDistance } from '../../data/data.distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { hasNativeRecording, isNativeStream } from '../../streams/stream-views';
-import type { ActivityCalculationStateJSON } from '../../activities/activity-editing';
 import type { EvidenceRecordingRevision, NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { smoothTerrainAltitude } from './distance-intervals';
@@ -23,7 +22,7 @@ interface HeightObservation {
   value: number;
 }
 
-export type AltitudeSummarySource = NonNullable<ActivityCalculationStateJSON['altitudeSummarySource']>;
+export type AltitudeSummarySource = 'counter' | 'coordinates' | 'supplied-smooth' | 'generated-smooth';
 
 export type AltitudeMeanProfile = Exclude<NativeAggregationEvidence['altitudeProfile'], 'unresolved' | undefined>;
 

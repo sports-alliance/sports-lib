@@ -2,7 +2,7 @@ import { compareExactDecimals, exactDecimal, MAX_JSON_STREAM_VALUES, shiftRecord
 import { canonicalRecordingType } from '../streams/activity-stream-json';
 import type { ActivityInterface } from './activity.interface';
 import { appliedDateWindow, copyAppliedDateWindow, recordingTimeline, validateAppliedDateWindow, type AppliedRecordingWindow } from './activity-recording-timeline';
-import { appliedAggregationBounds, pendingRecordingChanges, recordGradeSummarySource, type ActivityCalculationStateJSON } from './activity-editing';
+import { readActivityState, ensureActivityState, hasPendingRecordingChange } from './activity-calculation-state';
 import { activeRecordingDurationMs, activeRecordingSegments, appliedRecordingWindow, continuousCoverage, locatedTimerStops, readAppliedTimerSupport, retainedTimerEndpoints } from './active-recording-timeline';
 import { normalizeIntervals, representedRollingWindowCount, type RollingTailWindow } from '../events/utilities/normalized-intervals';
 import { powerIntervals } from '../events/utilities/power-intervals';
@@ -34,9 +34,9 @@ import { generatedStrokeRateSource, isGeneratedStat } from '../stats/generated-s
 import type { DataPowerCurvePoint } from '../data/data.power-curve';
 import { nativeEnvironmentalSummary, nativeForwardAggregation, nativeIntervalSummary, nativeMeasurementTiming, type NativeMeasurementTiming } from '../events/utilities/native-measurement-timing';
 import { rangesWithinRecordingSupport } from '../events/utilities/native-measurement-support';
-import { ALTITUDE_SUMMARY_POLICY, GRADE_SUMMARY_POLICY, NATIVE_MEAN_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, nativeObservationAggregation } from '../events/utilities/stream-summary-policies';
+import { ALTITUDE_SUMMARY_POLICY, GRADE_SUMMARY_POLICY, hasGeneratedGradeSummary, NATIVE_MEAN_SUMMARY_POLICIES, SPEED_SUMMARY_POLICIES, nativeObservationAggregation } from '../events/utilities/stream-summary-policies';
 import { validHorizontalSpeed } from '../stats/speed-derived-stats';
-import { gradeSummaryRecording } from '../events/utilities/native-terrain-overlap';
+import { gradeSummaryRecording, historicalGradeSummaryRecording } from '../events/utilities/native-terrain-overlap';
 import { altitudeSummarySourceInputs, altitudeSummaryWithin, replayAltitudeProfile } from '../events/utilities/native-altitude';
 import type { ExactShortPowerAnchors } from '../events/utilities/power-capacity-proof';
 import { validRange, requireRecordingRevision } from './activity-evidence-validation';
@@ -69,7 +69,7 @@ export interface NativeAggregationEvidence {
 }
 
 /** Source authority retained without storing any numerical aggregation terms. */
-export type AltitudeMeanSourceAssociation = NonNullable<ActivityCalculationStateJSON['altitudeMeanSource']>;
+export type AltitudeMeanSourceAssociation = { readonly altitudeProfile: NonNullable<NativeAggregationEvidence['altitudeProfile']>; readonly recordings: readonly EvidenceRecordingRevision[] };
 
 /** Persisted calculation inputs. O11 witnesses retain the original contributors and exact calculation support. */
 export interface ActivityCalculationEvidence {
@@ -339,6 +339,27 @@ function generatedHeartRateAggregation(item: NativeAggregationEvidence): boolean
 export function gradeMeanRecording(activity: ActivityInterface): string | undefined {
   return isGeneratedStat(activity, DataGradeAvg.type) ? aggregationEvidenceEntries(instructions.get(activity)?.calculationEvidence)?.find(item =>
     item.family === DataGradeAvg.type && ownedNativeAggregation(item))?.recordings[0]?.type : undefined;
+}
+
+/** Grade extrema and means share the same selected source. The mean proof
+ * already establishes this association whenever that field is generated. */
+export function currentGradeSummarySource(activity: ActivityInterface): string | null | undefined {
+  return gradeMeanRecording(activity) ?? (hasGeneratedGradeSummary(activity) ? readActivityState(activity)?.gradeSummarySource : undefined);
+}
+
+export function resolveGradeSummarySource(activity: ActivityInterface, known: string | null | undefined, recordings?: readonly { type: string }[]): string | null | undefined {
+  if (known !== undefined) return known;
+  const streams = recordings ?? activity.getAllStreams();
+
+  return hasGeneratedGradeSummary(activity) ? historicalGradeSummaryRecording(activity, streams)?.type ?? null : gradeSummaryRecording(streams)?.type;
+}
+
+export function gradeSummarySourceForCalculation(activity: ActivityInterface, recordings?: readonly { type: string }[]): string | null | undefined {
+  return resolveGradeSummarySource(activity, currentGradeSummarySource(activity), recordings);
+}
+
+export function recordGradeSummarySource(activity: ActivityInterface, source?: string | null): void {
+  ensureActivityState(activity).gradeSummarySource = hasGeneratedGradeSummary(activity) ? source : undefined;
 }
 
 /** A canonical stroke-rate mean can still be owned by an original cadence recording. */
@@ -652,6 +673,11 @@ function copyAggregation(activity: ActivityInterface, item: NativeAggregationEvi
   return Object.freeze(exact ? { ...copy, exact } : copy);
 }
 
+/** The recorded results retain their actual elapsed window until an edit settles. */
+export function appliedAggregationBounds(activity: ActivityInterface): AppliedRecordingWindow {
+  return readActivityState(activity)?.lastTimerSupport?.bounds ?? appliedDateWindow(activity);
+}
+
 export function calculationEvidence(activity: ActivityInterface): ActivityCalculationEvidence | undefined {
   const evidence = instructions.get(activity)?.calculationEvidence;
 
@@ -862,7 +888,7 @@ export function reserveSelectionEvidence(activity: ActivityInterface, retained: 
   const entries = aggregationEvidenceEntries(evidence);
 
   if (!entries || entries.length < MAX_NATIVE_AGGREGATIONS) return;
-  const changed = pendingRecordingChanges(activity), streams = activity.getAllStreams();
+  const streams = activity.getAllStreams();
 
   const proof = entries.find(item => {
     if (!generatedAltitudeEvidence(item) && generatedMeanPolicy(item) !== GRADE_SUMMARY_POLICY) return false;
@@ -870,7 +896,7 @@ export function reserveSelectionEvidence(activity: ActivityInterface, retained: 
     if (!matchesGeneratedField(activity, item)) return false;
 
     // Native admission already checked the original revisions and terms.
-    return item.altitudeProfile === 'unresolved' || item.recordings.every(recording => !changed.has(recording.type) && retained.has(recording.type) &&
+    return item.altitudeProfile === 'unresolved' || item.recordings.every(recording => !hasPendingRecordingChange(activity, recording.type) && retained.has(recording.type) &&
       streams.some(stream => stream.type === recording.type));
   });
 

@@ -63,7 +63,7 @@ import { supportsRunningPaceTrainingStressScore } from '../events/utilities/tss/
 import { hasResolvedTimingReconstruction, refreshGeneratedElapsedTiming, refreshReconstructedTiming, resolvedScoringTiming, sameScoringDuration, TIMING_STAT_TYPES, type ScoringDuration } from '../events/utilities/tss/scoring-duration';
 import { DataTrainingStressScoreMethod, TrainingStressScoreMethod, type TrainingStressScoreMethodType } from '../data/data.training-stress-score-method';
 import { canonicalRecordingType } from '../streams/activity-stream-json';
-import { hasUnresolvedAltitudeSource, altitudeMeanSourceAssociation, type NativeAggregationEvidence, type EvidenceRecordingRevision, calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, retireCalculationAggregations, storeGeneratedAggregation, storeConfirmedPaceExclusions, gradeMeanRecording, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { hasUnresolvedAltitudeSource, altitudeMeanSourceAssociation, type AltitudeMeanSourceAssociation, currentGradeSummarySource, resolveGradeSummarySource, recordGradeSummarySource, calculationEvidence, confirmedPaceExclusions, invalidateCalculationEvidence, retireCalculationAggregations, storeGeneratedAggregation, storeConfirmedPaceExclusions, gradeMeanRecording, prepareCalculationInstructions, retireCalculatedEvidence, strokeMeanRecording, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { DataTrainingStressScore } from '../data/data.training-stress-score';
 import { DataDurabilityEvidence, type DurabilityEvidenceValue } from '../data/data.durability-evidence';
 import { DataThreeDimensionalStrainEvidence, type ThreeDimensionalStrainEvidenceValue } from '../data/data.three-dimensional-strain-evidence';
@@ -801,27 +801,6 @@ export function currentAltitudeSummarySource(activity: ActivityInterface): Altit
 
 export function recordAltitudeSummarySource(activity: ActivityInterface, source?: AltitudeSummarySource): void {
   ensureActivityState(activity).altitudeSummarySource = source;
-}
-
-/** Grade extrema and means share the same selected source. The mean proof
- * already establishes this association whenever that field is generated. */
-export function currentGradeSummarySource(activity: ActivityInterface): string | null | undefined {
-  return gradeMeanRecording(activity) ?? (hasGeneratedGradeSummary(activity) ? readActivityState(activity)?.gradeSummarySource : undefined);
-}
-
-function resolveGradeSummarySource(activity: ActivityInterface, known: string | null | undefined, recordings?: readonly { type: string }[]): string | null | undefined {
-  if (known !== undefined) return known;
-  const streams = recordings ?? activity.getAllStreams();
-
-  return hasGeneratedGradeSummary(activity) ? historicalGradeSummaryRecording(activity, streams)?.type ?? null : gradeSummaryRecording(streams)?.type;
-}
-
-export function gradeSummarySourceForCalculation(activity: ActivityInterface, recordings?: readonly { type: string }[]): string | null | undefined {
-  return resolveGradeSummarySource(activity, currentGradeSummarySource(activity), recordings);
-}
-
-export function recordGradeSummarySource(activity: ActivityInterface, source?: string | null): void {
-  ensureActivityState(activity).gradeSummarySource = hasGeneratedGradeSummary(activity) ? source : undefined;
 }
 
 /** Whether the current attached stream is owned by library generation. */
@@ -2254,10 +2233,6 @@ export function editActivityTimerEvents(activity: ActivityInterface, work: () =>
   else atomicActivityEdit(activity, work, undefined, false);
 }
 
-export function pendingRecordingChanges(activity: ActivityInterface): ReadonlySet<string> {
-  return ensureActivityState(activity).changed;
-}
-
 /** Capture the actual parent of each pending conversion before default generation
  * can fill a missing edited source from a competing recording. */
 export function pendingUnitConversions(activity: ActivityInterface): StreamInterface[] {
@@ -2427,11 +2402,6 @@ export function recordTimerCalculation(activity: ActivityInterface, support: str
   ensureActivityState(activity).lastTimerSupport = appliedTimerClock(activity, support, bounds, knownBounds);
 }
 
-/** The recorded results retain their actual elapsed window until an edit settles. */
-export function appliedAggregationBounds(activity: ActivityInterface): AppliedRecordingWindow {
-  return readActivityState(activity)?.lastTimerSupport?.bounds ?? appliedDateWindow(activity);
-}
-
 /** The diagnostic reader observes the last applied clock without creating owner state. */
 export function appliedCalculationTiming(activity: ActivityInterface) {
   const owner = readActivityState(activity), timer = owner?.lastTimerSupport, scoring = owner?.appliedScoringDuration;
@@ -2529,9 +2499,9 @@ export interface ActivityCalculationStateJSON {
   /** Preferred recording of retained generated grade fields when the mean proof cannot carry it. */
   gradeSummarySource?: string | null;
   /** Independent smooth heights or original path used for generated altitude summaries. */
-  altitudeSummarySource?: 'counter' | 'coordinates' | 'supplied-smooth' | 'generated-smooth';
+  altitudeSummarySource?: AltitudeSummarySource;
   /** Height mean source association when numerical evidence cannot be retained. */
-  altitudeMeanSource?: { readonly altitudeProfile: NonNullable<NativeAggregationEvidence['altitudeProfile']>; readonly recordings: readonly EvidenceRecordingRevision[] };
+  altitudeMeanSource?: AltitudeMeanSourceAssociation;
   /** Original percentage recording used for the retained generated balance summaries. */
   powerBalanceSource?: string;
   /** Competing original percentage recording omitted by selection. */

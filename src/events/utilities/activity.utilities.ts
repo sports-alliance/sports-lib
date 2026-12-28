@@ -21,7 +21,7 @@ import { DataStopAllEvent } from '../../data/data.stop-all-event';
 import { captureHeartRateCoverageBeforeFill, retainHeartRateCoverageAfterFill, legacyHeartRateScoringSamples } from './tss/hr-observation-coverage';
 import { normalizeIntervals, unblockedRollingTails, type RollingTailWindow } from './normalized-intervals';
 import { estimatedFtpFromValue, nativeCurveCalculation, nativeCurveEfforts } from './native-power-curve';
-import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording } from '../../activities/activity-calculation-evidence';
+import { storeGeneratedPowerCapacity, storeGeneratedAggregation, normalizeStrokeRateSummaries, strokeMeanRecording, gradeSummarySourceForCalculation, recordGradeSummarySource } from '../../activities/activity-calculation-evidence';
 import { heartRateRecording, nativeHeartRateStream, heartRateSummary, heartRateScoringSamples, type HeartRateRecording } from './native-heart-rate';
 import type { EventAggregationInspection, EventAggregationReason } from './event-aggregation-inspection';
 import { sumEventScalars } from './aggregation-integrals';
@@ -262,7 +262,8 @@ import { DataSWOLF25m } from '../../data/data.swolf-25m';
 import { DataActiveLap } from '../../data/data-active-lap';
 import { DataTotalCycles } from '../../data/data-total-cycles';
 import { DataSWOLF50m } from '../../data/data.swolf-50m';
-import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, hasPendingScoringEvaluation, hasPendingStoredScore, recordScoringEvaluation, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingRecordingChanges, pendingAggregationSupport, isEditingRecalculation, refreshesGeneratedSummaries, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, gradeSummarySourceForCalculation, recordGradeSummarySource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, omittedStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPaceCalibration, recordPacePolicy, detachedTrainingStressMethod, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { trackActivityGeneration, finishActivityCalculation, prepareGeographicCalculation, prepareTimerCalculation, recordTimerCalculation, recordTimerEvaluationSupport, isGeneratedActivityStream, hasStaleCalculations, hasPendingTimerSupport, hasPendingScoringEvaluation, hasPendingStoredScore, recordScoringEvaluation, withCalculationPreparation, refreshEditedSuuntoHeartRate, pendingAggregationSupport, isEditingRecalculation, refreshesGeneratedSummaries, isActivityEditPending, requireActivityCalculationBoundary, recordGeographicCalculation, retireGeneratedMovementOutputs, hasGeneratedGradeAdjustedOutput, currentGradeAdjustmentSource, recordGradeAdjustmentSource, recordAltitudeSummarySource, recordPowerBalanceSource, currentPowerBalanceSource, requirePendingPowerBalanceInputs, hasCompetingStrokeRateInputs, omittedStrokeRateInputs, unavailableAltitudeSummarySource, movementSupportChanged, recordRollingTails, pendingPacePolicy, recordPaceCalibration, recordPacePolicy, detachedTrainingStressMethod, refreshAttachedLapMovingTime, pendingUnitConversions, refreshPendingUnitConversions } from '../../activities/activity-editing';
+import { hasPendingRecordingChange } from '../../activities/activity-calculation-state';
 import { normalizeActivityMetricSemanticsForActivity } from '../../activities/activity-stream-metric-semantics';
 import { activitySummaryStats, competingRateRecordings, normalizeStrokeRateStats } from '../../activities/activity.metric-semantics';
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile, type StreamSummaryPolicyContext } from './stream-summary-policies';
@@ -1000,7 +1001,7 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
-    if (!isEditingRecalculation(activity) || pendingRecordingChanges(activity).has(DataPower.type) || pendingRecordingChanges(activity).has(DataTimerTime.type)) this.invalidateCalculatedPower(activity);
+    if (!isEditingRecalculation(activity) || hasPendingRecordingChange(activity, DataPower.type) || hasPendingRecordingChange(activity, DataTimerTime.type)) this.invalidateCalculatedPower(activity);
     const geographicPolicy = prepareGeographicCalculation(activity);
 
     const refreshCounterDistance = refreshesGeneratedSummaries(activity) && activity.getAllStreams().some(stream => stream.type === DataDistance.type &&
@@ -1051,7 +1052,7 @@ export class ActivityUtilities {
       gradeSummarySource: gradeSource,
       attributeStrokeSources: competingRates || timings.has(DataStrokeRate.type) && (strokeMeanRecording(activity) === DataCadence.type ||
         [activity, ...activity.getLaps()].some(target => strokeRateFields.some(field => generatedStrokeRateSource(target, field) !== undefined))),
-      strokeRecordingEdited: pendingRecordingChanges(activity).has(DataStrokeRate.type) || pendingRecordingChanges(activity).has(DataTimerTime.type),
+      strokeRecordingEdited: hasPendingRecordingChange(activity, DataStrokeRate.type) || hasPendingRecordingChange(activity, DataTimerTime.type),
       refreshGeneratedSources, omittedStrokeRateInputs: omittedStrokeRateInputs(activity), movement: generatedMovement
     };
 
@@ -2104,10 +2105,9 @@ export class ActivityUtilities {
       const invalidated = this.invalidateCalculatedPower(activity);
       // These remain useful activity statistics even when this sport or its
       // calibration is ineligible for power TSS. Refresh only removed outputs.
-      const pending = pendingRecordingChanges(activity);
 
-      const refreshNp = invalidated.normalizedPower || pending.has(DataPowerNormalized.type) && !activity.getStat(DataPowerNormalized.type);
-      const refreshIf = invalidated.intensityFactor || pending.has(DataPowerIntensityFactor.type) && !activity.getStat(DataPowerIntensityFactor.type);
+      const refreshNp = invalidated.normalizedPower || hasPendingRecordingChange(activity, DataPowerNormalized.type) && !activity.getStat(DataPowerNormalized.type);
+      const refreshIf = invalidated.intensityFactor || hasPendingRecordingChange(activity, DataPowerIntensityFactor.type) && !activity.getStat(DataPowerIntensityFactor.type);
 
       if ((refreshNp || refreshIf) && activity.hasStreamData(DataPower.type)) powerIntervalsForActivity ??= powerIntervals(activity);
 

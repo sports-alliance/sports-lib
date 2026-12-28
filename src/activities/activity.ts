@@ -1,7 +1,7 @@
 import { isTimerEventType, preciseTimerTime, requireTimerOffsetOnClock, retainedTimerBoundary } from './timer-event-clock';
 import { activityEventToNativeJSON, copySerializableMetadata } from './activity-metadata';
 import { activityUnitReconstruction } from './activity-json-derived';
-import { aggregationEvidenceEntries, calculationEvidence, confirmedPaceExclusions, retainedPaceExclusionWindow, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
+import { aggregationEvidenceEntries, appliedAggregationBounds, calculationEvidence, confirmedPaceExclusions, retainedPaceExclusionWindow, storeCalculationEvidence, type ActivityCalculationEvidence, type ConfirmedPaceExclusion } from './activity-calculation-evidence';
 import { nativePowerCapacityCurve } from './activity-power-capacity-evidence';
 import { reportLegacyActivityLosses } from './activity-json-warnings';
 import { cloneActivity, copyEvent, cropPreciseActivity, transferActivityStreams, type PreciseCropOptions, type StreamTransferOptions } from './activity-lifecycle';
@@ -49,7 +49,7 @@ import { DataAltitudeSmooth } from '../data/data.altitude-smooth';
 import { retireWithdrawnSummaryDependents } from './activity-movement-families';
 import { ActivityUtilities } from '../events/utilities/activity.utilities';
 import { EventUtilities } from '../events/utilities/event.utilities';
-import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, recalculateActivity, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, pendingLapRecordingBounds, pendingAggregationSupport, currentPowerRollingTails, trainingStressSummaryEdited, retirePowerBalanceSource, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents, appliedAggregationBounds, recordRetainedEvidenceSupport } from './activity-editing';
+import { attachEditingOwner, detachEditingOwner, membershipEdited, atomicActivityEdit, recalculateActivity, atomicMembershipEdit, hasStaleCalculations, isActivityEditPending, isGeneratedActivityStream, refreshParentEvents, activityCalculationStateToJSON, pendingLapRecordingBounds, pendingAggregationSupport, currentPowerRollingTails, trainingStressSummaryEdited, retirePowerBalanceSource, suuntoHeartRateSelectionToJSON, confirmPaceExclusions, editActivityTimerEvents, recordRetainedEvidenceSupport } from './activity-editing';
 import { currentEdit, assertActivityEditOwner, journalWeakMap, membershipSnapshot, replaceStreamAttachment, EditJournal } from '../streams/recording-edits';
 import { LapJSONInterface } from '../laps/lap.json.interface';
 import { DataDuration } from '../data/data.duration';

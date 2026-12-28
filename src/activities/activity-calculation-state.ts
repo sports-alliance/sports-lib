@@ -68,6 +68,11 @@ export function readActivityState(activity: ActivityInterface): ActivityState | 
   return states.get(activity);
 }
 
+/** A pending recording change belongs to the current owner, if any. */
+export function hasPendingRecordingChange(activity: ActivityInterface, type: string): boolean {
+  return states.get(activity)?.changed.has(type) ?? false;
+}
+
 /** Lazily establish the one owner when a calculation or edit requires it. */
 export function ensureActivityState(activity: ActivityInterface): ActivityState {
   let value = states.get(activity);

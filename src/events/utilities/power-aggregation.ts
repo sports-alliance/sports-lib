@@ -1,6 +1,7 @@
 import type { ActivityInterface } from '../../activities/activity.interface';
 import { aggregationEvidenceEntries, calculationEvidence, currentGeneratedAggregation, reserveSelectionEvidence, storeGeneratedAggregation, type NativeAggregationEvidence } from '../../activities/activity-calculation-evidence';
-import { pendingAggregationSupport, pendingRecordingChanges } from '../../activities/activity-editing';
+import { pendingAggregationSupport } from '../../activities/activity-editing';
+import { hasPendingRecordingChange } from '../../activities/activity-calculation-state';
 import { DataPower } from '../../data/data.power';
 import { DataPowerAvg } from '../../data/data.power-avg';
 import { DataPowerMin } from '../../data/data.power-min';
@@ -118,7 +119,7 @@ export function retainHistoricalPowerEvidence(activity: ActivityInterface, retai
   const stream = activity.getAllStreams().find(item => item.type === DataPower.type && hasNativeRecording(item));
 
   if (!stream) return;
-  const pending = pendingAggregationSupport(activity), changed = pendingRecordingChanges(activity);
+  const pending = pendingAggregationSupport(activity);
   const prior = pending.priorTimer !== undefined && pending.priorBounds ? { ...readAppliedTimerSupport(pending.priorTimer), bounds: pending.priorBounds } : undefined;
   const power = prepared ?? powerIntervals(activity, stream, prior);
 
@@ -126,11 +127,11 @@ export function retainHistoricalPowerEvidence(activity: ActivityInterface, retai
 
   for (const family of families) {
     const normalized = family === DataPowerNormalized.type, weighting = normalized ? 'rolling-window-fourth-power' : 'measurement-integral';
-    const rolling = normalized && !changed.has(DataPower.type) ? normalizeIntervals(power.timing.intervals, power.timerStops) : undefined;
+    const rolling = normalized && !hasPendingRecordingChange(activity, DataPower.type) ? normalizeIntervals(power.timing.intervals, power.timerStops) : undefined;
     const value = nonnegativeStat(activity, family);
     const actual = normalized ? rolling?.value : power.coverage.observedAveragePowerWatts;
 
-    const evidence = value !== undefined && value === actual && !changed.has(DataPower.type) ? nativeEvidence(family, weighting,
+    const evidence = value !== undefined && value === actual && !hasPendingRecordingChange(activity, DataPower.type) ? nativeEvidence(family, weighting,
       { numerator: rolling?.fourthSum ?? power.integral, denominator: rolling?.windowCount ?? power.coveredDurationMs }, rolling?.representedSupport ?? power.support, power) : undefined;
 
     reserveSelectionEvidence(activity, retained);

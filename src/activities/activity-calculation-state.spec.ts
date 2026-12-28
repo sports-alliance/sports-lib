@@ -1,11 +1,14 @@
 import { Activity } from './activity';
 import { ActivityParsingOptions } from './activity-parsing-options';
 import { ActivityTypes } from './activity.types';
-import { appliedCalculationTiming, pendingRecordingChanges, trackActivityGeneration } from './activity-editing';
+import { appliedCalculationTiming, trackActivityGeneration } from './activity-editing';
+import { ensureActivityState, hasPendingRecordingChange } from './activity-calculation-state';
 import { Creator } from '../creators/creator';
 import { DataGradeAvg } from '../data/data.grade-avg';
-import { ActivityUtilities } from '../events/utilities/activity.utilities';
+import { DataPowerAvg } from '../data/data.power-avg';
+import { ActivityUtilities, inspectTrainingStressScore } from '../events/utilities/activity.utilities';
 import { retainHistoricalMeanEvidence } from '../events/utilities/measurement-aggregation';
+import { retainHistoricalPowerEvidence } from '../events/utilities/power-aggregation';
 import { addGeneratedStat } from '../stats/generated-stat-ownership';
 import { sharedWeakMap } from '../streams/recording-edits';
 import { Stream } from '../streams/stream';
@@ -24,25 +27,33 @@ function grade() {
 it('keeps dormant reads and native saves empty and removes a first owner created by a failed edit', () => {
   const activity = leg();
   expect(activity.hasStaleCalculations()).toBe(false);
+  expect(hasPendingRecordingChange(activity, 'Grade')).toBe(false);
   expect(appliedCalculationTiming(activity)).toEqual({ activeDurationMs: null, elapsedDurationMs: null, scoringDurationMs: null });
   const before = activity.toJSON();
   expect(before.recording?.calculationState).toBeUndefined();
   expect(states.has(activity)).toBe(false);
 
-  let transient: ReadonlySet<string> | undefined;
+  const recording = grade();
+  let transient: ReturnType<typeof states.get>;
   expect(() => activity.editAndRecalculate(() => {
-    transient = pendingRecordingChanges(activity);
-    expect(states.has(activity)).toBe(true);
+    activity.addStream(recording);
+    transient = states.get(activity);
+    expect(transient).toBeDefined();
     throw new Error('first owner failure');
   })).toThrow('first owner failure');
 
   expect(states.has(activity)).toBe(false);
+  expect(hasPendingRecordingChange(activity, recording.type)).toBe(false);
   expect(activity.toJSON()).toEqual(before);
-  const changes = pendingRecordingChanges(activity);
-  expect(changes).not.toBe(transient);
+  expect(states.has(activity)).toBe(false);
+
+  const dormant = ensureActivityState(activity), changes = dormant.changed;
+  expect(dormant).not.toBe(transient);
+  expect(changes).not.toBe(transient?.changed);
   expect(activity.toJSON()).toEqual(before);
-  activity.editAndRecalculate(() => activity.addStream(grade()));
-  expect(pendingRecordingChanges(activity)).toBe(changes);
+  activity.editAndRecalculate(() => activity.addStream(recording));
+  expect(states.get(activity)).toBe(dormant);
+  expect(states.get(activity)?.changed).toBe(changes);
   expect(activity.getStat(DataGradeAvg.type)?.getValue()).toBe(-6);
 });
 
@@ -51,9 +62,9 @@ it('restores a held owner and its live sets through late regeneration failure an
   activity.addStream(recording);
   activity.recalculate();
   recording.updateSample(0, -4);
-  const owner = states.get(activity)!, changes = pendingRecordingChanges(activity), generated = owner.generatedStreams;
+  const owner = states.get(activity)!, changes = owner.changed, generated = owner.generatedStreams;
   const previous = [...changes], previousGenerated = [...generated], before = activity.toJSON();
-  expect(changes.has(recording.type)).toBe(true);
+  expect(hasPendingRecordingChange(activity, recording.type)).toBe(true);
   const generate = ActivityUtilities.generateMissingStreamsAndStatsForActivity;
   const extra = new Stream('Temperature', [20, 20]);
   expect(generated.has(extra.type)).toBe(false);
@@ -69,7 +80,7 @@ it('restores a held owner and its live sets through late regeneration failure an
   try {
     expect(() => activity.recalculate()).toThrow('after generation');
     expect(states.get(activity)).toBe(owner);
-    expect(pendingRecordingChanges(activity)).toBe(changes);
+    expect(states.get(activity)?.changed).toBe(changes);
     expect(owner.generatedStreams).toBe(generated);
     expect([...changes]).toEqual(previous);
     expect([...generated]).toEqual(previousGenerated);
@@ -78,8 +89,9 @@ it('restores a held owner and its live sets through late regeneration failure an
   } finally { failing.mockRestore(); }
 
   activity.recalculate();
-  expect(pendingRecordingChanges(activity)).toBe(changes);
+  expect(states.get(activity)?.changed).toBe(changes);
   expect(changes.size).toBe(0);
+  expect(hasPendingRecordingChange(activity, recording.type)).toBe(false);
   expect(activity.getStat(DataGradeAvg.type)?.getValue()).toBe(-4);
 });
 
@@ -87,11 +99,14 @@ it.each([false, true])('deferred retention sees a recording edit after preparing
   const activity = leg(), recording = grade();
   activity.addStream(recording);
   addGeneratedStat(activity, new DataGradeAvg(-6));
+  expect(states.has(activity)).toBe(false);
   const retain = retainHistoricalMeanEvidence(activity, new Set([recording.type]));
   expect(activity.getCalculationEvidence()).toBeUndefined();
+  expect(states.has(activity)).toBe(false);
 
   if (edited) {
     recording.updateSample(0, -6);
+    expect(hasPendingRecordingChange(activity, recording.type)).toBe(true);
     // A regenerated equal value cannot prove the previously prepared recording.
     addGeneratedStat(activity, new DataGradeAvg(-6));
   }
@@ -100,4 +115,29 @@ it.each([false, true])('deferred retention sees a recording edit after preparing
   const proof = activity.getCalculationEvidence()?.aggregations?.find(item => item.family === DataGradeAvg.type);
   expect(proof?.validity).toBe(edited ? 'unavailable' : 'valid');
   expect(proof?.numerator).toBe(edited ? null : -6000);
+  expect(states.has(activity)).toBe(edited);
+});
+
+it('retains a historical power mean without creating a calculation owner', () => {
+  const activity = leg(), power = Stream.fromSamples('Power', [{ time: 0, value: 200, evidence: { interval: { direction: 'starting', durationMs: 1000 } } }]);
+  activity.addStream(power);
+  addGeneratedStat(activity, new DataPowerAvg(200));
+  expect(states.has(activity)).toBe(false);
+
+  retainHistoricalPowerEvidence(activity, new Set());
+  const proof = activity.getCalculationEvidence()?.aggregations?.find(item => item.family === DataPowerAvg.type);
+  expect(proof).toMatchObject({ validity: 'valid', numerator: 200000, denominator: 1000 });
+  expect(states.has(activity)).toBe(false);
+});
+
+it('does not populate owner state on diagnostic inspection but preserves the ordinary score cache', () => {
+  const activity = leg();
+  const inspected = inspectTrainingStressScore(activity);
+  expect(inspected.source).toBe('current');
+  expect(states.has(activity)).toBe(false);
+
+  const evaluation = ActivityUtilities.getTrainingStressScoreEvaluations(activity);
+  expect(evaluation).toEqual(inspected.evaluations);
+  expect(states.has(activity)).toBe(true);
+  expect(ActivityUtilities.getTrainingStressScoreEvaluations(activity)).toBe(evaluation);
 });

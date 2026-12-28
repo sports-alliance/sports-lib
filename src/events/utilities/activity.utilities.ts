@@ -3624,9 +3624,11 @@ export class ActivityUtilities {
     ]);
 
     // Vertical speed
-    const verticalSpeedAvg = activity.getStat(DataVerticalSpeedAvg.type);
+    const verticalSpeedAvg = activity.getStat<number>(DataVerticalSpeedAvg.type);
+
     if (verticalSpeedAvg) {
-      const verticalSpeedAvgValue = <number>verticalSpeedAvg.getValue();
+      const verticalSpeedAvgValue = verticalSpeedAvg.getValue();
+
       if (!activity.getStat(DataVerticalSpeed.type)) {
         activity.addStat(new DataVerticalSpeed(verticalSpeedAvgValue));
       }
@@ -3657,64 +3659,8 @@ export class ActivityUtilities {
       }
     }
 
-    if (!activity.getStat(DataVerticalSpeedAvgFeetPerSecond.type)) {
-      if (verticalSpeedAvg) {
-        activity.addStat(
-          new DataVerticalSpeedAvgFeetPerSecond(convertSpeedToSpeedInFeetPerSecond(<number>verticalSpeedAvg.getValue()))
-        );
-      }
-    }
-
-    if (!activity.getStat(DataVerticalSpeedAvgMetersPerMinute.type)) {
-      if (verticalSpeedAvg) {
-        activity.addStat(
-          new DataVerticalSpeedAvgMetersPerMinute(
-            convertSpeedToSpeedInMetersPerMinute(<number>verticalSpeedAvg.getValue())
-          )
-        );
-      }
-    }
-
-    if (!activity.getStat(DataVerticalSpeedAvgFeetPerMinute.type)) {
-      if (verticalSpeedAvg) {
-        activity.addStat(
-          new DataVerticalSpeedAvgFeetPerMinute(convertSpeedToSpeedInFeetPerMinute(<number>verticalSpeedAvg.getValue()))
-        );
-      }
-    }
-
-    if (!activity.getStat(DataVerticalSpeedAvgMetersPerHour.type)) {
-      if (verticalSpeedAvg) {
-        activity.addStat(
-          new DataVerticalSpeedAvgMetersPerHour(convertSpeedToSpeedInMetersPerHour(<number>verticalSpeedAvg.getValue()))
-        );
-      }
-    }
-
-    if (!activity.getStat(DataVerticalSpeedAvgFeetPerHour.type)) {
-      if (verticalSpeedAvg) {
-        activity.addStat(
-          new DataVerticalSpeedAvgFeetPerHour(convertSpeedToSpeedInFeetPerHour(<number>verticalSpeedAvg.getValue()))
-        );
-      }
-    }
-
-    if (!activity.getStat(DataVerticalSpeedAvgKilometerPerHour.type)) {
-      if (verticalSpeedAvg) {
-        activity.addStat(
-          new DataVerticalSpeedAvgKilometerPerHour(
-            convertSpeedToSpeedInKilometersPerHour(<number>verticalSpeedAvg.getValue())
-          )
-        );
-      }
-    }
-
-    if (!activity.getStat(DataVerticalSpeedAvgMilesPerHour.type)) {
-      if (verticalSpeedAvg) {
-        activity.addStat(
-          new DataVerticalSpeedAvgMilesPerHour(convertSpeedToSpeedInMilesPerHour(<number>verticalSpeedAvg.getValue()))
-        );
-      }
+    for (const [Unit, convert] of verticalSpeedAverageUnits) {
+      if (!activity.getStat(Unit.type) && verticalSpeedAvg) activity.addStat(new Unit(convert(verticalSpeedAvg.getValue())));
     }
 
     if (!activity.getStat(DataVerticalSpeedMaxFeetPerSecond.type)) {
@@ -3901,6 +3847,17 @@ export class ActivityUtilities {
     this.refreshGeneratedPause(activity, generatedActivityPause(activity, undefined, reconstructed));
   }
 }
+
+// Preserve the direct conversions and the historical destination order.
+const verticalSpeedAverageUnits = [
+  [DataVerticalSpeedAvgFeetPerSecond, convertSpeedToSpeedInFeetPerSecond],
+  [DataVerticalSpeedAvgMetersPerMinute, convertSpeedToSpeedInMetersPerMinute],
+  [DataVerticalSpeedAvgFeetPerMinute, convertSpeedToSpeedInFeetPerMinute],
+  [DataVerticalSpeedAvgMetersPerHour, convertSpeedToSpeedInMetersPerHour],
+  [DataVerticalSpeedAvgFeetPerHour, convertSpeedToSpeedInFeetPerHour],
+  [DataVerticalSpeedAvgKilometerPerHour, convertSpeedToSpeedInKilometersPerHour],
+  [DataVerticalSpeedAvgMilesPerHour, convertSpeedToSpeedInMilesPerHour]
+] as const;
 
 /** Event regeneration resolves retained observation evidence in its own event. */
 export function getEventSummaryStats(event: EventInterface): DataInterface[] {

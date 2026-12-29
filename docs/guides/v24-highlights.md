@@ -5,6 +5,8 @@ summary: Preserve original measurements and choose how to display them.
 
 # What's new in v24
 
+For upgrade guidance, see [Migrate to Sports Lib v24](v24-migration.md).
+
 ## Keep original timestamps and draw a one-second chart
 
 FIT, GPX, TCX, Suunto DeviceLog JSON and Suunto SML activity imports can retain native measurements at their original

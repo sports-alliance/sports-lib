@@ -153,9 +153,12 @@ results when necessary. Independent historical summaries are still available to 
 ```typescript
 activity.cropPrecise?.({ start: 1250.125, end: 40250.5 });
 const copy = activity.clone?.();
-const compatible = target.transferStreamsFrom?.(source);
-target.transferStreamsFrom?.(source, { alignment: { offsetMs: 2000 } });
 ```
+
+For identical exact full timelines, `sameTimelineTarget.transferStreamsFrom?.(source)` replaces that target's recordings
+immediately. A separate larger destination can accept `offsetTarget.transferStreamsFrom?.(source, { alignment: { offsetMs: 2000 } })`
+only when the complete source timeline fits at that offset. Check that the optional lifecycle methods exist before using
+them. See the [executable transfer example in the migration guide](v24-migration.md#transfer-recordings-on-an-explicit-clock).
 
 `cropPrecise` accepts finite millisecond offsets relative to the exact activity start, within its recording bounds. The operation
 rebases the native recording and regenerates affected compatibility summaries inside one transaction. `getRecordingTimeline()`
@@ -163,8 +166,12 @@ retains the fractional Date-origin offset and exact start/end bounds. Those boun
 `activity.startDate` plus `originFractionMs`; an XML source can have a nonzero exact start even when its JavaScript Date is integral.
 Absolute alignment compares the full exact clock. Source observations retain identity and provenance,
 including ordered ties. Lifecycle rebasing uses decimal-safe shifts on the same numeric clock, retaining representable
-fractional positions on both sides of a boundary without introducing a second timestamp representation. Cumulative Distance and GNSS Distance start at zero on the first retained valid original measurement;
-its original source value remains in `SampleEvidence.sourceValue`. No new recorded point is inserted at a crop boundary.
+fractional positions on both sides of a boundary without introducing a second timestamp representation. For an eligible
+rebased Distance or GNSS Distance counter, a credible interval crossing a precise crop boundary can establish a calculated
+zero at the cut, so the first retained original reading can be positive. Without eligible crossing support, the first
+retained valid original counter measurement establishes the relative zero for its section. Rebasing retains original source
+values in `SampleEvidence.sourceValue`. A rejected Distance counter keeps its supplied readings unchanged while eligible
+independent geometry supplies the cropped distance. No new recorded point is inserted at a crop boundary.
 
 An explicitly supported rate or beat can have a measurement timestamp outside the cropped window if the actual interval
 overlaps it. `SampleEvidence.interval.durationMs` remains the original duration; `interval.support` contains the retained

@@ -798,8 +798,10 @@ export { ActivityUtilities } from '../src/index';
  * Parse-time TSS policies and diagnostics. Power requires independent file/override FTP;
  * same-ride estimates and restored FTP stats are not calibration.
  * Complete eligible recorded zero-power windows can produce POWER TSS 0; bare zero summaries and missing file
- * power fields cannot. Recorded-power evidence remains private to the parsed instance.
- * Positive calculated NP also requires complete recorded windows; padded gaps cannot establish a power candidate.
+ * power fields cannot. Private file calibration and cached evaluations remain on the parsed instance. Native JSON
+ * retains original measurements, applicable aggregation evidence and generated-score status.
+ * Sample-derived NP requires complete recorded windows and at least 80% observed coverage for power TSS;
+ * positive supplied NP can support power TSS with sparse samples and applicable duration and calibration.
  * Swimming never assumes its workout speed is threshold speed; consumers can explain `missing-swim-threshold`.
  * Swimming Automatic and `SWIM_PACE` prefer independent swim pace, then calibrated HR and MET; calculated power is ineligible.
  * Evaluations include optional `swimPace` for compatibility with older saved results. After initializing ordinary
@@ -817,8 +819,8 @@ export { ActivityUtilities } from '../src/index';
  * swim length endpoints respect chronological lap/session bounds, independently of active timer sampling limits.
  * Shared pool timestamps use elapsed endpoints only with consecutive-length corroboration; complete raw lap ranges
  * can prove a generated distance counter incomplete, disabling it while retaining recorded samples when available.
- * Source totals, timer/elapsed statistics, metric tokens, units and serialized fields remain unchanged.
- * multisport timing preserves unambiguous initial pauses and prevents adjacent-session record leakage.
+ * These FIT pool recovery rules preserve applicable source totals, timer/elapsed statistics and canonical metric
+ * tokens and units. FIT multisport timing preserves unambiguous initial pauses and prevents adjacent-session record leakage.
  * Missing FIT timer summaries can use explicit active intervals; Suunto JSON/SML retains recorded pause/resume events.
  * TSS evaluation keeps missing input diagnostics distinct from `calculation-unavailable` when a supplied
  * candidate cannot produce an accepted result. Existing calculation limits and fallback ordering are unchanged.

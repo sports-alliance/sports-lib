@@ -182,8 +182,9 @@ of guessing from sample values. This adds no metric name, unit or numeric MCP fi
 `ActivityUtilities.cropTime` retains raw IBI by interval timestamps and rebases their end times to the cropped start.
 Intervals crossing either boundary retain coverage evidence but remain excluded from full-beat HRV statistics.
 Internal gaps and invalid-observation barriers survive cropping and JSON reloads. Regular chart streams continue
-to use the existing inclusive one-second crop; the fractional-start rounding rule is unchanged. As with other
-cropped data, existing summaries are retained: callers must clear and regenerate affected summaries when desired.
+to use the existing inclusive one-second crop; the fractional-start rounding rule is unchanged. A legacy crop can
+invalidate affected generated summaries, so recalculate before relying on them. Independently supplied former-window
+summaries remain available under the legacy crop contract.
 
 Rolling estimates use a five-second grid that never extends beyond activity end. Heart rate requires a complete
 ten-second lookback with at least 90% recorded coverage; its available windows define the summary minimum/maximum.

@@ -44,8 +44,8 @@ The original reading at 850 ms remains zero watts and the missing reading at 2,1
 places readings on the nearest second, while explicit buckets select the last valid reading within each second.
 The final dash indicates that the bucket view ends before 3,000 ms.
 
-See [What's new in v24](docs/guides/v24-highlights.md) and [native stream migration](docs/guides/native-streams.md#read-ownership-and-migration)
-for the read options, original measurement evidence and safe editing.
+See [What's new in v24](docs/guides/v24-highlights.md) and the [v24 migration guide](docs/guides/v24-migration.md)
+for the read options, original measurement evidence, editing and persistence changes.
 
 ## Documentation
 

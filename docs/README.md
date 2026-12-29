@@ -2,6 +2,7 @@
 
 [What's new in v24](guides/v24-highlights.md) demonstrates how to preserve original measurement timestamps, distinguish
 zero watts from missing readings and draw a one-second chart from the same native stream.
+The [v24 migration guide](guides/v24-migration.md) covers consumer reads, editing, transfer, persistence and recalculation.
 
 [Native timestamped activity streams](guides/native-streams.md) describes the v24 stream contract, original observations, custom sampling, typed recording clones, interval evidence, protected compatibility reads, subclass compatibility, FIT, GPX, TCX, Suunto DeviceLog JSON and SML source observations. [Native activity JSON and explicit legacy export](guides/exporting.md#activity-recording-schema-version-1) describes the versioned recording format, reopening and consumer migration.
 
@@ -455,6 +456,7 @@ source reparse or migration.
 ## Guides
 
 - [What's new in v24](guides/v24-highlights.md) — work with original measurements and chart projections.
+- [Migrate to Sports Lib v24](guides/v24-migration.md) — upgrade consumer stream, editing and persistence workflows.
 - [Import activities](guides/importing-activities.md) — parse GPX, TCX, FIT, Suunto JSON, and native JSON.
 - [Work with routes](guides/routes.md) — import, export, convert, and preview planned routes, including GPX 1.1 metadata ordering and specific FIT sport/sub-sport round trips.
 - [Configure parsing](guides/parsing-options.md) — control stream output and FIT device metadata.

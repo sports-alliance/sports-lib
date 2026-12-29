@@ -175,3 +175,167 @@ See the [ActivityParsingOptions API](https://sports-alliance.github.io/sports-li
 [calculation rules](metrics-and-calculations.md) and
 [geographic diagnostics](metrics-and-calculations.md#geographic-diagnostics) for the applicable evidence,
 calculation limits and recalculation behavior.
+
+## Calculate observed power work and coverage
+
+Consider four explicit one-second power intervals with readings of 200 W, 0 W, missing and 100 W. The two positive
+readings contribute 300 joules (0.3 kJ) of observed work. The middle zero contributes one second of coverage and no
+work. The missing interval contributes unknown work and leaves the coverage at 75%.
+
+These examples share a helper that creates a synthetic activity and one-second native measurement intervals:
+
+```ts
+import {
+  ActivityParsingOptions, ActivityTypes, ActivityUtilities, DataPower, DataPowerWork,
+  DataTimerTime, FileType, Privacy, SportsLib, Stream
+} from '@sports-alliance/sports-lib';
+
+function createActivity(type: ActivityTypes, seconds: number,
+  options = new ActivityParsingOptions({ generateUnitStreams: false })) {
+  const endDate = seconds * 1000;
+  const activity = SportsLib.importFromJSON({
+    name: 'Synthetic recording', description: null, srcFileType: FileType.GPX, isMerge: false,
+    privacy: Privacy.Private, startDate: 0, endDate, stats: {},
+    activities: [{
+      name: 'Synthetic recording', type, startDate: 0, endDate, powerMeter: false, trainer: false,
+      creator: { name: 'Synthetic', devices: [] }, stats: {}, streams: [], laps: [], intensityZones: [], events: []
+    }]
+  }, options).getFirstActivity();
+  activity.setTimer(new DataTimerTime(seconds));
+  return activity;
+}
+
+function oneSecondStream(type: string, values: readonly (number | null)[], sensorId: string) {
+  return Stream.fromSamples(type, values.map((value, i) => ({
+    time: i * 1000, value, evidence: { interval: { direction: 'starting', durationMs: 1000 } }
+  })), { sensorId });
+}
+
+function powerActivity(values: readonly (number | null)[]) {
+  const activity = createActivity(ActivityTypes.Cycling, 4);
+  activity.addStream(oneSecondStream(DataPower.type, values, 'synthetic-power'));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(activity);
+  return activity;
+}
+
+const partial = powerActivity([200, 0, null, 100]);
+const complete = powerActivity([200, 0, 0, 100]);
+const partialCoverage = ActivityUtilities.getPowerCoverage(partial);
+const completeCoverage = ActivityUtilities.getPowerCoverage(complete);
+```
+
+The coverage denominator is the larger of the located active span and the resolved scoring duration. Both are four
+seconds in this example. The weighted mean uses only eligible observed seconds.
+
+| Result | 200, 0, missing, 100 W | 200, 0, 0, 100 W |
+| --- | ---: | ---: |
+| Covered time / denominator (s) | 3 / 4 | 4 / 4 |
+| Coverage | 75% | 100% |
+| Observed average (W) | 100 | 75 |
+| Observed work (kJ) | 0.3 | 0.3 |
+| Calculated complete `Power Work` (kJ) | unavailable | 0.3 |
+
+`partial.getStat(DataPowerWork.type)` is absent, while the complete recording has a calculated 0.3 kJ total.
+File-supplied work remains authoritative. Power TSS based on calculated NP (normalized power) requires at least 80%
+observed coverage and a complete 30-second NP window. Positive device-supplied NP can support calculated TSS with
+sparse power samples. Both cases require independent FTP and eligible scoring duration.
+The four-second example demonstrates work and coverage.
+
+See the [PowerCoverage API](https://sports-alliance.github.io/sports-lib/interfaces/API.PowerCoverage.html),
+[observed work and power eligibility](metrics-and-calculations.md#power-coverage-and-observed-work) and
+[HR timing and scoring options](parsing-options.md#training-stress-evaluations) for the handling of gaps, pauses and calibration.
+
+## Inspect a suspicious running segment before confirming an exclusion
+
+A synthetic 120-second running activity has recorded speed of 3.5 m/s and cadence of 80 rpm outside a 30-second segment.
+From elapsed 40 to 70 seconds, speed is 16 m/s, cadence is recorded as zero, and an independent GPS recording supports
+the corresponding 480 m of movement. Flat grade is supplied throughout and independent threshold speed is 3.5 m/s.
+The experimental sport-consistency diagnostic can describe the evidence and its hypothetical scoring impact.
+
+Using the activity and stream helpers above:
+
+```ts
+import {
+  DataCadence, DataGradeSmooth, DataLatitudeDegrees, DataLongitudeDegrees, DataSpeed,
+  DataTrainingStressScore, getCalculationDiagnostics, type ActivityInterface, type ConfirmedPaceExclusion
+} from '@sports-alliance/sports-lib';
+
+const fast = (second: number) => second >= 40 && second < 70;
+const seconds = Array.from({ length: 120 }, (_, i) => i);
+const coordinateSeconds = Array.from({ length: 121 }, (_, i) => i);
+const distanceAt = (second: number) => 3.5 * second + 12.5 * Math.max(0, Math.min(second - 40, 30));
+
+function createRun(suppliedScore?: number) {
+  const run = createActivity(ActivityTypes.Running, 120, new ActivityParsingOptions({
+    generateUnitStreams: false,
+    tss: { enableHeuristicFallbacks: false, overrides: { functionalThresholdPace: 3.5 } }
+  }));
+  run.addStreams([
+    oneSecondStream(DataSpeed.type, seconds.map(i => fast(i) ? 16 : 3.5), 'synthetic-speed'),
+    oneSecondStream(DataCadence.type, seconds.map(i => fast(i) ? 0 : 80), 'synthetic-cadence'),
+    oneSecondStream(DataGradeSmooth.type, seconds.map(() => 0), 'synthetic-terrain'),
+    Stream.fromSamples(DataLatitudeDegrees.type, coordinateSeconds.map(i => ({ time: i * 1000, value: 0 })),
+      { sensorId: 'synthetic-gps' }),
+    Stream.fromSamples(DataLongitudeDegrees.type, coordinateSeconds.map(i => ({
+      time: i * 1000, value: distanceAt(i) * 180 / (6378137 * Math.PI)
+    })), { sensorId: 'synthetic-gps' })
+  ]);
+  if (suppliedScore !== undefined) run.addStat(new DataTrainingStressScore(suppliedScore));
+  ActivityUtilities.generateMissingStreamsAndStatsForActivity(run);
+  return run;
+}
+
+const run = createRun();
+const savedScore = run.getStat(DataTrainingStressScore.type)?.getValue(); // 28.7
+const inspection = getCalculationDiagnostics(run, { sportConsistency: true, scoring: true });
+const candidate = inspection.sportConsistency?.candidates[0];
+const scoreAfterInspection = run.getStat(DataTrainingStressScore.type)?.getValue(); // 28.7
+```
+
+The candidate is `strong` and `unconfirmed`, with matching independent coordinate support and 90 seconds of positive
+cadence elsewhere. Strong means the signal-evidence requirements were met. The interpretation of the activity still
+requires consumer review. The stored score and recording remain intact during inspection.
+
+| Result | Current calculation | Hypothetical exclusion of 40–70 s |
+| --- | ---: | ---: |
+| Represented complete pace windows (s) | 120 | 90 |
+| Full scoring and active duration (s) | 120 | 120 |
+| Representative coverage | 100% | 75% |
+| Meets 90% minimum | yes | no |
+| Running pace TSS | 28.7 | unavailable |
+
+The values are available through `candidate.hypotheticalRunningPace`. Assume the consumer explicitly reviews and
+confirms this specific interval. Pass the full reviewed set of half-open elapsed-millisecond ranges to an atomic edit:
+
+```ts
+function confirmPaceRange(activity: ActivityInterface, approved: ConfirmedPaceExclusion) {
+  if (!activity.editAndRecalculate || !activity.setConfirmedPaceExclusions) {
+    throw new Error('Confirmed pace exclusions require activity editing support');
+  }
+  activity.editAndRecalculate(() => activity.setConfirmedPaceExclusions!([approved]));
+}
+
+const approved = { start: 40000, end: 70000 };
+confirmPaceRange(run, approved);
+const confirmed = getCalculationDiagnostics(run, { sportConsistency: true, scoring: true });
+const paceAfterConfirmation = confirmed.scoring?.evaluations.runningPace?.score; // null
+
+const withImportedScore = createRun(42);
+confirmPaceRange(withImportedScore, approved);
+const imported = getCalculationDiagnostics(withImportedScore, { scoring: true });
+// imported.scoring?.applied: score 42, method 'IMPORTED', provenance 'imported'
+```
+
+After confirmation, the calculated pace score is unavailable because its representative coverage is 75%. This example
+has no eligible fallback. The full route, original recorded speed, sport and 795 m distance remain intact.
+The separate activity with a supplied score of 42 retains its `IMPORTED` result even though its calculated pace
+coverage would also fail. Inspect `scoring.evaluations` for method evaluations and `scoring.applied` for the stored
+score and provenance. An unavailable evaluation uses `null` and a genuine calculated zero remains a valid result.
+
+See [terrain-adjusted pace and TSS calculations](metrics-and-calculations.md#calculations-derivations),
+[sport consistency diagnostics](metrics-and-calculations.md#sport-consistency-diagnostics),
+[scoring diagnostics](metrics-and-calculations.md#scoring-diagnostics),
+[diagnostic options](https://sports-alliance.github.io/sports-lib/interfaces/API.CalculationDiagnosticsOptions.html),
+[running pace eligibility](https://sports-alliance.github.io/sports-lib/functions/API.supportsRunningPaceTrainingStressScore.html),
+and the [NativeRunningPaceCoverage API](https://sports-alliance.github.io/sports-lib/interfaces/API.NativeRunningPaceCoverage.html)
+for the exact coverage gate, supported sport types and calibration and evidence requirements.

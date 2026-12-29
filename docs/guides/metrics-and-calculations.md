@@ -843,9 +843,12 @@ Exact boundaries keep their half-open ownership, and an eligible terminal lap re
 Paused point observations cannot supply power extrema; explicit intervals retain their actual supported overlap.
 Supplied lap summaries keep priority; other sensors retain their existing sample-boundary rules.
 
-Computed power TSS uses the larger of the located active span and the resolved scoring duration as its coverage
-denominator. At least 80% coverage is required before rounding. The TSS formula retains the resolved scoring duration. A synthesized timer, moving time or duration statistic does not
-replace an independently supplied duration fallback or the precise native elapsed clock.
+Power TSS based on calculated NP (normalized power) uses the larger of the located active span and the resolved scoring
+duration as its coverage denominator. At least 80% coverage is required before rounding, along with a complete
+30-second NP window. Positive device-supplied NP can support calculated TSS with sparse power samples. Both cases
+require independent FTP and eligible scoring duration. The TSS formula retains the resolved scoring duration. A
+synthesized timer, moving time or duration statistic does not replace an independently supplied duration fallback or
+the precise native elapsed clock.
 
 The coverage result contains:
 

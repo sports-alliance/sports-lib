@@ -95,7 +95,7 @@ export interface NativeStreamInterface extends StreamInterface {
   getUnfilteredCompatibilityData?(): readonly (number | null)[];
   setCompatibilityTransform?(values: readonly (number | null)[]): void;
   setCompatibilityFill?(values: readonly (number | null)[]): void;
-  /** Original observations in source order, preserving timing and identity. */
+  /** Original observations in nondecreasing timestamp order, preserving the order and identity of ties. */
   getSamples(range?: NativeSampleRange): readonly NativeSample[];
   forEachSample(visitor: NativeSampleVisitor, range?: NativeSampleRange): void;
   getNativeSampling(): NativeSampling;

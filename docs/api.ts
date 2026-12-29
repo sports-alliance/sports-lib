@@ -6,17 +6,20 @@
  * DynamicDataLoader's summary-family maps include speed, swim pace, air power and partial dive families.
  * Unit-type lookups agree with value conversion for summary metrics and empty unit selections; summary preferences
  * exclude units from other metric families. Feet-, mile- and yard-based metric variants report imperial unit-system
- * metadata. Existing exports, tokens and JSON are unchanged.
+ * metadata. Within a release, the root and metrics package entries share these classes, metric tokens and JSON representations.
  * Missing per-yard average swim pace derives from the canonical swim average; existing values retain priority.
  * Older incorrect derived values need targeted source reparsing, independently of the metadata-only corrections.
+ * The public `EventImporterJSON.getEventFromJSON`, `getActivityFromJSON` and `getStreamFromJSON` methods are described in
+ * [native JSON round trips](guides/exporting.md#native-json-round-trips).
  *
  * @module API
  */
 
 /**
  * Primary import/export facade. Native JSON restoration preserves applicable explicit stats except
- * Diving-group terrain summaries, and adds missing speed-derived pace summaries on events,
- * activities, and laps. GPX route exports emit links before route numbers and waypoint symbols/types,
+ * Diving-group terrain summaries, and keeps missing pace summaries absent until regeneration. Historical JSON
+ * hydration fills eligible missing speed-derived pace on events, activities, and laps.
+ * GPX route exports emit links before route numbers and waypoint symbols/types,
  * following the GPX 1.1 metadata sequence.
  * FIT imports preserve credible session timestamps without duration summaries; recovery uses session-owned
  * records, allowing whole-file record bounds only for a sole session. Existing affected imports require reparsing.
@@ -67,7 +70,9 @@
  * Each TCX trackpoint uses valid direct Cadence, including zero, or its own wrapped Extensions/TPX/RunCadence.
  * Values retain their recorded scale. Reparse affected TCX files to recover previously missed readings.
  * Recorded lap cadence must belong directly to its lap. Descendant trackpoint cadence does not supply lap summaries.
- * Native event and route JSON omit non-finite scalar summaries and skip legacy null/non-finite summary values on read.
+ * Versioned native event and activity JSON including nested laps retains explicit nonfinite summary values through
+ * nonFiniteStats tags. Legacy exports and route JSON omit nonfinite scalar summaries. Restoration skips untagged null
+ * or nonfinite scalar summary values before resolving aliases.
  * Suunto-created FIT training/flexibility_training (10/19) imports preserve the existing Stretching classification.
  * Other distinct Suunto export pairs reuse existing canonical sports; explicit Kettlebell and Telemark Skiing
  * profiles refine their shared pairs using recorded creator identity and decoded FIT fields.
@@ -95,7 +100,8 @@ export { EventExporterGPX } from '../src/events/adapters/exporters/exporter.gpx'
 export type { EventGPXOptions, GPXTiming } from '../src/events/adapters/exporters/exporter.gpx';
 
 export { EventExporterJSON } from '../src/events/adapters/exporters/exporter.json';
-/** Lazy event summaries for dashboards and lists, with canonical metric construction on demand and stable enumeration.
+/** Lazy event summaries for dashboards and lists, with canonical metric construction on demand, display pace derivation
+ * and stable enumeration. Use the full native event importer to restore recording and overlap evidence.
  * @category Activities and events
  */
 export { EventSummary } from '../src/events/event-summary';
@@ -601,6 +607,7 @@ export {
   DataTimeToSurface,
   DataVolumeSAC,
   DataVolumeSACAvg,
+  DataCriticalPower,
   DataDuration,
   DataEvent,
   DataEnergy,
@@ -618,7 +625,8 @@ export {
   DataStopAllEvent,
   DataStopEvent,
   DataThreeDimensionalStrainEvidence,
-  DataTimerTime
+  DataTimerTime,
+  DataWPrime
 } from '../src/data';
 export type { DataPowerCurvePoint } from '../src/data/data.power-curve';
 export type {
@@ -777,6 +785,14 @@ export type {
  * @category Activities and events
  */
 export { EventUtilities } from '../src/events/utilities/event.utilities';
+
+/**
+ * Generate and recalculate activity streams and statistics, read observed power coverage, and evaluate training stress
+ * using original recording evidence. See [v24 walkthroughs](guides/v24-highlights.md) and
+ * [training stress evaluations](guides/parsing-options.md#training-stress-evaluations).
+ * @category Activities and events
+ */
+export { ActivityUtilities } from '../src/index';
 
 /**
  * Parse-time TSS policies and diagnostics. Power requires independent file/override FTP;

@@ -48,20 +48,20 @@ retains those readings to recover them. See [recorded GPX speed](importing-activ
 ## Native JSON round trips
 
 Native JSON is the persistence format for the Sports Lib model. Call `toJSON()` to obtain the typed contract and restore
-it with the corresponding `SportsLib` method. Event, activity, lap, route, and route-file summary exports omit non-finite
-scalar numbers (`Infinity`, `-Infinity`, and `NaN`), which JSON would otherwise convert to `null`. A stopped pace can
-still be infinite in memory; its summary key is omitted in JSON. Finite zero and negative values, imported TSS and its
-method, structured stats, and stream null gaps retain their existing values.
+it with the corresponding `SportsLib` method. Versioned event and activity JSON, including nested laps, preserves
+explicit nonfinite scalar summaries (`Infinity`, `-Infinity`, and `NaN`) through `nonFiniteStats` tags. For example,
+a stopped pace can retain its explicit infinite value. Legacy exports, standalone lap JSON, and route and route-file
+JSON omit nonfinite scalar summaries. Finite zero and negative values, imported TSS and its method, structured stats,
+and stream null gaps retain their meanings.
 
-Event/activity/lap restoration skips legacy null, undefined, and non-finite scalar stats before canonicalizing aliases;
-a valid legacy alias can survive an invalid canonical entry. Missing pace can be hydrated from retained speed, including
-an infinite runtime pace that remains omitted on the next export. Existing JSON needs no source-file reparse for this
-read correction. Route and route-file restoration also skip legacy null, undefined, and non-finite scalar stats.
+Event/activity/lap restoration skips untagged null, undefined, and nonfinite scalar stats before canonicalizing aliases;
+a valid legacy alias can survive an invalid canonical entry. Full native restoration also restores tagged values and
+preserves absent pace summaries until regeneration. Historical event/activity/lap JSON hydration fills eligible missing
+speed-derived pace summaries. Route and route-file restoration also skip null, undefined, and nonfinite scalar stats.
 If no valid route-file summaries remain, they are regenerated from the child routes using the existing aggregation policy.
 Restoration preserves other explicit stats except terrain summaries excluded
-for the Diving activity group, canonicalizes compatible legacy keys, may add missing speed-derived pace summaries on
-events, activities, and laps, and applies activity-aware cadence-to-stroke-rate normalization without requiring the
-original source file.
+for the Diving activity group, canonicalizes compatible legacy keys, and applies activity-aware cadence-to-stroke-rate
+normalization without requiring the original source file.
 
 Native lap JSON retains nonnegative safe-integer `lapId` values, including zero and nonconsecutive IDs. These are
 source identifiers, not display row numbers. Missing or invalid legacy IDs receive deterministic one-based fallbacks;
@@ -69,11 +69,9 @@ activity hydration avoids collisions with saved IDs. Existing duplicate source I
 saved IDs cannot be recovered without the original file. This correction adds no JSON fields and changes no lap timing,
 rest classification, order, or measurements.
 
-Event, activity, lap and shared summary serialization omit non-finite scalar numbers such as infinite pace at zero
-speed. Native event restoration also skips legacy null or non-finite scalar summaries before resolving aliases, so
-an invalid canonical entry cannot hide a valid legacy value. Finite zero, negative values, structured stats and null
-stream gaps retain their meanings. Existing saved event JSON can be restored and reserialized without a source-file
-reparse for this compatibility repair; runtime calculations and canonical metric names/units are unchanged.
+For lazy list and dashboard reads, `EventSummary.fromJSON` uses a summary projection that can derive display pace
+from eligible speed and honors saved positive-infinite pace tags. Full native restoration of an event preserves its
+saved summary presence and reconstructs recording and overlap evidence. See [Read event summaries](json-summaries.md).
 
 Starting with 20.0.2, restoring older Diving-group JSON also removes terrain ascent/descent, altitude min/max/avg,
 and grade min/max/avg summaries from events, activities, and laps. The restored model needs no source-file reparse;
@@ -94,9 +92,16 @@ const restoredRouteFile = SportsLib.importRoutesFromJSON(routeJson);
 
 The `EventJSONInterface` and `RouteFileJSONInterface` API pages describe the JSON shapes. Use native route JSON when route metadata must be retained beyond FIT Course capabilities.
 
+The public `EventImporterJSON` class is also available from the package root. `getEventFromJSON` accepts the same event
+representation as `SportsLib.importFromJSON`; `getActivityFromJSON` restores an individual activity, and
+`getStreamFromJSON` restores a standalone stream, accepting its native or historical representation.
+
 ### Activity recording schema version 1
 
 Sports Lib 24's event and activity JSON defaults to the independent `schemaVersion: 1` recording schema. `JSON.stringify(event)`, `event.toJSON()` and `EventExporterJSON` use the same schema. The schema version is independent of the library release. Reopening version 1 retains full available timestamp precision, ordered tied observations, original identities and edit revisions, source validity, provenance, interval and acquisition evidence, detached source alternatives, and precise activity, lap and pool bounds. Raw beat-ending IBI, historical cumulative beats and one-second IBI charts remain distinguishable. Use the activity's stream APIs for display and calculations; native `data` contains the original recording values. Regular observations use a declared start and interval, while irregular observations carry explicit timestamps. Sparse metadata holds identity, validity and source overrides. Source context and disfavored recordings are contained inside `activity.streams` and do not become independent stream channels. Display projections, original recording evidence, and generated authority have distinct fields. Finite summaries retain their canonical `stats` keys. Explicit nonfinite summaries use `nonFiniteStats`; absent native summaries stay absent. Unversioned historical inputs continue to reconstruct recoverable pace summaries.
+
+Standalone `stream.toJSON()` retains its historical representation. To save a standalone original recording, call
+`stream.toJSON({ format: 'native' })` and restore with `EventImporterJSON.getStreamFromJSON`.
 
 Version 1 rejects unsupported versions, malformed or oversized recording arrays, inconsistent interval and sample metadata, and unusable recording clocks. The individual recording array limit is 10,000,000 entries and the aggregate native event recording payload limit is 30,000,000 array entries. Stored original measurements do not include active display filters or custom sampled caches. Prepared sensor fills can be regenerated from the original eligible occupancy. Parser-only physiological calibration and evaluation diagnostics remain outside JSON. An estimated or restored FTP alone cannot establish independently calibrated power TSS.
 
@@ -109,7 +114,16 @@ const warnings: LegacyJSONWarning[] = [];
 const legacy = event.toJSON({ format: 'legacy', onWarning: warning => warnings.push(warning) });
 ```
 
-Import remains synchronous. Selection returns the requested stream types with the same eligible source evidence and compatibility behavior as selecting them from the complete saved event. A legacy consumer that previously received one-second arrays should explicitly request `format: 'legacy'` for export and use ordinary `data` and `Time` fields. The optional warning callback reports applicable timing, identity, source evidence, invalidity, interval and generated calculation losses; the legacy output maintains its published payload shape. Legacy warning codes provide a stable way for consumers to explain losses. Use `EventExporterJSON.export(event, options)` or `EventExporterJSON.getAsString(event, options)` for the equivalent explicit file export. Summary-only consumers can continue omitting `activities` or `activity.streams` without carrying source observation arrays into their summary payload.
+Import remains synchronous. Selection returns the requested stream types with the same eligible source evidence and compatibility behavior as selecting them from the complete saved event. A legacy consumer that previously received one-second arrays should explicitly request `format: 'legacy'` for export and use ordinary `data` and `Time` fields. The optional warning callback reports applicable timing, identity, source evidence, invalidity, interval and generated calculation losses; the legacy output maintains its published payload shape. Legacy warning codes provide a stable way for consumers to explain losses. Use `EventExporterJSON.export(event, options)` or `EventExporterJSON.getAsString(event, options)` for the equivalent explicit file export.
+
+Summary-only consumers can use `EventSummary.fromJSON` on separately stored projections without `activities`.
+For full event restoration, retain the native `activities` order and its associated `observationOverlaps` evidence when
+present. Overlap associations refer to activity indices, so keep activity membership and order stable throughout
+serialization, including custom serializers and callbacks. To reduce a recording, use the supported import selection
+(`streams.includeTypes`) and serialize the selected event. Manually deleting stream entries or removing `activity.streams`
+can invalidate overlap associations and prevent full restoration even when activity order and references are retained.
+Other stripped documents can still expose saved summaries and report no stale calculations while silently losing confirmed
+pace exclusions and calculation evidence.
 
 Unversioned sports-lib JSON remains readable in its historical stream array and dictionary forms. Recovered one-second values have unknown measurement provenance where original source identities or support were unavailable. Reopening old filled arrays cannot recover lost duplicates, sub-second times, independent HR coverage or missing invalid boundaries. Reparse the original file to recover that evidence. Route JSON keeps its existing separate format.
 
@@ -139,18 +153,21 @@ without the field remain readable, with their existing summary policy. Retain th
 JSON to preserve duration-weighted recalculation. Older consumers can read the ordinary values but may discard the
 additional field when writing JSON again.
 
-`Stream.setData()` and `Activity.addDataToStream()` invalidate interval evidence. The activity setter edits the
-original values even while a read filter is active; filtered display values are never persisted by that setter. A stream
-filter disables interval evidence for filtered reads, while serialization still exports the original unfiltered data and
-evidence. Consumers editing arrays in place must replace the data through `setData()` to invalidate old weights.
+For ordinary sensor streams, `Stream.setData()` deliberately replaces the entire recording with a one-second grid and
+invalidates its old interval evidence. Built-in unfiltered compatibility grids and custom sampled views are immutable.
+Use `Activity.addDataToStream()` only for legacy grid edits, which also invalidate interval evidence; explicitly
+timestamped streams and raw IBI require identity-based sample edits. The legacy grid setter edits original values
+while read filters remain active. Filtered display values are never persisted by that setter. Legacy filtered reads
+disable their interval weights, while serialization still exports unfiltered data and evidence.
 
 Legacy time cropping retains weights only for intervals wholly inside the crop; a retained boundary sample does not imply
 that the full interval belongs to the crop. Both boundaries are inclusive, including one-sided crops. The range is
 bounded by the original activity, and a fractional start advances to the first retained sample on the original
 one-second grid. Invalid ranges or ranges containing no sample slot throw before changing the activity; omitted
 bounds leave it unchanged. Cropping also rebases retained events and preserves a pause already active at the crop
-start, without mutating shared event objects or dropping retained event payloads. Existing summary statistics remain
-unchanged until callers explicitly refresh them.
+start, without mutating shared event objects or dropping retained event payloads. A legacy crop can invalidate affected
+generated results. Recalculate before relying on them; independently supplied former-window summaries remain available
+under the legacy crop contract.
 
 Raw `IBIStream` arrays use irregular beat timing. Native JSON preserves optional elapsed end times as `sampleTimes`;
 time cropping selects overlapping intervals by these times (or legacy cumulative times), rebases them and retains
@@ -168,9 +185,9 @@ The optional interval evidence is calculation metadata, not a new numeric metric
 ## Missing power
 
 FIT, TCX and GPX power now preserves missing values as `null` and keeps recorded zero watts. Native JSON preserves
-those gaps. Generated Time is the union of sensor values and stays consistent after JSON restoration.
-Original record timestamps are used only during import to retain the existing fill behavior of other sensors.
-The JSON format, metric names and units are unchanged; no coverage or provenance fields are added.
+those gaps, original measurement timestamps and source-row omission evidence. Generated Time uses eligible original
+sensor observations for native recordings and the historical prepared display for legacy recordings. Canonical power
+metric names and units are unchanged.
 `ActivityUtilities.getPowerCoverage(activity)` calculates observed duration, average and work on demand without
 changing the activity. Derived left/right power also retains explicit nulls where total power or balance is missing.
 GPX exports retain genuine zero watts and omit missing power, without adding or removing activity streams.

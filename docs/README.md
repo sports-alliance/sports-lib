@@ -3,7 +3,7 @@
 [What's new in v24](guides/v24-highlights.md) demonstrates how to preserve original measurement timestamps, distinguish
 zero watts from missing readings and draw a one-second chart from the same native stream.
 
-[Native timestamped activity streams](guides/native-streams.md) describes the 24.0 stream foundation, original observations, custom sampling, typed recording clones, interval evidence, protected compatibility reads, subclass compatibility, FIT, GPX, TCX, Suunto DeviceLog JSON and SML source observations. [Native activity JSON and explicit legacy export](guides/exporting.md#activity-recording-schema-version-1) describes the versioned recording format, reopening and consumer migration.
+[Native timestamped activity streams](guides/native-streams.md) describes the v24 stream contract, original observations, custom sampling, typed recording clones, interval evidence, protected compatibility reads, subclass compatibility, FIT, GPX, TCX, Suunto DeviceLog JSON and SML source observations. [Native activity JSON and explicit legacy export](guides/exporting.md#activity-recording-schema-version-1) describes the versioned recording format, reopening and consumer migration.
 
 [Google Health import metadata](guides/importing-activities.md#google-health-import-metadata) preserves the source of a recorded exercise separately from its device.
 
@@ -97,8 +97,10 @@ EHPE and EVPE position-error metrics, including Average/Minimum/Maximum, display
 Stored values and calculations retain full precision; existing stats need no reparse or migration. See
 [Position error display](guides/metrics-and-calculations.md#position-error-display).
 
-Native event, activity, lap, route, and route-file JSON omit non-finite scalar summaries and tolerate legacy null
-summary values on restoration. Finite stats and stream null gaps are preserved. See [Export and persist data](guides/exporting.md).
+Versioned native event and activity JSON, including nested laps, preserves explicit nonfinite scalar summaries through
+`nonFiniteStats` tags and retains absent pace summaries until regeneration. Legacy exports and route formats omit
+nonfinite scalar summaries. Historical JSON hydration fills eligible missing speed-derived pace on events, activities
+and laps. Finite stats and stream null gaps retain their meanings. See [Export and persist data](guides/exporting.md).
 
 Every sport retains valid nonnegative imported Training Stress Score, including zero and legacy scores without a method.
 The legacy `preserveImportedTss` flag is deprecated and does not discard imported scores. See
@@ -446,8 +448,9 @@ npm install @xmldom/xmldom
 
 Version 21 provides module-preserving ESM and CommonJS output through the existing package-root API. Bundlers can remove
 unrelated importers and utilities when focused exports are used; the `SportsLib` facade continues to expose the complete
-format surface in the initial bundle. Startup-sensitive consumers should use focused root imports. Upgrading does not
-require reparsing activities or routes, regenerating summaries, or migrating native JSON and persisted metrics.
+format surface in the initial bundle. Startup-sensitive consumers should use focused root imports. Switching between
+the ESM and CommonJS entry points within the same release preserves values, JSON and persisted metrics and requires no
+source reparse or migration.
 
 ## Guides
 
@@ -465,7 +468,8 @@ require reparsing activities or routes, regenerating summaries, or migrating nat
 
 ## API reference
 
-Use the navigation to browse the curated API, including [SportsLib](https://sports-alliance.github.io/sports-lib/classes/API.SportsLib.html), [activity parsing options](https://sports-alliance.github.io/sports-lib/classes/API.ActivityParsingOptions.html), [route parsing options](https://sports-alliance.github.io/sports-lib/classes/API.RouteParsingOptions.html), [streams](https://sports-alliance.github.io/sports-lib/classes/API.Stream.html), and the [JSON contracts](https://sports-alliance.github.io/sports-lib/interfaces/API.EventJSONInterface.html).
+Use the navigation to browse the curated API, including [SportsLib](https://sports-alliance.github.io/sports-lib/classes/API.SportsLib.html), [activity parsing options](https://sports-alliance.github.io/sports-lib/classes/API.ActivityParsingOptions.html), [route parsing options](https://sports-alliance.github.io/sports-lib/classes/API.RouteParsingOptions.html), [streams](https://sports-alliance.github.io/sports-lib/classes/API.Stream.html), [activity utilities](https://sports-alliance.github.io/sports-lib/classes/API.ActivityUtilities.html), and the [JSON contracts](https://sports-alliance.github.io/sports-lib/interfaces/API.EventJSONInterface.html).
+See [native JSON round trips](guides/exporting.md#native-json-round-trips) for the public JSON importer methods.
 
 ## Analytics
 

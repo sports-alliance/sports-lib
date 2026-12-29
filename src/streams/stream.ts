@@ -209,7 +209,7 @@ export class Stream implements StreamInterface {
     return result;
   }
 
-  /** Visit native observations in source order without allocating per-sample objects. */
+  /** Visit observations in nondecreasing timestamp order, retaining the order of ties, without constructing complete sample rows. */
   forEachSample(visitor: NativeSampleVisitor, range?: NativeSampleRange): void {
     validateSampleRange(range);
 
@@ -808,7 +808,7 @@ export class Stream implements StreamInterface {
   /** @internal @hidden Prepare specialized raw storage before notifying its activity. */
   protected clearLegacyTiming(): void {}
 
-  /** Update a legacy grid position. Native observations require identity-based edits (milestone 2). */
+  /** Update a legacy grid position. Explicitly timestamped native observations require identity-based edits. */
   setDataAtIndex(index: number, value: number): this {
     if (this.native) throw new Error('Cannot edit native observations by compatibility index');
 

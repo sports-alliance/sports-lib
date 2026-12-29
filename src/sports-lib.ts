@@ -82,15 +82,16 @@ export class SportsLib {
   }
 
   /**
-   * Restores an event from Sports Lib's native JSON format.
+   * Restores an event from Sports Lib's versioned native or historical JSON format.
    *
-   * Finite explicit stats are preserved except terrain summaries excluded for Diving activities. Legacy null or
-   * non-finite scalar summaries are skipped without changing null stream gaps. Missing pace, swim-pace,
-   * and grade-adjusted-pace summaries are hydrated from compatible speed summaries on the event, its activities,
-   * and their laps.
+   * Applicable explicit stats are preserved except terrain summaries excluded for Diving activities.
+   * Native JSON restores tagged nonfinite stats and keeps missing pace summaries absent until regeneration.
+   * Historical JSON skips null or nonfinite scalar summaries and hydrates eligible missing pace, swim-pace,
+   * and grade-adjusted-pace summaries from compatible speed on the event, its activities and their laps.
+   * Stream null gaps retain their original meaning.
    *
-   * @param json Sports Lib's native event representation.
-   * @returns The restored event with canonical stat keys and additive speed-derived summaries.
+   * @param json Sports Lib's native or historical event representation.
+   * @returns The restored event with canonical stat keys and summary presence appropriate to its format.
    */
   public static importFromJSON(json: EventJSONInterface, options?: ActivityParsingOptions): EventInterface {
     return EventImporterJSON.getEventFromJSON(json, options);

@@ -179,8 +179,9 @@ export interface ActivityInterface
   clearStreams(): this;
 
   /**
-   * Adds a value to the original stream on its elapsed one-second grid and invalidates calculated interval weights.
-   * Active read filters stay enabled; their display values are not persisted.
+   * Adds a value to the original legacy one-second grid and invalidates calculated interval weights.
+   * Built-in timestamped native streams and raw IBI streams reject compatibility index writes. Use identity-based
+   * sample edits for those recordings. Active read filters stay enabled; their display values are not persisted.
    * @param type
    * @param date
    * @param value

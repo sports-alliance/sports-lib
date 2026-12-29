@@ -3330,7 +3330,7 @@ export class ActivityUtilities {
 
   /**
    * Generates the stats for an activity
-   * @todo move to factory with next version
+   * TODO move to factory with next version
    * @param activity
    */
   private static generateMissingStatsForActivity(activity: ActivityInterface, power: PowerIntervals | null, heart: HeartRateRecording | null, speed: NativeSpeedRecording | null, distanceSupport: NativeDistanceRecording | null, native: ReturnType<typeof nativeSummaries>,

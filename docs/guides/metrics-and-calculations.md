@@ -641,11 +641,11 @@ Swim Pace (sec/100m) = 100 / Speed(m/s)
   depth directly in meters without another conversion. Canonical depth streams and maximum depth stats remain meters.
   The first `swimPaceUnits` preference selects display variants: `Swim Pace` keeps meters,
   while `Swim Pace in minutes per 100 yard` selects feet.
-- Missing minimum, maximum, and average pace-family stats are hydrated from canonical speed stats for events, activities,
-  and laps. Pace and swim pace invert the speed extrema (`maximum speed -> minimum pace`); grade-adjusted pace follows
-  the same rule while retaining the existing raw-speed bounds. Explicit pace stats are never replaced. Native JSON
-  applies this hydration after canonical and legacy stat keys have been resolved, so older speed-only summaries gain the
-  same in-memory behavior without requiring a stored-data migration.
+- Historical JSON hydration fills eligible missing minimum, maximum, and average pace-family stats from canonical speed
+  stats for events, activities, and laps. Pace and swim pace invert the speed extrema (`maximum speed -> minimum pace`);
+  grade-adjusted pace follows the same rule while retaining the existing raw-speed bounds. Explicit compatible pace stats
+  retain priority. Full native JSON restoration preserves absent pace stats until regeneration. The `EventSummary`
+  projection may derive display pace from remaining eligible speed.
 
 2) Altitude smoothing, grade, grade smoothing, grade-adjusted speed/pace
 

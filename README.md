@@ -102,15 +102,15 @@ endian flag in their type definitions. Correct historical imports by reparsing r
 affected derived summaries; installing the release does not rewrite saved data. See the
 [FIT compatibility guide](docs/guides/importing-activities.md#numeric-fit-types-without-endian-flags).
 
-See [native activity streams](docs/guides/native-streams.md) for the 24.0 foundation and the compatibility read contract.
+See [native activity streams](docs/guides/native-streams.md) for the v24 recording, editing and compatibility read contracts.
 
 ## Package formats
 
 Browser charts and workers can import canonical data classes, unit settings, activity types and stream utilities from
 `@sports-alliance/sports-lib/metrics`. This public entry reuses the root API's implementations while excluding file
 import/export facades. It prevents unused asynchronous parser chunks from being emitted in worker builds. ESM,
-CommonJS and TypeScript consumers are supported; the package-root API stays compatible. No values, metric tokens,
-units or JSON representations change, and no reparse or migration is required. See the
+CommonJS and TypeScript consumers are supported. Switching from root imports to the metrics entry within the same
+release preserves metric values, tokens, units and JSON representations and requires no reparse or migration. See the
 [metrics entry guide](docs/guides/metrics-and-calculations.md#browser-and-worker-imports).
 
 Sports Lib 21 publishes module-preserving ESM for `import` consumers and per-module CommonJS for `require` consumers.

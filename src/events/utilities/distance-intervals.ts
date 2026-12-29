@@ -9,7 +9,6 @@ import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
 import type { TCXProjectedContinuity } from './tcx-recording-support';
 import { GradeCalculator, CLAMP, LOOK_AHEAD_IN_METERS } from './grade-calculator/grade-calculator';
-import { medianFilter } from './helpers';
 import { LowPassFilter } from './grade-calculator/low-pass-filter';
 // @ts-expect-error kalmanjs has no declarations (same runtime used by stream smoothing).
 import KalmanFilter from 'kalmanjs';
@@ -111,14 +110,25 @@ export function speedFromDistance(activity: ActivityInterface, distance: readonl
   return createSupportedStream(DataSpeed.type, values, from, to);
 }
 
-export function smoothTerrainAltitude(values: number[]): number[] {
-  const filtered = values.length < 3 ? values.slice() : medianFilter(values, 3);
+// Use strict comparisons to preserve the stable sort's order for ties, including signed zero.
+function medianOfThree(first: number, second: number, third: number): number {
+  if (first > second) {
+    const swap = first;
+    first = second;
+    second = swap;
+  }
 
-  // At a section boundary the full centered median is unavailable. Preserve
-  // the measured height as input to the existing low-pass recurrence.
-  if (values.length >= 3) {
-    filtered[0] = values[0];
-    filtered[filtered.length - 1] = values[values.length - 1];
+  if (second > third) return first > third ? first : third;
+
+  return second;
+}
+
+export function smoothTerrainAltitude(values: number[]): number[] {
+  // Keep the measured endpoints and read each centered window from the untouched input.
+  const filtered = values.slice();
+
+  for (let i = 1; i < values.length - 1; i++) {
+    filtered[i] = medianOfThree(values[i - 1], values[i], values[i + 1]);
   }
 
   // SAFETY: Both filters preserve finite numeric entries without introducing nulls.

@@ -21,6 +21,8 @@ import { EventImporterJSON } from '../adapters/importers/json/importer.json';
 import { validateNativeActivityJSON } from '../adapters/importers/json/native-json-validation';
 import { ActivityUtilities } from './activity.utilities';
 import { smoothTerrainAltitude } from './distance-intervals';
+import { LowPassFilter } from './grade-calculator/low-pass-filter';
+import { medianFilter } from './helpers';
 import * as measurementTiming from './native-measurement-timing';
 import { nativeSpeedRecording } from './native-speed';
 import { nativeAdjustedSpeedFromGrade, nativeTerrainTimings } from './native-terrain-overlap';
@@ -163,6 +165,24 @@ it.each([
   const original = values.slice();
   expect(smoothTerrainAltitude(values)).toEqual(expected);
   expect(values).toEqual(original);
+});
+
+it('matches the original three-point altitude filter across orderings, ties and overlapping windows', () => {
+  const heights = [-Number.MAX_VALUE, -1.125, -0, 0, 1.125, Number.MAX_VALUE];
+
+  for (const left of heights) {
+    for (const center of heights) {
+      for (const right of heights) {
+        const values = [left, center, right, center, left];
+        const expected = medianFilter(values, 3);
+        expected[0] = left;
+        expected[4] = left;
+
+        expect(smoothTerrainAltitude(values)).toEqual(LowPassFilter.smooth(expected));
+        expect(values).toEqual([left, center, right, center, left]);
+      }
+    }
+  }
 });
 
 it('filters the final height before a pause and the initial height after restart from the actual observations', () => {

@@ -339,3 +339,120 @@ See [terrain-adjusted pace and TSS calculations](metrics-and-calculations.md#cal
 [running pace eligibility](https://sports-alliance.github.io/sports-lib/functions/API.supportsRunningPaceTrainingStressScore.html),
 and the [NativeRunningPaceCoverage API](https://sports-alliance.github.io/sports-lib/interfaces/API.NativeRunningPaceCoverage.html)
 for the exact coverage gate, supported sport types and calibration and evidence requirements.
+
+## Edit, crop and reopen native recordings safely
+
+Sample IDs identify original observations within a recording. The following synthetic four-second ride supplies a
+40 m distance total and four power measurements with explicit ending intervals, including fractional millisecond
+timestamps. Its calculated average power is 175 W and complete work is 0.7 kJ.
+
+```ts
+import {
+  ActivityParsingOptions, ActivityTypes, DataDistance, DataPower, DataPowerAvg, DataPowerWork,
+  DataTimerTime, EventUtilities, FileType, Privacy, SportsLib, Stream
+} from '@sports-alliance/sports-lib';
+
+const event = SportsLib.importFromJSON({
+  name: 'Synthetic edit', description: null, srcFileType: FileType.GPX, isMerge: false,
+  privacy: Privacy.Private, startDate: 0, endDate: 4000, stats: {},
+  activities: [{
+    name: 'Synthetic edit', type: ActivityTypes.Cycling, startDate: 0, endDate: 4000,
+    powerMeter: false, trainer: false, creator: { name: 'Synthetic', devices: [] },
+    stats: {}, streams: [], laps: [], intensityZones: [], events: []
+  }]
+}, new ActivityParsingOptions({ generateUnitStreams: false }));
+
+const activity = event.getFirstActivity();
+const power = Stream.fromSamples(DataPower.type, [
+  { id: 'a', time: 1000.125, value: 100, evidence: { interval: { direction: 'ending', durationMs: 1000.125 } } },
+  { id: 'b', time: 2000.125, value: 200, evidence: { interval: { direction: 'ending', durationMs: 1000 } } },
+  { id: 'c', time: 3000.125, value: 300, evidence: { interval: { direction: 'ending', durationMs: 1000 } } },
+  { id: 'd', time: 4000, value: 100, evidence: { interval: { direction: 'ending', durationMs: 999.875 } } }
+]);
+activity.addStream(power);
+activity.setTimer(new DataTimerTime(4));
+activity.setDistance(new DataDistance(40));
+EventUtilities.generateStatsForAll(event);
+
+if (!activity.editAndRecalculate) throw new Error('Atomic editing requires a built-in activity');
+
+try {
+  activity.editAndRecalculate(() => {
+    power.updateSample('b', 0);
+    power.updateSample('missing-id', 250); // Throws: unknown sample identity
+  });
+} catch (error) {
+  if (!(error instanceof RangeError) || error.message !== 'Unknown sample identity') throw error;
+}
+const meanAfterFailure = activity.getStat(DataPowerAvg.type)?.getValue(); // 175 W
+
+activity.editAndRecalculate(() => {
+  power.updateSample('b', 0);
+  power.updateSample('c', 100);
+});
+const meanAfterBatch = activity.getStat(DataPowerAvg.type)?.getValue(); // 75 W
+```
+
+The first attempt rolls back both the earlier valid edit and its effects on statistics and cached views. The successful
+synchronous batch changes two identified readings and recalculates dependent results together. Their original times,
+IDs and ending-interval evidence remain, and their origin becomes `edited`.
+
+| State | Recording revision | Average power (W) | Work (kJ) | Supplied distance (m) |
+| --- | ---: | ---: | ---: | ---: |
+| Before editing | 0 | 175 | 0.7 | 40 |
+| After rolled-back attempt | 0 | 175 | 0.7 | 40 |
+| After successful batch | 2 | 75 | 0.3 | 40 |
+
+An individual edit outside a batch invalidates affected generated summaries and leaves calculations stale until
+recalculation. Native JSON preserves pending calculation state, so a saved stale recording can be reopened and
+recalculated when the required original measurements are available.
+
+```ts
+power.updateSample('b', 100);
+const staleBeforeSave = activity.hasStaleCalculations?.(); // true
+const meanBeforeSave = activity.getStat(DataPowerAvg.type); // undefined
+
+const pendingEvent = SportsLib.importFromJSON(JSON.parse(JSON.stringify(event)));
+const pendingActivity = pendingEvent.getFirstActivity();
+const staleOnReopen = pendingActivity.hasStaleCalculations?.(); // true
+if (!pendingActivity.recalculate || !pendingActivity.cropPrecise) {
+  throw new Error('Recalculation and precise crop require a built-in activity');
+}
+pendingActivity.recalculate();
+const recalculatedMean = pendingActivity.getStat(DataPowerAvg.type)?.getValue(); // 100 W
+
+pendingActivity.cropPrecise({ start: 1000.25, end: 3000.125 });
+const croppedPower = pendingActivity.getStream(DataPower.type);
+if (!(croppedPower instanceof Stream)) throw new Error('Expected the native power stream');
+const croppedSamples = croppedPower.getSamples();
+const croppedWork = pendingActivity.getStat(DataPowerWork.type)?.getValue(); // 0.1999875 kJ
+
+const saved = pendingEvent.toJSON(); // schemaVersion: 1
+const restored = SportsLib.importFromJSON(JSON.parse(JSON.stringify(saved))).getFirstActivity();
+const restoredPower = restored.getStream(DataPower.type);
+if (!(restoredPower instanceof Stream)) throw new Error('Expected the reopened native stream');
+const restoredSamples = restoredPower.getSamples();
+const restoredMean = restored.getStat(DataPowerAvg.type)?.getValue(); // 100 W
+const restoredStale = restored.hasStaleCalculations?.(); // false
+```
+
+The precise crop uses the activity's elapsed-millisecond clock and retains 1,999.875 ms of recording time, with an
+`originFractionMs` of 0.25. The two remaining measurements preserve their IDs and are rebased onto the cropped clock.
+The supported portion of the first ending interval is clipped to 999.875 ms, and the second retains its full 1,000 ms support.
+
+| Retained sample ID | Rebased elapsed time (ms) | Power (W) | Supported interval (ms) |
+| --- | ---: | ---: | ---: |
+| b | 999.875 | 100 | 999.875 |
+| c | 1,999.875 | 100 | 1,000 |
+
+The crop recalculates generated average power and work. The original, independently supplied 40 m full-activity
+distance is unavailable for this partial window because no distance-producing recording was supplied. The cropped
+native JSON retains the precise timeline, sample IDs, values, evidence, edit revision and current summaries. Reopening
+this recalculated snapshot has settled calculations. Recalculate after later changes to calculation inputs. If a
+necessary original recording was omitted from storage, recover it before recalculating results that depend on it.
+
+See the [ActivityInterface API](https://sports-alliance.github.io/sports-lib/interfaces/API.ActivityInterface.html),
+[Stream API](https://sports-alliance.github.io/sports-lib/classes/API.Stream.html),
+[PreciseCropOptions API](https://sports-alliance.github.io/sports-lib/interfaces/API.PreciseCropOptions.html),
+[activity editing and recalculation](native-streams.md#activity-editing-and-recalculation),
+and the [native JSON round-trip and schema guide](exporting.md#activity-recording-schema-version-1) for the full contracts.

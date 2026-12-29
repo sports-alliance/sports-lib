@@ -14,6 +14,39 @@ for supported recovery examples, activity and route coverage, methodology and kn
 Power calculations distinguish missing readings from recorded zero watts and expose observed coverage alongside
 partial work. Device summaries retain priority. See [power coverage and migration](docs/guides/exporting.md#missing-power).
 
+## What's new in v24
+
+Native activity streams preserve original measurement timestamps, so several readings within one second can survive
+import while existing charts continue to use their nearest-second grid.
+
+```ts
+import { DataPower, Stream } from '@sports-alliance/sports-lib';
+
+const power = Stream.fromSamples(DataPower.type, [
+  { time: 100.125, value: 200 },
+  { time: 400, value: 180 },
+  { time: 850, value: 0 },
+  { time: 2100, value: null },
+  { time: 2600, value: 122 }
+]);
+
+const samples = power.getSamples(); // All five original observations
+const chart = power.getData(); // [180, 0, null, 122]
+const buckets = power.getData({ resolution: 1000, aggregation: 'last', fill: 'none' }); // [0, null, 122]
+```
+
+| Elapsed time (ms) | 0 | 1,000 | 2,000 | 3,000 |
+| --- | ---: | ---: | ---: | ---: |
+| Nearest-second chart (W) | 180 | 0 | null | 122 |
+| Last value per 1-second bucket (W) | 0 | null | 122 | — |
+
+The original reading at 850 ms remains zero watts and the missing reading at 2,100 ms remains `null`. The chart
+places readings on the nearest second, while explicit buckets select the last valid reading within each second.
+The final dash indicates that the bucket view ends before 3,000 ms.
+
+See [What's new in v24](docs/guides/v24-highlights.md) and [native stream migration](docs/guides/native-streams.md#read-ownership-and-migration)
+for the read options, original measurement evidence and safe editing.
+
 ## Documentation
 
 The hosted documentation contains the supported API and all consumer guidance:

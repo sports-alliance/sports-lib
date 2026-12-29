@@ -1,5 +1,8 @@
 # Sports Lib documentation
 
+[What's new in v24](guides/v24-highlights.md) demonstrates how to preserve original measurement timestamps, distinguish
+zero watts from missing readings and draw a one-second chart from the same native stream.
+
 [Native timestamped activity streams](guides/native-streams.md) describes the 24.0 stream foundation, original observations, custom sampling, typed recording clones, interval evidence, protected compatibility reads, subclass compatibility, FIT, GPX, TCX, Suunto DeviceLog JSON and SML source observations. [Native activity JSON and explicit legacy export](guides/exporting.md#activity-recording-schema-version-1) describes the versioned recording format, reopening and consumer migration.
 
 [Google Health import metadata](guides/importing-activities.md#google-health-import-metadata) preserves the source of a recorded exercise separately from its device.
@@ -448,6 +451,7 @@ require reparsing activities or routes, regenerating summaries, or migrating nat
 
 ## Guides
 
+- [What's new in v24](guides/v24-highlights.md) — work with original measurements and chart projections.
 - [Import activities](guides/importing-activities.md) — parse GPX, TCX, FIT, Suunto JSON, and native JSON.
 - [Work with routes](guides/routes.md) — import, export, convert, and preview planned routes, including GPX 1.1 metadata ordering and specific FIT sport/sub-sport round trips.
 - [Configure parsing](guides/parsing-options.md) — control stream output and FIT device metadata.

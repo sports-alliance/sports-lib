@@ -16,15 +16,17 @@ import { projectIntervalSupport } from '../../streams/stream-internal';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
 import { calculatedMeasurementInterval, exactDecimal, secondsFromMilliseconds, shiftRecordingTime } from '../../streams/recording-clock';
 import type { MovementCrop, RecordingWindow } from '../../streams/recording-transform';
-import { hasLengthDistance, legacyMovementOriginalAvailable, nativeMovementInputs, nativeMovementSources } from './native-movement-source';
+import { geographicCounterInput, hasLengthDistance, legacyMovementOriginalAvailable, nativeMovementInputs, nativeMovementSources } from './native-movement-source';
 import { coordinateRecording, nativeMovementRecording, nativeMovementStream, resolvedMovementSamples, withinSource, type CoordinateRecording, type NativeMovementStream } from './native-movement-clock';
 import { cumulativeSteps, geographicMovement, selectedGeometry, distanceWithinSteps, nativeDistanceWithin, type CounterSteps, type GeographicMovement, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
 import { movementSupportChanged, refreshesGeneratedSummaries, retireGeneratedMovementOutputs } from '../../activities/activity-editing';
 import { isGeneratedActivityStream } from '../../activities/activity-calculation-state';
 import { ownsGeographicOutput, recordGeographicCalculation, recordCounterSpeedCalculation, counterMovementSource, recordCounterAssessment, selectedGeographicPolicy, retainedMovementOutputs, retainsMovementOutput } from '../../activities/activity-movement-ownership';
-import { GEOGRAPHIC_DISTANCE_SOURCE, GEOGRAPHIC_SPEED_SOURCE, GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy, geographicStreamSource } from '../../activities/geographic-policy';
+import { GEOGRAPHIC_DISTANCE_SOURCE, BRIDGED_GNSS_DISTANCE_SOURCE, STRICT_GNSS_COUNTER_EVIDENCE, GEOGRAPHIC_SPEED_SOURCE, GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy, geographicStreamSource, isBridgedGnssSource } from '../../activities/geographic-policy';
 import type { GeographicSmoothing } from '../../activities/activity-parsing-options';
 import { sameGeographicPosition } from './geographic-smoothing';
+import { gnssDropoutDisplacements, gnssSamplesWithDropouts } from './native-gnss-distance';
+import { retainImportedNativeSamples, clearStrictGnssCounterEvidence } from './imported-source-evidence';
 import { clipMeasurementWindow } from './native-measurement-support';
 import { visitCoordinates, type Endpoint, type MovementSample, type MovementAlternativeOwners } from './native-coordinate-rows';
 
@@ -145,7 +147,10 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
   const { latitude, longitude } = inputs;
   const active = activeRecordingSegments(activity);
   const candidates = new Map<string, MovementCrop>();
-  const support = { counter: false, gnss: false, coordinates: false };
+  const support = { counter: false, gnss: false, strictGnss: false, coordinates: false };
+  const enhancedGnss = ownsGeographicOutput(activity, DataGNSSDistance.type) && isBridgedGnssSource(inputs.gnss?.getNativeTimingEvidence()?.sourceId);
+  const detachedGnssKey = STRICT_GNSS_COUNTER_EVIDENCE;
+  const strictCuts = enhancedGnss ? new Set<string>() : undefined;
   const range = recordingTimeline(activity);
   const whole = range.start === window.start && range.end === window.end;
   const boundaries = [...new Set([window.start, window.end])];
@@ -159,9 +164,9 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
     return candidate;
   };
 
-  const resolve = (stream: NativeMovementStream, samples: readonly MovementSample[], alternatives: MovementAlternativeOwners) => {
+  const resolve = (stream: NativeMovementStream, samples: readonly MovementSample[], alternatives: MovementAlternativeOwners, type = stream.type) => {
     if (!stream.getNativeTimingEvidence()?.acquisitionClock?.verified) return;
-    const result = crop(stream.type);
+    const result = crop(type);
 
     const resolved = new Map(samples.map(sample => [sample.id, sample.time]));
     result.resolvedTimes = resolved;
@@ -196,8 +201,7 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
     }
   };
 
-  const append = (source: NativeMovementStream, time: number, value: number, sample: NativeSample) => {
-    const type = source.type;
+  const append = (source: NativeMovementStream, time: number, value: number, sample: NativeSample, type = source.type) => {
     const candidate = crop(type);
     const rows = candidate.boundarySamples;
     let issued = issuedIds.get(type);
@@ -217,34 +221,53 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
 
   const fraction = (left: Endpoint, right: Endpoint, time: number) => shiftRecordingTime(time, -left.time) / shiftRecordingTime(right.time, -left.time);
 
-  for (const type of [DataDistance.type, DataGNSSDistance.type]) {
-    const stream = type === DataDistance.type ? inputs.distance : inputs.gnss;
+  const counters = new Map<string, NativeMovementStream | undefined>([[DataDistance.type, inputs.distance]]);
 
+  // Cropping the enhanced public counter cannot materialize an inferred fix at
+  // a cut through a dropout. The separate strict fallback follows the original
+  // counter crop path and retains its exact values and breaks.
+  if (enhancedGnss) counters.set(detachedGnssKey, sources.strictGnss ?? geographicCounterInput(inputs.gnss, activity));
+  counters.set(DataGNSSDistance.type, inputs.gnss);
+
+  for (const [type, stream] of counters) {
     if (!stream) continue;
     const alternatives: MovementAlternativeOwners = new Map();
     const resolved = resolvedMovementSamples(stream, alternatives), timing = stream.getNativeTimingEvidence();
 
-    resolve(stream, resolved, alternatives);
+    resolve(stream, resolved, alternatives, type);
 
     if (type === DataDistance.type && sources.rejected) {
       crop(type).preserveDistance = true;
       continue;
     }
 
-    if (!ownsGeographicOutput(activity, type) && !(type === DataDistance.type ? inputs.lengthDerived : hasLengthDistance(activity, stream)))
+    if (type !== detachedGnssKey && !ownsGeographicOutput(activity, type) && !(type === DataDistance.type ? inputs.lengthDerived : hasLengthDistance(activity, stream)))
       crop(type).counterSource = { sourceId: timing?.sourceId, sensorId: timing?.sensorId };
 
     if (whole) continue;
     cumulativeSteps(stream, active, { retainSteps: false, resolved, visitStep: (left, right) => {
-      if (Math.max(left.time, window.start) < Math.min(right.time, window.end)) {
+      const cut = left.time < window.start && window.start < right.time || left.time < window.end && window.end < right.time;
+
+      if (type === detachedGnssKey && cut) strictCuts?.add(`${left.time}:${right.time}`);
+      const inferredCut = type === DataGNSSDistance.type && enhancedGnss && cut && !strictCuts?.has(`${left.time}:${right.time}`);
+      const overlap = Math.max(left.time, window.start) < Math.min(right.time, window.end);
+
+      if (overlap && !inferredCut) {
         if (type === DataDistance.type) support.counter = true;
-        else support.gnss = true;
+        else if (type === detachedGnssKey) support.strictGnss = true;
+        else {
+          support.gnss = true;
+
+          if (!enhancedGnss) support.strictGnss = true;
+        }
       }
+
+      if (inferredCut) return;
 
       for (const time of boundaries) if (left.time < time && time < right.time) {
         const start = left.sample.value!, end = right.sample.value!;
 
-        append(stream, time, start + (end - start) * fraction(left, right, time), right.sample);
+        append(stream, time, start + (end - start) * fraction(left, right, time), right.sample, type);
       }
     } });
   }
@@ -259,7 +282,7 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
     resolve(latitude, recording.latitude, alternatives[0]);
     resolve(longitude, recording.longitude, alternatives[1]);
 
-    if (whole) return { candidates, replacementSupport: new Set<string>(), retainedSupport: new Set<string>() };
+    if (whole) return { candidates, strictGnssCrop: candidates.get(detachedGnssKey), replacementSupport: new Set<string>(), retainedSupport: new Set<string>() };
     geographicMovement(recording, active, { range, retainSteps: false, retainSamples: false, visitStep: (left, right) => {
       let usable = Math.max(left.time, window.start) < Math.min(right.time, window.end);
 
@@ -291,7 +314,7 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
 
   if (support.gnss && isGeneratedActivityStream(activity, DataGNSSDistance.type)) retainedSupport.add(DataGNSSDistance.type);
 
-  if (sources.retainedDistance === 'gnss' && support.gnss) retainedSupport.add(DataDistance.type);
+  if (sources.retainedDistance === 'gnss' && support.strictGnss) retainedSupport.add(DataDistance.type);
 
   if (isGeneratedActivityStream(activity, DataSpeed.type) && !replacementSupport.has(DataSpeed.type) || sources.retainedDistance === 'fallback-speed') {
     const speed = nativeSpeedRecording(activity, active);
@@ -304,7 +327,7 @@ export function nativeMovementCropBoundaries(activity: ActivityInterface, window
     }
   }
 
-  return { candidates, replacementSupport, retainedSupport };
+  return { candidates, strictGnssCrop: candidates.get(detachedGnssKey), replacementSupport, retainedSupport };
 }
 
 /** Resolve a terrain path on a retained clock. A coordinate-only selection
@@ -332,16 +355,16 @@ interface OriginalCounterDistance {
 
 export function nativeDistanceRecording(activity: ActivityInterface, active: readonly RecordingWindow[] = activeRecordingSegments(activity), speed?: NativeSpeedRecording | null, originalCounter?: OriginalCounterDistance): NativeDistanceRecording | null {
   const inputs = nativeMovementInputs(activity);
-  const { distance, gnss, latitude, longitude, lengthDerived } = inputs;
+  const { distance, latitude, longitude, lengthDerived } = inputs;
 
   if (!distance && retainsMovementOutput(activity, DataDistance.type)) return null;
   const bounds = originalCounter?.bounds ?? recordingTimeline(activity);
-  const { retainedDistance } = nativeMovementSources(activity, inputs);
+  const { retainedDistance, strictGnss } = nativeMovementSources(activity, inputs);
 
   if (originalCounter && (retainedDistance !== 'counter' || lengthDerived || isGeneratedActivityStream(activity, DataDistance.type) || ownsGeographicOutput(activity, DataDistance.type))) return null;
 
-  if (retainedDistance === 'gnss' && gnss) {
-    const { steps, sourceInterval } = cumulativeSteps(gnss, active, { range: bounds });
+  if (retainedDistance === 'gnss' && strictGnss) {
+    const { steps, sourceInterval } = cumulativeSteps(strictGnss, active, { range: bounds });
 
     return { steps, bounds, geographic: true, sourceInterval };
   }
@@ -666,7 +689,7 @@ function prepareMovementPaths(activity: ActivityInterface, inputs: ReturnType<ty
   const geometry = raw && needGeometry ? selectedGeometry(raw, policy, retainSteps) : undefined;
   const coordinateSupport = geometry && recordedCoordinates ? movementSourceSupport(range, [recordedCoordinates.latitudeTiming, recordedCoordinates.longitudeTiming]) : undefined;
 
-  return { sources, counter, geometry, coordinateSupport, rejected };
+  return { sources, counter, geometry, coordinateSupport, recordedCoordinates, rejected };
 }
 
 /** Resolve an omitted derived speed from its surviving original native path
@@ -760,7 +783,7 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
   const active = activeRecordingSegments(activity), range = recordingTimeline(activity);
   const length = compatibilityGridLength(activity.startDate, activity.endDate), projectionEnd = Math.max(range.end + 1, +activity.endDate - +activity.startDate + 1);
 
-  const { sources, counter, geometry, coordinateSupport, rejected } = prepareMovementPaths(activity, inputs, active, range, policy,
+  const { sources, counter, geometry, coordinateSupport, recordedCoordinates, rejected } = prepareMovementPaths(activity, inputs, active, range, policy,
     { speed: nativeSpeed, distance: captureDistance, geographicSamples: needDistance || needGnss, sectionStarts: captureSectionStarts });
 
   if (rejected !== undefined) recordCounterAssessment(activity, rejected);
@@ -770,7 +793,10 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
 
   if (refreshDistance) retireGeneratedMovementOutputs(activity, DataDistance.type);
 
-  if (refreshGnss) retireGeneratedMovementOutputs(activity, DataGNSSDistance.type);
+  if (refreshGnss) {
+    retireGeneratedMovementOutputs(activity, DataGNSSDistance.type);
+    clearStrictGnssCounterEvidence(activity);
+  }
 
   if (geometry?.samples.length && coordinateSupport && (needDistance || needGnss)) {
     const discontinuities = geographicCounterBreaks(explicitSourcePauses(activity, range, active) ?? [], geometry);
@@ -785,7 +811,15 @@ export function generateNativeMovement(activity: ActivityInterface, captureDista
     }
 
     if (needGnss) {
-      activity.addStream(distance);
+      clearStrictGnssCounterEvidence(activity);
+      const bridges = recordedCoordinates && gnssDropoutDisplacements(recordedCoordinates, active, range, geometry.sharedEndpoints);
+      const gnss = bridges && gnssSamplesWithDropouts(geometry.samples, bridges);
+
+      if (gnss) {
+        retainImportedNativeSamples(activity, STRICT_GNSS_COUNTER_EVIDENCE, distance.getSamples(), timing);
+        const gnssTiming = { ...timing, sourceId: geographicStreamSource(BRIDGED_GNSS_DISTANCE_SOURCE, policy) };
+        activity.addStream(Stream.fromImportedSamples(DataGNSSDistance.type, gnss, gnssTiming, length, undefined, 2, projectionEnd));
+      } else activity.addStream(distance);
       outputs.push(DataGNSSDistance.type);
     }
   }

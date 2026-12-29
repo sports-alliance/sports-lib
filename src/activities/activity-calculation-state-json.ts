@@ -24,9 +24,11 @@ import {
 import type { StreamInterface } from '../streams/stream.interface';
 import { hasNativeRecording, isNativeStream } from '../streams/stream-views';
 import { geographicStreamPolicy } from './geographic-policy';
+import { strictGnssAssociation, validateStrictGnssAssociation } from '../events/utilities/native-gnss-distance';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataDistance } from '../data/data.distance';
+import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataAltitude } from '../data/data.altitude';
 import { DataAltitudeSmooth } from '../data/data.altitude-smooth';
 import { DataGradeSmooth } from '../data/data.grade-smooth';
@@ -91,6 +93,8 @@ export interface ActivityCalculationStateJSON {
   geographic?: GeographicCalculation;
   /** Independent counter-source assessment and any dependent speed ownership. */
   counterMovement?: CounterMovementAssociation;
+  /** Association of the enhanced generated GNSS recording with its strict fallback. */
+  strictGnssFallback?: string;
   /** Prior support is retained only when an unsupported direct timer mutation is pending. */
   pendingTimerSupport?: string;
   /** Former elapsed window and Date association of pending timer or Date edits.
@@ -181,6 +185,12 @@ export function activityCalculationStateToJSON(activity: ActivityInterface, stre
   const counter = counterMovementForWire(ownership);
 
   if (streams && counter) json.counterMovement = counterMovementAssociation(streams, counter, owner.generatedStreams);
+
+  if (streams) {
+    const strict = strictGnssAssociation(streams, owner.generatedStreams.has(DataGNSSDistance.type));
+
+    if (strict) json.strictGnssFallback = strict;
+  }
 
   const adjustmentSource = currentGradeAdjustmentSource(activity);
 
@@ -503,6 +513,7 @@ function restoreAppliedScoringDuration(activity: ActivityInterface, json?: Activ
 }
 
 export function restoreActivityCalculationState(activity: ActivityInterface, json: ActivityCalculationStateJSON | undefined, streams: readonly StreamJSONInterface[] | undefined, summaryOnly = false): PowerIntervals | undefined {
+  validateStrictGnssAssociation(streams, json?.generatedStreams ?? [], json?.strictGnssFallback);
   const fieldSources = new Set<string>();
 
   for (const target of [activity, ...activity.getLaps()]) {

@@ -19,6 +19,7 @@ import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibrat
 import { activeRecordingDurationMs, activeRecordingSegments, explicitSourcePauses, locatedTimerStops, recordingSupportKey } from './active-recording-timeline';
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
+import { STRICT_GNSS_COUNTER_EVIDENCE } from './geographic-policy';
 import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
 import { competingUnitParents, isUnitConversion, matchingOriginalUnitConversions, replayUnitConversions, replayUnitFromParent, sameUnitProjection, unitConversionParent } from '../events/utilities/activity-unit-streams';
 import { getStreamSelectionOutputTypes } from '../streams/stream.selection';
@@ -31,7 +32,7 @@ import { hasSupportedCounterMovement } from '../events/utilities/native-movement
 import { isTimerEventType, preciseTimerTime, retainTimerTime, timerEventTime, retainedTimerBoundary } from './timer-event-clock';
 import { streamUnitConversionParent, currentEdit, journalWeakMap, membershipSnapshot } from '../streams/recording-edits';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
-import { transformRecording, type RecordingTransform, type RecordingWindow } from '../streams/recording-transform';
+import { transformRecording, type MovementCrop, type RecordingTransform, type RecordingWindow } from '../streams/recording-transform';
 import { isInternalStream, isRawIBI } from '../streams/stream-views';
 import type { StreamInterface } from '../streams/stream.interface';
 import { DynamicDataLoader } from '../data/data.store';
@@ -246,8 +247,9 @@ function copyTransferredTiming(source: ActivityInterface, target: ActivityInterf
   return retainedMoving;
 }
 
-function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false, receivingSupportChanged = false } = {}) {
-  const retainSource = prepareSourceEvidence(source, transform), retainFill = prepareImportedFillTimes(source, transform);
+function prepareEvidence(source: ActivityInterface, transform?: RecordingTransform, { wholeTransfer = false, receivingSupportChanged = false, strictGnssCrop }: { wholeTransfer?: boolean; receivingSupportChanged?: boolean; strictGnssCrop?: MovementCrop } = {}) {
+  const detachedCrops = strictGnssCrop ? new Map([[STRICT_GNSS_COUNTER_EVIDENCE, strictGnssCrop]]) : undefined;
+  const retainSource = prepareSourceEvidence(source, transform, detachedCrops), retainFill = prepareImportedFillTimes(source, transform);
 
   const retainOwnership = prepareLifecycleCalculationState(source, transform, { wholeTransfer, receivingSupportChanged,
     ...(wholeTransfer && { readMoving: () => eventMovementTiming(source, pendingAggregationSupport).moving }) });
@@ -495,7 +497,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
 
   validateReplacements(retainedStreams, streams);
   const events = cropEvents(activity, window, clock);
-  const evidence = prepareEvidence(activity, transform);
+  const evidence = prepareEvidence(activity, transform, { strictGnssCrop: movement?.strictGnssCrop });
 
   const activeMs = activeRecordingDurationMs(activeRecordingSegments(activity));
   const active = independentCropDuration(activity, activeMs);
@@ -678,11 +680,20 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   validateReplacements(originals, streams, target);
   const evidence = prepareEvidence(source, whole && shift === 0 ? undefined : transform, { wholeTransfer: whole, receivingSupportChanged: changedSupport });
   const events = whole ? ownedEvents(source, from).map(({ event, time }) => shiftEvent(event, time, shift, to.start)) : undefined;
-  const incomingGnss = geographicCounterInput(streams.find(stream => stream.type === DataGNSSDistance.type));
   let geographicSupport: (() => boolean) | undefined;
 
-  if (incomingGnss && !streams.some(stream => stream.type === DataDistance.type) && ownsGeographicOutput(source, DataGNSSDistance.type)) {
-    geographicSupport = () => {
+  if (!streams.some(stream => stream.type === DataDistance.type) && ownsGeographicOutput(source, DataGNSSDistance.type)) {
+    const transferredGnss = streams.find(stream => stream.type === DataGNSSDistance.type);
+    let incomingGnss = geographicCounterInput(transferredGnss);
+
+    if (!incomingGnss && transferredGnss) {
+      const originalGnss = originals.find(stream => stream.type === DataGNSSDistance.type);
+      const strictGnss = geographicCounterInput(originalGnss, source);
+
+      if (strictGnss) incomingGnss = geographicCounterInput(transformRecording(strictGnss, transform, length, timeProjectionEnd(to.end)));
+    }
+
+    if (incomingGnss) geographicSupport = () => {
       const active = whole ? activeRecordingSegments(source).map(segment => ({ start: shiftRecordingTime(segment.start, shift), end: shiftRecordingTime(segment.end, shift) })) : activeRecordingSegments(target);
 
       return hasSupportedCounterMovement(incomingGnss, active);

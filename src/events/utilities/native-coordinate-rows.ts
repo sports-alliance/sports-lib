@@ -20,6 +20,7 @@ export interface Endpoint {
   breakBefore?: boolean;
   position?: DataPositionInterface;
   longitudeSample?: MovementSample;
+  pairedInvalid?: true;
 }
 
 export interface CoordinateTiming {
@@ -44,10 +45,10 @@ export function coordinateValue(sample: NativeSample, maximum: number): sample i
     value !== null && Number.isFinite(value) && Math.abs(value) <= maximum && String(fix).toLowerCase() !== 'none';
 }
 
-function pairCoordinate(latitude: MovementSample | undefined, longitude: MovementSample | undefined, recording: CoordinateTiming): Endpoint | undefined {
+function pairCoordinate(latitude: MovementSample | undefined, longitude: MovementSample | undefined, recording: CoordinateTiming, includeOmitted = false): Endpoint | undefined {
   const sample = latitude ?? longitude;
 
-  if (!sample || (!latitude || latitude.validity === 'missing') && (!longitude || longitude.validity === 'missing') && !latitude?.evidence?.discontinuityBefore && !longitude?.evidence?.discontinuityBefore) return undefined;
+  if (!sample || !includeOmitted && (!latitude || latitude.validity === 'missing') && (!longitude || longitude.validity === 'missing') && !latitude?.evidence?.discontinuityBefore && !longitude?.evidence?.discontinuityBefore) return undefined;
   const source = coordinateSource(latitude?.evidence?.sourceId ?? recording.latitudeTiming?.sourceId);
   const otherSource = coordinateSource(longitude?.evidence?.sourceId ?? recording.longitudeTiming?.sourceId);
   const left = latitude?.evidence, right = longitude?.evidence;
@@ -61,7 +62,11 @@ function pairCoordinate(latitude: MovementSample | undefined, longitude: Movemen
   const position = matched && coordinateValue(latitude, 90) && coordinateValue(longitude, 180) ?
     { latitudeDegrees: latitude.value, longitudeDegrees: longitude.value } : undefined;
 
-  return { time: sample.time, sample, source, sensor, breakBefore: !!left?.discontinuityBefore || !!right?.discontinuityBefore, position, longitudeSample: longitude };
+  const point: Endpoint = { time: sample.time, sample, source, sensor, breakBefore: !!left?.discontinuityBefore || !!right?.discontinuityBefore, position, longitudeSample: longitude };
+
+  if (includeOmitted && matched && latitude.validity === 'invalid' && longitude.validity === 'invalid' && latitude.value === null && longitude.value === null) point.pairedInvalid = true;
+
+  return point;
 }
 
 type CoordinateRow = [MovementSample | undefined, MovementSample | undefined];
@@ -270,7 +275,7 @@ export function sameSection(left: Endpoint, right: Endpoint): boolean {
 
 /** Pair each original row before resolving duplicate ownership. At a shared
  * track boundary the closing and opening coordinates remain distinct. */
-export function visitCoordinates(recording: CoordinateRows, visit: (point: Endpoint) => void): void {
+export function visitCoordinates(recording: CoordinateRows, visit: (point: Endpoint) => void, includeOmitted = false): void {
   const { latitude, longitude } = recording;
   let left = 0, right = 0;
 
@@ -283,7 +288,7 @@ export function visitCoordinates(recording: CoordinateRows, visit: (point: Endpo
     while (longitude[nextRight]?.time === time) nextRight++;
 
     if (nextLeft === left + 1 && nextRight === right + 1) {
-      const point = pairCoordinate(latitude[left++], longitude[right++], recording);
+      const point = pairCoordinate(latitude[left++], longitude[right++], recording, includeOmitted);
 
       if (point) visit(point);
       continue;
@@ -299,7 +304,7 @@ export function visitCoordinates(recording: CoordinateRows, visit: (point: Endpo
       pending = point;
     };
 
-    for (const [a, b] of refinedRows(latitude.slice(left, nextLeft), longitude.slice(right, nextRight))) emit(pairCoordinate(a, b, recording));
+    for (const [a, b] of refinedRows(latitude.slice(left, nextLeft), longitude.slice(right, nextRight))) emit(pairCoordinate(a, b, recording, includeOmitted));
 
     if (pending) visit(pending);
     left = nextLeft;

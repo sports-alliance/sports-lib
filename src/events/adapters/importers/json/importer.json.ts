@@ -16,6 +16,8 @@ import { setRecordingTimeline, restoreRowRecordingBounds, recordAppliedRowBounds
 import { appliedRecordingWindow } from '../../../../activities/active-recording-timeline';
 import { ActivityParsingOptions } from '../../../../activities/activity-parsing-options';
 import { markGeneratedTrainingStressStatus, restoreGeneratedStatTypes, withGeneratedStats } from '../../../../stats/generated-stat-ownership';
+import { STRICT_GNSS_COUNTER_EVIDENCE } from '../../../../activities/geographic-policy';
+import { DataGNSSDistance } from '../../../../data/data.gnss-distance';
 import { restoreImportedSourceEvidence, retainImportedNativeSamples } from '../../../utilities/imported-source-evidence';
 import { nativeReconstructionOrder, restoreHistoricalHorizontalUnits, restoreRebuildableStreams, restoreUnitConversionParents, retainUnitConversionParents, settleRebuiltUnitChanges } from '../../../../activities/activity-json-derived';
 import { restoreImportedFillTimes, withRestoredSensorFillTimes } from '../../../utilities/imported-sensor-fill-times';
@@ -765,6 +767,7 @@ export class EventImporterJSON {
     requireJSONArray(input, 1024);
     const types = new Set<string>(), primary: StreamJSONInterface[] = [];
     let context: StreamJSONInterface['sourceContext'];
+    let strictGnss: StreamJSONInterface | undefined;
 
     for (const stream of input) {
       requireJSONRecord(stream);
@@ -781,7 +784,10 @@ export class EventImporterJSON {
       if (stream.sourceContext !== undefined || !stream.recording) throw new RangeError('Invalid native stream entry');
 
       if (stream.role === 'source-evidence') {
-        restoreImportedSourceEvidence(activity, stream);
+        if (stream.type === STRICT_GNSS_COUNTER_EVIDENCE) {
+          if (strictGnss) throw new RangeError('Duplicate detached native strict GNSS recording');
+          strictGnss = stream;
+        } else restoreImportedSourceEvidence(activity, stream);
         continue;
       }
 
@@ -848,6 +854,8 @@ export class EventImporterJSON {
     }
 
     const calculation = recording?.calculationState;
+
+    if (strictGnss && calculation?.generatedStreams.includes(DataGNSSDistance.type) && activity.getAllStreams().some(stream => stream.type === DataGNSSDistance.type)) restoreImportedSourceEvidence(activity, strictGnss);
 
     const prior = recording && calculation?.pendingTimerSupport !== undefined ?
       appliedRecordingWindow(calculation.pendingTimerSupport, recording.timeline, calculation.pendingRecordingBounds) : undefined;

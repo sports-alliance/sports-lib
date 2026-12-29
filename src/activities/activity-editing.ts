@@ -29,6 +29,7 @@ import type { GeographicSmoothing } from './activity-parsing-options';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { DataDistance } from '../data/data.distance';
+import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { DataAltitude } from '../data/data.altitude';
 import { DataAltitudeSmooth } from '../data/data.altitude-smooth';
 import { DataGrade } from '../data/data.grade';
@@ -77,7 +78,7 @@ import {
   fileHeartRateCalibration
 } from '../events/utilities/tss/tss-evaluation';
 import { snapshotImportedSensorFillTimes } from '../events/utilities/imported-sensor-fill-times';
-import { snapshotImportedSourceEvidence } from '../events/utilities/imported-source-evidence';
+import { snapshotImportedSourceEvidence, clearStrictGnssCounterEvidence } from '../events/utilities/imported-source-evidence';
 import { DataIBI } from '../data/data.ibi';
 import { DataHeartRate } from '../data/data.heart-rate';
 import { DataFTP } from '../data/data.ftp';
@@ -723,6 +724,8 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
       if (!changes.has(type) && (retainGrade || retainedMovementStream(type))) continue;
 
       if (!changes.has(type)) activity.removeStream(stream);
+
+      if (type === DataGNSSDistance.type) clearStrictGnssCounterEvidence(activity);
       owner.generatedStreams.delete(type);
     }
 

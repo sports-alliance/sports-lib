@@ -72,6 +72,10 @@ These activity modules live under `src/activities/`.
   can populate a cache and missing power outputs. Diagnostic inspection follows the scoring eligibility rules
   without populating the score cache or publishing a result. The high-level `hasPendingScoringDuration()` decision lives in editing.
 - `activity-movement-ownership.ts` decides counter, geographic, adjustment and retained movement sources.
+  `native-gnss-distance.ts` owns the bounded GNSS-only invalid-pair estimate. The strict generated counter and its
+  original breaks remain independent of inferred GNSS displacements, including on selective restore, crop and
+  transfer. The existing detached native recording format carries the strict fallback, with an independent JSON
+  association to its generated GNSS owner. Never pass the enhanced counter to ordinary movement.
   `activity-stream-metric-semantics.ts` owns competing stroke-rate recordings and complementary power-balance
   sources, including selection omissions. An unknown stroke source scope (`undefined`) and a known complete scope (`[]`)
   remain distinct, and omission changes prune the corresponding activity and lap evidence.

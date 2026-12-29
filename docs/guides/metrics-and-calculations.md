@@ -615,6 +615,21 @@ Swim Pace (sec/100m) = 100 / Speed(m/s)
   of a pending edit. An already detached historical path cannot establish this evidence.
   Generated geographic counters retain the timer exclusions that bounded their source
   path, so a paused path remains distinguishable from a structural interruption after selective transfer.
+- Generated `GNSS Distance` can additionally count the direct displacement across a brief explicit invalid-coordinate
+  interruption. Both components must be explicitly invalid, with unambiguous original valid fixes at the ends and
+  at most five seconds between them. The displacement must be corroborated by two neighboring short valid-fix
+  displacements in the same uninterrupted source and active timer section. Its rate cannot exceed twice the lower
+  of their rates. None of the three corroborating intervals may exceed 100 m/s (360 km/h). This deliberately
+  permissive gross-outlier bound applies only to the inference. Three successive qualifying chords can support a
+  chain of alternating valid and invalid fixes, even when no two valid fixes are adjacent. A single isolated pair
+  is insufficient. Missing pairs, partial or nonoriginal readings, unresolved ties, recording boundaries and pauses
+  cannot supply this extra displacement or its corroboration.
+  This estimate uses straight lines and may miss turns or add GPS noise.
+  The strict generated path remains independently retained for Distance and its fallback, speed, pace, moving time,
+  terrain and training calculations. Native JSON binds that strict recording to its generated GNSS owner and
+  discards it when the owner is omitted by selection or replaced. Precise crops do not interpolate a new fix
+  inside an inferred interruption. Recorded distance and GNSS summaries remain authoritative. Earlier saved
+  summaries keep their values until explicitly regenerated with the appropriate original recording.
 - Missing Distance readings remain `null` at their original elapsed timestamps. A recorded zero or repeated distance
   stays a real observation. Unit conversion preserves the same mask. Generic sensor filling does not fill Distance.
 - When recorded speed is absent, native calculated speed uses successive finite, nonnegative cumulative distance endpoints

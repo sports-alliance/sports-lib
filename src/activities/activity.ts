@@ -12,7 +12,7 @@ import { nativeStatMetadata } from '../stats/native-stat-metadata';
 import { canonicalRecordingType, nativeActivityStreamJSON } from '../streams/activity-stream-json';
 import { NATIVE_JSON_VERSION } from '../streams/recording-json';
 import type { EventJSONOptions } from '../events/event-json-options';
-import { importedSourceEvidenceToJSON } from '../events/utilities/imported-source-evidence';
+import { importedSourceEvidenceToJSON, clearStrictGnssCounterEvidence } from '../events/utilities/imported-source-evidence';
 import { importedFillClockLength, importedFillTimesToJSON } from '../events/utilities/imported-sensor-fill-times';
 import { currentFileActiveDuration, elapsedDateStatTypes, timingReconstructionToJSON } from '../events/utilities/tss/scoring-duration';
 import { recordedPoolHeartRate } from '../streams/recorded-pool-heart-rate';
@@ -25,6 +25,7 @@ import { DurationClassAbstract } from '../duration/duration.class.abstract';
 import { CreatorInterface } from '../creators/creator.interface';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
+import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { StreamDataItem, StreamInterface } from '../streams/stream.interface';
 import { ActivityJSONInterface } from './activity.json.interface';
 import { DataPositionInterface } from '../data/data.position.interface';
@@ -192,6 +193,7 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
   }
 
   private detachStream(stream: StreamInterface): void {
+    if (stream.type === DataGNSSDistance.type) clearStrictGnssCounterEvidence(this);
     const attachment = this.streamReferences.get(stream);
 
     if (attachment) {

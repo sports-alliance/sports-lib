@@ -2,7 +2,7 @@ import type { ActivityInterface } from '../../activities/activity.interface';
 import { ActivityTypeGroups, ActivityTypesHelper } from '../../activities/activity.types';
 import { isGeneratedActivityStream } from '../../activities/activity-calculation-state';
 import { counterMovementSource, ownsGeographicOutput, retainsMovementOutput } from '../../activities/activity-movement-ownership';
-import { GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, geographicStreamPolicy } from '../../activities/geographic-policy';
+import { GEOGRAPHIC_COUNTER_FALLBACK_SOURCE, GEOGRAPHIC_DISTANCE_SOURCE, geographicStreamPolicy, geographicStreamSource, isBridgedGnssSource } from '../../activities/geographic-policy';
 import { DataDistance } from '../../data/data.distance';
 import { DataGNSSDistance } from '../../data/data.gnss-distance';
 import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
@@ -10,6 +10,8 @@ import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { DataSpeed } from '../../data/data.speed';
 import type { StreamInterface } from '../../streams/stream.interface';
 import { isLengthDerivedSample } from '../../streams/pool-length-projection';
+import { strictGnssCounterEvidence } from './imported-source-evidence';
+import { Stream } from '../../streams/stream';
 import { nativeMovementRecording, type NativeMovementStream } from './native-movement-clock';
 
 export function hasLengthDistance(activity: ActivityInterface, source: NativeMovementStream): boolean {
@@ -29,13 +31,14 @@ export function hasLengthDistance(activity: ActivityInterface, source: NativeMov
 export function nativeMovementInputs(activity: ActivityInterface) {
   const streams = new Map(activity.getAllStreams().map(stream => [stream.type, stream]));
   const distance = nativeMovementRecording(streams.get(DataDistance.type));
+  const gnss = nativeMovementRecording(streams.get(DataGNSSDistance.type));
 
   return {
     streams,
     distance,
     latitude: nativeMovementRecording(streams.get(DataLatitudeDegrees.type)),
     longitude: nativeMovementRecording(streams.get(DataLongitudeDegrees.type)),
-    gnss: nativeMovementRecording(streams.get(DataGNSSDistance.type)),
+    gnss,
     speed: nativeMovementRecording(streams.get(DataSpeed.type)),
     geographicDistance: ownsGeographicOutput(activity, DataDistance.type) && geographicStreamPolicy(distance?.getNativeTimingEvidence()?.sourceId) !== undefined,
     lengthDerived: !!distance && hasLengthDistance(activity, distance)
@@ -54,10 +57,18 @@ export function legacyMovementOriginalAvailable(activity: ActivityInterface, typ
 }
 
 /** A retained path carries geographic source provenance on the canonical counter. */
-export function geographicCounterInput(stream: StreamInterface | undefined): NativeMovementStream | undefined {
+export function geographicCounterInput(stream: StreamInterface | undefined, activity?: ActivityInterface): NativeMovementStream | undefined {
   const native = nativeMovementRecording(stream);
+  const source = native?.getNativeTimingEvidence()?.sourceId, policy = geographicStreamPolicy(source);
 
-  return native && geographicStreamPolicy(native.getNativeTimingEvidence()?.sourceId) !== undefined ? native : undefined;
+  if (!native || policy === undefined) return undefined;
+
+  if (!isBridgedGnssSource(source)) return native;
+  // Enhanced counter values can never be used to reconstruct ordinary movement.
+  const strict = activity && strictGnssCounterEvidence(activity);
+
+  return strict?.timing?.sourceId === geographicStreamSource(GEOGRAPHIC_DISTANCE_SOURCE, policy)
+    ? Stream.fromSamples(DataGNSSDistance.type, strict.samples, strict.timing) : undefined;
 }
 
 type NativeDistanceSource = 'counter' | 'gnss' | 'fallback-speed' | 'coordinates';
@@ -70,14 +81,16 @@ export function nativeMovementSources(activity: ActivityInterface, inputs: Retur
   const fixes = !!latitude && !!longitude;
   const rejectedCounter = rejected && !lengthDerived;
   const rate = rejectedCounter || !distance || geographicDistance && fixes ? 'coordinates' : 'counter';
+  const useCounter = !!distance && !rejectedCounter;
+  const strictGnss = !useCounter && gnss && ownsGeographicOutput(activity, DataGNSSDistance.type) ? geographicCounterInput(gnss, activity) : undefined;
   let retainedDistance: NativeDistanceSource | undefined;
 
-  if (distance && !rejectedCounter) retainedDistance = 'counter';
-  else if (gnss && ownsGeographicOutput(activity, DataGNSSDistance.type) && geographicCounterInput(gnss)) retainedDistance = 'gnss';
+  if (useCounter) retainedDistance = 'counter';
+  else if (strictGnss) retainedDistance = 'gnss';
   else if (rejectedCounter) {
     if (speed?.getNativeTimingEvidence()?.sourceId?.startsWith(GEOGRAPHIC_COUNTER_FALLBACK_SOURCE) && ownsGeographicOutput(activity, DataSpeed.type)) retainedDistance = 'fallback-speed';
     else if (fixes) retainedDistance = 'coordinates';
   }
 
-  return { rate, retainedDistance, rejected: rejectedCounter } as const;
+  return { rate, retainedDistance, strictGnss, rejected: rejectedCounter } as const;
 }

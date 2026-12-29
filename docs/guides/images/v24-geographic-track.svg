@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 470" role="img" aria-labelledby="title description">
+  <title id="title">Synthetic GPS track</title>
+  <desc id="description">Original points in local east and north metres. The track moves east, holds at twelve metres, turns north, has a recording break, then resumes farther east.</desc>
+  <rect width="760" height="470" rx="8" fill="#fff"/>
+  <g stroke="#e1e6ed" stroke-width="1">
+    <path d="M80 17V408 M195 17V408 M310 17V408 M425 17V408 M540 17V408 M655 17V408"/>
+    <path d="M80 40H655 M80 155H655 M80 270H655 M80 385H655"/>
+  </g>
+  <path d="M80 17V408H655" fill="none" stroke="#7c8798" stroke-width="1.5"/>
+  <g fill="#344357" font-family="system-ui, sans-serif" font-size="13" text-anchor="middle">
+    <text x="80" y="429">0</text>
+    <text x="195" y="429">5</text>
+    <text x="310" y="429">10</text>
+    <text x="425" y="429">15</text>
+    <text x="540" y="429">20</text>
+    <text x="655" y="429">25</text>
+    <text x="367.5" y="453" font-size="15">East offset (m)</text>
+    <text x="65" y="390" text-anchor="end">0</text>
+    <text x="65" y="275" text-anchor="end">5</text>
+    <text x="65" y="160" text-anchor="end">10</text>
+    <text x="65" y="45" text-anchor="end">15</text>
+    <text transform="translate(24 213) rotate(-90)" font-size="15">North offset (m)</text>
+  </g>
+  <g fill="none" stroke="#2459a6" stroke-width="3" stroke-linejoin="round" stroke-linecap="round">
+    <polyline points="80,389.14 103,380.86 126,389.14 149,380.86 172,389.14 195,380.86 218,389.14 241,380.86 264,389.14 287,380.86 310,389.14 333,380.86 356,389.14 356,389.14 356,389.14 356,389.14 367.5,366.14 344.5,343.14 367.5,320.14 344.5,297.14 367.5,274.14 344.5,251.14 367.5,228.14 344.5,205.14 367.5,182.14 344.5,159.14 367.5,136.14 344.5,113.14"/>
+    <polyline points="540,40 563,40 586,40 609,40 632,40"/>
+  </g>
+  <g fill="#2459a6" stroke="#fff" stroke-width="1.5">
+    <circle cx="80" cy="389.14" r="4.5"/>
+    <circle cx="344.5" cy="113.14" r="4.5"/>
+    <circle cx="540" cy="40" r="4.5"/>
+    <circle cx="632" cy="40" r="4.5"/>
+  </g>
+  <circle cx="356" cy="389.14" r="7" fill="none" stroke="#ab5500" stroke-width="2.5"/>
+  <g font-family="system-ui, sans-serif" fill="#213047" font-size="13">
+    <text x="91" y="365">Start (0 s)</text>
+    <text x="380" y="376" fill="#924600" font-weight="600">0.75 s stationary hold,</text>
+    <text x="380" y="393" fill="#924600">then turn north</text>
+    <text x="330" y="98" text-anchor="end">6.75 s</text>
+    <text x="540" y="24" text-anchor="middle">8.25 s</text>
+    <text x="632" y="24" text-anchor="middle">9.25 s</text>
+    <text x="455" y="79" text-anchor="middle" font-weight="600">1.5 s recording break</text>
+    <text x="455" y="97" text-anchor="middle">Disconnected sections</text>
+  </g>
+</svg>

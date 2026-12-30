@@ -47,7 +47,8 @@ streams need an original-file reparse; recorded values and route behavior remain
 Native GPS distances use full-precision haversine displacement between original paired positions, with timer and recording
 breaks respected. Legacy array calculations retain the established distance adapter and rounding. GPS-derived distance,
 speed and moving time can change after recalculation from retained sources. A GNSS edit that may change dropout corroboration
-requires the original native coordinates. See [cropping and transfer](guides/native-streams.md#cropping-cloning-merging-and-transfer).
+requires the original native coordinates. Generated native moving time may include short gaps corroborated by original
+Speed and Distance recordings, with eligibility and timer limits. See [cropping and transfer](guides/native-streams.md#cropping-cloning-merging-and-transfer).
 Optional geographic fitting uses the explicit
 5% or 10% experimental path-excess settings; see [distance calculations](guides/metrics-and-calculations.md).
 

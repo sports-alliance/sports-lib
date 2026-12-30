@@ -1821,8 +1821,28 @@ BatteryLifeEstimation = ((activityDurationSeconds * 100) / BatteryConsumption)
 
 SWOLF uses `Average Stroke Rate`; the naming change does not alter the calculation.
 
-- Moving time fallback order: complete contiguous lap moving times -> supported speed intervals -> unavailable.
-  Explicit stationary zero remains valid; Timer time is not substituted for missing movement evidence.
+- Moving time fallback order: complete contiguous lap moving times -> supported speed intervals and eligible short-gap
+  estimates -> unavailable. Explicit stationary zero remains valid. Timer time alone cannot supply movement evidence.
+  Generated native moving time can include an uncovered part of a gap between original recorded speed observations
+  when the existing timing model reports missing or unresolved timing and the earlier observation owns a supported ordinary interval.
+  Both endpoint speeds and the recorded distance rate must exceed the existing sport threshold. The gap must span at most
+  five seconds. An original native Distance counter must provide matching endpoint times, advancing observations above the
+  threshold throughout the gap, and an overall rate within 10% of the mean endpoint speed. Adjacent counter observations
+  must be at most three times the supported earlier speed interval apart. A counter with only the two endpoint readings
+  also requires two fully supported original speed steps on each side of the gap, matching the earlier speed interval's
+  duration within the same uninterrupted active recording section. This limits estimates caused by variable recording cadence
+  and leaves gaps without sufficient surrounding measurements unsupported. Source changes, contradictory clocks, explicit
+  stops, recording breaks, invalid or ambiguous observations and counter resets prevent estimation.
+  Very short stops followed by acceleration can still be indistinguishable from continuous movement in sparse evidence.
+  Estimates contribute only previously uncovered moving duration on the native clock and never fill speed observations.
+  The existing activity timer and eligible lap totals bound the added duration. Strict movement remains available when
+  an estimate would exceed the timer. Supplied moving summaries, including zero, retain authority.
+  An edit that requires reassessing an eligible gap needs the original Speed and Distance recordings. A transfer of a
+  narrowed, irregular original Speed recording also requires Distance because later edits can change which gaps qualify.
+  Explicit omitted measurements, inconsistent known acquisition positions or a conflicting declared cadence can conceal
+  such gaps even when timestamps are uniform. Genuinely uniform original Speed and generated Speed retain their established transfer behavior. Reopen with both original streams before such edits or transfers. Missing required
+  inputs cause an atomic error. Historical summary reads keep their saved moving values when lap history remains incomplete.
+  A potentially complete new lap aggregate with unresolved moving support remains unavailable.
 - Calculated Power Work requires complete power coverage and consistent active timing. Partial work remains in
   the coverage helper; unknown watts are never zero or an extrapolated average. File-supplied work values stay authoritative.
 - Jump families (height, distance, speed, rotations, score, hang time) compute min/max/avg from jump events when available.

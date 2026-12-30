@@ -20,6 +20,7 @@ import { activeRecordingDurationMs, activeRecordingSegments, explicitSourcePause
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
 import { requireGnssEditSource } from '../events/utilities/native-gnss-distance';
+import { requireMovingTimeTransferSource } from '../events/utilities/native-speed';
 import { STRICT_GNSS_COUNTER_EVIDENCE } from './geographic-policy';
 import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
 import { competingUnitParents, isUnitConversion, matchingOriginalUnitConversions, replayUnitConversions, replayUnitFromParent, sameUnitProjection, unitConversionParent } from '../events/utilities/activity-unit-streams';
@@ -667,6 +668,8 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   const from = recordingTimeline(source), to = recordingTimeline(target);
   const shift = alignedShift(source, target, from, to, options.alignment);
   const whole = shiftRecordingTime(from.start, shift) === to.start && shiftRecordingTime(from.end, shift) === to.end;
+
+  requireMovingTimeTransferSource(source);
 
   const transform: RecordingTransform = { shift, sourceBounds: { start: from.start, end: from.end },
     targetBounds: whole ? undefined : { start: to.start, end: to.end }, sourceDiscontinuities: whole ? undefined : explicitSourcePauses(source, from),

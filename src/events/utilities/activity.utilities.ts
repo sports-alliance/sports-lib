@@ -27,7 +27,7 @@ import type { EventAggregationInspection, EventAggregationReason } from './event
 import { sumEventScalars } from './aggregation-integrals';
 import { completeNonnegativeTotal, eventClockSummary, eventMovementTiming, hasUncertainTotal, heldEventMovementTotal, overlappingEventLegs, type EventTotalSupport } from './event-recording-timing';
 import { aggregateEventEnvironment, aggregateEventGrade, aggregateEventAltitude, aggregateEventHeartRate, aggregateEventObservations, aggregateEventRatings, aggregateEventRates, aggregateEventSpeed, eligibleEventSummaryStat, singleEventSummaryStat, recordNativeMeanEvidence, recordHeartRateMeanEvidence, recordAltitudeMeanEvidence, positiveDistanceContribution, reconcileEventDistance } from './measurement-aggregation';
-import { hydrateSummaryOnlySpeed, nativeLapMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
+import { hydrateSummaryOnlySpeed, nativeLapMovingSeconds, nativeSpeedRecording, nativeSpeedSummary, prepareNativeLapMovingSeconds, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
 import { generateNativeMovement, prepareNativeMovement, type NativeMovementGeneration, nativeGeographicDistance, nativePositionEndpoints, nativeCumulativeDistance, nativeDistanceRecording } from './native-movement';
 import { nativeDistanceWithin, type NativeDistanceRecording } from './native-movement-intervals';
 import { defaultTimerSeconds, generatedActivityPause, hasTimingReconstruction, reconstructedActiveDuration, resolvedScoringDuration, resolvedScoringTiming, type ScoringDuration } from './tss/scoring-duration';
@@ -1067,6 +1067,7 @@ export class ActivityUtilities {
 
     this.generateMissingStatsForActivity(activity, power, heart, speed, distance, activityNative, rateSources, altitude);
     hydrateMissingSpeedDerivedStats(activity, true);
+    const lapMoving = speed ? prepareNativeLapMovingSeconds(activity, speed, true) : undefined;
 
     activity.getLaps().forEach(lap => {
       const activityStart = activity.startDate.getTime();
@@ -1156,7 +1157,7 @@ export class ActivityUtilities {
       // A rejected source timer leaves the lap active duration unresolved.
       // Its bounded containment window cannot establish a moving duration.
       if (!lap.getStat(DataMovingTime.type) && speed) {
-        const moving = nativeLapMovingSeconds(activity, speed, lap, nativeRange);
+        const moving = lapMoving ? lapMoving.get(lap) ?? null : nativeLapMovingSeconds(activity, speed, lap, nativeRange, true);
 
         if (moving !== null) lap.addStat(new DataMovingTime(moving));
       }

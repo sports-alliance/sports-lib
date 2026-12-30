@@ -24,7 +24,7 @@ import { defaultTimerSeconds, elapsedDateStatTypes, generatedActivityPause, hasR
 import { fileActiveDuration } from './tss/tss-evaluation';
 import { partitionWindowIndices } from './native-measurement-support';
 import { lapMovingSummary, movingTimeLimit } from './lap-moving-time';
-import { supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
+import { hasDetachedMovingGapSupport, supportedActivityMovingTime, type NativeSpeedRecording } from './native-speed';
 import { nativeOriginalMovementSpeed } from './native-movement';
 
 export interface ExactWindow { start: ExactDecimal; end: ExactDecimal }
@@ -253,7 +253,17 @@ function pauseMovingTime(activity: ActivityInterface, support: PendingClock, sto
   if (!needsSupport) return;
   const resolved = supportedActivityMovingTime(activity, timer, undefined, laps, readOriginalSpeed);
 
-  return resolved ? resolved.seconds : detachedSpeed || method === 'recording-laps' ? null : undefined;
+  if (resolved) return resolved.seconds;
+
+  if (stored !== undefined && stored <= timer && !attached?.formerlyAttached && hasDetachedMovingGapSupport(activity)) {
+    // Zero is only a lower bound for testing whether missing lap values could
+    // establish a complete aggregate. Its actual moving time remains unknown.
+    const potentiallyComplete = hasLaps && lapMovingSummary(activity, timer, () => 0);
+
+    return potentiallyComplete ? null : stored;
+  }
+
+  return detachedSpeed || method === 'recording-laps' ? null : undefined;
 }
 
 /** Resolve both dependent clock fields from the same read-only current

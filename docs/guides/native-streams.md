@@ -181,6 +181,13 @@ independent Distance, then perform the edit before applying selection. Missing r
 Display-only selection, ordinary transfers with unchanged active support, and native GNSS edits with unaffected possible
 corroborating neighborhoods remain supported.
 
+Moving-time gap estimates require original recorded Speed and Distance. A selected speed recording alone may preserve
+its saved moving summary but cannot reassess such gaps. Transfers of irregular original Speed with a selected-out counter
+require the original Distance because later edits can change the eligible gaps. Omitted observations and conflicting
+acquisition or cadence evidence also require the counter even with uniform timestamps. Genuinely uniform original Speed
+and generated Speed retain their established transfer behavior. Such ambiguous transfers and edits requiring the missing counter reject atomically. Reopen with both original recordings for editing. Supplied moving
+summaries retain their existing authority. See [moving time calculations](metrics-and-calculations.md) for estimation limits.
+
 An explicitly supported rate or beat can have a measurement timestamp outside the cropped window if the actual interval
 overlaps it. `SampleEvidence.interval.durationMs` remains the original duration; `interval.support` contains the retained
 start and end offsets relative to its original timestamp when support is clipped. Repeated crops intersect that support.

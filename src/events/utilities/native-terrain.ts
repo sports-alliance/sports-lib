@@ -17,7 +17,6 @@ import { calculatedMeasurementInterval, explicitMeasurementBounds, shiftRecordin
 import { isNativeStream, projectIntervalSupport } from '../../streams/stream-internal';
 import { smoothTerrainAltitude, visitTerrainGrade } from './distance-intervals';
 import { nativeTerrainDistanceRecording } from './native-movement';
-import type { NativeMeasurementInterval } from './native-measurement-timing';
 import { CompensatedSum } from './compensated-sum';
 import { elapsedSecondPosition, inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
 import { continuousMovement, cumulativeSteps, movementEndpoints, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
@@ -174,19 +173,19 @@ function hasPairedDisplacement(pairs: readonly TerrainPair[]): boolean {
 }
 
 interface TerrainGrades {
-  raw: NativeMeasurementInterval[];
-  smooth: NativeMeasurementInterval[];
+  raw: NativeSample[];
+  smooth: NativeSample[];
+  discontinuities: NativeRecordingBreak[];
 }
 
 /** Pair and filter each uninterrupted section once, with its exact outgoing
  * support. Both generation and lifecycle replacement use this same result. */
 function terrainGrades(altitude: TerrainInputs, distance: NativeDistanceRecording, active: readonly RecordingWindow[], smoothGrade: boolean): TerrainGrades {
-  const raw: NativeMeasurementInterval[] = [], smooth: NativeMeasurementInterval[] = [];
-  let run = 0;
+  const raw: NativeSample[] = [], smooth: NativeSample[] = [];
+  const discontinuities: NativeRecordingBreak[] = [];
+  let previousEnd: number | undefined;
 
   visitTerrainPairs(altitude.source, distance, active, pairs => {
-    const section = run++;
-
     if (!hasPairedDisplacement(pairs)) return;
 
     if (altitude.smooth) {
@@ -195,20 +194,27 @@ function terrainGrades(altitude: TerrainInputs, distance: NativeDistanceRecordin
       for (let index = 0; index < pairs.length; index++) pairs[index].altitude = heights[index];
     }
 
+    let first = true;
+
     visitTerrainGrade(pairs, (index, grade, filtered) => {
       const { time, id } = pairs[index];
-      const end = pairs[index + 1].time, periodMs = shiftRecordingTime(end, -time);
+      const end = pairs[index + 1].time;
+
+      // Only emitted intervals can establish a touching section boundary.
+      if (first && previousEnd === time) discontinuities.push({ start: time, end: time });
+      first = false;
+      previousEnd = end;
 
       const sample: NativeSample = { id, time, value: grade, validity: 'valid', origin: 'calculated',
         evidence: { interval: calculatedMeasurementInterval({ start: time, end }, 'starting') } };
 
-      raw.push({ start: time, end, sample, periodMs, run: section });
+      raw.push(sample);
 
-      if (smoothGrade) smooth.push({ start: time, end, sample: { ...sample, value: filtered }, periodMs, run: section });
+      if (smoothGrade) smooth.push({ ...sample, value: filtered });
     });
   });
 
-  return { raw, smooth };
+  return { raw, smooth, discontinuities };
 }
 
 interface TerrainRegenerationOptions {
@@ -251,19 +257,13 @@ export function nativeGradeFromDistance(activity: ActivityInterface, altitude: T
   const distance = altitude.legacyDistance ? { ...cumulativeSteps(altitude.legacyDistance, active), bounds, geographic: false } :
     nativeDistance ?? { steps: [], bounds, geographic: false, sourceInterval: false };
 
-  const { raw, smooth } = terrainGrades(altitude, distance, active, smoothGrade);
+  const { raw, smooth, discontinuities } = terrainGrades(altitude, distance, active, smoothGrade);
   const length = compatibilityGridLength(activity.startDate, activity.endDate);
   const projectionEnd = Math.max(distance.bounds.end + 1, +activity.endDate - +activity.startDate + 1);
 
-  const create = (type: string, intervals: NativeMeasurementInterval[]) => {
-    const samples = intervals.map(interval => interval.sample);
-
-    const discontinuities: NativeRecordingBreak[] = intervals.flatMap((interval, index) => index > 0 && intervals[index - 1].end === interval.start &&
-      intervals[index - 1].run !== interval.run ? [{ start: interval.start, end: interval.start }] : []);
-
-    return Stream.fromImportedSamples(type, samples, { activityBounds: distance.bounds, discontinuities: discontinuities.length ? discontinuities : undefined },
-      length, undefined, undefined, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
-  };
+  const create = (type: string, samples: NativeSample[]) => Stream.fromImportedSamples(type, samples,
+    { activityBounds: distance.bounds, discontinuities: discontinuities.length ? discontinuities : undefined },
+    length, undefined, undefined, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
 
   const streams = [create(DataGrade.type, raw)];
 

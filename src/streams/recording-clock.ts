@@ -45,10 +45,14 @@ export function decimalNumber(value: ExactDecimal): number {
 }
 
 function decimalParts(value: number): DecimalParts {
-  const [mantissa, exponent = '0'] = String(value).split(/[eE]/);
-  const decimals = mantissa.split('.')[1]?.length ?? 0;
+  const text = String(value);
+  const exponentIndex = text.indexOf('e');
+  const mantissa = exponentIndex === -1 ? text : text.slice(0, exponentIndex);
+  const point = mantissa.indexOf('.');
+  const decimals = point === -1 ? 0 : mantissa.length - point - 1;
+  const exponent = exponentIndex === -1 ? 0 : Number(text.slice(exponentIndex + 1));
 
-  return { coefficient: mantissa.replace('.', ''), scale: decimals - Number(exponent) };
+  return { coefficient: point === -1 ? mantissa : mantissa.replace('.', ''), scale: decimals - exponent };
 }
 
 /** Internal decimal arithmetic shared by lifecycle shifts and RR batch ordering. */

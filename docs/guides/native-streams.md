@@ -173,6 +173,14 @@ retained valid original counter measurement establishes the relative zero for it
 values in `SampleEvidence.sourceValue`. A rejected Distance counter keeps its supplied readings unchanged while eligible
 independent geometry supplies the cropped distance. No new recorded point is inserted at a crop boundary.
 
+A crop or an aligned transfer that can change corroboration of a retained possible GNSS Distance dropout requires both
+original native coordinate streams. This includes previously rejected dropout candidates that could become eligible, even if
+all retained GNSS counter values were previously strict. A detached generated GNSS miles grid requires the original
+coordinates for active-support changes because it lacks the native gap locations. Reopen with both coordinates and any
+independent Distance, then perform the edit before applying selection. Missing required inputs cause an atomic error.
+Display-only selection, ordinary transfers with unchanged active support, and native GNSS edits with unaffected possible
+corroborating neighborhoods remain supported.
+
 An explicitly supported rate or beat can have a measurement timestamp outside the cropped window if the actual interval
 overlaps it. `SampleEvidence.interval.durationMs` remains the original duration; `interval.support` contains the retained
 start and end offsets relative to its original timestamp when support is clipped. Repeated crops intersect that support.

@@ -628,7 +628,12 @@ Swim Pace (sec/100m) = 100 / Speed(m/s)
   The strict generated path remains independently retained for Distance and its fallback, speed, pace, moving time,
   terrain and training calculations. Native JSON binds that strict recording to its generated GNSS owner and
   discards it when the owner is omitted by selection or replaced. Precise crops do not interpolate a new fix
-  inside an inferred interruption. Recorded distance and GNSS summaries remain authoritative. Earlier saved
+  inside an inferred interruption. An edit that can change the neighboring support of a retained possible interruption
+  requires both original native coordinates, including when a previously rejected estimate might become eligible.
+  A detached generated GNSS miles grid requires the original coordinates for changes to active support because its
+  chart grid lacks the native gap locations. Reopen the original recording with both coordinates and any independent Distance,
+  edit it, and then apply stream selection. A missing source rejects the edit atomically. Recorded distance and GNSS
+  summaries remain authoritative. Earlier saved
   summaries keep their values until explicitly regenerated with the appropriate original recording.
 - Missing Distance readings remain `null` at their original elapsed timestamps. A recorded zero or repeated distance
   stays a real observation. Unit conversion preserves the same mask. Generic sensor filling does not fill Distance.

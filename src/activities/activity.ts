@@ -312,14 +312,16 @@ export class Activity extends DurationClassAbstract implements ActivityInterface
     return this;
   }
 
-  /** Crop on the original millisecond clock, preserving measurement identity and clipped support. */
+  /** Crop on the original millisecond clock, preserving measurement identity and clipped support.
+   * Changes to possible GNSS dropout corroboration require both original native coordinates. */
   cropPrecise(options: PreciseCropOptions): this {
     cropPreciseActivity(this, options, () => this.recalculateEditedActivity());
 
     return this;
   }
 
-  /** Atomically replace streams from an independent recording and refresh dependent results. */
+  /** Atomically replace streams from an independent recording and refresh dependent results.
+   * Changes to possible GNSS dropout corroboration require both original native coordinates. */
   transferStreamsFrom(source: ActivityInterface, options: StreamTransferOptions = {}): this {
     transferActivityStreams(this, source, options, () => this.recalculateEditedActivity());
 

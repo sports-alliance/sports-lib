@@ -19,6 +19,7 @@ import { fileActiveDuration, fileFunctionalThresholdPower, fileHeartRateCalibrat
 import { activeRecordingDurationMs, activeRecordingSegments, explicitSourcePauses, locatedTimerStops, recordingSupportKey } from './active-recording-timeline';
 import { assessCounterBeforeCrop, nativeMovementCropBoundaries } from '../events/utilities/native-movement';
 import { geographicCounterInput } from '../events/utilities/native-movement-source';
+import { requireGnssEditSource } from '../events/utilities/native-gnss-distance';
 import { STRICT_GNSS_COUNTER_EVIDENCE } from './geographic-policy';
 import { terrainRegenerationPlan } from '../events/utilities/native-terrain';
 import { competingUnitParents, isUnitConversion, matchingOriginalUnitConversions, replayUnitConversions, replayUnitFromParent, sameUnitProjection, unitConversionParent } from '../events/utilities/activity-unit-streams';
@@ -486,6 +487,15 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   pendingUnitConversions(activity);
 
   if (precise && whole) requireWholeMovementCropSources(activity);
+
+  const sourceActive = activeRecordingSegments(activity);
+
+  if (!whole) {
+    const retained = clipMeasurementWindow(window, sourceActive);
+
+    if (recordingSupportKey(sourceActive) !== recordingSupportKey(retained)) requireGnssEditSource(activity, sourceActive, retained);
+  }
+
   const transform = { window, shift: -start, rebaseDistance: precise };
   const assessment = precise ? assessCounterBeforeCrop(activity) : undefined;
   const sourceStreams = activity.getAllStreams();
@@ -499,7 +509,7 @@ export function cropActivity(activity: ActivityInterface, window: RecordingWindo
   const events = cropEvents(activity, window, clock);
   const evidence = prepareEvidence(activity, transform, { strictGnssCrop: movement?.strictGnssCrop });
 
-  const activeMs = activeRecordingDurationMs(activeRecordingSegments(activity));
+  const activeMs = activeRecordingDurationMs(sourceActive);
   const active = independentCropDuration(activity, activeMs);
   const located = secondsFromMilliseconds(activeMs);
   const resolved = active === undefined || active !== null && active === located;
@@ -668,6 +678,8 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
   const targetActive = whole ? [] : activeRecordingSegments(target).map(onSourceClock);
   const receivingActive = sourceActive.flatMap(segment => clipMeasurementWindow(segment, targetActive));
   const changedSupport = !whole && recordingSupportKey(sourceActive) !== recordingSupportKey(receivingActive);
+
+  if (changedSupport) requireGnssEditSource(source, sourceActive, receivingActive);
 
   const originals = whole || changedSupport ? source.getAllStreams() : terrainRegenerationStreams(source, source.getAllStreams(),
     onSourceClock(to), { activity: target, active: receivingActive });

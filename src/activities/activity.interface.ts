@@ -49,7 +49,9 @@ export interface ActivityInterface
   setConfirmedPaceExclusions?(ranges: readonly ConfirmedPaceExclusion[]): this;
   getCalculationEvidence?(): ActivityCalculationEvidence | undefined;
   setCalculationEvidence?(evidence?: ActivityCalculationEvidence): this;
+  /** Crop the native timeline atomically. Edits that can change GNSS dropout support require the original coordinates. */
   cropPrecise?(options: PreciseCropOptions): this;
+  /** Replace the recording atomically. Receiving timer changes that can alter GNSS dropout support require the original coordinates. */
   transferStreamsFrom?(source: ActivityInterface, options?: StreamTransferOptions): this;
 
   /**

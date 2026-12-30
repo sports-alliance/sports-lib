@@ -1,4 +1,10 @@
 import { DataGNSSDistance } from '../../data/data.gnss-distance';
+import { DataGNSSDistanceMiles } from '../../data/data.gnss-distance-miles';
+import { DataLatitudeDegrees } from '../../data/data.latitude-degrees';
+import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
+import type { ActivityInterface } from '../../activities/activity.interface';
+import { ownsGeographicOutput } from '../../activities/activity-movement-ownership';
+import { isGeneratedActivityStream } from '../../activities/activity-calculation-state';
 import type { NativeSampleInput, SampleId } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import type { StreamJSONInterface } from '../../streams/stream';
@@ -7,7 +13,9 @@ import { CapacityFingerprint } from './capacity-fingerprint';
 import { CompensatedSum } from './compensated-sum';
 import { geographicDisplacement } from './geographic-smoothing';
 import { visitCoordinates, type Endpoint } from './native-coordinate-rows';
-import { withinSource, type CoordinateRecording } from './native-movement-clock';
+import { nativeMovementStream, withinSource, type CoordinateRecording } from './native-movement-clock';
+import { strictGnssCounterEvidence } from './imported-source-evidence';
+import { firstOverlappingSegment } from './native-measurement-support';
 import { continuousMovement } from './native-movement-intervals';
 import { shiftRecordingTime } from '../../streams/recording-clock';
 
@@ -124,6 +132,79 @@ export function gnssSamplesWithDropouts(strict: readonly NativeSampleInput[], br
 
     return { ...sample, value, ...(bridge !== undefined && { evidence: undefined }) };
   });
+}
+
+/** A detached counter retains possible gap locations, but not the original
+ * qualities and rates of all accepted and rejected candidates or their neighbors.
+ * Require those sources when an edit alters a surviving gap's possible support. */
+export function requireGnssEditSource(activity: ActivityInterface, before: readonly RecordingWindow[], after: readonly RecordingWindow[]): void {
+  if (!ownsGeographicOutput(activity, DataGNSSDistance.type) ||
+    nativeMovementStream(activity, DataLatitudeDegrees.type) && nativeMovementStream(activity, DataLongitudeDegrees.type)) return;
+
+  const missing = 'Changing GNSS Distance support requires the original native coordinates. Reopen the original recording with both coordinate streams and any independent Distance before editing.';
+  const gnss = nativeMovementStream(activity, DataGNSSDistance.type);
+
+  if (!gnss) {
+    // A selected generated miles grid has neither the original fixes nor the
+    // native counter's possible gap locations. Its occupancy cannot prove them.
+    const streams = activity.getAllStreams();
+
+    if (!streams.some(stream => stream.type === DataGNSSDistance.type) && streams.some(stream => stream.type === DataGNSSDistanceMiles.type) &&
+      isGeneratedActivityStream(activity, DataGNSSDistanceMiles.type)) throw new RangeError(missing);
+
+    return;
+  }
+
+  const source = gnss.getNativeTimingEvidence()?.sourceId;
+  const enhanced = isBridgedGnssSource(source);
+  const strict = enhanced ? strictGnssCounterEvidence(activity) : undefined;
+  const policy = geographicStreamPolicy(source);
+
+  if (enhanced && (!strict || policy === undefined || strict.timing?.sourceId !== geographicStreamSource(GEOGRAPHIC_DISTANCE_SOURCE, policy)))
+    throw new RangeError(missing);
+  const samples = strict?.samples ?? gnss.getSamples();
+
+  const contained = (start: number, end: number, sections: readonly RecordingWindow[]) => {
+    const section = sections[firstOverlappingSegment(sections, start)];
+
+    return !!section && section.start <= start && end <= section.end;
+  };
+
+  // Inference can use the two preceding, two following, or one neighbor on
+  // each side of the gap. A whole triple must fit one active section.
+  const neighborhoods = (arrival: number, sections: readonly RecordingWindow[]) => {
+    let possible = 0;
+
+    for (let first = Math.max(0, arrival - 3); first < arrival && first + 3 < samples.length; first++) {
+      let short = true;
+
+      for (let index = first + 1; index <= first + 3; index++) {
+        const span = shiftRecordingTime(samples[index].time, -samples[index - 1].time);
+
+        if (span <= 0 || span > maximumDropoutMs) short = false;
+      }
+
+      if (short && contained(samples[first].time, samples[first + 3].time, sections)) possible++;
+    }
+
+    return possible;
+  };
+
+  for (let index = 1; index < samples.length; index++) {
+    const left = samples[index - 1], right = samples[index];
+
+    // The strict path marks a break even for rejected or unknown paired
+    // dropout evidence. A cut through the gap cannot retain that displacement.
+    if (!right.evidence?.discontinuityBefore) continue;
+    const span = shiftRecordingTime(right.time, -left.time);
+
+    if (span <= 0 || span > maximumDropoutMs || !contained(left.time, right.time, after)) continue;
+    const remaining = neighborhoods(index, after);
+
+    // The edit only removes active support. A strict-only counter cannot gain
+    // an estimate if no neighborhood remains, even if it lost possible ones.
+    if ((enhanced || remaining > 0) && neighborhoods(index, before) !== remaining) throw new RangeError(missing);
+  }
 }
 
 /** Bind the retained strict fallback to its generated public GNSS recording.

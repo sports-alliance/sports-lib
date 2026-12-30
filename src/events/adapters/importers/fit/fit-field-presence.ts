@@ -239,7 +239,8 @@ export function fitFieldPresence(
         definition.ordinals = ordinals;
       }
 
-      for (const field of definition.fields) {
+      for (let index = 0; index < definition.fields.length; index++) {
+        const field = definition.fields[index];
         const duplicate = definition.duplicateNames?.has(field.name);
 
         if (!field.supplemental && !duplicate && record[field.name] !== undefined) continue;
@@ -265,7 +266,8 @@ export function fitFieldPresence(
         if (sentinel && record[field.name] === undefined) (invalid ??= []).push(field.name);
       }
 
-      for (const field of definition.developerFields) {
+      for (let index = 0; index < definition.developerFields.length; index++) {
+        const field = definition.developerFields[index];
         const developer = developers.get(field.index * 256 + field.number);
 
         if (!developer || !field.width || widths[developer.type] !== field.width) continue;

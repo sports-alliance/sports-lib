@@ -407,12 +407,27 @@ export class TCXActivityReader {
 
       const endPosition = shiftRecordingTime(startFraction, elapsedMs);
       const endDate = new Date(+startDate + Math.floor(endPosition));
-      const lap = new Lap(startDate, endDate, lapIndex + 1, LapTypes.AutoLap);
       const endOffset = shiftRecordingTime(endPosition, -(+endDate - +startDate));
 
+      // Preserve the local source boundary for the next lap's overlap test.
       previousEnd = { timestamp: +endDate, fraction: endOffset };
+      let lap: Lap;
 
-      if (startFraction !== 0 || endOffset !== 0) setRowRecordingBounds(lap, startFraction, endOffset);
+      if (startFraction !== 0 || endOffset !== 0) {
+        // A fraction can round up when joined to the activity-relative clock.
+        // Reconcile just that carry, preserving explicit ownership even when
+        // the represented row endpoint is now a whole millisecond.
+        const base = +(lapArray[0]?.startDate ?? startDate);
+        const start = +startDate - base + startFraction, end = +endDate - base + endOffset;
+        const carryStart = startFraction > 0 && startFraction < 1 && Math.floor(start) === +startDate - base + 1;
+        const carryEnd = endOffset > 0 && endOffset < 1 && Math.floor(end) === +endDate - base + 1;
+
+        lap = new Lap(carryStart ? new Date(+startDate + 1) : startDate, carryEnd ? new Date(+endDate + 1) : endDate, lapIndex + 1, LapTypes.AutoLap);
+
+        if (carryStart || carryEnd) setRowRecordingBounds(lap, carryStart ? 0 : startFraction,
+          carryEnd ? 0 : endOffset, { base, originFractionMs: 0, bounds: { start, end } });
+        else setRowRecordingBounds(lap, startFraction, endOffset);
+      } else lap = new Lap(startDate, endDate, lapIndex + 1, LapTypes.AutoLap);
 
       addGeneratedStat(lap, new DataElapsedTime(elapsedTime));
 

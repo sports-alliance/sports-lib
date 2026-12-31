@@ -1,4 +1,5 @@
 import type { ActivityInterface } from '../../../../activities/activity.interface';
+import { isGeneratedActivityStream } from '../../../../activities/activity-calculation-state';
 import type { ActivityTypes } from '../../../../activities/activity.types';
 import { activeRecordingSegments } from '../../../../activities/active-recording-timeline';
 import { recordingRowBounds, recordingTimeline, type ActivityRecordingTimeline } from '../../../../activities/activity-recording-timeline';
@@ -8,6 +9,8 @@ import { serializeDiveSourceRecords, type DiveSourceRecordsJSONInterface } from 
 import type { CreatorJSONInterface } from '../../../../creators/creator.json.interface';
 import type { DataJSONInterface } from '../../../../data/data.json.interface';
 import type { DataPositionInterface } from '../../../../data/data.position.interface';
+import { DataGrade } from '../../../../data/data.grade';
+import { DataGradeSmooth } from '../../../../data/data.grade-smooth';
 import { DataLatitudeDegrees } from '../../../../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import type { TimingValidity } from '../../../../duration/timing-validity';
@@ -16,9 +19,11 @@ import type { LapTypes } from '../../../../laps/lap.types';
 import type { NativeTimingEvidence } from '../../../../streams/native-stream';
 import type { RecordingWindow } from '../../../../streams/recording-transform';
 import type { StreamIntervalSupport } from '../../../../streams/stream';
+import { sameGrid } from '../../../../streams/stream-internal';
 import type { StreamInterface } from '../../../../streams/stream.interface';
 import { displayGrid, isInternalStream, isNativeStream, isRawIBI, recordedGrid, unfilledGrid } from '../../../../streams/stream-views';
 import type { SwimLengthJSONInterface } from '../../../../swim-lengths/swim-length.json.interface';
+import { hasGeneratedGradeClock } from '../../../utilities/generated-grade-timing';
 import { isNumber } from '../../../utilities/helpers';
 
 type ReadonlyMetadata<T> = T extends object ? { readonly [K in keyof T]: ReadonlyMetadata<T[K]> } : T;
@@ -44,7 +49,8 @@ export interface FITChartStream {
   readonly sparsePoints?: readonly Readonly<{ timeMs: number; value: number }>[];
   /** Independent elapsed beat-ending timestamps in milliseconds, aligned with IBI data. */
   readonly beatTimesMs?: readonly number[];
-  /** Existing compatibility interval weights, separate from display positions. */
+  /** Existing compatibility interval weights, separate from display positions.
+   * Generated Grade and Grade Smooth may share the same frozen durations array within a leg. */
   readonly intervalSupport?: ReadonlyMetadata<StreamIntervalSupport>;
   /** Source clock and discontinuities, without observation-level supplemental data. */
   readonly timing?: ReadonlyMetadata<Pick<NativeTimingEvidence, 'sourceId' | 'sensorId' | 'timestampPrecisionMs' |
@@ -205,9 +211,42 @@ function createMap(startDate: number, time: FITChartGrid, latitude: FITChartGrid
   });
 }
 
+function sameGradeClock(raw: StreamInterface, smooth: StreamInterface, bounds: RecordingWindow): boolean {
+  if (!isInternalStream(raw) || !isInternalStream(smooth) || raw.getRecordingRevision() !== 0 || smooth.getRecordingRevision() !== 0 ||
+    !raw.hasNativeObservations() || !smooth.hasNativeObservations() || raw.getNativeSampling() !== smooth.getNativeSampling()) return false;
+  const a = raw.getNativeTimingEvidence(), b = smooth.getNativeTimingEvidence();
+
+  if (!hasGeneratedGradeClock(a, bounds) || !hasGeneratedGradeClock(b, bounds)) return false;
+  const left = a.discontinuities, right = b.discontinuities;
+
+  if (!left || !right) return left === right;
+
+  return left.length === right.length && left.every((gap, index) => Object.is(gap.start, right[index].start));
+}
+
+/** Only combine detached arrays from the same unedited generated pair. Native recordings keep their own weights. */
+function chartStreams(activity: ActivityInterface, bounds: RecordingWindow): readonly FITChartStream[] {
+  const sources = activity.getAllStreams(), streams = sources.map(chartStream);
+  const raw = streams.findIndex(stream => stream.type === DataGrade.type);
+  const smooth = streams.findIndex(stream => stream.type === DataGradeSmooth.type);
+  const a = streams[raw]?.intervalSupport, b = streams[smooth]?.intervalSupport;
+
+  if (a && b && a.direction === 'starting' && b.direction === a.direction &&
+    a.durations.length === streams[raw].data.length && b.durations.length === streams[smooth].data.length &&
+    isGeneratedActivityStream(activity, DataGrade.type) && isGeneratedActivityStream(activity, DataGradeSmooth.type) &&
+    sameGradeClock(sources[raw], sources[smooth], bounds) &&
+    a.durations === sources[raw].getIntervalSupport?.()?.durations && b.durations === sources[smooth].getIntervalSupport?.()?.durations &&
+    sameGrid(a.durations, b.durations)) {
+    streams[smooth] = Object.freeze({ ...streams[smooth], intervalSupport: Object.freeze({ ...b, durations: a.durations }) });
+  }
+
+  return Object.freeze(streams);
+}
+
 function chartLeg(activity: ActivityInterface): FITChartLeg {
   const startDate = +activity.startDate, endDate = +activity.endDate;
-  const streams = Object.freeze(activity.getAllStreams().map(chartStream));
+  const timeline = Object.freeze(recordingTimeline(activity));
+  const streams = chartStreams(activity, timeline);
   const time = freezeGrid(activity.generateTimeStream().getData());
   const coordinates = [DataLatitudeDegrees.type, DataLongitudeDegrees.type];
   const latitude = streams.find(stream => stream.type === coordinates[0]);
@@ -216,7 +255,7 @@ function chartLeg(activity: ActivityInterface): FITChartLeg {
 
   return Object.freeze({
     startDate, endDate,
-    timeline: Object.freeze(recordingTimeline(activity)),
+    timeline,
     type: activity.type,
     creator: freezeMetadata(activity.creator.toJSON()),
     streams, time, duration: time,

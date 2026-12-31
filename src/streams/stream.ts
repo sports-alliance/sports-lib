@@ -25,7 +25,7 @@ import { reconcileCounterResets } from './counter-rebase';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
 import { sampleBuckets, samplingRequest } from './stream-sampling';
-import { compatibilityCell, copyGrid, nativeProjectionLength, matchesProjectedIntervalSupport, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
+import { chartGradePair, compatibilityCell, copyGrid, nativeProjectionLength, matchesProjectedIntervalSupport, projectIntervalSupport, sameGrid, streamRead, StreamReadKind, validateIntervalSupport } from './stream-internal';
 import type { ImportedFillTimesJSON } from '../events/utilities/imported-sensor-fill-times';
 import type { ActivityCalculationEvidence, ConfirmedPaceExclusion } from '../activities/activity-calculation-evidence';
 import type { AppliedRecordingWindow } from '../activities/activity-recording-timeline';
@@ -113,6 +113,26 @@ export class Stream implements StreamInterface {
     if (intervalSupport) stream.intervalSupport = validateIntervalSupport(result.getOriginalGrid(), intervalSupport);
 
     return result;
+  }
+
+  static {
+    chartGradePair.create = (rawType, smoothType, raw, smooth, timing, length, end) => {
+      const first = Stream.fromImportedSamples(rawType, raw, timing, length, undefined, undefined, end,
+        projectIntervalSupport(raw, length, end));
+
+      const weights = projectIntervalSupport(smooth, length, end);
+      const second = new Stream(smoothType);
+      second.native = new NativeObservations(smooth, timing, undefined, smoothType, { raw, source: first.native! });
+      second.importedGridLength = length;
+      second.importedProjectionEnd = end;
+
+      // Keep editable streams independent even when their grid weights match.
+      if (weights) second.intervalSupport = validateIntervalSupport(second.getOriginalGrid(), weights);
+
+      return [first, second];
+    };
+
+    Object.freeze(chartGradePair);
   }
 
   /** The historical dense pool grid must be reproducible from the original length evidence. */

@@ -273,6 +273,7 @@ import { activitySummaryStats, competingRateRecordings, normalizeStrokeRateStats
 import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, needsAltitudeProfile, type StreamSummaryPolicyContext } from './stream-summary-policies';
 import { altitudeSummaryWithin, nativeAltitudeProfile, type NativeAltitudeProfile } from './native-altitude';
 
+import type { GeneratedGradeTiming } from './generated-grade-timing';
 import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, terrainGradeEnabled } from './native-terrain';
 import { awaitsUnitConversion, createActivityUnitStreams, isDetachedSparseAdjustedPaceConversion } from './activity-unit-streams';
 import { nativeRunningPaceCandidate, nativeRunningPaceThreshold } from './native-running-pace-score';
@@ -397,7 +398,7 @@ export class ActivityUtilities {
     summarizeEvent = (event, activities, inspection) => ActivityUtilities.summarizeActivities(activities ?? event.getActivities(), event, inspection);
     inspectScore = (activity, prepared) => ActivityUtilities.inspectTrainingStressScore(activity, prepared);
     prepareChartStreams = activity => ActivityUtilities.withActivityGeneration(activity, () => {
-      ActivityUtilities.prepareStreamsForActivityCalculation(activity);
+      ActivityUtilities.prepareStreamsForActivityCalculation(activity, true);
     });
   }
 
@@ -1012,7 +1013,7 @@ export class ActivityUtilities {
     finishActivityCalculation(activity, timerSupport);
   }
 
-  private static prepareStreamsForActivityCalculation(activity: ActivityInterface) {
+  private static prepareStreamsForActivityCalculation(activity: ActivityInterface, chartOnly = false) {
     if (!isEditingRecalculation(activity) || hasPendingRecordingChange(activity, DataPower.type) || hasPendingRecordingChange(activity, DataTimerTime.type)) this.invalidateCalculatedPower(activity);
     const geographicPolicy = prepareGeographicCalculation(activity);
 
@@ -1028,7 +1029,7 @@ export class ActivityUtilities {
     const generatedSmoothAltitude = isGeneratedActivityStream(activity, DataAltitudeSmooth.type) ||
       !hadSmoothAltitude && hasAltitude && !!activity.parseOptions?.streams?.smooth?.altitudeSmooth;
 
-    const generatedMovement = this.generateMissingStreamsInternal(activity, needDistance, geographicPolicy, needAltitude && generatedSmoothAltitude);
+    const generatedMovement = this.generateMissingStreamsInternal(activity, needDistance, geographicPolicy, needAltitude && generatedSmoothAltitude, chartOnly);
 
     this.fixAbnormalStreamData(activity);
 
@@ -1279,10 +1280,10 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false, geographicPolicy = prepareGeographicCalculation(activity),
-    captureAltitudeSections = false): NativeStreamGeneration {
+    captureAltitudeSections = false, chartOnly = false): NativeStreamGeneration {
     const pendingUnits = pendingUnitConversions(activity);
     // Compute missing streams and share the selected displacement calculation.
-    const movement = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy, captureAltitudeSections);
+    const movement = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy, captureAltitudeSections, chartOnly);
 
     // Always include derived base streams (like Pace), but conditionally include unit variants
     const includeUnitVariants = !activity.parseOptions || activity.parseOptions.generateUnitStreams;
@@ -2764,7 +2765,7 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false, geographicPolicy: GeographicSmoothing = prepareGeographicCalculation(activity),
-    captureAltitudeSections = false): NativeStreamGeneration {
+    captureAltitudeSections = false, chartOnly = false): NativeStreamGeneration {
     const gradeEnabled = terrainGradeEnabled(activity), hasGrade = activity.hasStreamData(DataGrade.type);
     const suppliedGrade = hasGrade && !isGeneratedActivityStream(activity, DataGrade.type);
     const generatedSmoothGrade = isGeneratedActivityStream(activity, DataGradeSmooth.type);
@@ -2875,6 +2876,7 @@ export class ActivityUtilities {
     // Reassess attached generated grade on the actual movement path. An
     // empty result is conclusive when those original terrain inputs survived.
     let reassessedGrade = false, producedSmoothGrade = false;
+    let generatedTiming: GeneratedGradeTiming | undefined;
     let requalifiedTypes = movement.requalifiedTypes?.slice();
 
     if (gradeRequested && this.canGenerateDerivedStream(activity, DataGrade.type)) {
@@ -2886,7 +2888,9 @@ export class ActivityUtilities {
       if (terrain) {
         const refreshedTerrain = terrain.legacyDistance && movement.requalifiedTypes?.includes(DataDistance.type) ? { ...terrain, legacyDistance: undefined } : terrain;
         const distance = refreshedTerrain.legacyDistance ? null : movement.distance ?? nativeDistanceRecording(activity);
-        const grades = nativeGradeFromDistance(activity, refreshedTerrain, distance, smoothGrade);
+
+        const grades = nativeGradeFromDistance(activity, refreshedTerrain, distance, smoothGrade, chartOnly,
+          chartOnly ? timing => { generatedTiming = timing; } : undefined);
 
         if (refreshTerrain) for (const grade of grades) if (isGeneratedActivityStream(activity, grade.type)) activity.removeStream(grade.type);
         activity.addStreams(grades);
@@ -2933,7 +2937,7 @@ export class ActivityUtilities {
         !priorInputs?.includes(speed) || !priorInputs?.includes(grade));
 
       if (!retainedAdjustment || refresh) {
-        const candidate = hasNativeRecording(speed) || hasNativeRecording(grade) ? nativeAdjustedSpeedFromGrade(activity, speed, grade) : undefined;
+        const candidate = hasNativeRecording(speed) || hasNativeRecording(grade) ? nativeAdjustedSpeedFromGrade(activity, speed, grade, generatedTiming) : undefined;
         const adjusted = candidate?.stream ?? adjustedSpeedFromGrade(speed, grade);
 
         adjustmentPreparation = candidate?.preparation;

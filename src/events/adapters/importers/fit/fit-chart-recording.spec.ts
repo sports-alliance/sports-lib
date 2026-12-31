@@ -1,5 +1,5 @@
 import { FitBaseType as B, FitEncoder, type FitEncoderField } from 'fit-file-parser/encoder';
-import { ActivityParsingOptions, ActivityTypes, ActivityUtilities, DataAltitude, DataGradeAdjustedPace,
+import { ActivityParsingOptions, ActivityTypes, ActivityUtilities, DataAltitude, DataGrade, DataGradeSmooth, DataGradeAdjustedPace,
   DataGradeAdjustedSpeed, DataHeartRate, DataIBI, DataLatitudeDegrees, DataLongitudeDegrees, DataPower, DataSpeed, DataDistance, DataSpeedKilometersPerHour, SportsLib,
   Stream, type ActivityInterface, type FITChartLeg } from '../../../../index';
 import { Activity } from '../../../../activities/activity';
@@ -9,6 +9,7 @@ import { activeRecordingSegments } from '../../../../activities/active-recording
 import { recordingRowBounds, setRecordingTimeline } from '../../../../activities/activity-recording-timeline';
 import { serializeDiveSourceRecords } from '../../../../activities/dive-source-records';
 import { isInternalStream, isNativeStream, isRawIBI, recordedGrid } from '../../../../streams/stream-views';
+import type { NativeTimingEvidence } from '../../../../streams/native-stream';
 import { IBIStream } from '../../../../streams/ibi-stream';
 import { createFITChartRecording } from './fit-chart-recording';
 import { prepareImportedChartStreams } from '../../../utilities/activity.utilities';
@@ -250,6 +251,109 @@ it('prepares corrected speed, unit parents and configured smoothing like the ord
 it('keeps selected terrain and unit streams on the ordinary FIT path', async () => {
   await compare(terrainFile(), options([DataGradeAdjustedSpeed.type, DataGradeAdjustedPace.type]));
 });
+
+it('shares only frozen grade durations in a FIT chart and keeps the ordinary importer independent', async () => {
+  const { recording, ordinary } = await compare(terrainFile(), options([DataGrade.type, DataGradeSmooth.type, DataGradeAdjustedSpeed.type]));
+  const leg = recording.legs[0];
+  const raw = chart(leg, DataGrade.type), smooth = chart(leg, DataGradeSmooth.type);
+  const weights = raw.intervalSupport?.durations;
+  expect(weights).toContain(2);
+  expect(weights).toContain(null);
+  expect(smooth.intervalSupport?.durations).toBe(weights);
+  expect(smooth.intervalSupport).not.toBe(raw.intervalSupport);
+  expect(smooth.data).not.toBe(raw.data);
+  expect(smooth.timing).not.toBe(raw.timing);
+  expect(Object.isFrozen(smooth.intervalSupport)).toBe(true);
+  expect(Object.isFrozen(weights)).toBe(true);
+  expect(Reflect.set(weights!, 0, 100)).toBe(false);
+
+  const activity = ordinary.getActivities()[0];
+  const first = activity.getStream(raw.type), second = activity.getStream(smooth.type);
+  expect(first.getIntervalSupport?.()?.durations).not.toBe(second.getIntervalSupport?.()?.durations);
+  expect(chart(leg, DataGradeAdjustedSpeed.type).data[7]).toBe(0);
+});
+
+function preparedGrades() {
+  const activity = new Activity(new Date(0), new Date(4000), ActivityTypes.Running, new Creator('Synthetic'), options());
+  const distance = [0, 1, 2, 3, 4].map(second => ({ time: second * 1000, value: second * 10 }));
+  activity.addStreams([Stream.fromSamples(DataDistance.type, distance),
+    Stream.fromSamples(DataAltitude.type, distance.map(({ time }, i) => ({ time, value: 100 + i * i })))]);
+  prepareImportedChartStreams(activity);
+  const raw = activity.getStream(DataGrade.type), smooth = activity.getStream(DataGradeSmooth.type);
+
+  if (!isInternalStream(raw) || !isInternalStream(smooth)) throw new Error('Expected native grades');
+  expect(raw.getNativeSampling()).toBe(smooth.getNativeSampling());
+  expect(raw.getIntervalSupport()?.durations).toStrictEqual([1, 1, 1, 1, null]);
+  expect(smooth.getIntervalSupport()).toStrictEqual(raw.getIntervalSupport());
+
+  return { activity, raw, smooth };
+}
+
+function expectSeparateWeights(activity: Activity) {
+  const leg = createFITChartRecording([activity]).legs[0];
+  const first = chart(leg, DataGrade.type).intervalSupport, second = chart(leg, DataGradeSmooth.type).intervalSupport;
+  expect(first).toStrictEqual(activity.getStream(DataGrade.type).getIntervalSupport?.());
+  expect(second).toStrictEqual(activity.getStream(DataGradeSmooth.type).getIntervalSupport?.());
+  expect(first?.durations).not.toBe(second?.durations);
+}
+
+it('keeps weights local to one generated pair and preserves an existing chart across subsequent edits', () => {
+  const { activity, raw, smooth } = preparedGrades();
+  const [first, second] = createFITChartRecording([activity, preparedGrades().activity]).legs;
+  const weights = chart(first, raw.type).intervalSupport!.durations;
+  expect(chart(first, smooth.type).intervalSupport?.durations).toBe(weights);
+  expect(chart(second, raw.type).intervalSupport?.durations).not.toBe(weights);
+  expect(raw.getIntervalSupport()?.durations).not.toBe(smooth.getIntervalSupport()?.durations);
+
+  const supplied = new Activity(new Date(0), new Date(4000), ActivityTypes.Running, new Creator('Synthetic'), options());
+  supplied.addStreams([raw.clone(), smooth.clone()]);
+  expectSeparateWeights(supplied);
+  const snapshot = structuredClone(first.streams);
+  raw.updateSample(raw.getSamples()[0].id, 42);
+  expect(first.streams).toStrictEqual(snapshot);
+});
+
+it.each([
+  { sensorId: 'other' }, { nominalFrequencyHz: 1 }, { omittedMeasurements: [] }, { inheritedTimerStopsMs: [1000] },
+  { activityBounds: { start: 0, end: 3999.875 } }, { discontinuities: [{ start: 2000, end: 2000 }] }
+] satisfies NativeTimingEvidence[])('keeps grade weights separate with competing clock evidence %p', evidence => {
+  const { activity, smooth } = preparedGrades();
+  jest.spyOn(smooth, 'getNativeTimingEvidence').mockReturnValue({ ...smooth.getNativeTimingEvidence(), ...evidence });
+  expectSeparateWeights(activity);
+});
+
+it.each(['revision', 'sampling identity', 'direction', 'duration', 'length', 'hole', 'signed zero', 'mutable'])(
+  'keeps grade weights separate for a difference in %s', reason => {
+    const { activity, raw, smooth } = preparedGrades();
+    const first = raw.getIntervalSupport()!, second = smooth.getIntervalSupport()!;
+    const left = first.durations.slice(), right = second.durations.slice();
+
+    if (reason === 'revision') jest.spyOn(smooth, 'getRecordingRevision').mockReturnValue(1);
+
+    if (reason === 'sampling identity') jest.spyOn(smooth, 'getNativeSampling').mockReturnValue({ ...raw.getNativeSampling() });
+
+    if (reason === 'duration') right[0] = 1.125;
+
+    if (reason === 'length') right.pop();
+
+    if (reason === 'hole') {
+      delete left[0];
+      Reflect.set(right, 0, undefined);
+    }
+
+    if (reason === 'signed zero') {
+      left[0] = -0;
+      right[0] = 0;
+    }
+
+    Object.freeze(left);
+
+    if (reason !== 'mutable') Object.freeze(right);
+    jest.spyOn(raw, 'getIntervalSupport').mockReturnValue({ ...first, durations: left });
+    jest.spyOn(smooth, 'getIntervalSupport').mockReturnValue({ direction: reason === 'direction' ? 'ending' : 'starting', durations: right });
+    expectSeparateWeights(activity);
+  }
+);
 
 it('prepares sparse adjusted-speed displays, including zero and derived Infinity pace, without original occupancy', () => {
   const selected = options([DataGradeAdjustedSpeed.type, DataGradeAdjustedPace.type]);

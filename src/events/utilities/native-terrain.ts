@@ -14,10 +14,11 @@ import type { NativeRecordingBreak, NativeSample } from '../../streams/native-st
 import { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { calculatedMeasurementInterval, explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
-import { isNativeStream, projectIntervalSupport } from '../../streams/stream-internal';
+import { chartGradePair, isNativeStream, projectIntervalSupport } from '../../streams/stream-internal';
 import { smoothTerrainAltitude, visitTerrainGrade } from './distance-intervals';
 import { nativeTerrainDistanceRecording } from './native-movement';
 import { CompensatedSum } from './compensated-sum';
+import { prepareGeneratedGrade, type GeneratedGradeTiming } from './generated-grade-timing';
 import { elapsedSecondPosition, inRecordingGapInterior, mergeRecordingWindows, recordingGapInteriors } from './native-measurement-support';
 import { continuousMovement, cumulativeSteps, movementEndpoints, type MovementStep, type NativeDistanceRecording } from './native-movement-intervals';
 import { nativeMovementRecording, sourceExtents, withinSource, type NativeMovementStream } from './native-movement-clock';
@@ -251,7 +252,8 @@ export function terrainRegenerationPlan(activity: ActivityInterface, streams: re
 /** Paired terrain is a calculation view on the original clock. Its values
  * own only the interval ending at the next selected observation. */
 export function nativeGradeFromDistance(activity: ActivityInterface, altitude: TerrainInputs,
-  nativeDistance: NativeDistanceRecording | null, smoothGrade: boolean): Stream[] {
+  nativeDistance: NativeDistanceRecording | null, smoothGrade: boolean, chartOnly = false,
+  provide?: (timing: GeneratedGradeTiming) => void): Stream[] {
   const bounds = recordingTimeline(activity), active = activeRecordingSegments(activity);
 
   const distance = altitude.legacyDistance ? { ...cumulativeSteps(altitude.legacyDistance, active), bounds, geographic: false } :
@@ -261,8 +263,19 @@ export function nativeGradeFromDistance(activity: ActivityInterface, altitude: T
   const length = compatibilityGridLength(activity.startDate, activity.endDate);
   const projectionEnd = Math.max(distance.bounds.end + 1, +activity.endDate - +activity.startDate + 1);
 
-  const create = (type: string, samples: NativeSample[]) => Stream.fromImportedSamples(type, samples,
-    { activityBounds: distance.bounds, discontinuities: discontinuities.length ? discontinuities : undefined },
+  const timing = { activityBounds: distance.bounds, discontinuities: discontinuities.length ? discontinuities : undefined };
+
+  if (chartOnly && smoothGrade && !altitude.legacyDistance && raw.length && chartGradePair.create) {
+    const pair = chartGradePair.create(DataGrade.type, DataGradeSmooth.type, raw, smooth, timing, length, projectionEnd);
+
+    if (provide && pair[0].getNativeSampling() === pair[1].getNativeSampling()) {
+      provide(prepareGeneratedGrade(activity, pair[1], smooth.length, bounds, active));
+    }
+
+    return pair;
+  }
+
+  const create = (type: string, samples: NativeSample[]) => Stream.fromImportedSamples(type, samples, timing,
     length, undefined, undefined, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
 
   const streams = [create(DataGrade.type, raw)];

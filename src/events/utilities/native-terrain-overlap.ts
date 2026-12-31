@@ -13,6 +13,7 @@ import { Stream } from '../../streams/stream';
 import { compatibilityCell, projectIntervalSupport } from '../../streams/stream-internal';
 import { calculatedMeasurementInterval } from '../../streams/recording-clock';
 import { hasNativeRecording, isInternalStream, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
+import type { GeneratedGradeTiming } from './generated-grade-timing';
 import { GradeCalculator } from './grade-calculator/grade-calculator';
 import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, ordinaryDurationOwners } from './native-measurement-support';
 import { pointIntervalBounds } from './native-point-timing';
@@ -141,13 +142,14 @@ export function reuseNativeAdjustmentTiming(preparation: NativeAdjustmentPrepara
 
 /** Grade-adjusted display speed uses the existing speed estimator, distinct
  * from graded running cost in training stress. Every native piece has support. */
-export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed: StreamInterface, grade: StreamInterface) {
+export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed: StreamInterface, grade: StreamInterface, generatedTiming?: GeneratedGradeTiming) {
   const active = activeRecordingSegments(activity);
 
   const prepare = (stream: StreamInterface, type: string) => {
     const native = stream.type === type && isInternalStream(stream) && stream.hasNativeObservations() ? stream : undefined;
     const revision = native?.getRecordingRevision();
-    const timing = streamMeasurementTiming(activity, stream, active);
+    const reusable = generatedTiming && native && type === DataGradeSmooth.type ? generatedTiming(activity, native, active) : undefined;
+    const timing = reusable ?? streamMeasurementTiming(activity, stream, active);
     const prepared: NativeAdjustmentInput | undefined = native && revision !== undefined ? { stream: native, revision, timing } : undefined;
 
     return { timing, prepared };

@@ -1,6 +1,15 @@
-import type { NativeSample, SampleValidity } from './native-stream';
+import type { NativeSample, NativeTimingEvidence, SampleValidity } from './native-stream';
 import type { Stream, StreamIntervalSupport } from './stream';
 import type { NativeStreamInterface, StreamInterface } from './stream.interface';
+
+// Stream installs this factory once to keep native construction private to the
+// package without adding a method to the public class.
+interface ChartGradePairFactory {
+  create?: (rawType: string, smoothType: string, raw: readonly NativeSample[], smooth: readonly NativeSample[],
+    timing: NativeTimingEvidence, length: number, projectionEnd: number) => [Stream, Stream];
+}
+
+export const chartGradePair: ChartGradePairFactory = {};
 
 // A package-internal capability shared by the two public module formats. The
 // operation is used only by read-only calculations; it is not exported at the root.

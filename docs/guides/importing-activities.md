@@ -1605,6 +1605,10 @@ add sensor observations, distance or measurement duration. The leg's located tim
 discontinuities remain available to stop a line at pauses and recording breaks. Numeric values and positions should be
 read independently of any saved summary.
 
+Within one leg, generated `Grade` and `Grade Smooth` charts can share a frozen `intervalSupport.durations` array
+when their clocks and weights match. Each stream keeps its own values and support object. Use the stream type
+to identify the metric, since the duration array can belong to both charts.
+
 `map.getPositions()` produces frozen coordinate pairs aligned with the GPS clock. `map.getValidPositions()` omits
 empty pairs. Both accept optional UTC millisecond bounds for lap ranges, matching the ordinary activity's inclusive
 two-sided and strict one-sided reads. Each range can be read repeatedly without mutating the recording.

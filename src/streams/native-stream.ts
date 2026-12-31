@@ -434,7 +434,7 @@ interface SampleOverride {
 }
 
 /** Only an owned, unclipped interval with no other provenance can be shared. */
-function plainInterval(evidence?: SampleEvidence): SampleEvidence['interval'] {
+export function plainInterval(evidence?: SampleEvidence): SampleEvidence['interval'] {
   if (!evidence?.interval || evidence.interval.support !== undefined || evidence.coordinateQuality !== undefined) return undefined;
 
   return Object.keys(evidence).every(key => key === 'interval' || key === 'coordinateQuality') ? evidence.interval : undefined;
@@ -609,6 +609,25 @@ function validateSegmentOwnership(segments: ReadonlyMap<string | number, { start
   throw new RangeError('Invalid native recording segment ownership');
 }
 
+/** The first recording has already validated each ID, timestamp and interval.
+ * Reuse that metadata only for the corresponding calculated measurement. */
+function pairedGradeValues(raw: readonly NativeSample[], smooth: readonly NativeSampleInput[]): number[] | undefined {
+  if (!raw.length || raw.length !== smooth.length) return;
+  const values = new Array<number>(smooth.length);
+
+  for (let index = 0; index < smooth.length; index++) {
+    const source = raw[index], sample = smooth[index], value = sample.value;
+
+    if (!Object.is(source.id, sample.id) || !Object.is(source.time, sample.time) ||
+      source.origin !== 'calculated' || sample.origin !== 'calculated' || source.validity !== 'valid' || sample.validity !== 'valid' ||
+      source.evidence !== sample.evidence || plainInterval(source.evidence)?.direction !== 'starting' ||
+      value === null || !Number.isFinite(value)) return;
+    values[index] = value;
+  }
+
+  return values;
+}
+
 /** Internal compact native storage. Timestamps are implicit when exactly reconstructible;
  * per-observation metadata is allocated only for observations which differ from the defaults.
  */
@@ -624,7 +643,8 @@ export class NativeObservations {
   private readonly scalarEvidence?: ScalarSampleEvidence;
   private readonly validityOverrides?: Uint8Array;
 
-  constructor(samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence, columns?: NativeObservationColumns, recordingType?: string) {
+  constructor(samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence, columns?: NativeObservationColumns, recordingType?: string,
+    pair?: { raw: readonly NativeSample[]; source: NativeObservations }) {
     this.timing = protectTiming(timing);
     const segments = this.timing?.recordingSegments && new Map(this.timing.recordingSegments.map(segment => [segment.id, segment]));
 
@@ -684,6 +704,22 @@ export class NativeObservations {
       this.validityOverrides = validityOverrides;
 
       return;
+    }
+
+    if (pair) {
+      const values = pairedGradeValues(pair.raw, samples);
+
+      if (values) {
+        this.values = values;
+        this.sampling = pair.source.sampling;
+        this.timestamps = pair.source.timestamps;
+        this.defaultOverride = pair.source.defaultOverride;
+        this.overrides = pair.source.overrides;
+        this.hasInvalid = false;
+        this.hasCalculated = true;
+
+        return;
+      }
     }
 
     const count = samples.length;

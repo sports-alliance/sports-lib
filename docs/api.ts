@@ -80,6 +80,8 @@
  * @category Import and export
  */
 export { SportsLib } from '../src/index';
+
+export type { FITChartRecording, FITChartLeg, FITChartStream, FITChartGrid, FITChartDisplayPosition, FITChartMap, FITChartLap } from '../src/index';
 /**
  * Suunto SML imports load the XML parser when getFromXML is called; failures reject its promise.
  * JSON imports and ordinary package imports do not load the XML parser.

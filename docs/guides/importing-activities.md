@@ -1560,6 +1560,60 @@ previous lap; its earliest point supplies the start instead. `TotalTimeSeconds` 
 tracks do not create moving-time intervals across their gaps. Reparse original files to apply these corrections to
 saved activities, then refresh derived summaries. Canonical metric names, units and JSON schemas are unchanged.
 
+### Read-only FIT charts and maps
+
+Use `SportsLib.readFitChartData` when opening original FIT bytes alongside an independently loaded saved summary.
+The reader prepares the ordinary FIT importer's selected chart streams, including their smoothing, generated metrics
+and display fills, without generating activity, lap or event summaries. The returned `FITChartRecording` has
+chronologically ordered, deeply immutable legs and contains no saved activity identity or editable native recording.
+
+```ts
+import { ActivityParsingOptions, SportsLib } from '@sports-alliance/sports-lib';
+
+const charts = await SportsLib.readFitChartData(fitArrayBuffer, new ActivityParsingOptions({
+  streams: { includeTypes: ['Heart Rate', 'Altitude', 'Latitude', 'Longitude'] },
+  generateUnitStreams: false,
+  deviceInfoMode: 'changes'
+}));
+
+for (const leg of charts.legs) {
+  const heartRate = leg.streams.find(stream => stream.type === 'Heart Rate');
+  const route = leg.map?.getValidPositions();
+  // Use leg.time, heartRate?.data, and heartRate?.displayOnlyPositions to draw the chart.
+  // Use leg.map?.time and leg.map?.getPositions() for indexed map reads.
+}
+```
+
+The options and defaults follow [activity stream filtering](parsing-options.md#activity-stream-filtering). An omitted
+or empty `includeTypes` returns all available streams. For a smaller result, explicitly list the required metrics,
+disable unit variants, and select `deviceInfoMode: 'changes'` to compact repeated device metadata. Select both latitude
+and longitude to request a map. The map is absent if either coordinate stream is unavailable; a missing coordinate pair
+occupies a null map position. Returned stream order matches the ordinary selected FIT import.
+
+Each leg supplies its UTC millisecond start/end dates, exact recording timeline, sport, device metadata, lap marker
+bounds, pool length records, timer and other events, active segments, file intensity zones and dive source records.
+Ordinary `time` and `duration` grids retain the selected stream occupancy in elapsed seconds; the GPS map has its
+own occupancy clock and IBI has an independent `beatTimesMs` array of elapsed millisecond beat endings.
+
+A stream's `data` contains the same compatibility values as the ordinary FIT import, including missing cells, zeroes,
+nonfinite values and prepared display values. `displayOnlyPositions` identifies populated cells without original
+stream occupancy. Each entry supplies the data index, elapsed milliseconds and its display kind (`fill`, `transform`,
+`boundary`, or `sparse`). Regular grid positions use the leg's Date origin. Sparse positions and `sparsePoints`
+use the exact recording clock, relative to `startDate + timeline.originFractionMs`, before one-second projection.
+Use these positions to draw existing values where the ordinary occupancy axis is empty. This does not
+add sensor observations, distance or measurement duration. The leg's located timer ranges and stream source
+discontinuities remain available to stop a line at pauses and recording breaks. Numeric values and positions should be
+read independently of any saved summary.
+
+`map.getPositions()` produces frozen coordinate pairs aligned with the GPS clock. `map.getValidPositions()` omits
+empty pairs. Both accept optional UTC millisecond bounds for lap ranges, matching the ordinary activity's inclusive
+two-sided and strict one-sided reads. Each range can be read repeatedly without mutating the recording.
+
+Malformed FIT data and unsupported requests follow the ordinary importer error semantics; completed FIT summaries
+with no records may produce empty chart legs. This API is designed for presentation alongside a saved summary.
+Use `SportsLib.importFromFit` for native observation access, calculating summaries, editing, transfer, persistence
+or complete-event export. Resolve saved activity identity independently, especially for multisport or recovered legs.
+
 ### Numeric FIT types without endian flags
 
 Sports Lib 23.2 requires FIT Parser `^6.2.3`. Supported numeric fields are decoded when a producer omits the endian

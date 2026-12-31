@@ -84,7 +84,7 @@ import { EmptyEventLibError } from '../../../../errors/empty-event-sports-libs.e
 import { DataStartEvent } from '../../../../data/data.start-event';
 import { DataStopEvent } from '../../../../data/data.stop-event';
 import { DataStopAllEvent } from '../../../../data/data.stop-all-event';
-import { ActivityUtilities } from '../../../utilities/activity.utilities';
+import { ActivityUtilities, prepareImportedChartStreams } from '../../../utilities/activity.utilities';
 import { DataTimerTime } from '../../../../data/data.timer-time';
 import { FileType } from '../../file-type.enum';
 import { RiderPosition } from '../../../../data/data.cycling-position';
@@ -134,6 +134,7 @@ import { recordedPoolHeartRate } from '../../../../streams/recorded-pool-heart-r
 import type { StreamSelection } from '../../../../streams/stream.selection';
 import type { EventImporterFIT, FITFileActivityEvent } from './fit-importer';
 import { getNumericValue, swapTimesIfRequired, getPositiveNumericValue, getPoolLengthMeters, getValidVO2MaxValue, TIMER_ELAPSED_ROUNDING_TOLERANCE_SECONDS } from './fit-summary';
+import { createFITChartRecording, type FITChartRecording } from './fit-chart-recording';
 
 // Threshold to detect that session.timestamp are not trustable (when exceeding 15% of session.total_elapsed_time)
 const INVALID_DATES_ELAPSED_TIME_RATIO_THRESHOLD = 1.15;
@@ -198,13 +199,56 @@ export class FITActivityReader {
     }
   }
 
-  static async getFromArrayBuffer(
+  static getFromArrayBuffer(
     importer: typeof EventImporterFIT,
     arrayBuffer: ArrayBuffer | Buffer<ArrayBuffer>,
     options: ActivityParsingOptions,
     name: string,
     streamSelection: StreamSelection | null
   ): Promise<EventInterface> {
+    return this.readRecording(importer, arrayBuffer, options, name, streamSelection, true, event => {
+      EventUtilities.generateStatsForAll(event);
+      event.getActivities().forEach(activity => {
+        pruneActivityStreamsBySelection(activity, streamSelection);
+        // Preparation may have read native projected grids. Leave cold views
+        // available on demand instead of retaining a second recording by default.
+
+        for (const stream of activity.getAllStreams()) {
+          if (isInternalStream(stream)) stream.releaseCachedViews();
+        }
+      });
+
+      return event;
+    });
+  }
+
+  static readChartData(
+    importer: typeof EventImporterFIT,
+    arrayBuffer: ArrayBuffer | Buffer<ArrayBuffer>,
+    options: ActivityParsingOptions,
+    streamSelection: StreamSelection | null
+  ): Promise<FITChartRecording> {
+    return this.readRecording(importer, arrayBuffer, options, 'New Event', streamSelection, false, event => {
+      const activities = event.getActivities();
+
+      for (const activity of activities) {
+        prepareImportedChartStreams(activity);
+        pruneActivityStreamsBySelection(activity, streamSelection);
+      }
+
+      return createFITChartRecording(activities);
+    });
+  }
+
+  private static async readRecording<T>(
+    importer: typeof EventImporterFIT,
+    arrayBuffer: ArrayBuffer | Buffer<ArrayBuffer>,
+    options: ActivityParsingOptions,
+    name: string,
+    streamSelection: StreamSelection | null,
+    includeCalibration: boolean,
+    finalize: (event: EventInterface) => T
+  ): Promise<T> {
     // @ts-ignore
     const { default: FitFileParser, getFitBaseTypeId } = await import('fit-file-parser');
     const { getMissingFinalSession } = await import('./fit-missing-session');
@@ -212,7 +256,7 @@ export class FITActivityReader {
     const { fitFieldPresence } = await import('./fit-field-presence');
     const { addFitRecordedStreams, fitInvalidFields, fitPauseEvidence, hasFitRecordedPower, hasFitRecordedHeartRate, fitRecordHasMappingValue } = await import('./fit-native-records');
 
-    return new Promise((resolve, reject) => {
+    return new Promise<T>((resolve, reject) => {
       const fitFileParser = new FitFileParser({
         force: true,
         speedUnit: 'm/s',
@@ -309,7 +353,8 @@ export class FITActivityReader {
         }));
         const sessionActivities: ActivityInterface[] = fitDataObject.sessions.map((session: any, index: number) =>
           this.getActivityFromSessionObject(importer, session, fitDataObject, options, index,
-            index === 0 ? corroboratedSessionElapsed : null));
+            index === 0 ? corroboratedSessionElapsed : null, includeCalibration));
+
         const sessionRecords = this.getSessionRecords(fitDataObject.records, sessionActivities);
 
         const invalidFields = fitInvalidFields(arrayBuffer, fitDataObject, fitFieldPresence, getFitBaseTypeId,
@@ -638,7 +683,7 @@ export class FITActivityReader {
           const recoveredFile = { ...fitDataObject, sessions: [...fitDataObject.sessions, missingFinalSession],
             activity_metrics: [], user_metrics: userMetrics.length === 1 ? userMetrics : [] };
 
-          const recovered = this.getActivityFromSessionObject(importer, missingFinalSession, recoveredFile, options, index);
+          const recovered = this.getActivityFromSessionObject(importer, missingFinalSession, recoveredFile, options, index, null, includeCalibration);
           // A normalization of earlier bounds may have changed ownership. Do not
           // append if the recovered window now overlaps any recorded leg.
           if (sessionActivities.every(activity => +activity.endDate <= +recovered.startDate)) {
@@ -734,19 +779,7 @@ export class FITActivityReader {
         // @todo check if the start and end date can derive from the file
         const event = new Event(name, activities[0].startDate, activities[activities.length - 1].endDate, FileType.FIT);
         activities.forEach(activity => event.addActivity(activity));
-        // debugger;
-        EventUtilities.generateStatsForAll(event);
-        event.getActivities().forEach(activity => {
-          pruneActivityStreamsBySelection(activity, streamSelection);
-          // Preparation may have read native projected grids. Leave cold views
-          // available on demand instead of retaining a second recording by default.
-
-          for (const stream of activity.getAllStreams()) {
-            if (isInternalStream(stream)) stream.releaseCachedViews();
-          }
-        });
-        // debugger;
-        resolve(event);
+        resolve(finalize(event));
       });
     });
   }
@@ -2012,7 +2045,8 @@ export class FITActivityReader {
     fitDataObject: any,
     options: ActivityParsingOptions,
     sessionIndex: number,
-    corroboratedSessionElapsed: number | null = null
+    corroboratedSessionElapsed: number | null = null,
+    includeCalibration = true
   ): ActivityInterface {
     // Cascaded records belong to this session. Whole-file records can supply
     // bounds only for a sole session; otherwise they can absorb another leg.
@@ -2191,8 +2225,13 @@ export class FITActivityReader {
         creator,
         options
       );
-      fileHeartRateCalibration.set(activity, resolveFitHeartRateCalibration(fitDataObject, sessionObject, sessionIndex, activity.type));
-      const fileFtp = resolveFitFunctionalThresholdPower(fitDataObject, sessionObject, sessionIndex);
+
+      if (includeCalibration) {
+        fileHeartRateCalibration.set(activity, resolveFitHeartRateCalibration(fitDataObject, sessionObject, sessionIndex, activity.type));
+      }
+
+      const fileFtp = includeCalibration ? resolveFitFunctionalThresholdPower(fitDataObject, sessionObject, sessionIndex) : null;
+
       if (fileFtp !== null) fileFunctionalThresholdPower.set(activity, fileFtp);
       const normalizedSessionObject = this.normalizeElapsedTimeForResolvedDates(
         {

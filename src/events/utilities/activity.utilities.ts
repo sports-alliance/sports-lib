@@ -368,6 +368,7 @@ interface ScoringInspection {
 
 // Assigned once when ActivityUtilities is initialized. Event context is passed directly by each call.
 let summarizeEvent: (event: EventInterface, activities?: ActivityInterface[], inspection?: EventAggregationInspection) => DataInterface[];
+let prepareChartStreams: (activity: ActivityInterface) => void;
 
 let inspectScore: (activity: ActivityInterface, prepared?: ScoringDiagnosticPreparation) => {
   evaluations: TrainingStressScoreEvaluations;
@@ -395,6 +396,9 @@ export class ActivityUtilities {
   static {
     summarizeEvent = (event, activities, inspection) => ActivityUtilities.summarizeActivities(activities ?? event.getActivities(), event, inspection);
     inspectScore = (activity, prepared) => ActivityUtilities.inspectTrainingStressScore(activity, prepared);
+    prepareChartStreams = activity => ActivityUtilities.withActivityGeneration(activity, () => {
+      ActivityUtilities.prepareStreamsForActivityCalculation(activity);
+    });
   }
 
   /** Original import evidence for a metric without an independent usable stream, or for a suppressed alias. */
@@ -989,13 +993,17 @@ export class ActivityUtilities {
    * Those activities retain valid nonnegative source-imported TSS, including legacy scores without a method.
    */
   public static generateMissingStreamsAndStatsForActivity(activity: ActivityInterface): void {
+    this.withActivityGeneration(activity, () => this.generateMissingStreamsAndStatsForActivityInternal(activity));
+  }
+
+  private static withActivityGeneration(activity: ActivityInterface, work: () => void): void {
     requireActivityCalculationBoundary(activity);
     let timerSupport: string | undefined;
     withCalculationPreparation(activity, () => {
       refreshEditedSuuntoHeartRate(activity);
 
       return withImportedSensorFillTimes(activity, () => withOwnedBoundaryStreams(activity, () =>
-        trackActivityGeneration(activity, () => this.generateMissingStreamsAndStatsForActivityInternal(activity), () => {
+        trackActivityGeneration(activity, work, () => {
           timerSupport = prepareTimerCalculation(activity);
           requirePendingPowerBalanceInputs(activity);
           normalizeActivityMetricSemanticsForActivity(activity);
@@ -1004,7 +1012,7 @@ export class ActivityUtilities {
     finishActivityCalculation(activity, timerSupport);
   }
 
-  private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
+  private static prepareStreamsForActivityCalculation(activity: ActivityInterface) {
     if (!isEditingRecalculation(activity) || hasPendingRecordingChange(activity, DataPower.type) || hasPendingRecordingChange(activity, DataTimerTime.type)) this.invalidateCalculatedPower(activity);
     const geographicPolicy = prepareGeographicCalculation(activity);
 
@@ -1023,6 +1031,14 @@ export class ActivityUtilities {
     const generatedMovement = this.generateMissingStreamsInternal(activity, needDistance, geographicPolicy, needAltitude && generatedSmoothAltitude);
 
     this.fixAbnormalStreamData(activity);
+
+    return { geographicPolicy, refreshCounterDistance, needDistance, unavailableAltitude, needAltitude, generatedSmoothAltitude, generatedMovement };
+  }
+
+  private static generateMissingStreamsAndStatsForActivityInternal(activity: ActivityInterface): void {
+    const { geographicPolicy, refreshCounterDistance, needDistance, unavailableAltitude, needAltitude, generatedSmoothAltitude, generatedMovement } =
+      this.prepareStreamsForActivityCalculation(activity);
+
     const power = activity.hasStreamData(DataPower.type) ? powerIntervals(activity) : null;
     const terrainProfiles = [DataAltitude.type, DataAltitudeSmooth.type, DataGrade.type, DataGradeSmooth.type];
 
@@ -3888,4 +3904,9 @@ export function inspectEventSummary(event: EventInterface, activities: ActivityI
 /** Internal read-only policy inspection used only by optional diagnostics. */
 export function inspectTrainingStressScore(activity: ActivityInterface, prepared?: ScoringDiagnosticPreparation): ReturnType<typeof inspectScore> {
   return inspectScore(activity, prepared);
+}
+
+/** Prepare imported display streams without generating activity, lap or event summaries. @internal */
+export function prepareImportedChartStreams(activity: ActivityInterface): void {
+  prepareChartStreams(activity);
 }

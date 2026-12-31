@@ -55,6 +55,8 @@ export { EventImporterFIT } from './events/adapters/importers/fit/fit-importer';
 
 export type { FITFileActivityEvent } from './events/adapters/importers/fit/fit-importer';
 
+export type { FITChartRecording, FITChartLeg, FITChartStream, FITChartGrid, FITChartDisplayPosition, FITChartMap, FITChartLap } from './events/adapters/importers/fit/fit-chart-recording';
+
 export * from './events/adapters/importers/gpx/importer.gpx';
 export * from './events/adapters/importers/json/importer.json';
 

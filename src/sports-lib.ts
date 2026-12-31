@@ -2,6 +2,8 @@ import { EventImporterGPX } from './events/adapters/importers/gpx/importer.gpx';
 import { EventInterface } from './events/event.interface';
 import { EventImporterTCX } from './events/adapters/importers/tcx/importer.tcx';
 import { EventImporterFIT } from './events/adapters/importers/fit/fit-importer';
+import type { FITChartRecording } from './events/adapters/importers/fit/fit-chart-recording';
+import { getStreamSelectionFromOptions } from './streams/stream.selection';
 import { EventImporterSuuntoJSON } from './events/adapters/importers/suunto/importer.suunto.json';
 import { EventImporterJSON } from './events/adapters/importers/json/importer.json';
 import { EventJSONInterface } from './events/event.json.interface';
@@ -67,6 +69,22 @@ export class SportsLib {
     options?: ActivityParsingOptions
   ): Promise<EventInterface> {
     return EventImporterFIT.getFromArrayBuffer(arrayBuffer, options);
+  }
+
+  /** Read selected FIT charts and maps alongside an independently loaded saved summary.
+   * Uses the ordinary FIT importer's selection, preparation and error semantics, without calculating activity,
+   * lap or event summaries. The immutable result has no editable recording or saved activity identity.
+   * @param arrayBuffer Original FIT bytes.
+   * @param options Activity stream selection, smoothing, duration and device metadata options.
+   */
+  public static async readFitChartData(
+    arrayBuffer: ArrayBuffer | Buffer<ArrayBuffer>,
+    options: ActivityParsingOptions = ActivityParsingOptions.DEFAULT
+  ): Promise<FITChartRecording> {
+    const streamSelection = getStreamSelectionFromOptions(options);
+    const { FITActivityReader } = await import('./events/adapters/importers/fit/fit-activity-reader');
+
+    return FITActivityReader.readChartData(EventImporterFIT, arrayBuffer, options, streamSelection);
   }
 
   /**

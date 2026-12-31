@@ -104,6 +104,10 @@ affected derived summaries; installing the release does not rewrite saved data. 
 
 See [native activity streams](docs/guides/native-streams.md) for the v24 recording, editing and compatibility read contracts.
 
+`SportsLib.readFitChartData` reads immutable selected FIT charts and map positions alongside a separately loaded summary.
+See the [read-only FIT chart guide](docs/guides/importing-activities.md#read-only-fit-charts-and-maps) for stream selection,
+clock and display-position semantics.
+
 ## Package formats
 
 Browser charts and workers can import canonical data classes, unit settings, activity types and stream utilities from

@@ -5,6 +5,7 @@ import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 import { isNumber } from '../events/utilities/helpers';
 import type { StreamInterface } from '../streams/stream.interface';
 import { filteredGrid, isInternalStream } from '../streams/stream-views';
+import { isGradeAdjustedOutput } from './activity-movement-families';
 
 /** Historical one-sided bounds are strict; a two-sided range includes both endpoints. */
 export function rangeActivityGrid(values: readonly (number | null)[], activityStart: Date, start?: Date, end?: Date): (number | null)[] {
@@ -71,9 +72,16 @@ export function measurementSamplesByDuration(activity: ActivityInterface, type: 
     .map(sample => ({ duration: sample.time / 1000, value: Number(sample.value) }));
 }
 
-/** Temporarily exclude streams with a closing display cell but no owned observations from calculation dependencies. */
+/** Sparse adjustments are local calculated display outputs, even when no
+ * duration was supported. Keep them available for unit conversion, with
+ * measurement reads still using their empty original recording. */
+export function isSparseAdjustmentDisplay(stream: StreamInterface): boolean {
+  return isGradeAdjustedOutput(stream.type) && isInternalStream(stream) && !stream.hasBoundaryDisplay() && !!stream.getClosingDisplayPoints()?.length;
+}
+
+/** Temporarily exclude adjacent display-only placeholders from calculation dependencies. */
 export function withOwnedBoundaryStreams<T>(activity: ActivityInterface, calculate: () => T): T {
-  const placeholders = activity.getAllStreams().filter(stream => isInternalStream(stream) && stream.isBoundaryDisplayOnly?.());
+  const placeholders = activity.getAllStreams().filter(stream => isInternalStream(stream) && stream.isBoundaryDisplayOnly?.() && !isSparseAdjustmentDisplay(stream));
 
   if (!placeholders.length) return calculate();
 

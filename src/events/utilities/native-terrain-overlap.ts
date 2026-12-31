@@ -6,14 +6,16 @@ import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
 import { DataGrade } from '../../data/data.grade';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { validHorizontalSpeed } from '../../stats/speed-derived-stats';
-import type { NativeRecordingBreak, NativeSample } from '../../streams/native-stream';
+import { isOriginalSampleOrigin, type NativeRecordingBreak, type NativeSample, type SampleId } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
-import type { StreamInterface } from '../../streams/stream.interface';
+import type { NativeStreamInterface, StreamInterface } from '../../streams/stream.interface';
 import { Stream } from '../../streams/stream';
 import { compatibilityCell, projectIntervalSupport } from '../../streams/stream-internal';
 import { calculatedMeasurementInterval } from '../../streams/recording-clock';
 import { hasNativeRecording, isInternalStream, isNativeStream, legacyIntervalSupport, recordedGrid } from '../../streams/stream-views';
 import { GradeCalculator } from './grade-calculator/grade-calculator';
+import { firstObservationAtOrAfter, firstOverlappingSegment, mergeRecordingWindows, ordinaryDurationOwners } from './native-measurement-support';
+import { pointIntervalBounds } from './native-point-timing';
 import { nativeClosingObservation, nativeMeasurementTiming, visitMeasurementOverlap, type NativeMeasurementInterval, type NativeMeasurementTiming, type NativeTimingInspection } from './native-measurement-timing';
 
 /** Use original native observations or the established legacy measurement grid. */
@@ -39,6 +41,74 @@ function adjustedSpeedValue(speed: number, grade?: NativeMeasurementInterval): n
   const value = Math.round(GradeCalculator.estimateAdjustedSpeed(speed, grade.sample.value!) * 100) / 100;
 
   return validHorizontalSpeed(value) ? value : undefined;
+}
+
+function conflictingClock(timing: NativeMeasurementTiming): (time: number) => boolean {
+  const conflicts = timing.issues.filter(issue => issue.kind === 'source-conflict');
+  const endpoints = new Set(conflicts.flatMap(issue => [issue.start, issue.end]));
+  const ranges = mergeRecordingWindows(conflicts);
+
+  return time => endpoints.has(time) || (ranges[firstOverlappingSegment(ranges, time)]?.start ?? Infinity) < time;
+}
+
+/** Show an original speed with insufficient timing context only where native
+ * terrain actually covers that instant. Sparse display points own no interval. */
+function unsupportedSpeedDisplay(speed: NativeStreamInterface | Stream, rates: NativeMeasurementTiming, grades: NativeMeasurementTiming,
+  adjusted: Stream, adjustmentSamples: readonly NativeSample[], closing: readonly { time: number; value: number }[], projectionEnd: number): { time: number; value: number }[] {
+  const insufficient = new Set(rates.issues.flatMap(issue => issue.kind === 'insufficient-context' && issue.end > issue.start ? [issue.start] : []));
+
+  if (!insufficient.size || !grades.intervals.length) return [];
+  const supported = new Set(rates.intervals.map(interval => interval.sample));
+  const gradeOwners = ordinaryDurationOwners(grades.observations, point => point.sample.validity);
+  const gradePoints = new Map(grades.observations.map(point => [point.sample, point]));
+  const rateConflict = conflictingClock(rates), gradeConflict = conflictingClock(grades);
+  const grid = recordedGrid(adjusted), closingCells = new Set(closing.map(point => compatibilityCell(point.time, 'valid', projectionEnd)));
+  const candidates: { time: number; value: number; index: number; id: SampleId }[] = [];
+
+  for (const { time, sample } of ordinaryDurationOwners(rates.observations, point => point.sample.validity)) {
+    if (!insufficient.has(time) || supported.has(sample) || sample.validity !== 'valid' || !validHorizontalSpeed(sample.value) ||
+      !isOriginalSampleOrigin(sample.origin) || sample.evidence?.interval || sample.evidence?.timestampEdited || sample.evidence?.cropBoundary || rateConflict(time)) continue;
+    // Retain the distinction from genuine closing points without new wire data.
+    const previous = adjustmentSamples[firstObservationAtOrAfter(adjustmentSamples, time) - 1];
+
+    if (previous && pointIntervalBounds({ sample: previous, time: previous.time })?.end === time) continue;
+    const index = compatibilityCell(time, 'valid', projectionEnd);
+
+    if (index === undefined || index >= grid.length || grid[index] != null || closingCells.has(index) ||
+      index !== compatibilityCell(sample.time, 'valid', projectionEnd)) continue;
+    const section = rates.supportSegments[firstOverlappingSegment(rates.supportSegments, time)];
+    const rate = rates.intervals[firstOverlappingSegment(rates.intervals, time)];
+    const terrain = grades.intervals[firstOverlappingSegment(grades.intervals, time)];
+    const source = sample.evidence?.segmentId, extent = source === undefined ? undefined : rates.sourceExtents.get(source);
+
+    if (!section || time < section.start || extent && (time < extent.start || time >= extent.end) || rate && rate.start <= time ||
+      !terrain || terrain.start > time || terrain.start < Math.max(section.start, extent?.start ?? -Infinity)) continue;
+    const gradePoint = gradeOwners[firstObservationAtOrAfter(gradeOwners, time)];
+    const gradeAnchor = gradePoints.get(terrain.sample);
+    const explicit = gradeAnchor && pointIntervalBounds(gradeAnchor, grades.sourceTiming);
+
+    // A clipped interval may resume after an invalid observation or timer pause.
+    // Its supported duration is unchanged, but its earlier slope is not a new local display observation.
+    if (explicit && terrain.start > explicit.start ||
+      gradePoint?.time === time && (gradePoint.sample.validity !== 'valid' || gradePoint.sample.value !== terrain.sample.value) ||
+      gradeConflict(time) || gradeConflict(terrain.sample.time)) continue;
+    const value = adjustedSpeedValue(sample.value, terrain);
+
+    if (value !== undefined) candidates.push({ time, value, index, id: sample.id });
+  }
+
+  if (!candidates.length) return [];
+  // Match the source's final supplied cell owner, including invalid collisions.
+  // The actual calculation above always uses the precise native clock.
+  const cells = new Set(candidates.map(candidate => candidate.index)), owners = new Map<number, SampleId>();
+
+  for (const sample of speed.getSamples()) {
+    const index = compatibilityCell(sample.time, sample.validity, projectionEnd);
+
+    if (index !== undefined && cells.has(index)) owners.set(index, sample.id);
+  }
+
+  return candidates.flatMap(({ time, value, index, id }) => owners.get(index) === id ? [{ time, value }] : []);
 }
 
 interface NativeAdjustmentInput {
@@ -124,6 +194,12 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
 
   const stream = Stream.fromImportedSamples(DataGradeAdjustedSpeed.type, samples, { activityBounds: bounds, discontinuities: discontinuities.length ? discontinuities : undefined },
     length, undefined, undefined, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
+
+  if (isNativeStream(speed) && hasNativeRecording(speed) && hasNativeRecording(grade)) {
+    const display = unsupportedSpeedDisplay(speed, rates, grades, stream, samples, closingDisplay ?? [], projectionEnd);
+
+    if (display.length) closingDisplay = [...closingDisplay ?? [], ...display].sort((left, right) => left.time - right.time);
+  }
 
   if (closingDisplay) stream.setClosingDisplayPoints(closingDisplay);
 

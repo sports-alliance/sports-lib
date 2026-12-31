@@ -5,7 +5,7 @@ import { Activity } from './activity';
 import type { ActivityInterface } from './activity.interface';
 import type { DataInterface } from '../data/data.interface';
 import { ActivityParsingOptions } from './activity-parsing-options';
-import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, requireWholeMovementCropSources, recordTransferredMovementSupport, invalidateCroppedMovementSummaries, pendingUnitConversions } from './activity-editing';
+import { atomicActivityEdit, prepareLifecycleCalculationState, requalifyCroppedHeartRate, withCalculationPreparation, invalidateCroppedParentSummaries, invalidateTransferredParentTiming, requireWholeMovementCropSources, recordTransferredMovementSupport, invalidateCroppedMovementSummaries, pendingUnitConversions, retirePausedAdjustmentDisplay } from './activity-editing';
 import { pendingLapRecordingBounds, pendingAggregationSupport } from './activity-calculation-timing';
 import { isGeneratedActivityStream } from './activity-calculation-state';
 import { recordCounterAssessment, croppedMovementOutputs, ownsGeographicOutput } from './activity-movement-ownership';
@@ -732,6 +732,10 @@ export function transferActivityStreams(target: ActivityInterface, source: Activ
     const retainedMoving = evidence.restore(target, to.end, false, whole);
 
     recordTransferredMovementSupport(target, changedSupport || evidence.incomingSupportChanged, retainedMoving);
+
+    if (changedSupport) retirePausedAdjustmentDisplay(target, sourceActive.map(section => ({
+      start: shiftRecordingTime(section.start, shift), end: shiftRecordingTime(section.end, shift)
+    })));
 
     if (whole) {
       preserveClosingDisplay(originals, target, Math.round(to.end / 1000));

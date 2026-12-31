@@ -274,7 +274,7 @@ import { addMissingStreamSummaryStats, nativeSummaries, nativeSummaryTimings, ne
 import { altitudeSummaryWithin, nativeAltitudeProfile, type NativeAltitudeProfile } from './native-altitude';
 
 import { gradeAdjustedSpeedEligible, nativeGradeFromDistance, nativeTerrainInputs, terrainGradeEnabled } from './native-terrain';
-import { createActivityUnitStreams } from './activity-unit-streams';
+import { awaitsUnitConversion, createActivityUnitStreams, isDetachedSparseAdjustedPaceConversion } from './activity-unit-streams';
 import { nativeRunningPaceCandidate, nativeRunningPaceThreshold } from './native-running-pace-score';
 import type { ScoringCalibrationAvailability, ScoringDiagnosticPreparation, ScoringEvaluationSource } from './activity-scoring-diagnostics';
 import type { ActivityRecordingJSON } from '../../activities/activity.json.interface';
@@ -1271,12 +1271,23 @@ export class ActivityUtilities {
     // Always include derived base streams (like Pace), but conditionally include unit variants
     const includeUnitVariants = !activity.parseOptions || activity.parseOptions.generateUnitStreams;
 
-    activity.addStreams(
-      this.createUnitStreamsFromStreams(activity.getAllStreams(), activity.type, undefined, {
-        includeDerivedTypes: true, // Always include derived base types (Pace etc)
-        includeUnitVariants
-      })
-    );
+    const streams = activity.getAllStreams();
+
+    const units = this.createUnitStreamsFromStreams(streams, activity.type, undefined, {
+      includeDerivedTypes: true, // Always include derived base types (Pace etc)
+      includeUnitVariants
+    });
+    // A selected-out sparse pace parent cannot be reconstructed from a
+    // competing adjusted speed. Pending real parent edits still regenerate.
+
+    const detachedPace = streams.some(stream => isGeneratedActivityStream(activity, stream.type) &&
+      !awaitsUnitConversion(stream) && isDetachedSparseAdjustedPaceConversion(stream, streams));
+
+    if (detachedPace) {
+      const excluded = new Set([DataGradeAdjustedPace.type, ...Object.keys(DynamicDataLoader.dataTypeUnitGroups[DataGradeAdjustedPace.type])]);
+
+      activity.addStreams(units.filter(stream => !excluded.has(stream.type)));
+    } else activity.addStreams(units);
     refreshPendingUnitConversions(activity, pendingUnits);
 
     return movement;

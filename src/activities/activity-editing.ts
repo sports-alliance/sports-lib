@@ -2,7 +2,7 @@ import {
   forgetAppliedRowBounds, recordAppliedRowBounds, recordingRowBounds, recordingTimeline,
   restoreAppliedDateWindow, settleRowDateBounds
 } from './activity-recording-timeline';
-import { shiftRecordingTime } from '../streams/recording-clock';
+import { explicitMeasurementBounds, shiftRecordingTime } from '../streams/recording-clock';
 import type { RecordingTransform, RecordingWindow } from '../streams/recording-transform';
 import type { ActivityInterface } from './activity.interface';
 import {
@@ -21,7 +21,7 @@ import {
   currentRollingEvidence, recordRollingTails, rememberPaceOmissions, omittedPaceInputs, missingPaceInputs,
   clearRollingTails, retireObsoleteRollingTails
 } from './activity-rolling-evidence';
-import { awaitsUnitConversion, replayUnitFromParent, unitConversionParent } from '../events/utilities/activity-unit-streams';
+import { awaitsUnitConversion, isDetachedSparseAdjustedPaceConversion, matchesUnitConversionParent, replayUnitFromParent, unitConversionParent } from '../events/utilities/activity-unit-streams';
 import type { DataInterface } from '../data/data.interface';
 import type { StreamInterface } from '../streams/stream.interface';
 import { hasNativeRecording, isInternalStream } from '../streams/stream-views';
@@ -104,7 +104,7 @@ import {
 } from '../data/data.three-dimensional-strain-evidence';
 import { activityTimeGrid } from './activity-time-grid';
 import {
-  activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, changedRecordingSupport
+  activeRecordingDurationMs, activeRecordingSegments, activityTimerSupportKey, changedRecordingSupport, readAppliedTimerSupport, retainedTimerEndpoints
 } from './active-recording-timeline';
 import { sameGrid } from '../streams/stream-internal';
 import { retireEditedTimerMetadata } from './timer-event-clock';
@@ -458,8 +458,18 @@ export function retireGeneratedMovementOutputs(activity: ActivityInterface, type
 
   if (adjusted) owner.gradeAdjustmentSource = undefined;
 
-  for (const stream of activity.getAllStreams()) {
-    if (owner.generatedStreams.has(stream.type) && dependentMovementStream(family, stream.type) && matchesAdjustment(stream.type)) activity.removeStream(stream);
+  const streams = activity.getAllStreams();
+  // Reassessing adjustment preserves conversions whose actual parent is
+  // independently attached or a detached local sparse pace. Resolve ownership before removing streams.
+  const independent = adjusted ? new Set(streams.flatMap(stream => !owner.generatedStreams.has(stream.type) ? [stream.type] : [])) : undefined;
+
+  for (const stream of streams) {
+    if (!owner.generatedStreams.has(stream.type) || !dependentMovementStream(family, stream.type) || !matchesAdjustment(stream.type)) continue;
+    const parent = unitConversionParent(stream);
+    const pending = adjusted && awaitsUnitConversion(stream);
+
+    if (parent && (independent?.has(parent) || pending || adjusted && isDetachedSparseAdjustedPaceConversion(stream, streams))) continue;
+    activity.removeStream(stream);
   }
 
   const fields = movementSummaryFields(family).filter(matchesAdjustment);
@@ -681,6 +691,7 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
     !isGradeAdjustedOutput(type) && retainMovement.some(source => dependentMovementStream(source, type));
 
   const generatedBefore = before?.generated ?? new Set(owner.generatedStreams);
+  const generatedAdjustmentEdited = editedAdjustment && (generatedBefore.has(DataGradeAdjustedSpeed.type) || !!currentGradeAdjustmentSource(activity));
 
   owner.movement = editedMovementOwnership(owner, movement, attached, sourceChanges, before);
 
@@ -698,7 +709,12 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
 
     if (timingChanged) refreshChangedClockTiming(activity, clockChange, true);
 
-    for (const stream of activity.getAllStreams()) {
+    const streams = activity.getAllStreams();
+
+    const priorAdjustment = generatedAdjustmentEdited && owner.generatedStreams.has(DataGradeAdjustedSpeed.type) && !sourceChanges.has(DataGradeAdjustedSpeed.type) ?
+      streams.find(stream => stream.type === DataGradeAdjustedSpeed.type) : undefined;
+
+    for (const stream of streams) {
       const type = stream.type;
 
       if (!owner.generatedStreams.has(type)) continue;
@@ -711,10 +727,15 @@ function invalidate(activity: ActivityInterface, changes: ReadonlySet<string>, {
         const parentEdited = sourceChanges.has(parent);
         const upstreamChanged = generatedBefore.has(parent) && affected.types.has(parent) && !retainedMovementStream(parent);
 
+        // On a source edit, a divergent detached display remains authoritative
+        // only if the earlier generated adjustment cannot reproduce it.
+        const retireDetached = generatedAdjustmentEdited && isDetachedSparseAdjustedPaceConversion(stream, streams) &&
+          (!priorAdjustment || matchesUnitConversionParent(stream, priorAdjustment));
+
         if (attached.has(parent) && (parentEdited || upstreamChanged) && isInternalStream(stream)) {
           stream[streamUnitConversionParent] = { parent, pending: true };
           owner.changed.add(type);
-        } else if (parentEdited && !attached.has(parent)) activity.removeStream(stream);
+        } else if (parentEdited && !attached.has(parent) || retireDetached) activity.removeStream(stream);
         continue;
       }
 
@@ -915,10 +936,47 @@ function invalidatePowerSideEndpoints(activity: ActivityInterface, points: reado
   }
 }
 
+/** A detached generated adjustment can keep its original intervals after a
+ * timer edit. Sparse display points inside the new pause lose eligibility. */
+export function retirePausedAdjustmentDisplay(activity: ActivityInterface, previousActive: readonly RecordingWindow[]): void {
+  const owner = ensureActivityState(activity);
+
+  if (!owner.generatedStreams.has(DataGradeAdjustedSpeed.type) && !currentGradeAdjustmentSource(activity)) return;
+  const streams = activity.getAllStreams();
+  const active = activeRecordingSegments(activity), endpoints = retainedTimerEndpoints(activity);
+  const closingEnds = new Set(previousActive.flatMap(section => !activeObservation(section.end, previousActive, Infinity) ? [section.end] : []));
+  const adjustment = streams.find(stream => stream.type === DataGradeAdjustedSpeed.type);
+
+  // Only original adjusted interval endpoints can prove a newly located
+  // closing display. A point recovered without duration cannot become one.
+  if (adjustment && isInternalStream(adjustment) && adjustment.getClosingDisplayPoints()?.length) {
+    for (const sample of adjustment.getSamples()) {
+      const interval = explicitMeasurementBounds(sample);
+
+      if (interval && sample.validity === 'valid') closingEnds.add(interval.end);
+    }
+  }
+
+  for (const stream of streams) {
+    if (!isGradeAdjustedOutput(stream.type) || !owner.generatedStreams.has(stream.type) || !isInternalStream(stream)) continue;
+    const parent = unitConversionParent(stream), points = stream.getClosingDisplayPoints();
+
+    if (!points?.length || parent && !owner.generatedStreams.has(parent) && streams.some(candidate => candidate.type === parent)) continue;
+
+    const retained = points.filter(({ time }) => activeObservation(time, active, Infinity) || endpoints.has(time) ||
+      closingEnds.has(time) && activeObservation(time, active, time));
+
+    if (retained.length === points.length) continue;
+    currentEdit()?.capture(stream);
+    stream.setClosingDisplayPoints(retained);
+  }
+}
+
 /** Duration invalidation runs first. Dispatch the remaining support changes
  * identically after immediate edits and pending calculation restoration. */
 function invalidateTimerSpecificResults(activity: ActivityInterface, change: TimerSupportChange | undefined, scoreDuration: ScoreDurationChange | undefined, changed: ReadonlySet<string> = new Set()): void {
-  if (!change?.duration) refreshChangedClockTiming(activity, change?.clock, false);
+  if (change?.duration) retirePausedAdjustmentDisplay(activity, readAppliedTimerSupport(change.duration[0]).active);
+  else refreshChangedClockTiming(activity, change?.clock, false);
 
   if (change?.endpoints?.length) {
     invalidateObservedSummaryEndpoints(activity, change.endpoints, changed);

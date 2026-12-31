@@ -1,4 +1,5 @@
 import { ActivityTypes, ActivityTypesHelper } from '../../activities/activity.types';
+import { isSparseAdjustmentDisplay } from '../../activities/activity-stream-data';
 import { DynamicDataLoader } from '../../data/data.store';
 import { DataSpeed } from '../../data/data.speed';
 import { DataPace } from '../../data/data.pace';
@@ -88,6 +89,13 @@ export function awaitsUnitConversion(stream: StreamInterface): boolean {
   return isInternalStream(stream) && stream[streamUnitConversionParent]?.pending === true;
 }
 
+/** A retained local display-only conversion can outlive its declared pace parent. */
+export function isDetachedSparseAdjustedPaceConversion(stream: StreamInterface, streams: readonly StreamInterface[]): boolean {
+  return unitConversionParent(stream) === DataGradeAdjustedPace.type && isSparseAdjustmentDisplay(stream) && isInternalStream(stream) &&
+    stream.isBoundaryDisplayOnly() && recordedGrid(stream).every(value => value == null) && unfilledGrid(stream).every(value => value == null) &&
+    !streams.some(candidate => candidate.type === DataGradeAdjustedPace.type);
+}
+
 /** Replay one registered path using its actual recording parent. */
 export function replayUnitFromParent(streams: readonly StreamInterface[], type: string, parent: string, read = filteredGrid): Stream | undefined {
   return projectUnitFromParent(streams, type, parent, read, convertedStream);
@@ -122,6 +130,8 @@ function rateBases(stream: StreamInterface, policy: RateBaseConversions, activit
 
   return selected.flatMap(type => {
     if (type === stream.type) return [stream];
+
+    if (existing.has(type) && isInternalStream(stream) && stream.isBoundaryDisplayOnly() && isSparseAdjustmentDisplay(stream)) return [];
     const convert = policy.conversions.get(type);
 
     return convert ? [project(stream, type, convert)] : [];
@@ -147,7 +157,7 @@ function generateUnitStreams(streams: StreamInterface[], unitStreamTypes: string
   // TODO(sports-lib): make unit-stream generation canonical when both base and pre-existing unit streams
   // are present (or when multiple base streams map to the same unit variant), so downstream apps never
   // need dedupe heuristics for semantically-equivalent stream families.
-  streams = streams.filter(stream => !isInternalStream(stream) || !stream.isBoundaryDisplayOnly?.());
+  streams = streams.filter(stream => !isInternalStream(stream) || !stream.isBoundaryDisplayOnly?.() || isSparseAdjustmentDisplay(stream));
 
   const unitStreamTypesToCreate = unitStreamTypes || [
     ...DynamicDataLoader.allUnitDerivedDataTypes,

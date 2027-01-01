@@ -807,3 +807,37 @@ it('accepts a source summary without records and rejects malformed or explicitly
   await expect(SportsLib.readFitChartData(new ArrayBuffer(0))).rejects.toMatchObject({ code: 'EVENT_EMPTY_ERROR' });
   await expect(SportsLib.readFitChartData(sensorFile(), options(['Not a metric']))).rejects.toMatchObject({ code: 'PARSING_LIB_ERROR' });
 });
+
+it('uses ordered omission scanning only for chart reads and preserves equal-time presence, invalid observations and pause gaps', async () => {
+  const omissions = await import('../omitted-measurement-times');
+  const scan = jest.spyOn(omissions, 'omittedFitChartMeasurements');
+  const general = jest.spyOn(omissions, 'omittedMeasurements');
+  const encoder = file();
+  encoder.writeMessage(20, [time(253, 0), field(3, 120), field(6, 3000, B.Uint16)], 1);
+  encoder.writeMessage(20, [time(253, 1), field(7, 180, B.Uint16)], 1);
+  encoder.writeMessage(20, [time(253, 1), field(3, 125)], 1);
+  encoder.writeMessage(20, [time(253, 2), field(3, 255), field(7, 65535, B.Uint16)], 1);
+  encoder.writeMessage(20, [time(253, 4), field(6, 0, B.Uint16)], 1);
+  encoder.writeMessage(20, [time(253, 5), field(3, 135), field(7, 190, B.Uint16)], 1);
+  timer(encoder, 2, 1);
+  timer(encoder, 4, 0);
+  session(encoder, 0, 0, 5);
+  const buffer = encoded(encoder), selected = options([DataHeartRate.type, DataPower.type, DataSpeed.type]);
+
+  try {
+    const ordinary = await SportsLib.importFromFit(buffer, selected);
+    expect(scan).not.toHaveBeenCalled();
+    expect(general).toHaveBeenCalled();
+    const recording = await SportsLib.readFitChartData(buffer, selected);
+    expect(scan).toHaveBeenCalled();
+
+    for (const [index, [rows, observations]] of scan.mock.calls.entries()) {
+      expect(scan.mock.results[index].value).toStrictEqual(omissions.omittedMeasurements(rows, observations));
+    }
+
+    expectLegParity(recording.legs[0], ordinary.getActivities()[0]);
+  } finally {
+    scan.mockRestore();
+    general.mockRestore();
+  }
+});

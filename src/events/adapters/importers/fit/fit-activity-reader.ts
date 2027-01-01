@@ -619,7 +619,7 @@ export class FITActivityReader {
 
           if (!isLengthsBased) {
             addFitRecordedStreams(activity, originals, allowedSampleMappings.filter(mapping =>
-              !(hasRecordedHeartRate && mapping.dataType === DataHeartRate.type)), recordedInfo, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence);
+              !(hasRecordedHeartRate && mapping.dataType === DataHeartRate.type)), recordedInfo, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence, false, mode === 'chart');
           } else this.addSampleStreamsToActivity(
             activity,
             samples,
@@ -635,12 +635,12 @@ export class FITActivityReader {
             // Keep every selected recorded sensor. When a length-derived stream
             // has compatibility precedence, preserve both sources in its native recording.
             addFitRecordedStreams(activity, originals, allowedSampleMappings.filter(mapping =>
-              !(hasRecordedHeartRate && mapping.dataType === DataHeartRate.type)), recordedInfo, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence, true);
+              !(hasRecordedHeartRate && mapping.dataType === DataHeartRate.type)), recordedInfo, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence, true, mode === 'chart');
           }
 
           if (hasRecordedHeartRate) {
             addFitRecordedStreams(activity, originals,
-              allowedSampleMappings.filter(mapping => mapping.dataType === DataHeartRate.type), samplesInfo, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence);
+              allowedSampleMappings.filter(mapping => mapping.dataType === DataHeartRate.type), samplesInfo, pauses, invalidFields, addImportedRecordedColumns, retainImportedSourceEvidence, false, mode === 'chart');
             recordedPoolHeartRate.add(activity);
           }
 

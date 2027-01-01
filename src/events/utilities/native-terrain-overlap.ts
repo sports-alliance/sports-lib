@@ -35,11 +35,11 @@ export function streamMeasurementTiming(activity: ActivityInterface, stream: Str
   return nativeMeasurementTiming(activity, source, active, speed ? validHorizontalSpeed : undefined, pointIntegration, false, undefined, undefined, inspection);
 }
 
-function adjustedSpeedValue(speed: number, grade?: NativeMeasurementInterval): number | undefined {
+function adjustedSpeedValue(speed: number, grade?: number): number | undefined {
   if (speed === 0) return 0;
 
-  if (speed < 0 || !grade) return undefined;
-  const value = Math.round(GradeCalculator.estimateAdjustedSpeed(speed, grade.sample.value!) * 100) / 100;
+  if (speed < 0 || grade === undefined) return undefined;
+  const value = Math.round(GradeCalculator.estimateAdjustedSpeed(speed, grade) * 100) / 100;
 
   return validHorizontalSpeed(value) ? value : undefined;
 }
@@ -93,7 +93,7 @@ function unsupportedSpeedDisplay(speed: NativeStreamInterface | Stream, rates: N
     if (explicit && terrain.start > explicit.start ||
       gradePoint?.time === time && (gradePoint.sample.validity !== 'valid' || gradePoint.sample.value !== terrain.sample.value) ||
       gradeConflict(time) || gradeConflict(terrain.sample.time)) continue;
-    const value = adjustedSpeedValue(sample.value, terrain);
+    const value = adjustedSpeedValue(sample.value, terrain.sample.value!);
 
     if (value !== undefined) candidates.push({ time, value, index, id: sample.id });
   }
@@ -142,7 +142,7 @@ export function reuseNativeAdjustmentTiming(preparation: NativeAdjustmentPrepara
 
 /** Grade-adjusted display speed uses the existing speed estimator, distinct
  * from graded running cost in training stress. Every native piece has support. */
-export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed: StreamInterface, grade: StreamInterface, generatedTiming?: GeneratedGradeTiming) {
+export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed: StreamInterface, grade: StreamInterface, generatedTiming?: GeneratedGradeTiming, chartOnly = false) {
   const active = activeRecordingSegments(activity);
 
   const prepare = (stream: StreamInterface, type: string) => {
@@ -155,14 +155,22 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
     return { timing, prepared };
   };
 
-  const speedInput = prepare(speed, DataSpeed.type), gradeInput = prepare(grade, DataGradeSmooth.type);
-  const rates = speedInput.timing, grades = gradeInput.timing;
+  const speedInput = prepare(speed, DataSpeed.type), rates = speedInput.timing;
+
+  // Only the detached chart can discard grade observations. Sparse display needs the original owners.
+  const cursor = chartOnly && generatedTiming?.chart && speedInput.prepared && grade.type === DataGradeSmooth.type &&
+    isInternalStream(grade) && grade.hasNativeObservations() &&
+    !rates.issues.some(issue => issue.kind === 'insufficient-context' && issue.end > issue.start)
+    ? generatedTiming.chart(activity, grade, active) : undefined;
+
+  const gradeInput = cursor ? undefined : prepare(grade, DataGradeSmooth.type);
+  const grades = gradeInput?.timing;
   const samples: NativeSample[] = [], discontinuities: NativeRecordingBreak[] = [];
   const bounds = recordingTimeline(activity), length = compatibilityGridLength(activity.startDate, activity.endDate);
   const projectionEnd = Math.max(bounds.end + 1, +activity.endDate - +activity.startDate + 1);
   let closingDisplay: { time: number; value: number }[] | undefined;
   let previousEnd = -Infinity, previousSpeedRun: number | undefined, previousGradeRun: number | undefined;
-  let previousRate: NativeMeasurementInterval | undefined, previousGrade: NativeMeasurementInterval | undefined;
+  let previousRate: NativeMeasurementInterval | undefined, previousGrade: number | undefined;
 
   const closeDisplay = () => {
     if (!previousRate || previousRate.end !== previousEnd) return;
@@ -175,8 +183,11 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
     if (value !== undefined && index !== undefined && index < length) (closingDisplay ??= []).push({ time: previousEnd, value });
   };
 
-  visitMeasurementOverlap(rates.intervals, [grades.intervals], (rate, start, end, terrain) => {
-    const adjusted = adjustedSpeedValue(rate.sample.value!, terrain);
+  type Layer = RecordingWindow & { run: number; sample: { value: number | null } };
+
+  visitMeasurementOverlap<NativeMeasurementInterval, Layer>(rates.intervals, [cursor ?? grades!.intervals], (rate, start, end, terrain) => {
+    const slope = terrain ? terrain.sample.value! : undefined;
+    const adjusted = adjustedSpeedValue(rate.sample.value!, slope);
 
     if (adjusted === undefined) return;
 
@@ -190,7 +201,7 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
     previousSpeedRun = rate.run;
     previousGradeRun = terrain?.run;
     previousRate = rate;
-    previousGrade = terrain;
+    previousGrade = slope;
   });
   closeDisplay();
 
@@ -202,7 +213,7 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
   const stream = Stream.fromImportedSamples(DataGradeAdjustedSpeed.type, samples, { activityBounds: bounds, discontinuities: discontinuities.length ? discontinuities : undefined },
     length, undefined, undefined, projectionEnd, support);
 
-  if (isNativeStream(speed) && hasNativeRecording(speed) && hasNativeRecording(grade)) {
+  if (grades && isNativeStream(speed) && hasNativeRecording(speed) && hasNativeRecording(grade)) {
     const display = unsupportedSpeedDisplay(speed, rates, grades, stream, samples, closingDisplay ?? [], projectionEnd);
 
     if (display.length) closingDisplay = [...closingDisplay ?? [], ...display].sort((left, right) => left.time - right.time);
@@ -210,8 +221,8 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
 
   if (closingDisplay) stream.setClosingDisplayPoints(closingDisplay);
 
-  const preparation: NativeAdjustmentPreparation | undefined = speedInput.prepared || gradeInput.prepared ?
-    { activity, active, speed: speedInput.prepared, grade: gradeInput.prepared } : undefined;
+  const preparation: NativeAdjustmentPreparation | undefined = speedInput.prepared || gradeInput?.prepared ?
+    { activity, active, speed: speedInput.prepared, grade: gradeInput?.prepared } : undefined;
 
   return { stream, supported: samples.length > 0, preparation };
 }

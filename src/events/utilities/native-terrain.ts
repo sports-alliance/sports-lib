@@ -10,7 +10,7 @@ import { DataLongitudeDegrees } from '../../data/data.longitude-degrees';
 import { DataGrade } from '../../data/data.grade';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import type { StreamInterface } from '../../streams/stream.interface';
-import type { NativeRecordingBreak, NativeSample } from '../../streams/native-stream';
+import { beginChartGrade, type NativeRecordingBreak, type NativeSample } from '../../streams/native-stream';
 import { Stream } from '../../streams/stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import { calculatedMeasurementInterval, explicitMeasurementBounds, shiftRecordingTime } from '../../streams/recording-clock';
@@ -181,8 +181,9 @@ interface TerrainGrades {
 
 /** Pair and filter each uninterrupted section once, with its exact outgoing
  * support. Both generation and lifecycle replacement use this same result. */
-function terrainGrades(altitude: TerrainInputs, distance: NativeDistanceRecording, active: readonly RecordingWindow[], smoothGrade: boolean): TerrainGrades {
+function terrainGrades(altitude: TerrainInputs, distance: NativeDistanceRecording, active: readonly RecordingWindow[], smoothGrade: boolean, chartPair: boolean): TerrainGrades {
   const raw: NativeSample[] = [], smooth: NativeSample[] = [];
+  const second = chartPair ? beginChartGrade(raw) : undefined;
   const discontinuities: NativeRecordingBreak[] = [];
   let previousEnd: number | undefined;
 
@@ -206,8 +207,9 @@ function terrainGrades(altitude: TerrainInputs, distance: NativeDistanceRecordin
       first = false;
       previousEnd = end;
 
-      const sample: NativeSample = { id, time, value: grade, validity: 'valid', origin: 'calculated',
-        evidence: { interval: calculatedMeasurementInterval({ start: time, end }, 'starting') } };
+      const interval = calculatedMeasurementInterval({ start: time, end }, 'starting');
+      const evidence = second && interval.durationMs === 1000 && interval.support === undefined ? second : { interval };
+      const sample: NativeSample = { id, time, value: grade, validity: 'valid', origin: 'calculated', evidence };
 
       raw.push(sample);
 
@@ -259,7 +261,9 @@ export function nativeGradeFromDistance(activity: ActivityInterface, altitude: T
   const distance = altitude.legacyDistance ? { ...cumulativeSteps(altitude.legacyDistance, active), bounds, geographic: false } :
     nativeDistance ?? { steps: [], bounds, geographic: false, sourceInterval: false };
 
-  const { raw, smooth, discontinuities } = terrainGrades(altitude, distance, active, smoothGrade);
+  const { raw, smooth, discontinuities } = terrainGrades(altitude, distance, active, smoothGrade,
+    chartOnly && smoothGrade && !altitude.legacyDistance && !!chartGradePair.create);
+
   const length = compatibilityGridLength(activity.startDate, activity.endDate);
   const projectionEnd = Math.max(distance.bounds.end + 1, +activity.endDate - +activity.startDate + 1);
 

@@ -629,6 +629,39 @@ function pairedGradeValues(raw: readonly NativeSample[], smooth: readonly Native
   return values;
 }
 
+const chartGrades = new WeakMap<readonly NativeSampleInput[], SampleEvidence>();
+
+/** One raw batch, produced locally. Only this object can use the shared interval. @internal */
+export function beginChartGrade(samples: readonly NativeSampleInput[]): SampleEvidence {
+  const second = Object.freeze({ interval: Object.freeze({ direction: 'starting' as const, durationMs: 1000 }) });
+  chartGrades.set(samples, second);
+
+  return second;
+}
+
+function consumeGrade(samples: readonly NativeSampleInput[]): SampleEvidence | undefined {
+  const second = chartGrades.get(samples);
+  chartGrades.delete(samples);
+
+  return second;
+}
+
+// A strictly increasing sequence of explicit numeric IDs needs no duplicate-ID set.
+function orderedChartGrade(samples: readonly NativeSampleInput[]): boolean {
+  let previous = -Infinity, time = -Infinity;
+
+  for (let index = 0; index < samples.length; index++) {
+    const row = samples[index];
+
+    if (!Number.isSafeInteger(row.id) || Number(row.id) <= previous || !Number.isFinite(row.time) || row.time <= time ||
+      row.validity !== 'valid' || row.origin !== 'calculated' || !Number.isFinite(row.value)) return false;
+    previous = Number(row.id);
+    time = row.time;
+  }
+
+  return samples.length > 0;
+}
+
 const chartAdjustments = new WeakSet<readonly NativeSampleInput[]>();
 
 /** Offer a freshly projected chart adjustment for one construction only. @internal */
@@ -711,6 +744,7 @@ export class NativeObservations {
   constructor(samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence, columns?: NativeObservationColumns, recordingType?: string,
     pair?: { raw: readonly NativeSample[]; source: NativeObservations }) {
     // Consume the producer's offer even if metadata validation throws or falls back.
+    const chartGrade = consumeGrade(samples);
     const chartAdjustment = chartAdjustments.delete(samples);
     this.timing = protectTiming(timing);
     const segments = this.timing?.recordingSegments && new Map(this.timing.recordingSegments.map(segment => [segment.id, segment]));
@@ -816,7 +850,9 @@ export class NativeObservations {
     let defaultOverride: SampleOverride | undefined;
     let scalarEvidence: ScalarSampleEvidence | undefined;
     let validityOverrides: Uint8Array | undefined;
-    const explicitIds = new Set<SampleId>();
+    const ordered = chartGrade && recordingType === 'Grade' && !pair && !segments && orderedChartGrade(samples);
+    const explicitIds = ordered ? undefined : new Set<SampleId>();
+    let protectedSecond: SampleEvidence | undefined;
 
     for (let index = 0; index < count; index++) {
       const sample = samples[index];
@@ -851,7 +887,7 @@ export class NativeObservations {
 
       const id = sample.id ?? index;
 
-      if (sample.id !== undefined) {
+      if (explicitIds && sample.id !== undefined) {
         if (
           (String(id) !== id && !Number.isSafeInteger(id)) ||
           explicitIds.has(id) ||
@@ -899,8 +935,10 @@ export class NativeObservations {
 
       if (segments) validateSegmentOwnership(segments, time, inputEvidence, this.timing);
 
-      const evidence = inputEvidence && !(scalarEvidence ??= new ScalarSampleEvidence(count)).add(index, inputEvidence)
-        ? protectEvidence(inputEvidence) : undefined;
+      const evidence = ordered && inputEvidence && inputEvidence === chartGrade
+        ? (protectedSecond ??= protectEvidence(inputEvidence))
+        : inputEvidence && !(scalarEvidence ??= new ScalarSampleEvidence(count)).add(index, inputEvidence)
+          ? protectEvidence(inputEvidence) : undefined;
 
       if (validity !== inferred) (validityOverrides ??= new Uint8Array(count))[index] = validities.indexOf(validity) + 1;
 

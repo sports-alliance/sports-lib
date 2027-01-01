@@ -2943,7 +2943,7 @@ export class ActivityUtilities {
         !priorInputs?.includes(speed) || !priorInputs?.includes(grade));
 
       if (!retainedAdjustment || refresh) {
-        const candidate = hasNativeRecording(speed) || hasNativeRecording(grade) ? nativeAdjustedSpeedFromGrade(activity, speed, grade, generatedTiming) : undefined;
+        const candidate = hasNativeRecording(speed) || hasNativeRecording(grade) ? nativeAdjustedSpeedFromGrade(activity, speed, grade, generatedTiming, !!chart) : undefined;
         const adjusted = candidate?.stream ?? adjustedSpeedFromGrade(speed, grade);
 
         adjustmentPreparation = candidate?.preparation;

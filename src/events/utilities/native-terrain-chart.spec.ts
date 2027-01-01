@@ -10,7 +10,7 @@ import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataSpeed } from '../../data/data.speed';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
-import { registerChartAdjustment, type NativeSample, type NativeSampleInput, type NativeTimingEvidence } from '../../streams/native-stream';
+import { beginChartGrade, registerChartAdjustment, type NativeSample, type NativeSampleInput, type NativeTimingEvidence } from '../../streams/native-stream';
 import { transformRecording } from '../../streams/recording-transform';
 import { Stream } from '../../streams/stream';
 import { chartGradePair } from '../../streams/stream-internal';
@@ -366,4 +366,163 @@ it.each([0, 1])('preserves independent edits, transfer, cropping and native JSON
   expect(snapshot(copy)).toStrictEqual(before);
   expect(snapshot(reopened)).toStrictEqual(before);
   expect(transferred.toJSON({ format: 'native' })).toStrictEqual(before.native);
+});
+
+it('shares protected one-second grade evidence for one ordered batch while retaining precise IDs and durations', () => {
+  const samples: NativeSample[] = [];
+  const shared = beginChartGrade(samples);
+  samples.push({ ...row(2, 0.125), value: -0, evidence: shared },
+    { ...row(4, 1000.125), evidence: { interval: { direction: 'starting', durationMs: 1250 } } },
+    { ...row(8, 2250.125), evidence: shared });
+  const timing = { activityBounds: { start: 0, end: 4000 } };
+  const chart = Stream.fromSamples(DataGrade.type, samples, timing);
+  const ordinary = Stream.fromSamples(DataGrade.type, samples, timing);
+  const [first, middle, last] = chart.getSamples();
+  expect(snapshot(chart)).toStrictEqual(snapshot(ordinary));
+  expect(first.value).toBe(-0);
+  expect(first.evidence).toBe(last.evidence);
+  expect(first.evidence).not.toBe(middle.evidence);
+  expect(first.evidence).not.toBe(shared);
+  expect(Object.isFrozen(first.evidence)).toBe(true);
+  expect(Object.isFrozen(first.evidence?.interval)).toBe(true);
+  const replay = ordinary.getSamples();
+  expect(replay[0].evidence).not.toBe(replay[2].evidence);
+
+  const independent: NativeSample[] = [];
+  const next = beginChartGrade(independent);
+  independent.push({ ...samples[0], evidence: next }, { ...samples[2], evidence: next });
+  const another = Stream.fromSamples(DataGrade.type, independent, timing);
+  expect(another.getSamples()[0].evidence).not.toBe(first.evidence);
+  samples[1] = { ...samples[1], value: 42 };
+  expect(chart.getSamples()[1]).toStrictEqual(middle);
+  expect(ordinary.getSamples()[1]).toStrictEqual(middle);
+});
+
+it.each([
+  { id: 'alternate' }, { id: undefined }, { id: -1 }, { id: -0 }, { time: 0 },
+  { validity: 'missing', value: null }, { origin: 'recorded' },
+  { evidence: { interval: { direction: 'starting', durationMs: 1000 }, sourceValue: 3 } },
+  { evidence: { interval: { direction: 'starting', durationMs: 800, support: { startOffsetMs: 0, endOffsetMs: 400 } } } }
+] satisfies Partial<NativeSampleInput>[])('preserves ordinary grade storage semantics for %p', change => {
+  const samples: NativeSampleInput[] = [];
+  const shared = beginChartGrade(samples);
+  samples.push({ ...row(2, 0), evidence: shared }, { ...row(4, 1000), evidence: shared, ...change });
+  const chart = Stream.fromSamples(DataGrade.type, samples);
+  const ordinary = Stream.fromSamples(DataGrade.type, samples);
+  expect(snapshot(chart)).toStrictEqual(snapshot(ordinary));
+});
+
+it.each([
+  [{ id: 2 }, /identity/], [{ id: 2.5 }, /identity/], [{ id: Infinity }, /identity/],
+  [{ time: -1 }, /finite and ordered/], [{ time: NaN }, /finite and ordered/],
+  [{ value: Infinity }, /validity/], [{ evidence: { timestampEdited: true } }, /timestamp edit/]
+] satisfies [Partial<NativeSampleInput>, RegExp][])('retains the grade constructor error for %p', (change, message) => {
+  const samples: NativeSampleInput[] = [];
+  const shared = beginChartGrade(samples);
+  samples.push({ ...row(2, 0), evidence: shared }, { ...row(4, 1000), evidence: shared, ...change });
+  expect(() => Stream.fromSamples(DataGrade.type, samples)).toThrow(message);
+  expect(() => Stream.fromSamples(DataGrade.type, samples)).toThrow(message);
+});
+
+it('retains hidden and inherited evidence in an ordered grade batch', () => {
+  const samples: NativeSample[] = [];
+  const shared = beginChartGrade(samples);
+  const hidden = Object.defineProperty({ ...shared }, 'sensorId', { value: 'hidden' });
+  const inherited = Object.assign(Object.create({ sourceId: 'inherited' }), shared);
+  samples.push({ ...row(2, 0), evidence: shared }, { ...row(4, 1000), evidence: hidden },
+    { ...row(6, 2000), evidence: inherited }, { ...row(8, 3000), evidence: shared });
+  const chart = Stream.fromSamples(DataGrade.type, samples);
+  const ordinary = Stream.fromSamples(DataGrade.type, samples);
+  expect(snapshot(chart)).toStrictEqual(snapshot(ordinary));
+  expect(chart.getSamples()[1].evidence?.sensorId).toBe('hidden');
+  expect(chart.getSamples()[2].evidence?.sourceId).toBe('inherited');
+});
+
+it.each([
+  { period: 1000, gap: 0, origin: 0 },
+  { period: 1000.125, gap: 0.125, origin: 0.375 },
+  { period: 1000, gap: 3000, origin: 0 }
+])('reads compact grade intervals forward across $period ms intervals and a $gap ms gap', ({ period, gap, origin }) => {
+  const { activity, pair: [, smooth], reuse } = terrain(period, gap, origin);
+  const active = activeRecordingSegments(activity);
+  const full = reuse(activity, smooth, active)!;
+  const cursor = reuse.chart!(activity, smooth, active)!;
+  const probes = [-1, ...full.intervals.flatMap(({ start, end }) => [start, (start + end) / 2, end])];
+
+  for (const time of probes) {
+    const expected = full.intervals.find(interval => interval.end > time);
+    expect(cursor(time)).toStrictEqual(expected && { start: expected.start, end: expected.end, run: expected.run, sample: { value: expected.sample.value } });
+  }
+
+  expect(reuse.chart!(leg(), smooth, active)).toBeUndefined();
+  expect(reuse.chart!(activity, smooth.clone(), active)).toBeUndefined();
+  expect(reuse.chart!(activity, smooth, [])).toBeUndefined();
+  smooth.updateSample('h0', 5);
+  expect(reuse.chart!(activity, smooth, active)).toBeUndefined();
+});
+
+it.each([
+  { times: [0, 1000, 2000, 3000, 4000], compact: true },
+  { times: [0, 3100], compact: false },
+  { times: [0], compact: false }
+])('keeps exact adjusted display, closing points and preparation for speed times $times', ({ times, compact }) => {
+  const activity = leg(), bounds = recordingTimeline(activity), active = activeRecordingSegments(activity);
+  const grade = Stream.fromSamples(DataGradeSmooth.type, [row(0, 0), row(1, 1000), row(2, 2000), row(3, 3000)], { activityBounds: bounds });
+  const speed = Stream.fromSamples(DataSpeed.type, times.map((time, index) => ({ time, value: index === 1 ? 0 : 3.75 })));
+  const reuse = prepareGeneratedGrade(activity, grade, 4, bounds, active);
+  const before = snapshot(grade);
+  const ordinary = nativeAdjustedSpeedFromGrade(activity, speed, grade, reuse);
+  const chart = nativeAdjustedSpeedFromGrade(activity, speed, grade, reuse, true);
+  expect(snapshot(chart.stream)).toStrictEqual(snapshot(ordinary.stream));
+  expect(chart.supported).toBe(ordinary.supported);
+  expect(chart.preparation?.speed?.timing).toStrictEqual(ordinary.preparation?.speed?.timing);
+  expect(ordinary.preparation?.grade).toBeDefined();
+
+  if (compact) expect(chart.preparation?.grade).toBeUndefined();
+  else expect(chart.preparation?.grade?.timing).toStrictEqual(ordinary.preparation?.grade?.timing);
+  expect(snapshot(grade)).toStrictEqual(before);
+});
+
+it.each([0, 1, 3, 5, 4.5])('refuses compact timing with an incorrect grade count %s', count => {
+  const { activity, speed, pair: [, smooth] } = terrain();
+  const active = activeRecordingSegments(activity);
+  const reuse = prepareGeneratedGrade(activity, smooth, count, recordingTimeline(activity), active);
+  expect(reuse.chart!(activity, smooth, active)).toBeUndefined();
+  const chart = nativeAdjustedSpeedFromGrade(activity, speed, smooth, reuse, true);
+  expect(chart.preparation?.grade?.timing).toStrictEqual(streamMeasurementTiming(activity, smooth, active));
+  expect(snapshot(chart.stream)).toStrictEqual(snapshot(nativeAdjustedSpeedFromGrade(activity, speed, smooth).stream));
+});
+
+it.each([
+  row(1, 0), row(1, 999.875), row(1, 3000.125),
+  { ...row(1, 1000), value: null, validity: 'missing' },
+  { ...row(1, 1000), evidence: { interval: { direction: 'ending', durationMs: 1000 } } },
+  { ...row(1, 1000), evidence: { interval: { direction: 'starting', durationMs: 1000, support: { startOffsetMs: 0, endOffsetMs: 500 } } } }
+] satisfies NativeSample[])('rejects uncertain compact grade rows %p and keeps general timing', second => {
+  const activity = leg(), active = activeRecordingSegments(activity), bounds = recordingTimeline(activity);
+  const grade = Stream.fromSamples(DataGradeSmooth.type, [row(0, 0), second], { activityBounds: bounds });
+  const speed = Stream.fromSamples(DataSpeed.type, [0, 1000, 2000, 3000, 4000].map(time => ({ time, value: 3 })));
+  const reuse = prepareGeneratedGrade(activity, grade, 2, bounds, active);
+  expect(reuse.chart!(activity, grade, active)).toBeUndefined();
+  const chart = nativeAdjustedSpeedFromGrade(activity, speed, grade, reuse, true);
+  expect(chart.preparation?.grade?.timing).toStrictEqual(streamMeasurementTiming(activity, grade, active));
+  expect(snapshot(chart.stream)).toStrictEqual(snapshot(nativeAdjustedSpeedFromGrade(activity, speed, grade).stream));
+});
+
+it('offers shared evidence from the numeric terrain producer and keeps chart legs independent', () => {
+  const activity = leg(4500);
+  const times = [0, 1000, 2500, 3500, 4500];
+  const source = Stream.fromSamples(DataAltitude.type, times.map((time, index) => ({ id: index * 2, time, value: 100 + index })));
+
+  const distance = { bounds: { start: 0, end: 4500 }, geographic: false, sourceInterval: true,
+    steps: times.slice(0, -1).map((start, index) => ({ id: index, start, end: times[index + 1], meters: 10 })) };
+
+  const produce = (chartOnly: boolean) => nativeGradeFromDistance(activity, { source, smooth: false }, distance, true, chartOnly);
+  const pair = produce(true), other = produce(true), full = produce(false);
+  expect(pair.map(snapshot)).toStrictEqual(full.map(snapshot));
+  const [first, middle, last] = pair[0].getSamples();
+  expect(first.evidence).toBe(last.evidence);
+  expect(first.evidence).not.toBe(middle.evidence);
+  expect(middle.evidence?.interval?.durationMs).toBe(1500);
+  expect(first.evidence).not.toBe(other[0].getSamples()[0].evidence);
 });

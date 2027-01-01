@@ -542,21 +542,27 @@ export function visitPotentialForwardPointSupport(timing: NativeMeasurementTimin
 /** Sweep one measurement against ordered supporting sources. Higher priority
  * layers own only their actual overlap; gaps make the next layer eligible.
  * Returning false stops after the first qualifying piece. */
-export function visitMeasurementOverlap<S extends RecordingWindow>(measurements: readonly S[], layers: readonly (readonly NativeMeasurementInterval[])[],
-  visit: (rate: S, start: number, end: number, matched?: NativeMeasurementInterval, layer?: number) => void | false): void {
+export function visitMeasurementOverlap<S extends RecordingWindow, T extends RecordingWindow = NativeMeasurementInterval>(
+  measurements: readonly S[], layers: readonly (readonly T[] | ((start: number) => T | undefined))[],
+  visit: (rate: S, start: number, end: number, matched?: T, layer?: number) => void | false): void {
   const cursors = layers.map(() => 0);
 
   for (const rate of measurements) {
     let start = rate.start;
 
     while (start < rate.end) {
-      let end = rate.end, matched: NativeMeasurementInterval | undefined, layer: number | undefined;
+      let end = rate.end, matched: T | undefined, layer: number | undefined;
 
       for (let index = 0; index < layers.length; index++) {
         const intervals = layers[index];
 
-        while (cursors[index] < intervals.length && intervals[cursors[index]].end <= start) cursors[index]++;
-        const candidate = intervals[cursors[index]];
+        let candidate: T | undefined;
+
+        if (intervals instanceof Function) candidate = intervals(start);
+        else {
+          while (cursors[index] < intervals.length && intervals[cursors[index]].end <= start) cursors[index]++;
+          candidate = intervals[cursors[index]];
+        }
 
         if (!candidate) continue;
 

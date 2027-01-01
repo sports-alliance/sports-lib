@@ -13,7 +13,7 @@ import { DataLongitudeDegrees } from '../../../../data/data.longitude-degrees';
 import { SampleInfo } from '../sample-info.interface';
 import type { FITSampleMapper } from './importer.fit.mapper';
 import type { addImportedRecordedColumns } from '../import-observations';
-import { omittedMeasurements } from '../omitted-measurement-times';
+import { omittedFitChartMeasurements, omittedMeasurements } from '../omitted-measurement-times';
 import { isNumber } from '../../../utilities/helpers';
 import type { retainImportedSourceEvidence } from '../../../utilities/imported-source-evidence';
 import { GNSS_DEGREES_PRECISION_NUMBER_OF_DECIMAL_PLACES } from '../../../../constants/constants';
@@ -145,7 +145,7 @@ export function hasFitRecordedHeartRate(records: any[], presence: WeakMap<object
 export function addFitRecordedStreams(
   activity: ActivityInterface, records: any[], mappings: typeof FITSampleMapper, info: SampleInfo,
   pauses: NativeTimingEvidence['discontinuities'], invalidFields: WeakMap<object, FitFieldPresence>,
-  attach: typeof addImportedRecordedColumns, retain: typeof retainImportedSourceEvidence, mergeGenerated = false
+  attach: typeof addImportedRecordedColumns, retain: typeof retainImportedSourceEvidence, mergeGenerated = false, chartOnly = false
 ): void {
   const start = +activity.startDate;
   const times = new Array<number>(records.length);
@@ -358,11 +358,12 @@ export function addFitRecordedStreams(
 
     const sampleTimes = sparseTimes ?? (values.length === times.length ? times : times.slice(0, values.length));
     const preserveGenerated = mergeGenerated && activity.hasStreamData(mapping.dataType);
+    const omissions = chartOnly && ordered ? omittedFitChartMeasurements : omittedMeasurements;
     const columns = { times: sampleTimes, values, invalid: invalidSamples, evidence: evidenceRows, ordered };
 
     const timing: NativeTimingEvidence = {
       sourceId: recordingSource, timestampPrecisionMs: 1000, discontinuities: pauses,
-      omittedMeasurements: (power || heartRate || mapping.dataType === DataSpeed.type) && hasValid ? omittedMeasurements(times, sampleTimes) : undefined,
+      omittedMeasurements: (power || heartRate || mapping.dataType === DataSpeed.type) && hasValid ? omissions(times, sampleTimes) : undefined,
       counterObservations: power && counterpart.length ? counterpart : undefined,
       coordinateAccuracy: position && counterpart.length ? counterpart : undefined,
       fractionalCadence: cadence && fractionalCadence.length ? fractionalCadence : undefined,

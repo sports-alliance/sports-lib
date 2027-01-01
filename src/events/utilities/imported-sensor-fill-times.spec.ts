@@ -1,3 +1,4 @@
+import { omittedFitChartMeasurements, omittedMeasurements } from '../adapters/importers/omitted-measurement-times';
 import { Activity } from '../../activities/activity';
 import { ActivityTypes } from '../../activities/activity.types';
 import { setRecordingTimeline } from '../../activities/activity-recording-timeline';
@@ -562,4 +563,22 @@ it('preserves ordinary structural native occupancy with a later invalid duplicat
 
   expect(sensorSourceGrid(structural)).toEqual([null, 15, null, null]);
   expect(sensorSourceGrid(structural)).toEqual(sensorSourceGrid(native));
+});
+
+it.each([
+  { rows: [], observations: [], missing: undefined },
+  { rows: [0, 1, 2], observations: [], missing: undefined },
+  { rows: [0, 1, 2], observations: [0, 1, 2], missing: undefined },
+  { rows: [-0, 0, 1, 1, 2, 3, 3], observations: [1, 1, 3], missing: [0, 2] },
+  { rows: [-0, 0, 1, 2], observations: [0, 2], missing: [1] },
+  { rows: [-2, 0, 2, 4], observations: [-1, 1, 3, 5], missing: [-2, 0, 2, 4] },
+  { rows: [0, 1, 2, 3], observations: [0, 3, 1], missing: [2] },
+  { rows: [0, 2, 1, 3], observations: [0, 1], missing: [2, 3] },
+  { rows: [0, 1], observations: [NaN, 0], missing: [1] },
+  { rows: [0, 1, Infinity], observations: [0, Infinity], missing: [1] },
+  { rows: [0, 1, 2, 3], observations: [-Infinity, 0, 2, Infinity], missing: [1, 3] }
+])('resolves ordered groups and uncertain tails for $rows and $observations', ({ rows, observations, missing }) => {
+  const actual = omittedFitChartMeasurements(rows, observations);
+  expect(actual).toStrictEqual(missing ? [{ times: missing }] : undefined);
+  expect(actual).toStrictEqual(omittedMeasurements(rows, observations));
 });

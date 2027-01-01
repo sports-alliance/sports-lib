@@ -5,11 +5,12 @@ import { recordingTimeline, setRecordingTimeline } from '../../activities/activi
 import { Creator } from '../../creators/creator';
 import { DataAltitude } from '../../data/data.altitude';
 import { DataGrade } from '../../data/data.grade';
+import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { DataSpeed } from '../../data/data.speed';
 import { DataStartEvent } from '../../data/data.start-event';
 import { DataStopEvent } from '../../data/data.stop-event';
-import type { NativeSample } from '../../streams/native-stream';
+import { registerChartAdjustment, type NativeSample, type NativeSampleInput, type NativeTimingEvidence } from '../../streams/native-stream';
 import { transformRecording } from '../../streams/recording-transform';
 import { Stream } from '../../streams/stream';
 import { chartGradePair } from '../../streams/stream-internal';
@@ -134,6 +135,179 @@ it.each([
   const speed = Stream.fromSamples(DataSpeed.type, [0, 1000, 2000].map(time => ({ time, value: 3 })));
   const adjusted = nativeAdjustedSpeedFromGrade(activity, speed, grade, reuse);
   expect(adjusted.preparation?.grade?.timing).toStrictEqual(streamMeasurementTiming(activity, grade, active));
+});
+
+describe('compact chart adjustments', () => {
+  const bounds = { start: -1000, end: 20000 };
+
+  const make = (samples: NativeSampleInput[], timing: NativeTimingEvidence = { activityBounds: bounds }) =>
+    Stream.fromSamples(DataGradeAdjustedSpeed.type, samples, timing);
+
+  function expectCompact(stream: Stream) {
+    // Both paths share a default interval. Only the compact path skips the
+    // per-batch scalar evidence store normally created for these samples.
+    expect(stream).toHaveProperty('native.defaultOverride.origin', 'calculated');
+    expect(stream).not.toHaveProperty('native.scalarEvidence', expect.anything());
+  }
+
+  afterEach(() => { jest.restoreAllMocks(); });
+
+  it.each([0, 3000])('compacts the chart producer only and preserves projected support with gap %i', async gap => {
+    const { activity, speed, pair, ordinary, reuse } = terrain(1000, gap);
+    const projection = jest.spyOn(await import('../../streams/stream-internal'), 'projectIntervalSupport');
+    const chart = nativeAdjustedSpeedFromGrade(activity, speed, pair[1], reuse).stream;
+    const [overlaps] = projection.mock.calls[0];
+    expect(overlaps).toHaveLength(4);
+    expect(new Set(overlaps.map(sample => sample.evidence?.interval)).size).toBe(4);
+    const full = nativeAdjustedSpeedFromGrade(activity, speed, ordinary[1]).stream;
+    expectCompact(chart);
+    expect(full).toHaveProperty('native.scalarEvidence', expect.anything());
+    expect(snapshot(chart)).toStrictEqual(snapshot(full));
+    expect(chart.getSamples().map(sample => sample.time)).toEqual([0, 1000, 2000 + gap, 3000 + gap]);
+    expect(chart.getIntervalSupport()?.durations).toEqual([1, 1, ...Array(gap / 1000).fill(null), 1, 1, null]);
+  });
+
+  it.each([
+    [0], [0, 1000, 2000], [100, 1300, 2500], [1, 1, 1, 1001], [0.125, 1200.125, 3500.25],
+    [-15, 1000, 1000, 1010], [-0, 1, 2.25], [0, 1000, 2000, 9000, 10000]
+  ].map(times => ({ times })))('preserves independent values and exact times $times for one construction', ({ times }) => {
+    const samples = times.map((time, index) => ({ ...row(index, time), value: index === 0 ? -0 : index / 3 }));
+    const timing = { activityBounds: { ...bounds }, discontinuities: [{ start: 3000, end: 9000 }] };
+    const full = make(samples, timing);
+    registerChartAdjustment(samples);
+    const compact = make(samples, timing);
+    expectCompact(compact);
+    const replay = make(samples, timing);
+    expect(replay).toHaveProperty('native.scalarEvidence', expect.anything());
+    expect(compact.getNativeSampling()).toStrictEqual(full.getNativeSampling());
+    expect(compact.getSamples().map(sample => sample.time)).toStrictEqual(times);
+    expect(compact.getSamples({ start: 0, end: 2500 })).toStrictEqual(full.getSamples({ start: 0, end: 2500 }));
+    expect(Object.isFrozen(compact.getSamples()[0].evidence?.interval)).toBe(true);
+    samples[0].value = 42;
+    samples[0].time = 11000;
+    Object.assign(samples[0].evidence!.interval!, { durationMs: 200 });
+    timing.discontinuities[0].start = 2500;
+    timing.activityBounds.end = 22000;
+    expect(compact.getSamples()).toStrictEqual(full.getSamples());
+    expect(compact.getNativeTimingEvidence()).toStrictEqual(full.getNativeTimingEvidence());
+    expect(compact.getSamples()[0].value).toBe(-0);
+  });
+
+  it.each([{ times: [-0, 1000, 2000] }, { times: [-1000, -0, 1000] }])('keeps ordinary sampling for signed zero on a regular grid $times', ({ times }) => {
+    const samples = times.map((time, index) => row(index, time));
+    const full = make(samples);
+    registerChartAdjustment(samples);
+    const chart = make(samples);
+    expect(chart.getNativeSampling()).toStrictEqual(full.getNativeSampling());
+    expect(chart.getSamples()).toStrictEqual(full.getSamples());
+    expect(chart).toHaveProperty('native.scalarEvidence', expect.anything());
+  });
+
+  it('uses the exact values and times checked during irregular construction', () => {
+    let timeReads = 0, valueReads = 0;
+
+    const last = {
+      ...row(2, 0),
+      get time() { return ++timeReads === 1 ? 2500.125 : 3000; },
+      get value() { return ++valueReads === 1 ? 3.75 : Infinity; }
+    };
+
+    const samples = [row(0, 0), row(1, 1000), last];
+    registerChartAdjustment(samples);
+    const compact = make(samples);
+    expectCompact(compact);
+    expect(compact.getSamples()[2]).toMatchObject({ time: 2500.125, value: 3.75 });
+    expect([timeReads, valueReads]).toEqual([1, 1]);
+  });
+
+  it.each([
+    { id: 100 }, { id: undefined }, { value: -1 }, { id: 'alternate' }, { origin: 'recorded' }, { origin: 'edited' },
+    { validity: 'invalid', value: NaN }, { validity: 'missing', value: null }, { evidence: undefined },
+    { evidence: { interval: { direction: 'starting', durationMs: 500 } } },
+    { evidence: { interval: { direction: 'ending', durationMs: 1000 } } },
+    { evidence: { interval: { direction: 'starting', durationMs: 1000 }, sourceValue: 1 } },
+    { evidence: { interval: { direction: 'starting', durationMs: 1000, support: { startOffsetMs: 0, endOffsetMs: 900 } } } }
+  ] satisfies Partial<NativeSampleInput>[])('keeps general storage for competing sample evidence %p', change => {
+    const samples = [row(0, 0), { ...row(1, 1000), ...change }, row(2, 2000)];
+    const full = make(samples);
+    registerChartAdjustment(samples);
+    const fallback = make(samples);
+    expect(fallback).toHaveProperty('native.scalarEvidence', expect.anything());
+    expect(fallback.getSamples()).toStrictEqual(full.getSamples());
+    samples[1] = row(1, 1000);
+    expect(make(samples)).toHaveProperty('native.scalarEvidence', expect.anything());
+  });
+
+  it.each(['hidden', 'inherited'])('preserves %s source evidence and validates timestamp edits', kind => {
+    const withEvidence = (key: string, value: string | boolean) => {
+      const samples = [row(0, 0), row(1, 1000)];
+      const evidence = samples[1].evidence!;
+
+      if (kind === 'hidden') Object.defineProperty(evidence, key, { value });
+      else Object.setPrototypeOf(evidence, { [key]: value });
+      registerChartAdjustment(samples);
+
+      return make(samples);
+    };
+
+    const fallback = withEvidence('sourceId', 'sensor');
+    expect(fallback.getSamples()[1].evidence?.sourceId).toBe('sensor');
+    expect(fallback).toHaveProperty('native.scalarEvidence', expect.anything());
+    expect(() => withEvidence('timestampEdited', true)).toThrow(/timestamp edit/);
+  });
+
+  it.each([
+    { sensorId: 'other' }, { sourceId: 'source' }, { timestampPrecisionMs: 1 }, { omittedMeasurements: [] },
+    { acquisitionClock: { verified: true, startOffsetMs: 0, periodNumeratorMs: 1000, periodDenominator: 1 } }
+  ] satisfies NativeTimingEvidence[])('keeps the ordinary constructor for additional timing %p', extra => {
+    const samples = [row(0, 0)];
+    const timing = { activityBounds: bounds, ...extra };
+    registerChartAdjustment(samples);
+    expect(make(samples, timing)).toHaveProperty('native.scalarEvidence', expect.anything());
+  });
+
+  it.each([
+    [{ id: 0 }, /identity/], [{ id: 3.1 }, /identity/], [{ time: NaN }, /finite and ordered/], [{ time: -1 }, /finite and ordered/],
+    [{ value: Infinity }, /validity/], [{ value: NaN }, /validity/], [{ value: null }, /validity/],
+    [{ evidence: { timestampEdited: true } }, /timestamp edit/],
+    [{ evidence: { interval: { direction: 'starting', durationMs: -1 } } }, /native interval/]
+  ] satisfies [Partial<NativeSampleInput>, RegExp][])('retains validation errors for %p', (change, message) => {
+    const samples = [row(0, 0), { ...row(1, 1000), ...change }];
+    registerChartAdjustment(samples);
+    expect(() => make(samples)).toThrow(message);
+    samples[1] = row(1, 1000);
+    expect(make(samples)).toHaveProperty('native.scalarEvidence', expect.anything());
+  });
+
+  it('leaves empty batches empty and rejects unknown runtime metadata', () => {
+    const empty: NativeSample[] = [];
+    registerChartAdjustment(empty);
+    expect(make(empty).getSamples()).toEqual([]);
+
+    for (const key of ['origin', 'validity']) {
+      const samples = [row(0, 0)];
+      Reflect.set(samples[0], key, 'unsupported');
+      registerChartAdjustment(samples);
+      expect(() => make(samples)).toThrow(/validity or origin/);
+    }
+  });
+
+  it('consumes the internal offer on timing errors, segment checks and unrelated stream types', async () => {
+    expect(await import('../../index')).not.toHaveProperty('registerChartAdjustment');
+    const samples = [row(0, 0)];
+    registerChartAdjustment(samples);
+    expect(() => make(samples, { activityBounds: { start: 1, end: 0 } })).toThrow(/activity bounds/);
+    expect(make(samples)).toHaveProperty('native.scalarEvidence', expect.anything());
+    const segmented = { activityBounds: bounds, recordingSegments: [{ id: 1, ...bounds }] };
+    registerChartAdjustment(samples);
+    expect(make(samples, segmented)).toHaveProperty('native.scalarEvidence', expect.anything());
+    const mismatched = [{ ...samples[0], evidence: { ...samples[0].evidence, segmentId: 2 } }];
+    registerChartAdjustment(mismatched);
+    expect(() => make(mismatched, segmented)).toThrow(/segment ownership/);
+    registerChartAdjustment(samples);
+    expect(Stream.fromSamples(DataSpeed.type, samples, { activityBounds: bounds })).toHaveProperty('native.scalarEvidence', expect.anything());
+    expect(make(samples)).toHaveProperty('native.scalarEvidence', expect.anything());
+  });
 });
 
 it('stores the exact smooth value validated during paired construction', () => {

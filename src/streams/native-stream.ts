@@ -1,6 +1,7 @@
 import { acquisitionProjection, acquisitionSourceTime, explicitMeasurementBounds, rawRebasedIntervalBounds, replayRecordingShifts, retainedAcquisitionIntervalBounds, retainedSupportUsesAcquisitionClock, shiftRecordingTime, validRecordingShift } from './recording-clock';
 import { DataDistance } from '../data/data.distance';
 import { DataGNSSDistance } from '../data/data.gnss-distance';
+import { DataGradeAdjustedSpeed } from '../data/data.grade-adjusted-speed';
 import { DataLatitudeDegrees } from '../data/data.latitude-degrees';
 import { DataLongitudeDegrees } from '../data/data.longitude-degrees';
 
@@ -628,6 +629,70 @@ function pairedGradeValues(raw: readonly NativeSample[], smooth: readonly Native
   return values;
 }
 
+const chartAdjustments = new WeakSet<readonly NativeSampleInput[]>();
+
+/** Offer a freshly projected chart adjustment for one construction only. @internal */
+export function registerChartAdjustment(samples: readonly NativeSampleInput[]): void {
+  chartAdjustments.add(samples);
+}
+
+/** Unlike protected evidence, raw observations can carry non-enumerable or
+ * inherited source fields. Accept only the producer's plain one-second span. */
+function hasChartAdjustmentInterval(evidence?: SampleEvidence): boolean {
+  if (!evidence || Object.getPrototypeOf(evidence) !== Object.prototype) return false;
+  const fields = Object.getOwnPropertyNames(evidence);
+
+  if (fields.length !== 1 || fields[0] !== 'interval') return false;
+  const span = evidence.interval;
+
+  if (!span || Object.getPrototypeOf(span) !== Object.prototype || span.direction !== 'starting' || span.durationMs !== 1000) return false;
+  const keys = Object.getOwnPropertyNames(span);
+
+  return keys.length === 2 && keys.includes('direction') && keys.includes('durationMs');
+}
+
+function compactChartAdjustment(samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence) {
+  if (!samples.length || !timing?.activityBounds || Object.entries(timing).some(([key, value]) =>
+    value !== undefined && key !== 'activityBounds' && key !== 'discontinuities')) return;
+
+  const values = new Array<number>(samples.length);
+  let start = 0, interval = 1000, previous = -Infinity, regular = true;
+  let timestamps: Float64Array | undefined;
+
+  for (let index = 0; index < samples.length; index++) {
+    const sample = samples[index], { time, value } = sample;
+
+    if (!Object.is(sample.id, index) || sample.origin !== 'calculated' || sample.validity !== 'valid' ||
+      value === null || !Number.isFinite(value) || value < 0 || !Number.isFinite(time) || time < previous ||
+      !hasChartAdjustmentInterval(sample.evidence)) return;
+
+    if (index === 0) start = time;
+    else if (index === 1) interval = time - start;
+
+    // The support duration is independent of sample spacing. Store exact times
+    // from the first tie, gap or rounding difference, without rereading samples.
+    const expected = start + index * interval;
+    regular &&= interval > 0 && time === expected;
+
+    if (!timestamps && (!regular || !Object.is(time, expected))) {
+      timestamps = new Float64Array(samples.length);
+      timestamps[0] = start;
+
+      for (let prior = 1; prior < index; prior++) timestamps[prior] = start + prior * interval;
+    }
+
+    if (timestamps) timestamps[index] = time;
+    previous = time;
+    values[index] = value;
+  }
+
+  // A grid differing only by the sign of zero is regular to the ordinary
+  // constructor. Leave that case to it so both its sampling and visits agree.
+  if (regular && timestamps) return;
+
+  return { values, timestamps, start, interval };
+}
+
 /** Internal compact native storage. Timestamps are implicit when exactly reconstructible;
  * per-observation metadata is allocated only for observations which differ from the defaults.
  */
@@ -645,6 +710,8 @@ export class NativeObservations {
 
   constructor(samples: readonly NativeSampleInput[], timing?: NativeTimingEvidence, columns?: NativeObservationColumns, recordingType?: string,
     pair?: { raw: readonly NativeSample[]; source: NativeObservations }) {
+    // Consume the producer's offer even if metadata validation throws or falls back.
+    const chartAdjustment = chartAdjustments.delete(samples);
     this.timing = protectTiming(timing);
     const segments = this.timing?.recordingSegments && new Map(this.timing.recordingSegments.map(segment => [segment.id, segment]));
 
@@ -715,6 +782,22 @@ export class NativeObservations {
         this.timestamps = pair.source.timestamps;
         this.defaultOverride = pair.source.defaultOverride;
         this.overrides = pair.source.overrides;
+        this.hasInvalid = false;
+        this.hasCalculated = true;
+
+        return;
+      }
+    }
+
+    if (chartAdjustment && recordingType === DataGradeAdjustedSpeed.type && !pair && !segments) {
+      const compact = compactChartAdjustment(samples, this.timing);
+
+      if (compact) {
+        this.values = compact.values;
+        this.timestamps = compact.timestamps;
+        this.sampling = compact.timestamps ? Object.freeze({ kind: 'irregular' }) :
+          Object.freeze({ kind: 'regular', start: compact.start, interval: compact.interval });
+        this.defaultOverride = { origin: 'calculated', evidence: protectEvidence({ interval: { direction: 'starting', durationMs: 1000 } }) };
         this.hasInvalid = false;
         this.hasCalculated = true;
 

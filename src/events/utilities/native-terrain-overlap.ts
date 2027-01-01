@@ -6,7 +6,7 @@ import { DataGradeAdjustedSpeed } from '../../data/data.grade-adjusted-speed';
 import { DataGrade } from '../../data/data.grade';
 import { DataGradeSmooth } from '../../data/data.grade-smooth';
 import { validHorizontalSpeed } from '../../stats/speed-derived-stats';
-import { isOriginalSampleOrigin, type NativeRecordingBreak, type NativeSample, type SampleId } from '../../streams/native-stream';
+import { isOriginalSampleOrigin, registerChartAdjustment, type NativeRecordingBreak, type NativeSample, type SampleId } from '../../streams/native-stream';
 import type { RecordingWindow } from '../../streams/recording-transform';
 import type { NativeStreamInterface, StreamInterface } from '../../streams/stream.interface';
 import { Stream } from '../../streams/stream';
@@ -194,8 +194,13 @@ export function nativeAdjustedSpeedFromGrade(activity: ActivityInterface, speed:
   });
   closeDisplay();
 
+  // Project each original overlap before offering the chart batch for compact storage.
+  const support = projectIntervalSupport(samples, length, projectionEnd);
+
+  if (generatedTiming) registerChartAdjustment(samples);
+
   const stream = Stream.fromImportedSamples(DataGradeAdjustedSpeed.type, samples, { activityBounds: bounds, discontinuities: discontinuities.length ? discontinuities : undefined },
-    length, undefined, undefined, projectionEnd, projectIntervalSupport(samples, length, projectionEnd));
+    length, undefined, undefined, projectionEnd, support);
 
   if (isNativeStream(speed) && hasNativeRecording(speed) && hasNativeRecording(grade)) {
     const display = unsupportedSpeedDisplay(speed, rates, grades, stream, samples, closingDisplay ?? [], projectionEnd);

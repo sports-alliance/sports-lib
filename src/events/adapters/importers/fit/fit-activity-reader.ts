@@ -206,7 +206,7 @@ export class FITActivityReader {
     name: string,
     streamSelection: StreamSelection | null
   ): Promise<EventInterface> {
-    return this.readRecording(importer, arrayBuffer, options, name, streamSelection, true, event => {
+    return this.readRecording(importer, arrayBuffer, options, name, streamSelection, 'event', event => {
       EventUtilities.generateStatsForAll(event);
       event.getActivities().forEach(activity => {
         pruneActivityStreamsBySelection(activity, streamSelection);
@@ -228,11 +228,11 @@ export class FITActivityReader {
     options: ActivityParsingOptions,
     streamSelection: StreamSelection | null
   ): Promise<FITChartRecording> {
-    return this.readRecording(importer, arrayBuffer, options, 'New Event', streamSelection, false, event => {
+    return this.readRecording(importer, arrayBuffer, options, 'New Event', streamSelection, 'chart', event => {
       const activities = event.getActivities();
 
       for (const activity of activities) {
-        prepareImportedChartStreams(activity);
+        prepareImportedChartStreams(activity, streamSelection?.importAllowSet);
         pruneActivityStreamsBySelection(activity, streamSelection);
       }
 
@@ -246,7 +246,7 @@ export class FITActivityReader {
     options: ActivityParsingOptions,
     name: string,
     streamSelection: StreamSelection | null,
-    includeCalibration: boolean,
+    mode: 'event' | 'chart',
     finalize: (event: EventInterface) => T
   ): Promise<T> {
     // @ts-ignore
@@ -266,7 +266,15 @@ export class FITActivityReader {
         mode: 'both'
       });
 
-      fitFileParser.parse(arrayBuffer, (error: any, fitDataObject: any) => {
+      const includeCalibration = mode === 'event';
+      let deferChart = mode === 'chart';
+      let chartEvent: EventInterface | undefined;
+      let callbackReceived = false;
+
+      const onDecoded = (error: string | undefined, fitDataObject: any) => {
+        if (callbackReceived) return;
+        callbackReceived = true;
+
         if (error) {
           // For now, assume any error from parser on this file means it's broken/empty in a way we treat as EmptyEventLibError
           // to satisfy existing tests. Or ideally we wrap in a generic EventLibError.
@@ -779,8 +787,21 @@ export class FITActivityReader {
         // @todo check if the start and end date can derive from the file
         const event = new Event(name, activities[0].startDate, activities[activities.length - 1].endDate, FileType.FIT);
         activities.forEach(activity => event.addActivity(activity));
-        resolve(finalize(event));
-      });
+
+        if (deferChart) chartEvent = event;
+        else resolve(finalize(event));
+      };
+
+      // The decoder calls back synchronously. Release its decoded records before
+      // preparing charts, still in this executor. Ordinary imports finish inline.
+      try {
+        fitFileParser.parse(arrayBuffer, onDecoded);
+      } finally {
+        deferChart = false;
+
+        // A successful first callback owns completion even if the decoder then throws.
+        if (chartEvent) resolve(finalize(chartEvent));
+      }
     });
   }
 

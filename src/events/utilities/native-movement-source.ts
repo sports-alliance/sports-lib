@@ -14,8 +14,9 @@ import { strictGnssCounterEvidence } from './imported-source-evidence';
 import { Stream } from '../../streams/stream';
 import { nativeMovementRecording, type NativeMovementStream } from './native-movement-clock';
 
-export function hasLengthDistance(activity: ActivityInterface, source: NativeMovementStream): boolean {
-  if (ActivityTypesHelper.getActivityGroupForActivityType(activity.type) !== ActivityTypeGroups.SwimmingGroup) return false;
+/** Pool speed and distance may combine recorded values and calculated lengths
+ * under one recording clock. The individual observations identify the source. */
+function containsLengthSamples(source: NativeMovementStream): boolean {
   const sourceId = source.getNativeTimingEvidence()?.sourceId;
   let lengthDerived = false;
 
@@ -24,6 +25,18 @@ export function hasLengthDistance(activity: ActivityInterface, source: NativeMov
   });
 
   return lengthDerived;
+}
+
+export function hasLengthDerivedSamples(activity: ActivityInterface, source: NativeMovementStream): boolean {
+  return ActivityTypesHelper.getActivityGroupForActivityType(activity.type) === ActivityTypeGroups.SwimmingGroup && containsLengthSamples(source);
+}
+
+/** FIT assigns lengths by lap ownership, even with no declared sport. Only
+ * inspect both streams for these legs, leaving ordinary movement rules intact. */
+export function hasChartLengthInputs(activity: ActivityInterface, speed: NativeMovementStream, distance: NativeMovementStream): boolean {
+  if (!activity.getSwimLengths().length) return hasLengthDerivedSamples(activity, speed);
+
+  return containsLengthSamples(speed) || containsLengthSamples(distance);
 }
 
 /** Native inputs and their current source ownership. A detached calculated
@@ -41,7 +54,7 @@ export function nativeMovementInputs(activity: ActivityInterface) {
     gnss,
     speed: nativeMovementRecording(streams.get(DataSpeed.type)),
     geographicDistance: ownsGeographicOutput(activity, DataDistance.type) && geographicStreamPolicy(distance?.getNativeTimingEvidence()?.sourceId) !== undefined,
-    lengthDerived: !!distance && hasLengthDistance(activity, distance)
+    lengthDerived: !!distance && hasLengthDerivedSamples(activity, distance)
   };
 }
 

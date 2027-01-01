@@ -352,6 +352,10 @@ const SPEED_STREAM_STD_DEV_THRESHOLD_MAP = new Map<ActivityTypeGroup, number>([
   [ActivityTypeGroups.SwimmingGroup, 5 / 3.6] // kph to m/s
 ]);
 
+interface ChartStreamPreparation {
+  readonly excludeGnss: boolean;
+}
+
 interface NativeStreamGeneration extends NativeMovementGeneration {
   readonly adjustmentPreparation?: NativeAdjustmentPreparation;
 }
@@ -369,7 +373,7 @@ interface ScoringInspection {
 
 // Assigned once when ActivityUtilities is initialized. Event context is passed directly by each call.
 let summarizeEvent: (event: EventInterface, activities?: ActivityInterface[], inspection?: EventAggregationInspection) => DataInterface[];
-let prepareChartStreams: (activity: ActivityInterface) => void;
+let prepareChartStreams: (activity: ActivityInterface, chart: ChartStreamPreparation) => void;
 
 let inspectScore: (activity: ActivityInterface, prepared?: ScoringDiagnosticPreparation) => {
   evaluations: TrainingStressScoreEvaluations;
@@ -397,8 +401,8 @@ export class ActivityUtilities {
   static {
     summarizeEvent = (event, activities, inspection) => ActivityUtilities.summarizeActivities(activities ?? event.getActivities(), event, inspection);
     inspectScore = (activity, prepared) => ActivityUtilities.inspectTrainingStressScore(activity, prepared);
-    prepareChartStreams = activity => ActivityUtilities.withActivityGeneration(activity, () => {
-      ActivityUtilities.prepareStreamsForActivityCalculation(activity, true);
+    prepareChartStreams = (activity, chart) => ActivityUtilities.withActivityGeneration(activity, () => {
+      ActivityUtilities.prepareStreamsForActivityCalculation(activity, chart);
     });
   }
 
@@ -1013,7 +1017,7 @@ export class ActivityUtilities {
     finishActivityCalculation(activity, timerSupport);
   }
 
-  private static prepareStreamsForActivityCalculation(activity: ActivityInterface, chartOnly = false) {
+  private static prepareStreamsForActivityCalculation(activity: ActivityInterface, chart?: ChartStreamPreparation) {
     if (!isEditingRecalculation(activity) || hasPendingRecordingChange(activity, DataPower.type) || hasPendingRecordingChange(activity, DataTimerTime.type)) this.invalidateCalculatedPower(activity);
     const geographicPolicy = prepareGeographicCalculation(activity);
 
@@ -1029,7 +1033,7 @@ export class ActivityUtilities {
     const generatedSmoothAltitude = isGeneratedActivityStream(activity, DataAltitudeSmooth.type) ||
       !hadSmoothAltitude && hasAltitude && !!activity.parseOptions?.streams?.smooth?.altitudeSmooth;
 
-    const generatedMovement = this.generateMissingStreamsInternal(activity, needDistance, geographicPolicy, needAltitude && generatedSmoothAltitude, chartOnly);
+    const generatedMovement = this.generateMissingStreamsInternal(activity, needDistance, geographicPolicy, needAltitude && generatedSmoothAltitude, chart);
 
     this.fixAbnormalStreamData(activity);
 
@@ -1280,10 +1284,10 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsInternal(activity: ActivityInterface, needDistance = false, geographicPolicy = prepareGeographicCalculation(activity),
-    captureAltitudeSections = false, chartOnly = false): NativeStreamGeneration {
+    captureAltitudeSections = false, chart?: ChartStreamPreparation): NativeStreamGeneration {
     const pendingUnits = pendingUnitConversions(activity);
     // Compute missing streams and share the selected displacement calculation.
-    const movement = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy, captureAltitudeSections, chartOnly);
+    const movement = this.generateMissingStreamsForActivityInternal(activity, needDistance, geographicPolicy, captureAltitudeSections, chart);
 
     // Always include derived base streams (like Pace), but conditionally include unit variants
     const includeUnitVariants = !activity.parseOptions || activity.parseOptions.generateUnitStreams;
@@ -2765,7 +2769,7 @@ export class ActivityUtilities {
   }
 
   private static generateMissingStreamsForActivityInternal(activity: ActivityInterface, needDistance = false, geographicPolicy: GeographicSmoothing = prepareGeographicCalculation(activity),
-    captureAltitudeSections = false, chartOnly = false): NativeStreamGeneration {
+    captureAltitudeSections = false, chart?: ChartStreamPreparation): NativeStreamGeneration {
     const gradeEnabled = terrainGradeEnabled(activity), hasGrade = activity.hasStreamData(DataGrade.type);
     const suppliedGrade = hasGrade && !isGeneratedActivityStream(activity, DataGrade.type);
     const generatedSmoothGrade = isGeneratedActivityStream(activity, DataGradeSmooth.type);
@@ -2837,7 +2841,9 @@ export class ActivityUtilities {
     // Fill supported non-distance display streams.
     this.addMissingDataToStreams(activity);
 
-    const movement = generateNativeMovement(activity, needDistance || captureAltitudeSections || !!terrain && !terrain.legacyDistance, geographicPolicy, captureAltitudeSections, movementPreparation);
+    const movement = generateNativeMovement(activity, needDistance || captureAltitudeSections || !!terrain && !terrain.legacyDistance, geographicPolicy,
+      captureAltitudeSections, movementPreparation, chart?.excludeGnss);
+
     const coordinates = activity.hasStreamData(DataLatitudeDegrees.type) && activity.hasStreamData(DataLongitudeDegrees.type);
     const recordedDistance = activity.hasStreamData(DataDistance.type) ? activity.getStream(DataDistance.type) : undefined;
 
@@ -2889,8 +2895,8 @@ export class ActivityUtilities {
         const refreshedTerrain = terrain.legacyDistance && movement.requalifiedTypes?.includes(DataDistance.type) ? { ...terrain, legacyDistance: undefined } : terrain;
         const distance = refreshedTerrain.legacyDistance ? null : movement.distance ?? nativeDistanceRecording(activity);
 
-        const grades = nativeGradeFromDistance(activity, refreshedTerrain, distance, smoothGrade, chartOnly,
-          chartOnly ? timing => { generatedTiming = timing; } : undefined);
+        const grades = nativeGradeFromDistance(activity, refreshedTerrain, distance, smoothGrade, !!chart,
+          chart ? timing => { generatedTiming = timing; } : undefined);
 
         if (refreshTerrain) for (const grade of grades) if (isGeneratedActivityStream(activity, grade.type)) activity.removeStream(grade.type);
         activity.addStreams(grades);
@@ -3911,6 +3917,7 @@ export function inspectTrainingStressScore(activity: ActivityInterface, prepared
 }
 
 /** Prepare imported display streams without generating activity, lap or event summaries. @internal */
-export function prepareImportedChartStreams(activity: ActivityInterface): void {
-  prepareChartStreams(activity);
+export function prepareImportedChartStreams(activity: ActivityInterface, importAllowSet?: ReadonlySet<string>): void {
+  // An absent selection includes every stream. An explicit one includes dependencies.
+  prepareChartStreams(activity, { excludeGnss: importAllowSet?.has(DataGNSSDistance.type) === false });
 }

@@ -1,5 +1,6 @@
+import FitFileParser from 'fit-file-parser';
 import { FitBaseType as B, FitEncoder, type FitEncoderField } from 'fit-file-parser/encoder';
-import { ActivityParsingOptions, ActivityTypes, ActivityUtilities, DataAltitude, DataGrade, DataGradeSmooth, DataGradeAdjustedPace,
+import { ActivityParsingOptions, ActivityTypes, ActivityUtilities, DataAltitude, DataGNSSDistance, DataGNSSDistanceMiles, DataGrade, DataGradeSmooth, DataGradeAdjustedPace,
   DataGradeAdjustedSpeed, DataHeartRate, DataIBI, DataLatitudeDegrees, DataLongitudeDegrees, DataPower, DataSpeed, DataDistance, DataSpeedKilometersPerHour, SportsLib,
   Stream, type ActivityInterface, type FITChartLeg } from '../../../../index';
 import { Activity } from '../../../../activities/activity';
@@ -13,6 +14,8 @@ import type { NativeTimingEvidence } from '../../../../streams/native-stream';
 import { IBIStream } from '../../../../streams/ibi-stream';
 import { createFITChartRecording } from './fit-chart-recording';
 import { prepareImportedChartStreams } from '../../../utilities/activity.utilities';
+import { EventUtilities } from '../../../utilities/event.utilities';
+import * as movement from '../../../utilities/native-movement';
 import { getStreamSelectionFromOptions, pruneActivityStreamsBySelection } from '../../../../streams/stream.selection';
 
 const startDate = new Date(Date.UTC(2026, 0, 1));
@@ -92,14 +95,57 @@ function terrainFile(): ArrayBuffer {
   return encoded(encoder);
 }
 
-function poolFile(): ArrayBuffer {
+type MovementCase = 'counter' | 'paused' | 'GPS gap' | 'no speed' | 'no distance' | 'single distance' | 'defective';
+
+function movementFile(...legs: MovementCase[]): ArrayBuffer {
   const encoder = file();
 
-  for (const index of [0, 1]) {
-    encoder.writeMessage(101, [field(254, index, B.Uint16), time(253, (index + 1) * 10), time(2, index * 10),
-      field(3, 10000, B.Uint32), field(4, 10000, B.Uint32), field(5, 10, B.Uint16), field(6, 2500, B.Uint16), field(12, 1, B.Enum)], 1);
-  }
+  legs.forEach((kind, index) => {
+    const begin = index * 31, end = begin + 30;
 
+    for (let second = 0; second <= 30; second++) {
+      const fields = [time(253, begin + second), field(2, 3400 + second, B.Uint16)];
+
+      // Three metres per second east along the equator. The defective counter
+      // jumps to the final distance at the first step, then stays there.
+      if (kind !== 'GPS gap' || second < 11 || second > 13) {
+        const longitude = Math.round(second * 3 * 2147483648 / (6378137 * Math.PI));
+        fields.push(field(0, 0, B.Sint32), field(1, longitude, B.Sint32));
+      }
+
+      if (kind !== 'no distance' && (kind !== 'single distance' || second === 0))
+        fields.push(field(5, kind === 'defective' && second > 0 ? 9000 : second * 300, B.Uint32));
+
+      if (kind !== 'no speed') fields.push(field(6, 3000, B.Uint16));
+      encoder.writeMessage(20, fields, 1);
+    }
+
+    timer(encoder, begin, 0);
+
+    if (kind === 'paused') {
+      timer(encoder, begin + 10, 1);
+      timer(encoder, begin + 15, 0);
+    }
+
+    timer(encoder, end, 1);
+    lap(encoder, index, begin, end);
+    session(encoder, index, begin, end, index ? 2 : 1, 0, [field(25, index, B.Uint16), field(26, 1, B.Uint16)]);
+  });
+
+  return encoded(encoder);
+}
+
+function writePoolLengths(encoder: FitEncoder, includeSpeed = true) {
+  for (const index of [0, 1]) {
+    const speed = includeSpeed ? [field(6, 2500, B.Uint16)] : [];
+    encoder.writeMessage(101, [field(254, index, B.Uint16), time(253, (index + 1) * 10), time(2, index * 10),
+      field(3, 10000, B.Uint32), field(4, 10000, B.Uint32), field(5, 10, B.Uint16), ...speed, field(12, 1, B.Enum)], 1);
+  }
+}
+
+function poolFile(): ArrayBuffer {
+  const encoder = file();
+  writePoolLengths(encoder);
   lap(encoder, 0, 0, 20, [field(9, 5000, B.Uint32), field(32, 2, B.Uint16), field(35, 0, B.Uint16)]);
   session(encoder, 0, 0, 20, 5, 17, [field(9, 5000, B.Uint32), field(25, 0, B.Uint16), field(26, 1, B.Uint16), field(44, 2500, B.Uint16)]);
 
@@ -246,6 +292,228 @@ it('prepares corrected speed, unit parents and configured smoothing like the ord
   const raw = await SportsLib.readFitChartData(bytes, options(includeTypes, true));
   expect(chart(recording.legs[0], DataSpeed.type).data).not.toEqual(chart(raw.legs[0], DataSpeed.type).data);
   expect(chart(recording.legs[0], DataSpeedKilometersPerHour.type).data).toHaveLength(6);
+});
+
+describe('FIT chart movement preparation', () => {
+  const selected = [DataSpeed.type, DataDistance.type, DataGrade.type, DataGradeSmooth.type, DataGradeAdjustedSpeed.type,
+    DataAltitude.type, DataLatitudeDegrees.type, DataLongitudeDegrees.type];
+
+  afterEach(() => { jest.restoreAllMocks(); });
+
+  it.each([
+    ['counter', 'counter', false],
+    ['paused', 'counter', false],
+    ['GPS gap', 'counter', false],
+    ['no speed', 'counter', true],
+    ['no distance', 'coordinates', true],
+    ['single distance', 'counter', true],
+    ['defective', 'coordinates', true]
+  ] satisfies [MovementCase, string, boolean][])('preserves the original displacement and map for %s', async (kind, path, needsGnss) => {
+    const bytes = movementFile(kind), request = options(selected);
+    const generate = jest.spyOn(movement, 'generateNativeMovement');
+    const construct = jest.spyOn(Stream, 'fromImportedSamples');
+    const gnssCalls = () => construct.mock.calls.filter(([type]) => type === DataGNSSDistance.type);
+    const ordinary = await SportsLib.importFromFit(bytes, request);
+    expect(gnssCalls().length).toBeGreaterThan(0);
+    construct.mockClear();
+
+    const { legs: [leg] } = await SportsLib.readFitChartData(bytes, request);
+    expect(gnssCalls().length > 0).toBe(needsGnss);
+    expect(generate).toHaveBeenCalledTimes(2);
+    const [full, chartOnly] = generate.mock.results;
+    expect(chartOnly.value.distance.pathSource).toBe(path);
+    expect(chartOnly.value.distance).toStrictEqual(full.value.distance);
+    expectLegParity(leg, ordinary.getActivities()[0]);
+    expect(leg.map?.getValidPositions().length).toBe(kind === 'GPS gap' ? 28 : 31);
+
+    if (kind === 'paused') expect(leg.activeSegments).toEqual([{ start: 0, end: 10000 }, { start: 15000, end: 30000 }]);
+
+    if (kind === 'single distance') expect(chartOnly.value.distance.steps).toEqual([]);
+  });
+
+  it.each([
+    { types: undefined, output: DataGNSSDistance.type },
+    { types: [], output: DataGNSSDistance.type },
+    { types: [...selected, DataGNSSDistance.type], output: DataGNSSDistance.type },
+    { types: [...selected, DataGNSSDistanceMiles.type], output: DataGNSSDistanceMiles.type }
+  ])('retains explicit and transitive GNSS dependencies for $types', async ({ types, output }) => {
+    const construct = jest.spyOn(Stream, 'fromImportedSamples');
+    const { recording } = await compare(movementFile('counter'), options(types, true));
+    expect(construct.mock.calls.filter(([type]) => type === DataGNSSDistance.type)).toHaveLength(2);
+    expect(chart(recording.legs[0], output).data[30]).toBeGreaterThan(0);
+  });
+
+  function poolMovementRecords(recordedSpeed: boolean) {
+    const encoder = file();
+
+    for (let second = 0; second <= 20; second++) {
+      const longitude = Math.round(second * 2.5 * 2147483648 / (6378137 * Math.PI));
+
+      const fields = [time(253, second), field(0, 0, B.Sint32), field(1, longitude, B.Sint32),
+        field(2, 3400 + second, B.Uint16), field(5, second * 250, B.Uint32)];
+
+      if (recordedSpeed) fields.push(field(6, 2500, B.Uint16));
+      encoder.writeMessage(20, fields, 4);
+    }
+
+    return encoder;
+  }
+
+  it.each([false, true])('requires recorded speed alongside a pool distance counter (recorded speed=%s)', async recordedSpeed => {
+    const encoder = poolMovementRecords(recordedSpeed);
+    writePoolLengths(encoder);
+    lap(encoder, 0, 0, 20, [field(32, 2, B.Uint16), field(35, 0, B.Uint16)]);
+    session(encoder, 0, 0, 20, 5, 17, [field(25, 0, B.Uint16), field(26, 1, B.Uint16), field(44, 2500, B.Uint16)]);
+    const bytes = encoded(encoder);
+    const generate = jest.spyOn(movement, 'generateNativeMovement');
+    const construct = jest.spyOn(Stream, 'fromImportedSamples');
+    const { legs: [leg] } = await SportsLib.readFitChartData(bytes, options(selected));
+    expect(chart(leg, DataSpeed.type).timing?.sourceId).toBe(recordedSpeed ? 'fit:record:speed' : 'fit:length');
+    expect(chart(leg, DataDistance.type).timing?.sourceId).toBe('fit:record:distance');
+    expect(generate.mock.results[0].value.distance.steps).toHaveLength(20);
+    expect(construct.mock.calls.filter(([type]) => type === DataGNSSDistance.type)).toHaveLength(recordedSpeed ? 0 : 1);
+    const ordinary = await SportsLib.importFromFit(bytes, options(selected));
+    expectLegParity(leg, ordinary.getActivities()[0]);
+  });
+
+  it.each(['generic', 'missing'])('keeps GNSS for length speed with a %s sport', async sport => {
+    const encoder = poolMovementRecords(false);
+    writePoolLengths(encoder);
+    lap(encoder, 0, 0, 20, [field(32, 2, B.Uint16), field(35, 0, B.Uint16)]);
+    const sportFields = sport === 'generic' ? [field(5, 0, B.Enum), field(6, 0, B.Enum)] : [];
+    encoder.writeMessage(18, [field(254, 0, B.Uint16), time(253, 20), time(2, 0), ...sportFields,
+      field(7, 20000, B.Uint32), field(8, 20000, B.Uint32), field(25, 0, B.Uint16), field(26, 1, B.Uint16), field(44, 2500, B.Uint16)], 2);
+    const bytes = encoded(encoder);
+    const construct = jest.spyOn(Stream, 'fromImportedSamples');
+    const { legs: [leg] } = await SportsLib.readFitChartData(bytes, options(selected));
+    expect(leg.swimLengths).toHaveLength(2);
+    expect(chart(leg, DataSpeed.type).timing?.sourceId).toBe('fit:length');
+    expect(chart(leg, DataDistance.type).timing?.sourceId).toBe('fit:record:distance');
+    expect(construct.mock.calls.filter(([type]) => type === DataGNSSDistance.type)).toHaveLength(1);
+    const ordinary = await SportsLib.importFromFit(bytes, options(selected));
+    expectLegParity(leg, ordinary.getActivities()[0]);
+  });
+
+  it.each([
+    { mixedSpeed: false, mixedDistance: true },
+    { mixedSpeed: true, mixedDistance: false },
+    { mixedSpeed: true, mixedDistance: true },
+    { mixedSpeed: false, mixedDistance: false }
+  ])('checks both generic leg sources (mixed speed=$mixedSpeed, mixed distance=$mixedDistance)', async ({ mixedSpeed, mixedDistance }) => {
+    const encoder = poolMovementRecords(true);
+    writePoolLengths(encoder, mixedSpeed);
+    // A single cumulative final lap total corroborates the recorded distance.
+    // Separate lap totals retain calculated length endpoints alongside it.
+    const firstDistance = mixedDistance ? [field(9, 2500, B.Uint32)] : [];
+    lap(encoder, 0, 0, 10, [...firstDistance, field(32, 1, B.Uint16), field(35, 0, B.Uint16)]);
+    lap(encoder, 1, 10, 20, [field(9, mixedDistance ? 2500 : 5000, B.Uint32), field(32, 1, B.Uint16), field(35, 1, B.Uint16)]);
+
+    session(encoder, 0, 0, 20, 0, 0, [field(25, 0, B.Uint16), field(26, 2, B.Uint16), field(44, 2500, B.Uint16)]);
+    const bytes = encoded(encoder);
+    const generate = jest.spyOn(movement, 'generateNativeMovement');
+    const construct = jest.spyOn(Stream, 'fromImportedSamples');
+    const { legs: [leg] } = await SportsLib.readFitChartData(bytes, options(selected));
+    const { speed, distance } = generate.mock.calls[0][4]!.inputs;
+    expect(leg.swimLengths).toHaveLength(2);
+    expect(chart(leg, DataDistance.type).timing?.sourceId).toBe('fit:record:distance');
+    expect(chart(leg, DataSpeed.type).timing?.sourceId).toBe('fit:record:speed');
+
+    for (const stream of [distance, speed]) {
+      const samples = stream!.getSamples();
+      expect(samples.some(sample => sample.origin === 'recorded')).toBe(true);
+      expect(samples.some(sample => sample.origin === 'calculated' && sample.evidence?.sourceId === 'fit:length')).toBe(stream === distance ? mixedDistance : mixedSpeed);
+    }
+
+    expect(construct.mock.calls.filter(([type]) => type === DataGNSSDistance.type)).toHaveLength(mixedDistance || mixedSpeed ? 1 : 0);
+    const ordinary = await SportsLib.importFromFit(bytes, options(selected));
+    expectLegParity(leg, ordinary.getActivities()[0]);
+  });
+
+  it('assesses each leg independently when only the second counter is defective', async () => {
+    const bytes = movementFile('counter', 'defective');
+    const generate = jest.spyOn(movement, 'generateNativeMovement');
+    const construct = jest.spyOn(Stream, 'fromImportedSamples');
+    const { legs } = await SportsLib.readFitChartData(bytes, options(selected));
+    expect(legs).toHaveLength(2);
+    expect(generate.mock.results.map(result => result.value.distance.pathSource)).toEqual(['counter', 'coordinates']);
+    expect(construct.mock.calls.filter(([type]) => type === DataGNSSDistance.type)).toHaveLength(1);
+    const ordinary = await SportsLib.importFromFit(bytes, options(selected));
+    legs.forEach((leg, index) => expectLegParity(leg, ordinary.getActivities()[index]));
+  });
+});
+
+describe('FIT decoder completion', () => {
+  afterEach(() => { jest.restoreAllMocks(); });
+
+  it('finishes chart work after decoding in the same turn and keeps ordinary summaries in the callback', async () => {
+    const order: string[] = [];
+    const parse = FitFileParser.prototype.parse;
+    jest.spyOn(FitFileParser.prototype, 'parse').mockImplementation(function (this: FitFileParser, bytes, callback) {
+      order.push('decode');
+      queueMicrotask(() => order.push('microtask'));
+      parse.call(this, bytes, callback);
+      order.push('return');
+    });
+    const prepareStreams = prepareImportedChartStreams, projectChart = createFITChartRecording;
+    const prepare = jest.spyOn(await import('../../../utilities/activity.utilities'), 'prepareImportedChartStreams');
+    prepare.mockImplementation((...args) => {
+      order.push('prepare');
+      prepareStreams(...args);
+    });
+    const project = jest.spyOn(await import('./fit-chart-recording'), 'createFITChartRecording');
+    project.mockImplementation(activities => {
+      order.push('project');
+
+      return projectChart(activities);
+    });
+    const summarize = EventUtilities.generateStatsForAll;
+    jest.spyOn(EventUtilities, 'generateStatsForAll').mockImplementation(event => {
+      order.push('summarize');
+      summarize.call(EventUtilities, event);
+    });
+
+    await compare(terrainFile(), options());
+    expect(order).toEqual(['decode', 'summarize', 'return', 'microtask', 'decode', 'return', 'prepare', 'project', 'microtask']);
+  });
+
+  it('rejects decoder, callback, preparation and projection failures and recovers on the next read', async () => {
+    const bytes = terrainFile();
+    const decoderError = new Error('decoder failure'), preparationError = new Error('preparation failure'), projectionError = new Error('projection failure');
+    const parser = jest.spyOn(FitFileParser.prototype, 'parse');
+    const prepare = jest.spyOn(await import('../../../utilities/activity.utilities'), 'prepareImportedChartStreams');
+    const projection = jest.spyOn(await import('./fit-chart-recording'), 'createFITChartRecording');
+
+    parser.mockImplementationOnce(() => { throw decoderError; });
+    await expect(SportsLib.readFitChartData(bytes)).rejects.toBe(decoderError);
+    parser.mockImplementationOnce((_input, callback) => callback('invalid', undefined));
+    await expect(SportsLib.readFitChartData(bytes)).rejects.toMatchObject({ code: 'EVENT_EMPTY_ERROR' });
+    expect(prepare).not.toHaveBeenCalled();
+    prepare.mockImplementationOnce(() => { throw preparationError; });
+    await expect(SportsLib.readFitChartData(bytes)).rejects.toBe(preparationError);
+    expect(projection).not.toHaveBeenCalled();
+    projection.mockImplementationOnce(() => { throw projectionError; });
+    await expect(SportsLib.readFitChartData(bytes)).rejects.toBe(projectionError);
+    await expect(SportsLib.readFitChartData(bytes)).resolves.toHaveProperty('legs.length', 1);
+    expect(projection).toHaveBeenCalledTimes(2);
+  });
+
+  it('honors the first callback even if the decoder calls again or throws afterwards', async () => {
+    const parse = FitFileParser.prototype.parse;
+    const parser = jest.spyOn(FitFileParser.prototype, 'parse');
+    const projection = jest.spyOn(await import('./fit-chart-recording'), 'createFITChartRecording');
+    parser.mockImplementationOnce(function (this: FitFileParser, bytes, callback) {
+      parse.call(this, bytes, callback);
+      callback('late failure', undefined);
+      throw new Error('after completion');
+    });
+    await expect(SportsLib.readFitChartData(terrainFile())).resolves.toHaveProperty('legs.length', 1);
+    parser.mockImplementationOnce(function (this: FitFileParser, bytes, callback) {
+      callback('first failure', undefined);
+      parse.call(this, bytes, callback);
+    });
+    await expect(SportsLib.readFitChartData(terrainFile())).rejects.toMatchObject({ code: 'EVENT_EMPTY_ERROR' });
+    expect(projection).toHaveBeenCalledTimes(1);
+  });
 });
 
 it('keeps selected terrain and unit streams on the ordinary FIT path', async () => {
